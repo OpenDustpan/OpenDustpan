@@ -108,6 +108,14 @@ type claimed struct {
 func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	t.Helper()
 
+	return claimAPhaseOf(t, env, func(string) {})
+}
+
+// claimAPhaseOf is claimAPhase with a change of the stored job before the
+// runner claims it. The change gets the ID of the job.
+func claimAPhaseOf(t *testing.T, env *e2e.Env, change func(id string)) claimed {
+	t.Helper()
+
 	ctx := t.Context()
 
 	// A tool step of the launcher asks for the job token of its step, and the
@@ -152,6 +160,8 @@ func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	})
 
 	started := startsAJob(ctx, t, env)
+	change(started.ID)
+
 	fake := env.JoinFakeRunner(ctx, t, e2e.Namespace, poolID, "builder-1")
 
 	work := fake.Poll(ctx, t, pollWait)

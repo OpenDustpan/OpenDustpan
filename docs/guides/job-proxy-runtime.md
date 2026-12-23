@@ -58,10 +58,9 @@ steps get the address of the proxy in the variables `HTTP_PROXY`,
 `HTTPS_PROXY`, `http_proxy` and `https_proxy`. A step of one claim cannot use
 the proxy of another claim.
 
-This version does not set a route for the sandbox, and it does not drop other
-packets. A step that does not use the address of the proxy can still connect
-to the network directly. The proxy checks only the connections that go
-through it.
+No runner of this version makes a sandbox with no network. A step that does
+not use the address of the proxy can still connect to the network directly.
+The proxy checks only the connections that go through it.
 
 To see if a unit has proxy rules, read its joined set:
 

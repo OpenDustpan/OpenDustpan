@@ -10,7 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/history"
 )
 
-// The causes of a give-back on a read error. Each is the code of the audit
+// The causes of a give-back. Each is the code of the audit
 // entry and part of the key of the denial limiter, so the give-backs of one job
 // with different causes write one entry each.
 const (
@@ -22,11 +22,19 @@ const (
 	// GiveBackGatesUnread is the code of a give-back after the gate guard
 	// cannot read the gates of the unit.
 	GiveBackGatesUnread = "gates-unread"
+	// GiveBackJobUnwritten is the code of a give-back after the server cannot
+	// write the claim or the end of the phase, or the end of an operation whose
+	// job does not run it.
+	GiveBackJobUnwritten = "job-unwritten"
 )
 
-// giveBackAuditTimeout bounds the append of the entry of one give-back. The
-// claim is already given back when the append starts.
-const giveBackAuditTimeout = 5 * time.Second
+const (
+	// giveBackTimeout bounds all the give-backs of one poll together.
+	giveBackTimeout = 5 * time.Second
+	// giveBackAuditTimeout bounds all the entries of one poll together. The
+	// claims are already given back when the first append starts.
+	giveBackAuditTimeout = 5 * time.Second
+)
 
 // giveBackAudit writes the denied audit entry of the claim give-backs on read
 // errors. It goes through a denial limiter (the counter): the first give-back of a
@@ -42,8 +50,8 @@ type giveBackAudit struct {
 }
 
 // WithGiveBackAudit gives the claimer the store that receives the denied audit
-// entry of each claim that it gives back after a read error: of the job, of the
-// namespace fence, or of the gates. The counter holds the window of each job
+// entry of each claim that it gives back after an error: a read of the job, of
+// the namespace fence or of the gates, or a write of the job. The counter holds the window of each job
 // and cause, as the shared denial limiter does:
 //
 //   - count records one give-back of the job with the code. It calls emit for
@@ -113,19 +121,15 @@ func FlushGiveBacks(
 }
 
 // record writes, or counts, the denied entry of one give-back of the claim of
-// job on the read error with code. A failed append is logged and the count goes
-// back to the counter, so a failed write never hides a give-back.
+// job on the error with code. A failed append is logged and the count goes
+// back to the counter, so a failed write never hides a give-back. ctx has the
+// deadline of all the entries of the poll.
 //
 // Defense in depth: the callers pass a code from the constants above, and the
 // counter bounds its keys. This function does not rely on either: the entry
 // carries the code only as text, and a full table of the counter counts the
 // give-back in its overflow entry.
 func (g *giveBackAudit) record(ctx context.Context, at time.Time, job ID, code string) {
-	// The append has a short timeout of its own: a stuck audit store delays the
-	// answer to the poll by at most giveBackAuditTimeout.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackAuditTimeout)
-	defer cancel()
-
 	g.count(code, string(job), g.emitter(ctx, at))
 }
 
@@ -161,7 +165,7 @@ func (g *giveBackAudit) write(ctx context.Context, at time.Time, job ID, code st
 }
 
 // giveBackEntry returns the denied audit entry of count give-backs of the claim
-// of job on the read error with code.
+// of job on the error with code.
 func giveBackEntry(at time.Time, job ID, code string, count int) audit.Entry {
 	return audit.Entry{
 		At: at.UTC(), Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
@@ -173,7 +177,7 @@ func giveBackEntry(at time.Time, job ID, code string, count int) audit.Entry {
 		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: string(job),
-		Reason: "claim given back after a read error: " + code + ", " + strconv.Itoa(count) + " in the window",
+		Reason: "claim given back after an error: " + code + ", " + strconv.Itoa(count) + " in the window",
 		Origin: nil,
 	}
 }

@@ -152,6 +152,12 @@ type RecordStore interface {
 	// step, and ErrInvalid for a name that the phase has no step for. A second
 	// begin of an open step changes nothing.
 	BeginStep(ctx context.Context, pc PhaseClaim, name string) error
+	// BeginCommit records the begin of WriteBackStepCommit with the rules of
+	// BeginStep, and stores in as the intent of the job in the same transaction.
+	// It returns ErrInvalid for an intent that fails Validate and ErrConflict
+	// when the job has another intent. A second call with the same intent under
+	// the same claim changes nothing.
+	BeginCommit(ctx context.Context, pc PhaseClaim, in DeliveryIntent) error
 	// EndStep records the end of the step called name, with the exit code and
 	// the time of the store. When the step has a log version that is open,
 	// closing closes it, and it must name that version and the chunks that the
@@ -248,6 +254,15 @@ func recordIndex(p *Phase, token int64, name string) int {
 // BeginStepRecord applies the begin of the step k to j, at the time now. It reports
 // whether j changed. The rules are the ones of RecordStore.BeginStep.
 func BeginStepRecord(j *Job, k StepKey, now time.Time) (bool, error) {
+	// A commit with no intent would leave a branch that no record names.
+	if k.Name == WriteBackStepCommit {
+		return false, fmt.Errorf("%w: the step %q begins with its intent", ErrInvalid, k.Name)
+	}
+
+	return beginStep(j, k, now)
+}
+
+func beginStep(j *Job, k StepKey, now time.Time) (bool, error) {
 	if !stepWriteAllowed(j, k.Phase, k.Name) {
 		return false, fmt.Errorf("%w: phase %d of job %s has no step %q", ErrInvalid, k.Phase, j.ID, k.Name)
 	}

@@ -52,6 +52,7 @@ func serviceOver(t *testing.T, f fixture, store workspace.Store, locks workspace
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
+		JobWrites:          nil,
 		Workspaces:         store,
 		States:             f.store,
 		Blobs:              f.blobs,

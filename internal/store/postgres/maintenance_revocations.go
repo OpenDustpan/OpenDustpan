@@ -166,6 +166,45 @@ func newHolderWait(ctx context.Context, logger *slog.Logger) *holderWait {
 	return w
 }
 
+// swapWait is the wait of one swap for the swap lock, over all its attempts.
+// A nil logger logs nothing. locked says that an attempt got the lock.
+type swapWait struct {
+	logger *slog.Logger
+	holder *holderWait
+	locked bool
+}
+
+// begin starts the clock at the first attempt.
+func (w *swapWait) begin(ctx context.Context) {
+	if w.logger != nil && w.holder == nil {
+		w.holder = newHolderWait(ctx, w.logger)
+	}
+}
+
+// try runs lock, one attempt for the swap lock. The clock runs from the first
+// attempt until lock returns nil. The work of the swap that follows is no wait,
+// so no warning comes for it.
+func (w *swapWait) try(ctx context.Context, lock func() error) error {
+	w.begin(ctx)
+
+	if err := lock(); err != nil {
+		return err
+	}
+
+	w.locked = true
+	w.end()
+
+	return nil
+}
+
+// end stops the clock when the swap has the lock or ends without it.
+func (w *swapWait) end() {
+	if w.holder != nil {
+		w.holder.stop()
+		w.logger, w.holder = nil, nil
+	}
+}
+
 // stop joins a callback that already started, so it cannot outlive the wait.
 func (w *holderWait) stop() {
 	if !w.timer.Stop() {
@@ -176,10 +215,10 @@ func (w *holderWait) stop() {
 	}
 }
 
-// lockSwap takes the swap lock in ACCESS EXCLUSIVE mode for the rest of the
-// swap transaction tx. The lock is the revocation journal, in the control
-// schema, which the swap never renames. A swap takes it before it touches a
-// live table:
+// lockSwap tries one time to take the swap lock in ACCESS EXCLUSIVE mode for
+// the rest of the swap transaction tx. The lock is the revocation journal, in
+// the control schema, which the swap never renames. A swap takes it before it
+// touches a live table:
 //
 //   - A snapshot read takes the same lock in ACCESS SHARE mode before its
 //     snapshot (see inSnapshotTx). So the swap waits for each snapshot read in
@@ -192,54 +231,80 @@ func (w *holderWait) stop() {
 //     one lands in the schema that the swap drops.
 //
 // A waiting ACCESS EXCLUSIVE request makes PostgreSQL queue every later
-// snapshot read behind it. So the swap never waits long: each attempt has a
-// short lock timeout, and a failed attempt leaves the queue. The swap tries
-// again, with backoff and jitter, until ctx ends. Then it returns an error
-// that names the cause: a long snapshot read, for example a backup.
-func lockSwap(ctx context.Context, tx pgx.Tx, live string, logger *slog.Logger) error {
+// snapshot read behind it. So lockSwap makes one attempt with a short lock
+// timeout, and a failed attempt leaves the queue. It then returns
+// errSwapLockHeld, and swapStaging ends tx and tries again in a new
+// transaction. lockSwap does not try again in tx: tx holds the advisory lock
+// of the scope @server. The start of an instance and each write that
+// maintenance mode allows, for example a revocation, take that lock too, and
+// would wait until the long snapshot read ends.
+func lockSwap(ctx context.Context, tx pgx.Tx, live string, wait *swapWait) error {
 	var previous string
 	if err := statementOf("SELECT current_setting('lock_timeout')").queryRow(ctx, tx).Scan(&previous); err != nil {
 		return fmt.Errorf("read lock timeout: %w", err)
 	}
 
-	query := "LOCK TABLE " + swapLockTable(live) + " IN ACCESS EXCLUSIVE MODE"
-	if err := waitForSwapLock(ctx, tx, query, logger); err != nil {
-		return err
+	set := statementOf("SELECT set_config('lock_timeout', $1, true)")
+	timeout := strconv.FormatInt(swapLockTimeout.Milliseconds(), 10) + "ms"
+
+	if _, err := set.exec(ctx, tx, timeout); err != nil {
+		return fmt.Errorf("set lock timeout: %w", err)
+	}
+
+	lock := statementOf("LOCK TABLE " + swapLockTable(live) + " IN ACCESS EXCLUSIVE MODE")
+
+	err := wait.try(ctx, func() error {
+		_, lockErr := lock.exec(ctx, tx)
+
+		return lockErr
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return errSwapLockBusy(ctx)
+		}
+
+		if isLockTimeout(err) {
+			return errSwapLockHeld
+		}
+
+		return fmt.Errorf("lock restore swap: %w", err)
 	}
 
 	// The attempt set the timeout for this transaction. Put the
 	// earlier value back for the rest of the swap.
-	reset := statementOf("SELECT set_config('lock_timeout', $1, true)")
-
-	if _, resetErr := reset.exec(ctx, tx, previous); resetErr != nil {
-		return fmt.Errorf("restore lock timeout: %w", resetErr)
+	if _, err := set.exec(ctx, tx, previous); err != nil {
+		return fmt.Errorf("restore lock timeout: %w", err)
 	}
 
 	return nil
 }
 
-func waitForSwapLock(ctx context.Context, tx pgx.Tx, query string, logger *slog.Logger) error {
+// errSwapLockHeld reports one attempt of lockSwap that ended at its lock
+// timeout. The transaction of the attempt changed nothing.
+var errSwapLockHeld = errors.New("lock restore swap: a snapshot read holds the lock")
+
+// retrySwapLock runs attempt until it returns nil or an error other than
+// errSwapLockHeld, with backoff and jitter between the attempts. Each attempt
+// is a whole transaction, so the swap holds no lock and no connection between
+// two attempts. When ctx ends before an attempt gets the lock, it returns an
+// error that names the cause: a long snapshot read, for example a backup.
+func retrySwapLock(ctx context.Context, wait *swapWait, attempt func() error) error {
 	backoff := swapLockBackoffStart
 
-	if logger != nil {
-		wait := newHolderWait(ctx, logger)
-		defer wait.stop()
-	}
+	for held := false; ; {
+		err := attempt()
 
-	for {
-		err := tryLockSwap(ctx, tx, query)
-		if err == nil {
-			return nil
-		}
+		held = held || errors.Is(err, errSwapLockHeld)
 
-		// The context can end inside the attempt, as a wait or as a driver
-		// error. Then the lock is still held by a long read.
-		if ctx.Err() != nil {
+		// The context can end inside an attempt, as a wait or as a driver
+		// error. Then the lock is still held by a long read. After the swap
+		// got the lock, its own error is the one to report.
+		if held && !wait.locked && ctx.Err() != nil {
 			return errSwapLockBusy(ctx)
 		}
 
-		if !isLockTimeout(err) {
-			return fmt.Errorf("lock restore swap: %w", err)
+		if !errors.Is(err, errSwapLockHeld) {
+			return err
 		}
 
 		select {
@@ -273,7 +338,7 @@ func errSwapLockBusy(ctx context.Context) error {
 		" wait for it to end, then run the restore again: %w", context.Cause(ctx))
 }
 
-// The timing of the attempts of lockSwap. An attempt waits at most
+// The timing of the attempts of retrySwapLock. An attempt waits at most
 // swapLockTimeout, so a snapshot read waits at most that long behind a
 // waiting swap.
 const (
@@ -294,38 +359,6 @@ func isLockTimeout(err error) bool {
 	var pgErr *pgconn.PgError
 
 	return errors.As(err, &pgErr) && pgErr.Code == sqlstateLockNotAvailable
-}
-
-// tryLockSwap runs one attempt of lockSwap in a savepoint, so that a lock
-// timeout does not end tx.
-func tryLockSwap(ctx context.Context, tx pgx.Tx, query string) (err error) {
-	attempt, err := tx.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin lock attempt: %w", err)
-	}
-
-	defer func() {
-		if err != nil {
-			//nolint:errcheck // The attempt failed; its error is the one to report.
-			_ = attempt.Rollback(context.WithoutCancel(ctx))
-		}
-	}()
-
-	timeout := strconv.FormatInt(swapLockTimeout.Milliseconds(), 10) + "ms"
-
-	if _, err = statementOf("SELECT set_config('lock_timeout', $1, true)").exec(ctx, attempt, timeout); err != nil {
-		return fmt.Errorf("set lock timeout: %w", err)
-	}
-
-	if _, err = statementOf(query).exec(ctx, attempt); err != nil {
-		return err
-	}
-
-	if err = attempt.Commit(ctx); err != nil {
-		return fmt.Errorf("release lock attempt: %w", err)
-	}
-
-	return nil
 }
 
 // swapLockTable returns the qualified name of the table that serves as the
@@ -362,6 +395,9 @@ type replayStep func(ctx context.Context, q *db.Queries, r maintenance.Revocatio
 func replayPlan(kind string) ([]replayStep, bool) {
 	switch kind {
 	case maintenance.RevokedSession:
+		// Defense in depth: endRestoredSessions ends every session of the restore
+		// after the replay. This step stays and does not rely on it. It also
+		// keeps the time and the reason of the end that a person made.
 		return []replayStep{replayEndSession}, true
 	case maintenance.RevokedToken:
 		return []replayStep{replayRevokeToken}, true

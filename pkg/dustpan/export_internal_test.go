@@ -179,16 +179,16 @@ func NewRegistryServiceWithRingForTest(ring *sessionkeysvc.Ring, opts ...Option)
 	return newRegistryService(cfg, grantHolders{access: nil}, ring, func() {})
 }
 
-// NewRegistryProtocolWithoutRingForTest builds the settings of the registry
-// protocol from opts as a server does, with the public URL publicURL and no
-// session key ring.
-func NewRegistryProtocolWithoutRingForTest(publicURL string, opts ...Option) error {
+// NewRegistryProtocolForTest builds the settings of the registry protocol from
+// opts as a server does, with the public URL publicURL and the session key ring
+// ring. A nil ring is a server with no session key ring.
+func NewRegistryProtocolForTest(publicURL string, ring *sessionkeysvc.Ring, opts ...Option) error {
 	cfg := defaultSettings()
 	for _, opt := range opts {
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, grantHolders{access: nil}, publicURL, nil, func() {})
+	_, err := newRegistryProtocol(cfg, grantHolders{access: nil}, publicURL, ring, func() {})
 
 	return err
 }
