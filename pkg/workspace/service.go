@@ -2852,6 +2852,7 @@ func rejected(err error) bool {
 		ErrUploadDenied,
 		ErrAlreadyRestored,
 		ErrNotLocked,
+		ErrLocked,
 		ErrLockedByOther,
 		ErrLineageMismatch,
 		ErrStaleSerial,
@@ -3509,7 +3510,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 
 	// A write that holds no lock is not the write of a tool that holds its own
 	// lock, so a manual lock stops it. The check runs before the override is
-	// recorded: a refused write leaves no override entry. A write under the lock
+	// recorded, so a write that it refuses leaves no override entry. The store
+	// checks the lock again in its transaction, after that entry. A write under the lock
 	// of the caller is never refused here.
 	if unlocked {
 		if lockErr := s.refuseManualLock(ctx, w, ""); lockErr != nil {
