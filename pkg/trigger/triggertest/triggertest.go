@@ -110,6 +110,7 @@ type Recorder struct {
 	failFor map[graph.Unit]error
 	byKey   map[string]job.ID
 	starts  []Start
+	calls   int // Includes calls that FailFor refuses.
 	mu      sync.Mutex
 }
 
@@ -119,8 +120,16 @@ func NewRecorder() *Recorder {
 		failFor: map[graph.Unit]error{},
 		byKey:   map[string]job.ID{},
 		starts:  nil,
+		calls:   0,
 		mu:      sync.Mutex{},
 	}
+}
+
+func (r *Recorder) startCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.calls
 }
 
 // FailFor makes each start of unit return err.
@@ -141,6 +150,7 @@ func (r *Recorder) StartPlan(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.calls++
 	if err, ok := r.failFor[unit]; ok {
 		return "", err
 	}
