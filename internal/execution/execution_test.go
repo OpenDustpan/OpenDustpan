@@ -380,11 +380,11 @@ func TestLimitCountsTheBlockAlone(t *testing.T) {
 
 	most := execution.MaxBytes - len(empty) + 1
 
-	if _, err := execution.ParseNode(size(most)); err != nil {
+	if _, err = execution.ParseNode(size(most)); err != nil {
 		t.Errorf("a block at the limit: %v", err)
 	}
 
-	if _, err := execution.ParseNode(size(most + 1)); !errors.Is(err, execution.ErrLimit) {
+	if _, err = execution.ParseNode(size(most + 1)); !errors.Is(err, execution.ErrLimit) {
 		t.Errorf("a block above the limit: %v, want ErrLimit", err)
 	}
 }

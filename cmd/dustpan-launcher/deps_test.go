@@ -54,8 +54,13 @@ func TestLinkedDependencies(t *testing.T) {
 	// proxied claim and the job proxy of a claim are part of the binary by
 	// design: mode run runs the probe, and mode proxy runs the job proxy as
 	// a user of its own. Each links the standard library and the port
-	// packages only.
+	// packages only. The launcher checks the names of credential files with
+	// pkg/profile, which reads the execution block of a document with
+	// internal/execution. That package links the standard library,
+	// internal/ident, pkg/job and the YAML decoder of pkg/profile, and the
+	// launcher calls none of its functions.
 	allowed := []string{
+		module + "internal/execution",
 		module + "internal/logguard",
 		module + "internal/runnerroute",
 		module + "internal/runnerproxysvc",
