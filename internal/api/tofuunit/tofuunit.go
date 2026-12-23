@@ -29,6 +29,11 @@ const Tool = "opentofu"
 // values are "api".
 const ChannelHeader = "Dustpan-Channel"
 
+// JobUnlockText tells a job why it cannot end a lock that does not name it,
+// and who can. Both adapters put it in the answer, next to the holder.
+const JobUnlockText = "A job ends only a lock that names its job. " +
+	"A person ends this lock with `tofu force-unlock`, outside the job."
+
 // Object returns the authorization object of the workspace ref.
 func Object(ref workspace.Ref) (identity.Object, error) {
 	return identity.UnitObject(Tool, ref.Namespace, ref.Name.String())

@@ -169,16 +169,18 @@ too, so only that job writes state under it. The refusal of a `LOCK` names the I
 of the lock, but another job cannot use this ID. Its `LOCK` with the same ID gets
 423, and its `UNLOCK` gets 409.
 
-A job token never ends the lock of another job. It also never ends a lock that its
-own person holds without that job. This rule holds for an unlock and for a
-force-unlock, on both APIs, and the server writes a denied entry to the audit log.
+A job ends only a lock that names its job. This rule holds for an unlock and for
+a force-unlock, on both APIs, and `unit:write-forced` does not change it. The
+answer is 409. It names the holder of the lock and says that a person ends the
+lock. The server writes a denied entry to the audit log.
+
 A person with another credential can end the lock of a job. The person who holds
 the lock names its ID in `tofu force-unlock`. Each other person also needs
 `unit:write-forced`.
 
-One case is different: a lock that names no job, and that another person holds. A
-job token in the apply phase can end this lock when its grant has
-`unit:write-forced`. The audit entry names the job.
+OpenTofu does not show the text of this 409. In a job, `tofu force-unlock` with
+the HTTP backend shows `Unexpected HTTP response code 409`. Look at the denied
+entry in the audit log.
 
 A lock that an access token takes through the HTTP backend stores no token. A
 `POST` of the HTTP backend must name the ID of this lock. The TFE-compatible API

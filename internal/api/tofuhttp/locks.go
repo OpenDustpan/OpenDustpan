@@ -368,8 +368,8 @@ func (h *Handler) createWorkspace(
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current
 // lock. An UNLOCK that names another lock, or a lock held by another principal,
 // answers 409 with the current lock info. A principal that does not hold the lock
-// makes a force-unlock, which forceUnlockWorkspace serves. A job token never
-// ends the lock of another job or of the person who started the job.
+// makes a force-unlock, which forceUnlockWorkspace serves. A job token ends only
+// a lock that names its job.
 func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
@@ -408,7 +408,7 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 	// check does not rely on that refusal or on the permission of the caller.
 	if lockTakenByOtherJob(ws.Lock, c.principal) {
 		h.recordLockRefusal(ctx, r, c, reasonOtherJob)
-		h.writeConflict(w, ws.Lock)
+		h.writeJobConflict(w, ws.Lock)
 
 		return
 	}
@@ -423,7 +423,7 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 }
 
 // reasonOtherJob is the reason of the denied entry of an UNLOCK by a job that
-// did not take the lock.
+// the lock does not name.
 const reasonOtherJob = "the lock does not name the job of the token"
 
 // unlockFree serves an UNLOCK of a workspace that holds no lock. OpenTofu
@@ -524,12 +524,25 @@ func (h *Handler) writeConflict(w http.ResponseWriter, held workspace.Lock) {
 	}
 }
 
+// writeJobConflict is writeConflict for a job that the lock held does not name.
+// Info says who ends the lock, in place of the reason of the lock.
+func (h *Handler) writeJobConflict(w http.ResponseWriter, held workspace.Lock) {
+	held.Reason = tofuunit.JobUnlockText
+	h.writeConflict(w, held)
+}
+
 // writeHeldOrConflict answers a refused UNLOCK with the lock that holds the
 // workspace now, as 409.
 func (h *Handler) writeHeldOrConflict(ctx context.Context, w http.ResponseWriter, c call, refused error) {
 	lock, err := h.refusingLock(ctx, c, refused)
 	if err != nil {
 		h.writeError(ctx, w, refused)
+
+		return
+	}
+
+	if errors.Is(refused, workspace.ErrLockTokenMismatch) && c.principal.JobTokenID() != "" {
+		h.writeJobConflict(w, lock)
 
 		return
 	}

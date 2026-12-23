@@ -2,6 +2,7 @@ package tofuhttp_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -266,9 +268,9 @@ func deniedLockEntries(t *testing.T, entries *testAudit) int {
 
 // TestUnlockByAJobNeedsItsOwnLock unlocks with the ID of the lock. The
 // workspace port compares only the subject, so the handler is the only check
-// of the job. A job ends only its own lock: each other lock of its subject, and
-// the lock of another job of any subject, gives 409 with the lock info and one
-// denied entry, and the lock stays. The person of the job still unlocks by the
+// of the job. A job ends only its own lock: each other lock, whoever holds it,
+// gives 409 with the holder and the way out and one denied entry, and the lock
+// stays. The person of the job still unlocks by the
 // ID. It fails when the handler stops comparing the job.
 func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 	t.Parallel()
@@ -281,7 +283,9 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 		{name: "another job", holder: "alice", lockJob: "job-b", caller: "bind-job-a", refused: true},
 		{name: "another job of another person", holder: "bob", lockJob: "job-b", caller: "bind-job-a", refused: true},
 		{name: "the lock of the person of the job", holder: "alice", lockJob: "", caller: "bind-job-a", refused: true},
+		{name: "the lock of another person", holder: "bob", lockJob: "", caller: "bind-job-a", refused: true},
 		{name: "the person of the job", holder: "alice", lockJob: "job-b", caller: "bind-token-a", refused: false},
+		{name: "a person who forces", holder: "bob", lockJob: "", caller: "bind-token-a", refused: false},
 	}
 
 	for _, tc := range tests {
@@ -314,13 +318,38 @@ func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
 			if got := deniedLockEntries(t, entries); got != wantDenied {
 				t.Fatalf("denied entries = %d, want %d", got, wantDenied)
 			}
+
+			if tc.refused {
+				checkJobUnlockText(t, rec.Body.Bytes(), tc.holder)
+			}
 		})
 	}
 }
 
+// checkJobUnlockText checks that the lock info of a refused UNLOCK of a job
+// names the holder and says who ends the lock.
+func checkJobUnlockText(t *testing.T, body []byte, holder string) {
+	t.Helper()
+
+	var info struct {
+		ID   string `json:"ID"`
+		Who  string `json:"Who"`
+		Info string `json:"Info"`
+	}
+
+	if err := json.Unmarshal(body, &info); err != nil {
+		t.Fatalf("lock info %s: %v", body, err)
+	}
+
+	if info.ID != lockOne || info.Who != holder || info.Info != tofuunit.JobUnlockText {
+		t.Fatalf("lock info = %+v, want %s of %s with the way out", info, lockOne, holder)
+	}
+}
+
 // TestForceUnlockAuditsTheJobRefusalOfTheService lets the handler see a lock
-// of another person with no job, while the service refuses the force-unlock.
-// The answer is 409 with one denied entry. It fails when the handler stops
+// that names the job under another holder, so the handler has no reason to
+// refuse, while the service refuses the force-unlock. The answer is 409 with the
+// way out and one denied entry. It fails when the handler stops
 // writing the entry of a refusal of the service.
 func TestForceUnlockAuditsTheJobRefusalOfTheService(t *testing.T) {
 	t.Parallel()
@@ -328,7 +357,7 @@ func TestForceUnlockAuditsTheJobRefusalOfTheService(t *testing.T) {
 	units := newFakeUnits(true)
 	units.forceErr = workspace.ErrLockTokenMismatch
 	units.ws.Lock = workspace.Lock{
-		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "bob", Reason: "", TokenID: "", JobID: "",
+		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "bob", Reason: "", TokenID: "", JobID: "job-a",
 	}
 	entries := newTestAudit()
 
@@ -347,4 +376,6 @@ func TestForceUnlockAuditsTheJobRefusalOfTheService(t *testing.T) {
 		t.Fatalf("status %d with %d denied entries, want 409 and 1: %s",
 			rec.Code, deniedLockEntries(t, entries), rec.Body)
 	}
+
+	checkJobUnlockText(t, rec.Body.Bytes(), "bob")
 }

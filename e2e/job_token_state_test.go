@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -102,6 +103,8 @@ func jobTokenState(t *testing.T, env *e2e.Env) {
 		Name: "init on another unit", Args: []string{"init", "-input=false", "-reconfigure", "-no-color"},
 		Env: backendEnv, Stdin: "", Fail: true, Redact: false,
 	})
+
+	jobTokenForeignLock(t, env, issued.Token)
 }
 
 // jobTokenLockedApply applies on the unit of the job with its job token: the
@@ -156,4 +159,84 @@ func jobTokenLockedApply(t *testing.T, env *e2e.Env, jobID string, backendEnv []
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("UNLOCK by the job = %d %s, %v", status, body, err)
 	}
+}
+
+// jobTokenForeignLock proves that a job does not end a lock of another person,
+// which names no job. Principal B holds the lock of the unit. The CLI with the
+// job token sends a force-unlock through the HTTP backend, and fails. The same
+// request to the TFE-compatible API fails too. Then principal B ends the lock, so
+// the lock stayed. The text of the CLI is in the guide.
+func jobTokenForeignLock(t *testing.T, env *e2e.Env, token string) {
+	t.Helper()
+
+	ctx := t.Context()
+	path := "/tofu/state/" + e2e.Namespace + "/" + jobsUnit
+
+	status, body, err := env.TFEStatusB(ctx, "LOCK", path, tofuHTTPForceLock)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("LOCK by principal B = %d %s, %v", status, body, err)
+	}
+
+	backendEnv := []string{"TF_HTTP_USERNAME=job", "TF_HTTP_PASSWORD=" + token}
+
+	writeTofuHTTPConfig(t, env.ProjectDir(), env.URL+path)
+
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: nil, Name: "init for the lock of another person",
+		Args: []string{"init", "-input=false", "-reconfigure", "-no-color"},
+		Env:  backendEnv, Stdin: "", Fail: false, Redact: false,
+	})
+	env.Step(ctx, t, e2e.StepSpec{
+		Check: failsWith("Unexpected HTTP response code 409"), Name: "force-unlock the lock of another person",
+		Args: []string{"force-unlock", "-force", "-no-color", "e2e-lock-2"},
+		Env:  backendEnv, Stdin: "", Fail: true, Redact: false,
+	})
+
+	// The CLI cannot read the organization with a job token, so it does not reach
+	// this route with a cloud block. The request goes to the API directly.
+	id := jobsWorkspaceID(ctx, t, env)
+
+	status, body, err = env.TFEStatus(ctx, token, http.MethodPost, "/api/v2/workspaces/"+id+"/actions/force-unlock", "")
+	if err != nil || status != http.StatusConflict || !strings.Contains(body, "A job ends only a lock that names its job.") {
+		t.Fatalf("TFE-compatible force-unlock by the job = %d %s, %v; want 409 with the rule", status, body, err)
+	}
+
+	status, body, err = env.TFEStatusB(ctx, "UNLOCK", path, tofuHTTPForceLock)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("UNLOCK by principal B = %d %s, %v", status, body, err)
+	}
+}
+
+// failsWith checks that the CLI shows want on its error output.
+func failsWith(want string) func(e2e.Result) error {
+	return func(r e2e.Result) error {
+		if !strings.Contains(r.Stderr, want) {
+			return fmt.Errorf("%w: the error output lacks %q: %s", errUnexpected, want, r.Stderr)
+		}
+
+		return nil
+	}
+}
+
+// jobsWorkspaceID returns the ID of the workspace of the job.
+func jobsWorkspaceID(ctx context.Context, t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	status, body, err := env.TFEStatusB(
+		ctx, http.MethodGet, "/api/v2/organizations/"+e2e.Namespace+"/workspaces/"+jobsUnit, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("read the workspace of the job = %d %s, %v", status, body, err)
+	}
+
+	var doc struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &doc); err != nil || doc.Data.ID == "" {
+		t.Fatalf("read the ID of the workspace of the job from %s: %v", body, err)
+	}
+
+	return doc.Data.ID
 }

@@ -659,22 +659,16 @@ func gateRoutes() []gateRoute {
 			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
 		},
 		{
-			name: "opentofu force unlock",
-			prep: func(t *testing.T, e gateEnv) { t.Helper(); e.adminLock(t) },
-			req: func(*testing.T, gateEnv) gateReq {
-				return tofuReq("UNLOCK", "web", `{"ID":"admin-lock"}`)
-			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
-		},
-		{
-			name: "tfe force unlock",
-			prep: func(t *testing.T, e gateEnv) { t.Helper(); e.adminLock(t) },
-			req: func(_ *testing.T, e gateEnv) gateReq {
-				return gateReq{
-					method: http.MethodPost, path: "/api/v2/workspaces/" + e.wsID + "/actions/force-unlock", body: "",
-					scheme: schemeBearer, user: "",
+			// A job reaches the guard of a force-unlock only with its own lock.
+			name: "tfe force unlock of its own lock",
+			prep: func(t *testing.T, e gateEnv) {
+				t.Helper()
+
+				if status, body := e.send(t, e.token, tofuReq("LOCK", "web", `{"ID":"job-lock"}`)); status != http.StatusOK {
+					t.Fatalf("lock = %d %s, want 200", status, body)
 				}
 			},
+			req:      func(_ *testing.T, e gateEnv) gateReq { return e.lockAction("force-unlock") },
 			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
 		},
 		{

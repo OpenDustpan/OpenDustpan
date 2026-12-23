@@ -72,8 +72,11 @@ that the first release notes must hold.
 
 - A job token that takes the lock of a workspace through the OpenTofu HTTP
   backend now stores its job on the lock. A job token writes state only under
-  a lock that names its job. It cannot end the lock of another job, or a lock
-  that its own person holds without that job.
+  a lock that names its job.
+- A job ends only a lock that names its job. Before, a job in its apply phase
+  could end a lock of another person when its grant had `unit:write-forced`. Now
+  the answer is 409. What to do: if a job runs `tofu force-unlock` for a lock
+  that it did not take, remove this step. A person ends that lock.
 - A lock from an earlier build names no job. A job that holds such a lock
   during the upgrade cannot write its state or end the lock. OpenTofu shows
   `Error saving state: HTTP error: 423`, and then

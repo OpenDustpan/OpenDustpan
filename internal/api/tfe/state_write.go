@@ -426,13 +426,13 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	return l.JobID != ""
 }
 
-// lockTakenByOtherJob reports whether p is a job token, and the lock l belongs
-// to another job or to the person who started the job of p. Such a caller
-// never ends the lock, also with a force-unlock.
+// lockTakenByOtherJob reports whether p is a job token, and the lock l does not
+// name the job of p. Such a caller never ends the lock, whoever holds it, also
+// with a force-unlock.
 func lockTakenByOtherJob(l workspace.Lock, p identity.Principal) bool {
 	jobID := p.JobTokenID()
 
-	return l.Locked() && jobID != "" && jobID != l.JobID && (l.JobID != "" || l.Holder == p.Subject)
+	return l.Locked() && jobID != "" && jobID != l.JobID
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state
