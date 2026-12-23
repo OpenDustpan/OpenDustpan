@@ -2107,6 +2107,10 @@ const attemptClaimTrips = 23
 // backup that the restore holds reads the claim before each put under
 // backups/.
 //
+// The fixed part also holds stageClaimCheckTrips and cleanupClaimCheckTrips:
+// the restore checks its claim before it copies the backup into the staging
+// area, and before it deletes its temporary blob keys.
+//
 // The fixed part takes swapLockSavepointTrips off: an attempt of the swap for
 // its lock is the whole transaction, with no savepoint around the lock.
 func restoreModel() costModel {
@@ -2116,6 +2120,7 @@ func restoreModel() costModel {
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
+			stageClaimCheckTrips + cleanupClaimCheckTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2125,13 +2130,21 @@ func restoreModel() costModel {
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
+			endedSessionsTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// endedSessionsTrips is the change in the fixed part for the end of the
+// sessions in the swap transaction: it reads the clock of the database, ends
+// the console sessions and deletes the sign-in requests. The backup of this
+// test holds no session, so the swap writes no audit entry. The count does not
+// grow with the sessions or the units.
+const endedSessionsTrips = 3
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
@@ -2491,6 +2504,20 @@ const breakGlassPasswordTrips = 1
 // under the lock makes as many statements as the copy of those tables made
 // before, so it adds none. The count does not grow with the units.
 const swapFirstPassTrips = 4
+
+// restoreClaimCheckTrips is the number of round trips of one check of the claim
+// of a restore, in its own transaction: begin, the read of the
+// operation with its lock, the clock, the read of the step, the read of the kind and the
+// key of the operation, the read of the restore row, and commit.
+const restoreClaimCheckTrips = 7
+
+// stageClaimCheckTrips is the check before the stage step copies the backup.
+// The copy runs in transactions of its own that hold no fence.
+const stageClaimCheckTrips = restoreClaimCheckTrips
+
+// cleanupClaimCheckTrips is the check before the cleanup step deletes the
+// temporary blob keys. No database transaction covers the blob store.
+const cleanupClaimCheckTrips = restoreClaimCheckTrips
 
 // swapLockSavepointTrips is the number of round trips of a savepoint around the
 // lock of the swap: its begin and its release. The first form of the model
