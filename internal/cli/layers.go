@@ -56,26 +56,16 @@ type Resolved struct {
 	Layers []Source
 	// layersEqual reports that each layer holds the same value.
 	layersEqual bool
-	// value is the effective value, or nil for a sensitive setting. empty
-	// reports that the effective value has no text.
-	value *hiddenValue
+	// value is the effective value, or nil for a sensitive setting. It is a
+	// pointer, so fmt prints an address and not the text. empty reports that
+	// the effective value has no text.
+	value *string
 	empty bool
 	// checked reports that this process checked the value. Only MarkChecked,
 	// MarkDeclared and KeepChecks set it.
 	checked     bool
 	fingerprint *fingerprintValue
 }
-
-// hiddenValue is the text of a value that no check marked yet. Its String and
-// Format methods print nothing, and Resolved holds it behind a pointer, so fmt
-// prints at most an address.
-type hiddenValue string
-
-// String answers "": the value shows only through Resolved.Shown.
-func (*hiddenValue) String() string { return "" }
-
-// Format prints nothing for every verb.
-func (*hiddenValue) Format(fmt.State, rune) {}
 
 // Shown answers the value for a log line, an audit entry and the settings API.
 // It is the only way out of Resolved. A sensitive setting is set or not set. Any
@@ -91,7 +81,7 @@ func (r *Resolved) Shown() string {
 	case r.Setting.Sensitive, r.value == nil:
 		return valueSet
 	case r.checked, r.Source == SourceDefault:
-		return string(*r.value)
+		return *r.value
 	default:
 		return valueSet
 	}
@@ -253,8 +243,7 @@ func newResolved(setting *Setting, winner Layer, layers []Layer) Resolved {
 	}
 
 	if !setting.Sensitive {
-		value := hiddenValue(winner.Value)
-		out.value = &value
+		out.value = &winner.Value
 	}
 
 	return out

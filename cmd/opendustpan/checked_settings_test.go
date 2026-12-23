@@ -166,6 +166,32 @@ func TestADirectVariableNeedsNoFile(t *testing.T) {
 	}
 }
 
+// TestSQLiteURLIsRefusedBeforeAFile proves that a URL after sqlite: stops the
+// server and the host command with its own reason, before they make a file.
+func TestSQLiteURLIsRefusedBeforeAFile(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", adminTestToken)
+	t.Setenv("DUSTPAN_KEY_ENCRYPTION_KEY", testKeyBase64())
+	t.Chdir(t.TempDir())
+
+	database := "--database=sqlite:" + rawDatabaseURL(usageCanary)
+
+	for _, args := range [][]string{
+		{commandServe, database, "--listen=127.0.0.1:0"},
+		{"host", "create-temp-admin", database, "--reason=test", "alice"},
+	} {
+		output := placeOutput(t.Context(), args)
+		checkPlace(t, args[0], output)
+
+		if !strings.Contains(output, errSQLitePathURL.Error()) {
+			t.Errorf("%s does not name the reason: %s", args[0], output)
+		}
+	}
+
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Errorf("the commands made %v, %v, want no file", entries, err)
+	}
+}
+
 // TestACommandHidesTheOperandAndTheDirectory gives a secret in the place of the
 // steps file, of the first word and of the data directory of dev.
 func TestACommandHidesTheOperandAndTheDirectory(t *testing.T) {
@@ -177,14 +203,16 @@ func TestACommandHidesTheOperandAndTheDirectory(t *testing.T) {
 	}
 
 	for name, args := range map[string][]string{
-		"a first word":              {usageCanary},
-		"a steps file":              {"job", "steps", "validate", "/none/" + usageCanary},
-		"a wrong steps file":        {"job", "steps", "validate", file},
-		"a directory of dev":        {"dev", "--data-dir", "/dev/null/" + usageCanary},
-		"a file for dev":            {"dev", "--data-dir", file},
-		"a directory of dev reset":  {"dev", "reset", "--data-dir", "/dev/null/" + usageCanary},
-		"no directory of dev reset": {"dev", "reset", "--data-dir", "/none/" + usageCanary},
-		"a file for dev reset":      {"dev", "reset", "--data-dir", file},
+		"a first word":                {usageCanary},
+		"a steps file":                {"job", "steps", "validate", "/none/" + usageCanary},
+		"a directory of a steps file": {"job", "steps", "validate", "/none/" + usageCanary + "/steps.json"},
+		"no steps file":               {"job", "steps", "validate", filepath.Join(filepath.Dir(file), usageCanary+"-2")},
+		"a wrong steps file":          {"job", "steps", "validate", file},
+		"a directory of dev":          {"dev", "--data-dir", "/dev/null/" + usageCanary},
+		"a file for dev":              {"dev", "--data-dir", file},
+		"a directory of dev reset":    {"dev", "reset", "--data-dir", "/dev/null/" + usageCanary},
+		"no directory of dev reset":   {"dev", "reset", "--data-dir", "/none/" + usageCanary},
+		"a file for dev reset":        {"dev", "reset", "--data-dir", file},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
