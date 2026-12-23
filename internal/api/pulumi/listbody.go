@@ -27,6 +27,8 @@ var (
 	errBodyBusy = errors.New("no body budget")
 	// errBodyBudget reports a body that never fits in the gate.
 	errBodyBudget = errors.New("the request needs more memory than --max-body-bytes-in-flight allows")
+	// errBodyTooLong reports a body with more bytes than its limit.
+	errBodyTooLong = errors.New("the body is too large")
 	// errListTooLong reports a list with more values than its limit.
 	errListTooLong = errors.New("the list has too many values")
 )
@@ -107,8 +109,6 @@ func (h *Handler) decodeBody(
 func (h *Handler) decodeCharged(
 	w http.ResponseWriter, r *http.Request, limit int64, lease *bodygate.Lease, decode func(*bodyDecoder) error,
 ) bool {
-	ctx := r.Context()
-
 	counted, release, ok := h.largeReader(w, r, limit)
 	if !ok {
 		return false
@@ -120,40 +120,55 @@ func (h *Handler) decodeCharged(
 	d := &bodyDecoder{json: json.NewDecoder(&budgetReader{r: counted, budget: budget}), budget: budget}
 
 	err := decode(d)
-	if err == nil && counted.n <= limit {
+	if counted.n > limit || isMaxBytes(err) {
+		err = errBodyTooLong
+	}
+
+	if err == nil {
 		// The whole body must be one JSON value, as Unmarshal requires.
 		var extra json.RawMessage
 		if extraErr := d.json.Decode(&extra); !errors.Is(extraErr, io.EOF) {
 			err = fmt.Errorf("%w: more than one value", errInvalidBody)
 		}
+
+		// Spaces after the value count too.
+		if counted.n > limit {
+			err = errBodyTooLong
+		}
 	}
 
-	if err == nil && counted.n <= limit {
+	if err == nil {
 		return true
 	}
 
+	// The client decides how long the rest of its body takes, so the reservation
+	// ends first.
+	lease.Release()
+	h.refuseBody(w, r, limit, err)
+
+	return false
+}
+
+// refuseBody writes the answer for a body that decodeCharged does not accept.
+func (h *Handler) refuseBody(w http.ResponseWriter, r *http.Request, limit int64, err error) {
 	// A client that still sends when the answer comes can get a reset connection
 	// and not the answer. So read the rest of the body, at most limit bytes, and
-	// keep none of it. Free the reservation first: the client decides how long
-	// this takes.
-	lease.Release()
-
-	if counted.n <= limit && !isMaxBytes(err) {
+	// keep none of it.
+	if !errors.Is(err, errBodyTooLong) {
+		//nolint:errcheck // The answer is a refusal in each case, and a client that is gone reads none.
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, limit))
 	}
 
 	switch {
-	case counted.n > limit, isMaxBytes(err):
+	case errors.Is(err, errBodyTooLong):
 		h.writeTooLarge(w, r, limit)
 	case errors.Is(err, errBodyBusy):
 		h.writeBusy(w, r)
 	case errors.Is(err, errListTooLong), errors.Is(err, errBodyBudget):
-		h.writeError(ctx, w, err)
+		h.writeError(r.Context(), w, err)
 	default:
-		h.writeInvalidBody(ctx, w)
+		h.writeInvalidBody(r.Context(), w)
 	}
-
-	return false
 }
 
 // field reads the object of the body and runs read on the value of the field

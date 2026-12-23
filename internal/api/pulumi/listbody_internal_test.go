@@ -42,8 +42,8 @@ func listHandler(t *testing.T, gate int64) *Handler {
 	return h
 }
 
-func emptyValues(field string, n int) string {
-	return `{"` + field + `":[` + strings.TrimSuffix(strings.Repeat(`"",`, n), ",") + `]}`
+func emptyValues(n int) string {
+	return `{"values":[` + strings.TrimSuffix(strings.Repeat(`"",`, n), ",") + `]}`
 }
 
 func gzipped(t *testing.T, text string) []byte {
@@ -63,108 +63,158 @@ func gzipped(t *testing.T, text string) []byte {
 	return out.Bytes()
 }
 
+// batchBody is one body for the reader of a batch.
+type batchBody struct {
+	name string
+	body string
+	gzip bool
+	// gate is the size of the memory budget.
+	gate int64
+	want int
+	// n is the number of values that the reader gives.
+	n int
+}
+
+// batchBodyLimit is the most bytes of a body in the tests.
+const batchBodyLimit = 8 << 20
+
 // TestDecodeBodyBatch sends bodies straight to the reader of a batch.
 func TestDecodeBodyBatch(t *testing.T) {
 	t.Parallel()
 
 	const (
-		limit = 8 << 20
+		limit = batchBodyLimit
 		big   = 64 << 20
 	)
 
-	tests := []struct {
-		name string
-		body string
-		gzip bool
-		gate int64
-		want int
-		n    int
-	}{
-		{name: "two values", body: `{"values":["YQ==",""]}`, gate: big, want: http.StatusOK, n: 2},
-		{name: "another field is skipped", body: `{"x":{"y":[1]},"values":["YQ=="]}`, gate: big, want: http.StatusOK, n: 1},
-		{name: "empty list", body: `{"values":[]}`, gate: big, want: http.StatusOK},
+	for _, tt := range []batchBody{
 		{
-			name: "limit of the count", body: emptyValues("values", secret.MaxBatchValues), gate: big, want: http.StatusOK,
-			n: secret.MaxBatchValues,
+			name: "two values", gzip: false, gate: big, want: http.StatusOK, n: 2,
+			body: `{"values":["YQ==",""]}`,
 		},
 		{
-			name: "one value above the count", body: emptyValues("values", secret.MaxBatchValues+1), gate: big,
-			want: http.StatusRequestEntityTooLarge,
+			name: "another field is skipped", gzip: false, gate: big, want: http.StatusOK, n: 1,
+			body: `{"x":{"y":[1]},"values":["YQ=="]}`,
 		},
 		{
-			name: "small body that needs more memory than is free", body: emptyValues("values", 50_000), gate: 4 << 20,
-			want: http.StatusRequestEntityTooLarge,
+			name: "empty list", gzip: false, gate: big, want: http.StatusOK, n: 0,
+			body: `{"values":[]}`,
 		},
 		{
-			name: "compressed body above the budget", body: `{"values":["` + strings.Repeat("AAAA", 1<<20) + `"]}`,
-			gzip: true, gate: 2 << 20, want: http.StatusRequestEntityTooLarge,
+			name: "limit of the count", gzip: false, gate: big, want: http.StatusOK, n: secret.MaxBatchValues,
+			body: emptyValues(secret.MaxBatchValues),
 		},
 		{
-			name: "body above its limit", body: `{"values":["` + strings.Repeat("AAAA", 3<<20) + `"]}`, gzip: true,
-			gate: big, want: http.StatusRequestEntityTooLarge,
+			name: "one value above the count", gzip: false, gate: big, want: http.StatusRequestEntityTooLarge, n: 0,
+			body: emptyValues(secret.MaxBatchValues + 1),
 		},
 		{
-			name: "spaces after the value above the limit", gzip: true, gate: big, want: http.StatusRequestEntityTooLarge,
+			name: "small body that needs more memory than is free", gzip: false, gate: 4 << 20, want: http.StatusRequestEntityTooLarge, n: 0,
+			body: emptyValues(50_000),
+		},
+		{
+			name: "compressed body above the budget", gzip: true, gate: 2 << 20, want: http.StatusRequestEntityTooLarge, n: 0,
+			body: `{"values":["` + strings.Repeat("AAAA", 1<<20) + `"]}`,
+		},
+		{
+			name: "body above its limit", gzip: true, gate: big, want: http.StatusRequestEntityTooLarge, n: 0,
+			body: `{"values":["` + strings.Repeat("AAAA", 3<<20) + `"]}`,
+		},
+		{
+			name: "spaces after the value above the limit", gzip: true, gate: big, want: http.StatusRequestEntityTooLarge, n: 0,
 			body: `{"values":[]}` + strings.Repeat(" ", limit+1-len(`{"values":[]}`)),
 		},
-		{name: "null", body: `{"values":null}`, gate: big, want: http.StatusBadRequest},
-		{name: "field that is missing", body: `{}`, gate: big, want: http.StatusBadRequest},
-		{name: "field twice", body: `{"values":["YQ=="],"values":[]}`, gate: big, want: http.StatusBadRequest},
-		{name: "no object", body: `["YQ=="]`, gate: big, want: http.StatusBadRequest},
-		{name: "no list", body: `{"values":{"a":1}}`, gate: big, want: http.StatusBadRequest},
-		{name: "no base64", body: `{"values":["%"]}`, gate: big, want: http.StatusBadRequest},
-		{name: "cut body", body: `{"values":["YQ==",`, gate: big, want: http.StatusBadRequest},
-		{name: "list that does not end", body: `{"values":["YQ=="`, gate: big, want: http.StatusBadRequest},
-		{name: "second document", body: `{"values":[]}{}`, gate: big, want: http.StatusBadRequest},
-		{name: "empty body", body: ``, gate: big, want: http.StatusBadRequest},
-	}
-
-	for _, tt := range tests {
+		{
+			name: "plain body above its limit", gzip: false, gate: big, want: http.StatusRequestEntityTooLarge, n: 0,
+			body: `{"values":["` + strings.Repeat("AAAA", 3<<20) + `"]}`,
+		},
+		{
+			name: "null", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":null}`,
+		},
+		{
+			name: "field that is missing", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{}`,
+		},
+		{
+			name: "field twice", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":["YQ=="],"values":[]}`,
+		},
+		{
+			name: "no object", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `["YQ=="]`,
+		},
+		{
+			name: "no list", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":{"a":1}}`,
+		},
+		{
+			name: "no base64", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":["%"]}`,
+		},
+		{
+			name: "cut body", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":["YQ==",`,
+		},
+		{
+			name: "list that does not end", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":["YQ=="`,
+		},
+		{
+			name: "second document", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: `{"values":[]}{}`,
+		},
+		{
+			name: "empty body", gzip: false, gate: big, want: http.StatusBadRequest, n: 0,
+			body: ``,
+		},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			h, w := listHandler(t, tt.gate), httptest.NewRecorder()
-			body := []byte(tt.body)
-
-			if tt.gzip {
-				body = gzipped(t, tt.body)
-			}
-
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(body))
-			if tt.gzip {
-				r.Header.Set("Content-Encoding", "gzip")
-			}
-
-			var values [][]byte
-
-			release, ok := h.decodeBody(w, r, limit, func(d *bodyDecoder) error {
-				var err error
-
-				values, err = decodeBatch("values")(d)
-
-				return err
-			})
-
-			if ok != (tt.want == http.StatusOK) || w.Code != tt.want {
-				t.Fatalf("ok = %v, status %d, want %d: %s", ok, w.Code, tt.want, w.Body)
-			}
-
-			if ok {
-				if len(values) != tt.n {
-					t.Errorf("values = %d, want %d", len(values), tt.n)
-				}
-
-				if held, least := h.gate.InFlight(), int64(tt.n*listValueCost); held < least {
-					t.Errorf("reserved %d bytes for %d values, want at least %d", held, tt.n, least)
-				}
-
-				release()
-			}
-
-			if held := h.gate.InFlight(); held != 0 {
-				t.Errorf("%d bytes stay reserved after the request", held)
-			}
+			tt.check(t)
 		})
+	}
+}
+
+func (b *batchBody) check(t *testing.T) {
+	t.Helper()
+
+	h, w := listHandler(t, b.gate), httptest.NewRecorder()
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(b.body))
+	if b.gzip {
+		r = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(gzipped(t, b.body)))
+		r.Header.Set("Content-Encoding", "gzip")
+	}
+
+	var values [][]byte
+
+	release, ok := h.decodeBody(w, r, batchBodyLimit, func(d *bodyDecoder) error {
+		var err error
+
+		values, err = decodeBatch("values")(d)
+
+		return err
+	})
+
+	if ok != (b.want == http.StatusOK) || w.Code != b.want {
+		t.Fatalf("ok = %v, status %d, want %d: %s", ok, w.Code, b.want, w.Body)
+	}
+
+	if ok {
+		if len(values) != b.n {
+			t.Errorf("values = %d, want %d", len(values), b.n)
+		}
+
+		if held, least := h.gate.InFlight(), int64(b.n*listValueCost); held < least {
+			t.Errorf("reserved %d bytes for %d values, want at least %d", held, b.n, least)
+		}
+
+		release()
+	}
+
+	if held := h.gate.InFlight(); held != 0 {
+		t.Errorf("%d bytes stay reserved after the request", held)
 	}
 }
 
@@ -223,7 +273,10 @@ func TestReadListStopsAtTheLimit(t *testing.T) {
 	}
 
 	budget := &bodyBudget{lease: lease, spent: 0}
-	body := &countedBody{r: strings.NewReader(strings.TrimSuffix("["+strings.Repeat(`"",`, 400*limit), ",") + "]"), n: 0}
+	body := &countedBody{
+		r: strings.NewReader(strings.TrimSuffix("["+strings.Repeat(`"",`, 400*limit), ",") + "]"),
+		n: 0,
+	}
 
 	_, err := readList[string](&bodyDecoder{json: json.NewDecoder(body), budget: budget}, limit)
 	if !errors.Is(err, errListTooLong) {
@@ -242,11 +295,12 @@ func TestRefusedListReachesTheClient(t *testing.T) {
 
 	h := listHandler(t, 64<<20)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if release, ok := h.decodeBody(w, r, 32<<20, func(d *bodyDecoder) error {
+		release, ok := h.decodeBody(w, r, 32<<20, func(d *bodyDecoder) error {
 			_, err := decodeBatch("values")(d)
 
 			return err
-		}); ok {
+		})
+		if ok {
 			release()
 		}
 	}))
@@ -257,11 +311,18 @@ func TestRefusedListReachesTheClient(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
 
 	// This client reads nothing before it sent the whole body.
-	body := emptyValues("values", 5_000_000)
-	if _, err := fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+	body := emptyValues(5_000_000)
+
+	request := fmt.Sprintf("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+
+	if _, err = io.WriteString(conn, request); err != nil {
 		t.Fatalf("send the body: %v", err)
 	}
 
@@ -270,12 +331,47 @@ func TestRefusedListReachesTheClient(t *testing.T) {
 		t.Fatalf("read the answer: %v", err)
 	}
 
-	if err := resp.Body.Close(); err != nil {
+	if err = resp.Body.Close(); err != nil {
 		t.Error(err)
 	}
 
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Errorf("status = %d, want 413", resp.StatusCode)
+	}
+}
+
+// lastRead runs end when the handler reads the end of the body.
+type lastRead struct {
+	r   io.Reader
+	end func()
+}
+
+func (l *lastRead) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		l.end()
+	}
+
+	return n, err //nolint:wrapcheck // The reader under test must see io.EOF unchanged.
+}
+
+// TestRefusedListHoldsNoBudget checks that a client that sends the rest of a refused
+// body slowly keeps no part of the budget.
+func TestRefusedListHoldsNoBudget(t *testing.T) {
+	t.Parallel()
+
+	h, w := listHandler(t, 64<<20), httptest.NewRecorder()
+	held := int64(-1)
+	body := &lastRead{r: strings.NewReader(emptyValues(1_000_000)), end: func() { held = h.gate.InFlight() }}
+
+	_, ok := h.decodeBody(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body), 8<<20,
+		func(d *bodyDecoder) error {
+			_, err := decodeBatch("values")(d)
+
+			return err
+		})
+	if ok || held != 0 {
+		t.Errorf("ok = %v, %d bytes reserved at the end of the body, want 0", ok, held)
 	}
 }
 
@@ -312,7 +408,7 @@ func TestDecodeBodyBusy(t *testing.T) {
 			}
 
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/",
-				strings.NewReader(emptyValues("values", 20_000)))
+				strings.NewReader(emptyValues(20_000)))
 
 			_, ok := h.decodeBody(w, r, 8<<20, func(d *bodyDecoder) error {
 				_, err := decodeBatch("values")(d)

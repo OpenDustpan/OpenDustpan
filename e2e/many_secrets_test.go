@@ -97,7 +97,11 @@ func runManySecrets(t *testing.T, cli e2e.Install, store e2e.Store) {
 		"name: "+e2e.Project+"\nruntime: yaml\nconfig:\n"+config.String()+"outputs:\n"+outputs.String())
 
 	env.Step(ctx, t, step("login", contains(env.URL), "login"))
-	env.Step(ctx, t, step("stack init", nil, "stack", "init", fmt.Sprintf("%s/%s/%s", e2e.Namespace, e2e.Project, stackName)))
+	env.Step(
+		ctx,
+		t,
+		step("stack init", nil, "stack", "init", fmt.Sprintf("%s/%s/%s", e2e.Namespace, e2e.Project, stackName)),
+	)
 	writeSecretConfig(ctx, t, env, plain)
 	env.Step(ctx, t, secretStep("read many config secrets", func(r e2e.Result) error {
 		var doc configSecretsDoc

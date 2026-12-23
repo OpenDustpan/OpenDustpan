@@ -57,11 +57,12 @@ type secretsCall struct {
 
 // serveSecrets serves one encrypt or decrypt route: it resolves the scope of
 // the stack in the path, streams the body into values, crypts them, and
-// answers. The gate bounds concurrent large bodies by the memory that they need;
-// the decoder streams gzip into values so only one copy is held. When auditDecrypt is set, the route
-// answers a secret value, so it writes one tool-operation entry with the
-// count of values before it answers: a failed append answers 500 with no
-// secret value. Encrypt routes pass nil: they answer no secret value.
+// answers. The gate bounds concurrent large bodies by the memory that they
+// need; the decoder streams gzip into values so only one copy is held. When
+// auditDecrypt is set, the route answers a secret value, so it writes one
+// tool-operation entry with the count of values before it answers: a failed
+// append answers 500 with no secret value. Encrypt routes pass nil: they
+// answer no secret value.
 func (h *Handler) serveSecrets(
 	w http.ResponseWriter, r *http.Request, op secretsCall, auditDecrypt func(count int) error,
 ) {
