@@ -54,12 +54,22 @@ func (d *Document) checkUnitOutputs(ns namespace.Name) error {
 			continue
 		}
 
-		if err := checkUnitBlock(ns, topProviders+"."+name, block); err != nil {
+		if err := checkUnitBlock(ns, topProviders+"."+blockName(name), block); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// blockName returns the name of a block for an error text. A name that is long
+// or that holds a character to escape is cut and quoted.
+func blockName(name string) string {
+	if echo := ident.Echo(name); echo != `"`+name+`"` {
+		return echo
+	}
+
+	return name
 }
 
 func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) error {
@@ -77,17 +87,17 @@ func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) error {
 
 	units, path := with[withUnits], path+"."+blockWith+"."+withUnits
 	if units == nil || units.Kind != yaml.MappingNode {
-		return fmt.Errorf("%w: %s must be a map of units", ErrInvalid, path)
+		return fmt.Errorf("%w: %s must be a map of stacks and workspaces", ErrInvalid, path)
 	}
 
 	if n := len(units.Content) / pairSize; n < 1 || n > maxBlockUnits {
-		return fmt.Errorf("%w: %s has %d units: give 1 to %d", ErrInvalid, path, n, maxBlockUnits)
+		return fmt.Errorf("%w: %s has %d stacks and workspaces: give 1 to %d", ErrInvalid, path, n, maxBlockUnits)
 	}
 
 	for i := 0; i < len(units.Content); i += pairSize {
 		key := units.Content[i].Value
 		if !unitKeyRe.MatchString(key) {
-			return fmt.Errorf("%w: %s: the key %q must have 1 to 64 letters, digits or _, and no digit at the start",
+			return fmt.Errorf("%w: %s: the key %s must have 1 to 64 letters, digits or _, and no digit at the start",
 				ErrInvalid, path, key)
 		}
 
@@ -148,11 +158,22 @@ func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) error {
 
 	obj, err := identity.ParseObject(text)
 	if err != nil || !obj.IsUnit() {
-		return fmt.Errorf("%w: %s: %q is not a unit: write <tool>:<namespace>/<name>", ErrInvalid, path, text)
+		return fmt.Errorf(
+			"%w: %s: %s is not a stack or a workspace: write <tool>:<namespace>/<name>",
+			ErrInvalid,
+			path,
+			text,
+		)
 	}
 
 	if obj.Namespace() != ns {
-		return fmt.Errorf("%w: %s: %q is not in the namespace %s of the profile", ErrInvalid, path, text, ns)
+		return fmt.Errorf(
+			"%w: %s: %s is not in the namespace %s of the profile",
+			ErrInvalid,
+			path,
+			text,
+			ns,
+		)
 	}
 
 	return nil
@@ -205,7 +226,7 @@ func onlyKeys(path string, n *yaml.Node, allowed ...string) (map[string]*yaml.No
 	for i := 0; i < len(n.Content); i += pairSize {
 		key := n.Content[i].Value
 		if !slices.Contains(allowed, key) {
-			return nil, fmt.Errorf("%w: %s: the key %q is not allowed in a block of %s: use only %s",
+			return nil, fmt.Errorf("%w: %s: the key %s is not allowed in a block of %s: use only %s",
 				ErrInvalid, path, key, useUnitOutputs, strings.Join(allowed, ", "))
 		}
 

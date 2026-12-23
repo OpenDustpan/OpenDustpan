@@ -82,8 +82,8 @@ func TestUnitOutputsInputs(t *testing.T) {
 			unitsOf(`"${ values.a }"`), "with.units must be a map",
 		},
 		"units is a list": {unitsOf("[" + goodRead + "]"), "with.units must be a map"},
-		"an empty map":    {unitsOf("{}"), "has 0 units"},
-		"too many units":  {unitsOf(manyUnits(21)), "has 21 units"},
+		"an empty map":    {unitsOf("{}"), "has 0 stacks"},
+		"too many units":  {unitsOf(manyUnits(21)), "has 21 stacks"},
 		"an empty key":    {unitsOf(`{ "": ` + goodRead + " }"), "the key"},
 		"a digit first":   {unitsOf("{ 1a: " + goodRead + " }"), "the key"},
 		"a dot in a key":  {unitsOf("{ a.b: " + goodRead + " }"), "the key"},
@@ -94,19 +94,36 @@ func TestUnitOutputsInputs(t *testing.T) {
 		"a long key":      {unitsOf("{ " + strings.Repeat("k", 65) + ": " + goodRead + " }"), "the key"},
 		"a unit as text":  {unitsOf("{ core: " + goodUnit + " }"), "units.core must be a map"},
 		"no unit":         {unitsOf("{ core: { outputs: [a] } }"), "core.unit must be text"},
-		"an empty unit":   {unitReadOf(`""`, "[a]"), "is not a unit"},
+		"an empty unit":   {unitReadOf(`""`, "[a]"), "is not a stack or a workspace"},
 		"a number":        {unitReadOf("7", "[a]"), "core.unit must be text"},
 		"a list of units": {unitReadOf("["+goodUnit+"]", "[a]"), "core.unit must be text"},
 		"an expression for the unit": {
 			unitReadOf(`"opentofu:acme/${ values.a }"`, "[a]"), "core.unit must be plain text",
 		},
-		"a namespace":       {unitReadOf("acme", "[a]"), "is not a unit"},
-		"a collection":      {unitReadOf("acme/network", "[a]"), "is not a unit"},
-		"the server":        {unitReadOf(`"*"`, "[a]"), "is not a unit"},
-		"no name":           {unitReadOf(`"opentofu:acme/"`, "[a]"), "is not a unit"},
-		"no tool":           {unitReadOf(`":acme/network"`, "[a]"), "is not a unit"},
+		"a namespace":       {unitReadOf("acme", "[a]"), "is not a stack or a workspace"},
+		"a collection":      {unitReadOf("acme/network", "[a]"), "is not a stack or a workspace"},
+		"the server":        {unitReadOf(`"*"`, "[a]"), "is not a stack or a workspace"},
+		"no name":           {unitReadOf(`"opentofu:acme/"`, "[a]"), "is not a stack or a workspace"},
+		"no tool":           {unitReadOf(`":acme/network"`, "[a]"), "is not a stack or a workspace"},
 		"another namespace": {unitReadOf(`"opentofu:other/network"`, "[a]"), "is not in the namespace acme"},
 		"another case":      {unitReadOf(`"opentofu:Acme/network"`, "[a]"), "core.unit"},
+
+		"a long text for the unit": {
+			unitReadOf(strings.Repeat("u", 1000), "[a]"), "(cut, 1000 characters) is not a stack",
+		},
+		"a long unit of another namespace": {
+			unitReadOf(`"opentofu:other/`+strings.Repeat("u", 200)+`"`, "[a]"), "(cut, 215 characters) is not in the",
+		},
+		"a long key of a unit": {
+			unitsOf("{ " + strings.Repeat("k", 1000) + ": " + goodRead + " }"), "(cut, 1000 characters) must have",
+		},
+		"a long key of the block": {
+			unitBlock(strings.Repeat("k", 1000) + ": a"), "(cut, 1000 characters) is not allowed",
+		},
+		"a line end in the name of the block": {
+			"schemaVersion: 1\nproviders:\n  \"a\\n\\u202e\": { use: outputs/opendustpan }\n",
+			`providers."a\n\u202e".with must be a map`,
+		},
 
 		"no outputs":                  {unitsOf("{ core: { unit: " + goodUnit + " } }"), "core.outputs must be a list"},
 		"outputs is text":             {unitReadOf(goodUnit, "vpc_id"), "core.outputs must be a list"},
