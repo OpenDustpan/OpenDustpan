@@ -143,6 +143,14 @@ check. A state version that names the lock, also a forced write, does not meet
 the check again. An `UNLOCK` of the HTTP backend by the holder of the lock ends
 its own lock and does not meet the check.
 
+A write with a job token is different. A phase that did not pass the apply
+decision can take the lock of its plan, but it cannot write state under that
+lock. The server reads the job when the job token writes a state version or
+declares one, also under a lock, and answers `403` with the code `gate.denied`.
+No gate runs again. A phase that passed the apply decision writes under its
+lock, also while a cancel of the job runs. The TFE-compatible API gives an
+upload URL for a declared version. The upload does not read the job again.
+
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
 the ID of its job instead. Only that token or that job writes a state version
@@ -229,6 +237,25 @@ job in its plan phase can create a preview or a dry run only. The start of an
 update with a job token meets the same check again, because another principal can
 have created the update. So a job token meets the gates two times, and the server
 writes a decision record for each.
+
+The lease of a Pulumi update that a job token started ends with the phase of
+the job. The start stores the claim of that phase in the update. Each later
+request with the lease (a renewal, a checkpoint, a journal batch, events and
+the end) needs the same claim: the job is not ended, it is still in that
+phase, no other runner took the phase, and the claim did not expire. Else the
+server answers `401` and changes nothing. It writes the log line `lease refused:
+job of update ended` and a `denied` audit entry with the job, the update and the
+kind of the request: `renewal`, `checkpoint`, `journal`, `events` or `end`. The
+server counts equal refusals in a short time in one entry. This rule holds for a
+preview too. The start itself answers `401`, with a `denied` audit entry, when
+the job has no live claim. A restore of a backup ends the lease too, because it
+starts a new failover version of the namespace.
+
+An `apply` whose lease ended this way may have changed resources that the state
+does not hold. The update keeps the stack locked, and the server never ends it on
+its own. Compare the resources with the state first. Then run `pulumi cancel` with
+your own token to release the stack. The lease of an update that a person started
+does not change.
 
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
