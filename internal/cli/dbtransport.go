@@ -45,6 +45,11 @@ const (
 			"password, and encode each other character that is not a letter or a digit in it too, for example / as %2F",
 	)
 
+	// ErrDatabaseQuery is a URL whose query does not parse.
+	ErrDatabaseQuery = ReasonError(
+		"a setting after the ? of the URL does not parse: write ; as %3B and % as %25",
+	)
+
 	errDatabaseDriver = ReasonError(
 		"the database driver refuses the URL: check each setting after the ?, for example " +
 			"sslmode and sslrootcert",
@@ -76,7 +81,12 @@ func CheckDatabaseURL(value string) error {
 		return nil
 	}
 
-	if err := pgtransport.CheckURL(value); err != nil {
+	err := pgtransport.CheckURL(value)
+	if errors.Is(err, pgtransport.ErrQuery) {
+		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseQuery, err)
+	}
+
+	if err != nil {
 		return ByFlag(databaseFlag).Refuse(SourceDefault, ErrDatabaseUnclear, err)
 	}
 

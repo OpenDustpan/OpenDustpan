@@ -2,7 +2,9 @@ package pgtransport_test
 
 import (
 	"errors"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,18 +35,11 @@ func unclearURLs() map[string]string {
 		"a space in the password":              rawURL("12 " + urlCanary),
 		"a line break in the password":         rawURL("12\r\n" + urlCanary),
 		"a % with no digits in the password":   rawURL("%zz" + urlCanary),
-		"a quote in the host":                  "postgres://db\"" + urlCanary + "/app",
 		"a text in the place of the port":      "postgres://db.example:" + urlCanary + "/app",
-		"a port of zero":                       "postgres://db.example:0/app?application_name=" + urlCanary,
-		"a port that is too large":             "postgres://db.example:65536/app?application_name=" + urlCanary,
-		"an empty host in a list":              "postgres://db.example,/app?application_name=" + urlCanary,
-		"a port with no host":                  "postgres://:5432/app?application_name=" + urlCanary,
 		"an open bracket":                      "postgres://[::1" + urlCanary + "/app",
 		"a text after the bracket":             "postgres://[::1]" + urlCanary + "/app",
 		"a name in brackets":                   "postgres://[" + urlCanary + "]/app",
-		"a query item with no value":           "postgres://db.example/app?" + urlCanary,
-		"a query item with no name":            "postgres://db.example/app?=" + urlCanary,
-		"a bad encoding in the query":          "postgres://db.example/app?application_name=%zz" + urlCanary,
+		"an @ in the query with no path":       "postgres://db.example?user=me@" + urlCanary,
 		"no scheme":                            urlCanary,
 	}
 }
@@ -73,6 +68,105 @@ func TestCheckURLRefusesAnUnclearURL(t *testing.T) {
 	}
 }
 
+// TestCheckURLNamesTheQuery proves that a query that does not parse gets the
+// reason of the query, with the correction, and no part of the URL.
+func TestCheckURLNamesTheQuery(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{
+		"postgres://db.example/app?application_name=a;b=" + urlCanary,
+		"postgres://db.example/app?application_name=%zz" + urlCanary,
+	} {
+		_, parseErr := pgtransport.ParseConfig(raw)
+
+		for _, err := range []error{pgtransport.CheckURL(raw), parseErr} {
+			if !errors.Is(err, pgtransport.ErrQuery) || !strings.Contains(err.Error(), "%3B") ||
+				strings.Contains(err.Error(), urlCanary) {
+				t.Errorf("err = %v, want ErrQuery with the fix and no part of the URL", err)
+			}
+		}
+	}
+}
+
+// TestCheckURLAcceptsOnlyOneReading joins parts of URLs in each order. For each
+// URL that CheckURL and the driver accept, the driver must read the user, the
+// password, the first host and the database as net/url does.
+func TestCheckURLAcceptsOnlyOneReading(t *testing.T) {
+	t.Parallel()
+
+	parts := []string{"a", "@", ":", "/", "?", "#", "=", "&", ";", "%40", "1", "b", ","}
+	accepted := 0
+
+	var walk func(text string, depth int)
+
+	walk = func(text string, depth int) {
+		if depth == 0 {
+			accepted += checkOneReading(t, "postgres://"+text)
+
+			return
+		}
+
+		for _, part := range parts {
+			walk(text+part, depth-1)
+		}
+	}
+
+	for depth := range 5 {
+		walk("a", depth)
+		walk("a:b", depth)
+	}
+
+	if accepted == 0 {
+		t.Error("the walk has no URL that both accept")
+	}
+}
+
+// checkOneReading compares the two readings of raw, and answers 1 when CheckURL
+// and the driver accept it.
+func checkOneReading(t *testing.T, raw string) int {
+	t.Helper()
+
+	cfg, err := pgtransport.ParseConfig(raw)
+	if err != nil {
+		return 0
+	}
+
+	// net/url does not know a list of hosts.
+	one, _, _ := strings.Cut(raw, ",")
+	if one != raw {
+		return 1
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Errorf("net/url does not parse %q: %v", raw, err)
+
+		return 1
+	}
+
+	password, _ := parsed.User.Password()
+	got, want := []string{cfg.ConnConfig.Password}, []string{password}
+
+	// The driver fills an empty part with its default.
+	if host := parsed.Hostname(); host != "" {
+		got, want = append(got, cfg.ConnConfig.Host), append(want, host)
+	}
+
+	if name := parsed.User.Username(); name != "" {
+		got, want = append(got, cfg.ConnConfig.User), append(want, name)
+	}
+
+	if name := strings.TrimPrefix(parsed.Path, "/"); name != "" {
+		got, want = append(got, cfg.ConnConfig.Database), append(want, name)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("the driver reads %q as %q, and net/url as %q", raw, got, want)
+	}
+
+	return 1
+}
+
 // TestCheckURLKeepsAClearURL proves that the rules accept each form that the
 // driver documents.
 func TestCheckURLKeepsAClearURL(t *testing.T) {
@@ -88,6 +182,15 @@ func TestCheckURLKeepsAClearURL(t *testing.T) {
 		"postgres://[::1]/app",
 		"postgres:///app?host=/var/run/postgresql",
 		"postgres://db.example/app?sslmode=verify-full&application_name=a%20b",
+		"postgres://db.example/app?user=me@corp.example",
+		"postgres://app@db.example?user=me@corp.example",
+		"postgres://db.example/app?application_name=a@b",
+		"postgres://db.example/app?application_name=a&",
+		"postgres://db.example:/app",
+		"postgres://:5432/app",
+		"postgres://db.example,/app",
+		"postgres://[fe80::1%25eth0]/app",
+		"postgres://dätenbank.example/app",
 	} {
 		if err := pgtransport.CheckURL(raw); err != nil {
 			t.Errorf("CheckURL refuses the clear URL %q: %v", raw, err)

@@ -3,8 +3,6 @@ package pgtransport
 import (
 	"errors"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -19,6 +17,13 @@ import (
 var ErrUnclear = errors.New(
 	"the user part, the host or the port of the database URL is not clear: encode @ as %40 in the password, " +
 		"and encode each other character that is not a letter or a digit in it too, for example / as %2F",
+)
+
+// ErrQuery reports a database URL whose query does not parse. The driver reads
+// a ; as a part of a value, and net/url refuses it, so the checks of the server
+// would not see each setting that the driver uses.
+var ErrQuery = errors.New(
+	"a setting after the ? of the database URL does not parse: write ; as %3B and % as %25",
 )
 
 // ErrDriver reports a database URL that the driver does not accept.
@@ -47,8 +52,8 @@ func (e *driverError) Error() string {
 func (e *driverError) Unwrap() []error { return []error{ErrDriver, e.cause} }
 
 // ParseConfig parses url with the parser of the driver. It fails with
-// ErrUnclear before the driver sees a URL whose parts are not clear, and with
-// ErrDriver when the driver refuses the URL. No error holds a part of the URL.
+// ErrUnclear or ErrQuery before the driver sees a URL that CheckURL refuses, and
+// with ErrDriver when the driver refuses the URL. No error holds a part of the URL.
 func ParseConfig(raw string) (*pgxpool.Config, error) {
 	if err := CheckURL(raw); err != nil {
 		return nil, err
@@ -62,103 +67,64 @@ func ParseConfig(raw string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-// CheckURL refuses a PostgreSQL URL with ErrUnclear when its parts are not
-// clear. It never repairs the URL, because each repair is a guess about the
-// password. The rules are:
+// CheckURL refuses a PostgreSQL URL that the driver and net/url read in
+// different ways, and one that net/url cannot parse. A part of a password can
+// then become the host, the port or a setting. It accepts every other form, also
+// one that the driver refuses later. It never repairs the URL, because each
+// repair is a guess about the password. The rules are:
 //
-//   - The URL has at most one @, and the @ stands before the path and the
-//     query. An @ in another place must have the form %40.
-//   - The URL has no #, no space and no control character.
-//   - Each host is a name, an IPv4 address or an IPv6 address in brackets,
-//     and each port is a number from 1 to 65535.
-//   - Each item of the query is <name>=<value>.
+//   - The URL has no #, no space and no control character. net/url starts the
+//     fragment at a #, and the driver does not. The driver drops a space at the
+//     end of a part.
+//   - The login has at most one @. net/url ends it at the last @, and the driver
+//     at the first one.
+//   - A ? before the first / has no @ between the two. The driver ends the login
+//     there, and net/url starts the query at the ?.
+//   - The path has no @. Both read such a URL in the same way, but the common
+//     cause is a / in the password: the rest of the password then becomes the
+//     name of the database, which errors show.
+//   - net/url parses the login, each host with its port, the path and the query.
 func CheckURL(raw string) error {
 	_, rest, ok := strings.Cut(raw, "://")
 	if !ok || strings.ContainsFunc(rest, func(r rune) bool { return r == '#' || r <= ' ' || r == 0x7f }) {
 		return ErrUnclear
 	}
 
-	authority := rest
-	if end := strings.IndexAny(rest, "/?"); end >= 0 {
-		authority = rest[:end]
-	}
+	front, query, _ := strings.Cut(rest, "?")
+	authority, path, hasPath := strings.Cut(front, "/")
 
-	if strings.Count(rest, "@") != strings.Count(authority, "@") || strings.Count(authority, "@") > 1 {
+	if strings.Count(authority, "@") > 1 || strings.Contains(path, "@") ||
+		!hasPath && loginInQuery(authority, query) || !hostsParse(authority, path) {
 		return ErrUnclear
 	}
 
-	at := strings.Index(authority, "@") + 1
-	user, hosts := authority[:at], authority[at:]
-
-	// A URL with no host names it in the query, for example a Unix socket.
-	if hosts != "" &&
-		slices.ContainsFunc(strings.Split(hosts, ","), func(host string) bool { return !clearHost(host) }) {
-		return ErrUnclear
-	}
-
-	// The parser refuses a % with no two hex digits after it, and a character
-	// that the user part cannot hold. Its error shows a part of the URL, so
-	// the refusal does not wrap it. The hosts are checked above, and the
-	// parser does not know a list of hosts, so it gets one fixed host.
-	parsed, err := url.Parse("postgres://" + user + "host" + rest[len(authority):])
-	if err != nil || !clearQuery(parsed.RawQuery) {
-		return ErrUnclear
+	if _, err := url.ParseQuery(query); err != nil {
+		return ErrQuery
 	}
 
 	return nil
 }
 
-// clearHost reports whether text is a host with an optional port.
-func clearHost(text string) bool {
-	host, port, hasPort := strings.Cut(text, ":")
+// loginInQuery reports whether the driver ends the login in the query of a URL
+// with no path. It looks for the @ up to the first /, also in the query, when
+// the login did not end before.
+func loginInQuery(authority, query string) bool {
+	beforeSlash, _, _ := strings.Cut(query, "/")
 
-	if inside, isIPv6 := strings.CutPrefix(text, "["); isIPv6 {
-		var rest string
-
-		var closed bool
-
-		host, rest, closed = strings.Cut(inside, "]")
-		if !closed || strings.Trim(host, "0123456789abcdefABCDEF:.") != "" {
-			return false
-		}
-
-		port, hasPort = strings.CutPrefix(rest, ":")
-		if rest != "" && !hasPort {
-			return false
-		}
-	} else if strings.ContainsFunc(host, func(r rune) bool { return !hostRune(r) }) {
-		return false
-	}
-
-	return host != "" && (!hasPort || clearPort(port))
+	return !strings.Contains(authority, "@") && strings.Contains(beforeSlash, "@")
 }
 
-// clearPort reports whether text is a number from 1 to 65535.
-func clearPort(text string) bool {
-	n, err := strconv.ParseUint(text, 10, 16)
+// hostsParse reports whether net/url parses the login and the path with each
+// host of the list. net/url does not know a list of hosts, so it gets each host
+// alone. Its error shows a part of the URL, so no caller gets it.
+func hostsParse(authority, path string) bool {
+	at := strings.Index(authority, "@") + 1
 
-	return err == nil && n > 0
-}
-
-// hostRune reports whether r can stand in a host name or an IPv4 address.
-func hostRune(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_'
-}
-
-// clearQuery reports whether each item of the query has a name and a value,
-// and the encoding of each is valid.
-func clearQuery(raw string) bool {
-	if raw == "" {
-		return true
-	}
-
-	for item := range strings.SplitSeq(raw, "&") {
-		if name, _, ok := strings.Cut(item, "="); !ok || name == "" {
+	for host := range strings.SplitSeq(authority[at:], ",") {
+		if _, err := url.Parse("postgres://" + authority[:at] + host + "/" + path); err != nil {
 			return false
 		}
 	}
 
-	_, err := url.ParseQuery(raw)
-
-	return err == nil
+	return true
 }

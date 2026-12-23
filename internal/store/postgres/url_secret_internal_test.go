@@ -20,7 +20,7 @@ func TestPoolConfigHidesTheURL(t *testing.T) {
 		want error
 	}{
 		"an unclear URL": {
-			"postgres://db.example/app?application_name=x@" + canary, pgtransport.ErrUnclear,
+			"postgres://db.example/app/x@" + canary, pgtransport.ErrUnclear,
 		},
 		"a wrong timeout":   {"postgres://db.example/app?connect_timeout=5=" + canary, ErrFailoverSetting},
 		"a wrong duration":  {"postgres://db.example/app?pool_max_conn_lifetime=" + canary, ErrFailoverSetting},
