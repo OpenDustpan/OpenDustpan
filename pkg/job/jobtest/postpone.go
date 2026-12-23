@@ -2,11 +2,13 @@ package jobtest
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -148,6 +150,67 @@ func testPostponeGate(t *testing.T, rh RecorderHarness) {
 				got.Reason,
 			)
 		}
+	}
+}
+
+// testManyGates refuses jobs whose push began, with gates that one reason cannot
+// name or that the audit log refuses. The refusal ends the job, so the job of
+// another unit behind it runs.
+func testManyGates(t *testing.T, rh RecorderHarness) {
+	t.Helper()
+
+	const longestID, many = 63, 200
+
+	long := gateAt(strings.Repeat("g", longestID), "state.write")
+	hugeScope, badScope := long, long
+	hugeScope.Scope = strings.Repeat("s", audit.MaxReasonLen)
+	badScope.Scope = "\x00"
+
+	h, units := rh.Harness, 0
+	f := setUp(t, h)
+
+	for i, gates := range [][]job.EnforcedGate{
+		{long, long}, slices.Repeat([]job.EnforcedGate{long}, many), {hugeScope}, {badScope},
+	} {
+		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
+		req := request(runnerOne, time.Minute, job.KindWriteBack)
+		first := deliverJob(t, h, f, unitName(units))
+
+		a, err := c.Claim(t.Context(), req)
+		if err != nil {
+			t.Fatalf("case %d: Claim = %v", i, err)
+		}
+
+		err = errors.Join(rh.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(&a)),
+			c.Postpone(t.Context(), a.Claim, time.Millisecond, job.WaitGitHostBudget))
+		if err != nil {
+			t.Fatalf("case %d: begin and postpone = %v", i, err)
+		}
+
+		pause(t, pollEvery)
+		guard.set(gates, nil)
+
+		_, err = c.Claim(t.Context(), req)
+
+		got := jobOf(t, h, first.ID)
+		if !errors.Is(err, durable.ErrNoWork) || got.State != job.StateFailed ||
+			audit.ValidateReason(got.Reason) != nil || !strings.HasPrefix(got.Reason, "the claim is refused: ") ||
+			!strings.Contains(got.Reason, job.TrailerJob+": "+string(first.ID)) {
+			t.Fatalf("case %d: Claim = %v, job = %s, reason %q; want failed by the gates with the trailer", i, err,
+				got.State, got.Reason)
+		}
+
+		guard.set(nil, nil)
+
+		next := deliverJob(t, h, f, unitName(units+1))
+
+		b, err := c.Claim(t.Context(), req)
+		if err != nil || b.Job.ID != next.ID {
+			t.Fatalf("case %d: next Claim = %s, %v; want job %s", i, b.Job.ID, err, next.ID)
+		}
+
+		units += 2
 	}
 }
 

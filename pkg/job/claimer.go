@@ -888,6 +888,8 @@ const (
 	// reasonGateCovers starts the reason of a claim that an enforced gate
 	// covers. The text of the GateError follows it.
 	reasonGateCovers = "the claim is refused: "
+	// maxNamedGates is the most gates that the reason of a refused claim names.
+	maxNamedGates = 10
 )
 
 // errGatesUnread is the error of a claim whose gates the guard cannot read. It
@@ -917,9 +919,6 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Delay: 0, Failure: noFailure()},
 		}, false, nil
 	}
-
-	// An earlier claim can have made the push before it gave the phase back.
-	reason = j.withPush(reason)
 
 	return phaseEnd{
 		event: EventPhaseFailed, reason: reason, delivery: nil, wait: WaitNone,
@@ -966,7 +965,7 @@ func logText(s string) string {
 // error that a later poll may not meet.
 func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, error) {
 	if c.gates == nil {
-		return reasonNoGateGuard, true, nil
+		return j.withPush(reasonNoGateGuard), true, nil
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)
@@ -981,10 +980,33 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 	}
 
 	if len(enforced) > 0 {
-		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true, nil
+		return gatesReason(enforced, j), true, nil
 	}
 
 	return "", false, nil
+}
+
+// gatesReason returns the reason of a claim of j that the gates refuse. It names
+// as many of them as fit in audit.MaxReasonLen characters, and counts the rest.
+// The end of the job commits together with its audit entry. So a reason that the
+// audit log refuses would keep the job in front of the queue. An earlier claim can
+// have made a push before it gave the phase back, and that text always stays.
+func gatesReason(gates []EnforcedGate, j *Job) string {
+	for n := min(len(gates), maxNamedGates); n > 0; n-- {
+		reason := reasonGateCovers + (&GateError{Gates: gates[:n]}).Error()
+		if n < len(gates) {
+			reason += fmt.Sprintf("; more gates that cover the unit: %d", len(gates)-n)
+		}
+
+		// Defense in depth: the gate service checks the ID and the scope of a gate.
+		// This check stays so that a stored gate with a different text cannot make
+		// the refusal fail.
+		if reason = j.withPush(reason); audit.ValidateReason(reason) == nil {
+			return reason
+		}
+	}
+
+	return j.withPush(fmt.Sprintf("%s%s: %d", reasonGateCovers, ErrGateEnforced, len(gates)))
 }
 
 // endUnrunnable ends the claimed operation op of the job j, which cannot take

@@ -186,6 +186,14 @@ func (r *run) needsLookup() bool {
 		r.claim.Claim.Token-int64(r.phase().Waits) > 1
 }
 
+// missesClaim reports whether the operation of a had a claim that the row of the job
+// does not have, for example after a restore. That claim can have made the commit.
+// A claim that the server gave back before the job changed counts too. The search
+// for the commit then clears the doubt.
+func missesClaim(a *job.Assignment) bool {
+	return a.Claim.Claim.Token > int64(a.Job.Phases[a.Claim.Phase].Claims)
+}
+
 func (r *run) phase() *job.Phase { return &r.job.Phases[r.claim.Phase] }
 
 // earlierReview returns the review request of the branch of the job, in every

@@ -253,6 +253,31 @@ func TestDeliverAfterARestore(t *testing.T) {
 	}
 }
 
+// TestDeliverUnknownAfterARestore cannot search for the push of a claim that the
+// restored row does not have. The job says that its commit can be on the branch.
+func TestDeliverUnknownAfterARestore(t *testing.T) {
+	t.Parallel()
+
+	for _, call := range []string{"Open", "FindCommit"} {
+		for _, lost := range []bool{false, true} {
+			w := newPush(t)
+			w.job.Phases[0].Claims, w.job.Phases[0].Waits, w.token = 1, 1, 1
+			w.fail[call] = []error{forge.ErrAuth}
+
+			if lost {
+				w.token++
+				w.mustFail(unknownPush)
+
+				continue
+			}
+
+			if err := w.runOnce(); err != nil || w.outcome == nil || strings.Contains(w.outcome.Message, unknownPush) {
+				t.Errorf("%s, no missing claim: RunOnce = %v, outcome = %+v; want no doubt", call, err, w.outcome)
+			}
+		}
+	}
+}
+
 // TestDeliverUntrustedBeforeAWait finds a commit that is not from the server and
 // then no budget. The security failure must not wait.
 func TestDeliverUntrustedBeforeAWait(t *testing.T) {

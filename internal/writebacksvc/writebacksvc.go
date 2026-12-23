@@ -319,7 +319,7 @@ func (s *Service) RunOnce(ctx context.Context) error {
 
 	r := &run{
 		s: s, job: &a.Job, claim: a.Claim, host: nil, change: nil, begun: false, canceled: false,
-		unrecorded: a.Job.Intent != nil, late: false,
+		unrecorded: a.Job.Intent != nil || missesClaim(&a), late: false,
 	}
 	r.late = r.inFlight()
 
