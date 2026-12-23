@@ -24,6 +24,26 @@ The server SHALL make a SCIM connection, its service principal, a grant of the r
 - **WHEN** a person deletes a sign-in provider that a connection names
 - **THEN** the answer is 409 and names the connection
 
+#### Scenario: Second connection for a provider
+- **WHEN** a person makes a connection for a provider that has one
+- **THEN** the answer is 409
+
+#### Scenario: Entra ID
+- **WHEN** a person makes a connection for a provider whose issuer is Microsoft Entra ID
+- **THEN** the answer is 400 and says that the provider is not supported yet
+
+#### Scenario: Missing provider
+- **WHEN** a provider of the configuration file is gone after a restart
+- **THEN** each SCIM route of its connection answers 503, and the API and an alert name the provider
+
+#### Scenario: Other credentials of the service principal
+- **WHEN** a person makes an access token or a grant for the service principal of a connection
+- **THEN** the answer is 409
+
+#### Scenario: Deleted connection
+- **WHEN** a person deletes a connection
+- **THEN** its tokens and its memberships end, and no person is disabled
+
 ### Requirement: A SCIM token works on one connection only
 
 The server SHALL accept on the SCIM routes only a live token of the kind `scim` of the connection in the path, whose principal holds the action of the route. No other route SHALL accept the kind. The IP allowlists SHALL apply.
@@ -35,6 +55,10 @@ The server SHALL accept on the SCIM routes only a live token of the kind `scim` 
 #### Scenario: Token on another API
 - **WHEN** a SCIM token calls a route outside its connection
 - **THEN** the answer is 401
+
+#### Scenario: Address that is not allowed
+- **WHEN** a request with a live token comes from an address outside the allowlist
+- **THEN** the server refuses it and writes an audit entry
 
 #### Scenario: Revoked grant
 - **WHEN** an administrator revoked the grant of the connection
@@ -51,6 +75,18 @@ A connection SHALL have at most two live tokens. A token SHALL live at most 365 
 #### Scenario: Life that is too long
 - **WHEN** a person asks for a token of 366 days
 - **THEN** the answer is 400
+
+### Requirement: A SCIM token ends with the right of its maker
+
+The server SHALL revoke a SCIM token when its maker loses the last act-as path to the service principal. The connection SHALL name the maker of each token. The server SHALL raise an alert when a connection loses its last live token.
+
+#### Scenario: SCIM terminates the maker
+- **WHEN** SCIM terminates the person who made the only live token
+- **THEN** the person is disabled, the next SCIM request answers 401, and an alert says that the sync stopped and how to make a token
+
+#### Scenario: Token of a second maker
+- **WHEN** another administrator made the second token before that termination
+- **THEN** the second token works
 
 ### Requirement: A token warns before it expires
 
@@ -71,6 +107,34 @@ The server SHALL pair a SCIM user with the principal whose subject is the ID of 
 #### Scenario: Person who signed in before
 - **WHEN** SCIM makes a user for a principal that exists
 - **THEN** the user is linked to the principal, and its source, grants and groups do not change
+
+#### Scenario: Recorded identity of an administrator
+- **WHEN** SCIM makes a user for a site administrator who signed in through the paired provider with exactly that subject
+- **THEN** the link applies at once, and a termination disables the administrator at once
+
+#### Scenario: Protected member who never signed in through the provider
+- **WHEN** SCIM makes a user for a member of a protected group whose principal has that subject and no recorded sign-in through the provider
+- **THEN** the link waits, no SCIM write reaches the principal, and a termination raises an alert and does not disable the member
+
+#### Scenario: Confirmed link
+- **WHEN** a person whose reach covers the protected group confirms the link
+- **THEN** the SCIM writes reach the principal, and a stored termination applies at once
+
+#### Scenario: Caller with less reach
+- **WHEN** a person whose reach does not cover the protected group confirms the link
+- **THEN** the answer is 403 and the link waits
+
+#### Scenario: Create of an inactive user
+- **WHEN** SCIM makes a user with `active: false`
+- **THEN** the person is disabled from the start
+
+#### Scenario: Deleted principal
+- **WHEN** an administrator deleted the principal of an inactive SCIM user, and the person signs in
+- **THEN** the sign-in is refused and makes no principal
+
+#### Scenario: Numbers of the pairing
+- **WHEN** a connection has 3 users and 1 of them signed in through the provider
+- **THEN** the connection shows 3 users, 1 with a sign-in and 2 without
 
 #### Scenario: User name of an administrator
 - **WHEN** SCIM makes a user with the `userName` of an administrator and another `externalId`
@@ -108,6 +172,30 @@ On `active: false` or `DELETE`, the server SHALL disable the person, end the con
 - **WHEN** SCIM terminates 200 persons and sends each request that got 429 again
 - **THEN** all 200 are disabled
 
+#### Scenario: Many terminations with no mapping
+- **WHEN** SCIM terminates 10 persons in 15 minutes and the connection has no mapping
+- **THEN** the server raises the removal alert
+
+#### Scenario: Last site administrator
+- **WHEN** SCIM terminates the last enabled site administrator
+- **THEN** the answer is 409, nothing changes, and the server writes an audit entry and raises an alert
+
+#### Scenario: Mass termination and break-glass
+- **WHEN** SCIM sends a termination for each person of the installation, break-glass accounts included
+- **THEN** each break-glass account and one site administrator stay enabled
+
+#### Scenario: Sign-in at the same time
+- **WHEN** a person signs in while SCIM terminates the person
+- **THEN** no session of the person works after the termination
+
+#### Scenario: Maintenance mode
+- **WHEN** SCIM terminates a person in maintenance mode
+- **THEN** the person is disabled, the journal has the termination, and the memberships end after the maintenance mode
+
+#### Scenario: Restore that replaces the access tables
+- **WHEN** a restore replaces the access tables
+- **THEN** each connection is suspended, and an alert asks for a full provisioning
+
 #### Scenario: Deleted user
 - **WHEN** SCIM reads a user after its `DELETE`
 - **THEN** the answer is 404, and the audit log still names the person
@@ -122,11 +210,11 @@ The setting `identity.revokeTokensOnRemoval` SHALL be off by default, and the AP
 
 ### Requirement: Only the connection that disabled a person enables the person
 
-The server SHALL enable a person on `active: true` only when the same connection disabled the person.
+The server SHALL store who disabled a person, with one record for each source. On `active: true`, it SHALL remove the record of the connection only, and SHALL enable the person only when no other record exists. An enable SHALL apply the SCIM groups of the person again.
 
 #### Scenario: Return of a person
 - **WHEN** a connection disabled a person and sends `active: true`
-- **THEN** the person is enabled
+- **THEN** the person is enabled, and joins the mapped groups that the provider still names
 
 #### Scenario: Disabled by an administrator
 - **WHEN** an administrator disabled the person, before or after a termination
@@ -150,7 +238,39 @@ The server SHALL store a SCIM group with an ID of its own. No grant SHALL name i
 
 #### Scenario: Protected group
 - **WHEN** SCIM adds a member to a SCIM group that maps to a protected group without trust
-- **THEN** SCIM stores the member, the person does not join the group, and the audit entry names the group and the rule
+- **THEN** the answer is 403 in the SCIM error form, nothing changes, and the audit entry and an alert name the group and the mapping
+
+#### Scenario: Mapping to a protected group
+- **WHEN** a person maps a SCIM group to a protected group without trust
+- **THEN** the answer is 409, and there is no mapping
+
+#### Scenario: Group that becomes protected later
+- **WHEN** a mapped group becomes protected
+- **THEN** the mapping shows `blocked`, and an alert names the group and the mapping
+
+#### Scenario: Add and removal in one request
+- **WHEN** a request adds one member and removes another in a SCIM group with a blocked mapping
+- **THEN** the answer is 403, nothing changes, and the alert names the removal that did not happen
+
+#### Scenario: Only removals with a blocked mapping
+- **WHEN** a request only removes members of a SCIM group with a blocked mapping
+- **THEN** the request works
+
+#### Scenario: Termination with a blocked mapping
+- **WHEN** SCIM terminates a member of a SCIM group with a blocked mapping
+- **THEN** the person is disabled at once
+
+#### Scenario: Member with less reach than the group
+- **WHEN** SCIM adds a member whose reach does not cover the delegation of the mapped group
+- **THEN** the person does not join the group, and the audit entry names the rule
+
+#### Scenario: Last mapping
+- **WHEN** a person deletes the last mapping of a connection
+- **THEN** the memberships that it gave end
+
+#### Scenario: Member of another connection
+- **WHEN** SCIM adds a user ID of another connection to a SCIM group
+- **THEN** the answer is 400 `invalidValue`, and nothing changes
 
 #### Scenario: Removal from a protected group
 - **WHEN** SCIM removes a member from a SCIM group that maps to a protected group
@@ -170,15 +290,27 @@ The server SHALL apply all operations of a `PATCH`, or none.
 
 ### Requirement: The server accepts a small part of SCIM
 
-The server SHALL accept filters of `eq` on `userName`, `externalId` and `displayName`, joined with `and`. It SHALL ignore the read-only attributes and SHALL refuse each other attribute that it does not keep. It SHALL accept operation names in any case and `active` as a boolean or as the text of one. `/ServiceProviderConfig` SHALL say what is not supported.
+The server SHALL accept filters of `eq` on `userName`, `externalId` and `displayName`, joined with `and`. It SHALL ignore each attribute of the core and enterprise schemas that it does not keep, and SHALL never store, log or audit its value. It SHALL refuse an attribute of no known schema. It SHALL accept operation names in any case and `active` as a boolean or as the text of one. `/ServiceProviderConfig` SHALL say what is not supported.
 
 #### Scenario: Hostile filter
 - **WHEN** a filter holds a quote inside a value, a line feed, `or` or another operator
 - **THEN** the answer is 400 `invalidFilter`, and no query runs with the text
 
 #### Scenario: Unknown attribute
-- **WHEN** a body holds an attribute that the server does not keep
+- **WHEN** a body holds an attribute of no known schema
 - **THEN** the answer is 400 `invalidValue` and names the attribute
+
+#### Scenario: Password in a create
+- **WHEN** a create holds `password` and `locale`
+- **THEN** the server makes the user, and no row, log line, audit entry or answer holds either value
+
+#### Scenario: Removal of named members
+- **WHEN** a `PATCH` has a `remove` of `members` with an array of one member
+- **THEN** only that member leaves the SCIM group
+
+#### Scenario: Code of an error
+- **WHEN** a SCIM route answers an error
+- **THEN** the body has the members of RFC 7644 and also `errorCode`
 
 #### Scenario: Text for active
 - **WHEN** a `PATCH` sets `active` to the text `"False"`

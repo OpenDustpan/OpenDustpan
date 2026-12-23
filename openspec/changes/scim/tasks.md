@@ -1,44 +1,53 @@
-SECURITY: this change is security code (ADR 250). Each layer of the design has its own hostile test, and each guard has a mutation test. Each part below is one pull request with its own security review.
+SECURITY: this change is security code (ADR 250). Each layer of the design has its own hostile test. Each guard has a test that fails when the guard is removed, and a test of its audit entry. Each part below is one pull request with its own security review. Each part carries its own API description, clients, error codes and docs text.
 
 ## 0. Confirm against the code first
 
 - [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main. Check: the pull request body lists the differences, or says that there are none.
 
-## 1. Connections and tokens
+## 1. The disable record and the applier
 
-- [ ] 1.1 Write the conformance suite of the connections in the NEW package `pkg/scim/scimtest`: create with its principal, grant, token, audit entry and alert in one transaction, the limit of two live tokens, and the delete. Check: `go test ./pkg/scim/...` does not compile on main.
-- [ ] 1.2 Add the types and the port to the NEW package `pkg/scim`, the tables to the baseline of each dialect, both adapters, and the rows of the backup. Check: `go test ./internal/store/... -run SCIM -timeout 60m`
-- [ ] 1.3 Add the token kind `scim`, the actions `scim:read` and `scim:write`, and the built-in role `scim-provisioner`. Each other route refuses the kind. Check: NEW test `TestSCIMTokenOnOtherRoutes`.
-- [ ] 1.4 Add the management routes with their actions, fresh steps and error codes. Check: NEW test `TestSCIMConnectionRoutes`.
-- [ ] 1.5 Refuse the delete of a sign-in provider that a connection names. Check: NEW test `TestDeleteProviderOfSCIMConnection`.
+- [ ] 1.1 Write the conformance cases of the disable record: one row for each source, an enable that removes one row, an enable by an administrator, and a second disable by an administrator. Check: they fail on main.
+- [ ] 1.2 Add the table `principal_disables` to each dialect, with its backup rows, and write the row in each path that disables a principal (design decision 9). Check: `go test ./internal/store/... -run Disable -timeout 60m`
+- [ ] 1.3 Show who disabled a person in `GET /api/server/principals/{id}`. Check: NEW test `TestPrincipalShowsDisables`.
+- [ ] 1.4 Give the applier of the group values the transaction of its caller, and add the operation that ends each membership of a source. Check: the conformance suite of the applier, with no mapping and with a disabled person.
 
-## 2. The protocol and the read routes
+## 2. Connections and tokens
 
-- [ ] 2.1 Write the hostile tables of the filter, the path and the body. Check: NEW tests `TestFilterHostile` and `TestDecodeHostile`.
-- [ ] 2.2 Add the decode, the error form and the three discovery routes in the NEW package `internal/api/scim`. Check: NEW test `TestDiscovery`.
-- [ ] 2.3 Add the `GET` routes of users, with pages and filters. Check: NEW test `TestListUsers`.
-- [ ] 2.4 Add the request limit of a connection, and one audit entry for a series of refusals (like `internal/denylimit`). Check: NEW test `TestSCIMRequestLimit`.
+- [ ] 2.1 Write the conformance suite of the connections in the NEW package `pkg/scim/scimtest`: the create in one transaction, one connection for each provider, two live tokens, and the delete. Check: it does not compile on main.
+- [ ] 2.2 Add the types and the port to the NEW package `pkg/scim`, the tables to each dialect, both adapters, and the rows of the backup. Check: `go test ./internal/store/... -run SCIM -timeout 60m`
+- [ ] 2.3 Add the grant object kind of a connection to its parser, the access review and the reach rules. Add the actions `scim:read` and `scim:write` and the role `scim-provisioner`. Check: NEW test `TestSCIMConnectionGrant`.
+- [ ] 2.4 Add the token kind `scim`. Each other route refuses it, and the check of the maker covers it. Check: NEW tests `TestSCIMTokenOnOtherRoutes` and `TestSCIMTokenEndsWithItsMaker`.
+- [ ] 2.5 Refuse other tokens, grants and groups for the service principal of a connection. Check: NEW test `TestSCIMPrincipalIsReserved`.
+- [ ] 2.6 Add the management routes with their actions, fresh steps and error codes. Refuse Entra ID, and the delete of a provider that a connection names. Check: NEW tests `TestSCIMConnectionRoutes` and `TestDeleteProviderOfSCIMConnection`.
+- [ ] 2.7 Add the expiry warnings and the alert of a stopped sync. Check: NEW test `TestSCIMTokenExpiryWarning`, with a restart between two scans.
+- [ ] 2.8 Add the terms "SCIM connection" and "SCIM group" to `GLOSSARY.md`, and the code rules to their catalog. Check: `make docs-lint`
 
-## 3. User writes and terminations
+## 3. The protocol and the users
 
-- [ ] 3.1 Write the hostile table of the persons that SCIM cannot write. Check: NEW test `TestSCIMRefusesProtectedPersons`.
-- [ ] 3.2 Add create, replace and `PATCH` of a user, with the pairing. Check: NEW tests `TestPairing` and `TestPatchUserIsAtomic`.
-- [ ] 3.3 Add the termination and the enable. Check: NEW tests `TestTermination` and `TestEnableOnlyByTheSameConnection`.
-- [ ] 3.4 Add the setting `identity.revokeTokensOnRemoval`, and show its effective value. Check: NEW test `TestRevokeTokensOnRemoval`.
-- [ ] 3.5 Add the terminations to the journal of revocations. Check: the restore suite, with a termination after the backup.
+- [ ] 3.1 Record the requests of Okta as fixtures from its public documentation, with the date. Check: NEW test `TestProviderFixtures`.
+- [ ] 3.2 Write the hostile tables of the filter, the path and the body. Check: NEW tests `TestFilterHostile` and `TestDecodeHostile`.
+- [ ] 3.3 Add the decode, the error form with its code, and the three discovery routes in the NEW package `internal/api/scim`. Check: NEW test `TestDiscovery`.
+- [ ] 3.4 Add the request limit of a connection, and one audit entry for a series of refusals (like `internal/denylimit`). Check: NEW test `TestSCIMRequestLimit`.
+- [ ] 3.5 Write the hostile table of the persons that SCIM cannot write. Check: NEW test `TestSCIMRefusesProtectedPersons`.
+- [ ] 3.6 Add read, create, replace and `PATCH` of a user, with the pairing, the links and the pending links. Check: NEW tests `TestPairing`, `TestPendingLink` and `TestPatchUserIsAtomic`.
+- [ ] 3.7 Refuse the sign-in of a subject with an inactive SCIM user. Check: NEW test `TestSignInOfAnInactiveSCIMUser`.
 
 ## 4. Groups
 
-- [ ] 4.1 Add the SCIM groups and their members. Check: NEW test `TestPatchMembers`, with `remove` with no filter and 1001 members.
-- [ ] 4.2 Add the mapping routes, and apply a new mapping to the current members. Check: NEW test `TestSCIMGroupMapping`.
+- [ ] 4.1 Add the SCIM groups and their members. Check: NEW test `TestPatchMembers`, with a `remove` with and without an array, 1001 members and a member of another connection.
+- [ ] 4.2 Add the mapping routes, the refusal of a protected group, the state `blocked`, and the durable apply. Check: NEW tests `TestSCIMGroupMapping` and `TestSCIMBlockedMapping`.
 - [ ] 4.3 Call the applier in the transaction of the change, and the removal alert after it (#2895). Check: NEW test `TestSCIMRemovalsRaiseTheAlert`.
 
-## 5. Make it reachable
+## 5. Terminations
 
-- [ ] 5.1 Add the expiry warnings of a SCIM token. Check: NEW test `TestSCIMTokenExpiryWarning`, with a restart between two scans.
-- [ ] 5.2 Record the requests of Entra ID and Okta as fixtures from their public documentation, with the date. Check: NEW test `TestProviderFixtures`.
-- [ ] 5.3 Add the e2e step in the NEW file `e2e/scim_test.go`: a connection, a user, a group, a mapping, a sign-in of the same person, `pulumi up`, `tofu apply`, a termination and a 401 (#632). Check: `make e2e`.
-- [ ] 5.4 Write `docs/guides/scim.md`, and link it from `docs/guides/principals-and-groups.md`. Check: `make docs-lint` and the test of the docs commands.
-- [ ] 5.5 Regenerate the API description and the clients. Check: `make generate` and `make clients-generate` change nothing more.
-- [ ] 5.6 Do the usability check from the docs page alone. Check: the pull request body holds the transcript.
-- [ ] 5.7 Run the full check. Check: `make check` with zero findings. Confirmed by: CI
+- [ ] 5.1 Add the termination and the enable. Check: NEW tests `TestTermination`, `TestTerminationKeepsTheLastAdministrator`, `TestMassTerminationKeepsBreakGlass` and `TestEnableOnlyByTheSameConnection`.
+- [ ] 5.2 Count each termination for the removal alert, also with no mapping. Check: NEW test `TestTerminationsRaiseTheAlert`.
+- [ ] 5.3 Add the setting `identity.revokeTokensOnRemoval`, for SCIM and for a directory that reports a disabled person. Show its effective value. Check: NEW test `TestRevokeTokensOnRemoval`.
+- [ ] 5.4 Add the terminations to the journal of the maintenance mode, and suspend the connections after a restore that replaces the access tables. Check: the restore suite, with a termination after the backup.
+
+## 6. Make it reachable
+
+- [ ] 6.1 Add the e2e step in the NEW file `e2e/scim_test.go`: a connection, a user, a group, a mapping, a sign-in of the same person, `pulumi up`, `tofu apply`, a termination and a 401 (#632). Check: `make e2e`
+- [ ] 6.2 Complete `docs/guides/scim.md`: the check of the pairing, "not verified" for Okta until a real test, Entra ID, the second maker, and the restore. Link it from `docs/guides/principals-and-groups.md`. Check: `make docs-lint` and the test of the docs commands.
+- [ ] 6.3 Do the usability check from the docs page alone. Check: the pull request body holds the transcript.
+- [ ] 6.4 Run the full check. Check: `make check` with zero findings. Confirmed by: CI
