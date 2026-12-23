@@ -173,7 +173,10 @@ func NewJournalBatchRef(key string, sum []byte, size int64) (JournalBatchRef, er
 type JournalStore interface {
 	// PutJournalRow stores the row of one batch in the same transaction as
 	// checking that the update is still running under row.Lease; otherwise it
-	// returns ErrWrongUpdateState. It also checks the fence. The arrival number is
+	// returns ErrWrongUpdateState. It also checks the fence. For an update that a
+	// job started it makes the check of UpdateStore.CheckJobClaim on the stored
+	// update in that transaction, and returns ErrJobClaimEnded when the check
+	// fails, also for a retry. The arrival number is
 	// the next number of the update, given in that transaction. When every
 	// sequence ID of the row is stored with the same SHA-256, the batch is a retry:
 	// it returns retried true and writes nothing, whatever blob key the row names,
@@ -227,8 +230,12 @@ type JournalStore interface {
 // only caller. An ordinary save uses CheckpointStore.PutCheckpoint, which keeps the
 // journal.
 type BuiltCheckpointStore interface {
-	// PutBuiltCheckpoint runs every check of PutCheckpoint and then deletes the
+	// PutBuiltCheckpoint runs the checks of PutCheckpoint and then deletes the
 	// batch rows and sequence rows of the update, in the same fenced transaction.
+	// It does not check the job that started the update: the checkpoint holds
+	// only batches that PutJournalRow accepted while the claim of the job lived,
+	// so it gives the job no new write. A person can then cancel an update whose
+	// job ended, and the state keeps what the job wrote before its end.
 	// When a check fails, it deletes nothing. It returns the blob keys of the
 	// deleted rows. The caller removes those blobs after the commit with RemoveBlobs.
 	PutBuiltCheckpoint(ctx context.Context, cp Checkpoint, fence namespace.Fence) ([]blob.Key, error)
@@ -835,7 +842,7 @@ func refused(err error) bool {
 	return errors.Is(err, ErrWrongUpdateState) || errors.Is(err, ErrJournalConflict) ||
 		errors.Is(err, ErrJournalBatch) || errors.Is(err, namespace.ErrFenced) ||
 		errors.Is(err, ErrNotJournaled) || errors.Is(err, ErrJournalKey) ||
-		errors.Is(err, blob.ErrAttemptExpired)
+		errors.Is(err, blob.ErrAttemptExpired) || errors.Is(err, ErrJobClaimEnded)
 }
 
 // lowest returns the smallest sequence ID of a non-empty batch.
