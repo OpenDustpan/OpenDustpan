@@ -269,7 +269,8 @@ changes the switches, so a change without its entry does not happen.
   access token.
 - `changes`: `allowForcedWrites` and `allowUnlockedWrites`, each with its value
   before the change in `old` and its value after the change in `new`. The entry
-  holds both switches, also when only one changes.
+  holds both switches, also when only one changes. An entry from a console
+  session also has `sessionId`.
 
 A request that changes no switch writes no entry. A stack has no override
 switches.

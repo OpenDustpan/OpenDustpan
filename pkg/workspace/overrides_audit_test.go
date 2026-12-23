@@ -33,7 +33,9 @@ func TestSetOverridesRecordsTheChange(t *testing.T) {
 	given := switchEntry()
 	given.At = time.Time{}
 	given.ObjectID = ""
-	given.Changes = []audit.Change{{Key: "session-id", Old: nil, New: "ses-1", Layer: "", TakesEffect: ""}}
+	// The spare capacity lets an append write into the array of the caller.
+	given.Changes = append(make([]audit.Change, 0, 4),
+		audit.Change{Key: "session-id", Old: nil, New: "ses-1", Layer: "", TakesEffect: ""})
 
 	first, err := f.svc.SetOverrides(ctx, f.ws.ID, forcedOnly(), given)
 	if err != nil {
@@ -52,6 +54,10 @@ func TestSetOverridesRecordsTheChange(t *testing.T) {
 			again.Overrides,
 			first.Revision,
 		)
+	}
+
+	if spare := given.Changes[:2][1]; spare.Key != "" {
+		t.Errorf("the array of the caller holds %+v, want no change", spare)
 	}
 
 	entries := f.store.entriesWhere(func(audit.Entry) bool { return true })
