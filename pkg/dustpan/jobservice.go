@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/unitsettingssvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -54,11 +55,6 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job decider: %w", err)
 	}
 
-	executor, err := runner.NewExecutor(cfg.runners)
-	if err != nil {
-		return nil, fmt.Errorf("runner executor: %w", err)
-	}
-
 	log := cfg.logger
 	if log == nil {
 		log = slog.Default()
@@ -78,11 +74,16 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
+	planner, executors, err := newJobExecutors(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	readers := NewJobApprovalReaders(principalStoreOf(cfg))
 	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
 	svcCfg := job.ServiceConfig{
-		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
-		Executors: []job.Executor{executor}, Decider: decider,
+		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: planner,
+		Executors: executors, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
@@ -146,6 +147,26 @@ func (a approvalDispatch) run(id job.ID) error {
 	defer cancel()
 
 	return a.dispatch(ctx, id)
+}
+
+// newJobExecutors builds the executors of jobs, and the planner that picks one.
+func newJobExecutors(svc services, cfg *settings) (editPlanner, []job.Executor, error) {
+	planner, writeBack, err := newWriteBackPlanner(svc, cfg)
+	if err != nil {
+		return planner, nil, err
+	}
+
+	runners, err := runner.NewExecutor(cfg.runners)
+	if err != nil {
+		return planner, nil, fmt.Errorf("runner executor: %w", err)
+	}
+
+	executors := []job.Executor{runners}
+	if writeBack != nil {
+		executors = append(executors, writeBack)
+	}
+
+	return planner, executors, nil
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,
@@ -722,7 +743,7 @@ func (p settingsPlanner) effective(ctx context.Context, unit identity.Object, de
 	}
 
 	return unitsettings.Resolve(current, defaults, unitsettings.Context{
-		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: nil,
+		DefaultConnection: defaultConn, HasJobPool: true, DefaultFiles: unitsettingssvc.DefaultFiles(unit),
 	}), nil
 }
 
@@ -843,10 +864,10 @@ func checkPlanRequest(req *job.StartRequest) error {
 
 // startsOnRunner reports whether this server starts a job of op on a runner,
 // apart from a drift check. An apply and a destroy are not started yet: the
-// runner protocol does not store the plan of the plan phase or give it to the
-// apply phase, so such a job would plan again with no end. The steps of both
-// operations (applySteps, destroySteps) stay for the change that lifts this
-// refusal.
+// claim sweep can end the apply claim of a job between its phases, and no caller
+// can register one for the apply phase, so its session would not open.
+// The steps of both operations (applySteps, destroySteps) stay for the change
+// that lifts this refusal.
 func startsOnRunner(op job.Operation) bool {
 	return op == job.OperationPlan
 }
