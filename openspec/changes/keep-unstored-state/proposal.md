@@ -36,7 +36,7 @@ The user path:
 | --- | --- | --- |
 | The file is above the limit of a state upload. | `the state of the apply is lost: the file has <size> bytes, SHA-256 <hash>, and the limit is <limit>` | Examine the infrastructure, then import the resources. |
 | The upload of the file failed. | `the state of the apply is lost: the server did not accept the file` | The same. |
-| The job had an apply claim, or the workspace was released first. | `409` with the reason | Download the file and compare it by hand. |
+| The job had an apply claim for a part of the state, or the workspace was released first. | `409` with the reason | Download the file and compare it by hand. |
 
 ## What Changes
 
@@ -98,7 +98,7 @@ on main.
   gate `state.write`. It agrees: the store goes through that gate, with its own source.
 - ADR 302 decision 2 (owner): "The server merges each upload one resource instance at a time".
   It agrees: a kept file is a whole state, so the server refuses the store for a job
-  with an apply claim.
+  with an apply claim for a part of the state.
 - ADR 239 decision 4 (accepted): the release of a client-encrypted state "needs
   `unit:write-forced` and the effective forced-write switch". It agrees: the release does
   not change. The guide says that an administrator turns the switch on first.

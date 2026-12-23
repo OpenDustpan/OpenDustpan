@@ -99,7 +99,7 @@ kept file SHALL stay readable after it.
 ### Requirement: Store the kept file
 A person with `unit:write` and `unit:write-forced` SHALL be able to store the kept file as the
 next version, one time, after the job ended and while its hold stands. The hold SHALL stay. The
-server SHALL refuse the store for a job that had an apply claim. The store SHALL pass the gate and
+server SHALL refuse the store for a job that had an apply claim for a part of the state. The store SHALL pass the gate and
 the manual lock of a state write. The audit entry SHALL name the job, the version, the size and the
 SHA-256.
 
@@ -135,8 +135,8 @@ SHA-256.
 - **WHEN** a gate of the state write refuses the store, or the workspace has a manual lock
 - **THEN** the server changes nothing and writes a denied audit entry
 
-#### Scenario: Job with an apply claim
-- **WHEN** a person stores the file of a job that had an apply claim
+#### Scenario: Job with a claim of a part
+- **WHEN** a person stores the file of a job that had an apply claim for a part of the state
 - **THEN** the server answers 409, and the changes of the other jobs stay
 
 ### Requirement: Store a client-encrypted file

@@ -80,7 +80,8 @@ A person does two things, in this order. Each is one action with its own rights.
 
 A person who does not want the file does only step 2. The file stays readable after both.
 
-`store` works only in one state: the job ended, its hold stands, and the job had no apply claim.
+`store` works only in one state: the job ended, its hold stands, and the hold
+covers the whole workspace. An apply claim that covers the whole workspace gives such a hold too.
 In this state, only the job wrote to the workspace after the recorded start of the step. So the
 current version is the base of the file, and no check of the base is necessary to find it. The
 server still checks it (see "Layers").
@@ -98,13 +99,13 @@ other state write. The other checks:
 | The file has another lineage | `409`. A person compares it by hand. |
 | The content is the content of the current version, because only the answer to the last upload was lost | The server writes no version, and marks the file as stored in the current version. |
 | The file is client-encrypted | The server cannot change it. It stores the bytes as they are, only with the same lineage and a higher serial, or as the first version. |
-| The job had an apply claim | `409`. The file is a whole state, and the state can have changes of other jobs since the plan. A store would remove them. |
+| The job had an apply claim for a part of the state | `409`. The file is a whole state, and the state can have changes of other jobs since the plan. A store would remove them. |
 | The job did not end, the hold ended, or the person stored it before | `409`. |
 
 After the release, `store` answers `409`: another run can hold the lock then, and a new serial
 would make its upload fail. The person can still read the file and push it with OpenTofu.
 
-For a job with an apply claim, the person reads the file, imports the new resources by hand and
+For a job with such a claim, the person reads the file, imports the new resources by hand and
 then ends the hold (ADR 368 decision 4). A merge of the kept file by instance is not part of this
 change.
 
@@ -166,7 +167,7 @@ Each layer refuses alone.
 | A read or a store without the right | the route table; the service |
 | A store on the job of another workspace or namespace | the job lookup in the namespace; the condition of the SQL statement |
 | A `store` with a job token | the route table; the service |
-| A `store` over a newer version, after the hold ended, or for a job with an apply claim | the service; the condition of the SQL statement |
+| A `store` over a newer version, after the hold ended, or for a claim of a part | the service; the condition of the SQL statement |
 | A name or a text of the step in a log | the file name is a constant; the reasons are constants |
 
 ## Contract
@@ -199,7 +200,7 @@ The base is `/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`.
 
 Neither route has paging or an ETag. Error codes: 404 `job.not-found` of today, and the new
 codes 404 `unstored-state.none`, 409 `unstored-state.stored`, 409 `unstored-state.not-held` (the
-job runs, or the hold ended), 409 `unstored-state.claimed` (the job had an apply claim) and 409
+job runs, or the hold ended), 409 `unstored-state.claimed` (the job had an apply claim for a part of the state) and 409
 `unstored-state.not-next` (the lineage, the serial or the base does not fit). A gate and a manual
 lock answer as for a state write.
 
