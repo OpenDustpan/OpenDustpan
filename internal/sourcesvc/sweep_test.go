@@ -811,9 +811,16 @@ func TestSweepDeletesUnderLease(t *testing.T) {
 	w := newSweepWorld(t)
 	w.limit = time.Hour
 	w.put(t, w.snapshot.ID, "pack-1")
+
+	// Two leases from now is before the end of the run and after the end of the lease.
+	twice, cancel := context.WithTimeout(t.Context(), 2*blobguard.LeaseTTL)
+	defer cancel()
+
+	late, _ := twice.Deadline()
+
 	w.files = &broken{Store: w.files, prefix: "", remove: func(ctx context.Context) error {
-		if end, ok := ctx.Deadline(); !ok || time.Until(end) > blobguard.LeaseTTL {
-			t.Errorf("the delete ends at %s, want the end of the lease", end)
+		if end, ok := ctx.Deadline(); !ok || !end.Before(late) {
+			t.Errorf("the delete ends at %s, want the end of the lease, before %s", end, late)
 		}
 
 		return errBroken
