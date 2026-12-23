@@ -24,6 +24,7 @@ type watched struct {
 	*delivery
 
 	authz    error
+	opened   bool // the watch opened the connection
 	openErr  error
 	storeErr error
 	applied  []job.Change
@@ -44,7 +45,7 @@ func newWatched(t *testing.T) *watched {
 	d.open(jobBranch, mainRef)
 
 	return &watched{
-		delivery: d, authz: nil, openErr: nil, storeErr: nil, applied: nil, written: nil,
+		delivery: d, authz: nil, opened: false, openErr: nil, storeErr: nil, applied: nil, written: nil,
 	}
 }
 
@@ -101,6 +102,8 @@ func (w *watched) reviewsConfig() writebacksvc.ReviewsConfig {
 		Authorizer: s,
 		Principal:  p,
 		OpenHost: func(_ context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.ReviewHost, error) {
+			w.opened = true
+
 			if ns != "acme" || id != "con-1" || e.Subject != watcher || e.Namespace != "acme" {
 				w.t.Errorf("OpenHost got %s, %q, %+v", ns, id, e)
 			}
@@ -288,6 +291,10 @@ func TestReviewReadFails(t *testing.T) {
 
 			if err := w.watch(watchKey); !errors.Is(err, tc.want) || len(w.applied) != 0 {
 				t.Errorf("watch = %v with the changes %+v; want %v and none", err, w.applied, tc.want)
+			}
+
+			if name == "no permission" && w.opened {
+				t.Error("the watch opened the connection with no permission")
 			}
 		})
 	}

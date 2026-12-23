@@ -62,6 +62,7 @@ func reconcileCases() []suiteCase {
 		{"the reconcile fails a queued job whose unit is gone", testReconcileUnitGone},
 		{"the reconcile expires the jobs past their queue, dispatch and state timeouts", testReconcileExpires},
 		{"the reconcile reads the review request of a job before it expires", testReconcileReviewed},
+		{"the reconcile reads no review request without its permission", testReconcileReviewDenied},
 		{"the reconcile expires nothing before a timeout", testReconcileNotYet},
 		{"the reconcile ends the orphans and no other job", testReconcileOrphans},
 		{"a second run of the reconcile changes nothing", testReconcileTwice},
@@ -797,6 +798,44 @@ func testReconcileReviewed(t *testing.T, h Harness) {
 	for i := range tests {
 		tests[i].unit = i
 		tests[i].run(t, h, f)
+	}
+}
+
+// deniedReads is an authorizer that denies each action.
+type deniedReads struct{ AllowAll }
+
+func (deniedReads) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return identity.ErrDenied
+}
+
+// testReconcileReviewDenied proves that a reconcile with no permission on the unit
+// makes no call to the Git host and does not change the job.
+func testReconcileReviewDenied(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryReviewRequest)
+
+	cfg := reconcilerConfigOf(t, h, h.Jobs, job.DefaultStateTimeout+time.Hour, freshstep.Guard{})
+	cfg.Authorizer = deniedReads{AllowAll{}}
+	cfg.Reviews = func(_ context.Context, j *job.Job) (job.Change, bool, error) {
+		t.Error("the reconcile read the review request with no permission")
+
+		return job.ReviewRejected(j, job.ReasonReviewClosed), true, nil
+	}
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	// The result of the run counts the denial. Only the job matters here.
+	if _, err = r.Reconcile(t.Context()); err != nil {
+		t.Logf("Reconcile = %v", err)
+	}
+
+	if got := jobOf(t, h, j.ID); got.State != job.StateAwaitingState {
+		t.Errorf("job = %s, want awaiting-state", got.State)
 	}
 }
 
