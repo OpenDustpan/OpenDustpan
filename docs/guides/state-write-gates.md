@@ -414,6 +414,11 @@ every service, or to every principal outside a group, also stops the housekeepin
 that needs the action. Each stopped run writes a `denied` entry in the audit log.
 To keep it going, let the limit name the principals or the actions that you mean.
 
+The server does not repeat the cleanup of a write-back job that a limit stopped.
+The branch and its review request stay, also when the limit no longer exists. The
+`cleanup` object of the job has the state `kept` and the reason. Close the review
+request and delete the branch on the Git host.
+
 A job keeps the limits of the person who started it: the server checks them again
 before it gives the job its token. A session of a break-glass account can start a
 job under a limit that matches the account. The job then gets no token, because
