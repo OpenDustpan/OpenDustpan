@@ -182,7 +182,19 @@ limits the starts that asked the Git host and made no job:
 
 A start that makes a job does not stay in the count. It counts only while it runs,
 so one caller can have at most 10 starts at the same time that ask the Git host. A
-start with no `connection` never counts.
+start with no `connection` never counts. A start that the server refuses after the
+question to the Git host stays in the count, for example a start that the limit
+`job.limit` refuses. A retry that gets the job of its `Idempotency-Key` after the
+question stays in the count too, because it made no job.
+
+The jobs API, the drift checks and the triggers share the two counts:
+
+- A caller at its limit gets 429 in every namespace.
+- A namespace at its limit gives 429 to each of its callers, also to one who made no
+  failed start. Three callers together can cause this. Starts in the other
+  namespaces continue.
+- A block ends at most 60 seconds after the starts that caused it. New failed
+  starts can cause it again.
 
 At a limit, the server does not ask the Git host. The answer is 429 with the code
 `job.source-limit`, and the header `Retry-After` has the time to wait. No setting

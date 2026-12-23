@@ -40,6 +40,14 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 - **WHEN** 10 starts of one caller in one minute asked the Git host and made no job, and the caller starts another one
 - **THEN** the answer is 429 `job.source-limit` with `Retry-After`, the server does not ask the Git host, one denied audit entry has the limit and the later refusals are counted, and a start of another caller in another namespace makes its job
 
+#### Scenario: One limit for each way to start
+- **WHEN** 10 starts of one caller through the jobs API asked the Git host and made no job, and the caller fires a trigger
+- **THEN** the answer is 429 `job.source-limit`, also for the other order and for the 30 starts of a namespace
+
+#### Scenario: Retries at the same time
+- **WHEN** some starts with one `Idempotency-Key` ask the Git host at the same time
+- **THEN** they give one job, and each start but the one that made the job counts as a start with no job
+
 #### Scenario: A retry after the branch moved
 - **WHEN** a client sends a start again with the same `Idempotency-Key` after a push to the branch
 - **THEN** the answer is the first job with its commit, and no second fetch exists
