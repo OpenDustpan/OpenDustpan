@@ -467,7 +467,7 @@ These records work again when a person or a job uses them:
 - **The registry.** A release that you revoked is published again, and a key that you deleted is trusted again.
 - **Redacted and deleted content.** Content that somebody redacted or destroyed after the backup can be readable again.
 - **Connections to a Git host.** A job can read the repositories of a deleted connection again.
-- **Profile revisions.** A person can use a retracted revision again.
+- **Profile revisions.** A person can use a retracted revision again. When it was the newest revision at the time of the backup, each open of the profile reads it.
 - **The proxy credential of a runner pool and the AI connection.** The old secret is back, and the new one is gone.
 
 Make a list of the changes after the backup before you start the restore, and make each change again after it. When a secret leaked, revoke it also at the service that accepts it. A restore cannot bring it back there.
