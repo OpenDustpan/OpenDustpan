@@ -449,7 +449,7 @@ func runBackupCheckCommand(t *testing.T, server, id string) (string, error) {
 func backupCheckBody(t *testing.T, id string, complete bool, checkErr string) string {
 	t.Helper()
 
-	body, err := json.Marshal(checkBackupAnswer{ExpiryCount: nil, ID: id, Complete: complete, Error: checkErr})
+	body, err := json.Marshal(checkBackupAnswer{ExpiryCount: nil, ID: id, Complete: complete, Error: checkErr, NotHeld: nil})
 	if err != nil {
 		t.Fatalf("encode backup check answer: %v", err)
 	}

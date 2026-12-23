@@ -73,11 +73,12 @@ func writeWorkspace(t *testing.T, c *servertest.Cluster, name string) {
 }
 
 // stateBlobs returns the keys of the sealed state blobs in the blob
-// directory of the cluster, relative to it, in order.
-func stateBlobs(t *testing.T, root *os.Root) []string {
+// directory of the cluster, relative to it, in order. It fails the test when
+// the directory does not hold want of them.
+func stateBlobs(t *testing.T, root *os.Root, want int) []string {
 	t.Helper()
 
-	var out []string
+	out := make([]string, 0, want)
 
 	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -92,6 +93,10 @@ func stateBlobs(t *testing.T, root *os.Root) []string {
 	})
 	if err != nil {
 		t.Fatalf("walk the blob directory: %v", err)
+	}
+
+	if len(out) != want {
+		t.Fatalf("state blobs = %v, want %d", out, want)
 	}
 
 	slices.Sort(out)
@@ -318,10 +323,7 @@ func newDamagedRig(t *testing.T) damagedRig {
 	}
 
 	root := openRoot(t, c.BlobDir())
-	blobs := stateBlobs(t, root)
-	if len(blobs) != n {
-		t.Fatalf("state blobs = %v, want %d", blobs, n)
-	}
+	blobs := stateBlobs(t, root, n)
 
 	return damagedRig{
 		c: c, root: root, target: openRoot(t, targetDir), backupID: backupID, victim: blobs[0],
@@ -448,7 +450,7 @@ func TestRestoreStopsWhenTooManyStateBlobsAreMissing(t *testing.T) {
 	t.Parallel()
 
 	r := newDamagedRig(t)
-	blobs := stateBlobs(t, r.root)
+	blobs := stateBlobs(t, r.root, 2)
 
 	for _, key := range blobs {
 		if err := r.root.Remove(key); err != nil {
@@ -565,7 +567,7 @@ func TestRestoreNamesMissingStateAtAStopForDamagedState(t *testing.T) {
 	t.Parallel()
 
 	r := newDamagedRig(t)
-	blobs := stateBlobs(t, r.root)
+	blobs := stateBlobs(t, r.root, 2)
 	good := map[string][]byte{blobs[0]: readFile(t, r.root, blobs[0]), blobs[1]: readFile(t, r.root, blobs[1])}
 
 	for _, tc := range []struct{ missing, damaged string }{
@@ -581,9 +583,8 @@ func TestRestoreNamesMissingStateAtAStopForDamagedState(t *testing.T) {
 		}
 
 		doc := runRestore(t, r.c, r.backupID)
-		if doc.State != string(backup.RestoreFailed) || doc.PreBackupFound == nil ||
-			len(doc.PreBackupFound.Files) != 2 {
-			t.Fatalf("restore = %q (%s) %+v, want failed with two files", doc.State, doc.Error, doc.PreBackupFound)
+		if doc.State != string(backup.RestoreFailed) {
+			t.Fatalf("restore = %q (%s), want failed", doc.State, doc.Error)
 		}
 
 		mustNameBoth(t, doc, tc.missing, tc.damaged)
@@ -600,6 +601,10 @@ func TestRestoreNamesMissingStateAtAStopForDamagedState(t *testing.T) {
 // damaged one, in the findings and in the error.
 func mustNameBoth(t *testing.T, doc restoreDoc, missing, damaged string) {
 	t.Helper()
+
+	if doc.PreBackupFound == nil || len(doc.PreBackupFound.Files) != 2 {
+		t.Fatalf("preBackupFound = %+v, want two files", doc.PreBackupFound)
+	}
 
 	first, second := doc.PreBackupFound.Files[0], doc.PreBackupFound.Files[1]
 	if first.Key != missing || second.Key != damaged {
@@ -621,10 +626,10 @@ func TestRestoreAfterACopyOfTheStateFromTheBackup(t *testing.T) {
 	t.Parallel()
 
 	r := newDamagedRig(t)
-	old := stateBlobs(t, r.root)
+	old := stateBlobs(t, r.root, 2)
 	writeWorkspace(t, r.c, "newer")
 
-	for _, key := range stateBlobs(t, r.root) {
+	for _, key := range stateBlobs(t, r.root, 3) {
 		if err := r.root.WriteFile(key, []byte("tampered"), 0o600); err != nil {
 			t.Fatalf("damage the live blob: %v", err)
 		}
@@ -633,7 +638,7 @@ func TestRestoreAfterACopyOfTheStateFromTheBackup(t *testing.T) {
 	doc := runRestore(t, r.c, r.backupID)
 	mustSayCopies(t, doc, old)
 
-	for i, key := range stateBlobs(t, r.root) {
+	for i, key := range stateBlobs(t, r.root, 3) {
 		if err := r.root.Rename(key, "moved-"+strconv.Itoa(i)); err != nil {
 			t.Fatalf("move the live blob away: %v", err)
 		}
