@@ -270,6 +270,7 @@ func newStartJournalFixture(t *testing.T) (*stack.Updates, stack.Ref) {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Tokens:             nil,
 		OnDeleteWait:       nil,
 		Logger:             nil,

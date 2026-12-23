@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -336,10 +337,10 @@ func (h *Handler) stateVersionDocument(
 			Size:               sv.Size,
 			ResourcesProcessed: true,
 			TerraformVersion:   "",
-			Holder:             sv.Holder,
+			Holder:             holdername.Name(r.Context(), sv.Holder, sv.Origin.Job),
 			Force:              sv.Force,
 			RestoredFrom:       sv.RestoredFrom.String(),
-			FenceBy:            sv.FenceBy,
+			FenceBy:            holdername.Name(r.Context(), sv.FenceBy, ""),
 			UnlockedWrite:      sv.UnlockedWrite,
 			ClientEncrypted:    encrypted,
 		},
@@ -481,6 +482,10 @@ func (h *Handler) restoreStateVersion(
 	ctx := r.Context()
 	from := workspace.StateVersionID(r.PathValue("state_version_id"))
 
+	if h.refuseJobRestore(w, r, p, obj) {
+		return
+	}
+
 	src, err := h.workspaces.ReadState(ctx, from)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -508,23 +513,7 @@ func (h *Handler) restoreStateVersion(
 		h.recordChangedRestore(r, p, obj, want.Current, err)
 		h.recordLockBindingRefusal(r, p, obj, err)
 
-		if errors.Is(err, workspace.ErrLockedByOther) {
-			holder := h.refusingHolder(ctx, src.Workspace, err)
-			if holder == "" {
-				h.writeClassError(ctx, w, errorClass{
-					status: http.StatusConflict, title: titleConflict, detail: err.Error(),
-					code: errcode.WorkspaceLocked, args: nil,
-				})
-
-				return
-			}
-
-			h.writeClassError(ctx, w, lockConflict(src.Workspace, holder))
-
-			return
-		}
-
-		h.writeError(ctx, w, err)
+		h.writeRestoreError(ctx, w, src.Workspace, err)
 
 		return
 	}
@@ -549,6 +538,38 @@ func (h *Handler) restoreStateVersion(
 		Data: doc,
 		Meta: restoreMeta{Message: restoreMessage},
 	})
+}
+
+// writeRestoreError answers the error of a restore of the workspace id. A lock of
+// another caller answers 409, with the holder as the caller of ctx may see it.
+func (h *Handler) writeRestoreError(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if errors.Is(err, workspace.ErrLockedByOther) {
+		h.writeHeldRestore(ctx, w, id, err)
+
+		return
+	}
+
+	h.writeError(ctx, w, err)
+}
+
+// refuseJobRestore answers 403 and writes the denied entry when p has any mark of a
+// job token. It reports whether it answered. A job writes the state that its own run
+// made, so no job makes an older version current, in any phase.
+//
+// Defense in depth: the workspace service refuses a job too. This check does not
+// rely on it, or on the rule of job tokens.
+func (h *Handler) refuseJobRestore(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) bool {
+	if !p.ClaimsJob() {
+		return false
+	}
+
+	err := fmt.Errorf("%w: a job restores no older state version", workspace.ErrJobWrite)
+	h.recordLockBindingRefusal(r, p, obj, err)
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // refuseRestoreLockOfOtherToken reads the workspace id and answers as
@@ -926,6 +947,27 @@ func (h *Handler) rollbackState(
 	return &gate.StateChange{
 		Current: string(rc.Current), Resources: rc.Resources, Removed: rc.Removed, Unavailable: "",
 	}, nil
+}
+
+// writeHeldRestore answers 409 for a restore that the lock of another principal
+// refuses with err. It names the holder as the caller of ctx may see it.
+func (h *Handler) writeHeldRestore(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
+	if name := h.refusingHolder(ctx, id, err); name != "" {
+		h.writeClassError(ctx, w, lockConflict(id, name))
+
+		return
+	}
+
+	// The text of the error can name a holder that no lock names, so only a caller
+	// that may see a holder gets it.
+	detail := workspace.ErrLockedByOther.Error()
+	if holdername.Shown(ctx) {
+		detail = err.Error()
+	}
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusConflict, title: titleConflict, detail: detail, code: errcode.WorkspaceLocked, args: nil,
+	})
 }
 
 // restoreVersion restores the version from, with the template want.Entry of

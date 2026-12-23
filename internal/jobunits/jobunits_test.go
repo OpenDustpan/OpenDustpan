@@ -136,6 +136,46 @@ func TestUnitOfJob(t *testing.T) {
 	}
 }
 
+// TestUnitOfJobReadsThePhase proves that the reader answers the phase of the
+// job on each read: a plan phase did not pass the apply decision, the apply
+// phase did, and a job with no phase did not.
+func TestUnitOfJobReadsThePhase(t *testing.T) {
+	t.Parallel()
+
+	var plan, apply job.Phase
+
+	plan.Kind, apply.Kind = job.PhasePlan, job.PhaseApply
+
+	for _, tc := range []struct {
+		name    string
+		phases  []job.Phase
+		current int
+		want    bool
+	}{
+		{"the plan phase", []job.Phase{plan, apply}, 0, false},
+		{"the apply phase", []job.Phase{plan, apply}, 1, true},
+		{"no phase", nil, 0, false},
+		{"a phase out of range", []job.Phase{plan, apply}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := worldJob("job-1", worldUnit(t, "acme", "unt-1"), job.StateRunning)
+			j.Phases, j.Current = tc.phases, tc.current
+
+			units, err := jobunits.New(&fakeJobs{Store: nil, jobs: map[job.ID]job.Job{j.ID: j}, err: nil})
+			if err != nil {
+				t.Fatalf("unit reader: %v", err)
+			}
+
+			got, err := units.UnitOfJob(t.Context(), string(j.ID))
+			if err != nil || got.PassedApply() != tc.want {
+				t.Fatalf("UnitOfJob = passed apply %t, %v, want %t", got.PassedApply(), err, tc.want)
+			}
+		})
+	}
+}
+
 // checkUnitCase proves one case of the table of the reader.
 func checkUnitCase(t *testing.T, tc unitCase) {
 	t.Helper()
@@ -190,5 +230,45 @@ func TestNewRefusesAReaderWithoutAStore(t *testing.T) {
 
 	if _, err := jobunits.New(nil); !errors.Is(err, jobunits.ErrMissingStore) {
 		t.Fatalf("unit reader without a store = %v, want ErrMissingStore", err)
+	}
+}
+
+// TestCanceling proves that only a canceling job reads as canceling, that an unknown
+// job is ErrJobNotFound, and that a store fault is another error.
+func TestCanceling(t *testing.T) {
+	t.Parallel()
+
+	unit := worldUnit(t, "acme", "unt-live")
+	jobs := map[job.ID]job.Job{}
+
+	for _, state := range job.States() {
+		id := job.ID("job-" + string(state))
+		jobs[id] = worldJob(id, unit, state)
+	}
+
+	units, err := jobunits.New(&fakeJobs{Store: nil, jobs: jobs, err: nil})
+	if err != nil {
+		t.Fatalf("unit reader: %v", err)
+	}
+
+	for id := range jobs {
+		got, readErr := units.Canceling(t.Context(), string(id))
+		if want := jobs[id].State == job.StateCanceling; readErr != nil || got != want {
+			t.Errorf("Canceling(%s) = %v, %v, want %v", id, got, readErr, want)
+		}
+	}
+
+	if _, err = units.Canceling(t.Context(), "job-missing"); !errors.Is(err, identity.ErrJobNotFound) {
+		t.Errorf("Canceling of an unknown job = %v, want ErrJobNotFound", err)
+	}
+
+	down, err := jobunits.New(&fakeJobs{Store: nil, jobs: nil, err: errStoreDown})
+	if err != nil {
+		t.Fatalf("unit reader: %v", err)
+	}
+
+	if _, err = down.Canceling(t.Context(), "job-live"); !errors.Is(err, errStoreDown) ||
+		errors.Is(err, identity.ErrJobNotFound) {
+		t.Errorf("Canceling with a store that fails = %v, want its error", err)
 	}
 }

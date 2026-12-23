@@ -457,7 +457,7 @@ func TestPreferencesNeedTheRightCaller(t *testing.T) {
 		{name: "no credential", token: "", want: http.StatusUnauthorized, code: ""},
 		{name: "an unknown token", token: "nope", want: http.StatusUnauthorized, code: ""},
 		{name: "a service principal", token: tokenService, want: http.StatusForbidden, code: person},
-		{name: "a job token", token: tokenJob, want: http.StatusForbidden, code: person},
+		{name: "a job token", token: tokenJob, want: http.StatusForbidden, code: "access.denied"},
 		{name: "the bootstrap administrator", token: tokenAdmin, want: http.StatusForbidden, code: person},
 		{name: "a person with no record", token: tokenGhost, want: http.StatusForbidden, code: person},
 	}
@@ -480,8 +480,9 @@ func TestPreferencesNeedTheRightCaller(t *testing.T) {
 
 // checkCallerRefusals checks the entries that the requests of the callers
 // wrote: none for a change, and one with the outcome denied for the PATCH of
-// each of the four callers that are not a person. A GET writes none, and
-// neither does a request with no valid credential.
+// each of the three callers that are not a person and not a job. The rule of job
+// tokens refuses a job before the preferences, and its entry names the missing
+// action. A GET writes none, and neither does a request with no valid credential.
 func checkCallerRefusals(t *testing.T, e prefsEnv) {
 	t.Helper()
 
@@ -490,8 +491,8 @@ func checkCallerRefusals(t *testing.T, e prefsEnv) {
 	}
 
 	refusals := e.prefsRefusals(t)
-	if len(refusals) != 4 {
-		t.Fatalf("refusal entries = %d, want 4 (%+v)", len(refusals), refusals)
+	if len(refusals) != 3 {
+		t.Fatalf("refusal entries = %d, want 3 (%+v)", len(refusals), refusals)
 	}
 
 	for i := range refusals {

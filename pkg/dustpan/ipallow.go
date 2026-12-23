@@ -383,14 +383,15 @@ func (a allowlistAudit) flush(ctx context.Context) {
 // aggregate key, changes. The tests of the gate and its limiter do not rely
 // on this filter.
 func (a allowlistAudit) writePendings(ctx context.Context, pendings []denylimit.Pending) {
-	for _, pending := range pendings {
+	for i := range pendings {
+		pending := &pendings[i]
 		ours := pending.Key.Action == allowlistDenyAction || pending.Key.Action == denylimit.AggregateMark
 
 		if !pending.Overflow && !ours {
 			continue
 		}
 
-		a.append(ctx, a.pendingEntry(pending), allowScope(pending.Key.Kind))
+		a.append(ctx, a.pendingEntry(*pending), allowScope(pending.Key.Kind))
 	}
 }
 
