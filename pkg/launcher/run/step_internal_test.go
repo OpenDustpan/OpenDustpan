@@ -151,7 +151,14 @@ func (t *guardTransport) openAnswer() (*session.Response, error) {
 
 // renewAnswer answers the renewal.
 func (t *guardTransport) renewAnswer() (*session.Response, error) {
-	body, err := json.Marshal(protocol.RenewResponse{ExpiresAt: guardClock(), Canceled: false, SessionOpen: false})
+	body, err := json.Marshal(
+		protocol.RenewResponse{
+			ExpiresAt:   guardClock(),
+			Lease:       protocol.FromStd(time.Minute),
+			Canceled:    false,
+			SessionOpen: false,
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("encode the renewal answer: %w", err)
 	}
@@ -314,6 +321,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	t.Cleanup(func() { closeRoot(stepRoot) })
 
 	return &phaseRun{
+		clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
 		cfg:             cfg,
 		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 		stepRoot:        "",
@@ -347,10 +355,10 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		events:          make(chan struct{}, 1),
-		checkout:        filepath.Join(workDir, "checkout"),
-		home:            filepath.Join(workDir, "home"),
-		tmp:             filepath.Join(workDir, "tmp"),
+		renewSent:       time.Time{}, endWork: nil, events: make(chan struct{}, 1),
+		checkout: filepath.Join(workDir, "checkout"),
+		home:     filepath.Join(workDir, "home"),
+		tmp:      filepath.Join(workDir, "tmp"),
 	}
 }
 
@@ -1363,8 +1371,15 @@ func wantRefusedKill(t *testing.T, rec *killRecorder, cmd *exec.Cmd) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 
-	if len(rec.pids) != 2 || rec.pids[0] != -pid || rec.pids[1] != pid {
+	// The launcher can send the two signals again until the start ends.
+	if len(rec.pids) < 2 || len(rec.pids)%2 != 0 {
 		t.Fatalf("kill pids = %v, want the group %d and the process %d", rec.pids, -pid, pid)
+	}
+
+	for i, got := range rec.pids {
+		if want := []int{-pid, pid}[i%2]; got != want {
+			t.Fatalf("kill pids = %v, want the group %d and the process %d", rec.pids, -pid, pid)
+		}
 	}
 
 	for _, sig := range rec.calls {
@@ -1373,3 +1388,6 @@ func wantRefusedKill(t *testing.T, rec *killRecorder, cmd *exec.Cmd) {
 		}
 	}
 }
+
+// stillClock is a lease clock that stands still.
+func stillClock() (time.Duration, error) { return 0, nil }
