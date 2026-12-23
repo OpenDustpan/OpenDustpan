@@ -168,6 +168,8 @@ The worker can write this line up to 1 minute after its start. The server also w
 
 One warning for each schedule after an update needs no action. If the warning comes back with the two intervals swapped, an instance of the other version started again. Finish the update, so that all instances have one version.
 
+A version without this warning changes the interval too, but its log has no line about it. So the same warning can come back, with the same two intervals, each time that an instance of this version starts after such an instance.
+
 ### Give each instance a stable name
 
 By default, each start makes a new instance ID. So an instance that stops after a crash, an out-of-memory kill or a container restart leaves its row. Set `--instance-name` (`DUSTPAN_INSTANCE_NAME`) to give an instance a stable name. The row of the instance then uses the name in place of the instance ID. When the instance starts again with the same name, it replaces its own row, so no old row stays.

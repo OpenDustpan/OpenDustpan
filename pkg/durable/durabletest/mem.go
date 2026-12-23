@@ -835,19 +835,22 @@ func (s memStore) EnsureSchedule(
 
 	now := s.db.clock(s.skew)
 
+	// The port compares and keeps whole milliseconds, rounded up.
+	interval := (spec.Interval + time.Millisecond - 1).Truncate(time.Millisecond)
+
 	sc := s.db.schedules[spec.Name]
 	if sc == nil {
-		sc = &memSchedule{interval: spec.Interval, next: now, last: time.Time{}}
+		sc = &memSchedule{interval: interval, next: now, last: time.Time{}}
 		s.db.schedules[spec.Name] = sc
 	}
 
 	var replaced time.Duration
-	if sc.interval != spec.Interval {
+	if sc.interval != interval {
 		replaced = sc.interval
 	}
 
-	sc.interval = spec.Interval
-	if soonest := now.Add(spec.Interval); soonest.Before(sc.next) {
+	sc.interval = interval
+	if soonest := now.Add(interval); soonest.Before(sc.next) {
 		sc.next = soonest
 	}
 

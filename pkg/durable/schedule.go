@@ -5,7 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+	"unicode/utf8"
+
+	"opendustpan.org/opendustpan/internal/ident"
 )
+
+// maxInstanceIDBytes is the length limit of the instance ID that EnsureSchedule
+// takes. The IDs of the server are shorter.
+const maxInstanceIDBytes = 128
 
 // ScheduleSpec defines a periodic job: every Interval, one instance starts
 // one operation of Kind at Version with Input.
@@ -30,7 +37,9 @@ func (spec ScheduleSpec) Validate() error {
 }
 
 // ValidateEnsure returns ErrInvalid when spec fails Validate or by, the
-// instance that ensures the schedule, is empty.
+// instance that ensures the schedule, is not a possible instance ID: it is
+// empty, is longer than 128 bytes, is not valid UTF-8, or holds a control
+// character or another hidden character. The audit entry and the log hold by.
 func (spec ScheduleSpec) ValidateEnsure(by string) error {
 	if err := spec.Validate(); err != nil {
 		return err
@@ -38,6 +47,12 @@ func (spec ScheduleSpec) ValidateEnsure(by string) error {
 
 	if by == "" {
 		return fmt.Errorf("%w: ensure schedule %q needs the ID of the instance", ErrInvalid, spec.Name)
+	}
+
+	// The error does not hold by, because by can hold a line feed.
+	if len(by) > maxInstanceIDBytes || !utf8.ValidString(by) || ident.HasHidden(by) {
+		return fmt.Errorf("%w: ensure schedule %q: the ID of the instance must have at most %d bytes of valid UTF-8, "+
+			"with no control character and no hidden character", ErrInvalid, spec.Name, maxInstanceIDBytes)
 	}
 
 	return nil
@@ -97,8 +112,8 @@ type ScheduleStore interface {
 	// entry in the installation scope, in the same transaction, and answers
 	// the old interval. Of several concurrent calls
 	// with one new interval, exactly one replaces the old one. The store
-	// compares whole milliseconds. It returns ErrInvalid for a spec that fails
-	// Validate and for an empty by.
+	// compares whole milliseconds, rounded up. It returns ErrInvalid for a spec
+	// or a by that fails ValidateEnsure.
 	EnsureSchedule(ctx context.Context, spec ScheduleSpec, by string) (EnsuredSchedule, error)
 
 	// GetSchedule returns the schedule called name, or ErrNotFound.

@@ -4,6 +4,8 @@
 - [x] 1.2 Change the port in `pkg/durable/schedule.go`, and add the entry in `pkg/audit/schedule.go`. Check: `TestMemSchedules`.
 - [x] 1.3 Change `internal/store/postgres/durable_schedules.go` and `internal/store/sqlite/durable_schedules.go`, with the row lock in `internal/store/postgres/queries.sql`. Check: `TestDurableScheduleConformance` of each store, and `TestSetScheduleIntervalLocksTheRow` and `TestEnsureScheduleKeepsTheIntervalWithoutItsEntry`.
 
+- [x] 1.4 Refuse an instance ID that can break a log line or that a database refuses, in `pkg/durable/schedule.go`. Check: the hostile cases in `TestDurableScheduleConformance` of each store. The start of a server makes the call, so the refusal is an error of the start and has no audit entry.
+
 ## 2. Server
 
 - [x] 2.1 Log the warning from `pkg/durable/scheduler.go` and `pkg/dustpan/dustpan.go`. Check: `TestEnsureWarnsOfAChangedInterval`, and `TestStartRecordsAChangedInterval` in `pkg/dustpan/schedules_internal_test.go`.

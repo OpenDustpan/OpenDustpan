@@ -84,8 +84,9 @@ const (
 	ChannelAPI Channel = "api"
 	// ChannelConsole is a request from the web console.
 	ChannelConsole Channel = "console"
-	// ChannelStartup is the entry that an instance writes at each start with
-	// its settings (ADR 63 decision 10).
+	// ChannelStartup is an entry of the start of an instance: the entry with
+	// its settings that it writes at each start, and the entry of a schedule
+	// whose interval the start changed (see ScheduleIntervalEntry).
 	ChannelStartup Channel = "startup"
 	// ChannelConfigFile is the entry of a reload of the configuration file
 	// that changed a setting (ADR 63 decision 9).

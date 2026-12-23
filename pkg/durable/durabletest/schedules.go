@@ -3,6 +3,7 @@ package durabletest
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +53,8 @@ func RunSchedules(t *testing.T, newHarness ScheduleFactory) {
 		{"a tick uses the stored interval", testTickStoredInterval},
 		{"concurrent claims of one tick give one operation", testTickRace},
 		{"concurrent ensures of one schedule all succeed", testEnsureRace},
+		{"an ID that is not an instance ID is refused", testEnsureHostileInstance},
+		{"an interval counts in whole milliseconds", testIntervalMilliseconds},
 		{"a changed interval gives one entry with both intervals", testIntervalChange},
 		{"concurrent ensures with one new interval give one entry", testIntervalChangeRace},
 		{"missed ticks collapse into one run", testMissedTicks},
@@ -139,6 +142,64 @@ func testScheduleValidates(t *testing.T, h ScheduleHarness) {
 
 	if _, err := s.ClaimTick(t.Context(), scheduleSpec("missing", time.Second)); !errors.Is(err, durable.ErrNotFound) {
 		t.Errorf("ClaimTick of an unknown schedule: error = %v, want ErrNotFound", err)
+	}
+}
+
+// testEnsureHostileInstance proves that no call writes an instance ID that can
+// break a line of the log or that a database refuses, and that a refused call
+// changes nothing.
+func testEnsureHostileInstance(t *testing.T, h ScheduleHarness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	mustEnsure(t, s, scheduleSpec("sweep", time.Hour))
+
+	for name, by := range map[string]string{
+		"a line feed":          "ins-a\nlevel=INFO msg=forged",
+		"a carriage return":    "ins-a\rx",
+		"NUL":                  "ins-a\x00",
+		"an escape character":  "ins-a\x1b[2K",
+		"a text direction":     "ins-a\u202eb",
+		"a zero width space":   "ins-a\u200bb",
+		"a line separator":     "ins-a\u2028b",
+		"invalid UTF-8":        "ins-a\xff",
+		"a surrogate in UTF-8": "ins-a\xed\xa0\x80",
+		"129 bytes":            strings.Repeat("a", 129),
+	} {
+		_, err := s.EnsureSchedule(t.Context(), scheduleSpec("sweep", 2*time.Hour), by)
+		if !errors.Is(err, durable.ErrInvalid) {
+			t.Errorf("EnsureSchedule with %s in the instance ID: error = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if got, err := s.GetSchedule(t.Context(), "sweep"); err != nil || got.Interval != time.Hour {
+		t.Errorf("schedule after the refused calls = %+v, %v; want the interval 1h", got, err)
+	}
+
+	if entries := intervalEntries(t, h); len(entries) != 0 {
+		t.Errorf("entries after the refused calls = %+v, want none", entries)
+	}
+
+	longest := strings.Repeat("a", 128)
+	if _, err := s.EnsureSchedule(t.Context(), scheduleSpec("sweep", 2*time.Hour), longest); err != nil {
+		t.Errorf("EnsureSchedule with an instance ID of 128 bytes: error = %v, want nil", err)
+	}
+}
+
+// testIntervalMilliseconds proves that two intervals that are equal in whole
+// milliseconds, rounded up, are one interval.
+func testIntervalMilliseconds(t *testing.T, h ScheduleHarness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	mustEnsure(t, s, scheduleSpec("sweep", time.Second))
+
+	if got := mustEnsure(t, s, scheduleSpec("sweep", time.Second-1)); got.Interval != time.Second {
+		t.Errorf("interval after an ensure with 1 s minus 1 ns = %v, want 1s", got.Interval)
+	}
+
+	if entries := intervalEntries(t, h); len(entries) != 0 {
+		t.Errorf("entries = %+v, want none", entries)
 	}
 }
 

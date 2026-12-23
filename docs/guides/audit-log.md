@@ -114,11 +114,13 @@ An entry holds these fields:
   declares it in the `Dustpan-Channel` header). Unknown values are `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
-  its own: `startup` and `config-file` (see "Settings entries").
+  its own: `startup` (see "Settings entries" and "Schedule interval entries")
+  and `config-file` (see "Settings entries").
 - `changes`: the keys of the entry with their values, else omitted. Each
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
-  here.
+  here. A `startup` entry of a changed schedule holds the interval (see
+  "Schedule interval entries").
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
