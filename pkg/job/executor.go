@@ -48,7 +48,7 @@ func RunnerKind(pool string) durable.Kind {
 // PhaseKey returns the durable start key of the phase at index phase of the
 // job id. A phase has one operation, so a retry of the dispatch after a
 // lost answer gives the same operation, and a takeover is a new claim on
-// it.
+// it. A phase that runs again after a replan keeps its operation too.
 func PhaseKey(id ID, phase int) string {
 	return string(id) + "/" + strconv.Itoa(phase)
 }
