@@ -105,11 +105,6 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	// The key of the cleanup holds this time, so it comes before effects.
-	if next.State != cur.State {
-		next.StateChangedAt = rules.now
-	}
-
 	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, change: c}, rules.now); err != nil {
 		return job.Job{}, err
 	}
@@ -149,6 +144,12 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 		return err
 	}
 
+	// closeLate can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before afterChange.
+	if next.State != cur.State {
+		next.StateChangedAt = now
+	}
+
 	return afterChange(ctx, tx, cur, next, c.Event)
 }
 
@@ -164,6 +165,15 @@ func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time)
 	entry := job.EndProxyLogs(next, cur.Current, now)
 	if entry == nil {
 		return nil
+	}
+
+	// Defense in depth: the decode of the job refuses a stored value that an
+	// audit entry cannot hold. This check stays so that no such value reaches
+	// the audit log. It does not rely on the decode.
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&next.Phases[cur.Current]); err != nil {
+		return fmt.Errorf("%w: end the proxy logs of job %s", ErrDamaged, next.ID)
 	}
 
 	return tx.AppendAudit(ctx, []audit.Entry{*entry})

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -71,6 +72,68 @@ func (o ProxyLogOpen) validate() error {
 	return nil
 }
 
+// maxProxyRequests is the most requests that one proxy log counts: each chunk
+// holds one batch.
+const maxProxyRequests = int64(MaxLogChunks) * proxyrecord.MaxBatchRecords
+
+// maxPhaseOperation bounds the ID of the durable operation of a phase.
+const maxPhaseOperation = 128
+
+// CheckStoredProxyLogs returns ErrInvalid for the proxy logs of a stored phase
+// that no open and no append writes. A stored row can come from a restore or
+// from another version, and the end of the phase puts the kind, the operation
+// and these values in an audit entry. The error names the field and never the
+// value. A phase with no proxy log passes.
+func CheckStoredProxyLogs(p *Phase) error {
+	if len(p.ProxyLogs) == 0 {
+		return nil
+	}
+
+	switch p.Kind {
+	case PhasePlan, PhaseApply, PhaseDeliver:
+	default:
+		return fmt.Errorf("%w: the kind of a phase with a proxy log is not known", ErrInvalid)
+	}
+
+	// A new plan clears the operation of its phase.
+	if p.Operation != "" && !ident.Valid(p.Operation, maxPhaseOperation) {
+		return fmt.Errorf("%w: the operation of a phase with a proxy log is not an ID", ErrInvalid)
+	}
+
+	for i := range p.ProxyLogs {
+		if err := checkStoredProxyLog(&p.ProxyLogs[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkStoredProxyLog checks one log for CheckStoredProxyLogs.
+func checkStoredProxyLog(l *ProxyLog) error {
+	// Defense in depth: OpenProxyLog checks the two values too. This check
+	// does not rely on it.
+	if err := (ProxyLogOpen{Session: l.Session, RulesDigest: l.RulesDigest}).validate(); err != nil {
+		return err
+	}
+
+	if l.Token < 0 {
+		return fmt.Errorf("%w: the claim token of a proxy log is below 0", ErrInvalid)
+	}
+
+	return checkRequestCounts(l.Counts)
+}
+
+// checkRequestCounts returns ErrInvalid for a count that no proxy log reaches.
+// The bound also keeps the sum of the logs of a phase in its range.
+func checkRequestCounts(n proxyrecord.RecordCounts) error {
+	if n.Allowed < 0 || n.Refused < 0 || n.Allowed > maxProxyRequests || n.Refused > maxProxyRequests {
+		return fmt.Errorf("%w: a request count of a proxy log is not 0 to %d", ErrInvalid, maxProxyRequests)
+	}
+
+	return nil
+}
+
 // ProxyAppend is one batch of records that a proxy session appends.
 type ProxyAppend struct {
 	Session string
@@ -126,6 +189,17 @@ func proxyLogVersion(p *Phase, version string) *LogRef {
 	return nil
 }
 
+// isProxyLog reports whether the log version id is a proxy log of j.
+func isProxyLog(j *Job, id string) bool {
+	for i := range j.Phases {
+		if proxyLogVersion(&j.Phases[i], id) != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
 // OpenProxyLogRecord applies the open o under the claim pc to j, at the time
 // now. It reports whether j changed. The rules are the ones of
 // ProxyRecorder.OpenProxyLog.
@@ -175,15 +249,25 @@ func CountProxyRecords(j *Job, k StepKey, n proxyrecord.RecordCounts) error {
 		return fmt.Errorf("%w: claim %d has no open proxy log", ErrInvalid, k.Token)
 	}
 
-	l.Counts.Allowed += n.Allowed
-	l.Counts.Refused += n.Refused
+	// Each value is in the range first, so the addition cannot overflow.
+	if err := checkRequestCounts(n); err != nil {
+		return err
+	}
+
+	sum := proxyrecord.RecordCounts{Allowed: l.Counts.Allowed + n.Allowed, Refused: l.Counts.Refused + n.Refused}
+	if err := checkRequestCounts(sum); err != nil {
+		return err
+	}
+
+	l.Counts = sum
 
 	return nil
 }
 
 // EndProxyLogs ends the open proxy logs of the phase at index phase of j, at
 // the time now, and returns the audit entry of the phase. It returns nil when
-// the phase has no open proxy log, so a phase never gets a second entry.
+// the phase has no open proxy log, so each proxy log is in one entry only. A
+// phase that runs again after a new plan has new proxy logs, and their own entry.
 func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
 	if phase < 0 || phase >= len(j.Phases) {
 		return nil

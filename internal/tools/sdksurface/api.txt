@@ -1299,7 +1299,9 @@ const pkg/launcher.EnvNamespace untyped string = "DUSTPAN_NAMESPACE"
 const pkg/launcher.EnvOpenTofuConfig untyped string = "TF_CLI_CONFIG_FILE"
 const pkg/launcher.EnvPhase untyped string = "DUSTPAN_PHASE"
 const pkg/launcher.EnvPulumiBackend untyped string = "PULUMI_BACKEND_URL"
+const pkg/launcher.EnvPulumiHelper untyped string = "PULUMI_CREDENTIAL_HELPER"
 const pkg/launcher.EnvPulumiHome untyped string = "PULUMI_HOME"
+const pkg/launcher.EnvPulumiStore untyped string = "PULUMI_CREDENTIAL_STORE"
 const pkg/launcher.EnvServer untyped string = "DUSTPAN_SERVER_URL"
 const pkg/launcher.EnvStep untyped string = "DUSTPAN_STEP"
 const pkg/launcher.EnvSweepReport untyped string = "DUSTPAN_SWEEP_REPORT"
@@ -1344,6 +1346,8 @@ const pkg/launcher.ModeRun pkg/launcher.Mode = "run"
 const pkg/launcher.ModeSocket untyped int = 384
 const pkg/launcher.ModeStepChild pkg/launcher.Mode = "step-child"
 const pkg/launcher.ModeSweepHelper pkg/launcher.Mode = "sweep-helper"
+const pkg/launcher.PulumiHelperNone untyped string = "none"
+const pkg/launcher.PulumiStorePlaintext untyped string = "plaintext"
 const pkg/launcher.RefusedAdmittedMismatch pkg/launcher.PodRefusalCode = "admitted-mismatch"
 const pkg/launcher.RefusedCapability pkg/launcher.PodRefusalCode = "capability"
 const pkg/launcher.RefusedField pkg/launcher.PodRefusalCode = "field"
@@ -4904,6 +4908,7 @@ func pkg/job.CheckPlanRedaction(s pkg/job.State) error
 func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
+func pkg/job.CheckStoredProxyLogs(p *pkg/job.Phase) error
 func pkg/job.ChunkBlobKey(id pkg/job.ID, version string, seq int, stored string) (pkg/blob.Key, error)
 func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
@@ -5059,8 +5064,10 @@ func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Clie
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
+func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
+func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -5749,6 +5756,7 @@ func pkg/store/storetest.RunSupersededSweep(t *testing.T, newStore pkg/store/sto
 func pkg/store/storetest.RunSweepPrincipal(t *testing.T, newStore pkg/store/storetest.SweepPrincipalFactory)
 func pkg/store/storetest.RunUnitQuery(t *testing.T, newStore pkg/store/storetest.UnitQueryFactory, writeLabel func(t *testing.T, s pkg/store/storetest.UnitQueryStore, ns pkg/namespace.Name, unitID string, key string, value string))
 func pkg/store/storetest.RunUpdateHistory(t *testing.T, newStore pkg/store/storetest.HistoryFactory)
+func pkg/store/storetest.RunUpdateJobClaim(t *testing.T, newWorld pkg/store/storetest.UpdateJobClaimFactory)
 func pkg/store/storetest.RunUpdates(t *testing.T, newStore pkg/store/storetest.UpdatesFactory)
 func pkg/store/storetest.RunVersionHistory(t *testing.T, newStore pkg/store/storetest.VersionHistoryFactory)
 func pkg/store/storetest.RunWorkspace(t *testing.T, newStore pkg/store/storetest.WorkspaceFactory)
@@ -7856,6 +7864,7 @@ type pkg/stack.EventBatch struct{Events []pkg/stack.Event; Ref pkg/stack.Ref; Up
 type pkg/stack.EventStore interface{AppendEvents(ctx context.Context, batch pkg/stack.EventBatch, fence pkg/namespace.Fence) error; ListEvents(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, after int64, limit int) ([]pkg/stack.Event, error)}
 type pkg/stack.Filter struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName}
 type pkg/stack.ID string
+type pkg/stack.JobClaim struct{Operation string; Token int64; Fence int64}
 type pkg/stack.JournalBatch struct{Ref pkg/stack.Ref; Namespace pkg/namespace.ID; StackID pkg/stack.ID; Update pkg/stack.UpdateID; Lease internal/token.Digest; Content []byte; Version int; StartedAt time.Time}
 type pkg/stack.JournalBatchRef struct{Key pkg/blob.Key; SHA256 [32]byte; Size int64}
 type pkg/stack.JournalEntries struct{}
@@ -7865,6 +7874,7 @@ type pkg/stack.JournalRow struct{Ref pkg/stack.Ref; Update pkg/stack.UpdateID; L
 type pkg/stack.JournalStore interface{JournalBatches(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]pkg/stack.JournalBatchRef, error); JournalKeys(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]pkg/blob.Key, error); JournalRefusals(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]pkg/stack.JournalRefusal, error); JournalSequences(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([]int64, error); JournalSweepable(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) (bool, error); PutJournalRow(ctx context.Context, row pkg/stack.JournalRow, fence pkg/namespace.Fence) (retried bool, err error); RecordJournalRefusal(ctx context.Context, refusal pkg/stack.JournalRefusal, fence pkg/namespace.Fence) error}
 type pkg/stack.LatestState interface{Export(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Checkpoint, error)}
 type pkg/stack.Lease struct{ExpiresAt time.Time; Digest internal/token.Digest}
+type pkg/stack.LeaseStore interface{CheckJobClaim(ctx context.Context, u pkg/stack.Update) error; SaveLeasedUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; SaveUpdateWithEntry(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/stack.ManualLocks interface{CoveringFor(ctx context.Context, unit pkg/manuallock.Unit, jobID string) (pkg/manuallock.Lock, error); NamespaceLock(ctx context.Context, ns pkg/namespace.Name) (pkg/manuallock.Lock, error); PhaseStart(ctx context.Context, unit pkg/manuallock.Unit, jobID string) time.Time}
 type pkg/stack.MaskedMarker struct{Secret bool "json:\"secret\""; Path string "json:\"path\""}
 type pkg/stack.MaskedPage struct{Version string "json:\"version\""; Markers []pkg/stack.MaskedMarker "json:\"markers\""; ValuePaths []string "json:\"valuePaths\""; NextCursor string "json:\"nextCursor\""}
@@ -7915,13 +7925,13 @@ type pkg/stack.TagFilter struct{Name string; Value string; HasValue bool}
 type pkg/stack.TagUpdate struct{Tags map[string]string; UpdatedAt time.Time; Entry pkg/audit.Entry}
 type pkg/stack.TokenChecker interface{CheckActive(ctx context.Context, id string) error}
 type pkg/stack.UnitCollections interface{UnitCollection(ctx context.Context, unit pkg/collection.UnitRef) (pkg/collection.Ref, error)}
-type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; GitHead string; RestoredFrom int64; JournalVersion int64; CLIVersion string; CheckpointBytes int64}
+type pkg/stack.Update struct{CreatedAt time.Time; StartedAt time.Time; EndedAt time.Time; Lease pkg/stack.Lease; ID pkg/stack.UpdateID; Kind pkg/stack.UpdateKind; Status pkg/stack.UpdateStatus; Ref pkg/stack.Ref; DryRun bool; Version int64; Revision int64; CreatedBy string; TokenID string; JobID string; JobClaim pkg/stack.JobClaim; GitHead string; RestoredFrom int64; JournalVersion int64; CLIVersion string; CheckpointBytes int64}
 type pkg/stack.UpdateConflictError struct{Active pkg/stack.UpdateID}
 type pkg/stack.UpdateID string
 type pkg/stack.UpdateKey struct{NewKey pkg/stack.NewItemKeyFunc}
 type pkg/stack.UpdateKind string
 type pkg/stack.UpdateStatus string
-type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; SaveUpdateWithEntry(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence, e pkg/audit.Entry) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error)}
+type pkg/stack.UpdateStore interface{ActiveUpdate(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Update, error); ActiveUpdatesInNamespace(ctx context.Context, ns pkg/namespace.Name) ([]pkg/stack.Update, error); CreateUpdate(ctx context.Context, u pkg/stack.Update, key pkg/stack.UpdateKey, fence pkg/namespace.Fence) error; GetUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Update, error); ListUpdates(ctx context.Context, ref pkg/stack.Ref, page pkg/stack.Page) ([]pkg/stack.Update, error); SaveUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) error; StartUpdate(ctx context.Context, u pkg/stack.Update, fence pkg/namespace.Fence) (pkg/stack.Update, error); pkg/stack.LeaseStore}
 type pkg/stack.Updates struct{}
 type pkg/stack.UpdatesConfig struct{Updates pkg/stack.UpdateStore; Membership pkg/stack.Membership; Checkpoints pkg/stack.CheckpointStore; Events pkg/stack.EventStore; Namespaces *pkg/namespace.Service; Tokens pkg/stack.TokenChecker; Stacks pkg/stack.CheckpointStacks; Blobs pkg/blob.Store; Refusals internal/scopeaudit.Recorder; Now func() time.Time; Logger *log/slog.Logger; MaxCheckpointBytes int; Journal *pkg/stack.JournalEntries; Replayer pkg/stack.JournalReplayer; ManualLocks pkg/stack.ManualLocks; Sealer pkg/secret.ItemSealer; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; CheckpointSweep pkg/stack.SweepAccess; SupersededGrace func(ctx context.Context) (time.Duration, error)}
 type pkg/stack.VersionBlame struct{Stack pkg/stack.ID; Changes []pkg/stack.ResourceChange; Version int}
@@ -8058,6 +8068,8 @@ type pkg/store/storetest.SweepPrincipalStore interface{DurableOperationsPort() p
 type pkg/store/storetest.UnitQueryFactory func(t *testing.T) pkg/store/storetest.UnitQueryStore
 type pkg/store/storetest.UnitQueryStore interface{pkg/store/storetest.Store; pkg/store/storetest.WorkspaceStore}
 type pkg/store/storetest.Unwrapper interface{Unwrap() any}
+type pkg/store/storetest.UpdateJobClaimFactory func(t *testing.T) pkg/store/storetest.UpdateJobClaimWorld
+type pkg/store/storetest.UpdateJobClaimWorld struct{Updates pkg/store/storetest.UpdatesStore; Jobs pkg/job.Store; Durable pkg/durable.Store; Exec func(t *testing.T, statement string); Race func(t *testing.T, statement string, write func() error) error}
 type pkg/store/storetest.UpdateLocker interface{HoldUpdate(ctx context.Context, stackID pkg/stack.ID, id pkg/stack.UpdateID) (release func(), err error)}
 type pkg/store/storetest.UpdatesFactory func(t *testing.T) pkg/store/storetest.UpdatesStore
 type pkg/store/storetest.UpdatesStore interface{pkg/store/storetest.Store; pkg/stack.UpdateStore; pkg/stack.CheckpointStore; pkg/stack.EventStore; pkg/stack.JournalStore; pkg/stack.BuiltCheckpointStore}
@@ -8718,6 +8730,7 @@ var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
 var pkg/launcher/stepchild.ErrArgs error
+var pkg/launcher/stepchild.ErrEntry error
 var pkg/launcher/stepchild.ErrEnvironment error
 var pkg/launcher/stepchild.ErrFile error
 var pkg/launcher/stepchild.ErrHarden error
@@ -9092,6 +9105,8 @@ var pkg/stack.ErrInvalidTags error
 var pkg/stack.ErrInvalidUpdate error
 var pkg/stack.ErrInvalidUpdateKey error
 var pkg/stack.ErrItemKeyUnavailable error
+var pkg/stack.ErrJobClaimEnded error
+var pkg/stack.ErrJobNotLive error
 var pkg/stack.ErrJournalBatch error
 var pkg/stack.ErrJournalBuildTimeout error
 var pkg/stack.ErrJournalConflict error

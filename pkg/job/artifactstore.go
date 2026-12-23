@@ -504,11 +504,11 @@ func itemError(err error, item string) error {
 // isCurrentLog reports whether the log version id is the current log of a step
 // of j, or a proxy log of j: no later version replaces it.
 func isCurrentLog(j *Job, id string) bool {
-	for i := range j.Phases {
-		if proxyLogVersion(&j.Phases[i], id) != nil {
-			return true
-		}
+	if isProxyLog(j, id) {
+		return true
+	}
 
+	for i := range j.Phases {
 		for k := range j.Phases[i].Steps {
 			if l := j.Phases[i].Steps[k].Log; l != nil && l.ID == id {
 				return true
