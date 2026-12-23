@@ -147,10 +147,27 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 // each job of the session tests.
 const planTimeLimit = 10 * time.Minute
 
+// testProfileID is the profile that gives the time limit.
+const testProfileID = "prf-default"
+
+// testRevisions is a job.RevisionCheck that knows only the revision of planExecution.
+type testRevisions struct{}
+
+// Usable implements job.RevisionCheck.
+func (testRevisions) Usable(_ context.Context, ns namespace.Name, profileID string, revision int) error {
+	if ns.String() == "acme" && profileID == testProfileID && revision == 1 {
+		return nil
+	}
+
+	return &job.ExecutionRefusedError{
+		Reason: job.ExecutionPlanRevision, Source: job.SourceProfile, Version: "", Detail: "an unknown revision",
+	}
+}
+
 // planExecution returns evidence with planTimeLimit, as a profile gives it.
 func planExecution() (job.Execution, error) {
 	e, err := job.NewExecution(job.DefaultOrigin(), map[job.PhaseKind]time.Duration{job.PhasePlan: planTimeLimit},
-		job.ProfileOrigin("prf-default", 1, "sha256:"+strings.Repeat("0a", 32)))
+		job.ProfileOrigin(testProfileID, 1, "sha256:"+strings.Repeat("0a", 32)))
 	if err != nil {
 		return e, fmt.Errorf("evidence of the test: %w", err)
 	}
@@ -237,7 +254,13 @@ func newJobEnv(t *testing.T, open func(t *testing.T) stores) *env {
 	t.Helper()
 
 	return newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		return job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 	})
 }
 
@@ -293,7 +316,7 @@ func pollMeetsGates(t *testing.T, open func(t *testing.T) stores) {
 
 	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil, err: nil}
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard)
+		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard, job.WithRevisionCheck(testRevisions{}))
 	})
 	pool := e.createPool()
 	r := e.newRunner("builder-1")
@@ -569,7 +592,14 @@ func pollKeepsPhaseOnGateReadError(t *testing.T, open func(t *testing.T) stores)
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil, err: errGatesDown}
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard, job.WithClaimerLogger(log))
+		return job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			guard,
+			job.WithRevisionCheck(testRevisions{}),
+			job.WithClaimerLogger(log),
+		)
 	})
 	pool := e.createPool()
 	r := e.newRunner("builder-1")
@@ -624,8 +654,14 @@ func checkPollSkipCounter(t *testing.T, open func(t *testing.T) stores) {
 
 	observed := metrics.NewServerMetrics("test", time.UnixMilli(1_700_000_000_000).UTC())
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
-		return job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{},
-			job.WithPollSkipCounter(observed.AddRunnerPollSkippedJobs))
+		return job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+			job.WithPollSkipCounter(observed.AddRunnerPollSkippedJobs),
+		)
 	})
 	pool := e.createPool()
 	r := e.newRunner("builder-1")

@@ -65,7 +65,7 @@ func runnerFailoverInventory(t *testing.T, b backend) {
 			s.jobs,
 			s.operations,
 			s.namespaces,
-			jobtest.NoGates{},
+			jobtest.NoGates{}, job.WithRevisionCheck(testRevisions{}),
 			job.WithClaimerClock(clock.Now),
 		)
 		o.jobs = s.jobs

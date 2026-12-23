@@ -381,7 +381,13 @@ func newFollowsSession(t *testing.T, b backend) *followsSession {
 			t.Fatal(err)
 		}
 		o.authz, o.jobs = auth, s.jobs
-		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
+		o.claimer = job.NewClaimer(
+			s.jobs,
+			s.operations,
+			s.namespaces,
+			jobtest.NoGates{},
+			job.WithRevisionCheck(testRevisions{}),
+		)
 		o.mutate = func(cfg *runnerapi.Config) {
 			if cfg.Now == nil {
 				t.Fatal("missing runner clock")
