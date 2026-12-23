@@ -199,7 +199,8 @@ func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 // after the page is read. It stats only the files that it lists.
 //
 // A Delete can remove a file or an empty directory while the walk runs. Such a
-// name counts as empty. Each other error fails the list.
+// name counts as empty. Each other error fails the list, also when the storage
+// itself is gone.
 func (s *Store) ListPage(ctx context.Context, req blob.PageRequest) (blob.Page, error) {
 	if err := req.Validate(); err != nil {
 		return blob.Page{}, fmt.Errorf("list %s: %w", req.Prefix, err)
@@ -215,7 +216,7 @@ func (s *Store) ListPage(ctx context.Context, req blob.PageRequest) (blob.Page, 
 	}
 
 	info, err := s.root.Stat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if s.removed(err) {
 		return blob.Page{Objects: nil, Next: ""}, nil
 	}
 
@@ -331,12 +332,19 @@ func entrySortName(entry fs.DirEntry) string {
 	return entry.Name()
 }
 
-// removedInWalk reports whether err means that a Delete removed the directory
-// dir after the walk found it. A Delete removes only an empty directory, so
-// the walk loses no object that stays. A Delete never removes the root: a
-// missing root means that the storage is gone, and that is an error.
-func removedInWalk(dir string, err error) bool {
-	return dir != "." && errors.Is(err, fs.ErrNotExist)
+// removed reports whether err means that a Delete removed a directory of the
+// store. A Delete removes only an empty directory, so a list loses no object
+// that stays. When the whole storage is gone, each name is missing too, and an
+// empty list would hide the loss. Open makes the temporary directory and no
+// Delete removes it, so without it the error stays an error.
+func (s *Store) removed(err error) bool {
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+
+	_, statErr := s.root.Stat(tmpDir)
+
+	return statErr == nil
 }
 
 // atListStep calls the hook of a test with the step and the name of the
@@ -355,7 +363,7 @@ func (s *Store) readDirEntries(dir string) ([]fs.DirEntry, error) {
 	s.atListStep(stepOpen, dir)
 
 	f, err := s.root.Open(dir)
-	if removedInWalk(dir, err) {
+	if s.removed(err) {
 		return nil, nil
 	}
 
@@ -368,8 +376,8 @@ func (s *Store) readDirEntries(dir string) ([]fs.DirEntry, error) {
 	entries, err := f.ReadDir(-1)
 	closeErr := f.Close()
 
-	if removedInWalk(dir, err) && closeErr == nil {
-		return nil, nil
+	if s.removed(err) {
+		entries, err = nil, nil
 	}
 
 	if err != nil {

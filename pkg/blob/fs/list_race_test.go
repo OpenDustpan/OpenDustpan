@@ -18,7 +18,7 @@ import (
 // directory that a Delete just removed goes on, and still returns
 // each object that stays.
 //
-// Mutation: remove one of the two calls of removedInWalk in
+// Mutation: remove one of the two calls of removed in
 // readDirEntries. The case of that step then fails.
 func TestListWhileDeleteRemovesTheDirectory(t *testing.T) {
 	t.Parallel()
@@ -130,25 +130,42 @@ func TestListFailsOnAnUnreadableDirectory(t *testing.T) {
 	}
 }
 
-// TestListFailsWhenTheRootIsGone proves that a list of a store whose directory
-// is gone fails. An empty answer would tell the caller that the store holds no
-// object.
+// TestListFailsWhenTheStorageIsGone proves that a list fails when the directory
+// of the store goes before the list or during it. An empty answer would tell
+// the caller that the store holds no object.
 //
-// Mutation: remove the check of the root in removedInWalk. The list is then
-// empty, and the test fails.
-func TestListFailsWhenTheRootIsGone(t *testing.T) {
+// Mutation: remove the check of the temporary directory in removed. Each list
+// is then empty, and the test fails.
+func TestListFailsWhenTheStorageIsGone(t *testing.T) {
 	t.Parallel()
 
-	s, dir := openIn(t)
-	put(t, s, "a/key")
+	for _, tt := range []struct{ name, prefix, step, dir string }{
+		{"before the list of a prefix", "a/", "", ""},
+		{"before the read of the root", "", fs.StepOpen, "."},
+		{"before the open of a directory", "", fs.StepOpen, "a/b"},
+		{"before the read of a directory", "a/", fs.StepRead, "a/b"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	onceAtListStep(s, fs.StepOpen, ".", func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("remove the directory of the store: %v", err)
-		}
-	})
+			s, dir := openIn(t)
+			put(t, s, "a/b/key")
 
-	if got, err := blobtest.ListAll(t.Context(), s, ""); !errors.Is(err, iofs.ErrNotExist) {
-		t.Fatalf("list = %v, %v; want ErrNotExist", got, err)
+			remove := func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Errorf("remove the directory of the store: %v", err)
+				}
+			}
+
+			if tt.step == "" {
+				remove()
+			}
+
+			onceAtListStep(s, tt.step, tt.dir, remove)
+
+			if got, err := blobtest.ListAll(t.Context(), s, tt.prefix); !errors.Is(err, iofs.ErrNotExist) {
+				t.Fatalf("list = %v, %v; want ErrNotExist", got, err)
+			}
+		})
 	}
 }
