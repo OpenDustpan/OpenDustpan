@@ -25,7 +25,7 @@ The system SHALL resolve the execution settings without the open of a profile an
 
 ### Requirement: Explicit source missing
 
-The system SHALL refuse execution and name the missing source without fallback.
+The system SHALL refuse execution, except a drift check, and name the missing source without fallback.
 
 #### Scenario: Explicit source missing
 
@@ -53,7 +53,7 @@ The system SHALL accept in an execution block only the image, the commands of th
 
 ### Requirement: Stored custom steps
 
-The system SHALL refuse a start when the unit stores custom steps and selects another source of execution settings.
+The system SHALL refuse a start, except a drift check, when the unit stores custom steps and selects another source of execution settings.
 
 #### Scenario: Stored steps with another source
 
@@ -115,6 +115,11 @@ The system SHALL show the protection status of the pinned branch and refuse an u
 
 - **WHEN** the unit requires a protected branch, and the pinned branch has no protection or the server cannot read its status
 - **THEN** the system must refuse the start and write an audit entry with the outcome denied
+
+#### Scenario: Default pin without protection
+
+- **WHEN** the unit selects the repository and names no branch, and the Git host reports no protection for the default branch
+- **THEN** the system must refuse the start, ask for the name of a branch and write an audit entry with the outcome denied, also when the unit does not require a protected branch
 
 ### Requirement: Pinned file
 

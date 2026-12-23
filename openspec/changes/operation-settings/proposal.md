@@ -78,6 +78,10 @@ for a refusal. Keep secret values out of the result.
   identity, the network access and the credential references come only from
   the trusted source, in every mode." Changed by: ADR 438 changes decision 3
   and extends decision 2. Current rule: this ADR, with ADR 438.
+- ADR 202 decision 2: "A routing change needs `profile:open`." Changed by: ADR 341
+  adds a taint that reaches an export key. Current rule: ADR 202 with ADR 341. Its list
+  does not name an execution block. The lead extended it to the block on 23 December
+  2026. An ADR records the extension with the pull request of the block.
 - ADR 411 decisions 2 and 4 (owner): "The server reads a rule file only from
   the protected branch, through the forge connection." "One source for each
   unit". Changed by: ADR 417 extends decision 4; ADR 418 extends decision 2;
@@ -115,6 +119,7 @@ on 21 December 2026. ADR 438 records the answers. The lead answered question 8.
 | 6. Size | 64 KiB for the execution block only, also checked at the write of the profile (ADR 438 decision 2). |
 | 7. Branch movement | An apply uses the commit SHA of its plan (ADR 438 decision 5). |
 | Revision of a profile | The unit names the profile. Each start pins the newest revision in its job, and an apply uses the revision of its plan (lead, 23 December 2026, from ADR 417 decision 3 and ADR 438). |
+| Change of the block in a profile | It needs `profile:write` and `profile:open`, because a command can send a secret to another place (lead, 23 December 2026, from ADR 202 decision 2). |
 | Source of the rules | A change of its own (lead, 23 December 2026). |
 | 8. Related changes | The grace of a cancel is a setting of the runner pool (ADR 439 decision 9). |
 

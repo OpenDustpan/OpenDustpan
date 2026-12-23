@@ -62,7 +62,7 @@ Each rule fails closed. Each refusal writes an audit entry with the outcome
 denied, the unit, the source, the revision and the reason.
 
 1. **The fields of a proposed revision.** Decode a proposed file into the
-   unexported type `proposedSettings`. It has only the image, the commands of
+   type `execution.Block`. It has only the image, the commands of
    the operation kind and the timeouts. Pool cancel grace in the
    [lifecycle draft](https://github.com/OpenDustpan/OpenDustpan/pull/5485)
    is outside those timeouts. It has no field for the pool, the
@@ -85,7 +85,7 @@ denied, the unit, the source, the revision and the reason.
 4. **The trusted source.** The pool, the identity, the network access and
    the credential references come from the trusted source only. The resolver
    reads them from the trusted value, never from the candidate.
-5. **Stored custom steps.** At operation start, refuse a unit that still
+5. **Stored custom steps.** At operation start, but not for a drift check, refuse a unit that still
    stores custom steps and selects another execution settings source.
    Name the unit and give the single command to move the steps into its
    profile. Leave the steps in place and dispatch nothing. The command names
@@ -106,7 +106,8 @@ imports `pkg/job` for `job.Step`. Add it to the `domain` list of `.golangci.yml`
 
 | Package | Holds | Imports |
 | --- | --- | --- |
-| `pkg/job` | `Origin`, `Source`, `Protection` and `Execution`, the evidence in the spec | None of the packages below |
+| `pkg/forge` | `BranchState` and `Protection` | None of the packages below |
+| `pkg/job` | `Origin`, `Source` and `Execution`, the evidence in the spec, and the port `RevisionCheck` | `pkg/forge` |
 | `pkg/execution` | `Block`, `Parse`, `ParseBlock` and the errors of a block | `pkg/job` |
 | `pkg/unitsettings` | The selector, the port `ExecutionResolver`, `Request` and `Resolved` | `pkg/execution`, `pkg/job` |
 | `internal/unitsettingssvc` | The implementation of the port | The packages above, `pkg/profile`, `pkg/forge` |
@@ -130,9 +131,10 @@ execution:
   of `pkg/job`. An operation kind that the block does not name uses the default steps of
   the tool, and the origin of that value is the tool default.
 - A command has the fields of `job.Step` but `ChangesResources`, which the server sets
-  with `job.MarkCustomSteps`. `job.ValidateSteps` checks each list. In addition, `plan`
-  and `refresh` have steps of the plan phase only. `apply` and `destroy` have at least one
-  step of each phase.
+  with `job.MarkCustomSteps`. `job.ValidateSteps` checks each list. In addition,
+  each list has at least one step for each phase of its operation kind, and no step of
+  another phase. `job.DefaultPhases` gives the phases: `plan` has the plan phase, `refresh`
+  has the apply phase, and `apply` and `destroy` have both.
 - A drift check keeps its fixed steps and never uses the key `refresh`. The planner does
   not call the resolver for the purpose `job.PurposeDriftCheck`. So a missing source, a
   block with an image and stored steps do not stop a drift check. Its origin is `default`.
@@ -169,11 +171,16 @@ them out. It is thus a routing change of ADR 202 decision 2, and the save needs
 to put a block in place has the check: a save, a create (also a clone), a rollback, and a
 move of a tag, also the move that a retraction makes. A retraction cannot make an older
 block the newest one, because the newest revision is never retracted. An import never
-gives a block to the importing profile.
+gives a block to the importing profile. A restore of a deleted profile has no such check:
+it needs `profile:manage`, and it brings back the block that was active at the deletion,
+so no secret gets a new route.
+
+On main, a refused save and a refused create write no denied entry. The pull request of
+the block adds this entry in the service, as a rollback and a move of a tag have it.
 
 The refusal is `RoutingError`, with the code `profile.routing-change-needs-open`. Its text
-names `execution`, the missing action and the reason: a command can send secrets to
-another place. The guide says the same in one sentence.
+names `execution`, the missing action and, only when `execution` is in the list, the
+reason: a command can send secrets to another place. The guide says the same in one sentence.
 
 ### The selector
 
@@ -265,7 +272,7 @@ type Origin struct {
 	Repository, Branch string
 	Commit             string
 	Digest             string
-	Protected          Protection
+	Protected          forge.Protection
 }
 ```
 
@@ -319,7 +326,18 @@ link or a submodule, then it reads the file at that commit with the limit.
 - Each phase, also the plan phase, checks that the revision of the job can be used. The
   server does this at the dispatch and again at the claim, because a retraction can come
   between the two. A retracted revision or a deleted profile gives `ErrPlanRevision`. The
-  server never takes a newer revision in its place.
+  server never takes a newer revision in its place. The check is a port, because
+  `pkg/job` cannot import `pkg/profile`:
+
+  ```go
+  // RevisionCheck tells if a phase can still use the profile revision of its job.
+  type RevisionCheck interface {
+  	// Usable returns ErrPlanRevision for a retracted revision and for a deleted or
+  	// unknown profile. Any other error means that the store did not answer.
+  	Usable(ctx context.Context, ns namespace.Name, profileID string, revision int) error
+  }
+  ```
+
   - At the dispatch and at the claim there is no request of a person. The job ends as
     failed with the fixed reason `ReasonPlanRevision`, which asks for a new job with a new
     plan. The job must not stay in the queue, and a second plan phase would not help. The
@@ -359,8 +377,7 @@ link or a submodule, then it reads the file at that commit with the limit.
 A Git host that does not answer gives 503 and an entry with the outcome `failure`. The
 next start can succeed.
 
-The job service writes the entry of a refused start, so a drift check and a trigger write
-it too. It wraps the error so that the handler writes no second entry. The entry has the
+The job service writes the entry of a refused start, so a trigger writes it too. It wraps the error so that the handler writes no second entry. The entry has the
 action of the operation, the unit as `Object` and `ObjectID`, the revision or the commit
 as `Version`, and the source and the reason in `Reason`. A change of the selector is in
 `Changes` of the entry `unit-settings-changed`.
