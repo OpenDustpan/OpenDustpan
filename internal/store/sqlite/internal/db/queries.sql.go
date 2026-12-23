@@ -1254,7 +1254,8 @@ const countDeclaredFollowers = `-- name: CountDeclaredFollowers :one
 SELECT count(*) FROM (
     SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
     JOIN namespaces AS n ON n.id = t.namespace_id
-    WHERE n.name = ?1 AND t.kind = 'follows' AND t.source_namespace = n.name
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = ?1)
+      AND t.kind = 'follows' AND t.source_namespace = n.name
       AND t.source_tool = ?2 AND t.source_unit_id = ?3
       AND (EXISTS (SELECT 1 FROM inventory AS i
                    WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
@@ -1269,7 +1270,9 @@ type CountDeclaredFollowersParams struct {
 	SourceUnitID string
 }
 
-// Count distinct dependents for a delete, without the graph page limit.
+// Count distinct dependents for a delete, without the graph page limit. The
+// subquery lets the planner search the triggers of one namespace instead of a
+// scan of all of them.
 func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredFollowersParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countDeclaredFollowers, arg.Namespace, arg.SourceTool, arg.SourceUnitID)
 	var count int64
