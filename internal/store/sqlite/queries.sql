@@ -6439,6 +6439,35 @@ WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows'
 SELECT count(*) FROM inventory
 WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id);
 
+-- name: ExpireDueFollowsDelivery :one
+-- Only after Claim validates the locked candidate. A lease taken just
+-- before the deadline can keep the row out of the due set past 24 hours.
+-- Return the stored reason for the audit in this transaction.
+UPDATE follows_deliveries
+SET outcome = 'expired', ended_at_ms = sqlc.arg(now_ms),
+    reason = CASE WHEN reason = '' THEN 'not-tried' ELSE reason END,
+    claim_id = '', next_attempt_ms = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
+  AND trigger_id = sqlc.arg(trigger_id)
+  AND version_id = sqlc.arg(version_id)
+  AND outcome = 'pending'
+  AND source_unit_id = sqlc.arg(source_unit_id)
+  AND target_unit_id = sqlc.arg(target_unit_id)
+  AND run_as_id = sqlc.arg(run_as_id)
+  AND published_at_ms = sqlc.arg(published_at_ms)
+  AND attempt_count = sqlc.arg(attempt_count)
+  AND claim_id = sqlc.arg(claim_id)
+  AND next_attempt_ms = sqlc.arg(next_attempt_ms)
+  AND next_attempt_ms <= sqlc.arg(now_ms)
+  AND published_at_ms BETWEEN 1 AND CAST(sqlc.arg(now_ms) AS BIGINT) - 86400000
+  AND ended_at_ms = 0 AND started_by = ''
+  AND reason = sqlc.arg(reason) AND limit_name = sqlc.arg(limit_name) AND limit_value = sqlc.arg(limit_value)
+  AND ((reason IN ('', 'internal', 'unavailable') AND limit_name = '' AND limit_value = 0)
+    OR (reason = 'job.limit' AND limit_name IN ('unit', 'namespace') AND limit_value > 0))
+RETURNING reason;
+
 -- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,

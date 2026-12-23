@@ -6483,6 +6483,79 @@ func (q *Queries) ExistsOutputSharingUnit(ctx context.Context, arg ExistsOutputS
 	return exists, err
 }
 
+const expireDueFollowsDelivery = `-- name: ExpireDueFollowsDelivery :one
+UPDATE follows_deliveries
+SET outcome = 'expired', ended_at_ms = ?1,
+    reason = CASE WHEN reason = '' THEN 'not-tried' ELSE reason END,
+    claim_id = '', next_attempt_ms = 0, outage_since_ms = 0, notified_at_ms = 0
+WHERE namespace_id = ?2
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = ?3 AND n.failover_version = ?4)
+  AND trigger_id = ?5
+  AND version_id = ?6
+  AND outcome = 'pending'
+  AND source_unit_id = ?7
+  AND target_unit_id = ?8
+  AND run_as_id = ?9
+  AND published_at_ms = ?10
+  AND attempt_count = ?11
+  AND claim_id = ?12
+  AND next_attempt_ms = ?13
+  AND next_attempt_ms <= ?1
+  AND published_at_ms BETWEEN 1 AND CAST(?1 AS BIGINT) - 86400000
+  AND ended_at_ms = 0 AND started_by = ''
+  AND reason = ?14 AND limit_name = ?15 AND limit_value = ?16
+  AND ((reason IN ('', 'internal', 'unavailable') AND limit_name = '' AND limit_value = 0)
+    OR (reason = 'job.limit' AND limit_name IN ('unit', 'namespace') AND limit_value > 0))
+RETURNING reason
+`
+
+type ExpireDueFollowsDeliveryParams struct {
+	NowMs         int64
+	NamespaceID   string
+	Namespace     string
+	FenceVersion  int64
+	TriggerID     string
+	VersionID     string
+	SourceUnitID  string
+	TargetUnitID  string
+	RunAsID       string
+	PublishedAtMs int64
+	AttemptCount  int64
+	ClaimID       string
+	NextAttemptMs int64
+	Reason        string
+	LimitName     string
+	LimitValue    int64
+}
+
+// Only after Claim validates the locked candidate. A lease taken just
+// before the deadline can keep the row out of the due set past 24 hours.
+// Return the stored reason for the audit in this transaction.
+func (q *Queries) ExpireDueFollowsDelivery(ctx context.Context, arg ExpireDueFollowsDeliveryParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, expireDueFollowsDelivery,
+		arg.NowMs,
+		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.TriggerID,
+		arg.VersionID,
+		arg.SourceUnitID,
+		arg.TargetUnitID,
+		arg.RunAsID,
+		arg.PublishedAtMs,
+		arg.AttemptCount,
+		arg.ClaimID,
+		arg.NextAttemptMs,
+		arg.Reason,
+		arg.LimitName,
+		arg.LimitValue,
+	)
+	var reason string
+	err := row.Scan(&reason)
+	return reason, err
+}
+
 const expireGrants = `-- name: ExpireGrants :many
 UPDATE grants
 SET revoked_at_ms = expires_at_ms, revoked_by = ?
