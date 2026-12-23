@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"opendustpan.org/opendustpan/pkg/launcher/checkout"
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 // Limits of the operation checkout.
@@ -55,15 +56,37 @@ var errEmptyCode = errors.New("the directory has no files, and the files of a su
 // ErrCheckout reports an input of the operation checkout that is not valid.
 var ErrCheckout = errors.New("the input of the checkout is not valid")
 
+// CheckoutLimits bounds the work, the memory and the disk space of a checkout. A source
+// above a limit is refused. A limit of 0 allows nothing.
+type CheckoutLimits struct {
+	// Pack is the size of the pack in bytes.
+	Pack int64 `json:"pack"`
+	// Bytes is the sum of the sizes of the files and links in bytes. The sum of
+	// all objects of the pack after decompression has the same limit.
+	Bytes int64 `json:"bytes"`
+	// Entries is the number of files, links and directories.
+	Entries int `json:"entries"`
+	// Objects is the number of objects of the pack.
+	Objects int `json:"objects"`
+	// Delta is the size of the largest object that takes part in a delta, in
+	// bytes.
+	Delta int64 `json:"delta"`
+	// Tree is the size of the largest tree object in bytes.
+	Tree int64 `json:"tree"`
+}
+
+// DefaultCheckoutLimits returns the limits of a checkout, which are also the largest ones.
+func DefaultCheckoutLimits() CheckoutLimits { return CheckoutLimits(checkout.DefaultLimits()) }
+
 // CheckoutInput is what the launcher writes to the standard input of the
 // operation checkout, as one JSON document. The descriptor 3 is the pack and
 // the descriptor 4 is the empty spool file.
 type CheckoutInput struct {
-	Commit     string          `json:"commit"`
-	Format     string          `json:"format"`
-	PackSHA256 string          `json:"packSha256"`
-	PackSize   int64           `json:"packSize"`
-	Limits     checkout.Limits `json:"limits"`
+	Commit     string         `json:"commit"`
+	Format     string         `json:"format"`
+	PackSHA256 string         `json:"packSha256"`
+	PackSize   int64          `json:"packSize"`
+	Limits     CheckoutLimits `json:"limits"`
 	// Millis is the time that is left, in milliseconds.
 	Millis int64 `json:"millis"`
 	// Directory is the path of the empty directory.
@@ -224,8 +247,8 @@ func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
 //
 // Defense in depth: the launcher sends the default limits; this check stays so
 // that a wrong caller cannot start a checkout with no limit.
-func withinDefault(l checkout.Limits) bool {
-	top := checkout.DefaultLimits()
+func withinDefault(l CheckoutLimits) bool {
+	top := DefaultCheckoutLimits()
 
 	return l.Pack > 0 && l.Pack <= top.Pack &&
 		l.Bytes > 0 && l.Bytes <= top.Bytes &&
@@ -305,7 +328,7 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 			PackSize: input.PackSize,
 		},
 		Pack: pack, Spool: spool,
-	}, root, input.Limits)
+	}, root, checkout.Limits(input.Limits))
 	if err == nil {
 		err = findCode(root, cmp.Or(input.Code, "."))
 	}
@@ -319,7 +342,7 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 func findCode(root *os.Root, dir string) error {
 	f, err := root.Open(dir)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNoCode, err)
+		return noCode(dir, err)
 	}
 
 	_, err = f.Readdirnames(1)
@@ -327,9 +350,20 @@ func findCode(root *os.Root, dir string) error {
 		err = errEmptyCode
 	}
 
-	if err = errors.Join(err, f.Close()); err != nil {
-		return fmt.Errorf("%w: %w", ErrNoCode, err)
+	if err = cmp.Or(err, f.Close()); err != nil {
+		return noCode(dir, err)
 	}
 
 	return nil
+}
+
+// noCode returns ErrNoCode with the directory of the code location and the cause. The
+// reason goes to the page of the job, so it has no path of the launcher and no name of a
+// system call.
+func noCode(dir string, cause error) error {
+	if at, ok := errors.AsType[*fs.PathError](cause); ok {
+		cause = at.Err
+	}
+
+	return fmt.Errorf("%w: %q: %w", ErrNoCode, dir, cause)
 }

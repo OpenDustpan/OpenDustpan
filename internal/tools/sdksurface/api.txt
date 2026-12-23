@@ -2412,12 +2412,6 @@ const pkg/setting/settingtest.KeySecret untyped string = "test.secret"
 const pkg/source.MaxBranchName untyped int = 255
 const pkg/source.MaxFilterJSON untyped int = 1048576
 const pkg/source.MaxPatterns untyped int = 64
-const pkg/source/gitpack.Blob pkg/source/gitpack.Type = 3
-const pkg/source/gitpack.Commit pkg/source/gitpack.Type = 1
-const pkg/source/gitpack.SHA1 pkg/source/gitpack.Format = "sha1"
-const pkg/source/gitpack.SHA256 pkg/source/gitpack.Format = "sha256"
-const pkg/source/gitpack.Tag pkg/source/gitpack.Type = 4
-const pkg/source/gitpack.Tree pkg/source/gitpack.Type = 2
 const pkg/stack.DefaultLease time.Duration = 300000000000
 const pkg/stack.DefaultMaxCheckpointBytes untyped int = 33554432
 const pkg/stack.DefaultSupersededGraceMinutes int = 60
@@ -3345,8 +3339,6 @@ func (*pkg/source.Filter).AllowsSubmodule(u string) bool
 func (*pkg/source.Filter).Hash() string
 func (*pkg/source.Filter).Protects(ref string) bool
 func (*pkg/source.Filter).Validate() error
-func (*pkg/source/gitpack.Pack).Open(name string, t pkg/source/gitpack.Type) (io.ReadCloser, error)
-func (*pkg/source/gitpack.Pack).Size(name string, t pkg/source/gitpack.Type) (int64, error)
 func (*pkg/stack.CompletedCheckpoint).Outputs(ctx context.Context) ([]pkg/outputshare.Output, error)
 func (*pkg/stack.CompletedCheckpoint).StateID() string
 func (*pkg/stack.CompletedCheckpoint).UpdateRunning() bool
@@ -4190,7 +4182,6 @@ func (pkg/setting/settingtest.StaticMap).Lookup(key string) (pkg/setting.StaticV
 func (pkg/source.HTTPSURL).String() string
 func (pkg/source.URLPattern).Match(target string) bool
 func (pkg/source.URLPattern).Validate() error
-func (pkg/source/gitpack.Type).String() string
 func (pkg/stack.Checkpoint).ListResources(ctx context.Context, previous []byte, q pkg/stack.StateListQuery) (pkg/stack.StatePage, error)
 func (pkg/stack.CollectionMembership).CollectionOf(ctx context.Context, ref pkg/stack.Ref) (string, bool, error)
 func (pkg/stack.ID).String() string
@@ -5011,8 +5002,6 @@ func pkg/launcher.SharedCheckOf(err error) (pkg/launcher.SharedCheck, bool)
 func pkg/launcher.SharedChecks() []pkg/launcher.SharedCheck
 func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
-func pkg/launcher/checkout.DefaultLimits() pkg/launcher/checkout.Limits
-func pkg/launcher/checkout.Write(ctx context.Context, in pkg/launcher/checkout.Input, dir *os.Root, l pkg/launcher/checkout.Limits) error
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
 func pkg/launcher/helper.UnixDialer(ctx context.Context, path string) (net.Conn, error)
 func pkg/launcher/helper.ValidHost(h string) bool
@@ -5032,6 +5021,7 @@ func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Clie
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.CheckoutResult(err error) pkg/launcher/stepchild.CheckoutAnswer
+func pkg/launcher/stepchild.DefaultCheckoutLimits() pkg/launcher/stepchild.CheckoutLimits
 func pkg/launcher/stepchild.EncodeCheckout(in *pkg/launcher/stepchild.CheckoutInput) ([]byte, error)
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
@@ -5574,7 +5564,6 @@ func pkg/source.DecodeFilter(text string) (pkg/source.Filter, error)
 func pkg/source.EncodeFilter(f pkg/source.Filter) (string, error)
 func pkg/source.SplitHTTPS(s string) (pkg/source.HTTPSURL, bool)
 func pkg/source.ValidBranchName(b string) (#rv1 bool)
-func pkg/source/gitpack.Read(ctx context.Context, in pkg/source/gitpack.Input, spool pkg/source/gitpack.Spool, l pkg/source/gitpack.Limits) (*pkg/source/gitpack.Pack, error)
 func pkg/source/sourcetest.EntryForFilter(fence pkg/namespace.Fence, text string) pkg/audit.Entry
 func pkg/source/sourcetest.Names() []string
 func pkg/source/sourcetest.Run(t *testing.T, newHarness pkg/source/sourcetest.Factory)
@@ -6913,9 +6902,6 @@ type pkg/launcher.TmpfsVolume struct{}
 type pkg/launcher.TokenSource interface{GitToken(ctx context.Context, host string) (string, error); Token(ctx context.Context, host string) (string, error)}
 type pkg/launcher.Tool string
 type pkg/launcher.VolumeKind string
-type pkg/launcher/checkout.Input struct{Source pkg/launcher/checkout.Source; Pack io.ReaderAt; Spool pkg/source/gitpack.Spool}
-type pkg/launcher/checkout.Limits struct{Pack int64 "json:\"pack\""; Bytes int64 "json:\"bytes\""; Entries int "json:\"entries\""; Objects int "json:\"objects\""; Delta int64 "json:\"delta\""; Tree int64 "json:\"tree\""}
-type pkg/launcher/checkout.Source struct{Commit string; Format pkg/source/gitpack.Format; PackSHA256 string; PackSize int64}
 type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""; Username string "json:\"username,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
@@ -6952,7 +6938,8 @@ type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease t
 type pkg/launcher/session.Source struct{Commit string; PackSHA256 string; Size int64}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
 type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""}
-type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/checkout.Limits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""}
+type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/stepchild.CheckoutLimits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""}
+type pkg/launcher/stepchild.CheckoutLimits struct{Pack int64 "json:\"pack\""; Bytes int64 "json:\"bytes\""; Entries int "json:\"entries\""; Objects int "json:\"objects\""; Delta int64 "json:\"delta\""; Tree int64 "json:\"tree\""}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
 type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int; File func(fd uintptr, name string) *os.File}
 type pkg/localuser.Algorithm string
@@ -7806,12 +7793,6 @@ type pkg/source.Filter struct{Submodules []pkg/source.URLPattern; LargeFiles []p
 type pkg/source.Filters interface{Filter(ctx context.Context, ns pkg/namespace.Name) (pkg/source.Filter, error); SetFilter(ctx context.Context, ns pkg/namespace.Name, f pkg/source.Filter, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/source.HTTPSURL struct{Host string; Parts []string}
 type pkg/source.URLPattern string
-type pkg/source/gitpack.Format string
-type pkg/source/gitpack.Input struct{Data io.ReaderAt; Size int64; Format pkg/source/gitpack.Format}
-type pkg/source/gitpack.Limits struct{Objects int; Inflated int64; Delta int64}
-type pkg/source/gitpack.Pack struct{}
-type pkg/source/gitpack.Spool interface{io.Writer; io.ReaderAt}
-type pkg/source/gitpack.Type uint8
 type pkg/source/sourcetest.Factory func(t *testing.T) pkg/source/sourcetest.Harness
 type pkg/source/sourcetest.Harness struct{Filters pkg/source.Filters; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audited func(t *testing.T, ns string) []pkg/audit.Entry; FilterRaw func(t *testing.T, ns pkg/namespace.Name, raw string)}
 type pkg/stack.BatchReader interface{ReadBatch(body []byte, version int) (pkg/stack.BatchSummary, error)}
@@ -8644,9 +8625,6 @@ var pkg/launcher.ErrSecretsDirLong error
 var pkg/launcher.ErrSharedRefused error
 var pkg/launcher.ErrUnsafeHelper error
 var pkg/launcher.ErrUsage error
-var pkg/launcher/checkout.ErrCorrupt error
-var pkg/launcher/checkout.ErrNotEmpty error
-var pkg/launcher/checkout.ErrTooLarge error
 var pkg/launcher/helper.ErrNoLauncher error
 var pkg/launcher/helper.ErrUsage error
 var pkg/launcher/procwalk.ErrBadPID error
@@ -9052,9 +9030,6 @@ var pkg/setting.ErrStaticOnly error
 var pkg/setting.ErrUnknownKey error
 var pkg/source.ErrFilterTooLarge error
 var pkg/source.ErrInvalid error
-var pkg/source/gitpack.ErrCorrupt error
-var pkg/source/gitpack.ErrFormat error
-var pkg/source/gitpack.ErrTooLarge error
 var pkg/stack.ErrAccessTokenUnchecked error
 var pkg/stack.ErrAlreadyExists error
 var pkg/stack.ErrBadPath error

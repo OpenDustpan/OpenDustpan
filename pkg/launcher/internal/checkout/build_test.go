@@ -15,8 +15,8 @@ import (
 	"slices"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/launcher/checkout"
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 )
 
 // packer makes a pack in the format SHA-256 with any objects.
