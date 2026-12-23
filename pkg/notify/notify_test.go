@@ -1081,6 +1081,32 @@ func TestScopeActions(t *testing.T) {
 	}
 }
 
+// TestUnitActions proves that each type of a job, and no other type, needs the
+// action to read the jobs of the unit.
+func TestUnitActions(t *testing.T) {
+	t.Parallel()
+
+	for typ, want := range map[notify.Type]string{
+		notify.JobStarted:          "[unit:read job:read]",
+		notify.JobAwaitingApproval: "[unit:read job:read]",
+		notify.JobSucceeded:        "[unit:read job:read]",
+		notify.JobFailed:           "[unit:read job:read]",
+		notify.JobCanceled:         "[unit:read job:read]",
+		notify.JobRejected:         "[unit:read job:read]",
+		notify.JobExpired:          "[unit:read job:read]",
+		notify.JobBlocked:          "[unit:read job:read]",
+		notify.LockHeldTooLong:     "[unit:read]",
+		notify.CostEstimated:       "[unit:read]",
+	} {
+		n := sample()
+		n.Type = typ
+
+		if got := fmt.Sprint(notify.UnitActions(n)); got != want {
+			t.Errorf("UnitActions of %s = %s, want %s", typ, got, want)
+		}
+	}
+}
+
 // contacts is a notify.Contacts that holds the addresses of each
 // principal, and fails for the principal "lost".
 type contacts map[string][]string

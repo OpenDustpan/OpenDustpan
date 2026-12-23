@@ -172,6 +172,9 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
 ```
 
+The receiver gets only the jobs of the workspaces and stacks on which you have
+`unit:read` and `job:read`.
+
 The receiver then gets one signed request when a job starts, when it waits for
 approval, and when it ends. To get only the notifications that ask a person to
 look, for example a wait for approval or a failed job, add

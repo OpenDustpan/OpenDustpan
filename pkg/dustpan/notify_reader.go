@@ -51,6 +51,7 @@ const (
 	reasonNoGrant           = "the principal holds no grant for the action"
 	reasonUnitScope         = "the unit of the notification is not in its namespace"
 	reasonUnitNoID          = "the notification has no ID of its unit"
+	reasonJobNoUnit         = "the notification of a job names no unit"
 	reasonAuthorizer        = "the authorizer cannot decide"
 )
 
@@ -103,8 +104,8 @@ func newNotifyReader(
 // An unknown or a disabled principal gives false and no error. A namespace
 // scope is read by its name before any authorizer call, and a scope whose ID
 // differs from the live ID is refused. For each action of notify.ScopeActions
-// it checks the object of the scope, and for a unit notification the read
-// action of the unit. An authorizer answer that wraps identity.ErrDenied gives
+// it checks the object of the scope, and for a unit notification each action
+// of notify.UnitActions on the unit. An authorizer answer that wraps identity.ErrDenied gives
 // false and no error; any other error, and any error of the namespace getter
 // or of the denial writer, gives false and the error, so the caller sends
 // nothing. Each refusal writes one denial entry.
@@ -221,11 +222,17 @@ func (r *notifyReader) checkScope(
 	return false, nil
 }
 
-// checkUnit authorizes the read action of a unit notification.
+// checkUnit authorizes each action of notify.UnitActions on the unit of a unit
+// notification. It refuses the notification of a job that names no unit: nothing
+// then says whose jobs the principal must be able to read.
 func (r *notifyReader) checkUnit(
 	ctx context.Context, n notify.Notification, who identity.Principal, ns namespace.Name,
 ) (bool, error) {
 	unit, isUnit := parseUnit(n.Object)
+	if !isUnit && n.AboutJob() {
+		return true, r.deny(ctx, who, n, identity.ActionJobRead, reasonJobNoUnit)
+	}
+
 	if !isUnit {
 		return false, nil
 	}
@@ -247,12 +254,18 @@ func (r *notifyReader) checkUnit(
 		return true, r.deny(ctx, who, n, identity.ActionUnitRead, reasonUnitNoID)
 	}
 
-	checkErr := r.check(ctx, who, n, identity.ActionUnitRead, unit.WithUnitID(n.ObjectID))
-	if errors.Is(checkErr, errRefused) {
-		return true, nil
+	for _, action := range notify.UnitActions(n) {
+		err := r.check(ctx, who, n, identity.Action(action), unit.WithUnitID(n.ObjectID))
+		if errors.Is(err, errRefused) {
+			return true, nil
+		}
+
+		if err != nil {
+			return false, err
+		}
 	}
 
-	return false, checkErr
+	return false, nil
 }
 
 // parseUnit returns the unit object of object, and false when object is not

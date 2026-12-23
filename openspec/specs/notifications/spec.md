@@ -194,8 +194,12 @@ A notification of a job SHALL hold names, IDs, the operation, the purpose and th
 
 ### Requirement: Access to a job notification follows the stable ID of its unit
 
-Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.
+Before each send, the server SHALL check that the creator of the subscription can read the unit with the stable ID in the notification and can read the jobs of that unit. It SHALL NOT use the name of the unit for this check, and it SHALL refuse a notification of a unit with no stable ID.
 
 #### Scenario: Another unit has the name now
 - **WHEN** a workspace is deleted, a new one gets its name, and a job of the old one ends
 - **THEN** a creator who can read only the new workspace gets no notification of the job
+
+#### Scenario: The creator cannot read jobs
+- **WHEN** a job of a workspace ends, and the creator of the subscription has `unit:read` and no `job:read` on the workspace
+- **THEN** the server sends nothing, and the audit log has a denied entry with the action `job:read`
