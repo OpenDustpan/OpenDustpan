@@ -128,7 +128,7 @@ func (w *startWorld) newJob(t *testing.T, commit, key string) *job.Job {
 		Current: 0, StartedBy: "al", StartedByID: "", Source: job.SourceAPI, Agent: "", AgentMode: "",
 		BreakGlass: nil, Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone,
 		IdempotencyKey: key, RequestHash: "r1:one", Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
-		StateChangedAt: time.Time{},
+		StateChangedAt: time.Time{}, Intent: nil, Cleanup: nil,
 	}
 }
 
