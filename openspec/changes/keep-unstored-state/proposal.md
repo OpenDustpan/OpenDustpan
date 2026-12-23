@@ -27,9 +27,10 @@ The user path:
    reason. No other apply starts. For a job with an apply claim, the hold covers only the instances of that claim.
 3. **API or CLI.** The developer downloads the file and compares it with the
    infrastructure.
-4. **API or CLI.** A person with `unit:write-forced` ends the hold. They say if the
-   server stores the kept file as the next state version, which also needs
-   `unit:write`, or refuses it.
+4. **API or CLI.** A person with `unit:write` and `unit:write-forced` stores the kept file as
+   the next state version. This step is optional.
+5. **API, CLI or OpenTofu.** A person with `unit:write-forced` releases the workspace with the
+   audited force-unlock of today.
 
 | Error | What the person reads | What helps |
 | --- | --- | --- |
@@ -44,9 +45,8 @@ The user path:
 - The server seals the file and ties it to the job, the step and the claim. It is
   not a state version.
 - The workspace stays held after such a job, as after a result that arrived late.
-- A new route of the jobs API ends this hold with a choice: store the file as
-  the next version, or refuse it. The force-unlock routes of both OpenTofu adapters
-  answer 409 with the commands.
+- A new route of the jobs API stores the kept file as the next version. The hold stays until
+  the force-unlock, which does not change.
 - After a step left a file, the launcher starts no later step that changes
   resources, and the job fails.
 - A person can download the file. A job token cannot.
@@ -69,7 +69,7 @@ on main.
 - ADR 439 (accepted; current rule: this ADR).
   - Decision 1 (owner): "The fence of an apply or a destroy starts at its
     recorded start. It ends when the signed result arrives." **This change
-    needs an exception.** The result arrives (exit code 1), and the lock must stay.
+    needs an exception.** The result arrives (exit code 1), and the hold must stay.
   - Decision 3 (owner): "the job keeps its recorded result". It agrees: the job
     stays failed. This change does not use the outcome unknown, because the
     outcome is known.
@@ -87,18 +87,14 @@ on main.
     the job gets the alert and the banners. It agrees.
 - ADR 44 (accepted; current rule: this ADR, with ADR 239 and 335). Decision 1: "Its
   content is the current state with a new lineage and serial 1 more than the
-  current serial." **This change extends it:** with the choice "store", the content
-  is the kept file. Without this, the hint of OpenTofu fails: after the release,
-  the lineage is new, and the server refuses `tofu state push errored.tfstate`.
-  The ADR has no decision with the tag "(owner)". The lead decided this extension on
-  23 December 2026 (lead).
+  current serial." It agrees: the person stores the file first, so the fence of the release
+  has the content of the file.
 - ADR 26 decision 3 (accepted): a new version "needs a higher serial than the
   current state". It agrees: the server sets the serial. For a client-encrypted
   file, the server cannot, and the check applies to the serial of the file.
 - ADR 239 decision 4 (accepted): the release of a client-encrypted state "needs
-  `unit:write-forced` and the effective forced-write switch". It agrees: both choices
-  need the switch for such a state. It is off by default, so an administrator can
-  have to turn it on first. The 409 says so.
+  `unit:write-forced` and the effective forced-write switch". It agrees: the release does
+  not change. The guide says that an administrator turns the switch on first.
 - ADR 240 decision 1 (product manager): "A state download by a person is a
   reveal". It agrees: the download writes an entry of the kind `reveal`.
   Decision 7: a download "does not fall under the window of fresh authentication
@@ -107,7 +103,7 @@ on main.
   required fresh step would refuse each command of the CLI. This change asks for none.
   RFC 80 holds the question for a force-unlock and a download. Its answer applies to
   the two new routes too. ADR 385 decision 1 (owner) keeps the step off by default.
-- ADR 302 decisions 1 and 2 (owner): "The server refuses overlapping claims before
+- ADR 302 decision 2 (owner): "The server refuses overlapping claims before
   anything runs." It agrees: the hold of a job with an apply claim covers the
   instances of that claim, and a disjoint apply starts.
 - ADR 368 decision 4 (owner): "An apply claim that ends with no final upload keeps its
@@ -127,7 +123,7 @@ Conflicts with an owner-tagged ADR: ADR 439 decision 1, ADR 368 decision 4 and A
    decision 16.2."
 2. ADR 368 decision 4 says that a refresh job ends the hold of an ended apply claim. A
    refresh does not find the new resources that only the kept file names. Proposed
-   sentence: "While a kept state of the job waits for the choice of a person, a refresh
+   sentence: "While the server has a kept state of the job that nobody stored, a refresh
    job does not end the hold."
 3. ADR 133 decision 11, as ADR 439 changes it, accepts one signed finish after the
    lease. Proposed sentence: "In the same window, the server also accepts the state
@@ -151,7 +147,7 @@ Questions considered:
   `internal/backend/local/backend_apply.go`.
 - Can a step forge the file? Yes. A step of the job can write any file. So the file
   is untrusted, it never becomes a version without a person, and the job names it as
-  the file that the step left. A step that forges it can keep the workspace held. A person who chooses `store` with no
+  the file that the step left. A step that forges it can keep the workspace held. A person who stores it with no
   check of the file would store false content, so the guide says to compare it first, and
   the audit entry names the hash. A step with a job token can write a false state today too.
 - Is there a file from an earlier run? The checkout of each phase is new. A file

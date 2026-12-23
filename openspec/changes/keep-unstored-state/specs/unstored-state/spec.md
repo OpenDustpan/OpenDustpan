@@ -13,7 +13,7 @@ it without the action of a person.
 
 #### Scenario: No file
 - **WHEN** an apply ends and the directory of the step has no `errored.tfstate`
-- **THEN** the job names no kept file, and the lock is released as before
+- **THEN** the job names no kept file, and the hold ends with the result
 
 #### Scenario: File of the source
 - **WHEN** the source holds an `errored.tfstate` and the step does not change it
@@ -34,7 +34,7 @@ them. A missing answer SHALL count as lost.
 
 #### Scenario: File above the limit
 - **WHEN** the file is larger than the limit of a state upload
-- **THEN** the job says that the state is lost, with the size, the SHA-256 and the limit
+- **THEN** the job says that the state is lost, with the size, the SHA-256 and the limit in bytes
 
 #### Scenario: No answer to the upload
 - **WHEN** the launcher gets no answer to the upload
@@ -68,7 +68,7 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 
 #### Scenario: Launcher that dies after the upload
 - **WHEN** the server has the file and no finish arrives before the deadline
-- **THEN** the outcome is unknown, and the hold ends only with a choice
+- **THEN** the outcome is unknown, and a person can still store the file
 
 #### Scenario: Automatic apply after a lost state
 - **WHEN** a schedule or a merge starts an apply of that workspace
@@ -78,49 +78,68 @@ overlaps that claim. The job SHALL keep its recorded result. The server SHALL se
 - **WHEN** the server refused the last state upload of the job and the finish names no file
 - **THEN** the hold stays
 
-### Requirement: Release with a choice
-A hold with a kept file SHALL end only with a choice, `store` or `refuse`. A choice SHALL
-need `unit:write-forced`, and `store` SHALL also need `unit:write`. After an apply claim, a
-choice SHALL also need `unit:manage` and a reason. The audit entry SHALL name the choice,
-the job, the size and the SHA-256.
+### Requirement: Release the workspace
+The audited force-unlock SHALL end the hold, together with a lock of OpenTofu that is left. It
+SHALL work when no lock is left. Its rights, its fence and its audit entry do not change. The
+kept file SHALL stay readable after it.
 
-#### Scenario: Forced-write switch off
-- **WHEN** the state is client-encrypted and a forced-write switch is off
-- **THEN** each choice answers 409 with the name of the switch, and changes nothing
+#### Scenario: Release with the HTTP backend
+- **WHEN** OpenTofu released its own lock and a person with `unit:write-forced` runs the force-unlock
+- **THEN** the hold ends, and the next apply starts
 
-#### Scenario: No choice
-- **WHEN** a person runs `tofu force-unlock` on that workspace
-- **THEN** the server answers 409 with the exact command of each choice, and releases nothing
+#### Scenario: Release with the cloud block
+- **WHEN** the lock of the job is left and a person with `unit:write-forced` runs `tofu force-unlock`
+- **THEN** the lock and the hold end in one transaction
 
 #### Scenario: Missing right
-- **WHEN** the caller has no `unit:write-forced`, or chooses `store` with no `unit:write`
+- **WHEN** the caller has no `unit:write-forced`
 - **THEN** the server answers 403 and writes a denied audit entry
 
 ### Requirement: Store the kept file
-With `store`, the server SHALL write the file as the next
-version with a new lineage and end the hold in one transaction. A client-encrypted
-file SHALL be stored as it is, only with the lineage of the current version and a higher
-serial.
+A person with `unit:write` and `unit:write-forced` SHALL be able to store the kept file as the
+next version, one time. The hold SHALL stay. The server SHALL refuse a file whose base is not the
+current version, or the fence of the release of this hold. The audit entry SHALL name the job, the
+version, the size and the SHA-256.
 
-#### Scenario: Store the file
-- **WHEN** a person chooses `store`
-- **THEN** the next version has the resources of the file, and the next plan reads it
+#### Scenario: Store, then release
+- **WHEN** a person stores the file and then runs the force-unlock
+- **THEN** the current version has the resources of the file, and the next plan reads it
+
+#### Scenario: Release, then store
+- **WHEN** a person stores the file after the force-unlock, and the fence is the current version
+- **THEN** the next version has the resources of the file and the lineage of the fence
+
+#### Scenario: Hold after a store
+- **WHEN** a person stored the file and nobody released the workspace
+- **THEN** an automatic apply does not start
+
+#### Scenario: Missing right to store
+- **WHEN** the caller has only one of the two rights, or uses a job token
+- **THEN** the server answers 403 and writes a denied audit entry
 
 #### Scenario: First apply
-- **WHEN** the workspace has no state version and a person chooses `store`
-- **THEN** the first version has the resources of the file, with serial 1
-
-#### Scenario: Client-encrypted file
-- **WHEN** the file is client-encrypted, with the lineage of the current version and a higher serial
-- **THEN** `store` writes the bytes unchanged, and the next `tofu plan` with the key reads them
-
-#### Scenario: Client-encrypted file that does not follow the current version
-- **WHEN** the file is client-encrypted and its lineage or serial does not fit
-- **THEN** `store` answers 409 and names the guide section that decrypts the file with OpenTofu
+- **WHEN** the workspace has no state version and a person stores the file
+- **THEN** the file is the first version
 
 #### Scenario: Newer version
-- **WHEN** the current version is not the last one that the job read or wrote
-- **THEN** the choice `store` answers 409 and changes nothing
+- **WHEN** another job wrote a version after the base
+- **THEN** the server answers 409 and changes nothing
+
+#### Scenario: Live apply claim
+- **WHEN** a person stores the file while a disjoint apply claim is live
+- **THEN** the lineage does not change, and the next upload of that claim passes the lineage check
+
+### Requirement: Store a client-encrypted file
+The server SHALL store a client-encrypted file as it is, only as the first version, or with the
+lineage of the current version and a higher serial.
+
+#### Scenario: Client-encrypted file
+- **WHEN** the lineage is the one of the current version and the serial is higher
+- **THEN** the server writes the bytes unchanged, and the next `tofu plan` with the key reads them
+
+#### Scenario: Client-encrypted file that does not follow the current version
+- **WHEN** the lineage or the serial does not fit
+- **THEN** the server answers 409, and the guide says how to decrypt the file with OpenTofu
 
 ### Requirement: Read the kept file
 The download of the file SHALL need the actions of a full state download. The server SHALL refuse a job token. Each download by a person SHALL write an audit
@@ -135,9 +154,9 @@ entry of the kind `reveal`. No log SHALL hold the content of the file.
 - **THEN** the server stores and returns the encrypted bytes, and it never asks for a key
 
 ### Requirement: Retention of the kept file
-The server SHALL keep the file as long as the record of the job. The server SHALL refuse to
-remove a job whose hold is not ended.
+The server SHALL keep the file as long as the record of the job. This change SHALL NOT add a
+removal of the file or of the job.
 
-#### Scenario: Removal of a job with a hold
-- **WHEN** a caller of the store removes a job whose hold is not ended
-- **THEN** the store refuses it, and the file stays
+#### Scenario: File after the release
+- **WHEN** a person released the workspace and did not store the file
+- **THEN** the download still gives the file
