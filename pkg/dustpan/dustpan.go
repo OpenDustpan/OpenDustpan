@@ -1419,7 +1419,7 @@ func assembleWorkers(
 		sweeper:    artifactSweeper,
 		notifier:   nil,
 	}
-	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
 
