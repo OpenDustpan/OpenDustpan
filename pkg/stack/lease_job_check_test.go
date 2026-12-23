@@ -13,7 +13,7 @@ import (
 func (f updatesFixture) startByJob(t *testing.T) stack.Started {
 	t.Helper()
 
-	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.svc.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
 	if err != nil {
@@ -76,7 +76,7 @@ func TestLeaseRequestsRefuseWhenTheJobEnded(t *testing.T) {
 func checkJobEndRefusal(t *testing.T, r leaseRequest) {
 	t.Helper()
 
-	f := newUpdates(t)
+	f := newJobUpdates(t)
 	s := f.startByJob(t)
 
 	if err := r.do(f.svc, f, s); errors.Is(err, stack.ErrLeaseInvalid) {
@@ -112,7 +112,7 @@ func checkJobEndRefusal(t *testing.T, r leaseRequest) {
 func TestWrongLeaseLearnsNothingOfTheJob(t *testing.T) {
 	t.Parallel()
 
-	f := newUpdates(t)
+	f := newJobUpdates(t)
 	s := f.startByJob(t)
 	f.endJob()
 
@@ -161,7 +161,7 @@ func TestLeaseHolderSavesUnderTheLease(t *testing.T) {
 			return err
 		}},
 	} {
-		f := newUpdates(t)
+		f := newJobUpdates(t)
 		s := f.startByJob(t)
 
 		if err := tc.do(f, s); err != nil {
