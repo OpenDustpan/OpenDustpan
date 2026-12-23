@@ -31,8 +31,10 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
    that it uses today.
 3. **No skip (lead).** No flag, variable or setting turns the check of a certificate
    off. The checks of the name, the time and the TLS version do not change.
-4. **The checks at the start (lead).** The launcher reads the file one time, before the
-   session exchange and before the first step. It refuses a file that is not a
+4. **The checks at the start (lead).** The launcher opens and reads the file one time, before the
+   session exchange and before the first step. It follows a symbolic link, because Kubernetes
+   mounts a ConfigMap and a Secret through links. Each check is on the opened file and not on
+   the link. The launcher refuses a file that is not a
    regular file, is above 64 KiB, has a block other than `CERTIFICATE`, has text after
    the last block, or has a certificate that is not a CA. A file with a
    private key gets its own error text, which does not show the content. A refused
@@ -41,7 +43,8 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
 5. **A step cannot change it (lead).** The launcher keeps the certificates in memory. It
    refuses a file in the work directory or the secrets directory. It also refuses
    a file that the group or other users can write. With a separate step
-   user, it refuses a file that the step user owns.
+   user, it refuses a file that the step user owns. Each of these checks covers the target of
+   a link too: a link to a file in the work directory is refused.
 6. **The operator can see it (lead).** The log of the job names the subject, the end
    date and the SHA-256 of each added CA. The launcher sends the same values in
    the session exchange, and the job in the API shows them.
