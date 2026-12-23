@@ -497,6 +497,7 @@ func TestLimitMemoServesOneRequest(t *testing.T) {
 
 	start := configNow()
 	e := newBreakGlassSWEnv(t, swSetup{
+		log:   slog.New(slog.DiscardHandler),
 		units: swUnits{collections: nil, labels: nil}, engineErr: nil, checkErr: nil,
 		wrap:       func(st *sqlite.Store) gate.Store { return countingExistenceStore{Store: st, asked: &asked} },
 		breakGlass: nil, producers: nil, kinds: fixedKind("production"),
