@@ -35,15 +35,23 @@ roots of the image.
 - **THEN** the launcher ends with the exit code 64, and the error text has no content of the file
 
 #### Scenario: Bad file
-- **WHEN** the file is a pipe, a directory, above 64 KiB, empty, or has a certificate that is not a CA
+- **WHEN** the file is a pipe, a directory, above 64 KiB, empty, has more than 64 certificates, or has a certificate that is not a CA
 - **THEN** the launcher ends with the exit code 64 and names the reason
 
+#### Scenario: Damaged block
+- **WHEN** the file has a damaged block, or other text outside the blocks, and also a valid CA
+- **THEN** the launcher ends with the exit code 64
+
 #### Scenario: File that a step can change
-- **WHEN** the file or the target of the link is in the work directory, or the group, others or the step user can write it
+- **WHEN** the file or the target of the link is in the work directory or the secrets directory, or the group or others can write it
+- **THEN** the launcher ends with the exit code 64
+
+#### Scenario: File of the user of the steps
+- **WHEN** the step user owns the file, or the launcher has no step user and its own user owns the file
 - **THEN** the launcher ends with the exit code 64
 
 ### Requirement: Show the added CAs
-The job log and the job document SHALL name the subject, the end date and the SHA-256 of each added CA.
+The log of the launcher and the job document SHALL name the subject, the end date and the SHA-256 of each added CA.
 The server SHALL refuse values outside the limits of the contract.
 
 #### Scenario: Job of a launcher with the flag

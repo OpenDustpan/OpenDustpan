@@ -35,18 +35,21 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
    session exchange and before the first step. It follows a symbolic link, because Kubernetes
    mounts a ConfigMap and a Secret through links. Each check is on the opened file and not on
    the link. The launcher refuses a file that is not a
-   regular file, is above 64 KiB, has a block other than `CERTIFICATE`, has text after
-   the last block, or has a certificate that is not a CA. A file with a
+   regular file or is above 64 KiB. It refuses more than 64 certificates, a certificate that is
+   not a CA, and a subject that the server does not accept (decision 6). It refuses a block other
+   than `CERTIFICATE`, and all other text before, between and after the blocks. So a damaged
+   block is an error and is never left out. A file with a
    private key gets its own error text, which does not show the content. A refused
    file ends the launcher with the exit code 64. It never continues with only
    the roots of the image.
 5. **A step cannot change it (lead).** The launcher keeps the certificates in memory. It
    refuses a file in the work directory or the secrets directory. It also refuses
-   a file that the group or other users can write. With a separate step
-   user, it refuses a file that the step user owns. Each of these checks covers the target of
+   a file that the group or other users can write, and a file that the user of the steps owns.
+   The user of the steps is the step user, or the user of the launcher when there is no
+   step user. So a step cannot change the file for the next job. Each of these checks covers the target of
    a link too: a link to a file in the work directory is refused.
-6. **The operator can see it (lead).** The log of the job names the subject, the end
-   date and the SHA-256 of each added CA. The launcher sends the same values in
+6. **The operator can see it (lead).** The log of the launcher names the subject, the end
+   date and the SHA-256 of each added CA, before the session exchange. The launcher sends the same values in
    the session exchange, and the job in the API shows them.
 7. **The runner gives the file (lead).** A runner that joined with a CA file gives
    that file to the launcher. The Kubernetes coordinator gets the same later, from a
@@ -66,8 +69,12 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
   steps still need the CA in their image.
 - A person who can change the file or the flag can name another CA. This person can
   already change `--server`, so the file gives no new right.
-- A CA that ends stops the launcher at the session exchange. The log of the job has the
-  end date, so the operator can see it before.
+- A CA that ends stops the launcher at the session exchange. The log of the launcher and
+  the earlier jobs in the API have the end date.
+- The user of the launcher cannot own the file. In a sandbox, the file belongs to root and is
+  mounted read only. A person who starts the launcher by hand without a step user needs a
+  file of another user.
+- The certificate of `opendustpan dev` is not a CA, so the flag refuses it.
 
 ## Alternatives
 
