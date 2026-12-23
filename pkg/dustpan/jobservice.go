@@ -124,7 +124,7 @@ func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	}
 
 	if reconciler != nil {
-		c.DispatchQueued = dispatchAtApproval(reconciler.DispatchQueued)
+		c.DispatchQueued = approvalDispatch{dispatch: reconciler.DispatchQueued}.run
 	}
 
 	return setJobArtifacts(c, svc, cfg)
@@ -134,16 +134,18 @@ func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 // answer of the approval waits for it.
 const approvalDispatchTimeout = 10 * time.Second
 
-// dispatchAtApproval returns dispatch with a new context of the server for each call,
-// with a time limit. The dispatch acts as a principal of the server, so it gets no
-// value of a request.
-func dispatchAtApproval(dispatch func(context.Context, job.ID) error) func(job.ID) error {
-	return func(id job.ID) error {
-		ctx, cancel := context.WithTimeout(context.Background(), approvalDispatchTimeout)
-		defer cancel()
+// approvalDispatch dispatches a job after the approval that opened its last gate.
+type approvalDispatch struct {
+	dispatch func(context.Context, job.ID) error
+}
 
-		return dispatch(ctx, id)
-	}
+// run dispatches the job id with a new context of the server, with a time limit. The
+// dispatch acts as a principal of the server, so it gets no value of a request.
+func (a approvalDispatch) run(id job.ID) error {
+	ctx, cancel := context.WithTimeout(context.Background(), approvalDispatchTimeout)
+	defer cancel()
+
+	return a.dispatch(ctx, id)
 }
 
 // setJobRefProtected gives the service the source filters of the namespace,

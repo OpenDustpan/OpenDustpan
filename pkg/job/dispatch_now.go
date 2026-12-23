@@ -10,8 +10,8 @@ import (
 // of the reconcile. It uses the same code as such a run: the recheck of the
 // defaults, the gates, the freeze, the grant of the principal of the reconcile and
 // the audit entry. It does nothing for a job that is not queued. A refused dispatch
-// leaves the job as a run leaves it, and is no error. The audit entry says that an
-// approval caused the dispatch.
+// leaves the job as a run leaves it, and is no error. Each audit entry that
+// it writes says that an approval or a confirmation caused it.
 func (r *Reconciler) DispatchQueued(ctx context.Context, id ID) error {
 	j, err := r.cfg.Store.Get(ctx, id)
 	if err != nil {
@@ -23,7 +23,7 @@ func (r *Reconciler) DispatchQueued(ctx context.Context, id ID) error {
 	}
 
 	run := r.newRun()
-	run.cause = "an approval opened the last gate"
+	run.cause = "an approval or confirmation opened the last gate"
 
 	return run.dispatchJob(ctx, &j)
 }

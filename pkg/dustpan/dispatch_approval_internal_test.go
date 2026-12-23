@@ -70,18 +70,18 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 
 var errDispatchTest = errors.New("the dispatch is broken")
 
-// TestDispatchAtApprovalHasItsOwnContext proves that the dispatch at an approval has a
+// TestApprovalDispatchHasItsOwnContext proves that the dispatch at an approval has a
 // live context with a time limit, and that its error reaches the caller.
-func TestDispatchAtApprovalHasItsOwnContext(t *testing.T) {
+func TestApprovalDispatchHasItsOwnContext(t *testing.T) {
 	t.Parallel()
 
-	err := dispatchAtApproval(func(ctx context.Context, id job.ID) error {
+	err := approvalDispatch{dispatch: func(ctx context.Context, id job.ID) error {
 		if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil || id != "job-1" {
 			t.Errorf("dispatch of %s with limit %v and context error %v", id, bounded, ctx.Err())
 		}
 
 		return errDispatchTest
-	})("job-1")
+	}}.run("job-1")
 	if !errors.Is(err, errDispatchTest) {
 		t.Fatalf("dispatch = %v, want the error of the dispatch", err)
 	}

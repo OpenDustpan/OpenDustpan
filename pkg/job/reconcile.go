@@ -237,7 +237,7 @@ func (r *Reconciler) newRun() *reconcileRun {
 // reconcileRun is the state of one run: its time, the fences that it read and
 // the count of its changes.
 type reconcileRun struct {
-	// cause says what started the dispatch, or is empty for the schedule.
+	// cause says what started the run, or is empty for the schedule.
 	cause  string
 	r      *Reconciler
 	now    time.Time
@@ -532,10 +532,6 @@ func (run *reconcileRun) dispatch(ctx context.Context, j *Job) error {
 	why := "the wait of the job ended: phase " + string(j.Phases[j.Current].Kind) + " dispatched"
 	if j.Wait != WaitNone {
 		why += " after the wait " + string(j.Wait)
-	}
-
-	if run.cause != "" {
-		why += "; " + run.cause
 	}
 
 	changed, err := run.apply(ctx, j, &c, action, why)
@@ -864,9 +860,13 @@ func (run *reconcileRun) fail(j *Job, what string, err error) {
 
 // entry returns the audit entry of an automatic change of j: the subject of
 // the principal of the reconcile, the action that the change is an effect of, the unit, the job and
-// the reason.
+// the reason, with the cause of the run when it is not the schedule.
 func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit.Entry {
 	unit := j.Spec.Unit
+
+	if run.cause != "" {
+		why += "; " + run.cause
+	}
 
 	return audit.Entry{
 		At:            run.now,

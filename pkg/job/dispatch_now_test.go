@@ -186,7 +186,7 @@ func TestDispatchQueuedKeepsTheChecks(t *testing.T) {
 					s.applied.Load(), len(s.denied), len(s.held), tt.applied, tt.denied, tt.held)
 			}
 
-			wantApprovalCause(t, s.entries)
+			wantApprovalCause(t, slices.Concat(s.entries, s.denied, s.held))
 		})
 	}
 }
@@ -197,7 +197,7 @@ func wantApprovalCause(t *testing.T, entries []audit.Entry) {
 	t.Helper()
 
 	for i := range entries {
-		if !strings.HasSuffix(entries[i].Reason, "; an approval opened the last gate") {
+		if !strings.HasSuffix(entries[i].Reason, "; an approval or confirmation opened the last gate") {
 			t.Fatalf("reason = %q, want the approval as the cause", entries[i].Reason)
 		}
 	}
