@@ -16,8 +16,10 @@ func TestRestorePrintsTheRunners(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
 	const (
-		ended  = "not brought back from the backup: 1 runners (retired), 2 runner keys (the newer key stays), 3 join tokens"
-		active = "active again from the backup: 4 runners, 5 open join tokens\nRetire the runners"
+		ended = "not brought back from the backup: 1 runners (retired), 2 runner keys (the key from before stays), " +
+			"6 runners (still drained), 3 join tokens"
+		active = "active again from the backup: 4 runners, 5 open join tokens\nRetire the runners and revoke " +
+			"the join tokens that ended after the backup now."
 	)
 
 	cases := []struct {
@@ -27,11 +29,11 @@ func TestRestorePrintsTheRunners(t *testing.T) {
 		{name: "no runners", more: "", want: nil, not: []string{"join tokens"}},
 		{
 			name: "ended", want: []string{ended}, not: []string{"active again"},
-			more: `,"runners":{"retiredRunners":1,"keptRunnerKeys":2,"endedJoinTokens":3,"activeRunners":0,"openJoinTokens":0}`,
+			more: `,"runners":{"retiredRunners":1,"keptRunnerKeys":2,"drainingRunners":6,"endedJoinTokens":3,"activeRunners":0,"openJoinTokens":0}`,
 		},
 		{
 			name: "active", want: []string{active}, not: []string{"not brought back"},
-			more: `,"runners":{"retiredRunners":0,"keptRunnerKeys":0,"endedJoinTokens":0,"activeRunners":4,"openJoinTokens":5}`,
+			more: `,"runners":{"retiredRunners":0,"keptRunnerKeys":0,"drainingRunners":0,"endedJoinTokens":0,"activeRunners":4,"openJoinTokens":5}`,
 		},
 	}
 

@@ -185,7 +185,7 @@ func (r *runnerRestore) checkCounts(t *testing.T, restoreID string) {
 	t.Helper()
 
 	status, answer, err := r.env.ServerAPIStatus(t.Context(), http.MethodGet, "/api/dustpan/v1/restores/"+restoreID, "")
-	want := `"runners":{"retiredRunners":1,"keptRunnerKeys":1,"endedJoinTokens":2,"activeRunners":0,"openJoinTokens":0}`
+	want := `"runners":{"retiredRunners":1,"keptRunnerKeys":1,"drainingRunners":0,"endedJoinTokens":2,"activeRunners":0,"openJoinTokens":0}`
 
 	if err != nil || status != http.StatusOK || !strings.Contains(answer, want) {
 		t.Errorf("restore %s = %d, %v: %s; want %s", restoreID, status, err, answer, want)

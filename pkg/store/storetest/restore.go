@@ -138,8 +138,8 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreKeepsRunnersEnded,
 		},
 		{
-			name: "a restore keeps the newer runner key also when the backup holds it",
-			test: testRestoreKeepsNewerRunnerKey,
+			name: "a restore keeps the live runner key also when its time is earlier",
+			test: testRestoreKeepsLiveRunnerKey,
 		},
 		{
 			name: "a restore into an empty installation keeps the runners of the backup",

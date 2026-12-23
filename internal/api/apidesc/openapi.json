@@ -9327,6 +9327,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "drainingRunners": {
+            "format": "int64",
+            "type": "integer"
+          },
           "endedJoinTokens": {
             "format": "int64",
             "type": "integer"
@@ -9346,6 +9350,7 @@
         },
         "required": [
           "activeRunners",
+          "drainingRunners",
           "endedJoinTokens",
           "keptRunnerKeys",
           "openJoinTokens",

@@ -149,7 +149,8 @@ suffix" for each reason that gets this text.
 - A restore gives no access back to a runner or a join token that ended after
   the backup. The server compares the backup with the data before the restore,
   by ID. A retired runner stays retired, a used or revoked join token stays
-  ended, and a replaced runner key stays replaced. A runner or a join token
+  ended, a replaced runner key stays replaced, and a drained runner stays
+  drained. A runner or a join token
   that the data before the restore does not hold comes back retired or revoked.
   The server writes one audit entry for each, in the scope `@server`.
 - One restore is an exception: a restore into an installation that holds no

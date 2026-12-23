@@ -12,7 +12,8 @@ import (
 // backup holds it.
 type Change struct {
 	// Action is one of the actions backup.ActionKeptRunnerRetired,
-	// backup.ActionKeptRunnerKey and backup.ActionKeptJoinTokenEnded.
+	// backup.ActionKeptRunnerKey, backup.ActionKeptRunnerDraining and
+	// backup.ActionKeptJoinTokenEnded.
 	Action string
 	// ID is the ID of the runner or of the join token, and Pool the ID of its
 	// pool.
@@ -66,7 +67,9 @@ func (c Change) text() string {
 	case backup.ActionKeptRunnerRetired:
 		return "left runner " + c.ID + " of pool " + c.Pool + " retired"
 	case backup.ActionKeptRunnerKey:
-		return "kept the newer key of runner " + c.ID + " of pool " + c.Pool
+		return "kept the key of runner " + c.ID + " of pool " + c.Pool + " from before the restore"
+	case backup.ActionKeptRunnerDraining:
+		return "left runner " + c.ID + " of pool " + c.Pool + " drained"
 	default:
 		return "left join token " + c.ID + " of pool " + c.Pool + " ended"
 	}

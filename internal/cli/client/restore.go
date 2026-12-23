@@ -169,6 +169,7 @@ type RestoreDevData struct {
 type RestoredRunners struct {
 	RetiredRunners  int64 `json:"retiredRunners"`
 	KeptRunnerKeys  int64 `json:"keptRunnerKeys"`
+	DrainingRunners int64 `json:"drainingRunners"`
 	EndedJoinTokens int64 `json:"endedJoinTokens"`
 	ActiveRunners   int64 `json:"activeRunners"`
 	OpenJoinTokens  int64 `json:"openJoinTokens"`
@@ -706,16 +707,15 @@ func writeRestoredRunners(stdout io.Writer, runners *RestoredRunners) error {
 	}
 
 	text := fmt.Sprintf(
-		"not brought back from the backup: %d runners (retired), %d runner keys (the newer key stays), "+
-			"%d join tokens (used or revoked)\n",
-		runners.RetiredRunners, runners.KeptRunnerKeys, runners.EndedJoinTokens,
+		"not brought back from the backup: %d runners (retired), %d runner keys (the key from before stays), "+
+			"%d runners (still drained), %d join tokens (used or revoked)\n",
+		runners.RetiredRunners, runners.KeptRunnerKeys, runners.DrainingRunners, runners.EndedJoinTokens,
 	)
 
 	if runners.ActiveRunners > 0 || runners.OpenJoinTokens > 0 {
 		text = fmt.Sprintf(
 			"active again from the backup: %d runners, %d open join tokens\n"+
-				"Retire the runners and revoke the join tokens that ended after the backup "+
-				"before you leave maintenance mode.\n",
+				"Retire the runners and revoke the join tokens that ended after the backup now.\n",
 			runners.ActiveRunners, runners.OpenJoinTokens,
 		)
 	}

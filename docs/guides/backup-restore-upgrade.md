@@ -399,10 +399,11 @@ A restore takes the runners and the join tokens from the backup. This is true fo
 
 - A runner that somebody retired after the backup stays retired.
 - A join token that somebody revoked or used after the backup stays revoked or used.
-- A runner that got another key after the backup keeps the newer key. The key in the backup does not work again.
+- A runner that got another key after the backup keeps the key that it had before the restore. The key in the backup does not work again.
+- A runner that somebody drained after the backup stays drained, so it gets no new job. End the drain when you want jobs on it again.
 - A runner or a join token that the data before the restore does not hold comes back retired or revoked. For example, somebody deleted its pool after the backup.
 
-The answer of `GET /api/dustpan/v1/restores/{id}` has the counts in `runners`, and `opendustpan restore` prints them. The audit log has one entry in `@server` for each runner and each token. The actions are `restore:keep-runner-retired`, `restore:keep-runner-key` and `restore:keep-join-token-ended`. Each entry names the ID, the pool and the reason.
+The answer of `GET /api/dustpan/v1/restores/{id}` has the counts in `runners`, and `opendustpan restore` prints them. The audit log has one entry in `@server` for each runner and each token. The actions are `restore:keep-runner-retired`, `restore:keep-runner-key`, `restore:keep-runner-draining` and `restore:keep-join-token-ended`. Each entry names the ID, the pool and the reason.
 
 A runner that joined after the backup is not in the data after the restore. When you undo the restore, this runner comes back retired. Issue a new join token and join it again. The same is true for each runner of a deleted pool.
 
@@ -411,7 +412,7 @@ A runner that joined after the backup is not in the data after the restore. When
 1. Enter maintenance mode before you start the restore. A runner gets no job while it is on, and the restore does not end it.
 2. Find what ended after the backup. Read the audit log of the old server, or the copy at your audit sink. Look for the entries of `namespace:manage-runners` after the start of the backup. When you have neither, treat each runner as ended.
 3. List the runners and the join tokens of each pool.
-4. Retire each runner that ended after the backup. Retire also each runner that got another key after it, because its old key works again. Revoke each open join token.
+4. Retire each runner that ended after the backup. Drain again each runner that somebody drained after it. Retire also each runner that got another key after it, because its old key works again. Revoke each open join token.
 5. Leave maintenance mode.
 6. Issue new join tokens, and join the runners again that you still need.
 

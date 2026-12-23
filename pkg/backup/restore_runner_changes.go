@@ -8,9 +8,13 @@ const (
 	// ActionKeptRunnerRetired is the action of the entry of a runner that the
 	// backup holds active and that the restore leaves retired.
 	ActionKeptRunnerRetired = "restore:keep-runner-retired"
-	// ActionKeptRunnerKey is the action of the entry of a runner that got
-	// another key after the backup. The restore keeps the newer key.
+	// ActionKeptRunnerKey is the action of the entry of a runner whose
+	// key in the data before the restore differs from the key in the backup. The
+	// restore keeps the key from before it.
 	ActionKeptRunnerKey = "restore:keep-runner-key"
+	// ActionKeptRunnerDraining is the action of the entry of a runner that was
+	// drained after the backup and that the restore leaves drained.
+	ActionKeptRunnerDraining = "restore:keep-runner-draining"
 	// ActionKeptJoinTokenEnded is the action of the entry of a join token that
 	// the backup holds open and that the restore leaves used or revoked.
 	ActionKeptJoinTokenEnded = "restore:keep-join-token-ended"
@@ -24,8 +28,11 @@ type RunnerChanges struct {
 	// and that the swap left retired.
 	RetiredRunners int64 `json:"retiredRunners"`
 	// KeptRunnerKeys is the count of the runners that kept the key that they
-	// got after the backup.
+	// had before the restore, which is not the key in the backup.
 	KeptRunnerKeys int64 `json:"keptRunnerKeys"`
+	// DrainingRunners is the count of the runners that were drained after the
+	// backup and that the swap left drained.
+	DrainingRunners int64 `json:"drainingRunners"`
 	// EndedJoinTokens is the count of the join tokens that the backup holds
 	// open and that the swap left used or revoked.
 	EndedJoinTokens int64 `json:"endedJoinTokens"`
@@ -41,11 +48,14 @@ type RunnerChanges struct {
 // brought back none that an operator must check.
 func (c RunnerChanges) Empty() bool {
 	return c == RunnerChanges{
-		RetiredRunners: 0, KeptRunnerKeys: 0, EndedJoinTokens: 0, ActiveRunners: 0, OpenJoinTokens: 0,
+		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0, ActiveRunners: 0,
+		OpenJoinTokens: 0,
 	}
 }
 
 // valid reports whether no count is negative.
 func (c RunnerChanges) valid() bool {
-	return min(c.RetiredRunners, c.KeptRunnerKeys, c.EndedJoinTokens, c.ActiveRunners, c.OpenJoinTokens) >= 0
+	return min(
+		c.RetiredRunners, c.KeptRunnerKeys, c.DrainingRunners, c.EndedJoinTokens, c.ActiveRunners, c.OpenJoinTokens,
+	) >= 0
 }

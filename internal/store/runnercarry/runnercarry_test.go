@@ -2,6 +2,7 @@ package runnercarry_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/runnercarry"
@@ -16,7 +17,7 @@ const (
 
 // rn returns the runner rn-1 of the backup with its state before the swap.
 func rn(held bool, retiredAtMs int64, newKey bool) runnercarry.Runner {
-	return runnercarry.Runner{ID: "rn-1", Pool: pool, Held: held, RetiredAtMs: retiredAtMs, NewKey: newKey}
+	return runnercarry.Runner{ID: "rn-1", Pool: pool, Held: held, RetiredAtMs: retiredAtMs, NewKey: newKey, Drained: false}
 }
 
 // decide returns the plan of one runner or one join token.
@@ -50,7 +51,7 @@ func TestDecideRunner(t *testing.T) {
 		},
 		{
 			name: "another key after the backup", in: rn(true, 0, true), rekey: true,
-			reason: "the runner got another key after the backup",
+			reason: "the data before the restore has another key",
 		},
 		{name: "no row before the restore", in: rn(false, 0, false), retireAt: nowMs, reason: noRow},
 		{name: "no row in an empty installation", in: rn(false, 0, false), fresh: true, active: 1},
@@ -84,6 +85,32 @@ func TestDecideRunner(t *testing.T) {
 				t.Fatalf("Decide = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// TestDecideDrainedRunner checks that a runner that was drained after the
+// backup stays drained, with or without another key, and that a retired one
+// gets no second change.
+func TestDecideDrainedRunner(t *testing.T) {
+	t.Parallel()
+
+	in := rn(true, 0, true)
+	in.Drained = true
+
+	got := decide([]runnercarry.Runner{in}, nil, false)
+	want := []string{backup.ActionKeptRunnerKey, backup.ActionKeptRunnerDraining}
+
+	if len(got.Changes) != len(want) || got.Changes[0].Action != want[0] || got.Changes[1].Action != want[1] {
+		t.Errorf("changes = %+v, want the actions %q", got.Changes, want)
+	}
+
+	if !slices.Equal(got.Drain, []string{"rn-1"}) || got.Counts.DrainingRunners != 1 {
+		t.Errorf("drained = %q with the count %d, want rn-1 and 1", got.Drain, got.Counts.DrainingRunners)
+	}
+
+	in.RetiredAtMs = 7
+	if got := decide([]runnercarry.Runner{in}, nil, false); got.Drain != nil || len(got.Changes) != 1 {
+		t.Errorf("plan of a retired runner = %+v, want the retire only", got)
 	}
 }
 

@@ -175,14 +175,17 @@ type getRestoreResponse struct {
 
 // restoredRunnersJSON counts what a restore did with the runners and the join
 // tokens of the backup. The audit log names each runner and each token of the
-// first three counts by its ID.
+// first four counts by its ID.
 type restoredRunnersJSON struct {
 	// RetiredRunners counts the runners that the backup holds active and that
 	// the restore left retired.
 	RetiredRunners int64 `json:"retiredRunners"`
-	// KeptRunnerKeys counts the runners that kept the key that they got after
-	// the backup.
+	// KeptRunnerKeys counts the runners that kept the key that they had before
+	// the restore, which is not the key in the backup.
 	KeptRunnerKeys int64 `json:"keptRunnerKeys"`
+	// DrainingRunners counts the runners that were drained after the backup and
+	// that the restore left drained.
+	DrainingRunners int64 `json:"drainingRunners"`
 	// EndedJoinTokens counts the join tokens that the backup holds open and
 	// that the restore left used or revoked.
 	EndedJoinTokens int64 `json:"endedJoinTokens"`

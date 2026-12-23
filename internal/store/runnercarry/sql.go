@@ -51,26 +51,25 @@ func Apply(ctx context.Context, db Database, s Schemas, nowMs int64) (Plan, erro
 func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, error) {
 	in := Input{Runners: nil, Tokens: nil, Fresh: false, NowMs: nowMs}
 
-	// The key with the later creation time wins, because each new key replaces
-	// the one before it. The backup can hold the newer one, for example when a
-	// restore by an older server version brought the old key back and this
-	// restore undoes it.
+	// The key before the swap wins with no look at the creation times: they
+	// come from the clocks of the servers, and a clock can be wrong.
 	runners := "SELECT r.id, r.pool_id, CASE WHEN b.id IS NULL THEN 0 ELSE 1 END, COALESCE(b.retired_at_ms, 0)," +
-		" CASE WHEN b.key_public <> r.key_public AND b.key_created_at_ms >= r.key_created_at_ms THEN 1 ELSE 0 END" +
+		" CASE WHEN b.key_public <> r.key_public THEN 1 ELSE 0 END," +
+		" CASE WHEN b.draining AND NOT r.draining THEN 1 ELSE 0 END" +
 		" FROM " + s.Restored + ".runners r LEFT JOIN " + s.Before + ".runners b ON b.id = r.id" +
 		" WHERE r.retired_at_ms = 0 ORDER BY r.id"
 
 	err := db.Read(ctx, runners, func(scan func(dest ...any) error) error {
 		var (
-			r            Runner
-			held, newKey int64
+			r                     Runner
+			held, newKey, drained int64
 		)
 
-		if err := scan(&r.ID, &r.Pool, &held, &r.RetiredAtMs, &newKey); err != nil {
+		if err := scan(&r.ID, &r.Pool, &held, &r.RetiredAtMs, &newKey, &drained); err != nil {
 			return err
 		}
 
-		r.Held, r.NewKey = held != 0, newKey != 0
+		r.Held, r.NewKey, r.Drained = held != 0, newKey != 0, drained != 0
 		in.Runners = append(in.Runners, r)
 
 		return nil
@@ -114,20 +113,33 @@ func read(ctx context.Context, db Database, s Schemas, nowMs int64) (Input, erro
 }
 
 // fresh reports whether the installation before the swap never held a
-// namespace: it holds none, and no earlier restore replaced its data. The
+// namespace: it holds none, and no earlier restore swapped its data. The
 // second condition covers a restore of a backup with no namespace, which would
-// make an installation with a history look empty. A restore that ended failed
-// before its swap does not count, so a new try into a new server stays a
-// restore into an empty installation.
+// make an installation with a history look empty.
+//
+// The mark of a swap is the result of the swap step of the restore. The swap
+// transaction writes it, so it exists exactly when the swap committed, also
+// for a restore that failed later. A check-only restore records the step with
+// no result. A restore that failed before its swap, also after several tries,
+// has no such result, so a new try into a new server stays a restore into an
+// empty installation.
+//
+// A restore that tried its swap and whose operation is missing has no readable
+// mark. It counts as a swap.
 func fresh(ctx context.Context, db Database, s Schemas) (bool, error) {
 	var held int64
 
+	operations := " FROM " + s.Before + ".durable_operations o"
 	history := "SELECT (SELECT COUNT(*) FROM " + s.Before + ".namespaces) +" +
-		" (SELECT COUNT(*) FROM " + s.Control + ".restores WHERE state = ? AND swap_tries > 0)"
+		" (SELECT COUNT(*)" + operations + " JOIN " + s.Before + ".durable_steps t ON t.operation_id = o.id" +
+		" WHERE o.kind = ? AND t.name = ? AND LENGTH(t.result) > 0) +" +
+		" (SELECT COUNT(*) FROM " + s.Control + ".restores r WHERE r.swap_tries > 0 AND NOT EXISTS" +
+		" (SELECT 1" + operations + " WHERE o.kind = ? AND o.start_key = CAST(? AS TEXT) || r.id))"
 
 	err := db.Read(ctx, history, func(scan func(dest ...any) error) error {
 		return scan(&held)
-	}, string(backup.RestoreSucceeded))
+	}, string(backup.RestoreOperationKind), backup.RestoreStepSwap, string(backup.RestoreOperationKind),
+		backup.RestoreOperationKeyPrefix)
 	if err != nil {
 		return false, fmt.Errorf("read the history of the installation: %w", err)
 	}
@@ -136,7 +148,8 @@ func fresh(ctx context.Context, db Database, s Schemas) (bool, error) {
 }
 
 // write writes plan into the restored rows. Each statement only ends a
-// row that is still active, or copies the key of a row before the swap.
+// row that is still active, drains a runner, or copies the key of a row
+// before the swap.
 func write(ctx context.Context, db Database, s Schemas, plan Plan) error {
 	retire := "UPDATE " + s.Restored + ".runners SET retired_at_ms = ? WHERE id = ? AND retired_at_ms = 0"
 	// The retire of a runner ends its live claims too.
@@ -164,6 +177,14 @@ func write(ctx context.Context, db Database, s Schemas, plan Plan) error {
 	for _, id := range plan.Rekey {
 		if err := db.Run(ctx, rekey, id); err != nil {
 			return fmt.Errorf("keep the key of restored runner %s: %w", id, err)
+		}
+	}
+
+	drain := "UPDATE " + s.Restored + ".runners SET draining = TRUE WHERE id = ?"
+
+	for _, id := range plan.Drain {
+		if err := db.Run(ctx, drain, id); err != nil {
+			return fmt.Errorf("keep restored runner %s drained: %w", id, err)
 		}
 	}
 

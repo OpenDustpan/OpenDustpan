@@ -4,7 +4,8 @@
 // The runners and the join tokens come from the backup. A runner that was
 // retired after the backup must not become active again, a join token that was
 // used or revoked after it must not work again, and a runner key that was
-// replaced after it must not authenticate again. So the swap compares each
+// replaced after it must not authenticate again, and a runner that was drained
+// after it must not take new jobs. So the swap compares each
 // restored row with the row of the same ID in the data before the swap, and
 // that data only takes access away.
 //
@@ -22,7 +23,8 @@ import (
 const (
 	reasonRetired = "the runner was retired after the backup"
 	reasonNoRow   = "the data before the restore does not hold it"
-	reasonKey     = "the runner got another key after the backup"
+	reasonKey     = "the data before the restore has another key"
+	reasonDrain   = "the runner was drained after the backup"
 	reasonUsed    = "the join token was used after the backup"
 	reasonRevoked = "the join token was revoked after the backup"
 )
@@ -35,8 +37,13 @@ type Runner struct {
 	Held bool
 	// RetiredAtMs is the time of the retire before the swap, or 0.
 	RetiredAtMs int64
-	// NewKey is true when the row before the swap has another key.
+	// NewKey is true when the row before the swap has another key. That key
+	// always wins. The creation times of the two keys come from the clocks of
+	// the servers that stored them, so they do not say which key is newer.
 	NewKey bool
+	// Drained is true when the row before the swap drains and the row of the
+	// backup does not.
+	Drained bool
 }
 
 // Token is one join token that the backup holds neither used nor revoked, with its state in the data
@@ -60,7 +67,7 @@ type Input struct {
 	Runners []Runner
 	Tokens  []Token
 	// Fresh is true when the installation before the swap never held a
-	// namespace: it has none now, and no earlier restore replaced its data. No
+	// namespace: it has none now, and no earlier restore swapped its data. No
 	// route deletes a namespace, and each runner and join token belongs to
 	// one, so such an installation cannot have lost a row.
 	Fresh bool
@@ -89,6 +96,8 @@ type Plan struct {
 	// Rekey holds the IDs of the runners that keep the key of the row before
 	// the swap.
 	Rekey []string
+	// Drain holds the IDs of the runners that stay drained.
+	Drain []string
 	End   []End
 	// Changes holds one record for each write, for the audit log.
 	Changes []Change
@@ -118,11 +127,24 @@ func (p *Plan) runner(r Runner, in Input) {
 		p.retire(r, in.NowMs, reasonNoRow)
 	case r.RetiredAtMs != 0:
 		p.retire(r, r.RetiredAtMs, reasonRetired)
-	case r.NewKey:
+	default:
+		p.keep(r)
+	}
+}
+
+// keep keeps the key and the drain of the active runner r of the data before
+// the swap.
+func (p *Plan) keep(r Runner) {
+	if r.NewKey {
 		p.Rekey = append(p.Rekey, r.ID)
 		p.Counts.KeptRunnerKeys++
 		p.change(backup.ActionKeptRunnerKey, r.ID, r.Pool, reasonKey)
-	default:
+	}
+
+	if r.Drained {
+		p.Drain = append(p.Drain, r.ID)
+		p.Counts.DrainingRunners++
+		p.change(backup.ActionKeptRunnerDraining, r.ID, r.Pool, reasonDrain)
 	}
 }
 

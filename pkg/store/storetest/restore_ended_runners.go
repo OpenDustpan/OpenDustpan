@@ -171,7 +171,8 @@ func checkRunnerChanges(t *testing.T, s RestoreStore, want ...string) {
 		t.Fatal("the store keeps no audit log")
 	}
 
-	actions := []string{backup.ActionKeptRunnerRetired, backup.ActionKeptRunnerKey, backup.ActionKeptJoinTokenEnded}
+	actions := []string{backup.ActionKeptRunnerRetired, backup.ActionKeptRunnerKey, backup.ActionKeptRunnerDraining,
+		backup.ActionKeptJoinTokenEnded}
 
 	var got []string
 
@@ -192,7 +193,7 @@ func checkRunnerChanges(t *testing.T, s RestoreStore, want ...string) {
 
 // testRestoreKeepsRunnersEnded proves that a restore gives no access back that
 // ended after the backup: a retired runner, a revoked and a used join token,
-// a replaced runner key, and the runners and the join tokens of a deleted
+// a replaced runner key, a drained runner, and the runners and the join tokens of a deleted
 // pool. The runner and the token that nobody changed work as before.
 func testRestoreKeepsRunnersEnded(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
@@ -218,6 +219,8 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	before := c.addRunner(t, pool, "e")
 	mustDo(t, "retire before the backup", c.ports.Members.Retire(ctx, before.ID, now(), fence, c.entries))
 
+	drained := c.addRunner(t, pool, "g")
+
 	next := newRunnerKey(t)
 	next.CreatedAt = now()
 
@@ -232,6 +235,8 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 		mustDo(t, "rotate the key", err)
 		mustDo(t, "revoke", c.ports.Pools.RevokeJoinToken(ctx, revoked, fence, c.entries))
 
+		mustDo(t, "drain", c.ports.Members.SetDraining(ctx, drained.ID, true, fence, c.entries))
+
 		newcomer = c.join(t, "used", "f")
 
 		mustDo(t, "delete the pool", c.ports.Pools.DeletePool(ctx, gone, fence, c.entries))
@@ -242,6 +247,15 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	c.checkWork(t, before.ID, runner.ErrRetired)
 	c.checkWork(t, rotated.ID, nil)
 	c.checkWork(t, same.ID, nil)
+
+	for _, id := range []string{drained.ID, same.ID} {
+		got, err := c.ports.Members.Runner(ctx, id)
+		mustDo(t, "read the runner "+id, err)
+
+		if got.Draining != (id == drained.ID) {
+			t.Errorf("runner %s drains = %v after the restore", id, got.Draining)
+		}
+	}
 
 	got, err := c.ports.Members.Runner(ctx, rotated.ID)
 	mustDo(t, "read the runner with the new key", err)
@@ -270,51 +284,40 @@ func checkRunnersEnded(t *testing.T, s RestoreStore, kind RestoreKind) {
 	checkRunnerChanges(t, s,
 		backup.ActionKeptRunnerRetired+" "+retired.ID, backup.ActionKeptRunnerRetired+" "+orphan.ID,
 		backup.ActionKeptRunnerKey+" "+rotated.ID, backup.ActionKeptJoinTokenEnded+" "+revoked,
-		backup.ActionKeptJoinTokenEnded+" "+used, backup.ActionKeptJoinTokenEnded+" "+orphanToken,
+		backup.ActionKeptRunnerDraining+" "+drained.ID, backup.ActionKeptJoinTokenEnded+" "+used, backup.ActionKeptJoinTokenEnded+" "+orphanToken,
 	)
 }
 
-// testRestoreKeepsNewerRunnerKey proves that the later key wins when the data
-// before the restore holds the older one: the backup then has the key that
-// replaced it.
-func testRestoreKeepsNewerRunnerKey(t *testing.T, newStore RestoreFactory) {
+// testRestoreKeepsLiveRunnerKey proves that the key of the data before the
+// restore wins also when its creation time is earlier: the server that stored
+// it had a clock that was behind.
+func testRestoreKeepsLiveRunnerKey(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	for _, kind := range RestoreKinds() {
-		t.Run(kind.Name, func(t *testing.T) {
-			t.Parallel()
+	forEachRestoreKind(t, func(t *testing.T, kind RestoreKind) {
+		t.Helper()
 
-			s := newStore(t)
+		s := newStore(t)
+		c := newRunnerCase(t, s)
+		rotated := c.addRunner(t, c.addPool(t, "builds"), "a")
+		next := newRunnerKey(t)
+		next.CreatedAt = rotated.Key.CreatedAt.Add(-time.Hour)
 
-			raw, ok := s.(rawExecer)
-			if !ok {
-				t.Skip("the store runs no raw statement")
-			}
-
-			c := newRunnerCase(t, s)
-			rotated := c.addRunner(t, c.addPool(t, "builds"), "a")
-			next := newRunnerKey(t)
-			next.CreatedAt = now().Add(time.Minute)
-
+		restoreKind(t, swapStores{src: s, dst: s}, kind, func() {
 			_, err := c.ports.Members.RotateKey(t.Context(),
 				runner.Rotation{Runner: rotated.ID, Signer: rotated.Key.ID(), Next: next}, c.ns.Fence(), c.entries)
 			mustDo(t, "rotate the key", err)
-
-			restoreKind(t, swapStores{src: s, dst: s}, kind, func() {
-				mustDo(t, "bring the old key back", raw.ExecForTest(t.Context(), "UPDATE runners SET"+
-					" key_public = previous_key_public, key_created_at_ms = previous_key_created_at_ms"))
-			})
-
-			got, err := c.ports.Members.Runner(t.Context(), rotated.ID)
-			mustDo(t, "read the runner", err)
-
-			if got.Key.ID() != next.ID() {
-				t.Errorf("key after the restore = %s, want the later key %s", got.Key.ID(), next.ID())
-			}
-
-			checkRunnerChanges(t, s)
 		})
-	}
+
+		got, err := c.ports.Members.Runner(t.Context(), rotated.ID)
+		mustDo(t, "read the runner", err)
+
+		if got.Key.ID() != next.ID() {
+			t.Errorf("key after the restore = %s, want the key from before it %s", got.Key.ID(), next.ID())
+		}
+
+		checkRunnerChanges(t, s, backup.ActionKeptRunnerKey+" "+rotated.ID)
+	})
 }
 
 // rawExecer runs a statement on the store with no port.
@@ -332,21 +335,57 @@ type emptyCase struct {
 	active bool
 }
 
-// earlierRestore writes one ended restore with the state and the count of swap
-// tries.
-func earlierRestore(state backup.RestoreState, tries string) func(t *testing.T, s RestoreStore) {
-	return func(t *testing.T, s RestoreStore) {
-		t.Helper()
+// earlierRestore is one ended restore of the destination.
+type earlierRestore struct {
+	state backup.RestoreState
+	// tries is the count of its swap tries.
+	tries string
+	// operation is false when the durable operation of the restore is missing.
+	operation bool
+	// step is true when the operation recorded its swap step, and result is the
+	// result of the step.
+	step   bool
+	result []byte
+}
 
-		raw, ok := s.(rawExecer)
-		if !ok {
-			t.Skip("the store runs no raw statement")
-		}
+// write writes e into s.
+func (e earlierRestore) write(t *testing.T, s RestoreStore) {
+	t.Helper()
 
-		mustDo(t, "write the earlier restore", raw.ExecForTest(t.Context(),
-			"INSERT INTO restores (id, state, backup_id, started_at_ms, ended_at_ms, swap_tries) VALUES "+
-				"('rst-aaaaaaaaaaaaaaaaaaaa', '"+state.String()+"', 'bkp-aaaaaaaaaaaaaaaaaaaa', 1, 2, "+tries+")"))
+	raw, ok := s.(rawExecer)
+	if !ok {
+		t.Skip("the store runs no raw statement")
 	}
+
+	const id = backup.RestoreID("rst-aaaaaaaaaaaaaaaaaaaa")
+
+	mustDo(t, "write the earlier restore", raw.ExecForTest(t.Context(),
+		"INSERT INTO restores (id, state, backup_id, started_at_ms, ended_at_ms, swap_tries) VALUES "+
+			"('"+id.String()+"', '"+e.state.String()+"', 'bkp-aaaaaaaaaaaaaaaaaaaa', 1, 2, "+e.tries+")"))
+
+	if !e.operation {
+		return
+	}
+
+	ops := s.DurableOperationsPort()
+
+	_, _, err := ops.Start(t.Context(), restoreOpStart(id))
+	mustDo(t, "start the operation of the earlier restore", err)
+
+	held := mustClaimRestoreOp(t, ops, "earlier")
+
+	if e.step {
+		mustDo(t, "record the swap step", ops.RecordStep(t.Context(), held.Claim.Step(backup.RestoreStepSwap), e.result))
+	}
+
+	failFinal(t, ops, held)
+}
+
+// swapRecord is the result that a swap records.
+func swapRecord() []byte {
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, Runners: backup.RunnerChanges{}}
+
+	return backup.EncodeRestoreSwap(kept, backup.PlainSwap(false))
 }
 
 // emptyCases returns the border of an empty installation: one namespace, or
@@ -354,9 +393,21 @@ func earlierRestore(state backup.RestoreState, tries string) func(t *testing.T, 
 func emptyCases() []emptyCase {
 	return []emptyCase{
 		{name: "nothing", fill: func(*testing.T, RestoreStore) {}, active: true},
-		{name: "a check-only restore", fill: earlierRestore(backup.RestoreSucceeded, "0"), active: true},
-		{name: "a restore whose swap rolled back", fill: earlierRestore(backup.RestoreFailed, "3"), active: true},
-		{name: "a restore that replaced the data", fill: earlierRestore(backup.RestoreSucceeded, "1"), active: false},
+		{name: "a check-only restore", active: true, fill: earlierRestore{
+			state: backup.RestoreSucceeded, tries: "0", operation: true, step: true, result: nil,
+		}.write},
+		{name: "a restore whose swap rolled back", active: true, fill: earlierRestore{
+			state: backup.RestoreFailed, tries: "3", operation: true, step: false, result: nil,
+		}.write},
+		{name: "a restore that replaced the data", active: false, fill: earlierRestore{
+			state: backup.RestoreSucceeded, tries: "1", operation: true, step: true, result: swapRecord(),
+		}.write},
+		{name: "a restore that failed after its swap", active: false, fill: earlierRestore{
+			state: backup.RestoreFailed, tries: "1", operation: true, step: true, result: swapRecord(),
+		}.write},
+		{name: "a restore with no operation", active: false, fill: earlierRestore{
+			state: backup.RestoreFailed, tries: "1", operation: false, step: false, result: nil,
+		}.write},
 		{
 			name: "one namespace with no pool", active: false,
 			fill: func(t *testing.T, s RestoreStore) {

@@ -194,6 +194,7 @@ const pkg/backup.ActionEndedSessions untyped string = "restore:end-sessions"
 const pkg/backup.ActionEndedTOTPDisable untyped string = "restore:end-totp-disable"
 const pkg/backup.ActionEndedTOTPLocks untyped string = "restore:end-totp-locks"
 const pkg/backup.ActionKeptJoinTokenEnded untyped string = "restore:keep-join-token-ended"
+const pkg/backup.ActionKeptRunnerDraining untyped string = "restore:keep-runner-draining"
 const pkg/backup.ActionKeptRunnerKey untyped string = "restore:keep-runner-key"
 const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-retired"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
@@ -6095,7 +6096,7 @@ type pkg/backup.RestoreStaging interface{ApplyRestoreArea(ctx context.Context, f
 type pkg/backup.RestoreState string
 type pkg/backup.RestoreWarning struct{Code pkg/backup.RestoreWarningCode; Text string}
 type pkg/backup.RestoreWarningCode string
-type pkg/backup.RunnerChanges struct{RetiredRunners int64 "json:\"retiredRunners\""; KeptRunnerKeys int64 "json:\"keptRunnerKeys\""; EndedJoinTokens int64 "json:\"endedJoinTokens\""; ActiveRunners int64 "json:\"activeRunners\""; OpenJoinTokens int64 "json:\"openJoinTokens\""}
+type pkg/backup.RunnerChanges struct{RetiredRunners int64 "json:\"retiredRunners\""; KeptRunnerKeys int64 "json:\"keptRunnerKeys\""; DrainingRunners int64 "json:\"drainingRunners\""; EndedJoinTokens int64 "json:\"endedJoinTokens\""; ActiveRunners int64 "json:\"activeRunners\""; OpenJoinTokens int64 "json:\"openJoinTokens\""}
 type pkg/backup.Service struct{}
 type pkg/backup.StageOptions struct{BackupKind pkg/installation.Kind; AllowDev bool; RestoreAt time.Time}
 type pkg/backup.StagingArea struct{Restore pkg/backup.RestoreID; Token int64}
