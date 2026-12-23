@@ -27,6 +27,7 @@ type watched struct {
 	opened   bool // the watch opened the connection
 	openErr  error
 	storeErr error
+	auditErr error
 	applied  []job.Change
 	written  []audit.Entry
 }
@@ -41,11 +42,12 @@ func newWatched(t *testing.T) *watched {
 	var got job.DeliveryResult
 
 	got.Delivery, got.Commit, got.Branch = job.DeliveryReviewRequest, made, jobBranch
+	got.DeliveredAt = d.now
 	d.job.Delivery = &got
 	d.open(jobBranch, mainRef)
 
 	return &watched{
-		delivery: d, authz: nil, opened: false, openErr: nil, storeErr: nil, applied: nil, written: nil,
+		delivery: d, authz: nil, opened: false, openErr: nil, storeErr: nil, auditErr: nil, applied: nil, written: nil,
 	}
 }
 
@@ -90,6 +92,12 @@ func (s watchedStore) Authorize(
 	return s.w.authz
 }
 
+func (s watchedStore) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	s.w.written = append(s.w.written, e)
+
+	return e, s.w.auditErr
+}
+
 func (w *watched) reviewsConfig() writebacksvc.ReviewsConfig {
 	var p identity.Principal
 
@@ -100,9 +108,14 @@ func (w *watched) reviewsConfig() writebacksvc.ReviewsConfig {
 		Jobs:       s,
 		Namespaces: s,
 		Authorizer: s,
+		Audit:      s,
 		Principal:  p,
-		OpenHost: func(_ context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.ReviewHost, error) {
+		OpenHost: func(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (writebacksvc.ReviewHost, error) {
 			w.opened = true
+
+			if _, ok := ctx.Deadline(); !ok {
+				w.t.Error("the read of the Git host has no deadline")
+			}
 
 			if ns != "acme" || id != "con-1" || e.Subject != watcher || e.Namespace != "acme" {
 				w.t.Errorf("OpenHost got %s, %q, %+v", ns, id, e)
@@ -247,7 +260,7 @@ func TestReviewReadFails(t *testing.T) {
 			maintenance.ErrInMaintenance,
 		},
 		"the store":      {func(w *watched) { w.storeErr = errStore }, errStore},
-		"no permission":  {func(w *watched) { w.authz = identity.ErrDenied }, identity.ErrDenied},
+		"no authorizer":  {func(w *watched) { w.authz = errStore }, errStore},
 		"the connection": {func(w *watched) { w.openErr = forge.ErrAuth }, forge.ErrAuth},
 		"the review request": {
 			func(w *watched) { w.fail["FindReview"] = []error{forge.ErrAuth} },
@@ -271,6 +284,14 @@ func TestReviewReadFails(t *testing.T) {
 			func(w *watched) { w.merge(heldText); w.reviews[0].MergedAt = time.Time{} },
 			forge.ErrUnavailable,
 		},
+		"a merge before the delivery": {
+			func(w *watched) { w.merge(heldText); w.reviews[0].MergedAt = w.now.Add(-time.Hour) },
+			forge.ErrUnavailable,
+		},
+		"a merge after now": {
+			func(w *watched) { w.merge(heldText); w.reviews[0].MergedAt = w.now.Add(time.Hour) },
+			forge.ErrUnavailable,
+		},
 		"a merge with a bad commit": {
 			func(w *watched) { w.merge(heldText); w.reviews[0].MergeCommit = "../x" },
 			forge.ErrUnavailable,
@@ -292,11 +313,46 @@ func TestReviewReadFails(t *testing.T) {
 			if err := w.watch(watchKey); !errors.Is(err, tc.want) || len(w.applied) != 0 {
 				t.Errorf("watch = %v with the changes %+v; want %v and none", err, w.applied, tc.want)
 			}
-
-			if name == "no permission" && w.opened {
-				t.Error("the watch opened the connection with no permission")
-			}
 		})
+	}
+}
+
+// TestReviewWatchDenied takes the permission of the watch. The watch calls no Git host
+// and writes the denial to the audit log. It fails when the log takes no entry.
+func TestReviewWatchDenied(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []error{nil, errStore} {
+		w := newWatched(t)
+		w.merge(heldText)
+		w.authz, w.auditErr = identity.ErrDenied, want
+
+		if err := w.watch(watchKey); !errors.Is(err, want) || w.opened || len(w.applied) != 0 {
+			t.Errorf("watch = %v, opened %t, changes %+v; want %v and no call", err, w.opened, w.applied, want)
+		}
+
+		if len(w.written) != 1 || w.written[0].Outcome != audit.OutcomeDenied || w.written[0].JobID != jobID {
+			t.Errorf("audit entries = %+v, want one denial of the job", w.written)
+		}
+	}
+}
+
+// TestReviewReadNeedsAWaitingJob reads for a job that delivered with a direct push. The
+// reader does not trust that its caller checked the job.
+func TestReviewReadNeedsAWaitingJob(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.merge(heldText)
+	w.job.Delivery.Delivery = job.DeliveryDirectPush
+
+	r, err := writebacksvc.NewReviews(w.reviewsConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, found, err := r.Read(t.Context(), &w.job); !errors.Is(err, job.ErrInvalid) || found || w.opened {
+		t.Errorf("Read = %t, %v, opened %t; want ErrInvalid and no call", found, err, w.opened)
 	}
 }
 
@@ -349,6 +405,7 @@ func TestNewReviewsNeedsEachDependency(t *testing.T) {
 		"ready":      func(c *writebacksvc.ReviewsConfig) { c.Ready = nil },
 		"principal":  func(c *writebacksvc.ReviewsConfig) { c.Principal.Subject = "" },
 		"authorizer": func(c *writebacksvc.ReviewsConfig) { c.Authorizer = nil },
+		"audit":      func(c *writebacksvc.ReviewsConfig) { c.Audit = nil },
 		"logger":     func(c *writebacksvc.ReviewsConfig) { c.Logger = nil },
 	}
 

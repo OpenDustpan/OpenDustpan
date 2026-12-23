@@ -2929,6 +2929,7 @@ func (*pkg/job.ChunkError).Unwrap() error
 func (*pkg/job.Cleanup).Validate() error
 func (*pkg/job.DeliveryIntent).Validate() error
 func (*pkg/job.DeliveryResult).AuditReason() string
+func (*pkg/job.DeliveryResult).CheckMergeTime(at time.Time, now time.Time) error
 func (*pkg/job.DeliveryResult).CloseAfter() (time.Time, bool)
 func (*pkg/job.DeliveryResult).Same(o *pkg/job.DeliveryResult) bool
 func (*pkg/job.DeliveryResult).Settled() bool
