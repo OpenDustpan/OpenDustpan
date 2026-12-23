@@ -693,9 +693,16 @@ func (s *Service) PurgeExpired(
 // failover version and only allowed in its primary installation. The update
 // and the audit entry e, stamped with the time of the update, commit together
 // or not at all. The entry names the tag keys that changed, never their values.
+// It returns ErrJobWrite when ctx names a job: no job changes tags.
 func (s *Service) UpdateTags(
 	ctx context.Context, ref Ref, tags map[string]string, e audit.Entry,
 ) (Stack, error) {
+	// Defense in depth: the adapter refuses a job token first. This check does not
+	// rely on the adapter or on the rule of job tokens.
+	if JobFrom(ctx) != "" {
+		return Stack{}, fmt.Errorf("update tags of %s: %w: a job changes no tags", ref, ErrJobWrite)
+	}
+
 	if err := CheckTags(tags); err != nil {
 		return Stack{}, err
 	}

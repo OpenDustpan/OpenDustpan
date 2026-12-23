@@ -207,6 +207,7 @@ func (h *Handler) putLock(w http.ResponseWriter, r *http.Request, p identity.Pri
 
 	l, err := h.lockOne(ctx, r, p, obj, reason)
 	if err != nil {
+		h.recordLockDenial(r, p, lockDenial(obj), err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -235,6 +236,7 @@ func (h *Handler) deleteLock(w http.ResponseWriter, r *http.Request, p identity.
 	ctx := r.Context()
 
 	if err := h.unlockOne(ctx, r, p, obj); err != nil {
+		h.recordLockDenial(r, p, lockDenial(obj), err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -285,7 +287,18 @@ func (h *Handler) writeLockFailure(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, d refusal.Denial, err error,
 ) {
 	h.recordLockFailure(r, p, d, err)
+	h.recordLockDenial(r, p, d, err)
 	h.writeError(r.Context(), w, err)
+}
+
+// recordLockDenial writes the audit entry of a denial that only the lock service
+// decides, for example for a job. The check of the route allowed the request, so
+// it wrote no entry. A bulk call writes this entry for each item itself.
+func (h *Handler) recordLockDenial(r *http.Request, p identity.Principal, d refusal.Denial, err error) {
+	if errors.Is(err, identity.ErrDenied) {
+		d.Reason = refusal.ReasonFor(err)
+		h.guard.Record(r.Context(), r, p, d)
+	}
 }
 
 // recordLockFailure writes the audit entry of a refusal that the lock service

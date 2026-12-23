@@ -2,13 +2,16 @@ package inventory_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
+	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/savedview"
@@ -261,8 +264,9 @@ func viewRoutes(id string) []viewCall {
 }
 
 // TestViewsAreRefusedForEveryCallerThatIsNotAPerson sends each route as each
-// kind of caller that must not own a view. Every answer is the same 403 with
-// the same message, and the refusal is audited.
+// kind of caller that must not own a view. Every answer is a 403, and the refusal is
+// audited. The message is the same for each caller but a job token, which gets the
+// text for a job.
 func TestViewsAreRefusedForEveryCallerThatIsNotAPerson(t *testing.T) {
 	t.Parallel()
 
@@ -284,19 +288,12 @@ func TestViewsAreRefusedForEveryCallerThatIsNotAPerson(t *testing.T) {
 			f := newViewFixture(t)
 			id := f.createView(t, tokenAna, payments)
 
-			for _, call := range viewRoutes(id) {
-				res := f.do(t, call.method, call.target, token, call.body)
-				if res.status != http.StatusForbidden || !strings.Contains(res.body, notPerson) {
-					t.Fatalf(
-						"%s %s = %d (%s), want 403 and %q",
-						call.method,
-						call.target,
-						res.status,
-						res.body,
-						notPerson,
-					)
-				}
+			text := notPerson
+			if token == tokenJob {
+				text = identity.JobTokenPhaseText
 			}
+
+			checkViewsRefused(t, f, id, token, text)
 
 			// Nothing changed: the view of the person is still there.
 			if got := f.do(t, http.MethodGet, viewsPath+"/"+id, tokenAna, ""); got.status != http.StatusOK {
@@ -307,6 +304,19 @@ func TestViewsAreRefusedForEveryCallerThatIsNotAPerson(t *testing.T) {
 				t.Fatal("the refusals left no denial entry in the audit log")
 			}
 		})
+	}
+}
+
+// checkViewsRefused sends each route of the view id with token and fails the test
+// unless each answer is a 403 with text.
+func checkViewsRefused(t *testing.T, f *viewFixture, id, token, text string) {
+	t.Helper()
+
+	for _, call := range viewRoutes(id) {
+		res := f.do(t, call.method, call.target, token, call.body)
+		if res.status != http.StatusForbidden || !strings.Contains(res.body, text) {
+			t.Fatalf("%s %s = %d (%s), want 403 and %q", call.method, call.target, res.status, res.body, text)
+		}
 	}
 }
 
@@ -834,5 +844,41 @@ func TestViewOfAUnitThatTheCallerCannotReadOpensEmpty(t *testing.T) {
 	res := f.do(t, http.MethodGet, viewsPath+"/"+id+"/units", tokenAna, "")
 	if res.status != http.StatusOK || strings.Contains(res.body, "web/prod") {
 		t.Fatalf("units of a view of a unit the caller may not read = %d %s", res.status, res.body)
+	}
+}
+
+// TestViewCallerRefusesEachJobMark asks for the owner of a view as if the route
+// allowed the caller. Each mark of a job token is refused with one denied entry, also
+// when the job was started by a person who has views.
+func TestViewCallerRefusesEachJobMark(t *testing.T) {
+	t.Parallel()
+
+	person := viewCaller("ana", identity.KindPerson, "", false)
+	onlyCredential := person
+	onlyCredential.Credential = identity.CredentialJobToken
+
+	for name, tc := range map[string]struct {
+		caller identity.Principal
+		denied int
+	}{
+		"a person":                {person, 0},
+		"only a job ID":           {viewCaller("ana", identity.KindPerson, "job-1", false), 1},
+		"only the job credential": {onlyCredential, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newViewFixture(t)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, viewsPath, http.NoBody)
+
+			err := apiinventory.ViewCallerError(f.handler.Handler, req, tc.caller, identity.NamespaceObject("acme"))
+			if errors.Is(err, savedview.ErrNotPerson) != (tc.denied == 1) || (tc.denied == 0 && err != nil) {
+				t.Fatalf("error = %v, want %d refusals", err, tc.denied)
+			}
+
+			if got := deniedEntries(t, f); got != tc.denied {
+				t.Fatalf("denied entries = %d, want %d", got, tc.denied)
+			}
+		})
 	}
 }

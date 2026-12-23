@@ -30,11 +30,16 @@ func TestClaimCallerBinding(t *testing.T) {
 
 	jobToken := func(job, unitID string) claimCaller {
 		p := person
-		p.JobID = job
+		p.JobID, p.Credential = job, identity.CredentialJobToken
 
-		return claimCaller{principal: p, viaJobToken: true, tokenUnit: unit.WithUnitID(unitID)}
+		return claimCaller{principal: p, tokenUnit: unit.WithUnitID(unitID)}
 	}
-	accessToken := claimCaller{principal: person, viaJobToken: false, tokenUnit: identity.Object{}}
+	accessToken := claimCaller{principal: person, tokenUnit: identity.Object{}}
+
+	// A principal with a mark of a job token and no unit, as if a form of the
+	// credential lost the unit.
+	lost := accessToken
+	lost.principal.JobID = "job-1"
 
 	cases := []struct {
 		name     string
@@ -57,6 +62,8 @@ func TestClaimCallerBinding(t *testing.T) {
 		},
 		{"job token of another workspace, list", jobToken("job-1", "ws-2"), "", false, workspace.ErrClaimNotFound},
 		{"job token with no unit ID", jobToken("job-1", ""), "job-1", true, workspace.ErrClaimNotFound},
+		{"job token that lost its unit, register", lost, "", true, workspace.ErrClaimNotFound},
+		{"job token that lost its unit, list", lost, "", false, workspace.ErrClaimNotFound},
 		{"access token, no job", accessToken, "", true, nil},
 		{"access token that names a job", accessToken, "job-1", true, errClaimJobMismatch},
 	}
@@ -69,6 +76,43 @@ func TestClaimCallerBinding(t *testing.T) {
 
 		if !errors.Is(got, c.want) && (c.want != nil || got != nil) {
 			t.Errorf("%s: bind = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestClaimNameOf proves that each mark of a job token hides the name of a person
+// alone, as if the other mark were missing.
+func TestClaimNameOf(t *testing.T) {
+	t.Parallel()
+
+	var person identity.Principal
+
+	person.Subject = "ada"
+
+	jobID, credential := person, person
+	jobID.JobID = "job-1"
+	credential.Credential = identity.CredentialJobToken
+
+	both := jobID
+	both.Credential = identity.CredentialJobToken
+
+	var claim workspace.Claim
+
+	claim.Principal, claim.JobID = "bob", "job-2"
+
+	for _, tc := range []struct {
+		name   string
+		caller identity.Principal
+		want   string
+	}{
+		{"the credential only", credential, "job-2"},
+		{"the job ID only", jobID, "job-2"},
+		{"both marks", both, "job-2"},
+		{"a person", person, "bob"},
+	} {
+		caller := claimCaller{principal: tc.caller, tokenUnit: identity.Object{}}
+		if got := caller.nameOf(t.Context(), &claim); got != tc.want {
+			t.Errorf("%s: name = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
