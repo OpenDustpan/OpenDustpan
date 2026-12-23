@@ -1,0 +1,13 @@
+## 1. Launcher
+
+- [x] 1.1 SECURITY. The late result: when, what and how. `TestLateResult`, `TestNoLateResultWithoutAChange`, `TestLateFinishOfAnEarlierLauncher`, `TestLateFinishOfABadState` and `TestLateFinishAfterASandboxFailure` pass. With the mark of the lost claim at the end of a step removed, "a killed step that may fail" fails.
+- [x] 1.2 The tries and their limits. `TestLateResultTries`, `TestLateResultEnds` and `TestLateResultAtAStop` pass. With the limit removed, `TestLateResultEnds` fails.
+- [x] 1.3 The normal finish goes on while the claim is live. `TestTheFinishGoesOnWhileTheClaimIsLive` passes.
+
+## 2. Docs
+
+- [x] 2.1 `docs/reference/launcher.md` and `docs/reference/runner-api.md`. `make docs-lint` passes.
+
+## 3. End to end
+
+- [ ] 3.1 A test with the real launcher binary and a real server: the network ends during a step that changes resources, the launcher kills the step, and the server gets the result after the network is back. It needs the late window of `operation-lifecycle` on main.

@@ -31,7 +31,7 @@ func TestDecodeBodyHostile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			req := protocol.Finish{Succeeded: false, Message: ""}
+			req := protocol.Finish{Succeeded: false, Message: "", LeaseLost: false}
 
 			err := decodeBody([]byte(tc.body), &req)
 			if !errors.Is(err, errBadBody) {
@@ -46,7 +46,7 @@ func TestDecodeBodyHostile(t *testing.T) {
 func TestDecodeBodyExact(t *testing.T) {
 	t.Parallel()
 
-	req := protocol.Finish{Succeeded: false, Message: ""}
+	req := protocol.Finish{Succeeded: false, Message: "", LeaseLost: false}
 
 	if err := decodeBody([]byte("{\"succeeded\": true, \"message\": \"done\"}\n"), &req); err != nil {
 		t.Fatalf("decodeBody = %v, want nil", err)

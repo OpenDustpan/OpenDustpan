@@ -32,7 +32,7 @@ var (
 	// names.
 	ErrRefused = errors.New("the server refused the call")
 	// ErrClaimLost reports the code claim-lost: the claim ended. The
-	// launcher stops its work and reports nothing more.
+	// launcher stops its work. It reports at most the result of a change.
 	ErrClaimLost = errors.New("the claim of the session is lost")
 	// ErrVersionUnsupported reports the code version-unsupported.
 	ErrVersionUnsupported = errors.New("the server does not accept the release of the launcher")

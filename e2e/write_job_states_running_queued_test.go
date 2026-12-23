@@ -96,7 +96,12 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 		run.writesTheStep(ctx, t, step.Name, []byte("plan\n"))
 	}
 	wantNoContent(t, "finish the plan", func() (int, []byte) {
-		return launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+		)
 	})
 	check("succeeded", "")
 }

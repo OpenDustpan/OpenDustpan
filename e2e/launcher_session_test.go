@@ -254,7 +254,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason string) {
 	t.Helper()
 
-	finish := protocol.Finish{Succeeded: true, Message: reason}
+	finish := protocol.Finish{Succeeded: true, Message: reason, LeaseLost: false}
 
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, finish)
