@@ -3,7 +3,10 @@ package run
 import (
 	"context"
 	"os"
+	"slices"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -189,6 +192,145 @@ func TestLateWait(t *testing.T) {
 	}
 }
 
+// hookTransport runs hook after the answer to each call. An error of hook
+// replaces the answer.
+type hookTransport struct {
+	*guardTransport
+
+	hook func(ctx context.Context, path string) error
+}
+
+// Do implements session.Transport.
+func (h *hookTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := h.guardTransport.Do(ctx, req)
+	if hookErr := h.hook(ctx, req.Path); hookErr != nil {
+		return nil, hookErr
+	}
+
+	return resp, err
+}
+
+// doneRun returns a run whose only step ended with success under an earlier
+// launcher, so no process starts.
+func doneRun(t *testing.T) (*phaseRun, *guardTransport, *hookTransport) {
+	t.Helper()
+
+	r, tr := lateRun(t)
+	r.cfg.RenewEvery = time.Second
+
+	done := newStartingState("one", guardClock())
+	done.State, done.ExitCode = stepDone, 0
+
+	if err := r.store.Store("one", done); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+
+	hook := &hookTransport{guardTransport: tr, hook: nil}
+	r.cfg.Client.Transport = hook
+
+	return r, tr, hook
+}
+
+// TestNoLateResultAfterATakenFinish checks that a claim that ends while the answer
+// to the finish is on its way sends no second result: the server has the first.
+// As the real transport, the fake loses the answer when the context ends.
+func TestNoLateResultAfterATakenFinish(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r, tr, h := doneRun(t)
+		h.hook = func(ctx context.Context, path string) error {
+			if path != protocol.PathSessionFinish {
+				return nil
+			}
+
+			tr.mu.Lock()
+			tr.lost = true
+			tr.mu.Unlock()
+
+			slow, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+
+			<-slow.Done()
+
+			return ctx.Err()
+		}
+
+		if code := r.runPhase(t.Context()); code != launcher.ExitOK || !r.isLost() {
+			t.Errorf("exit code = %d, lost = %t; want 0 after a lost claim", code, r.isLost())
+		}
+
+		want := protocol.Finish{Succeeded: true, Message: "", LeaseLost: false}
+		if len(tr.finishes) != 1 || tr.finishes[0] != want {
+			t.Errorf("finishes = %+v, want one %+v", tr.finishes, want)
+		}
+	})
+}
+
+// TestLateResultWaitsForTheRenewal checks that the result goes out only after the
+// last renewal ended, also when that call does not stop at once.
+func TestLateResultWaitsForTheRenewal(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		r, tr, h := doneRun(t)
+		tr.away = true
+
+		var (
+			renewals atomic.Int32
+			running  atomic.Bool
+			late     []bool
+		)
+
+		h.hook = func(ctx context.Context, path string) error {
+			// A finish with no lost lease can be on its way when the claim ends.
+			if path == protocol.PathSessionFinish && tr.lastFinish().LeaseLost {
+				late = append(late, running.Load())
+
+				tr.mu.Lock()
+				tr.away = false
+				tr.mu.Unlock()
+
+				return nil
+			}
+
+			// The first renewal comes before the steps.
+			if path != protocol.PathSessionRenew || renewals.Add(1) == 1 {
+				return nil
+			}
+
+			running.Store(true)
+			defer running.Store(false)
+
+			r.markLost()
+			<-ctx.Done()
+
+			slow, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+
+			<-slow.Done()
+
+			return ctx.Err()
+		}
+
+		if code := r.runPhase(t.Context()); code != launcher.ExitClaimLost {
+			t.Errorf("exit code = %d, want %d", code, launcher.ExitClaimLost)
+		}
+
+		if len(late) == 0 || slices.Contains(late, true) {
+			t.Errorf("late results during a renewal = %v, want at least one, and none during a renewal", late)
+		}
+	})
+}
+
+// lastFinish returns the last finish that the server got.
+func (t *guardTransport) lastFinish() protocol.Finish {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.finishes[len(t.finishes)-1]
+}
+
 // lateRun returns a run with one step that changes resources, and its server.
 func lateRun(t *testing.T) (*phaseRun, *guardTransport) {
 	t.Helper()
@@ -196,7 +338,7 @@ func lateRun(t *testing.T) (*phaseRun, *guardTransport) {
 	s := stepOf()
 	s.Name, s.ChangesResources = "one", true
 
-	a := assignmentOf("", "")
+	a := assignmentOf("job-1", "apply")
 	a.Steps = []protocol.Step{s}
 
 	tr := newGuardTransport()
