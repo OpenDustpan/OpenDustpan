@@ -37,9 +37,17 @@ func queryPaths() []queryPath {
 	}
 }
 
-// serveQuery serves path with the raw query and reports whether the next
-// handler ran.
-func serveQuery(t *testing.T, method, path, query string) (*httptest.ResponseRecorder, bool) {
+// servedQuery is the answer to one query. The field ran reports whether the
+// next handler ran.
+type servedQuery struct {
+	header http.Header
+	body   string
+	code   int
+	ran    bool
+}
+
+// serveQuery serves path with the raw query.
+func serveQuery(t *testing.T, method, path, query string) servedQuery {
 	t.Helper()
 
 	ran := false
@@ -55,7 +63,7 @@ func serveQuery(t *testing.T, method, path, query string) (*httptest.ResponseRec
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	return rec, ran
+	return servedQuery{header: rec.Header(), body: rec.Body.String(), code: rec.Code, ran: ran}
 }
 
 // TestReadableQueryRefusesAPartThatDoesNotParse sends hostile queries to a
@@ -78,24 +86,23 @@ func TestReadableQueryRefusesAPartThatDoesNotParse(t *testing.T) {
 func checkQueryRefusal(t *testing.T, shape queryPath, method, query string) {
 	t.Helper()
 
-	rec, ran := serveQuery(t, method, shape.path, query)
+	got := serveQuery(t, method, shape.path, query)
 	name := method + " " + shape.path + "?" + query
 
-	if ran || rec.Code != http.StatusBadRequest {
-		t.Errorf("%s: status = %d, handler ran = %t, want 400 and false", name, rec.Code, ran)
+	if got.ran || got.code != http.StatusBadRequest {
+		t.Errorf("%s: status = %d, handler ran = %t, want 400 and false", name, got.code, got.ran)
 	}
 
-	if got := rec.Header().Get("Content-Type"); got != shape.mediaType {
-		t.Errorf("%s: media type = %q, want %q", name, got, shape.mediaType)
+	if media := got.header.Get("Content-Type"); media != shape.mediaType {
+		t.Errorf("%s: media type = %q, want %q", name, media, shape.mediaType)
 	}
 
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("%s: Cache-Control = %q, want no-store", name, got)
+	if cache := got.header.Get("Cache-Control"); cache != "no-store" {
+		t.Errorf("%s: Cache-Control = %q, want no-store", name, cache)
 	}
 
-	body := rec.Body.String()
-	if !strings.Contains(body, shape.body) || strings.Contains(body, "canary") {
-		t.Errorf("%s: body = %q, want %q and no part of the query", name, body, shape.body)
+	if !strings.Contains(got.body, shape.body) || strings.Contains(got.body, "canary") {
+		t.Errorf("%s: body = %q, want %q and no part of the query", name, got.body, shape.body)
 	}
 }
 
@@ -109,20 +116,20 @@ func TestReadableQueryPassesAQueryThatParses(t *testing.T) {
 		for _, query := range []string{
 			"", "tool=a%3Bb", "page%5Bnumber%5D=1&page[size]=20", "url=https:%2F%2Fexample.com%2Fa&b", "a=1&&b=+",
 		} {
-			if rec, ran := serveQuery(t, http.MethodGet, shape.path, query); !ran || rec.Code != http.StatusNoContent {
+			if got := serveQuery(t, http.MethodGet, shape.path, query); !got.ran || got.code != http.StatusNoContent {
 				t.Errorf(
 					"GET %s?%s: status = %d, handler ran = %t, want 204 and true",
 					shape.path,
 					query,
-					rec.Code,
-					ran,
+					got.code,
+					got.ran,
 				)
 			}
 		}
 	}
 
 	for _, path := range []string{"/", "/health/live", "/stacks/acme", "/v1/providers/acme/cloud/files/a.zip"} {
-		if _, ran := serveQuery(t, http.MethodGet, path, "a;b"); !ran {
+		if !serveQuery(t, http.MethodGet, path, "a;b").ran {
 			t.Errorf("GET %s?a;b did not reach its handler", path)
 		}
 	}
@@ -146,10 +153,10 @@ func TestUnreadableQueryOfAnUnknownShapeIsRefused(t *testing.T) {
 func TestUnreadableQueryMessageNamesTheEncodedForm(t *testing.T) {
 	t.Parallel()
 
-	rec, _ := serveQuery(t, http.MethodGet, "/api/inventory/units", "tool=a;b")
+	got := serveQuery(t, http.MethodGet, "/api/inventory/units", "tool=a;b")
 	for _, part := range []string{"(;) as %3B", "(%) as %25"} {
-		if !strings.Contains(rec.Body.String(), part) {
-			t.Errorf("body = %q, want it to hold %q", rec.Body.String(), part)
+		if !strings.Contains(got.body, part) {
+			t.Errorf("body = %q, want it to hold %q", got.body, part)
 		}
 	}
 }
