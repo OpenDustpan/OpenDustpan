@@ -46,7 +46,7 @@ func restoreInMaintenance(t *testing.T, c *servertest.Cluster) {
 	t.Helper()
 
 	id := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, id, restoreLimit); got.State != string(backup.StateSucceeded) {
+	if got := waitSessionBackup(t, c, id); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
 	}
 

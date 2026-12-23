@@ -174,7 +174,8 @@ A value of a purpose stays valid for a shorter time than 604800 seconds
 
 A backup holds no session key version. A restore through the backup feature
 empties the ring, and each instance makes a new version within one reload
-interval with the cause `restore`. Each session and each signed URL ends.
+interval with the cause `restore`. Each signed URL ends. The restore also ends
+each session, in the transaction that swaps in the backup.
 
 When the installation is in maintenance mode, the ring stays empty until the
 mode ends. A server that starts in this time starts with no session key and
