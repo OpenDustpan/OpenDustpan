@@ -317,7 +317,6 @@ func (s *Service) noteLimitRefusal(
 	}
 
 	if lc.call.Object.IsUnit() {
-
 		var empty Facts
 
 		empty.Schema = accessSchema()
