@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -294,6 +295,39 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 	}
 
 	return counts, nil
+}
+
+// DumpTable returns the rows of table as text, in the order of the text.
+func DumpTable(ctx context.Context, s *Store, table string) (out []string, err error) {
+	columns, err := s.liveColumns(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+
+	fields := make([]string, 0, len(columns))
+	for _, column := range columns {
+		fields = append(fields, `quote("`+column+`")`)
+	}
+
+	query := `SELECT ` + strings.Join(fields, ` || ',' || `) + ` FROM "` + table + `" ORDER BY 1`
+
+	rows, err := s.conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	for rows.Next() {
+		var row string
+		if scanErr := rows.Scan(&row); scanErr != nil {
+			return nil, fmt.Errorf("read table %s: %w", table, scanErr)
+		}
+
+		out = append(out, row)
+	}
+
+	return out, rows.Err()
 }
 
 // SetItemKeyAttemptDeadline makes the attempt deadline of each item key

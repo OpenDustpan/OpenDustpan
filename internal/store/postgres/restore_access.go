@@ -39,89 +39,21 @@ func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAcces
 	return kept, nil
 }
 
-// keepAccessTx runs the rest of a swap that keeps the access tables, in tx,
-// after the swap lock and the check of the dev data: it copies the live
-// access tables over the staged ones, checks the kept grants and principals
-// against the staged namespaces and units, and swaps the schemas. Principals
-// merge by ID: existing ones are updated, extra ones are deleted, and missing
-// ones are inserted last. It locks the live access tables first, so a revoke
-// between the copy and the swap cannot be lost. It sets kept to the count of
-// the expired update leases.
-func (s *Store) keepAccessTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	srv serverAuditTx,
-	in swapInTarget,
-	kept *backup.KeepAccessResult,
-) error {
-	live, plan := in.live, in.plan
-
-	if err := lockLiveAccessTables(ctx, tx, live); err != nil {
+// keepLiveAccess puts the live access tables of in.live into the staging
+// schema of in.plan, in tx, before the swap of the schemas. It locks the live
+// access tables until the swap commits. A swap that keeps the access tables
+// differs from any other swap only in this step and in the step of the second
+// factors: swapSchemas and finishSwap do the rest for both.
+func (s *Store) keepLiveAccess(ctx context.Context, tx pgx.Tx, in swapInTarget) error {
+	if err := lockLiveAccessTables(ctx, tx, in.live); err != nil {
 		return err
 	}
 
 	if s.keepAccessHook != nil {
-		s.keepAccessHook(ctx, tx, live)
+		s.keepAccessHook(ctx, tx, in.live)
 	}
 
-	if err := keepAccessTables(ctx, tx, live, plan.staging); err != nil {
-		return err
-	}
-
-	previous, drop := previousSchema(live, plan.previous)
-
-	return s.swapSchemas(
-		ctx,
-		tx,
-		srv,
-		swapNames{restore: plan.restore, live: live, previous: previous, staging: plan.staging, drop: drop},
-		kept,
-	)
-}
-
-// swapSchemas moves the live schema aside, moves the staged schema live,
-// drops the old live schema when names.drop says so and the control schema
-// of the staging area, and fences the restored namespaces, in tx. It sets
-// kept.ExpiredUpdateLeases. The installation, backups and restores tables
-// live in the control schema, which the swap never renames.
-func (s *Store) swapSchemas(
-	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames, kept *backup.KeepAccessResult,
-) error {
-	live, previous, staging := names.live, names.previous, names.staging
-
-	if _, err := statementOf("ALTER SCHEMA "+pgIdent(live)+" RENAME TO "+pgIdent(previous)).exec(ctx, tx); err != nil {
-		return fmt.Errorf("move live schema aside: %w", err)
-	}
-
-	if _, err := statementOf("ALTER SCHEMA "+pgIdent(staging)+" RENAME TO "+pgIdent(live)).exec(ctx, tx); err != nil {
-		return fmt.Errorf("move staged schema live: %w", err)
-	}
-
-	if err := s.keepControlTables(ctx, tx, srv, live, previous); err != nil {
-		return err
-	}
-
-	// The kept access tables hold the live sessions. A restore ends every
-	// session, also when it keeps the people and their grants.
-	if err := endRestoredSessions(ctx, srv, tx, live, names.restore); err != nil {
-		return err
-	}
-
-	if names.drop {
-		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
-			return fmt.Errorf("drop previous schema: %w", err)
-		}
-	}
-
-	stmt := statementOf(
-		"DROP SCHEMA IF EXISTS " + pgIdent(staging+"_control") + " CASCADE",
-	)
-
-	if _, err := stmt.exec(ctx, tx); err != nil {
-		return fmt.Errorf("drop staging control schema: %w", err)
-	}
-
-	return fenceRestored(ctx, tx, live, kept)
+	return keepAccessTables(ctx, tx, in.live, in.plan.staging)
 }
 
 // lockLiveAccessTables locks every live access table in share mode, so no

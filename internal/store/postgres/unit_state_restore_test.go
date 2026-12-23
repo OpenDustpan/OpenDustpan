@@ -25,6 +25,18 @@ import (
 func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	t.Parallel()
 
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
+			t.Parallel()
+			portableRestoreMakesPlanStale(t, kind)
+		})
+	}
+}
+
+// portableRestoreMakesPlanStale is TestPortableRestoreMakesPlanStale for one kind of restore.
+func portableRestoreMakesPlanStale(t *testing.T, kind storetest.RestoreKind) {
+	t.Helper()
+
 	s := openUnitStateStore(t)
 	ctx := t.Context()
 
@@ -54,9 +66,7 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 		}
 	})
 
-	if err := ps.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staged backup = %v", err)
-	}
+	storetest.ApplyStagedAs(t, ps, kind)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
@@ -93,6 +103,18 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 func TestPortableRestoreIsNotAFinalVersion(t *testing.T) {
 	t.Parallel()
 
+	for _, kind := range storetest.RestoreKinds() {
+		t.Run(kind.Name, func(t *testing.T) {
+			t.Parallel()
+			portableRestoreIsNotAFinalVersion(t, kind)
+		})
+	}
+}
+
+// portableRestoreIsNotAFinalVersion is TestPortableRestoreIsNotAFinalVersion for one kind of restore.
+func portableRestoreIsNotAFinalVersion(t *testing.T, kind storetest.RestoreKind) {
+	t.Helper()
+
 	s := openUnitStateStore(t)
 	ctx := t.Context()
 
@@ -121,9 +143,7 @@ func TestPortableRestoreIsNotAFinalVersion(t *testing.T) {
 		}
 	})
 
-	if err := ps.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staged backup = %v", err)
-	}
+	storetest.ApplyStagedAs(t, ps, kind)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
