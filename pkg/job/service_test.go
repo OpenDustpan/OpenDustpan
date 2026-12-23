@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -2090,7 +2091,9 @@ func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {
 func TestStartOnceGateReadFailure(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t)
+	var logs bytes.Buffer
+
+	r := newRig(t, func(c *job.ServiceConfig, _ *rig) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
 	r.gates.enforced = []job.EnforcedGate{{Scope: "namespace/foreign", ID: "hidden-gate", Point: "state.write"}}
 	r.gates.err = fmt.Errorf("driver-canary: %w: %w", identity.ErrDenied, errDriver)
 
@@ -2105,6 +2108,13 @@ func TestStartOnceGateReadFailure(t *testing.T) {
 
 	if len(r.store.denials) != 0 || len(r.denials.entries) != 0 {
 		t.Fatal("the service recorded a denial that the caller must record")
+	}
+
+	// The client reads a fixed text, so the log is the only place of the cause.
+	line := logs.String()
+	if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") ||
+		!strings.Contains(line, "driver-canary") {
+		t.Fatalf("log = %q, want one error record with the cause", line)
 	}
 }
 
