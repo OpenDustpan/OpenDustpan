@@ -123,9 +123,9 @@ type Store interface {
 	// ReleaseAvoiding releases the operation of c as Release does, and keeps
 	// it from the claims of a.Owners until now plus a.For, on the clock of the
 	// store. Claim and CountClaimable of such an owner skip the operation
-	// until then. The next end of a claim replaces the owners and the time:
-	// any end but ReleaseAvoiding clears them. A claim, a renewal and an
-	// expiry keep them. It returns ErrInvalid for an a that fails Validate,
+	// until then. The next ReleaseAvoiding replaces the owners and the time, and
+	// one with the empty Avoidance clears them. Every other method keeps them.
+	// It returns ErrInvalid for an a that fails Validate,
 	// and ErrClaimLost when c is not the live claim, and then changes
 	// nothing. When a cancel is requested, it ends the operation canceled
 	// instead, and returns nil.

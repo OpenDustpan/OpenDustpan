@@ -15,7 +15,7 @@ import (
 // errRunnersRead is a failed read of the runners.
 var errRunnersRead = errors.New("the runners cannot be read")
 
-// fixedOthers is a job.OtherRunners with one answer. It keeps the runners that
+// fixedOthers answers each question of a claimer for another runner in one way. It keeps the runners that
 // each call names as refused.
 type fixedOthers struct {
 	found bool
@@ -34,6 +34,13 @@ func (o *fixedOthers) OtherRunner(_ context.Context, _ string, refused []string,
 	return o.found, o.err
 }
 
+func (o *fixedOthers) answer(found bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.found = found
+}
+
 func (o *fixedOthers) calls() [][]string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -42,7 +49,7 @@ func (o *fixedOthers) calls() [][]string {
 }
 
 // withOthers returns h with a claimer that asks others.
-func withOthers(t *testing.T, h Harness, others job.OtherRunners) Harness {
+func withOthers(t *testing.T, h Harness, others *fixedOthers) Harness {
 	t.Helper()
 
 	c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, NoGates{})
@@ -97,11 +104,16 @@ func testRefusalOtherRunnerFirst(t *testing.T, h Harness) {
 		t.Fatalf("refusals = %+v, want the two runners with their reasons, the oldest first", got)
 	}
 
-	for _, r := range got {
-		if r.At.IsZero() || !r.OthersFirstUntil.Equal(r.At.Add(job.OthersFirst)) {
-			t.Fatalf("refusal = %+v, want a time, and others first for %s after it", r, job.OthersFirst)
-		}
+	// The second refusal keeps both runners away, so the time of the first one ended.
+	first, second := got[0], got[1]
+	if first.At.IsZero() || !first.OthersFirstUntil.Equal(second.At) ||
+		!second.OthersFirstUntil.Equal(second.At.Add(job.OthersFirst)) {
+		t.Fatalf("refusals = %+v, want others first for %s after the second one only", got, job.OthersFirst)
 	}
+
+	// A give-back is no refusal, and does not end the time.
+	refuse(t, h, &j, "runner-three", job.ReleaseGiveBack)
+	noWork(t, h, runnerOne, runnerKind(&j), "of a phase that it refused, after a give-back of another runner")
 
 	claim(t, h, "runner-three", time.Minute, runnerKind(&j))
 }
@@ -129,6 +141,37 @@ func testRefusalNoOtherRunner(t *testing.T, h Harness) {
 		}
 
 		claim(t, with, runnerOne, time.Minute, runnerKind(&j))
+	}
+}
+
+// testRefusalEndsAnEarlierTime proves that a refusal ends the time of an earlier one when
+// no other runner is left, in the store and in the document of the job. It also proves
+// that a runner that refuses two times is one refused runner.
+func testRefusalEndsAnEarlierTime(t *testing.T, h Harness) {
+	t.Helper()
+
+	others := &fixedOthers{found: true, err: nil, mu: sync.Mutex{}, refused: nil}
+	h = withOthers(t, h, others)
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
+
+	refuse(t, h, &j, runnerOne, job.ReleaseImagePullFailed)
+	others.answer(false)
+	refuse(t, h, &j, runnerTwo, job.ReleaseImagePullFailed)
+
+	got := jobOf(t, h, j.ID).Phases[0].Refusals
+	if len(got) != 2 || !got[0].OthersFirstUntil.Equal(got[1].At) || !got[1].OthersFirstUntil.IsZero() {
+		t.Fatalf("refusals = %+v, want the first time to end at the second refusal", got)
+	}
+
+	claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+
+	k := dispatched(t, h, f, plannedJob{unit: unitName(1), op: job.OperationPlan, steps: nil})
+	refuse(t, h, &k, runnerOne, job.ReleaseImagePullFailed)
+	refuse(t, h, &k, runnerOne, job.ReleaseImagePullFailed)
+
+	if calls := others.calls(); !slices.Equal(calls[len(calls)-1], []string{runnerOne}) {
+		t.Fatalf("refused runners after two refusals of one runner = %v, want it one time", calls[len(calls)-1])
 	}
 }
 

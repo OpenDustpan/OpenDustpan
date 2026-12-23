@@ -367,7 +367,9 @@ After the first and the second refusal, the phase goes to another runner first.
 For 2 minutes, the runners that refused the phase do not get it. This applies
 only when another runner of the pool is online, is not draining and has the
 labels that the job requires. When there is no such runner, each runner can get
-the phase at once.
+the phase at once. The server does not look at the work of the other runners, so
+the phase can wait for a busy runner until the end of the 2 minutes. A give-back
+of another runner does not end that time.
 
 Another reason does not count. Use it when the runner itself
 stops, for example `runner-stopping`.

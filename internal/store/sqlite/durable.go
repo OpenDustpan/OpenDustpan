@@ -631,26 +631,27 @@ func releaseEnd(row db.DurableOperation, now int64) (db.DurableOperation, error)
 }
 
 // avoidingReleaseEnd returns the rule of durable.Store.ReleaseAvoiding with a:
-// the end of Release, with the owners of a when the operation returns to
-// pending.
+// the end of Release, with the owners of a.
 func avoidingReleaseEnd(a durable.Avoidance) (endRule, error) {
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
 
-	owners, err := json.Marshal(a.Owners)
+	owners, err := json.Marshal(append([]string{}, a.Owners...))
 	if err != nil {
 		return nil, fmt.Errorf("encode avoided owners: %w", err)
 	}
 
 	return func(row db.DurableOperation, now int64) (db.DurableOperation, error) {
 		row, err := releaseEnd(row, now)
-		if err == nil && row.State == string(durable.StatePending) {
-			row.AvoidOwners = string(owners)
-			row.AvoidUntilMs = now + durationMs(a.For)
+		if err != nil {
+			return row, err
 		}
 
-		return row, err
+		row.AvoidOwners = string(owners)
+		row.AvoidUntilMs = now + durationMs(a.For)
+
+		return row, nil
 	}, nil
 }
 
@@ -1081,16 +1082,10 @@ func writeDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) e
 	return nil
 }
 
-// noOwners is the JSON array of no avoided owner.
-const noOwners = "[]"
-
-// clearClaim removes the claim of row at now, and the owners that the end of an
-// earlier claim avoided. The token stays, so the next claim gets a higher one.
+// clearClaim removes the claim of row at now. The token stays, so the next claim gets a higher one.
 func clearClaim(row db.DurableOperation, now int64) db.DurableOperation {
 	row.ClaimOwner = sql.NullString{String: "", Valid: false}
 	row.ClaimExpiresAtMs = sql.NullInt64{Int64: 0, Valid: false}
-	row.AvoidOwners = noOwners
-	row.AvoidUntilMs = 0
 	row.UpdatedAtMs = now
 
 	return row

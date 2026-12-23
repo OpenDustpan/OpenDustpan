@@ -530,7 +530,6 @@ pkg/job: NewItemKeyFunc is not reachable
 pkg/job: NewLog is not reachable
 pkg/job: NewPlan is not reachable
 pkg/job: NoopClaimObserver is not reachable
-pkg/job: OtherRunners is not reachable
 pkg/job: PhaseClock is not reachable
 pkg/job: PhaseOperations is not reachable
 pkg/job: PlanCommitPart is not reachable

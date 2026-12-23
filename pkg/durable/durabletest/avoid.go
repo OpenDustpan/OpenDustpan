@@ -2,6 +2,7 @@ package durabletest
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,8 @@ func avoidCases() []struct {
 		{"a release that avoids owners validates them", testAvoidValidates},
 		{"an avoided owner does not get the operation, and another owner does", testAvoidOwners},
 		{"an avoided owner gets the operation again after the time", testAvoidEnds},
-		{"the next end of a claim clears the avoided owners", testAvoidCleared},
+		{"another end of a claim keeps the avoided owners", testAvoidKept},
+		{"a release that avoids no owner clears the avoided owners", testAvoidCleared},
 		{"a takeover of an expired claim avoids the owners too", testAvoidTakeover},
 		{"a release that avoids owners ends a canceled operation", testAvoidCanceled},
 	}
@@ -114,6 +116,10 @@ func testAvoidOwners(t *testing.T, h Harness) {
 	wantAvoided(t, s, ownerA)
 	wantAvoided(t, s, quoted)
 
+	if n := claimable(t, s, strings.ToUpper(ownerA)); n != 1 {
+		t.Fatalf("CountClaimable of an owner in another letter case = %d, want 1", n)
+	}
+
 	if n := claimable(t, s, ownerB); n != 1 {
 		t.Fatalf("CountClaimable of the other owner = %d, want 1", n)
 	}
@@ -141,6 +147,43 @@ func testAvoidEnds(t *testing.T, h Harness) {
 	}
 }
 
+func testAvoidKept(t *testing.T, h Harness) {
+	t.Helper()
+
+	for i, end := range []struct {
+		name string
+		run  func(s durable.Store, c durable.Claim) error
+	}{
+		{"Release", func(s durable.Store, c durable.Claim) error { return s.Release(t.Context(), c) }},
+		{"GiveBack", func(s durable.Store, c durable.Claim) error { return s.GiveBack(t.Context(), c) }},
+		{"ReleaseAtDeadline", func(s durable.Store, c durable.Claim) error {
+			return s.ReleaseAtDeadline(t.Context(), c)
+		}},
+		{"Fail", func(s durable.Store, c durable.Claim) error {
+			return s.Fail(t.Context(), c, durable.Failure{Message: "again", Final: false, RetryAfter: 0})
+		}},
+	} {
+		s := h.Open(t, 0)
+		mustStart(t, s, "k"+strconv.Itoa(i), kindA)
+		first := mustClaim(t, s, ownerA, longLease, kindA)
+
+		if err := s.ReleaseAvoiding(t.Context(), first.Claim, avoiding(longLease, ownerA)); err != nil {
+			t.Fatalf("ReleaseAvoiding: %v", err)
+		}
+
+		second := mustClaim(t, s, ownerB, longLease, kindA)
+		if err := end.run(s, second.Claim); err != nil {
+			t.Fatalf("%s of the other owner: %v", end.name, err)
+		}
+
+		wantAvoided(t, s, ownerA)
+
+		if third := mustClaim(t, s, ownerB, longLease, kindA); third.ID != first.ID {
+			t.Fatalf("claim after %s = %+v, want the operation %s", end.name, third, first.ID)
+		}
+	}
+}
+
 func testAvoidCleared(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -153,12 +196,12 @@ func testAvoidCleared(t *testing.T, h Harness) {
 	}
 
 	second := mustClaim(t, s, ownerB, longLease, kindA)
-	if err := s.Release(t.Context(), second.Claim); err != nil {
-		t.Fatalf("Release of the other owner: %v", err)
+	if err := s.ReleaseAvoiding(t.Context(), second.Claim, avoiding(0)); err != nil {
+		t.Fatalf("ReleaseAvoiding with no owner: %v", err)
 	}
 
 	if again := mustClaim(t, s, ownerA, longLease, kindA); again.ID != first.ID {
-		t.Fatalf("claim after a plain release = %+v, want the operation %s", again, first.ID)
+		t.Fatalf("claim after a release that avoids no owner = %+v, want the operation %s", again, first.ID)
 	}
 }
 

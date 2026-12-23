@@ -40,6 +40,7 @@ func claimerCases() []suiteCase {
 		{"claimer: the third refusal after a change keeps the warning", testReleaseRefusalAfterChange},
 		{"claimer: a refused phase goes to another runner first", testRefusalOtherRunnerFirst},
 		{"claimer: a refused phase with no other runner goes back at once", testRefusalNoOtherRunner},
+		{"claimer: a refusal ends the time of an earlier one", testRefusalEndsAnEarlierTime},
 		{"claimer: a give-back keeps the phase from no runner", testGiveBackAsksNoOtherRunner},
 		{"store: an end that avoids runners in a wrong way is refused", testAvoidOnOtherEnd},
 		{"store: a refusal on an event that is not a release or a failure is refused", testRefusalOnOtherEvent},

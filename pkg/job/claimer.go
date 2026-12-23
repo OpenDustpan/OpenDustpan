@@ -123,7 +123,7 @@ type DurableClaimer struct {
 	giveBacks   *giveBackAudit
 	// others finds another runner for a refused phase, or is nil: then every
 	// runner can take the phase at once.
-	others      OtherRunners
+	others      otherRunners
 	observer    ClaimObserver
 	pollSkipped func(int64)
 	now         func() time.Time
@@ -260,7 +260,7 @@ func (c *DurableClaimer) UseApplyGate(gate ApplyClaimGate) error {
 // a runner refused, for a claimer that a caller built before the reader exists.
 // It returns ErrInvalid, and leaves c as it was, for a nil reader. Without a
 // reader, a refused phase goes back to every runner at once.
-func (c *DurableClaimer) UseOtherRunners(others OtherRunners) error {
+func (c *DurableClaimer) UseOtherRunners(others otherRunners) error {
 	if others == nil {
 		return fmt.Errorf("%w: no reader of the other runners", ErrInvalid)
 	}
@@ -621,11 +621,13 @@ func (c *DurableClaimer) Block(
 }
 
 // othersFirst returns the runners that refused the phase of pc, with the runner
-// of pc, when another runner can take it. It returns nil when none can, and when
-// it cannot read the runners: a phase never waits because of that read.
+// of pc, when another runner can take it. It returns no runner when none can, and
+// when it cannot read the runners: a phase never waits because of that read.
 func (c *DurableClaimer) othersFirst(ctx context.Context, pc *PhaseClaim, j *Job) *durable.Avoidance {
+	nobody := &durable.Avoidance{Owners: nil, For: 0}
+
 	if c.others == nil {
-		return nil
+		return nobody
 	}
 
 	refused := []string{pc.Claim.Owner}
@@ -641,11 +643,11 @@ func (c *DurableClaimer) othersFirst(ctx context.Context, pc *PhaseClaim, j *Job
 		c.log.WarnContext(ctx, "cannot read the other runners for a refused phase, so each runner can take it",
 			slog.String("job", string(pc.Job)), slog.String("runner", pc.Claim.Owner), slog.Any("error", err))
 
-		return nil
+		return nobody
 	}
 
 	if !found {
-		return nil
+		return nobody
 	}
 
 	return &durable.Avoidance{Owners: refused, For: OthersFirst}

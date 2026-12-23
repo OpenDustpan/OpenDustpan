@@ -102,13 +102,17 @@ When a runner releases a phase with a refusal reason and another runner of the p
 - **WHEN** runner A refuses a phase, and each other runner of the pool is offline, is draining or does not hold a required label
 - **THEN** runner A can take the phase again at once
 
+#### Scenario: The other runner gives the phase back
+- **WHEN** runner A refuses a phase, and runner B takes it and gives it back with no refusal reason in the 2 minutes
+- **THEN** runner A does not get the phase before the end of the 2 minutes
+
 #### Scenario: The other runners stay busy
 - **WHEN** runner A refuses a phase and no other runner takes it in 2 minutes
 - **THEN** runner A can take the phase again
 
 ### Requirement: Record each refusal of a phase
 
-The server SHALL store each refusal of a phase with the ID of the runner, the refusal reason and the time, in the transaction of the release. When the phase goes to another runner first, the refusal SHALL also have the end of that time. The job API SHALL show the refusals of each phase, the oldest first. The number of refusals that fails a phase SHALL be the length of this list.
+The server SHALL store each refusal of a phase with the ID of the runner, the refusal reason and the time, in the transaction of the release. When the phase goes to another runner first, the refusal SHALL also have the end of that time. A later refusal SHALL end the time of the earlier refusals. The job API SHALL show the refusals of each phase, the oldest first. The number of refusals that fails a phase SHALL be the length of this list.
 
 #### Scenario: A person looks for the faulty host
 - **WHEN** a phase failed after three refusals, and a person reads the job
@@ -116,4 +120,4 @@ The server SHALL store each refusal of a phase with the ID of the runner, the re
 
 #### Scenario: A give-back is no refusal
 - **WHEN** a runner releases a phase with a reason that is not a refusal reason
-- **THEN** the list of refusals does not change, and the same runner can take the phase again at once
+- **THEN** the list of refusals does not change, and the runner that gave the phase back can take it again at once

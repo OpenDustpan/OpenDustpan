@@ -235,9 +235,9 @@ const MaxRefusals = 3
 // take the phase after this time.
 const OthersFirst = 2 * time.Minute
 
-// OtherRunners tells whether a phase that a runner refused can go to another
+// otherRunners tells whether a phase that a runner refused can go to another
 // runner.
-type OtherRunners interface {
+type otherRunners interface {
 	// OtherRunner reports whether a runner of the pool of the runner id, other
 	// than each one of refused, can take a phase of spec at this time: it is
 	// online, and it holds each required label of spec. It reports false for

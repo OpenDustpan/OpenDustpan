@@ -99,6 +99,20 @@ func TestOtherRunner(t *testing.T) {
 	}
 }
 
+// TestOtherRunnerIsNotTheSame proves that a runner is not another runner for itself,
+// also when the caller does not name it as refused.
+func TestOtherRunnerIsNotTheSame(t *testing.T) {
+	t.Parallel()
+
+	o := runnersvc.NewOtherRunners(
+		members{runners: []runner.Runner{online("run-1")}, errRunner: nil, errRunners: nil}, at,
+	)
+
+	if got, err := o.OtherRunner(t.Context(), "run-1", nil, new(job.Spec)); err != nil || got {
+		t.Fatalf("OtherRunner = %t, %v; want false", got, err)
+	}
+}
+
 // TestOtherRunnerErrors proves that an unknown runner has no other runner, and that a
 // failed read is an error.
 func TestOtherRunnerErrors(t *testing.T) {

@@ -19,13 +19,11 @@ type Members interface {
 	Runners(ctx context.Context, pool string) ([]runner.Runner, error)
 }
 
-// OtherRunners is the job.OtherRunners over the runners of a pool.
+// OtherRunners tells a job.DurableClaimer whether another runner can take a phase, over the runners of a pool.
 type OtherRunners struct {
 	members Members
 	now     func() time.Time
 }
-
-var _ job.OtherRunners = (*OtherRunners)(nil)
 
 // NewOtherRunners returns the reader over members. A nil now is time.Now.
 func NewOtherRunners(members Members, now func() time.Time) *OtherRunners {
@@ -36,7 +34,8 @@ func NewOtherRunners(members Members, now func() time.Time) *OtherRunners {
 	return &OtherRunners{members: members, now: now}
 }
 
-// OtherRunner implements job.OtherRunners. A runner that is offline, draining
+// OtherRunner reports whether a runner of the pool of the runner id can take a phase of
+// spec: a runner other than id and each one of refused. A runner that is offline, draining
 // or retired, or whose key expired, cannot take a phase. The answer does not
 // look at the work that a runner has now.
 func (o *OtherRunners) OtherRunner(ctx context.Context, id string, refused []string, spec *job.Spec) (bool, error) {

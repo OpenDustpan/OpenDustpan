@@ -1023,7 +1023,6 @@ func (s memStore) end(c durable.Claim, onCancel cancelRule, fn func(op *durable.
 		return nil
 	}
 
-	delete(s.db.avoided, op)
 	fn(op, now)
 	op.Claim = zeroClaim()
 	op.UpdatedAt = now

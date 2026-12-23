@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -91,8 +92,9 @@ type OperationEnd struct {
 	// the transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
 	Refusal ReleaseReason
-	// Avoid keeps the released operation from some runners for a time, or is
-	// nil. Only EndRelease with a Refusal accepts it.
+	// Avoid keeps the released operation from some runners for a time. It
+	// replaces an earlier one, and an empty one ends it. With nil, an earlier one
+	// stays. Only EndRelease with a Refusal accepts it.
 	Avoid *durable.Avoidance
 }
 
@@ -115,14 +117,26 @@ func (e *OperationEnd) Validate() error {
 	}
 }
 
-// Refused returns the refusal that e records at the time now of the store.
-func (e *OperationEnd) Refused(now time.Time) Refusal {
-	r := Refusal{Runner: e.Claim.Owner, Reason: e.Refusal, At: now, OthersFirstUntil: time.Time{}}
+// Refuse returns refusals with the refusal of e at the end, at the time now of the
+// store. An Avoid of e replaces the one of an earlier refusal, so the time of each
+// earlier refusal ends at now at the latest.
+func (e *OperationEnd) Refuse(refusals []Refusal, now time.Time) []Refusal {
+	out := slices.Clone(refusals)
+	last := Refusal{Runner: e.Claim.Owner, Reason: e.Refusal, At: now, OthersFirstUntil: time.Time{}}
+
 	if e.Avoid != nil {
-		r.OthersFirstUntil = now.Add(e.Avoid.For)
+		for i := range out {
+			if out[i].OthersFirstUntil.After(now) {
+				out[i].OthersFirstUntil = now
+			}
+		}
+
+		if e.Avoid.For > 0 {
+			last.OthersFirstUntil = now.Add(e.Avoid.For)
+		}
 	}
 
-	return r
+	return append(out, last)
 }
 
 // validateAvoid returns ErrInvalid for an Avoid that is not valid, or that is on

@@ -1306,7 +1306,7 @@ func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
 	}
 
 	p := &next.Phases[next.Current]
-	p.Refusals = append(slices.Clone(p.Refusals), c.End.Refused(now))
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }

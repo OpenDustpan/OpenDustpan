@@ -701,26 +701,27 @@ func releaseEnd(row db.DurableOperation, now int64) (db.EndDurableClaimParams, e
 }
 
 // avoidingReleaseEnd returns the rule of durable.Store.ReleaseAvoiding with a:
-// the end of Release, with the owners of a when the operation returns to
-// pending.
+// the end of Release, with the owners of a.
 func avoidingReleaseEnd(a durable.Avoidance) (endRule, error) {
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
 
-	owners, err := json.Marshal(a.Owners)
+	owners, err := json.Marshal(append([]string{}, a.Owners...))
 	if err != nil {
 		return nil, fmt.Errorf("encode avoided owners: %w", err)
 	}
 
 	return func(row db.DurableOperation, now int64) (db.EndDurableClaimParams, error) {
 		p, err := releaseEnd(row, now)
-		if err == nil && !row.CancelRequested {
-			p.AvoidOwners = string(owners)
-			p.AvoidUntilMs = now + a.For.Milliseconds()
+		if err != nil {
+			return p, err
 		}
 
-		return p, err
+		p.AvoidOwners = string(owners)
+		p.AvoidUntilMs = now + a.For.Milliseconds()
+
+		return p, nil
 	}, nil
 }
 
@@ -752,13 +753,13 @@ func giveBackEnd(row db.DurableOperation, now int64) (db.EndDurableClaimParams, 
 
 // endParams returns the end of the claim of row with the next state, the
 // last error and the earliest next claim, at now. It adds no failure, and
-// clears the owners that the end of an earlier claim avoided.
+// keeps the owners that the operation avoids.
 func endParams(
 	row db.DurableOperation, state durable.State, lastError string, notBeforeMs, now int64,
 ) db.EndDurableClaimParams {
 	return db.EndDurableClaimParams{
 		State: string(state), LastError: lastError, AddFailures: 0, DeadlineReleases: 0,
-		NotBeforeMs: notBeforeMs, NowMs: now, ID: row.ID, AvoidOwners: "[]", AvoidUntilMs: 0,
+		NotBeforeMs: notBeforeMs, NowMs: now, ID: row.ID, AvoidOwners: row.AvoidOwners, AvoidUntilMs: row.AvoidUntilMs,
 	}
 }
 
