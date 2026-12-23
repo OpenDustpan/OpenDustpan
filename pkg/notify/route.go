@@ -708,6 +708,13 @@ type Reader interface {
 	// cannot decide. The notification list of the API, Route, Readers and
 	// BeforeAttempt all call it.
 	CanRead(ctx context.Context, id string, n Notification) (bool, error)
+	// ScopeRefusal returns why the principal id cannot manage the
+	// subscriptions of scope: ReasonCreatorAddress when an IP allowlist
+	// refuses, and ReasonCreatorAccess for each other refusal, for example a
+	// missing action of ScopeActions for NotificationsObject(scope), or an
+	// unknown or disabled principal. It returns the empty string when the
+	// principal can. It returns an error only when it cannot decide.
+	ScopeRefusal(ctx context.Context, id string, scope Scope) (string, error)
 }
 
 // Access is the Reader and the Contacts that BeforeAttempt checks. The

@@ -200,8 +200,18 @@ the workspace or the stack (`unit:read`), or the collection
 collection answers of the same API (`id`).
 | `state` | `active` or `suspended`. A suspended subscription sends nothing. |
 | `reason` | Why the subscription sends nothing. Absent for an active subscription. |
-| `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
+| `createdBy` | The subject of the last create or change. The server checks the access of this subject when a notification arrives and before each attempt. |
 | `version` | Starts at 1 and grows by 1 with each change |
+
+The server suspends a subscription, and `reason` says why, in these cases:
+
+- Its creator lost `namespace:read` or `namespace:manage-notifications` on the
+  namespace. The server sees this when the next notification of the namespace
+  arrives, or before an attempt of a pending delivery.
+- Its deliveries failed for 24 hours with no success.
+- Somebody changed the kind, the target or the secrets of its destination.
+- The namespace has an IP allowlist, and a delivery was pending. See
+  [IP allowlists](../guides/ip-allowlists.md).
 
 ### Job notifications
 
@@ -225,10 +235,7 @@ The creator of the subscription needs `namespace:read` on the namespace, and
 when it selects the subscriptions and before each attempt. If one is missing,
 the server does not send the notification and records the refusal in the audit
 log. A refusal before an attempt gives the delivery the state `skipped`, and the
-subscription stays active. Before each attempt, the server also checks that the
-creator still has `namespace:manage-notifications` on the namespace. When the
-creator lost this action or `namespace:read`, the server suspends the
-subscription.
+subscription stays active.
 
 `object` is the reference of the workspace or stack, and `objectId` is its
 stable ID. `subject` is the subject that caused the change, for example the

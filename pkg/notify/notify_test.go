@@ -360,6 +360,10 @@ type reader map[string]bool
 
 var errCheck = errors.New("check failed")
 
+func (reader) ScopeRefusal(context.Context, string, notify.Scope) (string, error) {
+	return "", nil
+}
+
 func (r reader) CanRead(_ context.Context, id string, _ notify.Notification) (bool, error) {
 	if id == "broken" {
 		return false, errCheck
