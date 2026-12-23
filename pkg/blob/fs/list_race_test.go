@@ -114,13 +114,18 @@ func TestListFailsOnAnUnreadableDirectory(t *testing.T) {
 	put(t, s, "a/b/key")
 
 	sub := filepath.Join(dir, "a", "b")
+
+	info, err := os.Stat(sub)
+	if err != nil {
+		t.Fatalf("stat the directory: %v", err)
+	}
+
 	if err := os.Chmod(sub, 0); err != nil {
 		t.Fatalf("remove the permissions: %v", err)
 	}
 
 	t.Cleanup(func() {
-		err := os.Chmod(sub, 0o700) //nolint:gosec // The cleanup must read the directory.
-		if err != nil {
+		if err := os.Chmod(sub, info.Mode()); err != nil {
 			t.Errorf("restore the permissions: %v", err)
 		}
 	})
