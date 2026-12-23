@@ -1227,6 +1227,11 @@ type requestFlow struct {
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
 //
+// The end of an update reads the job that started it, in the transaction of the
+// write, so that a job that ended cannot write. This is 1 round trip
+// (GetUpdateJob) in "pulumi update cycle" and in "pulumi stack restore". An update
+// that a job started pays 2 more, for its claim and for the clock.
+//
 // Each start of a mutating update also reads the manual locks that cover the
 // stack in the transaction of the start, so that a lock that commits after the
 // check of the service is still seen. So "pulumi update cycle", "pulumi stack
@@ -1343,7 +1348,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			71 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1395,7 +1400,7 @@ func requestFlows() []requestFlow {
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 79 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack restore", 80 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.save(run, 1)
@@ -2102,6 +2107,10 @@ const attemptClaimTrips = 23
 // backup that the restore holds reads the claim before each put under
 // backups/.
 //
+// The fixed part also holds stageClaimCheckTrips and cleanupClaimCheckTrips:
+// the restore checks its claim before it copies the backup into the staging
+// area, and before it deletes its temporary blob keys.
+//
 // The fixed part takes swapLockSavepointTrips off: an attempt of the swap for
 // its lock is the whole transaction, with no savepoint around the lock.
 func restoreModel() costModel {
@@ -2111,6 +2120,7 @@ func restoreModel() costModel {
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
+			stageClaimCheckTrips + cleanupClaimCheckTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
@@ -2502,6 +2512,20 @@ const breakGlassPasswordTrips = 1
 // under the lock makes as many statements as the copy of those tables made
 // before, so it adds none. The count does not grow with the units.
 const swapFirstPassTrips = 4
+
+// restoreClaimCheckTrips is the number of round trips of one check of the claim
+// of a restore, in its own transaction: begin, the read of the
+// operation with its lock, the clock, the read of the step, the read of the kind and the
+// key of the operation, the read of the restore row, and commit.
+const restoreClaimCheckTrips = 7
+
+// stageClaimCheckTrips is the check before the stage step copies the backup.
+// The copy runs in transactions of its own that hold no fence.
+const stageClaimCheckTrips = restoreClaimCheckTrips
+
+// cleanupClaimCheckTrips is the check before the cleanup step deletes the
+// temporary blob keys. No database transaction covers the blob store.
+const cleanupClaimCheckTrips = restoreClaimCheckTrips
 
 // swapLockSavepointTrips is the number of round trips of a savepoint around the
 // lock of the swap: its begin and its release. The first form of the model
