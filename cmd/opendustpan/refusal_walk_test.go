@@ -198,6 +198,9 @@ func companions(t *testing.T, s *cli.Setting) map[string]string {
 		out["oidc-issuer"] = "https://id.example"
 		out["oidc-provider"] = "corp"
 		out["oidc-client-id"] = "app"
+	case id == "database":
+		// Without it, the refusal of the transport hides a check that is lost.
+		out["allow-insecure-database"] = "true"
 	case id == "tls-cert" || id == "tls-key":
 		file := certFile(t)
 		out["tls-cert"], out["tls-key"] = file, file
@@ -559,6 +562,7 @@ func commandDefaults(t *testing.T) map[string]string {
 		"server": "https://127.0.0.1:1", "backup": "bkp-aaa", "target": "blobs", "namespace": "acme",
 		"tool": "pulumi", "project": "*", "stack": "*", "collection": "prod", "reason": "test",
 		"database": "sqlite:" + filepath.Join(t.TempDir(), "x.db"), "listen": "127.0.0.1:1",
+		"allow-insecure-database": "true",
 	}
 }
 
