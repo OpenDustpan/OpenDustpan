@@ -154,6 +154,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		logStateStopped: false,
 		signalErr:       nil,
 		events:          make(chan struct{}, 1),
+		changed:         nil,
 		checkout:        "",
 		home:            "",
 		tmp:             "",
@@ -370,7 +371,9 @@ type phaseRun struct {
 	// reason other than an empty group.
 	signalErr error
 	// events gets a value when one of those changes.
-	events   chan struct{}
+	events chan struct{}
+	// changed closes at the next change of the state. Nil when no retry waits.
+	changed  chan struct{}
 	checkout string
 	home     string
 	tmp      string
@@ -645,7 +648,7 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 // outcome, launcher.ExitClaimLost when the claim is lost, and
 // launcher.ExitUnreported when the report failed.
 func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.ExitCode) launcher.ExitCode {
-	err := r.retry(ctx, func() error { return r.sess.Finish(ctx, f) })
+	err := r.retryReport(ctx, func() error { return r.sess.Finish(ctx, f) })
 
 	switch {
 	case err == nil:
@@ -665,7 +668,26 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // up to retries times. A Retry-After of the answer that is longer than the
 // wait raises the wait, up to runner.MinLease: the shortest claim lease, so
 // one wait never outlasts a lease. The backoff of the next wait is unchanged.
+//
+// It is for a call that comes before the process of a step. A lost claim, a
+// cancel and a stop signal end the wait at once: that process does not start.
 func (r *phaseRun) retry(ctx context.Context, call func() error) error {
+	return r.retryUntil(ctx, r.cfg.Stop, r.stopReason, call)
+}
+
+// retryReport is retry for a report: a part of a log, the end of a step or the
+// end of the phase. Only a lost claim ends its wait, because the server also
+// needs the reports of a job that a cancel or a stop signal ended.
+func (r *phaseRun) retryReport(ctx context.Context, call func() error) error {
+	return r.retryUntil(ctx, nil, r.lostReason, call)
+}
+
+// retryUntil is retry with a wait that ends at once when reason gives a text.
+// It asks reason after each change of the state and when stop closes. The
+// error then holds that text and the last error of call.
+func (r *phaseRun) retryUntil(
+	ctx context.Context, stop <-chan struct{}, reason func() string, call func() error,
+) error {
 	wait := r.cfg.Retry
 	if wait <= 0 {
 		wait = DefaultRetry
@@ -683,7 +705,11 @@ func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 			d = min(serr.RetryAfter, runner.MinLease)
 		}
 
-		if !r.sleep(ctx, d) {
+		if !r.waitRetry(ctx, d, stop, reason) {
+			if why := reason(); why != "" {
+				return fmt.Errorf("%s: %w", why, err)
+			}
+
 			return err
 		}
 
@@ -692,6 +718,62 @@ func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 	}
 
 	return err
+}
+
+// waitRetry waits for d. It returns false at once when ctx ends, and when
+// reason gives a text before or during the wait.
+func (r *phaseRun) waitRetry(ctx context.Context, d time.Duration, stop <-chan struct{}, reason func() string) bool {
+	if reason() != "" {
+		return false
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go func() {
+		defer cancel()
+
+		// Take the channel before the check, so that no change is missed.
+		for changed := r.nextChange(); reason() == ""; changed = r.nextChange() {
+			select {
+			case <-changed:
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return r.sleep(ctx, d)
+}
+
+// lostReason returns why the launcher reports nothing more, or "".
+func (r *phaseRun) lostReason() string {
+	if r.isLost() {
+		return claimLostReason
+	}
+
+	return ""
+}
+
+// stopReason returns why no process of a step starts now, or "".
+func (r *phaseRun) stopReason() string {
+	if r.isLost() {
+		return claimLostReason
+	}
+
+	if r.isCanceled() {
+		return canceledReason
+	}
+
+	// A nil Stop is never ready.
+	select {
+	case <-r.cfg.Stop:
+		return stopSignalReason
+	default:
+		return ""
+	}
 }
 
 // sleep waits for d before a retry. The Sleep of the config replaces the
@@ -741,16 +823,36 @@ func (r *phaseRun) renewLoop(ctx context.Context) {
 	}
 }
 
-// set changes the state under the lock and signals events.
+// set changes the state under the lock, and signals events and each wait of a
+// retry.
 func (r *phaseRun) set(change func()) {
 	r.mu.Lock()
 	change()
+
+	if r.changed != nil {
+		close(r.changed)
+		r.changed = nil
+	}
+
 	r.mu.Unlock()
 
 	select {
 	case r.events <- struct{}{}:
 	default:
 	}
+}
+
+// nextChange returns a channel that closes at the next change of the state.
+// Unlike events, it wakes each reader.
+func (r *phaseRun) nextChange() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.changed == nil {
+		r.changed = make(chan struct{})
+	}
+
+	return r.changed
 }
 
 // markLost records that the claim is lost.

@@ -90,8 +90,9 @@ func classOf(err error) string {
 // takes: owner/name, as the adapters of the Forge port ask.
 var repoNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
-// fakeForge is a forge connection with the two methods that a fetch uses.
-// Every other method of the port panics on the nil interface.
+// fakeForge is a forge connection with the methods that a fetch uses. Every
+// other method of the port panics on the nil interface, so a fetch never takes
+// the token of a runner step from RepoToken.
 type fakeForge struct {
 	forge.Forge
 
@@ -107,6 +108,10 @@ type fakeForge struct {
 	token    forge.Token
 	tokenErr error
 	asked    []string
+	// dropped holds the calls of DropSharedToken: the name and the token.
+	dropped []string
+	// renewed, when not nil, is the token after a call of DropSharedToken.
+	renewed  *forge.Token
 	urlCalls int
 }
 
@@ -119,10 +124,16 @@ func newFakeForge() *fakeForge {
 		fixed:  "",
 		urlErr: nil,
 		token: forge.Token{
-			Username: testUser, Value: []byte(fakeToken()), ExpiresAt: time.Time{}, Scoped: true,
+			Username:  testUser,
+			Value:     []byte(fakeToken()),
+			ExpiresAt: time.Time{},
+			Scoped:    false,
+			Kept:      false,
 		},
 		tokenErr: nil,
 		asked:    nil,
+		dropped:  nil,
+		renewed:  nil,
 		urlCalls: 0,
 	}
 }
@@ -149,15 +160,27 @@ func (f *fakeForge) GitURL(repo string) (string, error) {
 	return f.base + "/" + repo + ".git", nil
 }
 
-// RepoToken records the name and returns the token of the fake.
-func (f *fakeForge) RepoToken(_ context.Context, repo string) (forge.Token, error) {
+// DropSharedToken records the name and the token.
+func (f *fakeForge) DropSharedToken(repo string, t forge.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.dropped = append(f.dropped, repo+" "+string(t.Value))
+
+	if f.renewed != nil {
+		f.token = *f.renewed
+	}
+}
+
+// SharedRepoToken records the name and returns the token of the fake.
+func (f *fakeForge) SharedRepoToken(_ context.Context, repo string) (forge.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.asked = append(f.asked, repo)
 
 	if f.tokenErr != nil {
-		return forge.Token{Username: "", Value: nil, ExpiresAt: time.Time{}, Scoped: false}, f.tokenErr
+		return forge.Token{Username: "", Value: nil, ExpiresAt: time.Time{}, Scoped: false, Kept: false}, f.tokenErr
 	}
 
 	return f.token, nil
@@ -171,7 +194,15 @@ func (f *fakeForge) set(change func(f *fakeForge)) {
 	change(f)
 }
 
-// tokenNames returns the repository names that RepoToken got.
+// drops returns the calls of DropSharedToken.
+func (f *fakeForge) drops() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]string(nil), f.dropped...)
+}
+
+// tokenNames returns the repository names that SharedRepoToken got.
 func (f *fakeForge) tokenNames() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

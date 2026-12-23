@@ -336,6 +336,8 @@ type memSealer struct {
 	opens int
 	// openErr fails each OpenBound of a value that fits.
 	openErr error
+	// opened is the last value that OpenBound gave. The caller owns it.
+	opened []byte
 }
 
 func reverse(b []byte) []byte {
@@ -371,7 +373,9 @@ func (m *memSealer) OpenBound(_ context.Context, _ string, binding, ciphertext [
 		return nil, m.openErr
 	}
 
-	return reverse(rest), nil
+	m.opened = reverse(rest)
+
+	return m.opened, nil
 }
 
 func cutPrefix(b []byte, prefix string) ([]byte, bool) {
@@ -391,6 +395,8 @@ type recorder struct {
 	caps     forge.Capabilities
 	checkErr error
 	openErr  error
+	// forge, when set, makes the Forge that Open returns.
+	forge func(call openCall) forge.Forge
 	// events is the verifier that ParseEvent runs. A test sets it to nil to
 	// show that the service fails closed.
 	events forge.Events
@@ -418,16 +424,30 @@ func (r *recorder) ParseEvent(ctx context.Context, req forge.EventRequest, secre
 
 //nolint:ireturn // The port is the interface: the adapter type stays hidden.
 func (r *recorder) Open(_ context.Context, c forge.Connection, cred forge.Credential) (forge.Forge, error) {
+	call := openCall{Conn: c, Cred: cred}
+
+	if err := r.record(call); err != nil {
+		return nil, err
+	}
+
+	if r.forge != nil {
+		return r.forge(call), nil
+	}
+
+	return fakeForge{Forge: nil, rec: r}, nil
+}
+
+func (r *recorder) record(call openCall) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.openErr != nil {
-		return nil, r.openErr
+		return r.openErr
 	}
 
-	r.opened = append(r.opened, openCall{Conn: c, Cred: cred})
+	r.opened = append(r.opened, call)
 
-	return fakeForge{Forge: nil, rec: r}, nil
+	return nil
 }
 
 func (r *recorder) calls() []openCall {
@@ -503,7 +523,7 @@ func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
 	r := &rig{
 		clock: atomic.Int64{},
 		svc:   nil, store: newMemStore(), audit: &memAudit{mu: sync.Mutex{}, entries: nil},
-		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0, openErr: nil},
+		sealer: &memSealer{mu: sync.Mutex{}, seals: 0, opens: 0, openErr: nil, opened: nil},
 		opener: &recorder{
 			mu:       sync.Mutex{},
 			opened:   nil,
@@ -511,6 +531,7 @@ func newRigWith(t *testing.T, planners map[forge.EventKind]eventPlanner) *rig {
 			caps:     nil,
 			checkErr: nil,
 			openErr:  nil,
+			forge:    nil,
 			events:   newFakeEvents(),
 		},
 		refused: nil, mu: sync.Mutex{}, ns: newNamespaces("acme", "beta"),

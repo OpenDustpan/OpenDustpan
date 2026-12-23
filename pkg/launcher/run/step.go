@@ -179,7 +179,7 @@ func (r *phaseRun) freshStepWith(
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
-		return r.callFailed("record the begin of the step", err)
+		return r.beginFailed(err)
 	}
 
 	st := newStartingState(step.Name, r.now())
@@ -304,7 +304,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 		HelperDenials: r.takeHelperDenials(),
 	}
 
-	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
+	if err := r.retryReport(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
 		return r.callFailed("record the end of the step", err)
 	}
 
@@ -760,6 +760,17 @@ func (r *phaseRun) logRefusal(ctx context.Context, err error) {
 	r.log.ErrorContext(ctx, "record the refusal of a step", slog.Any("error", err))
 }
 
+// beginFailed returns the reason of a step whose begin the server did not
+// record. When a cancel, a stop signal or a lost claim ended the retries of
+// the call, that is the reason.
+func (r *phaseRun) beginFailed(err error) stepResult {
+	if why := r.stopReason(); why != "" && errors.Is(err, session.ErrUnavailable) {
+		return stepResult{exitCode: -1, reason: why}
+	}
+
+	return r.callFailed("record the begin of the step", err)
+}
+
 // callFailed records a lost claim, or returns the reason of a failed call.
 func (r *phaseRun) callFailed(what string, err error) stepResult {
 	if errors.Is(err, session.ErrClaimLost) {
@@ -785,6 +796,12 @@ func (r *phaseRun) flushEvery() time.Duration {
 // claimLostReason is the reason of a step whose claim is lost: the renewal
 // loop recorded the loss, and the launcher reports nothing more.
 const claimLostReason = "the claim is lost"
+
+// The reasons of a step that a cancel or a stop signal ended.
+const (
+	canceledReason   = "the job was canceled"
+	stopSignalReason = "the launcher got a stop signal"
+)
 
 // orphanUnknownReason is the reason of a running step whose process group the
 // launcher could not end after a restart. It names the step, its state file
@@ -873,7 +890,7 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 	// interrupts a step that runs; this check stays so that a canceled step
 	// never starts a process.
 	if r.isCanceled() {
-		return stepResult{exitCode: -1, reason: "the job was canceled"}, true
+		return stepResult{exitCode: -1, reason: canceledReason}, true
 	}
 
 	// Defense in depth: the wait loop interrupts a step that runs at a stop
@@ -882,7 +899,7 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 	if stop := r.cfg.Stop; stop != nil {
 		select {
 		case <-stop:
-			return stepResult{exitCode: -1, reason: "the launcher got a stop signal"}, true
+			return stepResult{exitCode: -1, reason: stopSignalReason}, true
 		default:
 		}
 	}
@@ -1476,9 +1493,9 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 	case stopTimeout:
 		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
 	case stopCanceled:
-		return stepResult{exitCode: code, reason: "the job was canceled"}
+		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
-		return stepResult{exitCode: code, reason: "the launcher got a stop signal"}
+		return stepResult{exitCode: code, reason: stopSignalReason}
 	case stopLogState:
 		return stepResult{exitCode: code, reason: errStepState.Error()}
 	case stopLostProcess:

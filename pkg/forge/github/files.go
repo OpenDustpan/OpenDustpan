@@ -30,8 +30,10 @@ const (
 )
 
 // readTokenSkew is how long before its expiry the adapter stops to use an
-// installation token for reads.
-const readTokenSkew = time.Minute
+// installation token. Callers share the tokens, so a method that makes several
+// requests can start with an old one: the token must live until its last
+// request. It is less than readTokenFallback.
+const readTokenSkew = 4 * time.Minute
 
 // readTokenFallback is the life that the adapter assumes for an installation
 // token when GitHub gives no usable expiry.
@@ -321,6 +323,11 @@ func hasErrorCode(body []byte, code string) bool {
 // (ErrRefused, because the push is what the installation does not allow).
 func (f *gitHub) mintStatus(level string) func(response) error {
 	return func(r response) error {
+		// The installation was removed or suspended. A rate limit is not that.
+		if r.status == http.StatusNotFound || r.status == http.StatusForbidden && !limited(r.header) {
+			f.markStale()
+		}
+
 		if r.status != http.StatusUnprocessableEntity {
 			return f.notFound(r)
 		}
@@ -418,44 +425,56 @@ func tokenKey(r repoName, level string) string {
 }
 
 // bearer returns the credential for an access to the repository r at level.
+// The credential serves many callers, so it never leaves the server.
 func (f *gitHub) bearer(ctx context.Context, r repoName, level string) (string, error) {
+	value, _, err := f.keptBearer(ctx, r, level)
+
+	return value, err
+}
+
+// keptBearer is bearer. It also reports whether the credential is an
+// installation token that this call did not ask GitHub for.
+func (f *gitHub) keptBearer(ctx context.Context, r repoName, level string) (string, bool, error) {
 	if f.auth != forge.AuthApp {
-		return f.token, nil
+		return f.token, false, nil
 	}
 
-	key := tokenKey(r, level)
+	key, asked := tokenKey(r, level), false
 
-	f.mu.Lock()
-	t, found := f.readTokens[key]
-	f.mu.Unlock()
+	value, err := f.shared(ctx, key, func() (string, bool) { return f.keptToken(key) }, func() (string, error) {
+		asked = true
 
-	if found && t.expires.Sub(f.o.now()) > readTokenSkew {
+		if err := f.requireAccount(ctx, r); err != nil {
+			return "", err
+		}
+
+		t, err := f.mintToken(ctx, r.name, level)
+		if err != nil {
+			return "", err
+		}
+
+		f.mu.Lock()
+		f.keepReadToken(key, t)
+		f.mu.Unlock()
+
 		return t.value, nil
-	}
+	})
 
-	// Defense in depth: the token request names the repository, and GitHub
-	// refuses a repository that the installation cannot see. This check stays
-	// so that a connection never asks for a repository of another account,
-	// also when the app of the connection is installed there.
-	owner, err := f.installationOwner(ctx)
-	if err != nil {
-		return "", err
-	}
+	return value, !asked, err
+}
 
-	if !strings.EqualFold(owner, r.owner) {
-		return "", fmt.Errorf("%w: the repository is not in the account of the installation", forge.ErrNotFound)
-	}
-
-	t, err = f.mintToken(ctx, r.name, level)
-	if err != nil {
-		return "", err
-	}
-
+// keptToken returns the token under key, and whether there is one that lives
+// longer than readTokenSkew.
+func (f *gitHub) keptToken(key string) (string, bool) {
 	f.mu.Lock()
-	f.keepReadToken(key, t)
-	f.mu.Unlock()
+	defer f.mu.Unlock()
 
-	return t.value, nil
+	t, found := f.readTokens[key]
+	if !found || t.expires.Sub(f.o.now()) <= readTokenSkew {
+		return "", false
+	}
+
+	return t.value, true
 }
 
 // keepReadToken stores t under key and keeps the number of tokens at
@@ -487,14 +506,12 @@ func (f *gitHub) dropReadToken() {
 // installationOwner returns the login of the account of the installation. It
 // reads the installation once, unless Check read it.
 func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
-	f.mu.Lock()
-	owner := f.owner
-	f.mu.Unlock()
+	// No token has an empty key, so the turn of the owner has it.
+	return f.shared(ctx, "", f.keptOwner, func() (string, error) { return f.readOwner(ctx) })
+}
 
-	if owner != "" {
-		return owner, nil
-	}
-
+// readOwner reads the installation and keeps the login of its account.
+func (f *gitHub) readOwner(ctx context.Context) (string, error) {
 	jwt, err := signJWT(f.key, f.appID, f.o.now())
 	if err != nil {
 		return "", err
@@ -519,7 +536,9 @@ func (f *gitHub) installationOwner(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	f.learn(acct.Login, inst.Permissions)
+	f.mu.Lock()
+	f.owner, f.ownerAt = acct.Login, f.o.now()
+	f.mu.Unlock()
 
 	return acct.Login, nil
 }
