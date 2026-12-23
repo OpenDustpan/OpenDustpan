@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestSessionDenialsNameTheConsole(t *testing.T) {
 		// The list is newest first.
 		got := s.readerDenials(t)
 		got = got[:len(got)-before]
-		if len(got) != 1 || got[0] != audit.ChannelConsole {
+		if !slices.Equal(got, []audit.Channel{audit.ChannelConsole}) {
 			t.Errorf("%s = %d %s: channels of the denied entries = %v, want one console",
 				pattern, rec.Code, rec.Body.String(), got)
 		}
@@ -96,7 +97,7 @@ func (s staleServer) readerDenials(t *testing.T) []audit.Channel {
 		t.Fatalf("list the audit log: %v", err)
 	}
 
-	var out []audit.Channel
+	out := make([]audit.Channel, 0, len(listing.Entries))
 
 	for i := range listing.Entries {
 		if e := &listing.Entries[i]; e.Subject == readerSubject && e.Outcome == audit.OutcomeDenied {
@@ -109,7 +110,9 @@ func (s staleServer) readerDenials(t *testing.T) []audit.Channel {
 
 // TestJobStartMeetsTheSignInAge sets an access limit that refuses an old
 // sign-in. The start of a job from a console session meets it with the real
-// age of the sign-in: a recent sign-in passes and an old one is refused.
+// age of the sign-in: the limit lets a recent sign-in pass and refuses an old
+// one. A later check refuses the job of the recent sign-in, because the test
+// has no Git host connection.
 func TestJobStartMeetsTheSignInAge(t *testing.T) {
 	t.Parallel()
 
