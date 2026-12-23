@@ -3,6 +3,7 @@ package sourcetest
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -67,6 +68,7 @@ func RunJobStart(t *testing.T, newHarness func(t *testing.T) JobStartHarness) {
 		{testStartFenced, "a stale fence leaves nothing"},
 		{testStartInvalid, "a location that has no fetch leaves nothing"},
 		{testStartKeepsSource, "the store keeps how the server got the commit"},
+		{testReplanKeepsSource, "a plan that runs again uses the snapshot of the start"},
 		{testJobOfKey, "the key of a job finds it until the key expires"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -469,6 +471,87 @@ func testStartKeepsSource(t *testing.T, w *startWorld) {
 	if from := got.Spec.RevisionSource(); from != job.RevisionBranch || got.Spec.Location.Revision != commitA {
 		t.Errorf("the job has commit %q from %q, want %q from a branch", got.Spec.Location.Revision, from, commitA)
 	}
+}
+
+// testReplanKeepsSource runs the plan phase of an apply job again, as the reconcile
+// does after a stale plan. The new plan must read the code that the first plan read,
+// and the server must not get the code again.
+func testReplanKeepsSource(t *testing.T, w *startWorld) {
+	t.Helper()
+
+	j := w.newJob(t, commitA, "")
+	j.Spec.Operation = job.OperationApply
+
+	var second job.Phase
+
+	second.Kind = job.PhaseApply
+	j.Phases = append(j.Phases, second)
+
+	stored, created, err := w.start(t, j, dispatchOf(j))
+	if err != nil || !created {
+		t.Fatalf("CreateWithSource = created %v, error %v; want a new job", created, err)
+	}
+
+	first := w.completed(t, stored.ID)
+
+	for _, ev := range []job.Event{job.EventClaim, job.EventPhaseDone, job.EventReplan, job.EventDispatch} {
+		stored = w.apply(t, &stored, ev)
+	}
+
+	if stored.State != job.StateDispatched || stored.Current != 0 {
+		t.Fatalf("the job is %s at phase %d, want dispatched at the plan phase", stored.State, stored.Current)
+	}
+
+	again, err := w.h.Snapshots.OfJob(t.Context(), "acme", string(stored.ID))
+	if err != nil || !again.Ready || !reflect.DeepEqual(again, first) {
+		t.Errorf("the second plan has the snapshot %+v, %v; want %+v", again, err, first)
+	}
+
+	w.want(t, "1 snapshots, 1 links, 1 fetches")
+}
+
+// completed gives the snapshot of the job id a pack and returns it.
+func (w *startWorld) completed(t *testing.T, id job.ID) source.Snapshot {
+	t.Helper()
+
+	s, err := w.h.Snapshots.OfJob(t.Context(), "acme", string(id))
+	if err != nil {
+		t.Fatalf("OfJob: %v", err)
+	}
+
+	if err = w.h.Snapshots.Complete(t.Context(), s.ID, Pack(), w.fence); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	if s, err = w.h.Snapshots.OfJob(t.Context(), "acme", string(id)); err != nil {
+		t.Fatalf("OfJob: %v", err)
+	}
+
+	return s
+}
+
+// apply applies the event ev to j and returns the job after it.
+func (w *startWorld) apply(t *testing.T, j *job.Job, ev job.Event) job.Job {
+	t.Helper()
+
+	var c job.Change
+
+	c.Job, c.Version, c.Event = j.ID, j.Version, ev
+
+	if ev == job.EventClaim {
+		c.Executor = "runner-one"
+	}
+
+	if ev == job.EventDispatch {
+		c.Dispatch = dispatchOf(j)
+	}
+
+	next, err := w.h.Jobs.Jobs.Apply(t.Context(), c, w.fence, []audit.Entry{w.entry()})
+	if err != nil {
+		t.Fatalf("Apply(%s): %v", ev, err)
+	}
+
+	return next
 }
 
 func testJobOfKey(t *testing.T, w *startWorld) {
