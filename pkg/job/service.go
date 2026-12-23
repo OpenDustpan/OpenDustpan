@@ -564,16 +564,12 @@ func (s *service) startPlan(
 		return Job{}, false, err
 	}
 
-	spec, err := s.planStart(ctx, unit, req, f)
-	if err != nil {
-		return Job{}, false, err
-	}
-	err = checkPlanned(unit, &spec, req)
-	if err != nil {
-		return Job{}, false, err
+	first, replayed, err := s.replay(ctx, a, origin, unit, req)
+	if replayed || err != nil {
+		return first, false, err
 	}
 
-	err = fixServerFacts(ctx, s.refProtected, unit, req, &spec)
+	spec, err := s.planOf(ctx, a, unit, req, f)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -597,27 +593,4 @@ func (s *service) startPlan(
 	}
 
 	return j, created, nil
-}
-
-func (s *service) planStart(
-	ctx context.Context,
-	unit identity.Object,
-	req *StartRequest,
-	f *followsAdmission,
-) (Spec, error) {
-	// Keep the bound request separate from the mutable planner input.
-	planReq := req
-	if f != nil {
-		_, copyReq := f.plan()
-		planReq = &copyReq
-	}
-	spec, err := s.planner.Plan(ctx, unit, planReq)
-	if err != nil {
-		return Spec{}, fmt.Errorf("plan job: %w", err)
-	}
-
-	if f != nil && spec.Executor != ExecutorRunner {
-		return Spec{}, identity.ErrDenied
-	}
-	return spec, nil
 }

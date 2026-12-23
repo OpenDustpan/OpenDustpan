@@ -27,6 +27,7 @@ func sweepChainServer(
 
 	return &Server{
 		notifyDispatcher:     nil,
+		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
 		lockWatch:            nil,
 		tokenWarnings:        nil,
@@ -44,6 +45,7 @@ func sweepChainServer(
 		manualLocks:          nil,
 		reconciler:           nil,
 		artifactSweeper:      nil,
+		writeBackCleaner:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,

@@ -37,7 +37,7 @@ var (
 	// start in place of the launcher as its credentials helper.
 	ErrPlanted = errors.New("another OpenTofu credentials helper with the name dustpan is in the home of the steps")
 	// ErrPluginDir reports a plugin directory that is a link or not a directory.
-	ErrPluginDir = errors.New("the OpenTofu plugin directory in the home of the steps is not a directory")
+	ErrPluginDir = errors.New("the plugin directory in the home of the steps is not a directory")
 	// ErrOpenProgram reports a launcher binary that the step user can replace.
 	ErrOpenProgram = errors.New("the step user can replace the launcher binary")
 	// ErrHelperProgram reports a launcher binary that the step user cannot run.
@@ -76,9 +76,6 @@ func doLink(o *op, in *IO) error {
 // checkNotOpen refuses the program exe when the user uid can replace it: the
 // user owns or can write the file or a directory of its path. The link names
 // the path, so a replaced file would get the socket of the tool step.
-//
-// A directory with the sticky bit is accepted: another user cannot rename or
-// remove an entry in it.
 func checkNotOpen(exe string, uid int) error {
 	for path := exe; ; path = filepath.Dir(path) {
 		info, err := os.Stat(path)
@@ -86,10 +83,7 @@ func checkNotOpen(exe string, uid int) error {
 			return fmt.Errorf("%w: %w", ErrHelperProgram, err)
 		}
 
-		st, ok := info.Sys().(*syscall.Stat_t)
-		sticky := info.IsDir() && info.Mode()&fs.ModeSticky != 0
-
-		if !ok || int(st.Uid) == uid || (!sticky && syscall.Access(path, writeAccess) == nil) {
+		if replaceable(info, uid, syscall.Access(path, writeAccess) == nil) {
 			return ErrOpenProgram
 		}
 
@@ -97,6 +91,17 @@ func checkNotOpen(exe string, uid int) error {
 			return nil
 		}
 	}
+}
+
+// replaceable reports whether the user uid can replace the file or an entry of
+// the directory info. writable tells that the user can write it. A directory
+// with the sticky bit is safe: another user cannot rename or remove an entry in
+// it. The bit protects no file.
+func replaceable(info fs.FileInfo, uid int, writable bool) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	sticky := info.IsDir() && info.Mode()&fs.ModeSticky != 0
+
+	return !ok || int(st.Uid) == uid || (writable && !sticky)
 }
 
 // LinkHelper makes the link HelperLink to the program exe in the OpenTofu
@@ -113,7 +118,7 @@ func LinkHelper(home, exe string) error {
 		return err
 	}
 
-	root, err := openRoot(home)
+	root, err := openOwned(home, os.Geteuid())
 	if err != nil {
 		return err
 	}
