@@ -220,7 +220,8 @@ var (
 )
 
 // legacyFieldNames lists the wire names of fields that break the camelCase
-// rule and that a released console reads. The reflector accepts exactly these
+// rule. Some are names that a released console reads. Others are new names
+// that the linter of the Go code demands. The reflector accepts exactly these
 // names and refuses any other name that breaks the rule. A name leaves the
 // list in the change that renames the field.
 //
@@ -253,6 +254,8 @@ var legacyFieldNames = map[string]string{
 		"because the tagliatelle goCamel rule of the linter demands it.",
 	"preBackupID": "The restore API spells the ID of the backup taken before the restore preBackupID, " +
 		"and the CLI and the console read it.",
+	"wrapperID": "The restore API spells the ID of a key-encryption key wrapperID, because the tagliatelle " +
+		"goCamel rule of the linter demands it.",
 }
 
 // LegacyFieldNames returns a copy of the list of wire names that break the

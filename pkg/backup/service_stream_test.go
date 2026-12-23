@@ -160,6 +160,7 @@ func restoreStreamedBackup(
 		keyErr:       nil,
 		staged:       stagedSummary(t, manifest),
 		stageErr:     nil,
+		discardErr:   nil,
 		stageCalls:   0,
 		discardCalls: 0,
 		present:      false,

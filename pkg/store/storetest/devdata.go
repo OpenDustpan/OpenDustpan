@@ -1753,6 +1753,7 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 		Warnings:       []backup.RestoreWarningCode{backup.WarnDevBackupIntoProduction},
 		PreBackupFound: nil,
 		NotHeld:        nil,
+		UnprovenKey:    nil,
 		ErrorCode:      "",
 	}
 

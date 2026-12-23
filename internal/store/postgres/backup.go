@@ -1995,6 +1995,15 @@ func (s *Store) PeekPortableInstallationKey(
 	return codec.PeekPortableInstallationKey(ctx, open, file, wrapperID)
 }
 
+// VisitPortableItemKeys implements backup.KeyPeeker: it reads the item key
+// records of a backup without loading it into the store.
+func (s *Store) VisitPortableItemKeys(
+	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+	visit func(ns namespace.ID, record secret.ItemKey),
+) error {
+	return codec.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
+}
+
 // schemaVersion returns the highest applied migration version.
 func (s *Store) schemaVersion(ctx context.Context) (int, error) {
 	var version int64

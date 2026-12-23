@@ -138,6 +138,13 @@ type listRestoresResponse struct {
 	Restores []restoreSummaryJSON `json:"restores"`
 }
 
+// unprovenKeyJSON is a key-encryption key that a restore could not prove, with
+// the count of the item keys that it wraps.
+type unprovenKeyJSON struct {
+	WrapperID string `json:"wrapperID"`
+	ItemKeys  int64  `json:"itemKeys"`
+}
+
 // getRestoreResponse answers one restore: its row and, when the restore
 // succeeded, the manifest of the restored backup.
 type getRestoreResponse struct {
@@ -163,6 +170,10 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// UnprovenKey is set when the restore could not open a key of the backup
+	// with the key-encryption key of the server, because the backup holds no
+	// copy of any key that it wraps.
+	UnprovenKey *unprovenKeyJSON `json:"unprovenKey,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
@@ -453,6 +464,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
+		UnprovenKey:      unprovenKeyOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
 	}
@@ -604,6 +616,18 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	}
 
 	return findingsJSON(record.DevReport.NotHeld)
+}
+
+// unprovenKeyOf renders the key-encryption key that the restore of record could
+// not prove, or nil when it proved the key.
+func unprovenKeyOf(record backup.RestoreRecord) *unprovenKeyJSON {
+	if record.DevReport == nil || record.DevReport.UnprovenKey == nil {
+		return nil
+	}
+
+	key := record.DevReport.UnprovenKey
+
+	return &unprovenKeyJSON{WrapperID: key.WrapperID, ItemKeys: key.ItemKeys}
 }
 
 // findingsJSON renders found, or nil when found is nil or names no blob.

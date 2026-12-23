@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -33,6 +35,7 @@ type checkLiveStore struct {
 	keyErr       error
 	staged       backup.Summary
 	stageErr     error
+	discardErr   error
 	stageCalls   int
 	discardCalls int
 	present      bool
@@ -58,6 +61,14 @@ func (s *checkLiveStore) PeekPortableKey(
 	}
 
 	return s.key, nil
+}
+
+// VisitPortableItemKeys implements backup.KeyPeeker over a backup with no item
+// key.
+func (*checkLiveStore) VisitPortableItemKeys(
+	context.Context, backup.PortableOpener, []backup.PortableFile, string, func(namespace.ID, secret.ItemKey),
+) error {
+	return nil
 }
 
 func (s *checkLiveStore) StagePortable(
@@ -97,6 +108,11 @@ func (s *checkLiveStore) DiscardStaging(_ context.Context) error {
 	defer s.mu.Unlock()
 
 	s.discardCalls++
+
+	if s.discardErr != nil {
+		return s.discardErr
+	}
+
 	s.present = false
 
 	return nil
@@ -162,6 +178,7 @@ func newCheckSetup(t *testing.T) *checkSetup {
 		keyErr:       nil,
 		staged:       stagedSummary(t, manifest),
 		stageErr:     nil,
+		discardErr:   nil,
 		stageCalls:   0,
 		discardCalls: 0,
 		present:      false,
@@ -448,6 +465,60 @@ func TestCheckRestoreWrongKey(t *testing.T) {
 	s.assertTargetIntact(t)
 }
 
+// TestCheckRestoreNeedsTheKeyOfEachStagedRecord proves that the check reads
+// the wrapper IDs of the staged records and does not trust the manifest: a
+// manifest that leaves an ID out does not hide a record that the key of the
+// server cannot open. The refusal names each ID that the server does not hold.
+func TestCheckRestoreNeedsTheKeyOfEachStagedRecord(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		key      secret.Wrapper
+		want     error
+		name     string
+		manifest []string
+		staged   []string
+		missing  []string
+	}{
+		{
+			name: "a record of another key", key: testWrapper(), want: secret.ErrWrapperMismatch,
+			manifest: []string{"kek-1"}, staged: []string{"kek-1", "kek-lost-1", "kek-lost-2"},
+			missing: []string{"kek-lost-1", "kek-lost-2"},
+		},
+		{
+			name: "a manifest with no wrapper", key: testWrapper(), want: secret.ErrWrapperMismatch,
+			manifest: nil, staged: []string{"kek-lost-1"}, missing: []string{"kek-lost-1"},
+		},
+		{
+			name: "a server with no key", key: nil, want: secret.ErrKeyNotConfigured,
+			manifest: nil, staged: []string{"kek-1"}, missing: []string{"kek-1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newCheckSetup(t)
+			s.manifest.WrapperIDs = tc.manifest
+			s.rewriteCheckManifest(t)
+			s.live.staged.WrapperIDs = tc.staged
+
+			_, _, err := s.check(t, tc.key, "")
+			assertCheckKeyErr(t, err)
+
+			missing, ok := errors.AsType[*backup.MissingKeysError](err)
+			if !ok || !errors.Is(err, tc.want) || !slices.Equal(missing.WrapperIDs, tc.missing) {
+				t.Fatalf("err = %v, want %v for the wrappers %q", err, tc.want, tc.missing)
+			}
+
+			if got := s.live.calls(); got.stage != 1 || got.present {
+				t.Fatalf("staging calls = %+v, want one stage that is discarded", got)
+			}
+
+			s.assertTargetIntact(t)
+		})
+	}
+}
+
 func TestCheckRestoreUnopenableKey(t *testing.T) {
 	t.Parallel()
 
@@ -586,6 +657,31 @@ func TestCheckRestoreStageFailureRemovesStaging(t *testing.T) {
 	}
 
 	s.assertTargetIntact(t)
+}
+
+// TestCheckRestoreReportsAStagingAreaThatStays proves that a failed discard
+// after a failed check does not hide the cause: the error holds both, the
+// cause first, and says that the staging area can remain.
+func TestCheckRestoreReportsAStagingAreaThatStays(t *testing.T) {
+	t.Parallel()
+
+	s := newCheckSetup(t)
+	s.live.staged.WrapperIDs = []string{"kek-lost-1"}
+	s.live.discardErr = errStageBoom
+
+	_, _, err := s.check(t, testWrapper(), "")
+
+	missing, ok := errors.AsType[*backup.MissingKeysError](err)
+	if !ok || !errors.Is(err, secret.ErrWrapperMismatch) || !errors.Is(err, errStageBoom) {
+		t.Fatalf("err = %v, want the missing key and the failed discard", err)
+	}
+
+	text := err.Error()
+
+	cause, stays := strings.Index(text, missing.Error()), strings.Index(text, "staging area may remain")
+	if cause < 0 || stays < cause {
+		t.Fatalf("err = %q, want the cause and then the staging area that stays", text)
+	}
 }
 
 // TestCheckRefusesForeignDescriptorPath proves Check and CheckRestore refuse a

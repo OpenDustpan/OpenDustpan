@@ -87,19 +87,40 @@ func readRestoreInput(op durable.Operation) (restoreInput, error) {
 }
 
 // stageResult is the result of the stage step: the staging area, the pinned
-// manifest, the live installation kind and the dev data report with its
-// warnings.
+// manifest, the wrapper IDs that the staged records name, the live
+// installation kind and the dev data report with its warnings.
+//
+// Records is nil when the result does not have the field: the stage ran on a
+// server that did not read the IDs of the records. recordIDs refuses it. Listed
+// is what such a server stored, the IDs of the manifest. No code reads its
+// value; the field stays so that the steps after the swap decode the result.
 type stageResult struct {
-	Area     string            `json:"area"`
-	SQLSize  int64             `json:"sqlSize"`
-	SQLSHA   string            `json:"sqlSha256"`
-	Schema   int               `json:"schemaVersion"`
-	Dialect  Dialect           `json:"dialect"`
-	Kind     installation.Kind `json:"kind"`
-	Wrappers []string          `json:"wrapperIDs"`
-	Digest   string            `json:"manifestSha256"`
-	Live     installation.Kind `json:"liveKind"`
-	Report   DevStripReport    `json:"report"`
+	Area    string            `json:"area"`
+	SQLSize int64             `json:"sqlSize"`
+	SQLSHA  string            `json:"sqlSha256"`
+	Schema  int               `json:"schemaVersion"`
+	Dialect Dialect           `json:"dialect"`
+	Kind    installation.Kind `json:"kind"`
+	Records []string          `json:"recordWrapperIDs"`
+	Listed  []string          `json:"wrapperIDs,omitempty"`
+	Digest  string            `json:"manifestSha256"`
+	Live    installation.Kind `json:"liveKind"`
+	Report  DevStripReport    `json:"report"`
+}
+
+// errNoRecordIDs reports a restore whose stage ran on a server that did not read
+// the key-encryption keys of the staged records.
+var errNoRecordIDs = errors.New("an earlier version of the server staged this restore and did not check the " +
+	"key-encryption key of each record: the live data did not change, run opendustpan restore again")
+
+// recordIDs returns the wrapper IDs that the staged records name. It returns
+// errNoRecordIDs for a result without them: no list is not an empty list.
+func (r stageResult) recordIDs() ([]string, error) {
+	if r.Records == nil {
+		return nil, errNoRecordIDs
+	}
+
+	return r.Records, nil
 }
 
 // pinned returns the pinned manifest of r. A checksum that does not decode
@@ -112,7 +133,7 @@ func (r stageResult) pinned() pinnedManifest {
 
 	return pinnedManifest{
 		sqlSize: r.SQLSize, sqlSHA: string(sum), schema: r.Schema, dialect: r.Dialect, kind: r.Kind,
-		wrappers: r.Wrappers, digest: r.Digest,
+		digest: r.Digest,
 	}
 }
 
@@ -227,7 +248,7 @@ func permanentRestoreError(err error) bool {
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
 		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, ErrPreBackupNotRun, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,
-		secret.ErrWrapperMismatch, secret.ErrDecrypt,
+		secret.ErrWrapperMismatch, secret.ErrDecrypt, errNoRecordIDs,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
@@ -522,6 +543,13 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, keyErr
 	}
 
+	// The result of this step keeps the IDs, so the check comes before it.
+	// Defense in depth: the check step checks them again and does not rely on
+	// this one, because the result can come from another version of the server.
+	if idErr := checkWrapperIDs(staged.WrapperIDs); idErr != nil {
+		return nil, fmt.Errorf("stage backup %s: the staged records: %w", in.BackupID, idErr)
+	}
+
 	if dropErr := s.dropIssuerKeys(ctx, sc, in, area); dropErr != nil {
 		return nil, dropErr
 	}
@@ -542,7 +570,7 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.Warnings = dev.warnings()
 	dev.report.NotHeld = dev.notHeld
 
-	return encodeStageResult(in, area, pinned, dev)
+	return encodeStageResult(in, area, pinned, staged.WrapperIDs, dev)
 }
 
 // checkStageClaim checks the claim of f just before the stage of restore id
@@ -570,14 +598,17 @@ func (s *RestoreService) checkStageClaim(ctx context.Context, f durable.StepFenc
 }
 
 // encodeStageResult encodes the result of the stage step of restore in.
+// wrappers are the wrapper IDs that the staged records name. The result always
+// has their list, also when it is empty.
 func encodeStageResult(
-	in restoreInput, area StagingArea, pinned pinnedManifest, dev *devRun,
+	in restoreInput, area StagingArea, pinned pinnedManifest, wrappers []string, dev *devRun,
 ) ([]byte, error) {
 	out, err := json.Marshal(stageResult{
 		Area: area.String(), SQLSize: pinned.sqlSize, SQLSHA: hex.EncodeToString([]byte(pinned.sqlSHA)),
 		Schema:  pinned.schema,
-		Dialect: pinned.dialect, Kind: pinned.kind, Wrappers: pinned.wrappers, Digest: pinned.digest,
-		Live: dev.live, Report: dev.report,
+		Dialect: pinned.dialect, Kind: pinned.kind, Records: append([]string{}, wrappers...), Listed: nil,
+		Digest: pinned.digest,
+		Live:   dev.live, Report: dev.report,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode the stage result of restore %s: %w", in.ID, err)
@@ -699,6 +730,11 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, err
 	}
 
+	records, err := st.recordIDs()
+	if err != nil {
+		return nil, err
+	}
+
 	manifest, err := s.readPinnedManifest(ctx, in.BackupID, st.pinned())
 	if err != nil {
 		return nil, err
@@ -709,12 +745,16 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 	// not swap in data that it staged. The swap checks it again in its own
 	// transaction. The error is a retry, so a newer worker can take it.
 	// RestoreLive holds the check, so no live store skips it.
-	if err := s.live.CheckBinaryMinimum(ctx); err != nil {
+	if err = s.live.CheckBinaryMinimum(ctx); err != nil {
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
-	if err := check.run(ctx); err != nil {
+
+	// The worker of this step can run on another instance than the stage, so
+	// the check of the staged records uses the key of this server.
+	unproven, err := check.run(ctx, records)
+	if err != nil {
 		return nil, err
 	}
 
@@ -728,11 +768,60 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, err
 	}
 
-	if err := s.live.RecordRestoreReport(ctx, sc.Fence, in.ID, st.Report); err != nil {
-		return nil, fmt.Errorf("record the dev data report of restore %s: %w", in.ID, err)
+	return nil, s.recordCheck(ctx, sc.Fence, in, st.Report, unproven)
+}
+
+// recordCheck stores the dev data report on the restore row. When the check
+// could not prove the key-encryption key, the report names it, and a restore
+// that goes on stores one audit event.
+func (s *RestoreService) recordCheck(
+	ctx context.Context, fence durable.StepFence, in restoreInput, report DevStripReport, unproven UnprovenKey,
+) error {
+	if unproven.ItemKeys > 0 && !in.CheckOnly {
+		if err := s.live.RecordRestoreEvent(ctx, fence, in.ID, unprovenKeyAuditObject(in, unproven)); err != nil {
+			return fmt.Errorf("record the unproven key of restore %s: %w", in.ID, err)
+		}
 	}
 
-	return nil, nil
+	if err := s.live.RecordRestoreReport(ctx, fence, in.ID, withUnproven(report, unproven)); err != nil {
+		return fmt.Errorf("record the dev data report of restore %s: %w", in.ID, err)
+	}
+
+	return nil
+}
+
+// unprovenKeyAuditObject names the key-encryption key that restore in could not
+// prove, for its audit entry.
+func unprovenKeyAuditObject(in restoreInput, unproven UnprovenKey) string {
+	return "restore " + in.ID.String() + " did not check the key-encryption key " + strconv.Quote(unproven.WrapperID) +
+		": backup " + in.BackupID.String() + " holds no copy of the " + strconv.FormatInt(unproven.ItemKeys, 10) +
+		" item keys that it wraps"
+}
+
+// withUnproven returns report with the key-encryption key that the check could
+// not prove and its warning. It returns report when unproven has no count.
+func withUnproven(report DevStripReport, unproven UnprovenKey) DevStripReport {
+	if unproven.ItemKeys == 0 {
+		return report
+	}
+
+	report.UnprovenKey = &unproven
+	report.Warnings = append(slices.Clone(report.Warnings), WarnKeyNotProven)
+
+	return report
+}
+
+// requireRecordIDs returns errNoRecordIDs when the stage result of op does not
+// have the wrapper IDs of the staged records.
+func requireRecordIDs(op durable.Operation) error {
+	st, _, err := stageResultOf(op)
+	if err != nil {
+		return err
+	}
+
+	_, err = st.recordIDs()
+
+	return err
 }
 
 // stepEnter enters maintenance mode under the claim, and confirms it. A
@@ -741,6 +830,13 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 func (s *RestoreService) stepEnter(ctx context.Context, sc durable.StepContext, in restoreInput) ([]byte, error) {
 	if in.CheckOnly {
 		return nil, nil
+	}
+
+	// Defense in depth: the check step refuses a stage without the IDs of its
+	// records too. This check stays because an earlier version of the server
+	// can have run that step, and it reads only the stage result.
+	if err := requireRecordIDs(sc.Operation); err != nil {
+		return nil, err
 	}
 
 	opts := maintenance.EnterOptions{Force: in.Force, Writer: s.writer(sc.Fence, in.ID)}
@@ -1116,6 +1212,14 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 
 	_, area, err := stageResultOf(sc.Operation)
 	if err != nil {
+		return nil, err
+	}
+
+	// Defense in depth: the check step and the enter step refuse a stage
+	// without the IDs of its records too. This check stays because an earlier
+	// version of the server can have run both, and the swap is the last step
+	// before the live data changes.
+	if err := requireRecordIDs(sc.Operation); err != nil {
 		return nil, err
 	}
 
@@ -1526,7 +1630,17 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 		return nil, err
 	}
 
+	// The check step stored the key that it could not prove on the restore row:
+	// the write of the report records that step, so it has no result of its own.
+	row, err := s.live.GetRestore(ctx, in.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read restore %s before its end: %w", in.ID, err)
+	}
+
 	report := st.Report
+	if row.DevReport != nil && row.DevReport.UnprovenKey != nil {
+		report = withUnproven(report, *row.DevReport.UnprovenKey)
+	}
 
 	if rec, ok := sc.Operation.Step(RestoreStepSwap); ok && len(rec.Result) > 0 {
 		if _, err := DecodeRestoreSwap(rec.Result); err != nil {

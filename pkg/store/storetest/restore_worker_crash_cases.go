@@ -475,7 +475,7 @@ func testFailureAfterSwapAudits(t *testing.T, newStore RestoreFactory) {
 	// The data is swapped, and the swap replaced the audit log: the end of
 	// the restore wrote its entry into the restored log, once.
 	if r.hasLater(t) {
-		t.Fatalf("namespace %s survived the swap", laterNamespace)
+		t.Fatalf("namespace %s survived the swap", r.later)
 	}
 
 	if n := r.restoreEntries(t, "restore "+id.String()+" of backup "); n != 1 {

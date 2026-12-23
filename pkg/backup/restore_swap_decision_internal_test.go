@@ -87,7 +87,9 @@ func TestStepSwapRefusesAnInvalidDecision(t *testing.T) {
 			var op durable.Operation
 
 			op.Steps = []durable.StepRecord{{
-				Name: RestoreStepStage, Result: []byte(`{"area":"` + area.String() + `"}`), DoneAt: time.Time{},
+				Name:   RestoreStepStage,
+				Result: []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`),
+				DoneAt: time.Time{},
 			}}
 
 			var (
@@ -144,7 +146,7 @@ func TestStepSwapFailsTheOperationAtOnce(t *testing.T) {
 
 	steps := []durable.Step{
 		{Name: RestoreStepStage, Run: func(context.Context, durable.StepContext) ([]byte, error) {
-			return []byte(`{"area":"` + area.String() + `"}`), nil
+			return []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), nil
 		}},
 		{Name: RestoreStepSwap, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			var in restoreInput
@@ -232,7 +234,7 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 
 	steps := []durable.Step{
 		{Name: RestoreStepStage, Run: func(context.Context, durable.StepContext) ([]byte, error) {
-			return []byte(`{"area":"` + area.String() + `"}`), nil
+			return []byte(`{"area":"` + area.String() + `","recordWrapperIDs":[]}`), nil
 		}},
 		{Name: RestoreStepSwap, Run: func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 			var in restoreInput

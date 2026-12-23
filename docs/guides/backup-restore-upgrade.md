@@ -196,7 +196,7 @@ A restore that went on after the backup before restore found missing blobs succe
 
 The manifest must include a `registryFiles` object, even if it is empty. If the object is missing or `null`, the restore stops before staging any data. Run `opendustpan backup` again on the source installation, then restore the new backup.
 
-A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the counts and the first keys.
+A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the counts and the first keys. The list can name the blob of each item key that the key-encryption key wraps. When the key also wraps no data key, the restore has no key to open. It then compares only the ID of the key with the backup. It succeeds with the warning `key-not-proven`, and its answer has `unprovenKey` with the ID and the number of item keys. The audit log holds an entry with both. After this warning, open the events of an old update, an old plan or an old job log to check the key. Do this before you delete another copy of the key or an older backup. When the key wraps a data key, the restore must open that data key, and it stops when the data key is damaged.
 
 The restore does not rely on the conditional writes of the blob store. It reads the key again just before it writes. It also reads the staged copy of the blob and checks it against the manifest before it writes the live key. A staged copy that differs stops the restore, and the live key stays absent. Before each write of a blob, the restore checks that its worker still holds the claim on the restore.
 
@@ -285,7 +285,11 @@ expired leases.
 The server checks the key that it started with before it writes anything. The
 `opendustpan restore` command does not read `DUSTPAN_KEY_ENCRYPTION_KEY`. When
 the server has no key, or its key does not open the backup, the restore stops,
-names the key settings of the server, and leaves the live data unchanged. To
+names the key settings of the server, and leaves the live data unchanged. The
+key must be the key of each record in the backup that a key-encryption key
+wraps. When a record needs another key, the error names the ID of that key. A
+restore that an earlier version of the server staged stops before maintenance
+mode, because that version did not check each record. Run the restore again. To
 restore a backup on a new server, start that server with the key of the server
 that made the backup (`DUSTPAN_KEY_ENCRYPTION_KEY` or
 `DUSTPAN_KEY_ENCRYPTION_KEY_FILE`), then run the restore.
@@ -340,6 +344,38 @@ A restore replaces the access tables only when the caller holds server:restore-a
 While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
+
+### When a key-encryption key is lost
+
+A key-encryption key wraps data keys and item keys. An item key opens the
+events of one Pulumi update, one stored plan or one job log. Each record names
+its key-encryption key by an ID, for example `builtin-0123456789abcdef`. The ID
+holds no key material.
+
+A server holds one key-encryption key. The restore refuses a backup when one
+record needs another key. It refuses also when only item keys need the other
+key. The live data stays unchanged.
+
+To find the IDs of the keys that a backup needs and the server does not hold:
+
+1. Run the restore with `--check-only`. It changes nothing.
+2. Read the error. It names each ID, at most 20 of them, and the count of the
+   rest.
+
+An earlier version of the server with a PostgreSQL database could leave the IDs
+of item keys out of the manifest. The restore reads the records, so its error is
+complete.
+
+There is no way yet to restore a backup without the key of each record. This
+is also true for a backup with records of two keys, even when you have both
+keys. You can do this today:
+
+- Find the key. Look in the secret store and in the settings of each server
+  that wrote to this database. Start a server with that key on an empty
+  database, and run the restore with `--check-only` there.
+- Restore an older backup that needs only the key that you have.
+- Keep the backup, its blobs and each key that you have. Without the lost key,
+  nobody can open the records that it wraps.
 
 ### Console sessions after a restore
 

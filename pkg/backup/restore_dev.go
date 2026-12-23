@@ -74,6 +74,10 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnBlobsNotHeld: "This backup holds no copy of some blobs that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
 		"answer names the first keys.",
+	WarnKeyNotProven: "The restore could not try the key-encryption key of this server on a key of this backup. It " +
+		"compared only the ID of the key. Open the events of an old update, an old plan or an old job log to check " +
+		"the key. Do this before you delete another copy of the key or an older backup. The answer names the key " +
+		"and the number of item keys.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -179,6 +183,7 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		UnprovenKey:     nil,
 		ErrorCode:       "",
 	}
 }
@@ -320,13 +325,12 @@ func (s *RestoreService) startDevCheck(ctx context.Context, id ID) ([]RestoreWar
 	run, err := s.devKinds(
 		ctx,
 		pinnedManifest{
-			sqlSize:  0,
-			sqlSHA:   "",
-			schema:   0,
-			dialect:  "",
-			kind:     manifest.InstallationKind,
-			wrappers: nil,
-			digest:   "",
+			sqlSize: 0,
+			sqlSHA:  "",
+			schema:  0,
+			dialect: "",
+			kind:    manifest.InstallationKind,
+			digest:  "",
 		},
 	)
 	if err != nil {

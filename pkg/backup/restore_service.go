@@ -853,6 +853,7 @@ var storedRestoreSentinels = []error{
 	ErrCleanupDeferralLimit,
 	ErrSwapRollbackLimit,
 	ErrPreBackupForeign,
+	errNoRecordIDs,
 	ErrPreBackupNotRun,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,
@@ -902,12 +903,11 @@ type logFrame struct {
 // pinnedManifest pins the manifest fields the second stage must still match,
 // so a target mutated after the check cannot be applied.
 type pinnedManifest struct {
-	sqlSize  int64
-	sqlSHA   string
-	schema   int
-	dialect  Dialect
-	kind     installation.Kind
-	wrappers []string
+	sqlSize int64
+	sqlSHA  string
+	schema  int
+	dialect Dialect
+	kind    installation.Kind
 	// digest is the SHA-256 of the whole manifest, in hex: the blob list, the
 	// row counts and every other field. A manifest that a person swapped in
 	// the target after the stage has another digest.
@@ -916,8 +916,10 @@ type pinnedManifest struct {
 
 // sanitizeRestoreError maps a restore failure to the stable text stored in
 // the row and returned by GET and List. Stored text never holds driver detail,
-// a capability path, a token, a scope string, or a key fingerprint: only the
-// sentinel decides the message. A backup object that is missing adds its key
+// a capability path, a token, a scope string, or the ID of the key of the
+// server: only the sentinel decides the message. A backup that needs a key that
+// the server does not hold adds the wrapper IDs of the backup, so that the
+// operator knows which key to configure. A backup object that is missing adds its key
 // in the backup, as the backup check shows it, so that the operator knows
 // which object to look for. The server log keeps the full error.
 func sanitizeRestoreError(err error) string {
@@ -1015,11 +1017,17 @@ func secretRestoreMessage(err error) (string, bool) {
 	const start = "start the server with the key that made the backup " +
 		"(DUSTPAN_KEY_ENCRYPTION_KEY or DUSTPAN_KEY_ENCRYPTION_KEY_FILE)"
 
+	var notHeld string
+
+	if missing, ok := errors.AsType[*MissingKeysError](err); ok && missing != nil {
+		notHeld = " (keys not held: " + missing.names() + ")"
+	}
+
 	switch {
 	case errors.Is(err, secret.ErrKeyNotConfigured):
-		return "the server has no key-encryption key to open the backup: " + start, true
+		return "the server has no key-encryption key to open the backup" + notHeld + ": " + start, true
 	case errors.Is(err, secret.ErrWrapperMismatch), errors.Is(err, secret.ErrDecrypt):
-		return "the key of this server does not open the backup: " + start, true
+		return "the key of this server does not open the backup" + notHeld + ": " + start, true
 	default:
 		return "", false
 	}
@@ -1260,13 +1268,12 @@ func (s *RestoreService) pinManifest(ctx context.Context, id ID) (pinnedManifest
 	}
 
 	return pinnedManifest{
-		sqlSize:  manifest.SQLSize,
-		sqlSHA:   string(sha),
-		schema:   manifest.SchemaVersion,
-		dialect:  manifest.Dialect,
-		kind:     manifest.InstallationKind,
-		wrappers: append([]string{}, manifest.WrapperIDs...),
-		digest:   digest,
+		sqlSize: manifest.SQLSize,
+		sqlSHA:  string(sha),
+		schema:  manifest.SchemaVersion,
+		dialect: manifest.Dialect,
+		kind:    manifest.InstallationKind,
+		digest:  digest,
 	}, nil
 }
 

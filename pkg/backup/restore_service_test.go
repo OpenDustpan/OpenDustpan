@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -177,6 +178,14 @@ func (l *restoreServiceLive) ExportPortable(
 	ctx context.Context, sink backup.PortableSink,
 ) (backup.Summary, []backup.PortableFile, error) {
 	return l.checks.ExportPortable(ctx, sink)
+}
+
+// VisitPortableItemKeys implements backup.KeyPeeker over the check store.
+func (l *restoreServiceLive) VisitPortableItemKeys(
+	ctx context.Context, open backup.PortableOpener, files []backup.PortableFile, wrapperID string,
+	visit func(ns namespace.ID, record secret.ItemKey),
+) error {
+	return l.checks.VisitPortableItemKeys(ctx, open, files, wrapperID, visit)
 }
 
 func (l *restoreServiceLive) PeekPortableKey(
@@ -2126,7 +2135,7 @@ func (k fixedKind) ReadKind(_ context.Context) (installation.Kind, error) {
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, UnprovenKey: nil, ErrorCode: "",
 	}
 }
 

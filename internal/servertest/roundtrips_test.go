@@ -2059,6 +2059,9 @@ const attemptClaimTrips = 23
 // The fixed part also holds stagedStackTagCheckTrips: the staged check of the
 // tag values of the stacks.
 //
+// The fixed part also holds unprovenKeyReadTrips: the finish step reads the
+// restore row in one statement for the key that the check step did not prove.
+//
 // The fixed part also holds stagedTriggerClockTrips: the staged check of the
 // trigger rows reads the clock of the store in one statement, once for each
 // restore.
@@ -2119,6 +2122,7 @@ func restoreModel() costModel {
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
 			stagedHousekeepingTrips + swapHousekeepingTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
+			unprovenKeyReadTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			stageClaimCheckTrips + cleanupClaimCheckTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
@@ -2480,6 +2484,14 @@ const stagedStackTagCheckTrips = 1
 // statement, once for each restore. It does not grow with the units or the
 // tables.
 const stagedTriggerClockTrips = 1
+
+// unprovenKeyReadTrips is the number of round trips that the finish step adds
+// for the key that the check step could not prove: it reads the restore row in
+// one statement, once for each restore. The write of the report on that row
+// records the check step, so the step has no result of its own that the finish
+// step could read. The count is fixed: it does not grow with the units or the
+// tables.
+const unprovenKeyReadTrips = 1
 
 // breakGlassFloorTrips is the number of round trips of the check of the
 // working break-glass accounts in the swap step: the read of the clock of the

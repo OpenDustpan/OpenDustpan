@@ -1959,11 +1959,14 @@ FROM namespaces
 ORDER BY primary_installation;
 
 -- name: BackupWrapperIDs :many
--- The wrapper IDs of the namespace keys and of the installation keys, so the
--- restore check finds the key-encryption key of each.
+-- The wrapper IDs of the namespace keys, of the installation keys and of the
+-- item keys that are not shredded, so the restore check finds the
+-- key-encryption key of each.
 SELECT wrapper_id FROM secret_keys
 UNION
 SELECT wrapper_id FROM installation_secret_keys
+UNION
+SELECT wrapper_id FROM item_keys WHERE shredded_at_ms = 0
 ORDER BY wrapper_id;
 
 -- name: BackupBlobs :many
