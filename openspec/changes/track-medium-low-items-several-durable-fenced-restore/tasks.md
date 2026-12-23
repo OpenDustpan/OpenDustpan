@@ -10,11 +10,12 @@
 - [x] 1.4 Prove the 409 answer of a second start and the 403 answer of a start. Check: `TestSecondRestoreStartNamesTheRunningRestoreAndIsAudited`, on main, and `TestRestoreStartRefusedAfterRightRevoked`.
 - [x] 1.5 SECURITY. Send hostile names and tokens straight to the staging port on SQLite and PostgreSQL. Check: `TestRestoreConformance/staging_refuses_invalid_restore_names_before_loading_data`, on main.
 - [x] 1.6 SECURITY. Revoke the right during a restore and cancel it. Check: `TestRestoreCancelRefusedAfterRightRevoked` gets 403 `access.denied`, an unchanged restore and one denied audit entry.
+- [x] 1.7 SECURITY. Prove three fences of main that had no failing test: the check of the swap under the write lock on SQLite, the check before the drops of the areas, and the fence of the report of the check step. Check: `TestRestoreSwapRefusesAChangeDuringTheSwap` on SQLite, and `TestRestoreConformance`, the cases `cleanup drops the areas of its restore and of ended restores` and `a stale, canceled or foreign fence cannot write a restore row`, fail without them.
 
 ## 2. Work
 
 - [x] 2.1 Check the claim before the stage and before the delete of temporary keys. Check: `go test -race ./pkg/backup`.
-- [x] 2.2 Kill the holder during the copy and during the swap with 2 workers on one PostgreSQL database. Check: `TestRestoreTakeoverAfterKillInCopy` and `TestRestoreTakeoverAfterKillInSwap` in `internal/servertest`.
+- [x] 2.2 Kill the holder during the copy and while the swap waits for its lock, with 2 workers on one PostgreSQL database. Check: `TestRestoreTakeoverAfterKillInCopy` and `TestRestoreTakeoverAfterKillWhileSwapWaits` in `internal/servertest`.
 
 ## 3. Side effects
 
@@ -24,7 +25,7 @@
 ## 4. Definition of done
 
 - [x] 4.1 The routes, their authorization actions and the worker check are on main. Check: `internal/api/server/restores_test.go` and `internal/api/server/worker_test.go`.
-- [ ] 4.2 The e2e suite kills the holder during a restore and another instance ends the restore. The high availability test covers this task: `haRestartDuringRestore` in `e2e/ha_restore_test.go` restarts a server during a restore on main, and separate work (#5591) extends it to kill the holder during the stage step and to read the state with both CLIs. Task 2.2 covers a kill during the copy and during the swap. This change does not edit that test. Archive this change only when the extended test is on main.
+- [x] 4.2 The e2e suite kills the holder during a restore and another instance ends the restore. Check: `haRestoreWithKill` in `e2e/ha_restore_test.go`, on main since #5591. It kills the holder during the stage step, and both CLIs read the restored state. Task 2.2 covers a kill during the copy and while the swap waits.
 - [x] 4.3 The guides describe the behavior. Check: `docs/guides/several-instances.md` and `docs/guides/backup-restore-upgrade.md`, on main.
 - [ ] 4.4 `make check` has zero findings. Confirmed by: CI.
 

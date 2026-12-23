@@ -26,7 +26,7 @@ Errors the person may hit:
 
 - The stage step checks the claim just before it copies the backup into its staging area.
 - The cleanup step checks the claim just before it deletes the temporary blob keys of the restore.
-- Two tests kill the holder of a restore, one inside the copy and one inside the open swap transaction. A second worker on the same PostgreSQL database ends the restore.
+- Two tests kill the holder of a restore, one inside the copy and one while the swap waits for its lock. A second worker on the same PostgreSQL database ends the restore.
 - The tests of a refused start and a refused cancel check the denied audit entry.
 - The swap refuses when the right of the person who started the restore was revoked. This part comes in its own pull request (task 5.1).
 
@@ -45,7 +45,7 @@ The first draft named a design that main does not have. This version states what
 | --- | --- |
 | The staging name `restore-staging-<restore-id>` is stored in the restore row. | The name comes from the restore ID and the claim token, so two holders never share an area. The stage step result holds the area. The hostile name test runs on both stores. |
 | A start raises the failover version. | The swap raises the version of each restored namespace by one in its own transaction. A restore that stops after it entered maintenance mode raises it too. The version comes from the backup plus one, so it can equal the live version from before the restore, or be lower. This is a known defect of main (#5680), and not a promise. |
-| Drop-old waits 12 times and ends with the code `restore.lock-wait`. | The cleanup waits 10 times, 5 s each, and ends the restore failed with a reason on the row and an audit entry. No request answers this error, so it has no code. |
+| Drop-old waits 12 times and ends with the code `restore.lock-wait`. | The cleanup waits 10 times, 5 s each, and ends the restore failed with a reason on the row and an audit entry. A restore that fails after its swap, also at this limit, can still end `succeeded` when its worker stops before the row ends. This is a known defect of main (#5912), and not a promise. No request answers this error, so it has no code. |
 | The codes `restore.running`, `restore.forbidden` and `restore.worker-absent`. | The codes `restore.already-running`, `access.denied` and `worker.absent`. |
 | The 503 answer has Retry-After. | The answer names the command that starts a worker, as ADR 249 decision 6 says. It has no Retry-After, because a wait alone does not start a worker. |
 | A canceled restore ends in the state canceled. | The operation ends canceled. The restore row ends failed with the text `restore canceled before the swap`. |
@@ -53,7 +53,7 @@ The first draft named a design that main does not have. This version states what
 
 ## What main already does
 
-- A fenced transaction checks the claim for the swap, for each drop of an area and for the check of a live blob write. (`internal/store/postgres/restore_operation.go`, func `fencedRestore`, and the SQLite twin)
+- A fenced transaction checks the claim for the swap, before the drops of the areas and before a live blob write. On PostgreSQL the drops are in that transaction. On SQLite the removals of the files run after it. (`internal/store/postgres/restore_operation.go`, func `fencedRestore`, and the SQLite twin)
 - The worker cases pause a holder before each step on both stores. (`pkg/store/storetest/restore_worker_cases.go`, funcs `testWorkerTakeover`, `testWorkerStaleHolder` and `testWorkerSwapKill`)
 - The cleanup counts its waits and stops at the limit. (`pkg/backup/restore_drop_test.go`)
 - The e2e suite restarts a server during a restore. (`e2e/ha_restore_test.go`, func `haRestartDuringRestore`)
@@ -104,4 +104,6 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 none
 
-Two tasks keep this change open, and neither blocks the work above. Task 4.2 waits for the high availability test. Task 5.1 has a decision, and its own pull request comes after this one.
+One question was considered: does a restore continue when the right of the person who started it was revoked? The swap refuses a revoked right, and an expired right does not stop it (lead, 2026-12-22). Decisions 4 and 5 of the design give the reasons.
+
+Tasks 5.1 and 5.2 keep this change open. They do not block the work above. Their own pull request comes after this one.
