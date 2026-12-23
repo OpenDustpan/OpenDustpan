@@ -5,6 +5,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // childID is the identity of a test: the step user 3000:3000 with the test
@@ -205,6 +207,258 @@ func TestStepIdentityOpenTofuFiles(t *testing.T) {
 
 	if target, lerr := os.Readlink(link); lerr != nil || target != e.id.exe {
 		t.Fatalf("link = %q, %v, want %q", target, lerr, e.id.exe)
+	}
+}
+
+// TestStepIdentityPulumiFiles checks the files of Pulumi through a real child:
+// the step user owns each one, and the plugin directory is in the home.
+func TestStepIdentityPulumiFiles(t *testing.T) {
+	t.Parallel()
+
+	e := newChildEnv(t)
+	root, sdir := stepDirOf(t, e)
+
+	if err := e.id.mkdir(root, "home"); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+
+	home := filepath.Join(e.stepRoot, "home")
+
+	path, err := e.id.pulumiFiles(sdir, home, "https://dustpan.example", "job-token")
+	if err != nil || path != filepath.Join(sdir, launcher.DirPulumiHome) {
+		t.Fatalf("pulumiFiles = %q, %v, want the Pulumi home in the step directory", path, err)
+	}
+
+	if uid, mode := owner(t, path); uid != stepUID || mode != os.ModeDir|0o700 {
+		t.Fatalf("Pulumi home = owner %d, mode %v, want the step user and 0700", uid, mode)
+	}
+
+	if uid, mode := owner(t, filepath.Join(path, "credentials.json")); uid != stepUID || mode != 0o600 {
+		t.Fatalf("credentials.json = owner %d, mode %v, want the step user and 0600", uid, mode)
+	}
+
+	cache := filepath.Join(home, ".pulumi", "plugins")
+	if target, lerr := os.Readlink(filepath.Join(path, "plugins")); lerr != nil || target != cache {
+		t.Fatalf("plugins = %q, %v, want a link to %q", target, lerr, cache)
+	}
+}
+
+// TestStepIdentityRemovesLockedDirectories checks that the files of a step go
+// also when the step took its own permission on their directories away. The
+// credentials of the step would stay otherwise.
+//
+// Removal test: remove openLocked from removeEntry, or the walk from RemoveAll.
+func TestStepIdentityRemovesLockedDirectories(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []uint32{0o500, 0} {
+		for _, locked := range []string{"s-0", "s-0/pulumi-home", "s-0/pulumi-home/deep/er"} {
+			t.Run(fmt.Sprintf("%s %o", locked, mode), func(t *testing.T) {
+				t.Parallel()
+
+				e := newChildEnv(t)
+				root, sdir := stepDirOf(t, e)
+
+				lockedTree(t, sdir, filepath.Join(e.stepRoot, locked), mode)
+
+				if err := e.id.remove(root, "s-0"); err != nil {
+					t.Fatalf("remove = %v, want nil", err)
+				}
+
+				if _, err := os.Lstat(sdir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the step directory = %v, want it gone", err)
+				}
+			})
+		}
+	}
+}
+
+// lockedTree makes directories of the step user in sdir with a file in each,
+// and gives the directory locked the mode.
+func lockedTree(t *testing.T, sdir, locked string, mode uint32) {
+	t.Helper()
+
+	dirs := []string{
+		filepath.Join(sdir, "pulumi-home"), filepath.Join(sdir, "pulumi-home", "deep"),
+		filepath.Join(sdir, "pulumi-home", "deep", "er"),
+	}
+
+	for _, dir := range dirs {
+		err := errors.Join(
+			os.Mkdir(dir, 0o700), os.WriteFile(filepath.Join(dir, "key"), []byte("x"), 0o600),
+			os.Chown(dir, stepUID, stepGID),
+		)
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+	}
+
+	if err := syscall.Chmod(locked, mode); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+}
+
+// TestStepIdentityRefusesAMovedDirectory checks that a home and a step directory
+// that a step moved and replaced with a link are refused.
+//
+// Removal test: open the directories with openRoot.
+func TestStepIdentityRefusesAMovedDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, moved := range []string{"home", "s-0"} {
+		t.Run(moved, func(t *testing.T) {
+			t.Parallel()
+
+			e := newChildEnv(t)
+			root, sdir := stepDirOf(t, e)
+
+			if err := e.id.mkdir(root, "home"); err != nil {
+				t.Fatalf("mkdir home: %v", err)
+			}
+
+			from, to := filepath.Join(e.stepRoot, moved), filepath.Join(e.stepRoot, "moved")
+			if err := errors.Join(os.Rename(from, to), os.Symlink(to, from)); err != nil {
+				t.Fatalf("move: %v", err)
+			}
+
+			_, err := e.id.pulumiFiles(sdir, filepath.Join(e.stepRoot, "home"), "https://dustpan.example", "job-token")
+			if err == nil {
+				t.Fatal("pulumiFiles accepts a link")
+			}
+
+			if left, rerr := os.ReadDir(to); rerr != nil || len(left) != 0 {
+				t.Fatalf("the moved directory = %v, %v, want it empty", left, rerr)
+			}
+		})
+	}
+}
+
+// TestStepIdentityChildChecksEntries checks that the second child refuses an
+// entry of another user, and an entry of another type.
+//
+// Removal test: remove the call of checkByChild from checkStepFile. The same
+// call in mkdirStep guards only a swap between two children, and no test makes
+// that swap.
+func TestStepIdentityChildChecksEntries(t *testing.T) {
+	t.Parallel()
+
+	e := newChildEnv(t)
+	_, sdir := stepDirOf(t, e)
+
+	if err := os.MkdirAll(filepath.Join(sdir, "profile"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := e.id.checkByChild(sdir, "profile"); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("a directory of the launcher user = %v, want ErrStepOwner", err)
+	}
+
+	if err := os.Chown(filepath.Join(sdir, "profile"), stepUID, 0); err != nil {
+		t.Fatalf("chown: %v", err)
+	}
+
+	if err := e.id.checkByChild(sdir, "profile"); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("a directory of another group = %v, want ErrStepOwner", err)
+	}
+
+	if err := os.Chown(filepath.Join(sdir, "profile"), stepUID, stepGID); err != nil {
+		t.Fatalf("chown: %v", err)
+	}
+
+	if err := e.id.checkByChild(sdir, "profile"); err != nil {
+		t.Fatalf("a directory of the step user = %v, want nil", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(sdir, "profile", "key"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err := e.id.checkStepFile(sdir, "profile", "key"); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("a file of the launcher user = %v, want ErrStepOwner", err)
+	}
+}
+
+// capsVar tells the test binary that it runs with the capabilities of a
+// launcher.
+const capsVar = "RUN_TEST_LAUNCHER_CAPS"
+
+// TestStepFilesWithLauncherCapabilities makes the files of each kind of step in
+// a process that holds only CAP_SETUID and CAP_SETGID, as the launcher does.
+// Such a process cannot open the directory of the step user. A test as root
+// with all capabilities does not show that.
+//
+// Removal test: open the directory of the step in the launcher in mkdirStep.
+func TestStepFilesWithLauncherCapabilities(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(capsVar) != "" {
+		makeStepFiles(t)
+
+		return
+	}
+
+	setpriv, err := exec.LookPath("setpriv")
+	if err != nil {
+		t.Skip("the test needs setpriv to drop the capabilities: " + err.Error())
+	}
+
+	if os.Geteuid() != 0 {
+		t.Skip("the test needs user 0 to start a process of another user")
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+
+	cmd := &exec.Cmd{
+		Path: setpriv,
+		Args: []string{
+			setpriv, "--bounding-set=-all,+setuid,+setgid", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
+			self, "-test.run=^TestStepFilesWithLauncherCapabilities$", "-test.v", "-test.timeout=1m",
+		},
+		Env: []string{capsVar + "=1", "TMPDIR=" + os.TempDir(), "PATH=" + os.Getenv("PATH")}, Dir: "",
+		Stdin: nil, Stdout: nil, Stderr: nil, ExtraFiles: nil, SysProcAttr: nil, Process: nil, ProcessState: nil,
+		Err: nil, Cancel: nil, WaitDelay: 0,
+	}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestStepFilesWithLauncherCapabilities") {
+		t.Fatalf("with the capabilities of a launcher: %v\n%s", err, out)
+	}
+}
+
+func makeStepFiles(t *testing.T) {
+	t.Helper()
+
+	e := newChildEnv(t)
+	root, sdir := stepDirOf(t, e)
+
+	if err := e.id.mkdir(root, "home"); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+
+	home := filepath.Join(e.stepRoot, "home")
+	files := []protocol.CredentialFile{
+		{Name: "aws", PathVariable: "AWS_SHARED_CREDENTIALS_FILE", Content: []byte("x")},
+	}
+
+	if _, err := writeProfileFiles(files, e.id, sdir); err != nil {
+		t.Errorf("profile files: %v", err)
+	}
+
+	if _, err := e.id.openTofuFiles(sdir, home); err != nil {
+		t.Errorf("OpenTofu files: %v", err)
+	}
+
+	if _, err := e.id.pulumiFiles(sdir, home, "https://dustpan.example", "job-token"); err != nil {
+		t.Errorf("Pulumi files: %v", err)
+	}
+
+	for _, name := range []string{"s-0", "home"} {
+		if err := e.id.remove(root, name); err != nil {
+			t.Errorf("remove %s: %v", name, err)
+		}
 	}
 }
 

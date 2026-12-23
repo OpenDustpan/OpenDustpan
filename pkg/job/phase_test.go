@@ -3,6 +3,7 @@ package job_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,32 @@ func checkLostClaimEvent(t *testing.T, ev, got job.Event) {
 
 		if got == job.EventPhaseFailed && to != job.StateFailed {
 			t.Fatalf("Next(%s, %s) = %s, want failed", s, got, to)
+		}
+	}
+}
+
+// TestAfterOperationEndedDuringAPush gives a canceling direct push whose
+// operation ended. The reason names the trailer only after the push began.
+func TestAfterOperationEndedDuringAPush(t *testing.T) {
+	t.Parallel()
+
+	for _, missing := range []bool{false, true} {
+		j := jobIn(job.StateCanceling, nil)
+		j.ID = "job-1"
+		j.Spec = newSpec(identity.NamespaceObject("acme"), job.OperationApply, job.ExecutorWriteBack)
+		j.Spec.Delivery = job.DeliveryDirectPush
+		j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, nil)}
+
+		_, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || strings.Contains(reason, "Dustpan-Job") {
+			t.Errorf("before the push: reason = %q, %v", reason, err)
+		}
+
+		j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
+
+		ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || ev != job.EventRelease || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
+			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
 		}
 	}
 }
@@ -377,6 +404,8 @@ func jobIn(s job.State, d *job.DeliveryResult) job.Job {
 		Trigger:        nil,
 		Delivery:       d,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "",
 		RequestHash:    "",
@@ -404,7 +433,7 @@ func TestKeys(t *testing.T) {
 	}{
 		{"phase 0", job.PhaseKey("job-a", 0), "job-a/0"},
 		{"phase 1", job.PhaseKey("job-a", 1), "job-a/1"},
-		{"abandon", job.FollowUpKey("job-a", job.KindAbandon), "job-a/job.abandon"},
+		{"abandon", job.AbandonKey("job-a", time.UnixMilli(7)), "job-a/job.abandon/7"},
 		{"runner kind", string(job.RunnerKind("rpl-1")), "job.runner.rpl-1"},
 	}
 

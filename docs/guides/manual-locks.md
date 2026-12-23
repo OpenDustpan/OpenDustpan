@@ -43,11 +43,11 @@ A tool that already holds its own lock on the stack or workspace keeps it. The
 lock holder can still write state and release the lock. A request that is in
 progress at the moment of the lock can pass: the check and the request run in
 separate transactions. The next request meets the lock. This holds for the
-rename of a stack and for a state write of OpenTofu that holds no lock. The check of the lock request of OpenTofu, the check of the
-start of a Pulumi update, the check of the removal of a stack or workspace, the
-check of a move out of a collection and the check of a restore of a removed
-stack or workspace run in the transaction of the write, so a lock taken before
-that check is seen.
+rename of a stack. The check of the lock request of OpenTofu, the check of a
+state write of OpenTofu that holds no lock, the check of the start of a Pulumi
+update, the check of the removal of a stack or workspace, the check of a move
+out of a collection and the check of a restore of a removed stack or workspace
+run in the transaction of the write, so a lock taken before that check is seen.
 
 ## Jobs
 
@@ -372,6 +372,14 @@ exist. It answers 409 when the lock changed while the server removed it. The new
 lock stays. Read the lock again, then decide again.
 
 ## Audit
+
+A state write of OpenTofu without the tool lock that a manual lock stops writes
+a denied entry with the action `unit:write-unlocked`. The server records the use
+of the unlocked-write switch before it writes the state. When a lock arrives
+during the write, the audit log can thus hold that entry and the denied entry
+for one write. The denied entry says that the server did not keep the state.
+Repeated refusals of one person in one namespace within one minute give one
+denied entry, which names the first workspace.
 
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A
