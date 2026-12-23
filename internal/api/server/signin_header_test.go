@@ -630,6 +630,7 @@ func TestNoRequestPassesBeforeTheFirstReadOfTheProviders(t *testing.T) {
 	}
 
 	store.down.Store(false)
+	e.clock.Add(2 * time.Second)
 
 	if code, reached := send("/api/user"); code != http.StatusOK || !reached {
 		t.Fatalf("request after a good read = %d, reached the handler: %t; want 200", code, reached)
