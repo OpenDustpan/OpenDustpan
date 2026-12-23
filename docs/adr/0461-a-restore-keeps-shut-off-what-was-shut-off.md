@@ -87,9 +87,8 @@ the roles and the grants of the backup, not the leaked token.
    - The trust rules and the providers that come back or whose settings changed
      since the backup. A trust rule that somebody deleted after a leak is in this
      list.
-   - The links from accounts of a Git host to persons that come back. A link that a
-     person deleted after the backup gives the account the actions of the person
-     again.
+   - The links from accounts of a Git host to persons that decision 11 leaves out,
+     and the links that stay in a restore into an empty installation.
    - The notification subscriptions that come back suspended, each with its sink and
      the reason. A notice about it can fail, because its own receiver can be
      suspended too.
@@ -168,6 +167,20 @@ the roles and the grants of the backup, not the leaked token.
       as in decision 9. The subscriptions stay active there, so the alerts work again
       after the loss of a server. The result says how many are active, because a
       test copy of an installation also sends to the real receivers.
+11. **Links from accounts of a Git host to persons follow the line.** They are
+    access data, so only a restore that replaces the access tables takes them from
+    the backup. With a link, an account of a Git host acts as the person. The server
+    does not mount the routes that make a link yet, so the list is empty today.
+    - A link stays only when the live data holds the same link: the same account and
+      the same person. A link that a person deleted after the backup does not come
+      back. An account that is linked to another person now does not get the old
+      person back.
+    - A deleted link leaves no row in the live data. A trust rule is the same, but
+      it is a rule and comes back. A link is the credential of one person, and the
+      person can make it again in a few steps.
+    - A link that was made after the backup is not in the backup, so it is gone.
+    - A restore into an installation that never held a namespace is the exception,
+      as in decision 9. The links stay, and the result gives their count.
 
 ## Questions to the owner
 
@@ -176,7 +189,7 @@ or strict. The recommendation is yes to all four. The questions are in the order
 of their weight. The build needs the answers to questions 1 and 2. Questions 3 and
 4 can wait. Until an answer comes, the behavior of today stays for that part.
 
-1. **Does the line apply: what was shut off stays off (decisions 1 to 4 and 10)?**
+1. **Does the line apply: what was shut off stays off (decisions 1 to 4, 10 and 11)?**
    - Gain: a leaked token that somebody revoked, or a person whom somebody
      disabled, does not come back.
    - Cost, the largest one: a wrong or hostile shut-off stays too. An attacker who
@@ -196,6 +209,10 @@ of their weight. The build needs the answers to questions 1 and 2. Questions 3 a
    - The part on notifications (decision 10) applies to each restore, also to one
      that keeps the access tables. Gain: a receiver that somebody took away gets
      nothing more. Cost: a person resumes each such subscription after the restore.
+   - The part on the links from Git host accounts (decision 11) applies to a restore
+     that replaces the access tables. Gain: an account that somebody unlinked does
+     not act as the person again. Cost: a person whose link was deleted by mistake
+     links the account again.
    - Not part of the question: the runners and the join tokens of decision 9.
      #6063 does not wait for this answer.
    - With no: the backup decides, as today.
