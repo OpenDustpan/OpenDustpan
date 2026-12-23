@@ -51,7 +51,14 @@ func pagedHandler(t *testing.T, rows []job.Job, cursors secret.Wrapper) testHand
 	}
 
 	return newWorkerHandler(t, newAuthorizer(readsUnits("unt-a")...), handlerDeps{
-		jobs: jobs, units: nil, starter: nil, entries: nil, artifacts: nil, logs: nil, cursors: cursors,
+		jobs:        jobs,
+		units:       nil,
+		starter:     nil,
+		entries:     nil,
+		artifacts:   nil,
+		planReaders: nil,
+		logs:        nil,
+		cursors:     cursors,
 	}, nil)
 }
 
@@ -263,7 +270,14 @@ func TestListScanLimitCountsDamagedRows(t *testing.T) {
 	}
 
 	h := newWorkerHandler(t, newAuthorizer(readsNamespace()...), handlerDeps{
-		jobs: jobs, units: nil, starter: nil, entries: nil, artifacts: nil, logs: nil, cursors: testWrapper(t),
+		jobs:        jobs,
+		units:       nil,
+		starter:     nil,
+		entries:     nil,
+		artifacts:   nil,
+		planReaders: nil,
+		logs:        nil,
+		cursors:     testWrapper(t),
 	}, nil)
 
 	code, got := getList(t, h, "")
@@ -313,7 +327,7 @@ func TestListLeavesOutAJobWhenTheAuthorizerFails(t *testing.T) {
 	}
 
 	h := newWorkerHandler(t, failingAuthorizer{newAuthorizer(readsUnits("unt-a")...)}, handlerDeps{
-		jobs: jobs, units: nil, starter: nil, entries: nil, artifacts: nil, logs: nil, cursors: nil,
+		jobs: jobs, units: nil, starter: nil, entries: nil, artifacts: nil, planReaders: nil, logs: nil, cursors: nil,
 	}, nil)
 
 	code, got := getList(t, h, "")

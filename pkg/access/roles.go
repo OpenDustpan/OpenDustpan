@@ -91,6 +91,9 @@ const (
 	RoleHousekeepingTempAdminExpiry = "housekeeping-temp-admin-expiry"
 	// RoleHousekeepingTokenSweep sweeps expired and inactive tokens.
 	RoleHousekeepingTokenSweep = "housekeeping-token-sweep"
+	// RoleHousekeepingWriteBackCleanup closes the review request and deletes the
+	// branch of a write-back job that ended without success.
+	RoleHousekeepingWriteBackCleanup = "housekeeping-write-back-cleanup"
 	// RoleFreezeBreaker holds the break-freeze action only. It is granted on
 	// the installation, and lets its holder start a job through an active
 	// freeze. It cannot create or end a freeze.
@@ -201,6 +204,10 @@ var builtInDescriptions = []struct {
 		"Sweeps expired and inactive tokens.",
 	},
 	{
+		RoleHousekeepingWriteBackCleanup,
+		"Closes the review request and deletes the branch of a write-back job that ended without success.",
+	},
+	{
 		RoleFreezeBreaker,
 		"Starts jobs through an active freeze with a reason, on the installation. Holds no other action.",
 	},
@@ -295,6 +302,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerExpireGrants,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
+		identity.ActionJobCleanUp,
 		identity.ActionNamespaceManageAgentRuns,
 		identity.ActionProfilePurge,
 	}
@@ -440,6 +448,7 @@ func housekeepingRoleActions() []housekeepingRole {
 			actions: []identity.Action{identity.ActionServerExpireTemporaryAdministrators},
 		},
 		{id: RoleHousekeepingTokenSweep, actions: []identity.Action{identity.ActionServerManageTokenPolicy}},
+		{id: RoleHousekeepingWriteBackCleanup, actions: []identity.Action{identity.ActionJobCleanUp}},
 	}
 }
 

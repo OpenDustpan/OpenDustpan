@@ -70,6 +70,15 @@ func (s *gateWrites) BeginStep(context.Context, job.PhaseClaim, string) error {
 	return nil
 }
 
+func (s *gateWrites) BeginCommit(context.Context, job.PhaseClaim, job.DeliveryIntent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.writes++
+
+	return nil
+}
+
 func (s *gateWrites) ReserveLogChunk(
 	context.Context, job.PhaseClaim, string, job.ChunkReserve, *job.NewLog,
 ) (job.ChunkPlan, error) {

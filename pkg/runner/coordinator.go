@@ -465,6 +465,13 @@ type SandboxSpec struct {
 	// http_proxy, https_proxy), and a sandbox adapter reads them, so that
 	// they reach the environment of the steps.
 	Env []string
+	// ProxySocket is the path on the host of the Unix socket of the job proxy
+	// of the claim. Only the coordinator sets it, and only for a claim with
+	// proxy rules on firecracker or gvisor. The adapter then gives the sandbox
+	// no network but loopback, gives it this socket and no other socket of the
+	// host, and starts the forward mode of the launcher before the launcher.
+	// It is empty for each other claim, whose sandbox keeps its network.
+	ProxySocket string
 	// Deadline ends the sandbox: SIGINT to the launcher, then SIGKILL
 	// after Grace.
 	Deadline time.Duration

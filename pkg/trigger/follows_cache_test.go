@@ -66,9 +66,9 @@ func (g *dispatchGrants) GetRoles(_ context.Context, ids []string) ([]access.Rol
 func TestFollowsDispatchRevocation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ change, trace, reads string }{
-		{"current", " final b plan a read final", " subjects b subjects a role"},
-		{"remove target grant", " final b plan", " subjects b"},
-		{"remove source read", " final b plan a read", " subjects b subjects a role"},
+		{"current", " final prn-ci b plan a read prn-ci final", " subjects b subjects a role"},
+		{"remove target grant", " final prn-ci b plan", " subjects b"},
+		{"remove source read", " final prn-ci b plan a read", " subjects b subjects a role"},
 	} {
 		t.Run(tc.change, func(t *testing.T) {
 			t.Parallel()

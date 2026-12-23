@@ -132,7 +132,14 @@ func logHandler(t *testing.T, holds []string, jobs *fakeJobs, logs *fakeLogs) te
 		t,
 		newAuthorizer(holds...),
 		handlerDeps{
-			jobs: jobs, units: nil, starter: nil, entries: nil, artifacts: logs, logs: fastLogs(), cursors: nil,
+			jobs:        jobs,
+			units:       nil,
+			starter:     nil,
+			entries:     nil,
+			artifacts:   logs,
+			planReaders: nil,
+			logs:        fastLogs(),
+			cursors:     nil,
 		},
 		nil,
 	)

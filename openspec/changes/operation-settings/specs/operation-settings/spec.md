@@ -16,12 +16,12 @@ The system SHALL use the supported tool defaults and report their origins, and S
 
 ### Requirement: Separate sources
 
-The system SHALL resolve the protected file and pinned rules independently without opening credentials.
+The system SHALL resolve the pinned file and the pinned rules independently without opening credentials.
 
 #### Scenario: Separate sources
 
 - **WHEN** the unit selects repository commands and profile rules
-- **THEN** the system must resolve the protected file and pinned rules independently without opening credentials
+- **THEN** the system must resolve the pinned file and the pinned rules independently without opening credentials
 
 #### Scenario: Separate sources refused
 
@@ -34,7 +34,7 @@ The system SHALL refuse execution and name the missing source without fallback.
 
 #### Scenario: Explicit source missing
 
-- **WHEN** the selected profile or protected file cannot be read
+- **WHEN** the selected profile or pinned file cannot be read
 - **THEN** the system must refuse execution, name the missing source without fallback and write an audit entry with the outcome denied
 
 ### Requirement: Fields of a proposed revision
@@ -64,3 +64,67 @@ The system SHALL check a proposed file at the boundary before use.
 
 - **WHEN** a proposed file names a profile that the caller cannot read
 - **THEN** the system must refuse the file without a read of that profile and write an audit entry with the outcome denied
+
+### Requirement: Stored custom steps
+
+The system SHALL refuse a start when the unit stores custom steps and selects another source of execution settings.
+
+#### Scenario: Stored steps with another source
+
+- **WHEN** a unit stores custom steps and selects another source of execution settings
+- **THEN** the system must start nothing, name the unit and the command that moves the steps, and write an audit entry with the outcome denied
+
+#### Scenario: Move to a profile that the unit does not select
+
+- **WHEN** a person moves the steps to a named profile that the unit does not select
+- **THEN** the system must move the steps to that profile and give a warning that the steps do not run
+
+### Requirement: Size of the execution block
+
+The system SHALL limit the execution block to 64 KiB at the write of a profile and at the read of the file.
+
+#### Scenario: Block above the limit
+
+- **WHEN** a profile write has an execution block that is larger than 64 KiB
+- **THEN** the system must refuse the write and write an audit entry with the outcome denied
+
+### Requirement: Commit of an apply
+
+The system SHALL use the execution settings at the commit SHA of the plan for its apply.
+
+#### Scenario: Branch moves after the plan
+
+- **WHEN** the pinned branch moves between the plan and the apply
+- **THEN** the system must use the execution settings at the commit SHA of the plan
+
+#### Scenario: Settings of the plan cannot be read
+
+- **WHEN** the execution settings at the commit SHA of the plan cannot be read at the apply
+- **THEN** the system must refuse the apply, never read the branch in its place and write an audit entry with the outcome denied
+
+### Requirement: Protection of the pinned branch
+
+The system SHALL show the protection status of the pinned branch and refuse an unprotected branch when the unit requires protection. The setting is off by default.
+
+#### Scenario: Pinned branch without protection
+
+- **WHEN** the unit requires a protected branch, and the pinned branch has no protection or the server cannot read its status
+- **THEN** the system must refuse the start and write an audit entry with the outcome denied
+
+### Requirement: Pinned file
+
+The system SHALL check the pinned file at the boundary, as it checks a proposed file.
+
+#### Scenario: Pinned file that is not valid
+
+- **WHEN** the pinned file is above the size limit or has an unknown field
+- **THEN** the system must refuse the start and write an audit entry with the outcome denied
+
+### Requirement: Selection of a source
+
+The system SHALL require `unit:manage` and `unit:define-steps` for the source of the execution settings and the pinned branch, and `namespace:manage-gates` for the source of the rules.
+
+#### Scenario: Source selected without the action
+
+- **WHEN** a caller without one of these actions changes the choice that needs it
+- **THEN** the system must refuse the change with 403, name the missing action and write an audit entry with the outcome denied
