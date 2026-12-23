@@ -452,12 +452,8 @@ func testReconcileDenied(t *testing.T, h Harness) {
 	j.Phases[1].Gates = standardApprovalGates()
 	q := create(t, h, f, j, nil)
 
-	if res := reconcilePlans(
-		t,
-		h,
-		gatesWith(gate.ResultDeny),
-	); res.Ended != 1 || res.Gated != 0 ||
-		res.Dispatched != 0 {
+	res := reconcilePlans(t, h, gatesWith(gate.ResultDeny))
+	if res.Ended != 1 || res.Gated != 0 || res.Dispatched != 0 {
 		t.Fatalf("reconcile = %+v, want one ended job and no approval wait", res)
 	}
 
