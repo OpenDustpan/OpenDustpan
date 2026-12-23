@@ -500,8 +500,14 @@ type Job struct {
 	// A read of the output of another unit, by a job that a trigger started,
 	// finds the last saver of the trigger by this record.
 	Trigger *TriggerRef
+	// Intent is what the deliver phase of a write-back job was about to write.
+	// It is set before the commit, and nil when no commit started.
+	Intent *DeliveryIntent
 	// Delivery is the result of the deliver phase of a write-back job.
 	Delivery *DeliveryResult
+	// Cleanup is what happened to the branch of a write-back job that ended
+	// without success, or nil.
+	Cleanup *Cleanup
 	// Closed is the state version that ended a write-back job.
 	Closed *StateVersion
 	// Verification tells whether the closing state version came from the
