@@ -278,7 +278,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
 		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
 	if err != nil {
-		return nil, err
+		return nil, withoutToken(err, handoff)
 	}
 
 	if err = check(resp, statusOK); err != nil {
@@ -406,6 +406,21 @@ func (e *callFailure) Format(f fmt.State, verb rune) {
 
 // Unwrap returns the cause, for errors.Is and errors.As. Its text is not safe.
 func (e *callFailure) Unwrap() error { return e.cause }
+
+// withoutToken returns err with no token in its text.
+//
+// Defense in depth: Send writes only the safe text of an error, and the transport
+// of the launcher makes that text from fixed words. This check does not rely on
+// them, so that a transport whose safe text quotes the request does not put the
+// token into the error.
+func withoutToken(err error, token string) error {
+	text := err.Error()
+	if token == "" || !strings.Contains(text, token) {
+		return err
+	}
+
+	return &callFailure{cause: err, text: strings.ReplaceAll(text, token, "[masked]")}
+}
 
 // Post sends a signed POST of the session with a JSON body (nil sends
 // none) and returns the answer of any status.

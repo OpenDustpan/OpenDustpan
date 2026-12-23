@@ -39,6 +39,18 @@ func (safeReset) SafeText() string { return "the call timed out" }
 
 func (e safeReset) Unwrap() error { return e.error }
 
+// unsafeText is an error of a transport that breaks the rule of
+// session.SafeError.
+type unsafeText struct {
+	error
+
+	text string
+}
+
+func (e unsafeText) SafeText() string { return e.text }
+
+func (e unsafeText) Unwrap() error { return e.error }
+
 // answerFunc answers one request.
 type answerFunc func(req *session.Request) (*session.Response, error)
 
@@ -443,6 +455,12 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 				return nil, fmt.Errorf("%s: %w", handoff, safeReset{errReset})
 			}, errReset,
 			"the server is not available: POST /runner/v1/session: the call timed out",
+		},
+		"transport error whose safe text quotes the request": {
+			func(req *session.Request) (*session.Response, error) {
+				return nil, unsafeText{errReset, "cannot send " + handoff + " in " + req.Path}
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: cannot send [masked] in /runner/v1/session",
 		},
 	}
 

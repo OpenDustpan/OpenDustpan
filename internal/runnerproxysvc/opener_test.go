@@ -955,3 +955,38 @@ func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
 		})
 	}
 }
+
+// unsafeText is an error of a transport that breaks the rule of
+// session.SafeError: its safe text quotes the request.
+type unsafeText struct{ error }
+
+func (e unsafeText) SafeText() string { return e.Error() }
+
+// unsafeTransport is quoteTransport with errors of the type unsafeText.
+type unsafeTransport struct{ next quoteTransport }
+
+func (u unsafeTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := u.next.Do(ctx, req)
+	if err != nil {
+		return nil, unsafeText{err}
+	}
+
+	return resp, nil
+}
+
+// TestOpenChecksTheSafeTextForTheToken checks the opener alone: the safe text of
+// the transport holds the token that the opener sent.
+func TestOpenChecksTheSafeTextForTheToken(t *testing.T) {
+	t.Parallel()
+
+	token := "dph_" + rand.Text()
+	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody(token))}
+	c := openerClientWith(t, unsafeTransport{quoteTransport{
+		next: &openerScripted{t: t, steps: steps, i: 0}, path: protocol.PathProxySession, secret: "",
+	}})
+
+	_, err := c.Open(t.Context(), "op-1")
+	if err == nil || strings.Contains(err.Error(), token) || !errors.Is(err, session.ErrUnavailable) {
+		t.Fatalf("Open = %v, want ErrUnavailable and no token", err)
+	}
+}

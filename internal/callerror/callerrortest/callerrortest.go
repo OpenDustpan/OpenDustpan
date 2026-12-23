@@ -50,7 +50,10 @@ type Case struct {
 	// Quoted reports that a plain http.Client puts a part of the secret into its
 	// error.
 	Quoted bool
-	kind   kind
+	// Redirects reports an answer that is a correct redirect. A client that
+	// follows no redirect and gives the answer to its caller sees no failure.
+	Redirects bool
+	kind      kind
 }
 
 // kind is the way in which a peer speaks.
@@ -72,23 +75,23 @@ func Cases() []Case {
 	}
 
 	return []Case{
-		{"no status line", raw(`{"token":"`, "\"}\r\n\r\n"), true, answers},
-		{"protocol version", raw("HTTP/", " 200 OK\r\n\r\n"), true, answers},
-		{"status code", raw("HTTP/1.1 ", " OK\r\n\r\n"), true, answers},
+		{"no status line", raw(`{"token":"`, "\"}\r\n\r\n"), true, false, answers},
+		{"protocol version", raw("HTTP/", " 200 OK\r\n\r\n"), true, false, answers},
+		{"status code", raw("HTTP/1.1 ", " OK\r\n\r\n"), true, false, answers},
 		{"broken header line with a part of the secret", func(secret string) string {
 			return "HTTP/1.1 200 OK\r\n" + secret[:len(secret)-4] + "\r\n\r\n"
-		}, true, answers},
-		{"Content-Length", raw("HTTP/1.1 200 OK\r\nContent-Length: ", "\r\n\r\n"), true, answers},
-		{"Transfer-Encoding", raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: ", "\r\n\r\n"), true, answers},
-		{"redirect", raw("HTTP/1.1 307 Temporary\r\nLocation: https://127.0.0.1:1/?token=", "\r\n\r\n"), true, answers},
-		{"redirect that is no URL", raw("HTTP/1.1 307 Temporary\r\nLocation: http://[", "\r\n\r\n"), true, answers},
+		}, true, false, answers},
+		{"Content-Length", raw("HTTP/1.1 200 OK\r\nContent-Length: ", "\r\n\r\n"), true, false, answers},
+		{"Transfer-Encoding", raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: ", "\r\n\r\n"), true, false, answers},
+		{"redirect", raw("HTTP/1.1 307 Temporary\r\nLocation: https://127.0.0.1:1/?token=", "\r\n\r\n"), true, true, answers},
+		{"redirect that is no URL", raw("HTTP/1.1 307 Temporary\r\nLocation: http://[", "\r\n\r\n"), true, true, answers},
 		{
 			"broken chunk", raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "\r\n"),
-			false, answers,
+			false, false, answers,
 		},
-		{"cut-off body", raw("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n", ""), false, answers},
-		{"no TLS", raw("", "\r\n\r\n"), false, noTLS},
-		{"certificate for another name", func(string) string { return "" }, true, otherName},
+		{"cut-off body", raw("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n", ""), false, false, answers},
+		{"no TLS", raw("", "\r\n\r\n"), false, false, noTLS},
+		{"certificate for another name", func(string) string { return "" }, true, false, otherName},
 	}
 }
 
