@@ -47,7 +47,7 @@ target stack or workspace. The table gives the other actions you need.
 | Read or list triggers | None |
 | Save or replace a trigger | `unit:manage` and `unit:run-plan` on the target. For `follows`, you also need `unit:read` on the source. |
 | Delete a trigger | `unit:manage` on the target |
-| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target. |
+| Fire a trigger | `unit:run-plan` on the target. If you give a code location, you also need `unit:define-steps` on the target, and `namespace:use-git-host-connection` on the namespace when it has a `connection`. |
 
 The built-in role `admin` of a namespace holds these actions. A caller who
 lacks `unit:read` gets 404, the same answer as for a trigger that does not

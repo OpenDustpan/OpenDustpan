@@ -77,7 +77,7 @@ type claimRules struct {
 	lookups *claimLookups
 }
 
-func (s claimRules) Find(ctx context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
+func (s claimRules) Find(ctx context.Context, p, c outputshare.Placement) ([]outputshare.Rule, error) {
 	s.lookups.rules++
 	return s.outputRules.Find(ctx, p, c)
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -179,7 +181,7 @@ type jobProbe struct {
 	followErr   error
 	consumer    outputshare.Placement
 	producer    outputshare.Placement
-	rule        outputshare.Rule
+	rules       []outputshare.Rule
 	grants      probe
 	callerOK    bool
 	producerErr error
@@ -247,11 +249,16 @@ func (s *JobReads) checkFollowsRule(ctx context.Context, unit, source identity.O
 	if err != nil || p.producer.Unit.String() != source.String() {
 		return errTriggerStart
 	}
-	p.rule, p.ruleErr = s.rules.Find(ctx, p.producer, p.consumer)
+	rules, ruleErr := s.rules.Find(ctx, p.producer, p.consumer)
+	p.ruleErr = ruleErr
 	if p.ruleErr != nil && !errors.Is(p.ruleErr, outputshare.ErrNoRule) {
 		return errTriggerStore
 	}
-	if !p.allowedByRule() || (p.rule.Producer.IsUnit() && p.rule.Producer.Tool() != source.Tool()) {
+	// A rule of a unit counts only when it names the tool of the source.
+	p.rules = slices.DeleteFunc(matching(rules, p.producer, p.consumer), func(r outputshare.Rule) bool {
+		return r.Producer.IsUnit() && r.Producer.Tool() != source.Tool()
+	})
+	if !p.allowedByRule() {
 		return errTriggerStart
 	}
 	return nil
@@ -294,18 +301,23 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j 
 	if producer.Unit.String() != req.Producer.Unit.String() {
 		producerErr = outputshare.ErrUnknownProducer
 	}
-	var rule outputshare.Rule
+	var rules []outputshare.Rule
 	var ruleErr error
 	if unit.UnitID() != req.Producer.Unit.UnitID() {
-		rule, ruleErr = c.jobs.rules.Find(ctx, producer, consumer)
+		rules, ruleErr = c.jobs.rules.Find(ctx, producer, consumer)
 	}
 	caller := req.Caller
 	caller.Admin = false
 	caller.TemporaryAdministrator = false
 	caller.TemporaryExpiresAt = time.Time{}
 	return jobProbe{
-		followErr: nil, consumer: consumer, producer: producer, rule: rule, grants: c.jobGrants(ctx, j, caller, req),
-		callerOK: unitErr == nil, producerErr: producerErr, ruleErr: ruleErr,
+		followErr: nil, consumer: consumer,
+		producer:    producer,
+		rules:       matching(rules, producer, consumer),
+		grants:      c.jobGrants(ctx, j, caller, req),
+		callerOK:    unitErr == nil,
+		producerErr: producerErr,
+		ruleErr:     ruleErr,
 	}
 }
 
@@ -398,7 +410,7 @@ func (c *Checker) checkJob(
 			Hidden:   check == outputshare.CheckGrant && triggerJob(j),
 		}
 	}
-	return outputshare.Decision{Kind: outputshare.ReadByJob, Rule: p.rule.ID, Secrets: false}, nil
+	return outputshare.Decision{Kind: outputshare.ReadByJob, Rules: ruleIDs(p.rules), Secrets: false}, nil
 }
 
 func (p *jobProbe) failure(req *outputshare.ReadRequest) (string, error) {
@@ -425,24 +437,52 @@ func (p *jobProbe) failure(req *outputshare.ReadRequest) (string, error) {
 	}
 }
 
+// matching returns the rules that match, ordered by ID.
+func matching(rules []outputshare.Rule, producer, consumer outputshare.Placement) []outputshare.Rule {
+	var out []outputshare.Rule
+	for i := range rules {
+		if matches(&rules[i], producer, consumer) {
+			out = append(out, rules[i])
+		}
+	}
+	slices.SortFunc(out, func(a, b outputshare.Rule) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out
+}
+
+func ruleIDs(rules []outputshare.Rule) []outputshare.ID {
+	ids := make([]outputshare.ID, 0, len(rules))
+	for i := range rules {
+		ids = append(ids, rules[i].ID)
+	}
+	return ids
+}
+
+// joinIDs returns ids with one ID on each line.
+func joinIDs(ids []outputshare.ID) string {
+	lines := make([]string, 0, len(ids))
+	for _, id := range ids {
+		lines = append(lines, string(id))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // matches checks both ends of a rule again. A damaged row cannot widen a read.
-func (p *jobProbe) matches() bool {
-	r := &p.rule
-	if r.Validate() != nil || r.Producer.Namespace() != p.producer.Unit.Namespace() ||
-		r.Consumer.Namespace != p.consumer.Unit.Namespace() {
+func matches(r *outputshare.Rule, producer, consumer outputshare.Placement) bool {
+	if r.Validate() != nil || r.Producer.Namespace() != producer.Unit.Namespace() ||
+		r.Consumer.Namespace != consumer.Unit.Namespace() {
 		return false
 	}
-	if r.Producer.IsUnit() && r.Producer.UnitID() != p.producer.Unit.UnitID() {
+	if r.Producer.IsUnit() && r.Producer.UnitID() != producer.Unit.UnitID() {
 		return false
 	}
-	if r.Producer.IsCollection() && r.Producer.CollectionID() != p.producer.Collection.CollectionID() {
+	if r.Producer.IsCollection() && r.Producer.CollectionID() != producer.Collection.CollectionID() {
 		return false
 	}
 	switch r.Consumer.Kind {
 	case outputshare.ConsumerUnit:
-		return r.Consumer.ID == p.consumer.Unit.UnitID()
+		return r.Consumer.ID == consumer.Unit.UnitID()
 	case outputshare.ConsumerCollection:
-		return r.Consumer.ID == p.consumer.Collection.CollectionID()
+		return r.Consumer.ID == consumer.Collection.CollectionID()
 	case outputshare.ConsumerNamespace:
 		return true
 	default:
@@ -469,8 +509,10 @@ func (c *Checker) recordJob(
 	entry.Outcome = audit.OutcomeSuccess
 	entry.Version = req.Latest
 	entry.Reason = "output read by " + p.consumer.Unit.UnitID()
-	if p.rule.ID != "" {
-		entry.Reason += " with rule " + string(p.rule.ID)
+	if len(p.rules) > 0 {
+		entry.Changes = []audit.Change{{
+			Key: "rules", Old: nil, New: joinIDs(ruleIDs(p.rules)), Layer: "", TakesEffect: "",
+		}}
 	}
 	if err := c.appendEntry(ctx, entry); err != nil {
 		return ErrJobReadAudit
@@ -485,7 +527,7 @@ func (p *jobProbe) allowedByRule() bool {
 	if p.consumer.Unit.UnitID() == p.producer.Unit.UnitID() {
 		return true
 	}
-	return p.ruleErr == nil && p.matches()
+	return p.ruleErr == nil && len(p.rules) > 0
 }
 
 // SharedJobRead reports whether a job asks for another unit in its own namespace.
