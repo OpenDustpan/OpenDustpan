@@ -74,7 +74,7 @@ func ParseNode(n *yaml.Node) (Block, error) {
 		return Block{}, err
 	}
 
-	text, err := encode(n)
+	text, err := Encode(n)
 	if err != nil {
 		return Block{}, fmt.Errorf("%w: write it: %s", ErrInvalid, ident.Brief(err))
 	}
@@ -105,8 +105,9 @@ func ParseNode(n *yaml.Node) (Block, error) {
 // texts with another indentation, so ParseNode uses the same one.
 const encodeIndent = 2
 
-// encode writes n as the server writes a profile document.
-func encode(n *yaml.Node) ([]byte, error) {
+// Encode writes n as the server writes a profile document. A profile document uses it too, so
+// the text that ParseNode checks is the text that the server stores.
+func Encode(n *yaml.Node) ([]byte, error) {
 	var buf bytes.Buffer
 
 	enc := yaml.NewEncoder(&buf)

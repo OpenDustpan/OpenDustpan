@@ -491,6 +491,7 @@ func TestErrorTextIsSafe(t *testing.T) {
 		"long key":       long + ": 1",
 		"unknown anchor": "image: *" + long,
 		"key twice":      `{"x\nlevel=ERROR": 1, "x\nlevel=ERROR": 2}`,
+		"key of env":     withField(`env: {"x\nlevel=ERROR": 1, "x\nlevel=ERROR": 2}`),
 		"directory":      withField("dir: ../" + long),
 		"directory line": withField(`dir: "../x\nlevel=ERROR"`),
 		"role":           strings.Replace(withField("dir: a"), "role: tool", "role: "+long, 1),
