@@ -90,6 +90,8 @@ the roles and the grants of the backup, not the leaked token.
      list.
    - The links from accounts of a Git host to persons that decision 11 leaves out,
      and the links that stay in a restore into an empty installation.
+   - The connections to a Git host and the assignments that decision 12 leaves out,
+     each with its ID and its namespace.
    - The notification subscriptions that come back suspended, each with its sink and
      the reason. A notice about it can fail, because its own receiver can be
      suspended too.
@@ -191,21 +193,22 @@ the roles and the grants of the backup, not the leaked token.
 12. **Connections to a Git host follow the line, in each restore.** A connection lets
     the server and the jobs of a namespace use the repositories of a GitHub App
     installation. It is data of the namespace, so each restore takes it from the
-    backup. No connection holds a secret, and no request changes its access: a person
-    can only make it, delete it or make it the default.
+    backup. No connection holds a secret, and no request changes its installation
+    or its push access: a person can only make it, delete it or make it the default.
     - A connection that the live data does not hold does not come back. A unit that
       names it has no connection until a person makes a new one and sets it.
       When the default connection of the backup does not come back, the namespace has
       no default until a person sets one, or until a person makes the first new
       connection.
-    - A connection that a person deleted and made again after the backup has a new ID,
-      and the backup does not hold it. So after the restore the namespace has neither
-      of the two, as with a rotated token in decision 3.
+    - The comparison uses the ID of the connection. When a person deleted a connection
+      and made a new one after the backup, for example to take the push access away,
+      neither exists after the restore, as with a rotated token in decision 3.
     - The operator assigns each installation to one namespace. The assignment is
       access data, so only a restore that replaces the access tables takes it from the
       backup. An assignment stays only when the live data holds the same one. When the
       operator moved the installation to another namespace after the backup, neither
       namespace has it, and the operator assigns it again.
+    - The undo of a restore can lose connections and assignments too, as in decision 11.
     - The result gives the count of each. A restore into an installation that never
       held a namespace is the exception, as in decision 9.
 
@@ -242,10 +245,16 @@ of their weight. The build needs the answers to questions 1 and 2. Questions 3 a
      make one. Gain: an account that somebody unlinked does not act as the person
      again. Cost: a person whose link was deleted by mistake, or lost through the undo
      of a restore, links the account again.
-   - The part on connections to a Git host (decision 12) applies to each restore.
-     Gain: a job cannot read the repositories of a connection that somebody deleted.
-     Cost: when the delete was the mistake that the restore repairs, a person makes the
-     connection again and sets it for each unit that named it.
+   - The part on connections to a Git host (decision 12) applies to each restore. A
+     connection lets the jobs of a namespace use its repositories, for example on
+     GitHub. Gain: a job cannot read the repositories of a connection that somebody
+     deleted. Cost: a connection that somebody deleted by mistake, or deleted and made
+     again after the backup, is gone. A person makes it again and sets it for each unit
+     that named it.
+   - When the restore also replaces the access tables, the same rule applies to the
+     operator's assignment of a GitHub App installation to a namespace. Gain: a
+     namespace that lost an installation does not get it back. Cost: after a move to
+     another namespace, neither has it until the operator assigns it again.
    - Not part of the question: the runners and the join tokens of decision 9.
      #6063 does not wait for this answer.
    - With no: the backup decides, as today.
