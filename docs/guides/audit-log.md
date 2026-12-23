@@ -110,9 +110,8 @@ An entry holds these fields:
   `escaped-user-agent:` gets the same form. The server cuts a long escaped
   value at the 512 byte limit, so the cut text may not be a complete quoted
   string. The other `Where` field is
-  `channel`. The entries of a console session have the channel `console`,
-  also when the client declares another one. Some entries of a console
-  session have the channel `api`, for example the approval of a job.
+  `channel`. An entry that a request of a console session causes has the
+  channel `console`, also when the client declares another one.
   Each request with an access token has the channel that the client declares
   in the `Dustpan-Channel` header (`api` or `console`). Unknown values are
   `api`.
@@ -339,10 +338,8 @@ another stack of the same namespace is a refusal too. The server checks this
 each time that it uses a key from a row, to read, to delete or to list.
 
 The channel of the entry is the channel of the request: `console` for a
-request from the console, and `api` for all other requests. Only the Pulumi
-routes set the `console` channel for these entries today. A refusal that a
-request on an OpenTofu route causes has the channel `api`, also when the
-request comes from the console.
+console session, and `api` for all other requests. A request on a Pulumi route
+that declares the channel `console` has the channel `console` too.
 
 A request for a Pulumi blob that meets such a refusal fails with a server
 error, and the entry is the record for the operator. The server stores the

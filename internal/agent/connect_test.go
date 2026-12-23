@@ -752,14 +752,29 @@ func TestConnectModelWritesOneDenialForEachRefusal(t *testing.T) {
 			log := &refusalLog{mu: sync.Mutex{}, entries: nil}
 			row := tc.setup(t, log)
 
-			err := row.svc.ConnectModel(t.Context(), row.caller, row.in)
+			ctx := audit.WithChannel(t.Context(), audit.ChannelConsole)
+
+			err := row.svc.ConnectModel(ctx, row.caller, row.in)
 			if !errors.Is(err, row.wantErr) {
 				t.Fatalf("ConnectModel = %v, want %v", err, row.wantErr)
 			}
 
 			checkOneDenial(t, log, row.caller.Subject)
+			checkConsoleChannel(t, log.list())
 			checkDenialCause(t, log, tc.cause)
 		})
+	}
+}
+
+// checkConsoleChannel checks that each entry has the channel of the context of
+// the connect, which these tests set to the console.
+func checkConsoleChannel(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+
+	for i := range entries {
+		if entries[i].Channel != audit.ChannelConsole {
+			t.Fatalf("channel of %s = %q, want console", entries[i].Object, entries[i].Channel)
+		}
 	}
 }
 
@@ -1070,7 +1085,8 @@ func TestConnectModelRecordsANoOpConnect(t *testing.T) {
 		grants:     allowGrantChecks{},
 	})
 
-	if err := svc.ConnectModel(t.Context(), caller, agent.ConnectInput{Namespaces: nil}); err != nil {
+	ctx := audit.WithChannel(t.Context(), audit.ChannelConsole)
+	if err := svc.ConnectModel(ctx, caller, agent.ConnectInput{Namespaces: nil}); err != nil {
 		t.Fatalf("ConnectModel = %v, want nil: the subject is taken", err)
 	}
 
@@ -1091,6 +1107,8 @@ func TestConnectModelRecordsANoOpConnect(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("entries = %d, want 1: the no-op connect names its reason", len(entries))
 	}
+
+	checkConsoleChannel(t, entries)
 
 	e := entries[0]
 	if e.Outcome != audit.OutcomeSuccess || e.Subject != caller.Subject || e.Namespace != audit.ServerScope {
@@ -1230,7 +1248,8 @@ func TestConnectModelWritesOneEntryForEachWrite(t *testing.T) {
 
 	svc := newConnectService(t, fake)
 
-	if err := svc.ConnectModel(t.Context(), caller, agent.ConnectInput{Namespaces: nil}); err != nil {
+	ctx := audit.WithChannel(t.Context(), audit.ChannelConsole)
+	if err := svc.ConnectModel(ctx, caller, agent.ConnectInput{Namespaces: nil}); err != nil {
 		t.Fatalf("ConnectModel = %v, want nil", err)
 	}
 
@@ -1238,6 +1257,8 @@ func TestConnectModelWritesOneEntryForEachWrite(t *testing.T) {
 	if len(entries) != 4 {
 		t.Fatalf("StoredEntries = %d, want 4: one for each write", len(entries))
 	}
+
+	checkConsoleChannel(t, entries)
 
 	for _, e := range entries {
 		if e.Subject != caller.Subject {
