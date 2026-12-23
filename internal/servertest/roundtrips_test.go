@@ -2316,7 +2316,8 @@ func restoreModel() costModel {
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
+			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
 			endedSessionsTrips,
@@ -2562,6 +2563,11 @@ const mfaFactorStepTrips = 10
 // The restore only reads each of them for its column check, 1 round trip,
 // and perOther gives 2, so the fixed part takes 1 off for each.
 const mfaEmptiedTableTrips = 2
+
+// followsDeliveriesTableTrips accounts for the emptied follows_deliveries
+// table. Restore only checks its columns before the swap, even if the swap
+// retries. That costs 1 round trip, so take 1 off the 2 that perOther gives.
+const followsDeliveriesTableTrips = 1
 
 // profileReferenceTrips is the change in the fixed part for
 // profile_references, the table of the reads of each profile revision. No
