@@ -1088,6 +1088,44 @@ echo "$TF_CLI_CONFIG_FILE" > "$HOME/path" && echo config-found`)
 	}
 }
 
+// TestToolStepGetsThePulumiHome proves the files of a tool step of a Pulumi
+// job: a Pulumi home with the credentials file and the shared plugin directory,
+// and the variables of the CLI. The token is masked in the log, and the home is
+// gone after the step.
+//
+// Removal test: remove the call of addPulumi from addToolFiles.
+func TestToolStepGetsThePulumiHome(t *testing.T) {
+	t.Parallel()
+
+	first := toolStep(`f="$PULUMI_HOME/credentials.json"
+test "$(stat -c %a "$f")" = 600 && test "$(stat -c %a "$PULUMI_HOME")" = 700 &&
+grep -q "\"current\":\"$PULUMI_BACKEND_URL\"" "$f" && echo x > "$PULUMI_HOME/plugins/kept" &&
+echo "$PULUMI_HOME" > "$HOME/path" && cat "$f" &&
+echo "store=$PULUMI_CREDENTIAL_STORE helper=$PULUMI_CREDENTIAL_HELPER tofu=${TF_CLI_CONFIG_FILE:-unset}"`)
+	second := step("hook", "sh", "-c", `test -s "$HOME/path" && test ! -e "$(cat "$HOME/path")" &&
+test -e "$HOME/.pulumi/plugins/kept" && echo "gone:${PULUMI_HOME:-unset}:${PULUMI_BACKEND_URL:-unset}"`)
+	f := newFake(first, second)
+	f.assignment.Tool = "pulumi"
+	rc := config(t, f)
+
+	if code := run.Run(t.Context(), rc.Config); code != launcher.ExitOK {
+		t.Fatalf("Run() = %d, want ExitOK; log %q", code, f.log("tool"))
+	}
+
+	got := f.log("tool")
+	if !strings.Contains(got, "store=plaintext helper=none tofu=unset") {
+		t.Errorf("log of the tool step = %q, want the variables of the CLI", got)
+	}
+
+	if strings.Contains(got, stubBearer()) || !strings.Contains(got, "[masked]") {
+		t.Error("the log of the tool step holds the job token, or no mask")
+	}
+
+	if hook := f.log("hook"); !strings.Contains(hook, "gone:unset:unset") {
+		t.Errorf("log of the hook step = %q, want no Pulumi home and the kept plugin", hook)
+	}
+}
+
 // TestToolStepRefusesAPlantedHelper proves that a hook step cannot put another
 // credentials helper in the way: the tool step after it does not start, and
 // its reason names the file.
