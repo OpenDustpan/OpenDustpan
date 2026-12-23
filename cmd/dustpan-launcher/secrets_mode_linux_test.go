@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +48,7 @@ func diskSecretsDir(t *testing.T) string {
 			continue
 		}
 
-		dir, err := os.MkdirTemp(root, "d")
+		dir, err := makeShortDiskDir(root)
 		if err != nil {
 			t.Logf("create a disk fixture in %s: %v", root, err)
 
@@ -75,6 +76,17 @@ func diskSecretsDir(t *testing.T) string {
 	return ""
 }
 
+// makeShortDiskDir keeps the test name out of the 55-byte path budget
+// and lets the caller try another root when this one is on tmpfs.
+func makeShortDiskDir(root string) (string, error) {
+	dir, err := os.MkdirTemp(root, "d")
+	if err != nil {
+		return "", fmt.Errorf("make a short disk directory: %w", err)
+	}
+
+	return dir, nil
+}
+
 func privateDiskDir(t *testing.T, dir string) bool {
 	t.Helper()
 
@@ -92,10 +104,14 @@ func privateDiskDir(t *testing.T, dir string) bool {
 		return false
 	}
 
-	// The type can be a signed 32-bit field on Linux.
-	kind := int64(st.Type) & 0xffffffff
+	kind := diskFixtureMagic(st.Type)
 
 	return kind != unix.TMPFS_MAGIC && kind != unix.RAMFS_MAGIC
+}
+
+// Linux can report the ramfs magic as a negative signed 32-bit value.
+func diskFixtureMagic[T int32 | int64 | uint32](kind T) int64 {
+	return int64(kind) & 0xffffffff
 }
 
 func testSecretsRefusal(t *testing.T, parent, mask, reason string) {
