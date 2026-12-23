@@ -38,7 +38,7 @@ const pgMD5Len = 16
 const (
 	pgColArrival      = "arrival"
 	pgColUnitID       = "unit_id"
-	pgColSecret      = "secret"
+	pgColSecret       = "secret"
 	pgColNameKey      = "name_key"
 	pgColCreatedAtMs  = "created_at_ms"
 	pgColPublicKey    = "public_key"
