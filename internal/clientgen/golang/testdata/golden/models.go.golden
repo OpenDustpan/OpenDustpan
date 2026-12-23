@@ -509,6 +509,7 @@ const (
 	ErrorCodeStateVersionTooComplex                ErrorCode = "state-version.too-complex"
 	ErrorCodeStateVersionTooLarge                  ErrorCode = "state-version.too-large"
 	ErrorCodeStateVersionUploadDenied              ErrorCode = "state-version.upload-denied"
+	ErrorCodeStateVersionUploadLocked              ErrorCode = "state-version.upload-locked"
 	ErrorCodeStateVersionWholeUnitLocked           ErrorCode = "state-version.whole-unit-locked"
 	ErrorCodeStateBadPath                          ErrorCode = "state.bad-path"
 	ErrorCodeStateReadTimeout                      ErrorCode = "state.read-timeout"
