@@ -42,7 +42,7 @@ func (h *Handler) journalEntries(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if err := h.updates.AppendJournal(ctx, call.Ref, call.ID, call.Token, body); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseJournal}, err)
 
 		return
 	}
