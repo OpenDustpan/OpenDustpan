@@ -21,7 +21,8 @@ Each SECURITY task has, for each guard, a removal test and a test of the denial 
 - [ ] 2.4 SECURITY. The store of the file, in one transaction. A test for each row of the table in the design, each missing right, a job token, the job of another workspace, two stores at the same time, a store at the same time as the force-unlock, a gate, and a manual lock.
 - [ ] 2.5 SECURITY. The download: rights, job token, audit entry.
 - [ ] 2.6 The backup and the restore carry the file, the record and the hold, on both databases.
-- [ ] 2.7 The CLI commands, with the question of `workspace force-unlock` when a file waits. A test runs each command that the job page and the alert name. The API description and the clients come from a new run of their generators.
+- [ ] 2.7 Each place of the table "While nobody stored the file" names it: the workspace document, the lock information, the answer of each force-unlock route and the audit entry. `tofu force-unlock` still works with the added `meta`. An issue in the console repository asks for the text in its dialog.
+- [ ] 2.8 The CLI commands, with the question of `workspace force-unlock` when a file waits. A test runs each command that the job page and the alert name. The API description and the clients come from a new run of their generators.
 
 ## 3. End to end and docs
 

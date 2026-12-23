@@ -46,7 +46,9 @@ The user path:
   not a state version.
 - The workspace stays held after such a job, as after a result that arrived late.
 - A new route of the jobs API stores the kept file as the next version. The hold stays until
-  the force-unlock, which does not change.
+  the force-unlock, whose rights and effect do not change.
+- While nobody stored the file, the lock information, the answer of the force-unlock and its
+  audit entry name the file.
 - After a step left a file, the launcher starts no later step that changes
   resources, and the job fails.
 - A person can download the file. A job token cannot.
@@ -133,8 +135,8 @@ Conflicts with an owner-tagged ADR: ADR 439 decision 1, ADR 368 decision 4 and A
    refresh does not find the new resources that only the kept file names. Proposed
    sentence: "When the last state of the job was not stored, only a person ends the hold."
    The same decision gives the release to `unit:manage`, and ADR 439 decision 16.3 gives it to
-   `unit:write-forced`. Today, the claim of a runner job covers the whole workspace, so both
-   rules name the same hold. Proposed sentence: "When the claim covers the whole workspace, the
+   `unit:write-forced`. A change that is not on main yet gives each runner job a claim of the
+   whole workspace. With it, both rules name the same hold. Proposed sentence: "When the claim covers the whole workspace, the
    audited force-unlock of ADR 439 decision 16.3 ends the hold."
 3. ADR 133 decision 11, as ADR 439 changes it, accepts one signed finish after the
    lease. Proposed sentence: "In the same window, the server also accepts the state

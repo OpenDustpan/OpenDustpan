@@ -75,7 +75,8 @@ A person does two things, in this order. Each is one action with its own rights.
    next version. The hold stays, so no automatic apply starts from the older state.
 2. **Release the workspace.** This is the force-unlock of today, on the same routes, with the
    same rights, fence and audit entry. It also clears the address set of an ended claim that
-   covers the whole workspace. Today, the claim of each runner job does that. Only the hold of a
+   covers the whole workspace. Each runner job gets such a claim with a change that is not on
+   main yet. Only the hold of a
    claim for a part of the state ends with the release of ADR 368 decision 4, with `unit:manage`
    and a reason. The change that builds such claims gives its route and its command.
 
@@ -125,6 +126,19 @@ Release:   opendustpan workspace force-unlock <namespace>/<workspace>
 
 When a file waits that nobody stored, the last command of OpenDustpan says so and asks for
 `--without-unstored-state`. `tofu force-unlock` cannot ask, so it releases the workspace.
+
+While nobody stored the file, these places name it, with the job and the command that stores it:
+
+| Place | Content |
+| --- | --- |
+| The hold in the workspace document, which the console shows before a force-unlock | `unstoredState` with the job, the size, the SHA-256 and `storeCommand` |
+| The lock information that OpenTofu prints when a run does not get the lock | the reason of the hold, with the job and the command |
+| The answer of the force-unlock, on each route that has a body | the field `warning`: `a kept state of job <job> was not stored. Read it: <command>` |
+| The audit entry of the force-unlock | the change `unstoredState` with `not-stored`, the job and the SHA-256 |
+
+After the release, the warning names the command that reads the file, because a store is not possible
+then. The TFE-compatible answer gets the text in `meta`, which OpenTofu ignores. An e2e test with
+the real CLI checks this.
 
 These commands are new and use only the REST API. A test runs each command of the text.
 
@@ -211,7 +225,8 @@ lock answer as for a state write.
 The job document gets the field `unstoredState`, absent when there is none: `step`,
 `result`, `reason`, `size`, `sha256`, `limit` (bytes, only for `too-large`), `receivedAt` (RFC
 3339), and `stored` with `version`, `by` and `at` after a store. The hold in the workspace
-document has the reason `state-not-stored` and the job ID.
+document has the reason `state-not-stored`, the job ID, and `unstoredState` with `job`, `size`, `sha256`
+and `storeCommand`.
 
 ### Ports
 

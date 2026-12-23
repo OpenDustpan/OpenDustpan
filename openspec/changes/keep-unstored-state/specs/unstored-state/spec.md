@@ -101,6 +101,23 @@ kept file SHALL stay readable after it.
 - **WHEN** the caller has no `unit:write-forced`
 - **THEN** the server answers 403 and writes a denied audit entry
 
+### Requirement: Name a file that nobody stored
+While a kept file is not stored, the workspace document, the lock information and the console SHALL
+name the job, the file and the command that stores it. The answer of a force-unlock SHALL say that
+the file was not stored, and its audit entry SHALL record this with the job and the SHA-256.
+
+#### Scenario: Before the force-unlock
+- **WHEN** a person reads the hold of the workspace, or OpenTofu does not get the lock
+- **THEN** the text names the job and the command that stores the file
+
+#### Scenario: Force-unlock with a file that nobody stored
+- **WHEN** a person runs the force-unlock and the file was not stored
+- **THEN** the workspace is released, the answer names the file and the command that reads it, and the audit entry says that the file was not stored
+
+#### Scenario: Force-unlock after a store
+- **WHEN** a person stored the file before the force-unlock
+- **THEN** the answer has no warning, and the audit entry names the stored version
+
 ### Requirement: Store the kept file
 A person with `unit:write` and `unit:write-forced` SHALL be able to store the kept file as the
 next version, one time, after the job ended and while its hold stands. The hold SHALL stay. The
