@@ -77,7 +77,7 @@ func TestDecideRunner(t *testing.T) {
 			}
 
 			if tc.reason != "" {
-				want.Changes = []backup.RunnerChange{{Action: action, ID: "rn-1", Pool: pool, Reason: tc.reason}}
+				want.Changes = []runnercarry.Change{{Action: action, ID: "rn-1", Pool: pool, Reason: tc.reason}}
 			}
 
 			if got := decide([]runnercarry.Runner{tc.in}, nil, tc.fresh); !reflect.DeepEqual(got, want) {
@@ -149,7 +149,7 @@ func TestDecideToken(t *testing.T) {
 			if tc.end != nil {
 				want.End = []runnercarry.End{*tc.end}
 				want.Counts.EndedJoinTokens = 1
-				want.Changes = []backup.RunnerChange{{
+				want.Changes = []runnercarry.Change{{
 					Action: backup.ActionKeptJoinTokenEnded, ID: "rjt-1", Pool: pool, Reason: tc.reason,
 				}}
 			}

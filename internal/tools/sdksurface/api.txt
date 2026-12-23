@@ -193,6 +193,9 @@ const pkg/backup.ActionDroppedTOTPAttempts untyped string = "restore:drop-totp-a
 const pkg/backup.ActionEndedSessions untyped string = "restore:end-sessions"
 const pkg/backup.ActionEndedTOTPDisable untyped string = "restore:end-totp-disable"
 const pkg/backup.ActionEndedTOTPLocks untyped string = "restore:end-totp-locks"
+const pkg/backup.ActionKeptJoinTokenEnded untyped string = "restore:keep-join-token-ended"
+const pkg/backup.ActionKeptRunnerKey untyped string = "restore:keep-runner-key"
+const pkg/backup.ActionKeptRunnerRetired untyped string = "restore:keep-runner-retired"
 const pkg/backup.BaselineSchemaVersion untyped int = 168
 const pkg/backup.BlobsNotBackedText untyped string = "backup is incomplete: the data names "
 const pkg/backup.CodeBlobsNotBacked pkg/backup.RestoreErrorCode = "restore.blobs-missing"
@@ -364,6 +367,7 @@ const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "de
 const pkg/backup.WarnDevBackupWouldRemove pkg/backup.RestoreWarningCode = "dev-backup-would-remove"
 const pkg/backup.WarnMissingLiveBlobs pkg/backup.RestoreWarningCode = "missing-live-blobs"
 const pkg/backup.WarnProductionBackupIntoDev pkg/backup.RestoreWarningCode = "production-backup-into-dev"
+const pkg/backup.WarnRunnersActive pkg/backup.RestoreWarningCode = "restored-runners-active"
 const pkg/backup/blobguard.Backup pkg/backup/blobguard.Kind = "backup"
 const pkg/backup/blobguard.LeaseTTL time.Duration = 60000000000
 const pkg/backup/blobguard.Restore pkg/backup/blobguard.Kind = "restore"
@@ -3622,6 +3626,7 @@ func (pkg/backup.Record).RequireSucceeded() error
 func (pkg/backup.RestoreID).String() string
 func (pkg/backup.RestoreRecord).Warnings() []pkg/backup.RestoreWarning
 func (pkg/backup.RestoreState).String() string
+func (pkg/backup.RunnerChanges).Empty() bool
 func (pkg/backup.StagingArea).String() string
 func (pkg/backup/blobguard.WaitCounter).Count(err error)
 func (pkg/backup/blobguard.Work).String() string
@@ -6033,7 +6038,7 @@ type pkg/backup.DevApproverRemoval struct{Kind string "json:\"kind\""; Scope str
 type pkg/backup.DevRemoval struct{Subject string "json:\"subject\""; SubjectCut bool "json:\"subjectCut\""; Counts map[pkg/backup.DevRemovalClass]int64 "json:\"counts\""}
 type pkg/backup.DevRemovalClass string
 type pkg/backup.DevStripMode int
-type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
+type pkg/backup.DevStripReport struct{Principals []pkg/backup.DevRemoval "json:\"principals\""; OtherPrincipals int64 "json:\"otherPrincipals\""; OtherCounts map[pkg/backup.DevRemovalClass]int64 "json:\"otherCounts\""; Classes map[pkg/backup.DevRemovalClass]int64 "json:\"classes\""; Approvers []pkg/backup.DevApproverRemoval "json:\"approvers\""; Warnings []pkg/backup.RestoreWarningCode "json:\"warnings\""; PreBackupFound *pkg/backup.BlobFindings "json:\"preBackupFound,omitempty\""; NotHeld *pkg/backup.BlobFindings "json:\"notHeld,omitempty\""; Runners *pkg/backup.RunnerChanges "json:\"runners,omitempty\""; ErrorCode pkg/backup.RestoreErrorCode "json:\"errorCode,omitempty\""}
 type pkg/backup.DevStripper interface{StripDevStaged(ctx context.Context, mode pkg/backup.DevStripMode) (pkg/backup.DevStripReport, error)}
 type pkg/backup.Dialect string
 type pkg/backup.DroppedRunnerCredentials struct{HandoffTokens int64; JobSessions int64; Runners []string}
@@ -6047,7 +6052,7 @@ type pkg/backup.InstallationKeyPeeker interface{PeekPortableInstallationKey(ctx 
 type pkg/backup.IssuerKeysDropped struct{Namespace string; Keys int64}
 type pkg/backup.JobRow struct{ID string; Namespace string; NamespaceID string; UnitID string; State string; Wait string; Operation string; Key string; Body string; Seq int64; Phase int64; Version int64; CreatedMs int64; UpdatedMs int64; ChangedMs int64; Changes bool}
 type pkg/backup.JobRowChecker interface{CheckJobRow(row pkg/backup.JobRow) error}
-type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
+type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64; Runners pkg/backup.RunnerChanges}
 type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
@@ -6090,6 +6095,7 @@ type pkg/backup.RestoreStaging interface{ApplyRestoreArea(ctx context.Context, f
 type pkg/backup.RestoreState string
 type pkg/backup.RestoreWarning struct{Code pkg/backup.RestoreWarningCode; Text string}
 type pkg/backup.RestoreWarningCode string
+type pkg/backup.RunnerChanges struct{RetiredRunners int64 "json:\"retiredRunners\""; KeptRunnerKeys int64 "json:\"keptRunnerKeys\""; EndedJoinTokens int64 "json:\"endedJoinTokens\""; ActiveRunners int64 "json:\"activeRunners\""; OpenJoinTokens int64 "json:\"openJoinTokens\""}
 type pkg/backup.Service struct{}
 type pkg/backup.StageOptions struct{BackupKind pkg/installation.Kind; AllowDev bool; RestoreAt time.Time}
 type pkg/backup.StagingArea struct{Restore pkg/backup.RestoreID; Token int64}

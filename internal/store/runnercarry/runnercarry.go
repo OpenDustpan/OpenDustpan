@@ -91,7 +91,7 @@ type Plan struct {
 	Rekey []string
 	End   []End
 	// Changes holds one record for each write, for the audit log.
-	Changes []backup.RunnerChange
+	Changes []Change
 	Counts  backup.RunnerChanges
 }
 
@@ -157,5 +157,5 @@ func (p *Plan) end(t Token, e End, reason string) {
 }
 
 func (p *Plan) change(action, id, pool, reason string) {
-	p.Changes = append(p.Changes, backup.RunnerChange{Action: action, ID: id, Pool: pool, Reason: reason})
+	p.Changes = append(p.Changes, Change{Action: action, ID: id, Pool: pool, Reason: reason})
 }

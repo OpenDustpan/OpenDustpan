@@ -1,11 +1,5 @@
 package backup
 
-import (
-	"time"
-
-	"opendustpan.org/opendustpan/pkg/audit"
-)
-
 // The actions of the audit entries that a restore writes for the runners and
 // the join tokens of the backup that it does not bring back as the backup
 // holds them. The server acts on its own here. Each entry names one runner or
@@ -54,43 +48,4 @@ func (c RunnerChanges) Empty() bool {
 // valid reports whether no count is negative.
 func (c RunnerChanges) valid() bool {
 	return min(c.RetiredRunners, c.KeptRunnerKeys, c.EndedJoinTokens, c.ActiveRunners, c.OpenJoinTokens) >= 0
-}
-
-// RunnerChange is one runner or join token that a swap did not bring back as
-// the backup holds it.
-type RunnerChange struct {
-	// Action is one of the actions of this file.
-	Action string
-	// ID is the ID of the runner or of the join token, and Pool the ID of its
-	// pool.
-	ID, Pool string
-	// Reason says why the restore made the change.
-	Reason string
-}
-
-// Entry returns the audit entry of c for the swap of restore, at the time at,
-// in the scope @server. The ID restore is empty for a swap that no restore
-// operation started.
-func (c RunnerChange) Entry(restore RestoreID, at time.Time) audit.Entry {
-	name := "restore"
-	if restore != "" {
-		name += " " + restore.String()
-	}
-
-	entry := mfaRestoreEntry(at, c.Action, name+" "+c.text(), c.Reason)
-	entry.ObjectID = c.ID
-
-	return entry
-}
-
-// text returns the part of the object text of c after the name of the restore.
-func (c RunnerChange) text() string {
-	switch c.Action {
-	case ActionKeptRunnerRetired:
-		return "left runner " + c.ID + " of pool " + c.Pool + " retired"
-	case ActionKeptRunnerKey:
-		return "kept the newer key of runner " + c.ID + " of pool " + c.Pool
-	default:
-		return "left join token " + c.ID + " of pool " + c.Pool + " ended"
-	}
 }
