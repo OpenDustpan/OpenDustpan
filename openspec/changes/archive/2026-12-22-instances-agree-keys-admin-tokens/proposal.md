@@ -88,7 +88,7 @@ Considered and answered:
 
 - Must one key be the current key? No. Each start must know every recorded key. So no pointer exists that an old replica can move back, and a return to an earlier key needs no action: the key is in the record.
 - What if the public key of a recorded key is lost? The refusal and the API show it.
-- What if the operator does not want to know a recorded key again? Start with `--audit-checkpoints=false`, delete the row, and start with checkpoints on.
+- What if the operator does not want to know a recorded key again? Start with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`, delete the row, and start with the two settings and checkpoints on.
 - What does a token change at a position mean? A replacement. The old and the new token have the same subject.
 - Can an operator retire the first token and keep the second one? Yes: replace the first token with a new one and discard it. A shorter list moves the second token, and the start refuses it.
 - Is the stored verifier safe? See decision 4 of the design.

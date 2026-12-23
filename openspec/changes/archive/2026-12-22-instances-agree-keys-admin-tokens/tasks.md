@@ -29,3 +29,11 @@
 - [x] 5.4 Name the table and the ID of a damaged row, and prove the repair of the guide on both databases. Check: `TestAgreementRepair` in each store package, and `TestGuideHasTheRepairStatements` in `cmd/opendustpan`.
 - [x] 5.5 Write a warning for an earlier token and for a refusal with no audit store, and limit the keys of the error. Check: `TestCheckAgreementWarnsOfOlderToken`, `TestRefusedStartWithoutAuditStoreWarns` and `TestUnknownKeysErrorLimit`.
 - [x] 5.6 Prove the lock of PostgreSQL with a start that waits. Check: `TestAgreementLockOrdersSigningKeys` and `TestAgreementLockOrdersTokens`. Removal test: the same tests.
+
+## 6. Findings of the second security review
+
+- [x] 6.1 Compare before the first write of a start with `CompareStart`, and again in the last step. Check: `RunAgreement` on both stores, and `TestRefusedComparisonChangesNothing`, `TestStartRefusedByIssuerLeavesNoRecord` and `TestStartComparesTheSameTokensTwice` in `pkg/dustpan`. Removal test of both steps: the same tests. Denial entry: `TestRefusedComparisonChangesNothing` reads it.
+- [x] 6.2 Load the TLS files before the start steps. Check and removal test: `TestRunWithBadCertificateChangesNothing`.
+- [x] 6.3 Delete the salt before the tokens in the repair. Check and removal test: `TestAgreementRepair` in each store package runs a start between the statements, and `TestGuideHasTheRepairStatements` checks the order in the guide.
+- [x] 6.4 Refuse a verifier whose hash is not the base64 text of 32 bytes. Check and removal test: `TestVerifierHashHostile` and the hostile cases of `RunAgreement`.
+- [x] 6.5 Name the two key file settings in each text about a key that nobody must know again. Check: `TestAgreementDeleteKeyInUse`, and `TestBinaryAgreement` follows the steps of the guide with the real binary.

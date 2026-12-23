@@ -30,7 +30,7 @@ The installation SHALL keep a record of each public key that signs its audit che
 
 ### Requirement: A refused start leaves the record unchanged
 
-A start SHALL compare its signing key, its tokens and the salt of the tokens before it writes a part of the record. It SHALL compare and write them in one transaction. The comparison SHALL be the last step of the start, after each other step that can refuse.
+A start SHALL compare its signing key, its tokens and the salt of the tokens before it writes a part of the record. It SHALL compare and write them in one transaction. This comparison SHALL be the last step of the start, after each other step that can refuse. A start SHALL also compare them before its first write, and this first comparison SHALL write nothing. A start that the first comparison refuses SHALL write only its denied entry.
 
 #### Scenario: New key with a moved token
 - **WHEN** a server starts with a new signing key and with a token that is recorded for another position
@@ -39,6 +39,18 @@ A start SHALL compare its signing key, its tokens and the salt of the tokens bef
 #### Scenario: Refusal of another step
 - **WHEN** another step of the start refuses, for example because nobody could sign in
 - **THEN** the record does not change
+
+#### Scenario: Wrong tokens with a wrong issuer
+- **WHEN** a server starts with a token that is recorded for another position and with a wrong issuer of a sign-in provider
+- **THEN** the start fails, the issuer is not stored, and an instance with the correct issuer and tokens starts
+
+#### Scenario: Wrong tokens with the audit chain off
+- **WHEN** the audit chain is on and a server starts with a token that is recorded for another position and with `--audit-chain=off`
+- **THEN** the start fails, no chain change waits, and the installation is not in maintenance mode
+
+#### Scenario: Certificate that does not load
+- **WHEN** a server runs with a new signing key and a TLS file that it cannot load
+- **THEN** it stops before the start steps, and the record does not hold the new key
 
 ### Requirement: One bootstrap admin token has one subject
 
@@ -78,7 +90,7 @@ The verifier SHALL be a memory-hard hash with a random salt of the installation.
 
 ### Requirement: A start refuses a record that it cannot compare
 
-A start SHALL refuse when recorded tokens exist and their salt does not, and when the stored salt or cost is not the one of a recorded token. It SHALL refuse when a row of the record is damaged. The error SHALL name the table and, when the ID of the row passes its format check, the ID. The documentation SHALL hold the statements of the repair for each database.
+A start SHALL refuse when recorded tokens exist and their salt does not, and when the stored salt or cost is not the one of a recorded token. It SHALL refuse when a row of the record is damaged. A verifier whose last part is not the base64 text of 32 bytes with no padding is damaged. The error SHALL name the table and, when the ID of the row passes its format check, the ID. The documentation SHALL hold the statements of the repair for each database, with the salt before the tokens.
 
 #### Scenario: Lost salt
 - **WHEN** a person deletes the row of the salt and a server starts, in the recorded order or in another one
@@ -91,6 +103,10 @@ A start SHALL refuse when recorded tokens exist and their salt does not, and whe
 #### Scenario: Repair in the database
 - **WHEN** the operator runs the statements of the guide for the named row or for the whole record
 - **THEN** the next start passes
+
+#### Scenario: Start between the statements of a repair
+- **WHEN** a server starts after the statement that deletes the salt and before the statement that deletes the tokens
+- **THEN** the start fails and records no token
 
 ### Requirement: The record is visible and an administrator can correct it
 
@@ -110,7 +126,11 @@ The server SHALL answer the recorded keys and the recorded tokens through the AP
 
 #### Scenario: Delete of the key in use
 - **WHEN** a caller sends a `DELETE` for the key that the answering server signs with
-- **THEN** the answer is 409 with the code `agreement.key-in-use`, it names `--audit-checkpoints=false`, and the row stays
+- **THEN** the answer is 409 with the code `agreement.key-in-use`, it names `--audit-checkpoints=false` and the two key file settings that must be unset, and the row stays
+
+#### Scenario: Forget a key
+- **WHEN** the operator starts each server with checkpoints off and without the two key file settings, deletes the key, and starts each server with another key and checkpoints on
+- **THEN** each start passes, and the record holds the other key only
 
 #### Scenario: Refused start in the audit log
 - **WHEN** a start is refused
