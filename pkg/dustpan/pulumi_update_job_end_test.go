@@ -21,6 +21,15 @@ const endPool = "rpl-default"
 func (e gateEnv) storeJobClaim(t *testing.T, unit identity.Object) {
 	t.Helper()
 
+	e.storeJob(t, "job-1", unit)
+	e.claimJob(t)
+}
+
+// storeJob stores the job id on unit in the SQL store, dispatched. No runner
+// has a claim on its phase.
+func (e gateEnv) storeJob(t *testing.T, id job.ID, unit identity.Object) {
+	t.Helper()
+
 	var (
 		j     job.Job
 		plan  job.Phase
@@ -31,7 +40,7 @@ func (e gateEnv) storeJobClaim(t *testing.T, unit identity.Object) {
 	plan.Kind, apply.Kind = job.PhasePlan, job.PhaseApply
 	step.Name, step.Role, step.Phase, step.Args = "up", job.RoleTool, job.PhaseApply, []string{"pulumi", "up"}
 
-	j.ID, j.State, j.Source, j.StartedBy = "job-1", job.StateQueued, job.SourceAPI, "alice"
+	j.ID, j.State, j.Source, j.StartedBy = id, job.StateQueued, job.SourceAPI, "alice"
 	j.Phases = []job.Phase{plan, apply}
 	j.Spec.Unit, j.Spec.Operation, j.Spec.Executor = unit, job.OperationApply, job.ExecutorRunner
 	j.Spec.Steps, j.Spec.Pool, j.Spec.Profile = []job.Step{step}, endPool, "prf-default"
@@ -45,14 +54,20 @@ func (e gateEnv) storeJobClaim(t *testing.T, unit identity.Object) {
 		Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(endPool), Version: 1, Input: nil,
 	}
 	if _, _, err := e.f.store.Jobs().Create(t.Context(), j, start, n.Fence(), nil); err != nil {
-		t.Fatalf("store job-1: %v", err)
+		t.Fatalf("store %s: %v", id, err)
 	}
-
-	e.claimJob(t)
 }
 
 // claimJob claims the operation of job-1 in the SQL store.
 func (e gateEnv) claimJob(t *testing.T) {
+	t.Helper()
+
+	*e.claim = e.claimNext(t)
+}
+
+// claimNext claims the operation of the oldest dispatched phase in the SQL store
+// for an hour.
+func (e gateEnv) claimNext(t *testing.T) durable.Claim {
 	t.Helper()
 
 	op, err := e.f.store.DurableOperationsPort().Claim(t.Context(), durable.ClaimRequest{
@@ -60,10 +75,10 @@ func (e gateEnv) claimJob(t *testing.T) {
 		TakeCanceled: false,
 	})
 	if err != nil {
-		t.Fatalf("claim the phase of job-1: %v", err)
+		t.Fatalf("claim a phase: %v", err)
 	}
 
-	*e.claim = op.Claim
+	return op.Claim
 }
 
 // releaseJob ends the claim of job-1 in the SQL store.
