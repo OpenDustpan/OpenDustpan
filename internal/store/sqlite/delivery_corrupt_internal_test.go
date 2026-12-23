@@ -1,19 +1,30 @@
 package sqlite
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
 func TestFollowsDeliveryCorrupt(t *testing.T) {
 	t.Parallel()
 	s := openInternalTemplated(t)
+	terminalFixture(t, s, refuseCorruptDelivery).CheckCorruption(t)
+}
+
+type terminalWrite func(context.Context, *db.Queries, namespace.Fence, db.FollowsDelivery, int64) error
+
+func terminalFixture(t *testing.T, s *Store, end terminalWrite) storetest.DeliveryTerminal {
+	t.Helper()
 	ctx := t.Context()
 	fixture := dueFixture(t, s)
-	test := storetest.CorruptDelivery{
+	return storetest.DeliveryTerminal{
 		DeliveryDue: fixture, Audit: s,
 		Count: func(sql string, args ...any) int {
 			t.Helper()
@@ -23,10 +34,10 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 			}
 			return n
 		},
-		Refuse: func(lock, fence namespace.Fence, old *storetest.DueRow, now int64) error {
+		End: func(lock, fence namespace.Fence, old *storetest.DueRow, now int64) error {
 			return s.inFencedTx(ctx, lock, func(q *db.Queries) error {
 				if old != nil {
-					return refuseCorruptDelivery(ctx, q, fence, db.FollowsDelivery(*old), now)
+					return end(ctx, q, fence, db.FollowsDelivery(*old), now)
 				}
 				ns, err := q.GetNamespaceID(ctx, fence.Namespace.String())
 				if err != nil {
@@ -36,7 +47,7 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return refuseCorruptDelivery(ctx, q, fence, row, now)
+				return end(ctx, q, fence, row, now)
 			})
 		},
 		FailUpdate: func() func() {
@@ -50,5 +61,43 @@ func TestFollowsDeliveryCorrupt(t *testing.T) {
 			return func() { fixture.Seed("DROP TRIGGER canary") }
 		},
 	}
-	test.Check(t)
+}
+
+func TestFollowsDeliveryDueExpiry(t *testing.T) {
+	t.Parallel()
+	s := openInternalTemplated(t)
+	terminalFixture(t, s, expireDueFixture).CheckDueExpiry(t)
+}
+
+// expireDueFixture tests the statement and fallback audit in the same
+// transaction. Production Claim must validate the candidate before deciding
+// to expire it and resolve the actor and configurer under the lock.
+func expireDueFixture(
+	ctx context.Context,
+	q *db.Queries,
+	fence namespace.Fence,
+	row db.FollowsDelivery,
+	now int64,
+) error {
+	if row.Outcome != "pending" {
+		return trigger.ErrNotFound
+	}
+	reason, err := q.ExpireDueFollowsDelivery(ctx, db.ExpireDueFollowsDeliveryParams{
+		Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion, NowMs: now,
+		NamespaceID: row.NamespaceID, TriggerID: row.TriggerID, VersionID: row.VersionID,
+		SourceUnitID: row.SourceUnitID, TargetUnitID: row.TargetUnitID, RunAsID: row.RunAsID,
+		PublishedAtMs: row.PublishedAtMs, AttemptCount: row.AttemptCount, ClaimID: row.ClaimID,
+		NextAttemptMs: row.NextAttemptMs, Reason: row.Reason, LimitName: row.LimitName, LimitValue: row.LimitValue,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return trigger.ErrNotFound
+	}
+	if err != nil {
+		return namespace.ErrUnavailable
+	}
+	entry := storetest.UnresolvedExpiry(fence.Namespace, now, reason)
+	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+		return namespace.ErrUnavailable
+	}
+	return nil
 }

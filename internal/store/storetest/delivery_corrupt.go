@@ -12,12 +12,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
-// CorruptDelivery exercises the terminal write after classification. An
+// DeliveryTerminal exercises the terminal write after classification. An
 // optional replacement tests the write alone with a stale snapshot.
-type CorruptDelivery struct {
+type DeliveryTerminal struct {
 	DeliveryDue
 
-	Refuse     func(namespace.Fence, namespace.Fence, *DueRow, int64) error
+	End        func(namespace.Fence, namespace.Fence, *DueRow, int64) error
 	Audit      audit.Store
 	Count      func(string, ...any) int
 	FailUpdate func() func()
@@ -49,9 +49,9 @@ func corruptCandidate() DueRow {
 	}
 }
 
-// Check verifies a refusal in the transaction that locked the bad row.
+// CheckCorruption verifies a refusal in the transaction that locked the bad row.
 // No trigger, unit, principal or job exists in this fixture.
-func (f CorruptDelivery) Check(t *testing.T) {
+func (f DeliveryTerminal) CheckCorruption(t *testing.T) {
 	t.Helper()
 	before := f.Count("SELECT count(*) FROM audit_entries")
 	f.Seed(`INSERT INTO namespaces(name,id,primary_installation,failover_version,created_at_ms)
@@ -72,38 +72,38 @@ func (f CorruptDelivery) Check(t *testing.T) {
 	ended.Outcome = expiredCandidate
 	f.insert(ended)
 	ended.Outcome = deliveryPending
-	if err := f.Refuse(fence, fence, &ended, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+	if err := f.End(fence, fence, &ended, DueNow); !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatal("already ended row changed")
 	}
 	f.rejectStale(t, fence, bad)
 	f.rollback(t, fence, bad, before)
-	if err := f.Refuse(fence, fence, nil, DueNow); err != nil {
+	if err := f.End(fence, fence, nil, DueNow); err != nil {
 		t.Fatalf("refuse selected delivery: %v", err)
 	}
 	f.want(t, next)
 	f.want(t, foreign)
-	if err := f.Refuse(fence, fence, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+	if err := f.End(fence, fence, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatal("replayed refusal did not lose the row")
 	}
 	f.want(t, next)
 	f.checkTerminal(t, bad)
-	f.checkAudit(t, before)
+	f.checkAudit(t, before, corruptReason)
 }
 
-func (f CorruptDelivery) rejectStale(t *testing.T, fence namespace.Fence, bad DueRow) {
+func (f DeliveryTerminal) rejectStale(t *testing.T, fence namespace.Fence, bad DueRow) {
 	t.Helper()
 	stale := fence
 	stale.FailoverVersion++
-	if err := f.Refuse(stale, stale, nil, DueNow); !errors.Is(err, namespace.ErrFenced) {
-		t.Fatal("a stale fence did not stop the refusal")
+	if err := f.End(stale, stale, nil, DueNow); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatal("a stale fence did not stop the terminal write")
 	}
 	// Supply a different namespace or version after taking the correct lock.
 	other := fence
 	other.Namespace = "remote-team"
-	if err := f.Refuse(fence, other, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+	if err := f.End(fence, other, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatal("different fence namespace reached the write")
 	}
-	if err := f.Refuse(fence, stale, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+	if err := f.End(fence, stale, &bad, DueNow); !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatal("stale fence version reached the write")
 	}
 	cases := []struct {
@@ -125,33 +125,33 @@ func (f CorruptDelivery) rejectStale(t *testing.T, fence namespace.Fence, bad Du
 	for _, tc := range cases {
 		old := bad
 		tc.change(&old)
-		if err := f.Refuse(fence, fence, &old, DueNow); !errors.Is(err, trigger.ErrNotFound) {
+		if err := f.End(fence, fence, &old, DueNow); !errors.Is(err, trigger.ErrNotFound) {
 			t.Fatalf("stale %s did not lose the row", tc.name)
 		}
 	}
-	if err := f.Refuse(fence, fence, &bad, bad.NextAttemptMs-1); !errors.Is(err, trigger.ErrNotFound) {
+	if err := f.End(fence, fence, &bad, bad.NextAttemptMs-1); !errors.Is(err, trigger.ErrNotFound) {
 		t.Fatal("not yet due")
 	}
 	f.want(t, bad)
 }
 
-func (f CorruptDelivery) rollback(t *testing.T, fence namespace.Fence, bad DueRow, before int) {
+func (f DeliveryTerminal) rollback(t *testing.T, fence namespace.Fence, bad DueRow, before int) {
 	t.Helper()
 	for _, inject := range []func() func(){f.FailUpdate, f.FailAudit} {
 		restore := inject()
-		err := f.Refuse(fence, fence, nil, DueNow)
+		err := f.End(fence, fence, nil, DueNow)
 		restore()
 		if !errors.Is(err, namespace.ErrUnavailable) || strings.Contains(err.Error(), "canary") {
 			t.Fatal("expected a sanitized write failure")
 		}
 		f.want(t, bad)
 		if n := f.Count("SELECT count(*) FROM audit_entries"); n != before {
-			t.Fatal("failed refusal left an audit entry")
+			t.Fatal("failed terminal write left an audit entry")
 		}
 	}
 }
 
-func (f CorruptDelivery) checkTerminal(t *testing.T, r DueRow) {
+func (f DeliveryTerminal) checkTerminal(t *testing.T, r DueRow) {
 	t.Helper()
 	if f.Count(matchDelivery, r.NamespaceID, r.TriggerID, r.SourceUnitID, r.VersionID, r.TargetUnitID, r.RunAsID,
 		"refused", corruptReason, "", 0, "", "", "", r.PublishedAtMs, DueNow, r.AttemptCount, 0, "", 0, 0) != 1 {
@@ -159,7 +159,7 @@ func (f CorruptDelivery) checkTerminal(t *testing.T, r DueRow) {
 	}
 }
 
-func (f CorruptDelivery) checkAudit(t *testing.T, before int) {
+func (f DeliveryTerminal) checkAudit(t *testing.T, before int, reason string) {
 	t.Helper()
 	events, err := f.Audit.List(t.Context(), corruptScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
 	if err != nil || events.More || len(events.Entries) != 1 ||
@@ -179,7 +179,7 @@ func (f CorruptDelivery) checkAudit(t *testing.T, before int) {
 	want.Kind = audit.KindChange
 	want.Channel = audit.ChannelAPI
 	want.Outcome = audit.OutcomeDenied
-	want.Reason = corruptReason
+	want.Reason = reason
 	want.FenceVersion = 1
 	want.Sequence = 1
 	want.Hash = got.Hash
