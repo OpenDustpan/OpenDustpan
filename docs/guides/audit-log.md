@@ -110,8 +110,10 @@ An entry holds these fields:
   `escaped-user-agent:` gets the same form. The server cuts a long escaped
   value at the 512 byte limit, so the cut text may not be a complete quoted
   string. The other `Where` field is
-  `channel` (`api` or `console`, as the client
-  declares it in the `Dustpan-Channel` header). Unknown values are `api`.
+  `channel`. A request that a console session signed in has the channel
+  `console`, also when the client declares another one. Each other request has
+  the channel that the client declares in the `Dustpan-Channel` header (`api`
+  or `console`). Unknown values are `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
   its own: `startup` and `config-file` (see "Settings entries").
