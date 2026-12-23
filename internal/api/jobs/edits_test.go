@@ -307,3 +307,19 @@ func TestEditRefusalOfAnotherNamespace(t *testing.T) {
 		t.Errorf("entries = %+v", entries.entries)
 	}
 }
+
+// TestEditRefusalRecordedOnce gives a refusal of the Git host whose entry the
+// service already wrote. The handler keeps the answer and writes no second entry.
+func TestEditRefusalRecordedOnce(t *testing.T) {
+	t.Parallel()
+
+	starter := editStarter(t, job.SourceAPI)
+	starter.err = &job.DenialRecordedError{Err: forge.ErrAuth}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+
+	rec := post(t, newStartHandler(t, newAuthorizer(writesBack()...), newFakeJobs(), starter, entries), testToken,
+		editStart(goodEdit, ""))
+	if rec.Code != http.StatusConflict || len(entries.entries) != 0 {
+		t.Errorf("status = %d, entries = %+v, want 409 and no entry", rec.Code, entries.entries)
+	}
+}
