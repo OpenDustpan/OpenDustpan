@@ -87,6 +87,16 @@ func (f DeliveryDue) CheckClaimWrite(t *testing.T, tx ClaimTx) {
 
 func (f DeliveryDue) commitClaim(t *testing.T, tx ClaimTx, r DueRow, next int64) {
 	t.Helper()
+	r = applyClaim(t, tx, r, next)
+	f.absent(t, r)
+	got, err := f.Select(r.NamespaceID, next)
+	if err != nil || got != r {
+		t.Fatalf("claimed row = %+v, %v, want %+v", got, err, r)
+	}
+}
+
+func applyClaim(t *testing.T, tx ClaimTx, r DueRow, next int64) DueRow {
+	t.Helper()
 	id := "claim-" + r.VersionID
 	err := tx(func(got DueRow, write ClaimWrite) error {
 		if got != r {
@@ -106,15 +116,11 @@ func (f DeliveryDue) commitClaim(t *testing.T, tx ClaimTx, r DueRow, next int64)
 	r.ClaimID = id
 	r.AttemptCount++
 	r.NextAttemptMs = next
-	f.absent(t, r)
-	got, err := f.Select(r.NamespaceID, next)
-	if err != nil || got != r {
-		t.Fatalf("claimed row = %+v, %v, want %+v", got, err, r)
-	}
+	return r
 }
 
-func checkClaimConditions(t *testing.T, r DueRow, write ClaimWrite) {
-	t.Helper()
+// A claim and a wait compare the same fields before changing a pending row.
+func staleDeliveryRows(r DueRow, check func(string, DueRow)) {
 	const other = "other"
 	cases := []struct {
 		name   string
@@ -135,8 +141,15 @@ func checkClaimConditions(t *testing.T, r DueRow, write ClaimWrite) {
 	for _, tc := range cases {
 		old := r
 		tc.change(&old)
-		write.take(t, old, tc.name, 0)
+		check(tc.name, old)
 	}
+}
+
+func checkClaimConditions(t *testing.T, r DueRow, write ClaimWrite) {
+	t.Helper()
+	staleDeliveryRows(r, func(name string, old DueRow) {
+		write.take(t, old, name, 0)
+	})
 
 	for _, tc := range []struct {
 		name string
