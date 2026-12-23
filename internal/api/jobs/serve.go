@@ -81,7 +81,7 @@ type executionResponse struct {
 type originResponse struct {
 	Source string `json:"source"`
 	// ProfileID, Revision and Digest name the block of a profile.
-	ProfileID string `json:"profileId,omitempty"`
+	ProfileID string `json:"profileId,omitempty"` //nolint:tagliatelle // The description of the API demands camelCase: profileId.
 	Revision  int    `json:"revision,omitempty"`
 	Digest    string `json:"digest,omitempty"`
 }

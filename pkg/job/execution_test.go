@@ -96,3 +96,26 @@ func TestZeroExecutionIsTheDefault(t *testing.T) {
 		t.Errorf("execution = %+v, want the defaults of the tool", e)
 	}
 }
+
+// TestWithExecutionReplaces gives a spec the zero evidence after a block. The spec keeps
+// nothing of the block.
+func TestWithExecutionReplaces(t *testing.T) {
+	t.Parallel()
+
+	origin := job.ProfileOrigin("prf-1", 1, "sha256:"+strings.Repeat("ab", 32))
+
+	e, err := job.NewExecution(origin, map[job.PhaseKind]time.Duration{job.PhasePlan: time.Hour}, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var s job.Spec
+
+	s = s.WithExecution(e)
+	s = s.WithExecution(job.Execution{})
+
+	x := s.Execution()
+	if x.StepsOrigin() != job.DefaultOrigin() || len(x.Timeouts()) != 0 {
+		t.Errorf("evidence = %+v, want the defaults", x)
+	}
+}

@@ -801,8 +801,10 @@ func (r *phaseRun) isLogStateStopped() bool {
 
 // runSteps runs each step in order and returns the outcome of the phase.
 func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
-	// The limit counts from here. A launcher that starts again cannot give the phase a new
-	// limit: the server takes the handoff token one time, so it opens no second session.
+	// The limit counts from here, for this claim of the phase. A launcher that starts again
+	// cannot give the claim a new limit: the server takes the handoff token one time, so it
+	// opens no second session. A later claim after a lost one runs each step again, and it
+	// has a limit of its own.
 	limit := r.sess.Assignment.TimeLimit.Std()
 	if limit > 0 {
 		r.phaseEnd = time.Now().Add(limit)
