@@ -33,8 +33,11 @@ The user path:
 - A phase that changes nothing works as before.
 
 Out of scope: what the server does with a result after the lease. The change
-`operation-lifecycle` has it. Until that part is on main, the server answers `claim-lost`, and
-the launcher stops at once.
+`operation-lifecycle` has it. Until that part is on main, the server ignores `leaseLost`. It answers
+`claim-lost` after the end of the lease, and the launcher stops at once. The launcher ends the lease 5
+seconds before the server. In these seconds, the server can still take the result as a normal
+finish, so the phase fails with the reason of the killed step. Without the result, the phase fails too, a
+little later. In both cases the apply claim of the job ends.
 
 ## ADR check
 

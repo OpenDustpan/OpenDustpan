@@ -2,8 +2,8 @@
 
 ### Requirement: Report a result after the loss of the claim
 When the launcher lost its claim after a step that changes resources began, it SHALL send the
-finish of the phase with `leaseLost`, and no other call of the session. It SHALL first end each
-step. A phase in which no such step began SHALL send nothing.
+finish of the phase with `leaseLost`, and no other call of the session. It SHALL first kill each
+step. It SHALL send nothing when the server already took the finish. A phase in which no such step began SHALL send nothing.
 
 #### Scenario: Killed apply
 - **WHEN** the server does not answer until the lease ends while an apply runs
@@ -16,6 +16,10 @@ step. A phase in which no such step began SHALL send nothing.
 #### Scenario: Apply that ended before the loss
 - **WHEN** each step ended with success and the lease ends before the server answers the finish
 - **THEN** the launcher sends `succeeded: true` with `leaseLost: true`
+
+#### Scenario: Claim that ends after the finish
+- **WHEN** the server took the finish, and a renewal gets `claim-lost` before the answer arrives
+- **THEN** the launcher sends no second finish and ends with the exit code 0
 
 #### Scenario: Plan phase
 - **WHEN** the claim of a phase is lost and no step that changes resources began
@@ -40,7 +44,7 @@ call goes out.
 
 ### Requirement: Finish of a change while the claim is live
 When a step that changes resources began and the finish gets no answer, the launcher SHALL try again
-while it holds the claim.
+while it holds the claim, for at most 15 minutes.
 
 #### Scenario: Server that is away at the finish
 - **WHEN** the server does not answer the finish for one minute and the claim is still live

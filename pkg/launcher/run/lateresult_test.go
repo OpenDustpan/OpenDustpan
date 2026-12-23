@@ -25,6 +25,8 @@ type lostNet struct {
 	normal  int
 	late    []protocol.Finish
 	other   []string
+	// slow counts the late results with no limit of 30 seconds.
+	slow int
 }
 
 // Do implements session.Transport.
@@ -58,6 +60,10 @@ func (n *lostNet) Do(ctx context.Context, req *session.Request) (*session.Respon
 		}
 
 		return nil, errNoServer
+	}
+
+	if end, ok := ctx.Deadline(); !ok || time.Until(end) > 30*time.Second {
+		n.slow++
 	}
 
 	n.late = append(n.late, f)
@@ -114,7 +120,15 @@ func lostConfig(
 
 	f := newFake(steps...)
 	n := &lostNet{
-		fakeServer: f, mu: sync.Mutex{}, now: 0, down: false, answers: answers, normal: 0, late: nil, other: nil,
+		fakeServer: f,
+		mu:         sync.Mutex{},
+		now:        0,
+		down:       false,
+		answers:    answers,
+		normal:     0,
+		late:       nil,
+		other:      nil,
+		slow:       0,
 	}
 
 	cfg := config(t, f)
@@ -209,6 +223,10 @@ func TestLateResult(t *testing.T) {
 				t.Errorf("late results = %+v, want one %+v", n.late, want)
 			}
 
+			if n.slow != 0 {
+				t.Error("a late result can wait for more than 30 seconds")
+			}
+
 			if len(n.other) != 0 {
 				t.Errorf("calls after the loss = %q, want only the result", n.other)
 			}
@@ -231,6 +249,7 @@ func TestLateResultTries(t *testing.T) {
 		{"no answer, then taken", []*session.Response{nil, nil, taken}, 3},
 		{"busy, then taken", []*session.Response{refusal(503, protocol.ErrorUnavailable), taken}, 2},
 		{"failed proxy, then taken", []*session.Response{refusal(502, ""), taken}, 2},
+		{"failed server, then taken", []*session.Response{refusal(500, "internal"), taken}, 2},
 		{"claim lost", []*session.Response{lost, taken}, 1},
 		{"refused", []*session.Response{refusal(400, protocol.ErrorInvalid), taken}, 1},
 	} {
@@ -376,4 +395,157 @@ func (a *awayAtFinish) Do(ctx context.Context, req *session.Request) (*session.R
 	}
 
 	return a.fakeServer.Do(ctx, req)
+}
+
+// TestNoLateResultAfterATakenFinish checks that a claim that ends while the answer
+// to the finish is on its way sends no second result: the server has the first.
+func TestNoLateResultAfterATakenFinish(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(changing(step("apply", "true")))
+	cfg := config(t, f)
+	slow := &slowAnswer{fakeServer: f, mu: sync.Mutex{}, finishes: 0}
+	cfg.RenewEvery = 20 * time.Millisecond
+	cfg.Client.Transport = slow
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if slow.finishes != 1 || f.finish == nil || f.finish.LeaseLost {
+		t.Errorf("finishes = %d, last %+v, want one with no lost lease", slow.finishes, f.finish)
+	}
+}
+
+// slowAnswer takes the finish, and answers it only after a renewal told the
+// launcher that the claim ended.
+type slowAnswer struct {
+	*fakeServer
+
+	mu       sync.Mutex
+	finishes int
+}
+
+// Do implements session.Transport.
+func (s *slowAnswer) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	s.mu.Lock()
+	if req.Path == protocol.PathSessionFinish {
+		s.finishes++
+	}
+
+	finishes := s.finishes
+	s.mu.Unlock()
+
+	if req.Path == protocol.PathSessionRenew && finishes > 0 {
+		return refusal(409, protocol.ErrorClaimLost), nil
+	}
+
+	resp, err := s.fakeServer.Do(ctx, req)
+
+	if req.Path == protocol.PathSessionFinish && finishes == 1 {
+		<-ctx.Done()
+	}
+
+	return resp, err
+}
+
+// TestLateResultOfALostBegin checks that a step counts as begun when the answer
+// to its begin got lost: the server can have the record.
+func TestLateResultOfALostBegin(t *testing.T) {
+	t.Parallel()
+
+	cfg, n := lostConfig(t, "none", []*session.Response{noBody()}, changing(step("apply", "true")))
+	cfg.Client.Transport = &cutAtBegin{lostNet: n}
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+
+	want := protocol.Finish{
+		Succeeded: false, Message: "step apply did not run: the claim is lost", LeaseLost: true,
+	}
+	if len(n.late) != 1 || n.late[0] != want {
+		t.Errorf("late results = %+v, want one %+v", n.late, want)
+	}
+}
+
+// cutAtBegin cuts the network before the answer to the begin of a step.
+type cutAtBegin struct {
+	*lostNet
+}
+
+// Do implements session.Transport.
+func (c *cutAtBegin) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := c.lostNet.Do(ctx, req)
+
+	if strings.HasSuffix(req.Path, "/begin") {
+		c.cut()
+		c.expire()
+
+		return nil, errNoServer
+	}
+
+	return resp, err
+}
+
+// TestLateResultWaitsForTheRenewal checks that the result goes out only after the
+// last renewal ended, also when that call does not stop at once.
+func TestLateResultWaitsForTheRenewal(t *testing.T) {
+	t.Parallel()
+
+	cfg, n := lostConfig(t, "none", []*session.Response{noBody()}, changing(selfStep(t, "apply", "spawn-wait")))
+	held := &heldRenewal{lostNet: n, begun: make(chan struct{}), renewals: 0, running: false, early: false}
+	cfg.RenewEvery = 20 * time.Millisecond
+	cfg.Client.Transport = held
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+
+	if len(n.late) != 1 || held.early {
+		t.Errorf("late results = %d, during a renewal = %t, want one after it", len(n.late), held.early)
+	}
+}
+
+// heldRenewal loses the claim during the second renewal, which ends some time
+// after its context.
+type heldRenewal struct {
+	*lostNet
+
+	begun    chan struct{}
+	renewals int
+	running  bool
+	early    bool
+}
+
+// Do implements session.Transport.
+func (h *heldRenewal) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	switch {
+	case req.Path == protocol.PathSessionRenew && h.second():
+		<-h.begun
+		h.cut()
+		h.expire()
+		<-ctx.Done()
+		<-time.After(200 * time.Millisecond)
+
+		h.mu.Lock()
+		h.running = false
+		h.mu.Unlock()
+
+		return nil, errNoServer
+	case req.Path == protocol.PathSessionFinish:
+		h.mu.Lock()
+		h.early = h.early || h.running
+		h.mu.Unlock()
+	case strings.HasSuffix(req.Path, "/begin"):
+		defer close(h.begun)
+	default:
+	}
+
+	return h.lostNet.Do(ctx, req)
+}
+
+// second counts a renewal, and reports whether it is the second one.
+func (h *heldRenewal) second() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.renewals++
+	h.running = h.renewals > 1
+
+	return h.running
 }

@@ -230,6 +230,9 @@ The launcher sends the kill signal each second until the step ends. It also stop
 each call that still waits for the server.
 On Linux, the time that the machine was suspended counts too.
 
+If your server is not available for longer, for example during an upgrade, set a
+longer `lease` on the runner pool. The longest lease is 10 minutes.
+
 #### The result after the lease
 
 When a step that changes resources began, the launcher still reports the result of the phase after
@@ -239,14 +242,11 @@ only `POST /runner/v1/session/finish`, with `leaseLost: true`. It tries for 15 m
 the launcher says `the server took the result of the phase` or `the server did not take the result of
 the phase`. The exit code is 69 in both cases.
 
-The result is a success only when each step ended before the claim was lost. A step that the
+The result is a success only when each step ended with success. A step that the
 launcher killed makes the result a failure, also with `allowFailure`.
 
 While the claim is live, the launcher sends the normal finish of such a phase again until the server
 answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.
-
-If your server is not available for longer, for example during an upgrade, set a
-longer `lease` on the runner pool. The longest lease is 10 minutes.
 
 ## Exit codes
 

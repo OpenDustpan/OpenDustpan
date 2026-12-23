@@ -1,7 +1,7 @@
 ## 1. Launcher
 
-- [x] 1.1 SECURITY. The late result: when, what and how. `TestLateResult`, `TestNoLateResultWithoutAChange`, `TestLateFinishOfAnEarlierLauncher`, `TestLateFinishOfABadState` and `TestLateFinishAfterASandboxFailure` pass. With the mark of the lost claim at the end of a step removed, "a killed step that may fail" fails.
-- [x] 1.2 The tries and their limits. `TestLateResultTries`, `TestLateResultEnds` and `TestLateResultAtAStop` pass. With the limit removed, `TestLateResultEnds` fails.
+- [x] 1.1 SECURITY. The late result: when, what and how. `TestLateResult`, `TestNoLateResultWithoutAChange`, `TestLateFinishOfAnEarlierLauncher`, `TestLateFinishOfABadState` and `TestLateFinishAfterASandboxFailure` pass. `TestNoLateResultAfterATakenFinish`, `TestLateResultOfALostBegin`, `TestLateResultWaitsForTheRenewal` and `TestLateResultWhenTheFirstRenewalIsRefused` pass. With each guard removed, one of these tests fails.
+- [x] 1.2 The tries and their limits. `TestLateResultTries`, `TestLateResultEnds` and `TestLateResultAtAStop` pass. `TestLateResultWithABadClock` and `TestLateWait` pass. With a limit removed, one of them fails.
 - [x] 1.3 The normal finish goes on while the claim is live. `TestTheFinishGoesOnWhileTheClaimIsLive` passes.
 
 ## 2. Docs

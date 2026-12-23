@@ -32,7 +32,8 @@ const (
 // the change was complete. The report never gives the claim back. It says that
 // the launcher lost the lease, so that the server keeps the lock.
 //
-// The caller ended each step. No other call of the session goes out.
+// The caller ended each step, or could not end it after the kill signal: such a
+// step gives a failure. No other call of the session goes out.
 func (r *phaseRun) endLost(ctx context.Context) launcher.ExitCode {
 	if !r.changeBegan() {
 		r.log.WarnContext(ctx, "the claim is lost: the launcher reports nothing more")
@@ -130,12 +131,9 @@ func logReason(st *StepState) bool {
 // keepTrying sends f until the server answers, for at most lateResultFor. An
 // answer ends the tries, also a refusal, but not an error of the server. A stop
 // signal ends the waits: the launcher then tries one last time. The end of ctx
-// ends the tries.
+// ends the tries. With a clock that it cannot read, it tries one time.
 func (r *phaseRun) keepTrying(ctx context.Context, f protocol.Finish) error {
-	began, err := r.clock()
-	if err != nil {
-		return err
-	}
+	began, beganErr := r.clock()
 
 	waits, end := r.untilStop(ctx)
 	defer end()
@@ -146,21 +144,34 @@ func (r *phaseRun) keepTrying(ctx context.Context, f protocol.Finish) error {
 	}
 
 	for {
-		err = r.tryFinish(ctx, f)
+		err := r.tryFinish(ctx, f)
 		if !lateRetry(err) || waits.Err() != nil {
 			return err
 		}
 
 		now, clockErr := r.clock()
-		if clockErr != nil || now-began+wait >= lateResultFor {
-			return errors.Join(err, clockErr)
+		pause := lateWait(err, wait)
+
+		if beganErr != nil || clockErr != nil || now-began+pause >= lateResultFor {
+			return errors.Join(err, beganErr, clockErr)
 		}
 
-		r.sleep(waits, wait)
+		r.sleep(waits, pause)
 
 		wait *= 2
 		wait = min(wait, lateResultPause)
 	}
+}
+
+// lateWait returns the wait after a call that ended with err. A Retry-After of
+// the answer that is longer than wait raises it, up to lateResultPause.
+func lateWait(err error, wait time.Duration) time.Duration {
+	var answer *session.Error
+	if errors.As(err, &answer) && answer.RetryAfter > wait {
+		return min(answer.RetryAfter, lateResultPause)
+	}
+
+	return wait
 }
 
 // lateRetry reports whether a call that ended with err can succeed later: it got

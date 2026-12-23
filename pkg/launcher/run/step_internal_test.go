@@ -52,6 +52,7 @@ func newGuardTransport() *guardTransport {
 	return &guardTransport{
 		mu: sync.Mutex{}, assignment: assignmentOf("", ""), begin: nil, log: nil,
 		logs: map[string]map[int][]byte{}, endsOf: map[string]protocol.StepEnd{}, begins: 0, ends: 0,
+		lost: false, away: false, finishes: nil,
 	}
 }
 
@@ -113,6 +114,11 @@ type guardTransport struct {
 	endsOf map[string]protocol.StepEnd
 	begins int
 	ends   int
+	// lost makes each renewal answer that the claim is lost.
+	lost bool
+	// away gives each finish no answer.
+	away     bool
+	finishes []protocol.Finish
 }
 
 // Do answers one session call.
@@ -125,6 +131,19 @@ func (t *guardTransport) Do(_ context.Context, req *session.Request) (*session.R
 		return t.openAnswer()
 	case req.Path == protocol.PathSessionRenew:
 		return t.renewAnswer()
+	case req.Path == protocol.PathSessionFinish:
+		var f protocol.Finish
+		if err := json.Unmarshal(req.Body, &f); err != nil {
+			return nil, fmt.Errorf("decode the finish: %w", err)
+		}
+
+		t.finishes = append(t.finishes, f)
+
+		if t.away {
+			return nil, os.ErrDeadlineExceeded
+		}
+
+		return noContent(), nil
 	case strings.HasSuffix(req.Path, "/begin"):
 		return t.beginAnswer()
 	case strings.HasSuffix(req.Path, "/end"):
@@ -151,6 +170,12 @@ func (t *guardTransport) openAnswer() (*session.Response, error) {
 
 // renewAnswer answers the renewal.
 func (t *guardTransport) renewAnswer() (*session.Response, error) {
+	if t.lost {
+		return &session.Response{
+			Status: 409, Body: []byte(`{"code":"` + protocol.ErrorClaimLost + `","message":"lost"}`), RetryAfter: 0,
+		}, nil
+	}
+
 	body, err := json.Marshal(
 		protocol.RenewResponse{
 			ExpiresAt:   guardClock(),
@@ -355,7 +380,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		renewSent:       time.Time{}, beganChange: false, endWork: nil, events: make(chan struct{}, 1),
+		renewSent:       time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
 		checkout: filepath.Join(workDir, "checkout"),
 		home:     filepath.Join(workDir, "home"),
 		tmp:      filepath.Join(workDir, "tmp"),

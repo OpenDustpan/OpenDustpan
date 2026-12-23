@@ -160,7 +160,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		renewSent:       time.Time{}, beganChange: false, endWork: nil, events: make(chan struct{}, 1),
+		renewSent:       time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
 		tmp:             "",
@@ -397,6 +397,9 @@ type phaseRun struct {
 	// beganChange is true after the launcher asked the server to record the
 	// begin of a step that changes resources. mu guards it too.
 	beganChange bool
+	// taken is true after the server took the finish of the phase. Only the
+	// goroutine of the phase uses it.
+	taken bool
 	// endWork ends the context of the steps and of the calls of the session. mu
 	// guards it too.
 	endWork context.CancelFunc
@@ -651,13 +654,16 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(work, outcome, launcher.ExitOK)
+		code = r.finishSteps(work, outcome)
 	}
 
 	stopRenew()
 	loops.Wait()
 
-	if r.isLost() {
+	// A renewal that the server refuses because it already took the finish also
+	// marks the claim as lost. The server has the outcome then, and gets no
+	// second one.
+	if r.isLost() && !r.taken {
 		return r.endLost(ctx)
 	}
 
@@ -688,16 +694,28 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 // outcome, launcher.ExitClaimLost when the claim is lost, and
 // launcher.ExitUnreported when the report failed.
 func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.ExitCode) launcher.ExitCode {
-	err := r.retry(ctx, func() error { return r.sess.Finish(ctx, f) })
+	return r.finished(ctx, r.retry(ctx, func() error { return r.sess.Finish(ctx, f) }), code)
+}
 
-	// Without the result of a change, nobody knows if the change was complete. So
-	// the launcher goes on while it holds the claim.
+// finishSteps is finish for the outcome of the steps, while the renewal runs.
+// Without the result of a change, nobody knows if the change was complete. So
+// the launcher goes on while it holds the claim, for at most lateResultFor.
+func (r *phaseRun) finishSteps(ctx context.Context, f protocol.Finish) launcher.ExitCode {
+	err := r.retry(ctx, func() error { return r.sess.Finish(ctx, f) })
 	if lateRetry(err) && r.changeBegan() {
 		err = r.keepTrying(ctx, f)
 	}
 
+	return r.finished(ctx, err, launcher.ExitOK)
+}
+
+// finished returns the exit code of a finish that ended with err, and code when
+// the server took it.
+func (r *phaseRun) finished(ctx context.Context, err error, code launcher.ExitCode) launcher.ExitCode {
 	switch {
 	case err == nil:
+		r.taken = true
+
 		return code
 	case errors.Is(err, session.ErrClaimLost):
 		r.log.WarnContext(ctx, "finish the phase: the claim is lost")
