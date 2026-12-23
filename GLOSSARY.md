@@ -1045,6 +1045,14 @@ _Copy says_: "housekeeping principal".
 A trigger of the kind `follows`. It names a source unit. After the source applies, a plan of the unit of the trigger starts. A unit of one tool can follow a unit of another tool. The server refuses a cycle of follows triggers when a person saves one. A follows trigger is a declared dependency edge (ADR 153).
 _Avoid_: Downstream run, chained run, pipeline, dependency (an edge that a read of outputs makes is a dependency, ADR 153)
 
+**Delivery (of a follows trigger)**:
+The planned record for one follows trigger and one final state version of its source unit. The design calls for one pending delivery per enabled follows trigger when an OpenTofu state version becomes final. Each retry uses the same delivery. The server currently refuses automatic starts for follows triggers.
+_Avoid_: Attempt, retry, job
+
+**Outcome of a delivery**:
+The state of the delivery in the planned design. It stays `pending` between attempts. It ends as `started`, `refused`, `canceled`, `superseded` or `expired`. A successful manual fire that names the latest final version also records `started`. A fire without a version leaves deliveries unchanged. The outcome `started` means the server created a plan job. The job can still fail.
+_Avoid_: Job result, plan result, attempt count
+
 **Registry release**:
 One published version of an OpenTofu provider or module in a namespace, with its archives, their SHA-256 hashes and the record of who published it. It never changes after the publish (RFC 101). A module release holds one archive and no signature.
 _Avoid_: Package, artifact (that is a plan or a log of a job)
