@@ -42,6 +42,14 @@ The message never repeats the value that you sent. These are the valid values:
 | `gitCredentials.mode` | `none`, `forge` or `custom`. For `forge`, see [Read the repository of the job with git](#read-the-repository-of-the-job-with-git). |
 | `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the effective value. The setting has no effect on a job yet, because no user can start a job in the pod of an operation. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
 
+A step on a runner with the isolation `process` uses the network of the
+machine. It can reach the services on localhost, the local network, and the
+metadata service of a cloud machine, which can give it the cloud credentials of
+the machine. List `process` only for tests and for a developer machine. On a
+cloud machine, give the machine no cloud role. The isolation `gvisor` does not
+by itself block the metadata service. The runner list shows `"network": "host"`
+for a runner with the isolation `process`.
+
 ## List the pools
 
 List the pools of the namespace with the CLI:
@@ -119,7 +127,7 @@ curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools
 ```
 
 The list holds the runners that are not retired. Each entry has the fields
-`status`, `draining`, `keyIdentifier` and `labels`. The field `labels` holds the
+`status`, `draining`, `network`, `keyIdentifier` and `labels`. The field `labels` holds the
 labels that the runner sent when it joined, for example `{"gpu":"a100"}`.
 
 ## Drain a runner

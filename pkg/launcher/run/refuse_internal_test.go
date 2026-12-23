@@ -48,8 +48,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
 				logStateStopped: false, signalErr: nil, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
 				identity: stepIdentity{user: nil, self: testOwner(t), exe: childExe}, stepRoot: "",
-				stepDirPath: "", helperDenials: nil, gitRefusals: nil, stepRootDir: nil, procFS: nil, sandboxErr: nil,
-			}
+				stepDirPath: "", helperDenials: nil, gitRefusals: nil, stepRootDir: nil, procFS: nil, sandboxErr: nil, stepDirInfo: nil, }
 
 			if tt.lost {
 				r.markLost()
@@ -181,31 +180,31 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 
 	return &phaseRun{
 		cfg:             &cfg,
-		log:             slog.New(slog.DiscardHandler),
+	log:             slog.New(slog.DiscardHandler),
 		sess:            nil,
 		profile:         "",
-		claim:           "claim-1",
+	claim:           "claim-1",
 		store:           nil,
-		audit:           audit,
+	audit:           audit,
 		processIdent:    nil,
 		members:         nil,
 		kill:            nil,
-		now:             guardClock,
+	now:             guardClock,
 		claimKey:        nil,
 		sys:             nil,
-		sweep:           processGroupSweeperValue(),
+	sweep:           processGroupSweeperValue(),
 		sweepInitErr:    nil,
 		sweepFailure:    "",
 		helperBound:     0,
 		start:           nil,
 		startWait:       nil,
 		startLimitValue: 0,
-		mu:              sync.Mutex{},
+	mu:              sync.Mutex{},
 		lost:            false,
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		events:          make(chan struct{}, 1),
+	events:          make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
 		tmp:             "",
@@ -217,5 +216,6 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		stepRootDir:     nil,
 		procFS:          nil,
 		sandboxErr:      nil,
+		stepDirInfo:     nil,
 	}
 }
