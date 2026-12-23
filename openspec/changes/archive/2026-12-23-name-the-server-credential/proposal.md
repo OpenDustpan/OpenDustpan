@@ -52,6 +52,6 @@ none
 
 Questions considered:
 
-- Does a limit that names a housekeeping principal by ID hold for it? No: rule 1 of the decision asks for the name `server`. The save refuses such a text, so that it is never silent.
+- Does a limit that names a housekeeping principal by ID hold for it? No: rule 1 of the decision asks for the name `server`. The save refuses such a text when it does not hold the value. A text that holds the value and matches no call of the server is not found.
 - Does `credential != "server"` name the server? Yes, the text holds the value. The condition is then false for the server.
 - Does `like "ser*"` name the server? No. Only the exact value counts, and the guide says "the value".

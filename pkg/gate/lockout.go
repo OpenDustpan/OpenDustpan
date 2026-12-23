@@ -150,7 +150,9 @@ func (s *ConfigService) checkHousekeepingNames(ctx context.Context, l AccessLimi
 	if !named {
 		return fmt.Errorf(
 			"%w: the limit names the housekeeping principal %q, and a limit holds for the housekeeping of the server "+
-				`only when it names the credential "server": add context.principal.credential == "server" to when`,
+				`only when it names the credential "server". To stop the principal, add `+
+				`context.principal.credential == "server" to when. To leave it out, remove its name: `+
+				`a limit without that credential does not hold for it`,
 			ErrInvalid, names.principals[housekeeping],
 		)
 	}

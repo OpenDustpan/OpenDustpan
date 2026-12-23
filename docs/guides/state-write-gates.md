@@ -438,7 +438,9 @@ credential `server`, and no client can present that credential:
 - **Housekeeping.** A limit holds for a [housekeeping
   principal](../explanation/housekeeping-principals.md) only when its text holds
   the value `"server"`. A limit that forbids an action to every service does not
-  stop the housekeeping.
+  stop the housekeeping. Write the value with `==`: a pattern such as
+  `like "serv*"` does not count. The value counts in each comparison, also with
+  another fact such as `context.unit.collection`.
 - **A start that the server makes for a trigger.** It runs as the service
   principal that the trigger names. Each limit holds for it, also a limit that does
   not name `server`.

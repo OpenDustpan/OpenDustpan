@@ -54,19 +54,34 @@ func TestLimitsOnTheWorkOfTheServer(t *testing.T) {
 }
 
 // TestUnreadableLimitHoldsForTheHousekeeping proves that a stored limit that the
-// engine cannot read is not skipped: the call of the housekeeping fails closed.
+// engine cannot read or refuses is not skipped: the call of the housekeeping
+// fails closed, as the call of each other caller does.
 func TestUnreadableLimitHoldsForTheHousekeeping(t *testing.T) {
 	t.Parallel()
 
-	e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
-	e.putScopeLimit(t, gate.NamespaceScope("acme"), `forbid (principal, action`)
+	for name, policy := range map[string]string{
+		"does not parse":  `forbid (principal, action`,
+		"no policy":       ``,
+		"a permit":        `permit (principal, action, resource);`,
+		"two policies":    `forbid (principal, action, resource); forbid (principal, action, resource);`,
+		"an unknown fact": `forbid (principal, action, resource) when { context.principal.nothing == "x" };`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	err := e.svc.CheckAccess(t.Context(), gate.AccessCall{
-		Principal: principal("housekeeping", false), Action: identity.ActionNamespaceRead,
-		Object: identity.NamespaceObject("acme"),
-	})
-	if err == nil {
-		t.Fatal("CheckAccess() = nil under a limit that does not parse, want a refusal")
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			e.putScopeLimit(t, gate.NamespaceScope("acme"), policy)
+
+			for _, subject := range []string{"housekeeping", "ci"} {
+				err := e.svc.CheckAccess(t.Context(), gate.AccessCall{
+					Principal: principal(subject, false), Action: identity.ActionNamespaceRead,
+					Object: identity.NamespaceObject("acme"),
+				})
+				if err == nil {
+					t.Errorf("%s: CheckAccess() = nil, want a refusal", subject)
+				}
+			}
+		})
 	}
 }
 

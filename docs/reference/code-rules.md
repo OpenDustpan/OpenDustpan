@@ -249,7 +249,8 @@ suffix" for each reason that gets this text.
   namespace ([Grants on the installation and
   namespaces](../guides/roles-and-grants.md#grants-on-the-installation-and-namespaces)).
 - An access limit holds for a housekeeping principal only when the text of the
-  limit holds the value `"server"`. Each other access limit does not hold for it
+  limit holds the value `"server"`, or when the server cannot use the text. Each
+  other access limit does not hold for it
   ([Limits and the work of the
   server](../guides/state-write-gates.md#limits-and-the-work-of-the-server)).
 - A revoked housekeeping grant stays revoked. The server writes these grants

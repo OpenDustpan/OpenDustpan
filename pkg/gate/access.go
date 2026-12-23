@@ -147,18 +147,27 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 // namingServer returns the limits that name the credential kind of the server.
 // Only they hold for the housekeeping of the server, so that a limit that
 // somebody wrote for people and tokens does not stop it by surprise. A limit
-// whose text the engine cannot read stays: the evaluation then fails closed.
+// that the engine cannot read or refuses stays: the evaluation then fails
+// closed, as it does for each other caller.
 func (s *Service) namingServer(ctx context.Context, limits []AccessLimit) []AccessLimit {
 	out := make([]AccessLimit, 0, len(limits))
 
 	for i := range limits {
 		named, err := s.engine.LimitNamesServer(ctx, limits[i].Policy)
-		if err != nil || named {
+		if err != nil || named || s.refusedByEngine(ctx, limits[i]) {
 			out = append(out, limits[i])
 		}
 	}
 
 	return out
+}
+
+// refusedByEngine reports whether the engine refuses the text of l, or gives no
+// answer about it.
+func (s *Service) refusedByEngine(ctx context.Context, l AccessLimit) bool {
+	diags, err := s.engine.Check(ctx, Schema{Version: accessSchema(), PathSets: nil}, []Policy{accessLimitPolicy(l)})
+
+	return err != nil || len(diags) > 0
 }
 
 // refusePrincipal refuses a call on an object that a limit covers, for a
