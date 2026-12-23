@@ -25,7 +25,7 @@ Errors the person may hit, and the one command that helps:
 | A mapping to a protected group that does not trust the provider | 409 with the code `scim.mapping-protected` | `PUT /api/server/groups/{id}/trust` |
 | An add to a SCIM group whose mapped group became protected later | 403 in the SCIM error form. An alert names the group and the mapping | `GET /api/server/scim-connections/{id}/groups` (NEW route) shows the blocked mapping |
 | The sync stops because the maker of the token left | 401 in the SCIM error form. An alert says why | `POST /api/server/scim-connections/{id}/tokens` (NEW route) |
-| An administrator whose link waits | The connection lists the link | `PUT /api/server/scim-connections/{id}/pending-links/{userID}` (NEW route) |
+| A member of a protected group whose link waits | 403 `scim.link-pending`. A termination also sends a critical notification | `POST /api/server/scim-connections/{id}/pending-links/confirm` (NEW route) |
 
 ## What changes
 
@@ -88,9 +88,11 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Decision 21: "Mass suspensions raise an alert." The alert never stops a removal, so this change has no limit on terminations. The limits of the alert are those of ADR 306 decision 2.
 - Decision 22: "The server never links a federated sign-in to an account by an attribute that can change." The key of the pairing is the `externalId`, never `userName` or an email.
 - Decision 22: "A change to an identifying attribute of a member of a protected group is a protected action." The service principal of a connection has no such reach, so SCIM cannot change `userName` or `emails` of a member of a protected group.
-- Decision 22: "Account linking is a protected action too." A link to a recorded identity of the same provider with the same subject is no new link: nobody gets a new way to sign in. Each other link to a member of a protected group waits for a person whose reach covers the group. The lead decided this reading.
+- Decision 22: "Account linking is a protected action too." Each link to a member of a protected group waits for a person whose reach covers the group. Until then a termination of that member does not apply and raises a critical alert. Decision 19 speaks of a user that the provider can deactivate. Without the link, the connection has no such user. The lead decided this on 2026-12-23.
+- Decision 22: "A grant that makes a group protected while the group has members from the identity provider fails, unless the same request decides the trust of the group (decision 16)." The change adds SCIM members to the members that this rule counts.
 - Decision 22: "A change to a trusted identity provider, a claim mapping, an account matching rule or a SCIM token is a sensitive action on the installation. Each change raises an alert."
 - Decision 22: "The server raises an alert before a SCIM token expires."
+- Decision 24: "A guard keeps two working paths." SCIM writes to no break-glass account, and the store checks the two accounts again in each transaction that ends memberships.
 - Conflict: none.
 
 **ADR 376: SCIM comes in milestone 4** (owner-tagged decision 1; changed by none).
@@ -185,7 +187,8 @@ Questions considered and answered. RFC 21 proposal P8 gives the design. The lead
 - Does a burst of terminations answer 429? No. Each termination applies at once, and the count raises the alert.
 - Can SCIM enable a person again? Only when the same connection disabled the person. It never enables a person that an administrator or another source disabled.
 - What does a mapping of a SCIM group name? The ID that the server gives to the SCIM group. `displayName` can change, and `externalId` is optional for a group.
-- Does the pairing need a decision for each account? Only for a member of a protected group whose identity is not recorded for the provider. See decision 7 of the design.
+- Does the pairing need a decision for each account? Only for a member of a protected group. One confirmation can accept a list.
+- Can a mass termination disable each ordinary site administrator? Yes, when a break-glass account is a site administrator. The terminations are real, and break-glass is the way back.
 - Does an add to a protected group answer success? No. The SCIM error stays, and the server refuses the mapping earlier.
 - Does a SCIM token outlive its maker? No.
 - Does the change support Entra ID? No. See "Out of scope".
