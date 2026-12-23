@@ -356,6 +356,8 @@ func (noGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, e
 	return nil, nil
 }
 
+func (noGates) MissingParts() error { return nil }
+
 // abandonAnswer is the part of a job answer that the test reads.
 type abandonAnswer struct {
 	State   string          `json:"state"`

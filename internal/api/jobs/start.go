@@ -141,7 +141,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
 		if reason, ok := refusalReason(err); ok && !denialRecorded(err) {
-			action, object := refusal.StartTarget(err, &req)
+			action, object := refusal.StartTarget(err, requestedAction(&req), req.Unit)
 			h.guard.Record(ctx, r, p, refusal.Denial{
 				Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
 			})
@@ -179,25 +179,6 @@ func denialRecorded(err error) bool {
 	_, ok := errors.AsType[*job.DenialRecordedError](err)
 
 	return ok
-}
-
-// deniedTarget returns the action and the object of the audit entry of the
-// refusal err of the start req: the action and the object that the authorizer
-// refused, for a *job.DeniedError, the start action of the planned job on its
-// unit, for a *job.StartRefusalError, and else the start action of the
-// requested operation on the unit.
-func deniedTarget(err error, req *job.StartRequest) (identity.Action, identity.Object) {
-	action, object := refusedTarget(err)
-
-	// Defense in depth: the service checks the actions on the unit of the
-	// request and on its namespace only, and plans the job on that unit. This
-	// check stays so that a refusal that names an object of another namespace
-	// never writes its entry into the audit log of that namespace.
-	if action == "" || object.Namespace() != req.Unit.Namespace() {
-		return requestedAction(req), req.Unit
-	}
-
-	return action, object
 }
 
 // requestedAction returns the action that starts the requested operation on a
@@ -581,7 +562,7 @@ func (h *Handler) breakGlassOf(
 ) (job.StartRequest, error) {
 	out, err := withBreakGlass(req, b)
 	if err != nil {
-		action, object := refusal.StartTarget(err, &req)
+		action, object := refusal.StartTarget(err, requestedAction(&req), req.Unit)
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: action, Object: object, Reason: reasonBreakGlassReason, ReasonWithin: nil, Window: 0,
 		})
