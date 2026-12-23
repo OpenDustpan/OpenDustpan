@@ -41,7 +41,7 @@ words of the owner. The delegation covers only the new kind.
    housekeeping principal only when its text holds the value `"server"`. The
    save refuses a limit that names a housekeeping principal by its ID and not
    the value `"server"`, because such a limit would never hold. A stored limit
-   whose text the server cannot read holds for the housekeeping, so the call
+   that the engine cannot read or refuses holds for the housekeeping, so the call
    fails closed. This is a code rule, and the page of the code rules lists it.
 3. **An automatic start meets every gate.** The server checks the start of a plan
    or an apply as the service principal that it runs as, with the kind `server`.
@@ -57,6 +57,14 @@ words of the owner. The delegation covers only the new kind.
 - An installation limit for machines does not stop the housekeeping. A team that
   wants to stop one task revokes its grant (ADR 370), or names `server` in the
   limit.
+- A stored limit that names a housekeeping principal by its ID and not
+  `"server"` stops holding for that principal. No release had such a limit.
+- The value counts in each place of a condition, also in a comparison with
+  another fact, for example a collection with the name `server`. So the server
+  can read too many limits as limits on the housekeeping, never too few. A
+  pattern such as `like "serv*"` is not the value.
+- A limit can name the value and still match no call of the server, for example
+  with `!=`. The save does not find this.
 - A limit with `context.principal.credential != "server"` holds for each caller
   except the server.
 - A limit that names `server` and no principal can stop each housekeeping task.

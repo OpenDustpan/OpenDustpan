@@ -343,5 +343,5 @@ A housekeeping principal SHALL act with the credential kind `server`. An access 
 - **THEN** the save answers 422 `gate.invalid`, stores nothing, and the message gives the clause to add
 
 #### Scenario: Stored limit that cannot be read
-- **WHEN** a stored limit does not parse and a housekeeping principal does an action in its scope
+- **WHEN** the engine cannot read or refuses a stored limit and a housekeeping principal does an action in its scope
 - **THEN** the call is refused
