@@ -80,8 +80,8 @@ func TestClaimCallerBinding(t *testing.T) {
 	}
 }
 
-// TestClaimNameOf proves that the kind of the credential and the mark of the
-// principal each hide the name of a person alone, as if the other had failed.
+// TestClaimNameOf proves that each mark of a job token hides the name of a person
+// alone, as if the other mark were missing.
 func TestClaimNameOf(t *testing.T) {
 	t.Parallel()
 
@@ -89,8 +89,12 @@ func TestClaimNameOf(t *testing.T) {
 
 	person.Subject = "ada"
 
-	marked := person
-	marked.JobID, marked.Credential = "job-1", identity.CredentialJobToken
+	jobID, credential := person, person
+	jobID.JobID = "job-1"
+	credential.Credential = identity.CredentialJobToken
+
+	both := jobID
+	both.Credential = identity.CredentialJobToken
 
 	var claim workspace.Claim
 
@@ -98,14 +102,16 @@ func TestClaimNameOf(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		caller claimCaller
+		caller identity.Principal
 		want   string
 	}{
-		{"the credential only", claimCaller{principal: person, viaJobToken: true, tokenUnit: identity.Object{}}, "job-2"},
-		{"the mark only", claimCaller{principal: marked, viaJobToken: false, tokenUnit: identity.Object{}}, "job-2"},
-		{"a person", claimCaller{principal: person, viaJobToken: false, tokenUnit: identity.Object{}}, "bob"},
+		{"the credential only", credential, "job-2"},
+		{"the job ID only", jobID, "job-2"},
+		{"both marks", both, "job-2"},
+		{"a person", person, "bob"},
 	} {
-		if got := tc.caller.nameOf(t.Context(), &claim); got != tc.want {
+		caller := claimCaller{principal: tc.caller, tokenUnit: identity.Object{}}
+		if got := caller.nameOf(t.Context(), &claim); got != tc.want {
 			t.Errorf("%s: name = %q, want %q", tc.name, got, tc.want)
 		}
 	}

@@ -716,10 +716,10 @@ func (h *Handler) recordClaimDenial(
 // nameOf returns the principal of claim as the caller may see it. A caller with
 // a job token gets the job of the claim and never the name of a person.
 //
-// Defense in depth: the mark of the principal and the kind of the credential
-// each hide the name alone.
+// Defense in depth: WithCaller hides the name from each principal with a mark of a
+// job token too. This check does not rely on it.
 func (c claimCaller) nameOf(ctx context.Context, claim *workspace.Claim) string {
-	if !c.viaJobToken {
+	if !c.viaJobToken() {
 		ctx = holdername.WithCaller(ctx, c.principal)
 	}
 
