@@ -146,9 +146,9 @@ func (s *Service) FinishSignIn(ctx context.Context, a Actor, end *SignInEnd) (Si
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), LaneWait+finishTimeout)
 	defer cancel()
 
-	key, got, err := finishCeremony(ctx, s, &finishInput{
+	key, got, err := finishCeremony(ctx, wait, s, &finishInput{
 		response: end.Response, bind: Binding{PersonID: "", PendingID: ""}, actor: a, kind: mfa.CeremonySignIn,
-		signIn: &signInInput{start: &end.Start, spend: end.Spend, wait: wait},
+		signIn: &signInInput{start: &end.Start, spend: end.Spend},
 	})
 	if err != nil {
 		return none, err
@@ -158,12 +158,10 @@ func (s *Service) FinishSignIn(ctx context.Context, a Actor, end *SignInEnd) (Si
 }
 
 // signInInput is the part of finishInput that only a sign-in has: its
-// challenge, the budget of its address, and the context of its waits.
+// challenge and the budget of its address.
 type signInInput struct {
 	start *signinchallenge.Claims
 	spend func(ctx context.Context) bool
-	//nolint:containedctx // The wait and the work of one call end at different times.
-	wait context.Context
 }
 
 // signInKey is the passkey that a response of a sign-in names. refused is the
@@ -185,8 +183,9 @@ type ceremonyRefusal struct {
 
 // checkSignIn runs the checks of the end of a sign-in up to the signature. It
 // sets seen to the passkey of the response when it exists.
+// The waits for the turns end with wait, and the work after them ends with ctx.
 func checkSignIn(
-	ctx context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
+	ctx, wait context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
 ) (mfa.Passkey, mfa.Assertion, error) {
 	var (
 		none mfa.Passkey
@@ -208,8 +207,7 @@ func checkSignIn(
 
 	source := authgate.SourceKey(in.actor.Entry.SourceIP)
 
-	//nolint:contextcheck // The wait ends with the client, and the read after it does not.
-	turn, err := s.enterQueue(in.signIn.wait, h.CredentialID, source)
+	turn, err := s.enterQueue(wait, h.CredentialID, source)
 	if err != nil {
 		return none, zero, err
 	}
@@ -227,8 +225,7 @@ func checkSignIn(
 		*seen = found.key
 	}
 
-	//nolint:contextcheck // The wait ends with the client, and the checks after it do not.
-	leave, err := s.lanes.of(&found).Enter(in.signIn.wait, source)
+	leave, err := s.lanes.of(&found).Enter(wait, source)
 	if err != nil {
 		// Nothing was checked, so nothing failed for the account.
 		*seen = none

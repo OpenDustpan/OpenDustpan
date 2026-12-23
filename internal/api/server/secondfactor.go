@@ -158,7 +158,7 @@ func (h *Handler) admitSecondFactor(
 	// Defense in depth: the browser sends the pending cookie to this site only
 	// (SameSite=Strict). This check does not rely on the browser.
 	if !ownSite(h.signIn.checker, r) {
-		h.recordOtherSiteSignIn(ctx, r, secondFactorSignInRoute)
+		h.recordOtherSiteSignIn(ctx, r, secondFactorSignInRoute())
 		h.writeError(ctx, w, errSecondFactorFailed)
 
 		return false

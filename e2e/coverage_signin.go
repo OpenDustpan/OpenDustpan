@@ -386,12 +386,14 @@ func coverageSignIn(
 		PasskeySignIn:   passkeys,
 		// The coverage test calls no route, and the route table holds the routes of the passkey sign-in only with a
 		// budget for the starts and a budget for the failures.
-		PasskeyBeginLimiter: coveragePasswordLimiter{}, SecondFactorBeginLimiter: coveragePasswordLimiter{},
-		PasskeyLimiter: coveragePasswordLimiter{},
-		SecondFactor:   coverageSecondFactor{},
-		MFA:            nil,
-		DevCode:        code,
-		DevAdmin:       identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
+		PasskeyBeginLimiter: coveragePasswordLimiter{},
+		PasskeyLimiter:      coveragePasswordLimiter{},
+		SecondFactor:        coverageSecondFactor{},
+		MFA:                 nil,
+		DevCode:             code,
+		DevAdmin:            identity.Principal{}, //nolint:exhaustruct_v5 // The coverage test calls no route.
+
+		SecondFactorBeginLimiter: coveragePasswordLimiter{},
 	}
 }
 

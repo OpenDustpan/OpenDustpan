@@ -371,7 +371,7 @@ func (h *Handler) beginPasskeySignIn(w http.ResponseWriter, r *http.Request, _ i
 	// of the address of a visitor or replace the challenge cookie of an open
 	// sign-in.
 	if !h.signIn.checker.SignInFromOrigin(r) {
-		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute)
+		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute())
 		h.writeError(ctx, w, errPasskeySignInFailed)
 
 		return
@@ -432,7 +432,7 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// a change to the service never lets a page of another site sign a browser
 	// in.
 	if !h.signIn.checker.SignInFromBody(r) {
-		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute)
+		h.recordOtherSiteSignIn(ctx, r, passkeySignInRoute())
 		h.writeError(ctx, w, errPasskeySignInFailed)
 
 		return

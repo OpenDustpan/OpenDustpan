@@ -2,14 +2,11 @@ package mfasvc
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
-	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -44,45 +41,10 @@ type breakGlassWatch struct {
 // failures the counter appends an alert to the site administrators, at most
 // once for each account in each hour, in the transaction of the count. The
 // count is an alert and never a lock: no sign-in reads it, so a failed
-// assertion for a credential cannot lock out the owner. Without a watch, the
-// service counts nothing.
+// assertion for a credential cannot lock out the owner. RunGlassFailures and
+// CountGlassFailures write the count. Without a watch, the service counts nothing.
 func (s *Service) WatchBreakGlass(principals PrincipalReader, counter authgate.NameLockCounter) {
 	s.watch = &breakGlassWatch{principals: principals, counter: counter}
-}
-
-// noteFailure counts a failed assertion for the passkey key when the person of
-// the key is a break-glass account. A failure of the count is logged and never
-// changes the answer of the sign-in, which is refused already.
-func (s *Service) noteFailure(ctx context.Context, base audit.Entry, key *mfa.Passkey) {
-	if s.watch == nil {
-		return
-	}
-
-	// A client that goes away cannot keep its failure out of the count.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)
-	defer cancel()
-
-	p, err := s.watch.principals.GetPrincipal(ctx, key.PersonID)
-	if err != nil {
-		s.log.WarnContext(ctx, "the person of a failed assertion cannot be read", slog.String("error", err.Error()))
-
-		return
-	}
-
-	if !p.BreakGlass {
-		return
-	}
-
-	object := principal.Ref(p.ID)
-
-	_, err = s.watch.counter.AddNameFailure(ctx, authgate.NameFailure{
-		Events: s.breakGlassEvents(base, object), Scope: authgate.ScopeBreakGlass, Name: p.ID, Sub: "",
-		Rule: authgate.BreakGlassRule(),
-	})
-	if err != nil && !errors.Is(err, authgate.ErrNameLocked) {
-		s.log.ErrorContext(ctx, "the failed assertion for a break-glass account was not counted",
-			slog.String("error", err.Error()))
-	}
 }
 
 // breakGlassEvents returns the records of the count of one account: the entry

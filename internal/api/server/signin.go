@@ -847,18 +847,31 @@ func (s signInRoute) limiterCode() string {
 	return "other-site:" + string(s.kind) + ":" + s.provider
 }
 
-// The sign-in routes with a fixed name.
-//
-//nolint:gochecknoglobals // Fixed values; Go has no constant structs.
-var (
-	passkeySignInRoute      = signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
-	passwordSignInRoute     = signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
-	secondFactorSignInRoute = signInRoute{kind: signInKindSecondFactor, actor: secondFactorActor, provider: ""}
-	devCodeSignInRoute      = signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
-	// otherSignInRoute stands for each provider that the server does not have,
-	// so that a caller opens no new key with the path.
-	otherSignInRoute = signInRoute{kind: signInKindOther, actor: otherProviderActor, provider: ""}
-)
+// passkeySignInRoute returns the route of the sign-in with a passkey.
+func passkeySignInRoute() signInRoute {
+	return signInRoute{kind: signInKindPasskey, actor: signInWebauthnAuditActor, provider: ""}
+}
+
+// passwordSignInRoute returns the route of the sign-in with a password.
+func passwordSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindPassword, actor: passwordSignInAuditActor, provider: ""}
+}
+
+// secondFactorSignInRoute returns the route of the second factor of a sign-in.
+func secondFactorSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindSecondFactor, actor: secondFactorActor, provider: ""}
+}
+
+// devCodeSignInRoute returns the route of the sign-in with the code of the dev mode.
+func devCodeSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindDevCode, actor: devCodeAuditActor, provider: ""}
+}
+
+// otherSignInRoute returns the route that stands for each provider that the server does
+// not have, so that a caller opens no new key with the path.
+func otherSignInRoute() signInRoute {
+	return signInRoute{kind: signInKindOther, actor: otherProviderActor, provider: ""}
+}
 
 // providerSignInRoute returns the route of the configured provider id.
 func providerSignInRoute(id string) signInRoute {

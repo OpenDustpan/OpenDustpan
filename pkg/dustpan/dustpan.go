@@ -2708,16 +2708,19 @@ func (s *Server) startBackupWorker(ctx context.Context) func() {
 }
 
 // flushDenialCounts writes the counts of refused requests that no entry carries
-// yet. It uses a fresh context with a timeout, because ctx is done at shutdown.
+// yet, and those of the failed assertions for the break-glass accounts. It uses a fresh context with a timeout, because
+// ctx is done at shutdown.
 func (s *Server) flushDenialCounts(ctx context.Context) {
-	if s.flushDenials == nil {
-		return
+	if s.passkeys != nil {
+		s.passkeys.CountGlassFailures(context.WithoutCancel(ctx))
 	}
 
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 	defer cancel()
 
-	s.flushDenials(flushCtx)
+	if s.flushDenials != nil {
+		s.flushDenials(flushCtx)
+	}
 }
 
 // denialFlusher returns the function that writes the counts that the shared
@@ -2817,6 +2820,7 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	// Each replica that answers sign-ins knows the break-glass passkeys itself.
 	if s.passkeys != nil {
 		sweeps.Go(func() { s.passkeys.RunGlassHints(ctx) })
+		sweeps.Go(func() { s.passkeys.RunGlassFailures(ctx) })
 	}
 
 	if s.watch != nil {

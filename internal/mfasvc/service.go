@@ -154,6 +154,8 @@ type Service struct {
 	lanes *Lanes
 	// glass holds the break-glass passkeys that the process knows.
 	glass *glassHints
+	// failures joins the failed assertions of the break-glass accounts.
+	failures *glassFailures
 	// decoy is the public key for the check of a passkey that does not exist.
 	decoy []byte
 }
@@ -197,7 +199,7 @@ func New(cfg Config) (*Service, error) {
 	return &Service{
 		store: cfg.Store, used: cfg.Used, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
 		authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow, watch: nil,
-		principals: cfg.Principals, lanes: lanes, glass: newGlassHints(), decoy: decoy,
+		principals: cfg.Principals, lanes: lanes, glass: newGlassHints(), failures: newGlassFailures(), decoy: decoy,
 	}, nil
 }
 
@@ -501,7 +503,7 @@ func bound(k mfa.Ceremony, c mfa.Challenge, a Actor, b Binding) bool {
 func (s *Service) FinishAssertion(
 	ctx context.Context, a Actor, k mfa.Ceremony, b Binding, response []byte,
 ) (mfa.Passkey, error) {
-	key, _, err := finishCeremony(ctx, s, &finishInput{
+	key, _, err := finishCeremony(ctx, ctx, s, &finishInput{
 		response: response, bind: b, actor: a, kind: k, signIn: nil,
 	})
 
@@ -584,13 +586,14 @@ func openCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey
 // finishCeremony is FinishAssertion with the result of the relying party. A
 // failure after the lookup of the passkey is counted for the account of the
 // passkey, when the service watches break-glass accounts. An outage is no
-// failure of the account, so it is not counted.
-func finishCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passkey, mfa.Assertion, error) {
+// failure of the account, so it is not counted. The waits of a sign-in end with
+// wait, and its work ends with ctx.
+func finishCeremony(ctx, wait context.Context, s *Service, in *finishInput) (mfa.Passkey, mfa.Assertion, error) {
 	var seen mfa.Passkey
 
-	key, got, err := checkCeremony(ctx, s, in, &seen)
+	key, got, err := checkCeremony(ctx, wait, s, in, &seen)
 	if err != nil && seen.ID != "" && !errors.Is(err, mfa.ErrUnavailable) {
-		s.noteFailure(ctx, in.actor.Entry, &seen)
+		s.noteFailure(in.actor.Entry, &seen)
 	}
 
 	return key, got, err
@@ -600,14 +603,14 @@ func finishCeremony(ctx context.Context, s *Service, in *finishInput) (mfa.Passk
 // of the response as soon as it found it, so that the caller can count a
 // failure for its account.
 func checkCeremony(
-	ctx context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
+	ctx, wait context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
 ) (mfa.Passkey, mfa.Assertion, error) {
 	var (
 		none mfa.Passkey
 		zero mfa.Assertion
 	)
 
-	key, got, err := checkSignature(ctx, s, in, seen)
+	key, got, err := checkSignature(ctx, wait, s, in, seen)
 	if err != nil {
 		return none, zero, err
 	}
@@ -667,10 +670,10 @@ func checkCeremony(
 // returns the passkey with the result of the relying party. A sign-in has its
 // own way, because its caller has not signed in.
 func checkSignature(
-	ctx context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
+	ctx, wait context.Context, s *Service, in *finishInput, seen *mfa.Passkey,
 ) (mfa.Passkey, mfa.Assertion, error) {
 	if in.signIn != nil {
-		return checkSignIn(ctx, s, in, seen)
+		return checkSignIn(ctx, wait, s, in, seen)
 	}
 
 	var (

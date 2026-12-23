@@ -248,7 +248,7 @@ func (h *Handler) providerPasswordSignIn(
 	// names a fixed actor: a configured provider, or one actor for every
 	// other path value, so the caller cannot open new keys of the limiter.
 	if !h.signIn.checker.SignInFromBody(r) {
-		route := otherSignInRoute
+		route := otherSignInRoute()
 		if p, ok := h.signIn.passwordProviders[r.PathValue("provider")]; ok {
 			route = providerSignInRoute(p.ID)
 		}

@@ -3,6 +3,7 @@ package clientip_test
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,10 +88,13 @@ func TestTrustedIsACopy(t *testing.T) {
 	t.Parallel()
 
 	r := mustResolver(t, "10.0.0.0/8")
-	r.Trusted()[0] = netip.MustParsePrefix("0.0.0.0/0")
+	for i, got := 0, r.Trusted(); i < len(got); i++ {
+		got[i] = netip.MustParsePrefix("0.0.0.0/0")
+	}
 
-	if got := r.Trusted()[0]; got != netip.MustParsePrefix("10.0.0.0/8") {
-		t.Errorf("trusted = %v, want 10.0.0.0/8", got)
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	if got := r.Trusted(); !slices.Equal(got, want) {
+		t.Errorf("trusted = %v, want %v", got, want)
 	}
 
 	if (*clientip.Resolver)(nil).Trusted() != nil {

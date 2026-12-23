@@ -46,7 +46,11 @@ Each server process SHALL know the credential IDs of the break-glass accounts, a
 
 #### Scenario: Many ends with one known credential ID
 - **WHEN** a caller sends many ends with the credential ID of one break-glass account
-- **THEN** one of them at a time reads the database, and another break-glass account ends its sign-in with no wait
+- **THEN** another break-glass account ends its sign-in in less than 5 seconds, also on a slow database
+
+#### Scenario: Count of the failures of a break-glass account
+- **WHEN** many ends with a wrong signature for a break-glass passkey arrive at the same time
+- **THEN** no request writes a count, and one worker writes the count after at most a few seconds
 
 #### Scenario: Wrong signature for a known passkey
 - **WHEN** a client ends a sign-in with a wrong signature for a break-glass passkey that the process knows, and for one that it does not know yet

@@ -10,7 +10,9 @@ Before this change, `finishPasskeySignIn` asked the failure budget first. So the
 3. **The same work for an unknown passkey.** The service checks the response against a decoy key and drops the private part of that key.
 4. **One place for the entries.** The service writes an entry only while the budget has a unit. It returns `ErrNotRecorded` for each other refusal, and the route records that one through the limiter of the refusals.
 5. **The start has its own waiting gate.** `authgate.Gate.Take` spends a unit in one step and says whether it slowed the request.
-6. **The limiter key holds the kind of the sign-in.** A provider with the ID `passkey` has another key than the passkey sign-in.
+6. **The count of the break-glass failures is outside of the requests.** `mfasvc.glassFailures` keeps them in memory, and `RunGlassFailures` writes them with one worker. `CountGlassFailures` writes the rest when the server stops.
+7. **Requests share the read of the allowlist settings.** `sharedAllowRead` lets a request join only a read that did not begin yet. It is not a cache.
+8. **The limiter key holds the kind of the sign-in.** A provider with the ID `passkey` has another key than the passkey sign-in.
 
 ## Structure
 
@@ -30,6 +32,8 @@ Before this change, `finishPasskeySignIn` asked the failure budget first. So the
 | Record in the database | A second session for one response | `TestPasskeySignIn` (e2e, a new server process) |
 | Lanes | A flood that takes the check of a break-glass account | `TestBreakGlassHasItsOwnLane` |
 | Queue of a known passkey | A flood that takes the lookups of the address | `TestKnownBreakGlassPassesAFloodOnASlowDatabase` |
+| One worker for the counts | A flood with a stolen credential ID | `TestFloodOfFailuresHasOneWriter` |
+| Shared read of the allowlist | A flood that takes the connections before the queue | `TestSharedAllowRead` |
 | Limit of the waiting ends | A flood that fills the memory | `TestWaitingEndsAreBounded` |
 | Decoy | A caller who looks for credential IDs | `TestSignInCheckTakesTheSameWork` |
 | No credential ID for the public | A caller who wants to fill the break-glass lane | `TestNoPublicRouteNamesABreakGlassCredential` |
@@ -59,6 +63,7 @@ The answer to `PATCH` does not change. There is no change of a port, of the stor
 | Wait for a place | 5 seconds end | The client sends the same response | 503, the challenge stays good |
 | Hold one more end | The limit is reached | The client sends the same response | 503 at once, the challenge stays good |
 | Load the break-glass passkeys | The store cannot answer | The next load, after a minute | The last set stays, one line in the log |
+| Write the count of the break-glass failures | The store cannot answer | None | The failures are lost, one line in the log |
 | Write the record of the use | The store cannot answer | The person tries again | 503, no session |
 
 ## Risks

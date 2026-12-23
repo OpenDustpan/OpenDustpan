@@ -37,8 +37,9 @@ type glassHints struct {
 }
 
 // glassQueue is the queue of one passkey. Its one place holds the end until its
-// check is done, so a person who knows one credential ID uses one connection of
-// the store and one turn of the break-glass lane, and no more.
+// check is done, so in this queue a person who knows one credential ID uses one
+// connection of the store and one turn of the break-glass lane. The ends over the
+// bound take the common queue, and glassFailures counts the failures outside of the requests.
 type glassQueue struct {
 	place   *turngate.Gate
 	waiting *turngate.Cap

@@ -113,8 +113,21 @@ func TestFinishSignInWaitEnds(t *testing.T) {
 
 		// The service has no store: a read panics and fails the test.
 		s := &Service{
-			store: nil, used: nil, rp: rp, audit: nil, now: time.Now, log: nil, authz: nil, reach: nil,
-			freshWindow: nil, watch: nil, principals: nil, lanes: NewLanes(1), glass: newGlassHints(), decoy: nil,
+			store:       nil,
+			used:        nil,
+			rp:          rp,
+			audit:       nil,
+			now:         time.Now,
+			log:         nil,
+			authz:       nil,
+			reach:       nil,
+			freshWindow: nil,
+			watch:       nil,
+			principals:  nil,
+			lanes:       NewLanes(1),
+			glass:       newGlassHints(),
+			failures:    newGlassFailures(),
+			decoy:       nil,
 		}
 		fill(t, s.lanes.lookups, entry.SourceIP, LookupsPerAddress)
 
@@ -208,8 +221,8 @@ func TestAddressesTakeTurnsForTheChecks(t *testing.T) {
 			watch:       nil,
 			principals:  onePerson{},
 			lanes:       NewLanes(1),
-			glass:       newGlassHints(),
-			decoy:       nil,
+			glass:       newGlassHints(), failures: newGlassFailures(),
+			decoy: nil,
 		}
 		at := time.Now()
 
@@ -245,5 +258,22 @@ func TestAddressesTakeTurnsForTheChecks(t *testing.T) {
 		if want := []string{"flood 1", "flood 2", "person", "flood 3"}; !slices.Equal(rp.order, want) {
 			t.Fatalf("order = %v, want %v", rp.order, want)
 		}
+
+		// An end that is done holds nothing, in the common queue and in the queue of
+		// a known passkey.
+		s.glass.add([]byte("known"))
+
+		for range 2 {
+			var actor Actor
+
+			actor.Entry.SourceIP = "192.0.2.1"
+
+			in := &SignInEnd{Start: start, Response: []byte("known"), Spend: nil}
+			if _, err := s.FinishSignIn(t.Context(), actor, in); !errors.Is(err, mfa.ErrVerification) {
+				t.Errorf("known passkey: err = %v, want ErrVerification", err)
+			}
+		}
+
+		hold(t, s, WaitingPerAddress, func(int) string { return "192.0.2.1" })
 	})
 }

@@ -11,6 +11,8 @@
 - [x] 1.9 Bound the waiting ends and their body. Removal tests: `TestWaitingEndsAreBounded` in `internal/mfasvc` and `TestPasskeySignInBodyLimit` in `internal/api/server`.
 - [x] 1.10 Give the start of a passkey as a second factor a budget of its own, which only a valid pending sign-in can spend. Removal tests: `TestPasskeyStartSpendsAfterTheCheck` in `internal/mfasvc` and `TestSecondFactorStartsOverTheBudget` in `internal/api/server`.
 - [x] 1.11 Answer 503 when the session keys of a pending cookie cannot be read. Removal tests: `TestPendingCookieOutage` in `internal/mfasvc` and `TestSecondFactorOutageIsNoFlood` in `internal/api/server`.
+- [x] 1.12 Count the failures of the break-glass accounts outside of the requests. Removal tests: `TestFloodOfFailuresHasOneWriter` and `TestStopDuringACount` in `internal/mfasvc`, and `TestServerCountsTheFailuresOfABreakGlassAccount` in `pkg/dustpan`.
+- [x] 1.13 Share the read of the IP allowlist settings between requests that arrive together. Removal tests: `TestSharedAllowRead`, `TestSharedAllowReadPanic` and `TestAllowlistGateDeniesUndeclaredSettings` in `pkg/dustpan`.
 
 ## 2. Settings and log
 

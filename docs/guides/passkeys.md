@@ -209,6 +209,9 @@ response gives no second session. A browser holds one open sign-in: a start in
 a second tab replaces the challenge of the first tab.
 
 The failures count by source address and never by credential, so a person who knows a credential ID cannot lock the owner out.
+The passkey of a break-glass account does not wait during a flood. So a person who already has its credential ID can find out that the account is a break-glass account. The ID alone gives no sign-in.
+
+The server counts the failed sign-ins of a break-glass account about one second after the answer. At a stop, the server writes the counts that wait, in 5 seconds at most. A crash can lose the counts of the last second.
 The sign-in with a passkey reads no lock of a user name. A lock of the password
 sign-in does not stop it.
 

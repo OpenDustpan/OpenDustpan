@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -162,8 +161,8 @@ func TestSignInCheckTakesTheSameWork(t *testing.T) {
 }
 
 // checkRefused runs the end tc and checks its signature check and its entry.
-// stored are the public keys of the passkeys in the store.
-func (f *fixture) checkRefused(t *testing.T, tc *refusedCheck, stored ...[]byte) {
+// known and suspended are the public keys of the passkeys in the store.
+func (f *fixture) checkRefused(t *testing.T, tc *refusedCheck, known, suspended []byte) {
 	t.Helper()
 
 	rp := watched(t)
@@ -180,13 +179,13 @@ func (f *fixture) checkRefused(t *testing.T, tc *refusedCheck, stored ...[]byte)
 
 	key := rp.calls[0].key.PublicKey
 
-	known := slices.ContainsFunc(stored, func(k []byte) bool { return bytes.Equal(k, key) })
-	if known == tc.decoy {
-		t.Fatalf("%s: check against a stored key = %v, want %v", tc.name, known, !tc.decoy)
+	stored := bytes.Equal(key, known) || bytes.Equal(key, suspended)
+	if stored == tc.decoy {
+		t.Fatalf("%s: check against a stored key = %v, want %v", tc.name, stored, !tc.decoy)
 	}
 
-	if len(key) != len(stored[0]) {
-		t.Fatalf("%s: the key has %d bytes, want %d as a stored P-256 key", tc.name, len(key), len(stored[0]))
+	if len(key) != len(known) {
+		t.Fatalf("%s: the key has %d bytes, want %d as a stored P-256 key", tc.name, len(key), len(known))
 	}
 
 	es := f.entries(t, mfasvc.ActionCeremonyRefused)

@@ -99,7 +99,8 @@ func (p *pagedPeople) ListPrincipals(
 			one.Namespace = "acme"
 		}
 
-		if one.Subject > q.After && kind == one.Kind && len(out) < q.Limit {
+		if one.Subject > q.After && kind == one.Kind && len(out) < q.Limit &&
+			(one.Namespace == "" || !q.InstallationOnly) {
 			out = append(out, one)
 		}
 	}
@@ -134,7 +135,7 @@ func TestRunGlassHints(t *testing.T) {
 		s := &Service{
 			store: personKeys{PasskeyStore: nil}, used: nil, rp: nil, audit: nil, now: time.Now,
 			log: slog.New(slog.NewTextHandler(&logged, nil)), authz: nil, reach: nil, freshWindow: nil, watch: nil,
-			principals: people, lanes: NewLanes(1), glass: newGlassHints(), decoy: nil,
+			principals: people, lanes: NewLanes(1), glass: newGlassHints(), failures: newGlassFailures(), decoy: nil,
 		}
 		glass := []byte("prn-" + strconv.Itoa(2*principal.MaxLimit))
 
@@ -177,8 +178,21 @@ func queueService(t *testing.T, known ...string) *Service {
 	t.Helper()
 
 	s := &Service{
-		store: nil, used: nil, rp: nil, audit: nil, now: time.Now, log: nil, authz: nil, reach: nil,
-		freshWindow: nil, watch: nil, principals: nil, lanes: NewLanes(1), glass: newGlassHints(), decoy: nil,
+		store:       nil,
+		used:        nil,
+		rp:          nil,
+		audit:       nil,
+		now:         time.Now,
+		log:         nil,
+		authz:       nil,
+		reach:       nil,
+		freshWindow: nil,
+		watch:       nil,
+		principals:  nil,
+		lanes:       NewLanes(1),
+		glass:       newGlassHints(),
+		failures:    newGlassFailures(),
+		decoy:       nil,
 	}
 	for _, id := range known {
 		s.glass.add([]byte(id))
@@ -270,6 +284,10 @@ func TestKnownPasskeyHasOnePlace(t *testing.T) {
 
 	// The one that holds the place counts too.
 	own := s.glass.queueOf([]byte("stolen"))
+	if own == nil {
+		t.Fatal("the service forgot the passkey")
+	}
+
 	for range glassWaitingPerAddress - 1 {
 		if _, ok := own.waiting.Take(address); !ok {
 			t.Fatal("the queue was full too early")
@@ -309,8 +327,13 @@ func TestEndOfAWaitGivesItsCountBack(t *testing.T) {
 
 	s := queueService(t, "glass")
 
+	own := s.glass.queueOf([]byte("glass"))
+	if own == nil {
+		t.Fatal("the service does not know the passkey")
+	}
+
 	fill(t, s.lanes.lookups, address, LookupsPerAddress)
-	fill(t, s.glass.queueOf([]byte("glass")).place, address, 1)
+	fill(t, own.place, address, 1)
 
 	for range 2 * WaitingPerAddress {
 		for _, id := range []string{"glass", "unknown"} {
@@ -324,7 +347,29 @@ func TestEndOfAWaitGivesItsCountBack(t *testing.T) {
 		t.Error("the common queue is closed")
 	}
 
-	if _, ok := s.glass.queueOf([]byte("glass")).waiting.Take(address); !ok {
+	if _, ok := own.waiting.Take(address); !ok {
 		t.Error("the queue of the passkey is closed")
+	}
+}
+
+// TestDoneEndLeavesTheKnownQueue ends more sign-ins with one known passkey than its
+// queue holds, one after the other, while the common queue is full. Each one gets
+// its place, so an end that is done holds nothing.
+func TestDoneEndLeavesTheKnownQueue(t *testing.T) {
+	t.Parallel()
+
+	const address = "192.0.2.1"
+
+	s := queueService(t, "glass")
+	hold(t, s, WaitingPerAddress, func(int) string { return address })
+
+	for i := range glassWaiting + 1 {
+		turn, err := s.enterQueue(ended(t), []byte("glass"), address)
+		if err != nil {
+			t.Fatalf("sign-in %d: %v", i+1, err)
+		}
+
+		turn.lookedUp()
+		turn.done()
 	}
 }

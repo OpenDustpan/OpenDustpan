@@ -8,7 +8,7 @@ import "testing"
 func TestSignInRouteKeysNeverClash(t *testing.T) {
 	t.Parallel()
 
-	fixed := []signInRoute{passkeySignInRoute, passwordSignInRoute, devCodeSignInRoute, otherSignInRoute}
+	fixed := []signInRoute{passkeySignInRoute(), passwordSignInRoute(), devCodeSignInRoute(), otherSignInRoute()}
 	seen := map[string]bool{}
 
 	for _, route := range fixed {

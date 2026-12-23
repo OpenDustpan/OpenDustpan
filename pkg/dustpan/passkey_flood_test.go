@@ -6,14 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/signinchallenge"
@@ -26,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -35,38 +41,48 @@ import (
 )
 
 const (
-	// slowConnections and slowRead make the lookups of a slow database: a few
-	// connections, each of which is busy for the time of one read.
+	// slowConnections and slowRead make a slow database: a few connections, each of
+	// which is busy for the time of one call.
 	slowConnections = 4
-	slowRead        = 50 * time.Millisecond
-	// floodBrowsers is the count of the clients of the flood. They fill the bound
-	// of the ends of one address.
+	slowRead        = 20 * time.Millisecond
+	// floodBrowsers is the count of the clients of a flood with unknown passkeys.
+	// They fill the bound of the ends of one address.
 	floodBrowsers = mfasvc.WaitingPerAddress + 200
-	// glassLimit is the longest end of a break-glass sign-in during the flood.
+	// stolenBrowsers is the count of the clients of a flood with the credential ID
+	// of a break-glass account.
+	stolenBrowsers = 300
+	// glassLimit is the longest end of a break-glass sign-in during a flood.
 	glassLimit = 5 * time.Second
-	glassID    = "prn-glass"
+	// glassID and otherGlassID are the two break-glass accounts.
+	glassID      = "prn-glass"
+	otherGlassID = "prn-glass-other"
+	// floodAddress is the address of a flood. quietAddress sends only a sign-in.
+	floodAddress = "192.0.2.1"
+	quietAddress = "192.0.2.77"
 )
 
-// slowLookups delays each lookup of a passkey as a slow database does.
-type slowLookups struct {
+// slowCalls delays each call of a store as a slow database does.
+type slowCalls struct {
 	connections chan struct{}
 }
 
-func newSlowLookups() slowLookups {
-	return slowLookups{connections: make(chan struct{}, slowConnections)}
+func newSlowCalls() slowCalls {
+	return slowCalls{connections: make(chan struct{}, slowConnections)}
 }
 
-func (s slowLookups) wait() {
+func (s slowCalls) wait() {
 	s.connections <- struct{}{}
 
 	<-time.After(slowRead)
 	<-s.connections
 }
 
+// slowSQLite is slow at each call that the end of a passkey sign-in makes before
+// the server knows its caller.
 type slowSQLite struct {
 	*sqlite.Store
 
-	slow slowLookups
+	slow slowCalls
 }
 
 func (s slowSQLite) PasskeyByCredentialID(ctx context.Context, id []byte) (mfa.Passkey, error) {
@@ -75,16 +91,128 @@ func (s slowSQLite) PasskeyByCredentialID(ctx context.Context, id []byte) (mfa.P
 	return s.Store.PasskeyByCredentialID(ctx, id)
 }
 
-type slowPostgres struct {
-	*postgres.Store
-
-	slow slowLookups
-}
-
-func (s slowPostgres) PasskeyByCredentialID(ctx context.Context, id []byte) (mfa.Passkey, error) {
+func (s slowSQLite) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
 	s.slow.wait()
 
-	return s.Store.PasskeyByCredentialID(ctx, id)
+	return s.Store.GetPrincipal(ctx, id)
+}
+
+func (s slowSQLite) AddNameFailure(ctx context.Context, f authgate.NameFailure) (authgate.NameLock, error) {
+	s.slow.wait()
+
+	return s.Store.AddNameFailure(ctx, f)
+}
+
+// slowSettings is a setting.Store with a slow read.
+type slowSettings struct {
+	setting.Store
+
+	slow slowCalls
+}
+
+func (s slowSettings) Load(ctx context.Context, scope setting.Scope) (setting.Stored, error) {
+	s.slow.wait()
+
+	stored, err := s.Store.Load(ctx, scope)
+	if err != nil {
+		return stored, fmt.Errorf("slow read: %w", err)
+	}
+
+	return stored, nil
+}
+
+// slowProxyURL returns the URL of the PostgreSQL database at raw behind a proxy
+// that delays each message to the database, so each query is slow. The proxy ends
+// with the test.
+func slowProxyURL(t *testing.T, raw string) string {
+	t.Helper()
+
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		t.Skip("the PostgreSQL case needs a URL with a host")
+	}
+
+	target := u.Host
+	if u.Port() == "" {
+		target = net.JoinHostPort(u.Hostname(), "5432")
+	}
+
+	ln := openTestListener(t)
+
+	var conns sync.WaitGroup
+
+	conns.Go(func() {
+		for {
+			client, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			conns.Go(func() { forwardSlowly(client, target) })
+		}
+	})
+
+	t.Cleanup(func() {
+		if closeErr := ln.Close(); closeErr != nil {
+			t.Errorf("close the proxy: %v", closeErr)
+		}
+
+		conns.Wait()
+	})
+
+	u.Host = ln.Addr().String()
+
+	return u.String()
+}
+
+// forwardSlowly connects client to the address target. It delays each message of
+// the client. It returns when one side closes.
+func forwardSlowly(client net.Conn, target string) {
+	defer closeQuietly(client)
+
+	var dialer net.Dialer
+
+	server, err := dialer.DialContext(context.Background(), "tcp", target)
+	if err != nil {
+		return
+	}
+
+	var back sync.WaitGroup
+
+	back.Go(func() {
+		defer closeQuietly(client)
+
+		if _, copyErr := io.Copy(client, server); copyErr != nil {
+			return
+		}
+	})
+
+	buf := make([]byte, 1<<16)
+
+	for {
+		n, readErr := client.Read(buf)
+		if n > 0 {
+			<-time.After(slowRead)
+
+			if _, err = server.Write(buf[:n]); err != nil {
+				break
+			}
+		}
+
+		if readErr != nil {
+			break
+		}
+	}
+
+	closeQuietly(server)
+	back.Wait()
+}
+
+// closeQuietly closes c. The other side can have closed it before.
+func closeQuietly(c io.Closer) {
+	if err := c.Close(); err != nil {
+		return
+	}
 }
 
 // stackStores is the part of a store that holds the stacks.
@@ -115,8 +243,10 @@ type passkeyRows interface {
 	CreatePrincipal(ctx context.Context, p principal.Principal, e audit.Entry) error
 }
 
-// seedGlass stores the break-glass account glassID with a passkey.
-func seedGlass(t *testing.T, rows passkeyRows, auth *webauthntest.Authenticator) *webauthntest.Credential {
+// seedGlass stores the break-glass account id with a passkey.
+func seedGlass(
+	t *testing.T, rows passkeyRows, auth *webauthntest.Authenticator, id string,
+) *webauthntest.Credential {
 	t.Helper()
 
 	rp, err := gowebauthn.New(localPublicURL)
@@ -137,28 +267,28 @@ func seedGlass(t *testing.T, rows passkeyRows, auth *webauthntest.Authenticator)
 	var entry audit.Entry
 
 	entry.At, entry.Namespace, entry.Subject, entry.Action = at, audit.ServerScope, "test", "server:manage-principals"
-	entry.Object, entry.Channel, entry.Kind = principal.Ref(glassID), audit.ChannelAPI, audit.KindChange
+	entry.Object, entry.Channel, entry.Kind = principal.Ref(id), audit.ChannelAPI, audit.KindChange
 	entry.Outcome, entry.SourceIP, entry.UserAgent = audit.OutcomeSuccess, "192.0.2.1", "test"
 
 	err = rows.CreatePrincipal(t.Context(), principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: glassID, Subject: "break-glass:glass",
-		DisplayName: glassID, Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: "break-glass:" + id,
+		DisplayName: id, Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
 		BreakGlass: true,
 	}, entry)
 	if err != nil {
 		t.Fatalf("create the break-glass account: %v", err)
 	}
 
-	cred, err := webauthntest.NewCredential([]byte(glassID), false)
+	cred, err := webauthntest.NewCredential([]byte(id), false)
 	if err != nil {
 		t.Fatalf("credential: %v", err)
 	}
 
-	entry.Action, entry.Subject = "caller:manage-sign-in", glassID
+	entry.Action, entry.Subject = "caller:manage-sign-in", id
 	actor := mfasvc.Actor{
-		Entry: entry, PrincipalID: glassID, SessionID: "ses-glass", Caller: nil, SignedInAt: time.Time{}, Fresh: true,
+		Entry: entry, PrincipalID: id, SessionID: "ses-glass", Caller: nil, SignedInAt: time.Time{}, Fresh: true,
 	}
-	person := mfa.Person{ID: glassID, Name: glassID, DisplayName: glassID}
+	person := mfa.Person{ID: id, Name: id, DisplayName: id}
 
 	options, err := svc.BeginRegistration(t.Context(), actor, person)
 	if err != nil {
@@ -184,9 +314,10 @@ func seedGlass(t *testing.T, rows passkeyRows, auth *webauthntest.Authenticator)
 
 // floodClient sends the requests of a passkey sign-in over HTTP.
 type floodClient struct {
-	http *http.Client
-	auth *webauthntest.Authenticator
-	url  string
+	http    *http.Client
+	auth    *webauthntest.Authenticator
+	url     string
+	address string
 }
 
 // floodAnswer is the answer to a request. cookie is its challenge cookie, or nil.
@@ -207,6 +338,7 @@ func (c *floodClient) post(ctx context.Context, path, body string, cookie *http.
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("X-Forwarded-For", c.address)
 
 	if cookie != nil {
 		req.AddCookie(cookie)
@@ -273,9 +405,9 @@ func (c *floodClient) start(ctx context.Context, cred *webauthntest.Credential) 
 	return ceremony{cookie: got.cookie, body: string(body)}, nil
 }
 
-// foundNoPlace runs a sign-in with cred. It reports whether its end got the answer
-// of a full queue.
-func (c *floodClient) foundNoPlace(ctx context.Context, cred *webauthntest.Credential) bool {
+// refusedWith runs a sign-in with cred. It reports whether its end got the answer
+// status.
+func (c *floodClient) refusedWith(ctx context.Context, cred *webauthntest.Credential, status int) bool {
 	in, err := c.start(ctx, cred)
 	if err != nil {
 		return false
@@ -283,13 +415,20 @@ func (c *floodClient) foundNoPlace(ctx context.Context, cred *webauthntest.Crede
 
 	got, err := c.post(ctx, webauthnFinishRoute, in.body, in.cookie)
 
-	return err == nil && got.status == http.StatusServiceUnavailable &&
-		strings.Contains(string(got.body), errcode.MFASignInBusy)
+	return err == nil && got.status == status &&
+		(status != http.StatusServiceUnavailable || strings.Contains(string(got.body), errcode.MFASignInBusy))
+}
+
+// from returns the client with the client address address.
+func (c *floodClient) from(address string) *floodClient {
+	return &floodClient{http: c.http, auth: c.auth, url: c.url, address: address}
 }
 
 // TestKnownBreakGlassPassesAFloodOnASlowDatabase floods the end of the passkey
-// sign-in from the address of a break-glass account, over HTTP and on a slow
-// database of each kind. More ends wait than one address can have. Each
+// sign-in over HTTP, on a slow database of each kind. The first flood has unknown
+// passkeys, comes from the address of the break-glass account, and has more ends
+// than one address can have. The second one has the credential ID of one
+// break-glass account, and another break-glass account signs in. Each
 // break-glass sign-in passes in less than 5 seconds.
 func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 	t.Parallel()
@@ -297,20 +436,10 @@ func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
 
-		path := filepath.Join(t.TempDir(), "dustpan.db")
+		st := openFloodSQLite(t)
+		slow := newSlowCalls()
 
-		st, err := sqlite.Open(t.Context(), path)
-		if err != nil {
-			t.Fatalf("open the store: %v", err)
-		}
-
-		t.Cleanup(func() {
-			if closeErr := st.Close(); closeErr != nil {
-				t.Errorf("close the store: %v", closeErr)
-			}
-		})
-
-		runGlassFlood(t, slowSQLite{Store: st, slow: newSlowLookups()}, st.SettingStore())
+		runGlassFloods(t, slowSQLite{Store: st, slow: slow}, slowSettings{Store: st.SettingStore(), slow: slow})
 	})
 
 	t.Run("postgres", func(t *testing.T) {
@@ -321,23 +450,42 @@ func TestKnownBreakGlassPassesAFloodOnASlowDatabase(t *testing.T) {
 			t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL case")
 		}
 
-		st, err := postgres.Open(t.Context(), isolatedPostgresURL(t, base))
+		// The pool has its default size.
+		st, err := postgres.Open(t.Context(), slowProxyURL(t, isolatedPostgresURL(t, base)))
 		if err != nil {
 			t.Fatalf("open the store: %v", err)
 		}
 
 		t.Cleanup(st.Close)
 
-		runGlassFlood(t, slowPostgres{Store: st, slow: newSlowLookups()}, st.SettingStore())
+		runGlassFloods(t, st, st.SettingStore())
 	})
 }
 
-// runGlassFlood runs the flood on a server with the store st.
-func runGlassFlood(t *testing.T, st floodStore, settings setting.Store) {
+// runGlassFloods runs the two floods on a server with the store st.
+func runGlassFloods(t *testing.T, st floodStore, settings setting.Store) {
 	t.Helper()
 
 	auth := webauthntest.New("dustpan.example", localPublicURL)
-	glass := seedGlass(t, st, auth)
+	glass, other := seedGlass(t, st, auth, glassID), seedGlass(t, st, auth, otherGlassID)
+	client, _ := serveFlood(t, st, settings, auth)
+
+	stop := startFlood(t, client, floodBrowsers, nil, http.StatusServiceUnavailable)
+	client.signInFast(t, "flood with unknown passkeys", glass)
+	stop()
+
+	stop = startFlood(t, client, stolenBrowsers, glass.ID, http.StatusUnauthorized)
+	client.from(quietAddress).signInFast(t, "flood with a stolen credential ID", other)
+	stop()
+}
+
+// serveFlood runs a server with the store st. It returns a client at floodAddress,
+// and a function that stops the server. The server also stops with the test.
+func serveFlood(
+	t *testing.T, st floodStore, settings setting.Store, auth *webauthntest.Authenticator,
+) (*floodClient, func()) {
+	t.Helper()
+
 	ln := openTestListener(t)
 
 	srv, err := dustpan.NewServer(append(builtinServerOptions(t),
@@ -345,6 +493,7 @@ func runGlassFlood(t *testing.T, st floodStore, settings setting.Store) {
 		dustpan.WithCheckpointStore(st), dustpan.WithEventStore(st), dustpan.WithSecretKeyStore(st),
 		dustpan.WithWorkspaceStore(st), dustpan.WithStateStore(st), dustpan.WithInventoryReader(st),
 		dustpan.WithSettings(settings, session.SettingDeclarations(), nil),
+		dustpan.WithTrustedProxies(netip.MustParsePrefix("127.0.0.0/8")),
 		dustpan.WithPublicURL(localPublicURL), dustpan.WithListener(ln),
 	)...)
 	if err != nil {
@@ -354,50 +503,156 @@ func runGlassFlood(t *testing.T, st floodStore, settings setting.Store) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := runServer(ctx, srv)
 
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 
 		if runErr := <-done; runErr != nil {
 			t.Errorf("run: %v", runErr)
 		}
 	})
+	t.Cleanup(stop)
 
 	transport := &http.Transport{MaxIdleConnsPerHost: floodBrowsers}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	client := &floodClient{
+	return &floodClient{
 		http: &http.Client{Transport: transport, CheckRedirect: nil, Jar: nil, Timeout: 0},
-		auth: auth, url: "http://" + ln.Addr().String(),
+		auth: auth, url: "http://" + ln.Addr().String(), address: floodAddress,
+	}, stop
+}
+
+// TestServerCountsTheFailuresOfABreakGlassAccount sends the failures of one alert
+// to a running server. The server stores the alert while it runs, and also when it
+// stops before the time of the count.
+func TestServerCountsTheFailuresOfABreakGlassAccount(t *testing.T) {
+	t.Parallel()
+
+	for name, early := range map[string]bool{"running server": false, "stopped server": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			st := openFloodSQLite(t)
+			stop := failAsGlass(t, st)
+
+			if early {
+				stop()
+
+				if !hasFailureAlert(t, st) {
+					t.Fatal("the stopped server stored no alert for the failures")
+				}
+
+				return
+			}
+
+			for deadline := time.Now().Add(10 * time.Second); !hasFailureAlert(t, st); {
+				if time.Now().After(deadline) {
+					t.Fatal("the server stored no alert for the failures in 10 seconds")
+				}
+
+				<-time.After(100 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// openFloodSQLite opens a new SQLite store for the test.
+func openFloodSQLite(t *testing.T) *sqlite.Store {
+	t.Helper()
+
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
 	}
 
-	startFlood(t, client)
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close the store: %v", closeErr)
+		}
+	})
+
+	return st
+}
+
+// failAsGlass runs a server with the store st and sends the failures of one alert
+// for glassID. It returns a function that stops the server.
+func failAsGlass(t *testing.T, st *sqlite.Store) func() {
+	t.Helper()
+
+	auth := webauthntest.New("dustpan.example", localPublicURL)
+	glass := seedGlass(t, st, auth, glassID)
+	client, stop := serveFlood(t, st, st.SettingStore(), auth)
+
+	stolen, err := webauthntest.NewCredential([]byte(glassID), false)
+	if err != nil {
+		t.Fatalf("credential: %v", err)
+	}
+
+	stolen.ID = glass.ID
+
+	for range authgate.BreakGlassAlertLimit {
+		if !client.refusedWith(t.Context(), stolen, http.StatusUnauthorized) {
+			t.Fatal("a bad end did not get 401")
+		}
+	}
+
+	return stop
+}
+
+// hasFailureAlert reports whether st has the alert for the failures of glassID.
+func hasFailureAlert(t *testing.T, st *sqlite.Store) bool {
+	t.Helper()
+
+	got, err := st.Notifications().After(t.Context(), notify.ServerScope(), 0, 100)
+	if err != nil {
+		t.Fatalf("read the alerts: %v", err)
+	}
+
+	return slices.ContainsFunc(got, func(n notify.Notification) bool {
+		return n.Type == notify.SignInLocked && strings.Contains(n.Summary, glassID)
+	})
+}
+
+// signInFast signs in five times with the break-glass passkey cred. Each end
+// passes before glassLimit.
+func (c *floodClient) signInFast(t *testing.T, when string, cred *webauthntest.Credential) {
+	t.Helper()
 
 	for n := range 5 {
-		in, startErr := client.start(t.Context(), glass)
-		if startErr != nil {
-			t.Fatalf("break-glass start %d: %v", n+1, startErr)
+		in, err := c.start(t.Context(), cred)
+		if err != nil {
+			t.Fatalf("%s: break-glass start %d: %v", when, n+1, err)
 		}
 
 		begin := time.Now()
 
-		got, postErr := client.post(t.Context(), webauthnFinishRoute, in.body, in.cookie)
-		if took := time.Since(begin); postErr != nil || got.status >= http.StatusBadRequest || took >= glassLimit {
-			t.Errorf("break-glass sign-in %d: status %d after %s (%v): %s", n+1, got.status, took, postErr, got.body)
+		got, err := c.post(t.Context(), webauthnFinishRoute, in.body, in.cookie)
+		if took := time.Since(begin); err != nil || got.status >= http.StatusBadRequest || took >= glassLimit {
+			t.Errorf(
+				"%s: break-glass sign-in %d: status %d after %s (%v): %s",
+				when,
+				n+1,
+				got.status,
+				took,
+				err,
+				got.body,
+			)
 		} else {
-			t.Logf("break-glass sign-in %d: status %d after %s", n+1, got.status, took.Round(time.Millisecond))
+			t.Logf(
+				"%s: break-glass sign-in %d: status %d after %s",
+				when,
+				n+1,
+				got.status,
+				took.Round(time.Millisecond),
+			)
 		}
 	}
 }
 
-// startFlood sends ends with an unknown passkey from floodBrowsers clients until
-// the test ends. It returns when the first one got no place.
-func startFlood(t *testing.T, client *floodClient) {
+// startFlood sends bad ends from browsers clients until the caller calls stop or
+// the test ends. Each one has the credential ID id, or its own unknown one when id
+// is nil. It returns when the first end got the answer status.
+func startFlood(t *testing.T, client *floodClient, browsers int, id []byte, status int) func() {
 	t.Helper()
-
-	stranger, err := webauthntest.NewCredential([]byte("prn-stranger"), false)
-	if err != nil {
-		t.Fatalf("credential: %v", err)
-	}
 
 	var (
 		flood sync.WaitGroup
@@ -406,17 +661,28 @@ func startFlood(t *testing.T, client *floodClient) {
 
 	full := make(chan struct{})
 
-	ctx, stop := context.WithCancel(t.Context())
-
-	t.Cleanup(func() {
-		stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := func() {
+		cancel()
 		flood.Wait()
-	})
+	}
 
-	for range floodBrowsers {
+	t.Cleanup(stop)
+
+	for range browsers {
+		// A credential counts its uses, so two clients cannot share one.
+		stranger, err := webauthntest.NewCredential([]byte(glassID), false)
+		if err != nil {
+			t.Fatalf("credential: %v", err)
+		}
+
+		if id != nil {
+			stranger.ID = id
+		}
+
 		flood.Go(func() {
 			for ctx.Err() == nil {
-				if client.foundNoPlace(ctx, stranger) {
+				if client.refusedWith(ctx, stranger, status) {
 					once.Do(func() { close(full) })
 				}
 			}
@@ -426,6 +692,8 @@ func startFlood(t *testing.T, client *floodClient) {
 	select {
 	case <-full:
 	case <-time.After(time.Minute):
-		t.Fatal("no end of the flood got 503 in a minute, so the flood did not fill the queue")
+		t.Fatalf("no end of the flood got %d in a minute", status)
 	}
+
+	return stop
 }
