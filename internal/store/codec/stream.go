@@ -75,8 +75,8 @@ func streamTime(in Stream) time.Time {
 // or abandon it. Replayed means only that the bytes match. No answer is
 // returned. Recheck access and the target before looking up any answer.
 // A failure after the reservation frees the key, so a retry with the same key
-// can start. idempotency.ErrLost reports loss of the record or server key
-// during the read.
+// can start. A reservation with an unknown commit result expires instead.
+// idempotency.ErrLost reports loss of the record or server key during the read.
 // It never hands the key, a partial fingerprint or a saved answer
 // to the consumer. An empty blob cannot be a SHA-256 HMAC.
 func (ops StreamOps[Q]) BeginStream(
