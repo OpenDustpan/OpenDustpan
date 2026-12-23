@@ -5,12 +5,12 @@ Related to #4843 and [RFC 145](../../../docs/rfc/0145-one-environment-per-operat
 ## Why
 
 Priya is an application engineer. She wants an existing OpenTofu project to
-run on the runner pool of her team with no extra file, and later with a
+run on the runner pool of her team with no extra file, and later with
 custom commands.
 
 1. **API.** She reads `GET /api/dustpan/v1/namespaces/acme/units/{unit_id}/settings`.
    The answer shows each effective execution setting and its origin: the tool
-   default, the unit, the profile with its ID and revision, or the file at the
+   default, the unit, the profile with its ID and revision, or the file on the
    pinned branch. If the selected source cannot be read, a start of a job
    fails with 409 and the error names the source, for example "The execution
    settings profile prof-7 revision 4 cannot be read. Run GET
