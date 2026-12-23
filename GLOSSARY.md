@@ -745,7 +745,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that only reads and gives no secret values. The identity provider cannot add members to it unless the group trusts the identity provider.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:

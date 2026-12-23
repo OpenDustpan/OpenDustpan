@@ -5,7 +5,8 @@ group, and how to stop it again.
 
 To try the commands on your machine, see [Start a local server for these guides](local-server.md).
 
-A protected group is a group that holds a sensitive action on the installation.
+A protected group is a group that holds a sensitive action on the installation,
+or a data role there that does more than read, for example `writer`.
 The server refuses each add of a member by the identity provider to such a
 group. See [Groups](principals-and-groups.md#groups) for the exact rule. When
 you mark the group as trusted from the identity provider, the server accepts

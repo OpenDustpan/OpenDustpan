@@ -428,8 +428,8 @@ The server never adds a person to a closed group. It adds a person to a
 protected group only when the group is
 [trusted from the identity provider](group-trust-identity-provider.md). A closed
 group is a group with `closedToIdentityProvider` on. A protected group
-is a group that holds a sensitive action on the installation. If the server
-cannot check whether a group is protected, it treats the group as protected.
+is a group that holds a sensitive action on the installation, or a data role
+there that does more than read, for example `writer`. If the server cannot check whether a group is protected, it treats the group as protected.
 For each refused group, the server writes one audit entry with the action
 `group-claim:refuse-member`, and the sign-in goes on. The memberships that a
 person made with the API stay as they are.

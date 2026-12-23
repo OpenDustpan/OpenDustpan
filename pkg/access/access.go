@@ -377,6 +377,54 @@ func readOnlyServer(action identity.Action) bool {
 	}, action)
 }
 
+// protectsGroup reports whether a group that holds action on the
+// installation or on a principal of the installation is protected: each
+// sensitive action, and each data action that is not in readOnlyData. A data
+// action on the installation acts on each namespace. A new data action
+// protects until somebody puts it in readOnlyData.
+//
+// It is wider than IsSensitive, which also decides the roles that an agent
+// can hold.
+//
+// Code rule: docs/reference/code-rules.md lists it.
+func protectsGroup(action identity.Action) bool {
+	if IsSensitive(action) {
+		return true
+	}
+
+	family, ok := FamilyOf(action)
+
+	return ok && family == FamilyData && !readOnlyData(action)
+}
+
+// readOnlyData reports whether action is a data action of the roles viewer
+// and auditor. These roles read, and they keep their own saved views. They
+// give no write to a unit and no secret value, so a group that holds one on
+// the installation is not protected, and the identity provider can still
+// manage the group. Each other data action protects, also a read of secrets,
+// logs, plans or settings.
+func readOnlyData(action identity.Action) bool {
+	return slices.Contains([]identity.Action{
+		identity.ActionBlueprintRead,
+		identity.ActionChangeOrderRead,
+		identity.ActionCollectionRead,
+		identity.ActionCollectionReadAccess,
+		identity.ActionJobRead,
+		identity.ActionNamespaceRead,
+		identity.ActionNamespaceReadAccess,
+		identity.ActionNamespaceReadAudit,
+		identity.ActionNamespaceReadGates,
+		identity.ActionNamespaceReadRunners,
+		identity.ActionProfileRead,
+		identity.ActionUnitRead,
+		identity.ActionUnitReadAccess,
+		identity.ActionUnitReadOutputs,
+		identity.ActionViewCreate,
+		identity.ActionViewDelete,
+		identity.ActionViewRead,
+	}, action)
+}
+
 // SubjectKind names what a grant subject is.
 type SubjectKind string
 

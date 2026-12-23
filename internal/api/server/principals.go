@@ -113,9 +113,10 @@ type principalResponse struct {
 
 // groupResponse is one group on the wire. A group whose source is not local
 // refuses membership changes through the API with 409. MemberCount is the
-// count of its current members. Protected reports whether the group holds a
-// sensitive action on the installation or on a principal of the
-// installation through its own grants, without the grants of its members. A
+// count of its current members. Protected reports whether the group holds, on
+// the installation or on a principal of the installation, a sensitive action
+// or a data action that does more than read. It counts the grants of the
+// group, without the grants of its members. A
 // read that cannot check the group answers an error, never false.
 //
 // Contract: never remove or rename these fields.
@@ -144,7 +145,7 @@ type groupResponse struct {
 }
 
 // protectionCauseResponse is one grant that makes a group protected, on the
-// wire: the grant, the sensitive action that it gives and the object of the
+// wire: the grant, the action that it gives and the object of the
 // action. ActAs holds the IDs of the service principals that the group acts
 // as to reach the grant, in order. It is empty when the group holds the
 // grant itself.
