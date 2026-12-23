@@ -103,8 +103,7 @@ func (g glassServer) withSession(t *testing.T, method, path, body string) *httpt
 
 	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	//nolint:gosec // G124: a request cookie of a test.
-	req.AddCookie(&http.Cookie{Name: sessionauth.Cookie, Value: g.key.Reveal()})
+	req.Header.Set("Cookie", sessionauth.Cookie+"="+g.key.Reveal())
 	req.Header.Set("Origin", "https://dustpan.example")
 	req.Header.Set(sessionauth.CSRFHeader, session.CSRFValue(g.key))
 
