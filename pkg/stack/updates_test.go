@@ -75,6 +75,10 @@ type memUpdates struct {
 	// saves counts SaveUpdate calls, so tests prove that a retried end
 	// writes nothing.
 	saves int
+	// leasedSaves counts the SaveLeasedUpdate calls among them.
+	leasedSaves int
+	// jobEnded ends the job of every update, as CheckJobClaim answers it.
+	jobEnded bool
 	// cancelOnPut cancels the caller's context and fails PutCheckpoint, as a
 	// client hanging up mid-upload would.
 	cancelOnPut func()
@@ -95,6 +99,8 @@ type memUpdates struct {
 
 func newMemUpdates() *memUpdates {
 	return &memUpdates{
+		leasedSaves:  0,
+		jobEnded:     false,
 		nsID:         "",
 		updates:      map[stack.UpdateID]stack.Update{},
 		namespaces:   map[namespace.Name]namespace.Namespace{},
@@ -337,6 +343,34 @@ func restoreEntriesOf(m *memUpdates) []audit.Entry {
 	defer m.mu.Unlock()
 
 	return slices.Clone(m.restores)
+}
+
+// SaveLeasedUpdate saves u as SaveUpdate does and counts the save. It does not
+// check the job of u, so a test of the service sees the check of the service
+// alone.
+func (m *memUpdates) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	if err := m.SaveUpdate(ctx, u, fence); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.leasedSaves++
+
+	return nil
+}
+
+// CheckJobClaim refuses the update of a job when the test ended the job.
+func (m *memUpdates) CheckJobClaim(_ context.Context, u stack.Update) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if u.JobID != "" && m.jobEnded {
+		return stack.ErrJobClaimEnded
+	}
+
+	return nil
 }
 
 func (m *memUpdates) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
