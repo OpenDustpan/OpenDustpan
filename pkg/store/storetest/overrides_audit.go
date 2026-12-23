@@ -63,10 +63,14 @@ func setOverrides(
 	return recorderOf(t, s).SetOverridesRecording(t.Context(), name, ov, fence, switchEntry(fence.Namespace))
 }
 
+// switchRecorder is a store of any type as the recorder of the changes of a
+// namespace.
+type switchRecorder struct {
+	audit.NamespaceRecorder
+}
+
 // recorderOf returns s as the recorder of the changes of a namespace.
-//
-//nolint:ireturn // The caller needs the port, and each store has its own type.
-func recorderOf(t *testing.T, s any) audit.NamespaceRecorder {
+func recorderOf(t *testing.T, s any) switchRecorder {
 	t.Helper()
 
 	recorder, ok := s.(audit.NamespaceRecorder)
@@ -74,7 +78,7 @@ func recorderOf(t *testing.T, s any) audit.NamespaceRecorder {
 		t.Fatalf("store %T does not record the changes of a namespace", s)
 	}
 
-	return recorder
+	return switchRecorder{NamespaceRecorder: recorder}
 }
 
 // checkSwitchChanges checks that e holds first the change that the caller gave
