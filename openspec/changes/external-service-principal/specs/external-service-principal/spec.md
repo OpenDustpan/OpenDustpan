@@ -50,11 +50,19 @@ When a rule classifies a person, the server SHALL in one transaction end the con
 
 #### Scenario: Saved trigger
 - **WHEN** the person saved a trigger before the classification
-- **THEN** the trigger starts no run, and the server records the refusal
+- **THEN** a start that uses the rights of the saver is refused, and the server records the refusal
 
 #### Scenario: Running job
 - **WHEN** a job that the person started runs during the classification
-- **THEN** the job goes on to its end, and the audit entry counts it
+- **THEN** the running phase goes on to its end, and the audit entry counts the job
+
+#### Scenario: Waiting job
+- **WHEN** a job that the person started waits for an approval during the classification, and another person approves it later
+- **THEN** no runner gets a token for the job, and the job fails with a record that names the classification
+
+#### Scenario: Save of a trigger during the classification
+- **WHEN** the person saves a trigger and the classification commits before the save
+- **THEN** the server refuses the save
 
 #### Scenario: Write that fails in the middle
 - **WHEN** the audit entry cannot be written
