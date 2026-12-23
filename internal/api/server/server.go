@@ -804,7 +804,7 @@ func classify(err error) failure {
 func classifyRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):

@@ -309,6 +309,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object, has an unknown field, or has an `Idempotency-Key` header |
 | 401 | `auth.unauthenticated` | The caller did not sign in |
+| 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit |
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |

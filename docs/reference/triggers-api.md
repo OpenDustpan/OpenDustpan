@@ -101,6 +101,7 @@ last unit of a loop are the same unit.
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header of a fire is not one valid key, or it starts with `drift-` |
 | 403 | `trigger.saver-denied` | The person who saves or fires has no principal record that holds the actions of a start, or the last saver lost access. A new principal that has the subject of the last saver does not count as the last saver |
 | 401 | `auth.unauthenticated` | The request has no valid credential |
+| 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 429 | `auth.rate-limited` | Too many sign-ins from the address of the request failed |
 | 403 | `access.denied` | The caller lacks an action, or the stack or workspace to change does not exist |
 | 403 | `access.ip-not-allowed`, `session.csrf`, `session.other-site`, `gate.limited`, `gate.rule-failed` | Another cause of a 403, for example an address outside the IP allowlist of the namespace |
