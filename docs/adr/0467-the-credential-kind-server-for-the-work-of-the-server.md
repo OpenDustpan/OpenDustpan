@@ -1,6 +1,6 @@
 # 467. The credential kind `server` names the work that the server starts by itself
 
-Status: accepted · 2026-12-22. Decided by the lead under the owner's delegation, 2026-12-22
+Status: accepted · 2026-12-22. Decided by the lead, delegated by the project owner on 2026-12-22
 
 Changes:
 
@@ -24,11 +24,13 @@ credential of these four kinds:
   read it as an access token. So a limit such as "no service deletes a token"
   also stopped the token sweep, and its author could not know that.
 
-The owner delegated this decision to the lead on 22 December 2026.
+The project owner delegated the decision on the kind `server` to the lead on
+22 December 2026. The rest of ADR 223 decision 4 does not change.
 
 ## Decision
 
-Each item is decided by the lead under the owner's delegation, 2026-12-22.
+Decided by the lead, delegated by the project owner on 2026-12-22. These are not the
+words of the owner. The delegation covers only the new kind.
 
 1. **A new kind.** `server` is the credential kind of work that the server
    starts by itself. Access limits, gates and approval rules can name it as
