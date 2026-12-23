@@ -197,13 +197,13 @@ type lostCase struct {
 	reason  string
 }
 
-func TestAfterOperationEnded(t *testing.T) {
-	t.Parallel()
-
+// lostCases returns the cases of TestAfterOperationEnded.
+func lostCases() []lostCase {
 	changeBegun := []job.StepRecord{ended("init", 1), begun("apply", 1)}
 	changeDone := []job.StepRecord{ended("init", 1), ended("apply", 1)}
+	unknown := []job.StepRecord{begun("other", 1)}
 
-	tests := []lostCase{
+	return []lostCase{
 		{"dispatched, ended", job.StateDispatched, nil, false, job.EventPhaseFailed, job.StateFailed, ""},
 		{
 			"dispatched, restored", job.StateDispatched, nil, true, job.EventPhaseFailed, job.StateFailed,
@@ -230,10 +230,6 @@ func TestAfterOperationEnded(t *testing.T) {
 			"canceling, restored, no change", job.StateCanceling, nil, true, job.EventRelease,
 			job.StateCanceled, job.ReasonRestored,
 		},
-	}
-
-	unknown := []job.StepRecord{begun("other", 1)}
-	tests = append(tests, []lostCase{
 		{"canceling, unknown step", job.StateCanceling, unknown, false, job.EventPhaseFailed, job.StateFailed, ""},
 		{
 			"canceling, restored, unknown step",
@@ -244,9 +240,13 @@ func TestAfterOperationEnded(t *testing.T) {
 			job.StateFailed,
 			"",
 		},
-	}...)
+	}
+}
 
-	for _, tt := range tests {
+func TestAfterOperationEnded(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range lostCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 

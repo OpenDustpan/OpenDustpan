@@ -73,10 +73,13 @@ func TestChangeBegan(t *testing.T) {
 func TestADeliveryIsAChange(t *testing.T) {
 	t.Parallel()
 
-	var j Job
+	var (
+		j  Job
+		ph Phase
+	)
 
-	j.State, j.Phases = StateCanceling, []Phase{{}}
-	j.Phases[0].Kind = PhaseDeliver
+	ph.Kind = PhaseDeliver
+	j.State, j.Phases = StateCanceling, []Phase{ph}
 
 	if ev, _ := j.afterRelease(EventRelease, ""); ev != EventRelease {
 		t.Fatalf("event with no delivery = %s, want %s", ev, EventRelease)
