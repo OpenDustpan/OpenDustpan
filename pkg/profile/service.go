@@ -395,7 +395,8 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 }
 
 // parseForSave parses the text of a create or a save of a profile of ns, and
-// checks the rules that need the namespace.
+// checks the rules that hold for a new text only. A stored text can break them, and
+// a read or an open of it must still work.
 func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
 	doc, err := ParseDocument(text)
 	if err != nil {
@@ -403,6 +404,10 @@ func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
 	}
 
 	if err := doc.checkUnitOutputs(ns); err != nil {
+		return nil, err
+	}
+
+	if err := doc.refuseBlockNeverStore(); err != nil {
 		return nil, err
 	}
 

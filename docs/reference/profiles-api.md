@@ -92,6 +92,10 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
+A block of `providers` or `rotators` cannot have the key `neverStore` yet. A
+create or a save of a document with this key answers 400, also when its value is
+`false`. The key would mark each output of the block, and no open reads it.
+
 A key under `values` is never empty. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
