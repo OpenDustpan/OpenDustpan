@@ -111,8 +111,7 @@ func (s staleServer) readerDenials(t *testing.T) []audit.Channel {
 // TestJobStartMeetsTheSignInAge sets an access limit that refuses an old
 // sign-in. The start of a job from a console session meets it with the real
 // age of the sign-in: the limit lets a recent sign-in pass and refuses an old
-// one. A later check refuses the job of the recent sign-in, because the test
-// has no Git host connection.
+// one. A later check refuses the job of the recent sign-in with another code.
 func TestJobStartMeetsTheSignInAge(t *testing.T) {
 	t.Parallel()
 
