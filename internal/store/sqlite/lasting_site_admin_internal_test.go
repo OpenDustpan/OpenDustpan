@@ -11,13 +11,13 @@ import (
 func TestLastingAdministratorConformance(t *testing.T) {
 	t.Parallel()
 
-	storetest.RunLastingAdministrator(t, func(t *testing.T) storetest.LastingAdministratorHarness {
+	newHarness := func(t *testing.T) storetest.LastingAdministratorHarness {
 		t.Helper()
 
 		st := openInternalTemplated(t)
 
 		return storetest.LastingAdministratorHarness{
-			Store: st, Providers: st,
+			Store: st, Providers: st, SetFacts: st.SetSignInFacts, ClaimTx: claimRunner{s: st}.InTx,
 			Exec: func(t *testing.T, statement string) {
 				t.Helper()
 
@@ -26,5 +26,8 @@ func TestLastingAdministratorConformance(t *testing.T) {
 				}
 			},
 		}
-	})
+	}
+
+	storetest.RunLastingAdministrator(t, newHarness)
+	storetest.RunLastingAdministratorWrites(t, newHarness)
 }

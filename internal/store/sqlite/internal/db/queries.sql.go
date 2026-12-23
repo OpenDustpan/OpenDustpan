@@ -2430,19 +2430,18 @@ SELECT
     AND (
       (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
         AND (p.break_glass = 1 OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)))
-      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '')
-        AND (
-          EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?2 AS TEXT) AND st.key = CAST(?3 AS TEXT) AND st.value = 'true')
-          OR (
-            NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?2 AS TEXT) AND st.key = CAST(?3 AS TEXT) AND st.value = 'false')
-            AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
-          )
-        ))
+      OR (NOT (p.break_glass = 1) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND lu.demo = 0)
+        AND CAST(?2 AS TEXT) = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled = 1)
+        AND CASE WHEN CAST(?3 AS TEXT) <> '' THEN CAST(?3 AS TEXT) <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = CAST(?4 AS TEXT) AND st.key = CAST(?5 AS TEXT) AND st.value = 'false') END)
       OR (NOT (p.break_glass = 1) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND NOT EXISTS (
-          SELECT 1 FROM sign_in_providers sp
-          WHERE sp.enabled = 0 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-        ))
+        AND instr(p.subject, ':') > 1
+        AND (instr(CAST(?2 AS TEXT), char(10) || substr(p.subject, 1, instr(p.subject, ':') - 1) || char(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled = 1 AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
     )
   ), 0) AS INTEGER) AS lasting
 FROM principals p
@@ -2459,9 +2458,11 @@ WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS
 `
 
 type CountSiteAdministratorsParams struct {
-	Role            string
-	ServerScope     string
-	PasswordSetting string
+	Role                string
+	ConfiguredProviders string
+	StaticPassword      string
+	ServerScope         string
+	PasswordSetting     string
 }
 
 type CountSiteAdministratorsRow struct {
@@ -2480,13 +2481,23 @@ type CountSiteAdministratorsRow struct {
 //   - no temporary administrator, and a grant with no end and no condition;
 //   - a break-glass account needs a passkey that is not suspended;
 //   - another local user needs such a passkey, or a password while the
-//     password sign-in is on. With no stored value, it is on only while no
-//     stored identity provider is enabled;
-//   - a person of a stored identity provider needs an enabled provider. The
-//     database does not hold a provider of the configuration, so a person
-//     with an unknown provider counts.
+//     password sign-in is on and no identity provider exists: beside a
+//     provider, the server refuses each password sign-in. The demo user never
+//     counts;
+//   - each other person needs an identity provider with the ID in front of the
+//     colon of the subject: an enabled stored one, or one of the configuration.
+//
+// @configured_providers holds the IDs of the providers of the configuration,
+// each between two line feeds. @static_password is the static value of the
+// password sign-in, or empty: it wins over the stored value.
 func (q *Queries) CountSiteAdministrators(ctx context.Context, arg CountSiteAdministratorsParams) (CountSiteAdministratorsRow, error) {
-	row := q.db.QueryRowContext(ctx, countSiteAdministrators, arg.Role, arg.ServerScope, arg.PasswordSetting)
+	row := q.db.QueryRowContext(ctx, countSiteAdministrators,
+		arg.Role,
+		arg.ConfiguredProviders,
+		arg.StaticPassword,
+		arg.ServerScope,
+		arg.PasswordSetting,
+	)
 	var i CountSiteAdministratorsRow
 	err := row.Scan(&i.Holders, &i.Lasting)
 	return i, err

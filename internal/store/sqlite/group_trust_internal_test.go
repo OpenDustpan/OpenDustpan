@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -68,7 +69,7 @@ func TestGroupWithHalfATrustGivesNoTrust(t *testing.T) {
 		(id, name, name_key, description, source, created_at_ms, updated_at_ms, trusted_by, trusted_at_ms)
 		VALUES ('grp-half', 'half', 'half', '', 'local', 1, 1, 'ann', NULL)`)
 
-	tx := claimTx{claimReads{q: s.queries}}
+	tx := claimTx{q: s.queries, facts: signinpath.NewFacts(nil, nil)}
 
 	info, ok, err := tx.Group(t.Context(), "grp-half")
 	if err != nil || !ok {

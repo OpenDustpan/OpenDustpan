@@ -1,11 +1,16 @@
 package storetest
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
@@ -20,7 +25,11 @@ import (
 type LastingAdministratorHarness struct {
 	Store     BreakGlassWriteStore
 	Providers session.ProviderConfigStore
-	Exec      func(t *testing.T, statement string)
+	// SetFacts gives the store the values of the configuration.
+	SetFacts func(facts signinpath.Facts)
+	// ClaimTx runs fn in the transaction of a group claim sync.
+	ClaimTx func(ctx context.Context, e audit.Entry, fn func(groupclaims.Tx) error) error
+	Exec    func(t *testing.T, statement string)
 }
 
 // The persons of the cases: keeperID can always sign in, otherID has the state
@@ -40,59 +49,79 @@ type lastingCase struct {
 
 // lastingCases returns the states of the second site administrator.
 func lastingCases() []lastingCase {
-	return append(lastingPersonCases(), lastingLocalCases()...)
+	return slices.Concat(lastingPersonCases(), lastingGrantCases(), lastingLocalCases())
 }
 
 // lastingPersonCases are the cases of a person of an identity provider, of a
 // temporary administrator and of a break-glass account.
 func lastingPersonCases() []lastingCase {
+	zoe := seeds(seedOther("corp:zoe", false), seedProvider(true))
+
 	return []lastingCase{
 		{
-			name:    "a person of a provider that the store does not know",
-			refused: false,
+			name:    "a person of a provider that does not exist",
+			refused: true,
 			seed:    seedOther("corp:zoe", false),
 		},
 		{
+			name: "a person of a provider of the configuration", refused: false,
+			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "okta", "corp")),
+		},
+		{
+			name: "a person of a provider whose ID is a part of a configured one", refused: true,
+			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "corp2", "acorp")),
+		},
+		{
+			name: "a person of the configuration beside a disabled provider with the ID", refused: false,
+			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "corp"), seedProvider(false)),
+		},
+		{
+			name: "a subject with no provider", refused: true,
+			seed: seeds(seedOther("zoe", false), seedFacts("", "zoe", "corp")),
+		},
+		{name: "a local subject with no local user", refused: true, seed: seedOther("local:gone", false)},
+		{name: "the person of the dev sign-in", refused: true, seed: seedOther("dev:zoe", false)},
+		{
 			name: "a person of an enabled provider", refused: false,
-			seed: seeds(seedOther("corp:zoe", false), seedProvider("corp", true)),
+			seed: seeds(seedOther("corp:zoe", false), seedProvider(true)),
 		},
 		{
 			name: "a person of a disabled provider", refused: true,
-			seed: seeds(seedOther("corp:zoe", false), seedProvider("corp", false)),
+			seed: seeds(seedOther("corp:zoe", false), seedProvider(false)),
 		},
 		{
-			name: "a person of another provider with a longer ID", refused: false,
-			seed: seeds(seedOther("corp2:zoe", false), seedProvider("corp", false)),
+			name: "a person of another provider with a longer ID", refused: true,
+			seed: seeds(seedOther("corp2:zoe", false), seedProvider(true)),
 		},
 		{
 			name: "a person of a disabled provider with a passkey", refused: true,
-			seed: seeds(seedOther("corp:zoe", false), seedProvider("corp", false), seedPasskey),
+			seed: seeds(seedOther("corp:zoe", false), seedProvider(false), seedPasskey),
 		},
 		{
 			name: "a temporary administrator", refused: true,
-			seed: seeds(seedOther("corp:zoe", false), seedExec(`INSERT INTO temp_admins
+			seed: seeds(zoe, seedExec(`INSERT INTO temp_admins
 				(principal_id, subject, expires_at_ms, created_at_ms, created_by, reason)
 				VALUES ('prn-other', 'corp:zoe', 9000000000000, 1, 'host', 'recovery')`)),
 		},
 		{
 			name: "a role with an end", refused: true,
-			seed: seeds(seedOther("corp:zoe", false), seedExec(
+			seed: seeds(zoe, seedExec(
 				`UPDATE grants SET expires_at_ms = 9000000000000 WHERE subject_id = 'prn-other'`,
 			)),
 		},
 		{
 			name: "a role with a condition", refused: true,
-			seed: seeds(seedOther("corp:zoe", false), seedExec(
+			seed: seeds(zoe, seedExec(
 				`UPDATE grants SET condition = '{}' WHERE subject_id = 'prn-other'`,
 			)),
 		},
 		{
 			name: "a role through a group", refused: false,
-			seed: seeds(seedOther("corp:zoe", false), seedGroupRole),
+			seed: seeds(zoe, seedGroupRole),
 		},
 		{
 			name: "a role through a group with an end", refused: true,
-			seed: seeds(seedOther("corp:zoe", false), seedGroupRole, seedExec(
+			seed: seeds(zoe, seedGroupRole, seedExec(
 				`UPDATE grants SET expires_at_ms = 9000000000000 WHERE subject_kind = 'group'`,
 			)),
 		},
@@ -114,6 +143,50 @@ func lastingPersonCases() []lastingCase {
 	}
 }
 
+// lastingGrantCases are the cases of a person who can sign in and holds two
+// grants: the role with an end, and a grant that does not make the person a
+// lasting site administrator.
+func lastingGrantCases() []lastingCase {
+	ending := seeds(seedOther("corp:zoe", false), seedProvider(true), seedExec(
+		`UPDATE grants SET expires_at_ms = 9000000000000 WHERE subject_id = 'prn-other'`,
+	))
+	group := seeds(ending, seedExec(`INSERT INTO principal_groups (id, name, name_key, created_at_ms, updated_at_ms)
+		VALUES ('grp-admins', 'admins', 'admins', 1, 1)`),
+		seedGrant("site-administrator", "installation", "group", "grp-admins"))
+	member := seedExec(`INSERT INTO group_members (group_id, principal_id, added_at_ms)
+		VALUES ('grp-admins', 'prn-other', 1)`)
+	second := func(role, kind string) func(*testing.T, LastingAdministratorHarness) {
+		return seeds(ending, seedGrant(role, kind, "principal", otherID))
+	}
+
+	return []lastingCase{
+		{name: "another role with no end", refused: true, seed: second("viewer", "installation")},
+		{name: "the role with no end on a namespace", refused: true, seed: second("site-administrator", "namespace")},
+		{
+			name: "a revoked role with no end", refused: true,
+			seed: seeds(
+				seedOther("corp:zoe", false), seedProvider(true),
+				seedExec(`UPDATE grants SET revoked_at_ms = 2 WHERE subject_id = 'prn-other'`),
+				seedGrant("site-administrator", "installation", "principal", otherID),
+				seedExec(`UPDATE grants SET expires_at_ms = 9000000000000 WHERE id = 'grt-second'`),
+			),
+		},
+		{name: "a second role through a group", refused: false, seed: seeds(group, member)},
+		{
+			name: "a second role through an ended membership", refused: true,
+			seed: seeds(group, member, seedExec(`UPDATE group_members SET removed_at_ms = 2`)),
+		},
+		{
+			name: "a second role through a suspended membership", refused: true,
+			seed: seeds(group, member, seedExec(`UPDATE group_members SET state = 'suspended', suspended_at_ms = 2`)),
+		},
+		{
+			name: "a second role through a deleted group", refused: true,
+			seed: seeds(group, member, seedExec(`UPDATE principal_groups SET deleted_at_ms = 2`)),
+		},
+	}
+}
+
 // lastingLocalCases are the cases of a local user.
 func lastingLocalCases() []lastingCase {
 	password := seeds(seedOther("local:other", false), seedLocalUser("$argon2id$v=19$test"))
@@ -126,11 +199,31 @@ func lastingLocalCases() []lastingCase {
 		},
 		{
 			name: "a local user with a password while a provider turns the password sign-in off", refused: true,
-			seed: seeds(password, seedProvider("corp", true)),
+			seed: seeds(password, seedProvider(true)),
 		},
 		{
-			name: "a local user with a password while the password sign-in is on beside a provider", refused: false,
-			seed: seeds(password, seedProvider("corp", true), seedPasswordSignIn("true")),
+			name: "a local user with a password while the password sign-in is on beside a provider", refused: true,
+			seed: seeds(password, seedProvider(true), seedPasswordSignIn("true")),
+		},
+		{
+			name: "a local user with a password beside a provider of the configuration", refused: true,
+			seed: seeds(password, seedFacts("", "corp")),
+		},
+		{
+			name: "a local user with a password and the static value false", refused: true,
+			seed: seeds(password, seedFacts("false"), seedPasswordSignIn("true")),
+		},
+		{
+			name: "a local user with a password and the static value true over a stored false", refused: false,
+			seed: seeds(password, seedFacts("true"), seedPasswordSignIn("false")),
+		},
+		{
+			name: "a local user beside a provider of the configuration with the ID local", refused: true,
+			seed: seeds(password, seedFacts("", "local")),
+		},
+		{
+			name: "the demo user with a password", refused: true,
+			seed: seeds(password, seedExec(`UPDATE local_users SET demo = (1 = 1) WHERE id = 'lus-other'`)),
 		},
 		{
 			name: "a local user with no password and no passkey", refused: true,
@@ -153,7 +246,7 @@ func RunLastingAdministrator(t *testing.T, newHarness func(t *testing.T) Lasting
 			t.Parallel()
 
 			h := newHarness(t)
-			seedAdministrator(t, h, keeperID, "keeper-idp:keeper", false)
+			seedKeeper(t, h)
 			tc.seed(t, h)
 
 			err := disableAdministrator(t, h, keeperID)
@@ -186,6 +279,126 @@ func RunLastingAdministrator(t *testing.T, newHarness func(t *testing.T) Lasting
 	})
 }
 
+// lastingWrite is one write that can take the last site administrator: the first
+// administrator holds the role through the group grp-keepers when viaGroup is
+// true.
+type lastingWrite struct {
+	run      func(t *testing.T, h LastingAdministratorHarness) error
+	name     string
+	viaGroup bool
+}
+
+// lastingWrites returns each write that takes a site administrator in the
+// store, but for the writes of a break-glass account, which need a notice.
+func lastingWrites() []lastingWrite {
+	const group = "grp-keepers"
+
+	claim := func(write func(ctx context.Context, tx groupclaims.Tx) error) func(*testing.T, LastingAdministratorHarness) error {
+		return func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			return h.ClaimTx(t.Context(), ServerChange(now(), "group:"+group), func(tx groupclaims.Tx) error {
+				return write(t.Context(), tx)
+			})
+		}
+	}
+
+	return []lastingWrite{
+		{name: "disable of a principal", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			return disableAdministrator(t, h, keeperID)
+		}},
+		{name: "delete of a principal", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			return h.Store.DeletePrincipal(t.Context(), keeperID, ServerChange(now(), "principal:"+keeperID))
+		}},
+		{name: "revoke of a grant", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
+
+			return h.Store.RevokeGrant(
+				t.Context(),
+				"grt-"+keeperID,
+				fence,
+				ServerChange(now(), "grant:grt-"+keeperID),
+				nil,
+			)
+		}},
+		{name: "delete of a group", viaGroup: true, run: func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			return h.Store.DeleteGroup(t.Context(), group, ServerChange(now(), "group:"+group))
+		}},
+		{name: "end of a membership", viaGroup: true, run: func(t *testing.T, h LastingAdministratorHarness) error {
+			t.Helper()
+
+			return h.Store.RemoveMember(
+				t.Context(),
+				group,
+				keeperID,
+				ServerChange(now(), principal.MemberRef(group, keeperID)),
+			)
+		}},
+		{name: "end of a membership by a group claim", viaGroup: true, run: claim(
+			func(ctx context.Context, tx groupclaims.Tx) error {
+				_, err := tx.EndMember(ctx, group, keeperID, now())
+
+				return err
+			},
+		)},
+		{name: "suspension of a membership by a group claim", viaGroup: true, run: claim(
+			func(ctx context.Context, tx groupclaims.Tx) error {
+				_, err := tx.SuspendMember(ctx, group, keeperID, now())
+
+				return err
+			},
+		)},
+	}
+}
+
+// RunLastingAdministratorWrites proves that each write counts with the facts of
+// the configuration: it is refused while the second administrator cannot sign
+// in, and passes when the configuration has the identity provider of that
+// person.
+func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	for _, w := range lastingWrites() {
+		t.Run(w.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			seedKeeper(t, h)
+			seedOther("corp:zoe", false)(t, h)
+
+			if w.viaGroup {
+				h.Exec(t, `INSERT INTO principal_groups (id, name, name_key, created_at_ms, updated_at_ms)
+					VALUES ('grp-keepers', 'keepers', 'keepers', 1, 1)`)
+				h.Exec(t, `INSERT INTO group_members (group_id, principal_id, added_at_ms)
+					VALUES ('grp-keepers', 'prn-keeper', 1)`)
+				h.Exec(
+					t,
+					`UPDATE grants SET subject = 'group:grp-keepers', subject_kind = 'group', subject_id = 'grp-keepers'
+					WHERE subject_id = 'prn-keeper'`,
+				)
+			}
+
+			if err := w.run(t, h); !errors.Is(err, access.ErrLastSiteAdministrator) {
+				t.Fatalf("with no provider of the second administrator = %v, want access.ErrLastSiteAdministrator", err)
+			}
+
+			seedFacts("", "corp")(t, h)
+
+			if err := w.run(t, h); err != nil {
+				t.Fatalf("with the provider of the second administrator: %v", err)
+			}
+		})
+	}
+}
+
 // disableAdministrator disables the person id with no check of the caller.
 func disableAdministrator(t *testing.T, h LastingAdministratorHarness, id string) error {
 	t.Helper()
@@ -202,6 +415,47 @@ func seeds(all ...func(*testing.T, LastingAdministratorHarness)) func(*testing.T
 			seed(t, h)
 		}
 	}
+}
+
+// seedKeeper makes the first site administrator: a local user with a passkey,
+// who can sign in with each configuration.
+func seedKeeper(t *testing.T, h LastingAdministratorHarness) {
+	t.Helper()
+
+	seedAdministrator(t, h, keeperID, "local:keeper", false)
+	h.Exec(t, `INSERT INTO local_users (id, principal_id, user_name, password_hash, created_by, created_at_ms)
+		VALUES ('lus-keeper', 'prn-keeper', 'keeper', '', 'admin', 1)`)
+	addPasskey(t, h, keeperID)
+}
+
+// seedFacts gives the store the providers and the static value of the password
+// sign-in of the configuration. An empty static value is no static value.
+func seedFacts(static string, providers ...string) func(*testing.T, LastingAdministratorHarness) {
+	return func(t *testing.T, h LastingAdministratorHarness) {
+		t.Helper()
+
+		if static == "" {
+			h.SetFacts(signinpath.NewFacts(providers, nil))
+
+			return
+		}
+
+		h.SetFacts(signinpath.NewFacts(providers, &static))
+	}
+}
+
+// seedGrant stores the grant grt-second with no end.
+func seedGrant(role, kind, subjectKind, subject string) func(*testing.T, LastingAdministratorHarness) {
+	// One subject has one active grant of a role on a target.
+	suffix := ""
+	if kind != "installation" {
+		suffix = ":" + kind
+	}
+
+	return seedExec(`INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind,
+			namespace, created_at_ms, created_by)
+		SELECT 'grt-second', '` + subjectKind + `:` + subject + `', '` + subjectKind + `', '` + subject + `', '` + role +
+		`', object, target || '` + suffix + `', '` + kind + `', namespace, 1, 'admin' FROM grants WHERE id = 'grt-prn-other'`)
 }
 
 // seedOther makes the second site administrator.
@@ -266,14 +520,20 @@ func seedGroupRole(t *testing.T, h LastingAdministratorHarness) {
 // seedPasskey gives the second administrator a passkey.
 func seedPasskey(t *testing.T, h LastingAdministratorHarness) {
 	t.Helper()
+	addPasskey(t, h, otherID)
+}
+
+// addPasskey gives the person id a passkey.
+func addPasskey(t *testing.T, h LastingAdministratorHarness, id string) {
+	t.Helper()
 
 	key := mfa.Passkey{
-		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-other", PersonID: otherID,
-		Name: "key", CredentialID: []byte("credential-other"), PublicKey: mfatest.ValidPublicKey(), Transports: nil,
+		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-" + id, PersonID: id,
+		Name: "key", CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(), Transports: nil,
 		AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := h.Store.AddPasskey(t.Context(), key, ServerChange(now(), "passkey:pky-other")); err != nil {
+	if err := h.Store.AddPasskey(t.Context(), key, ServerChange(now(), "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add the passkey: %v", err)
 	}
 }
@@ -291,10 +551,12 @@ func seedPasswordSignIn(value string) func(*testing.T, LastingAdministratorHarne
 		VALUES ('@server', 'signIn.localPassword.enabled', '` + value + `', 1)`)
 }
 
-// seedProvider stores the identity provider id.
-func seedProvider(id string, enabled bool) func(*testing.T, LastingAdministratorHarness) {
+// seedProvider stores the identity provider corp.
+func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
+
+		const id = "corp"
 
 		p := session.ProviderConfig{
 			CreatedAt:    now(),
@@ -315,11 +577,8 @@ func seedProvider(id string, enabled bool) func(*testing.T, LastingAdministrator
 			Enabled:    enabled,
 		}
 
-		if err := h.Providers.CreateProviderConfig(
-			t.Context(),
-			p,
-			ServerChange(now(), "sign-in-provider:"+id),
-		); err != nil {
+		err := h.Providers.CreateProviderConfig(t.Context(), p, ServerChange(now(), "sign-in-provider:"+id))
+		if err != nil {
 			t.Fatalf("create the provider %q: %v", id, err)
 		}
 	}

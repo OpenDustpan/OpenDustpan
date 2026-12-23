@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -93,12 +94,14 @@ func TestASecondAdministratorWithAnEndDoesNotCount(t *testing.T) {
 
 	principals, st := newTestPrincipalStore(t)
 	h := newAuditedPrincipalHandler(t, principals, st)
+	st.SetSignInFacts(signinpath.NewFacts([]string{"corp"}, nil))
+
 	end := time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 	give := func(subject string, expires *time.Time) string {
 		var p principalDoc
 		mustCall(t, h, apiCall{
-			http.MethodPost, "/api/server/principals", `{"subject":"` + subject + `","kind":"person"}`,
+			http.MethodPost, "/api/server/principals", `{"subject":"corp:` + subject + `","kind":"person"}`,
 			http.StatusCreated,
 		}, &p)
 

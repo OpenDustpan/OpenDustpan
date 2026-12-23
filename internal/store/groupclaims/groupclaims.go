@@ -94,8 +94,8 @@ type Tx interface {
 	// AddMember inserts m, and reports false when a current membership of
 	// the principal in the group exists already.
 	AddMember(ctx context.Context, m principal.Membership) (bool, error)
-	// EndMember ends the current membership at at. When the end would leave
-	// the installation with no site administrator, it keeps the membership
+	// EndMember ends the current membership at at. When the end would take
+	// the last site administrator that can sign in, it keeps the membership
 	// and returns access.ErrLastSiteAdministrator. The transaction stays
 	// usable.
 	EndMember(ctx context.Context, groupID, principalID string, at time.Time) (bool, error)
@@ -103,7 +103,7 @@ type Tx interface {
 	// group at the time at: the member loses the rights of the group at once
 	// and the record stays. It returns false when no active membership was
 	// suspended, and access.ErrLastSiteAdministrator, with no change, when the
-	// suspension would leave the installation with no site administrator.
+	// suspension would take the last site administrator that can sign in.
 	SuspendMember(ctx context.Context, groupID, principalID string, at time.Time) (bool, error)
 	// Append validates and appends one audit entry in the scope @server.
 	Append(ctx context.Context, e audit.Entry) error

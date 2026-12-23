@@ -89,7 +89,7 @@ func (s *Store) DeleteNamespacePrincipal(
 		ctx,
 		fence,
 		&e,
-		endRecordTx(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
+		s.endRecordTx(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
 			record: func(q *db.Queries, at int64) (int64, error) {
 				// Defense in depth: the service and the HTTP handler send a
 				// break-glass account to DeleteNamespaceBreakGlassWithNotice.

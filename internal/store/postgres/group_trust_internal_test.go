@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -77,7 +78,11 @@ func TestGroupWithHalfATrustGivesNoTrust(t *testing.T) {
 		}
 	}
 
-	tx := claimTx{q: s.queries, srv: serverAuditTx{q: s.queries}}
+	tx := claimTx{
+		q: s.queries,
+		facts:      signinpath.NewFacts(nil, nil),
+		srv:        serverAuditTx{q: s.queries},
+	}
 
 	info, ok, err := tx.Group(t.Context(), "grp-half")
 	if err != nil || !ok {

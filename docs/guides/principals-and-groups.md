@@ -259,8 +259,8 @@ The delete is refused in these cases:
 
 The server counts a site administrator for this rule only when the person can
 sign in and the role has no end. A temporary administrator, a break-glass
-account with no passkey and a person of a disabled sign-in provider do not
-count while another administrator does. Give the role to a second person that
+account with no passkey and a person of a disabled sign-in provider never
+count as the last one that can sign in. Give the role to a second person that
 can sign in first. See [Site administrators](../reference/code-rules.md#site-administrators).
 
 The refusal of the last site administrator writes an audit entry with the

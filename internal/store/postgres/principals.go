@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -302,7 +303,7 @@ func (s *Store) EnablePrincipal(ctx context.Context, id string, e audit.Entry) e
 func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) error {
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
-	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		// Defense in depth: a caller can bypass the handler and the service.
 		// Check the stored flag before the generic write in this transaction.
 		row, err := disableTarget(ctx, q, id)
@@ -432,14 +433,16 @@ func endGroupMemberships(ctx context.Context, q *db.Queries, id string, at int64
 // end.members and the grants of subject, at the time of e and in the
 // transaction of e. It returns ErrNotFound when end.record ends no row.
 func (s *Store) endRecord(ctx context.Context, e audit.Entry, subject access.Subject, end ending) error {
-	return s.inAuditedTx(ctx, e, endRecordTx(ctx, e, subject, end))
+	return s.inAuditedTx(ctx, e, s.endRecordTx(ctx, e, subject, end))
 }
 
 // endRecordTx returns the body of the transaction of endRecord.
-func endRecordTx(ctx context.Context, e audit.Entry, subject access.Subject, end ending) func(q *db.Queries) error {
+func (s *Store) endRecordTx(
+	ctx context.Context, e audit.Entry, subject access.Subject, end ending,
+) func(q *db.Queries) error {
 	at := codec.Millis(e.At)
 
-	return guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	return guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		n, err := end.record(q, at)
 		if err != nil {
 			return fmt.Errorf("end record: %w", err)
@@ -567,7 +570,7 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 		members: func(q *db.Queries, at int64) error { return endGroupMemberships(ctx, q, id, at) },
 	}
 
-	return s.inBreakGlassGroupTx(ctx, e, s.guardBreakGlassGroup(ctx, id, endRecordTx(ctx, e, subject, end)))
+	return s.inBreakGlassGroupTx(ctx, e, s.guardBreakGlassGroup(ctx, id, s.endRecordTx(ctx, e, subject, end)))
 }
 
 // AddMember implements principal.Store. It checks the group and the
@@ -714,7 +717,7 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	return s.inBreakGlassGroupTx(
 		ctx,
 		e,
-		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 			if err := localGroup(ctx, q, groupID); err != nil {
 				return err
 			}
@@ -1033,9 +1036,11 @@ func isCheckViolation(err error) bool {
 // reads a new snapshot after the lock, so it sees the commit of the first. A
 // new caller in a transaction that does not take this lock would make the guard
 // race: take the lock first.
-func guardSiteAdministrator(ctx context.Context, change func(q *db.Queries) error) func(q *db.Queries) error {
+func guardSiteAdministrator(
+	ctx context.Context, facts signinpath.Facts, change func(q *db.Queries) error,
+) func(q *db.Queries) error {
 	return func(q *db.Queries) error {
-		before, err := countSiteAdministrators(ctx, q)
+		before, err := countSiteAdministrators(ctx, facts, q)
 		if err != nil {
 			return err
 		}
@@ -1048,7 +1053,7 @@ func guardSiteAdministrator(ctx context.Context, change func(q *db.Queries) erro
 			return nil
 		}
 
-		after, err := countSiteAdministrators(ctx, q)
+		after, err := countSiteAdministrators(ctx, facts, q)
 		if err != nil {
 			return err
 		}
@@ -1063,11 +1068,15 @@ func guardSiteAdministrator(ctx context.Context, change func(q *db.Queries) erro
 
 // countSiteAdministrators counts the holders of the role site-administrator,
 // and those of them that can sign in and whose role has no end.
-func countSiteAdministrators(ctx context.Context, q *db.Queries) (db.CountSiteAdministratorsRow, error) {
+func countSiteAdministrators(
+	ctx context.Context, facts signinpath.Facts, q *db.Queries,
+) (db.CountSiteAdministratorsRow, error) {
 	n, err := q.CountSiteAdministrators(ctx, db.CountSiteAdministratorsParams{
-		Role:            access.RoleSiteAdministrator,
-		ServerScope:     serverScopeID,
-		PasswordSetting: localuser.SettingEnabled,
+		Role:                access.RoleSiteAdministrator,
+		ConfiguredProviders: facts.ConfiguredProviders(),
+		StaticPassword:      facts.StaticPasswordSignIn(),
+		ServerScope:         serverScopeID,
+		PasswordSetting:     localuser.SettingEnabled,
 	})
 	if err != nil {
 		return db.CountSiteAdministratorsRow{}, fmt.Errorf("count site administrators: %w", err)
@@ -1075,3 +1084,9 @@ func countSiteAdministrators(ctx context.Context, q *db.Queries) (db.CountSiteAd
 
 	return n, nil
 }
+
+// SetSignInFacts sets the values of the configuration that decide who can sign
+// in. The server sets them once, before the store serves a request. With no
+// facts, a person of a provider of the configuration does not count as a site
+// administrator that can sign in.
+func (s *Store) SetSignInFacts(facts signinpath.Facts) { s.signInFacts = facts }

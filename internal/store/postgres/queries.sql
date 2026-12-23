@@ -2727,11 +2727,14 @@ WHERE role = $1 AND object_kind IN ('namespace', 'collection', 'unit') AND revok
 --   - no temporary administrator, and a grant with no end and no condition;
 --   - a break-glass account needs a passkey that is not suspended;
 --   - another local user needs such a passkey, or a password while the
---     password sign-in is on. With no stored value, it is on only while no
---     stored identity provider is enabled;
---   - a person of a stored identity provider needs an enabled provider. The
---     database does not hold a provider of the configuration, so a person
---     with an unknown provider counts.
+--     password sign-in is on and no identity provider exists: beside a
+--     provider, the server refuses each password sign-in. The demo user never
+--     counts;
+--   - each other person needs an identity provider with the ID in front of the
+--     colon of the subject: an enabled stored one, or one of the configuration.
+-- @configured_providers holds the IDs of the providers of the configuration,
+-- each between two line feeds. @static_password is the static value of the
+-- password sign-in, or empty: it wins over the stored value.
 SELECT
   COUNT(*) AS holders,
   COUNT(*) FILTER (WHERE
@@ -2749,19 +2752,18 @@ SELECT
     AND (
       (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
         AND (p.break_glass OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)))
-      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '')
-        AND (
-          EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = @server_scope::text AND st.key = @password_setting::text AND st.value = 'true')
-          OR (
-            NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = @server_scope::text AND st.key = @password_setting::text AND st.value = 'false')
-            AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
-          )
-        ))
+      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND NOT lu.demo)
+        AND @configured_providers::text = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
+        AND CASE WHEN @static_password::text <> '' THEN @static_password::text <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = @server_scope::text AND st.key = @password_setting::text AND st.value = 'false') END)
       OR (NOT (p.break_glass) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
-        AND NOT EXISTS (
-          SELECT 1 FROM sign_in_providers sp
-          WHERE NOT sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
-        ))
+        AND strpos(p.subject, ':') > 1
+        AND (strpos(@configured_providers::text, chr(10) || split_part(p.subject, ':', 1) || chr(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
     )
   ) AS lasting
 FROM principals p
