@@ -1235,20 +1235,21 @@ type Authorizer interface {
 	ListObjects(ctx context.Context, p Principal, action Action) (Scope, error)
 }
 
-// Prober is an Authorizer that can answer a question that refuses nothing. A
+// prober is an Authorizer that can answer a question that refuses nothing. A
 // decorator that keeps a record of each refusal implements it.
-type Prober interface {
+type prober interface {
 	// Probe gives the answer of Authorize and keeps no record of it.
 	Probe(ctx context.Context, p Principal, action Action, obj Object) error
 }
 
 // Probe asks authz whether p may do action on obj, for a filter of a list or
 // for a flag of an answer. Nobody asked for the action, so a refusal is no
-// event and gets no record. An authz that is no Prober answers with Authorize.
+// event and gets no record. An authz with no method Probe answers with
+// Authorize.
 // Use Authorize for an action that the caller asked for.
 func Probe(ctx context.Context, authz Authorizer, p Principal, action Action, obj Object) error {
-	if prober, ok := authz.(Prober); ok {
-		return prober.Probe(ctx, p, action, obj)
+	if quiet, ok := authz.(prober); ok {
+		return quiet.Probe(ctx, p, action, obj)
 	}
 
 	return authz.Authorize(ctx, p, action, obj)

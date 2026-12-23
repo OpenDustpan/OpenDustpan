@@ -81,11 +81,19 @@ func TestAccessLimitsHoldForTheChecksOfTheService(t *testing.T) {
 				t.Errorf("change of the group = %v, want %v", err, tc.group)
 			}
 
+			asked = nil
+
 			_, err = svc.UpdateRole(t.Context(), testEntry(), root, tokens.ID, access.RoleInput{
 				Name: "tokens", Description: "changed", Actions: tokens.Actions,
 			})
 			if !errors.Is(err, tc.role) {
 				t.Errorf("change of the role = %v, want %v", err, tc.role)
+			}
+
+			// The check of the role runs in the write transaction. It must use the
+			// answer from before it: the limits have a connection of their own.
+			if len(asked) != 1 {
+				t.Errorf("change of the role asked for the limits of %v, want one question before the write", asked)
 			}
 
 			_, err = svc.Grant(t.Context(), testEntry(), root, access.GrantInput{

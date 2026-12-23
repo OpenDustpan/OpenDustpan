@@ -487,8 +487,8 @@ func (a limitedAuthorizer) Authorize(
 	return a.svc.LimitsAllow(ctx, p, action, obj)
 }
 
-// Probe implements identity.Prober. It gives the answer of Authorize and
-// writes no decision record.
+// Probe is what identity.Probe calls. It gives the answer of Authorize and writes
+// no decision record.
 func (a limitedAuthorizer) Probe(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {

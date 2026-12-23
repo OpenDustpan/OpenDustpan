@@ -525,6 +525,9 @@ func (h *Handler) includeNamespace(
 
 	// An access limit refused a caller whom a grant on the namespace allows, so
 	// a grant inside the namespace must not lift the limit.
+	//
+	// Defense in depth: the question about the limits after the check of the
+	// inner grants refuses this caller too. This check does not rely on it.
 	if _, limited := errors.AsType[*gate.RefusalError](authorizeErr); limited {
 		return false, "", nil
 	}

@@ -124,7 +124,7 @@ type Service struct {
 	limits     LimitGroups
 	// accessLimits is nil when the server keeps no access limits. See
 	// SetAccessLimits.
-	accessLimits LimitProber
+	accessLimits limitProber
 	// holder reads the holder of a grant in the transaction of a write,
 	// when the Service runs in one. Nil reads the directory.
 	holder principalReader

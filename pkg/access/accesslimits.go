@@ -8,10 +8,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// LimitProber asks for the access limits alone. The gate service implements
+// limitProber asks for the access limits alone. The gate service implements
 // it. ProbeLimits returns nil when no limit refuses p the action on obj, and an
 // error that wraps identity.ErrDenied for a refusal. It writes no record.
-type LimitProber interface {
+type limitProber interface {
 	ProbeLimits(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
 }
 
@@ -22,7 +22,7 @@ var errLimitNotRead = errors.New("the access limit was not read before the write
 // SetAccessLimits gives s the access limits of the server. The gate service
 // needs the authorizer of s, so the limits exist only after s. Call it before
 // the server takes requests. A Service with no access limits asks for none.
-func (s *Service) SetAccessLimits(limits LimitProber) { s.accessLimits = limits }
+func (s *Service) SetAccessLimits(limits limitProber) { s.accessLimits = limits }
 
 // allowed asks for the grants of p and then for the access limits. A route
 // authorizes its own action with the limits. This check is for each other
@@ -63,7 +63,7 @@ type limitSnapshot struct {
 	subject string
 }
 
-// ProbeLimits implements LimitProber.
+// ProbeLimits implements limitProber.
 func (l limitSnapshot) ProbeLimits(
 	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
