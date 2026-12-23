@@ -1364,10 +1364,8 @@ func dataRoleGroupCases(
 		{id: access.RoleAdmin, want: true},
 	}
 
-	var (
-		rows   []protectedCase
-		causes []causeCase
-	)
+	rows := make([]protectedCase, 0, 2*len(roles))
+	causes := make([]causeCase, 0, len(roles))
 
 	for _, role := range roles {
 		wide := mustCreateMemberGroup(t, s, "grp-wide-"+role.id, "grp-wide-"+role.id, "prn-outsider")

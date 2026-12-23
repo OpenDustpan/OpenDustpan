@@ -132,6 +132,16 @@ func TestProtectedMemberCheckReach(t *testing.T) {
 	}
 }
 
+// refusalMisses reports whether err is a reach refusal that names action as
+// missing.
+func refusalMisses(err error, action string) bool {
+	refused, ok := errors.AsType[access.ReachRefusal](err)
+
+	return ok && slices.ContainsFunc(refused.MissingActions(), func(h access.HeldAction) bool {
+		return string(h.Action) == action
+	})
+}
+
 // TestDataRoleMemberCheckReach proves that a group that writes in each
 // namespace guards the tokens of its members as an operator group does, and
 // that a group that only reads does not.
@@ -167,10 +177,7 @@ func TestDataRoleMemberCheckReach(t *testing.T) {
 				t.Fatalf("check reach = %v, want a refusal that names the group %q", err, group.ID)
 			}
 
-			refused, ok := errors.AsType[access.ReachRefusal](err)
-			if !ok || !slices.ContainsFunc(refused.MissingActions(), func(h access.HeldAction) bool {
-				return string(h.Action) == tc.missing
-			}) {
+			if !refusalMisses(err, tc.missing) {
 				t.Fatalf("refusal %v does not name the missing action %s", err, tc.missing)
 			}
 		})

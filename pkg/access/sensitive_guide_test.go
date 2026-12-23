@@ -69,13 +69,15 @@ func TestDocsNameEachReadOnlyDataAction(t *testing.T) {
 
 	_, list, found := strings.Cut(string(raw), "These data actions on the installation do not protect a group:\n")
 	if !found {
-		t.Fatalf("the guide has no list of the data actions that do not protect a group")
+		t.Fatal("the guide has no list of the data actions that do not protect a group")
 	}
 
 	list, _, _ = strings.Cut(strings.TrimPrefix(list, "\n"), "\n\n")
 
-	var listed []identity.Action
-	for _, m := range regexp.MustCompile("`([a-z-]+:[a-z-]+)`").FindAllStringSubmatch(list, -1) {
+	names := regexp.MustCompile("`([a-z-]+:[a-z-]+)`").FindAllStringSubmatch(list, -1)
+
+	listed := make([]identity.Action, 0, len(names))
+	for _, m := range names {
 		listed = append(listed, identity.Action(m[1]))
 	}
 

@@ -114,6 +114,16 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkSuspendedMemberComesBack(ctx, t, env, dirGroups{ids: ids, client: c}, dir)
 }
 
+// groupMember is one member of a group in the API.
+type groupMember struct {
+	Principal e2ePrincipal `json:"principal"`
+}
+
+// memberList is a page of the members of a group in the API.
+type memberList struct {
+	Members []groupMember `json:"members"`
+}
+
 // checkSuspendedMemberComesBack removes the open group, which is protected
 // now, from the directory. The next sign-in suspends the membership. An add
 // alone answers 409. A remove and then an add give the membership back, as the
@@ -130,11 +140,7 @@ func checkSuspendedMemberComesBack(
 	members := "/api/server/groups/" + g.ids[claimOpen] + "/members"
 
 	// The list shows the suspended member like each other member.
-	var list struct {
-		Members []struct {
-			Principal e2ePrincipal `json:"principal"`
-		} `json:"members"`
-	}
+	var list memberList
 
 	principalCallWithToken(ctx, t, env, principalStep{http.MethodGet, members, "", http.StatusOK}, &list)
 
@@ -153,6 +159,11 @@ func checkSuspendedMemberComesBack(
 
 	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
 	checkSuspendEntries(ctx, t, env, g.ids[claimOpen], 1)
+
+	if got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID); !slices.Contains(got, claimOpen) {
+		t.Fatalf("groups of alice = %v, want %q too: a claim does not end a membership that a person added",
+			got, claimOpen)
+	}
 }
 
 // checkSuspendEntries fails unless the log of the installation holds want
