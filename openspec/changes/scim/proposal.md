@@ -50,7 +50,7 @@ Out of scope:
 - The pattern rules of a group mapping (ADR 332 decision 6). They come with the change that adds them for each provider. This change uses explicit mappings (ADR 332 decision 7).
 - Console views. The console lives in its own repository.
 
-Depends on two open changes: `let-group-trust-identity-provider` (full sync, for the applier) and `refuse-protecting-grant-without-trust-decision` (the grant that makes a group protected). Part 4 of the tasks waits for both. The other parts do not.
+Depends on the bug fix of the count of site administrators, on the change that makes a group with a data role on the whole installation protected (#2924), and on two open changes: `let-group-trust-identity-provider` (full sync, for the applier) and `refuse-protecting-grant-without-trust-decision` (the grant that makes a group protected). Part 4 of the tasks waits for both. The other parts do not.
 
 ## Usability
 
@@ -89,7 +89,7 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Decision 14: "The identity provider cannot add a member to a protected group. The server refuses the add. A SCIM request gets a SCIM error (RFC 7644)." The change keeps this. It also refuses the mapping, so that the error is rare.
 - Decision 16: "A person can set a group, protected or not, to "trusted from the identity provider". Then decision 14 does not apply to the group."
 - Decision 18: "One rule for SCIM and for sign-in claims."
-- Decision 19: "A termination applies at once. When the identity provider deactivates a user, or sends a SCIM `DELETE` for it, the server disables the user at once, as ADR 55 decision 9 says." The change does this for each user that the provider has in the connection. One termination waits: the one that would leave no lasting site administrator. The server then stores it and sends a critical notification. Main has the same limit for each disable and each removal (`access.ErrLastSiteAdministrator`). The lead decided on 2026-12-23 that a lasting administrator who can sign in must remain.
+- Decision 19: "A termination applies at once. When the identity provider deactivates a user, or sends a SCIM `DELETE` for it, the server disables the user at once, as ADR 55 decision 9 says." The change does this, with four exceptions: (a) the guard of the last site administrator refuses, as main does for each disable and removal; (b) the server refused the link to a person with protected rights, so the provider has no user to deactivate; (c) a linked person became a break-glass account or a temporary administrator later; (d) the connection is suspended after a restore. In each case the API lists the person or the connection, and a critical notification goes out.
 - Decision 20: "A removal from a protected group suspends the membership."
 - Decision 21: "Mass suspensions raise an alert." The alert never stops a removal, so this change has no limit on terminations. The limits of the alert are those of ADR 306 decision 2.
 - Decision 22: "The server never links a federated sign-in to an account by an attribute that can change." The key of the pairing is the `externalId`, never `userName` or an email.
@@ -99,7 +99,7 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Decision 22: "A change to a trusted identity provider, a claim mapping, an account matching rule or a SCIM token is a sensitive action on the installation. Each change raises an alert."
 - Decision 22: "The server raises an alert before a SCIM token expires."
 - Decision 24: "A guard keeps two working paths." SCIM writes to no break-glass account, and the store checks the two accounts again in each transaction that ends memberships.
-- Conflict: decision 19 has no exception for the last site administrator, and this change keeps one. The lead decided it, and the owner sees it in the list of the lead.
+- Conflict: yes, with decision 19, for (b), (c) and (d). Decision 24 and the guard of main cover (a). The owner decides. See "Open questions".
 
 **ADR 376: SCIM comes in milestone 4** (owner-tagged decision 1; changed by none).
 
@@ -110,13 +110,14 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 
 - Decision 6: "The link names the provider and the claim value. It never names the group by name alone."
 - Decision 7: "An explicit mapping links one claim value of one provider to one group."
-- Decision 8: "A change to a rule or to an explicit mapping is a sensitive setting."
+- Decision 8: "A change to a rule or to an explicit mapping is a sensitive setting. It writes an audit entry and needs a fresh authentication (step-up)." ADR 385 decision 2 makes the step opt-in.
 - Decision 9: "It uses the same mapping, as ADR 320 decision 13 says."
 - Conflict: none.
 
 **ADR 320: One sign-in path for every sign-in method** (owner-tagged decision 14; changed by ADR 332 and 372).
 
 - Decision 13: "One function applies the group values (PM)." It also says: "It never makes a group."
+- Decision 14: "The rules of ADR 70 apply as they are (owner, ADR 70)". So the rules of protected groups and of suspension hold for SCIM.
 - Decision 15: "SCIM keeps the source `scim`, with the SCIM connection as its source ID."
 - Conflict: none.
 
@@ -159,6 +160,11 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 - Effect: each SCIM error has the code of the catalog as the extra member `errorCode`, in the error form of RFC 7644 section 3.12.
 - Conflict: none.
 
+**Owner decision on groups with a data role** (13 Nov 2026, queue P21, item 19, #2924). Quoted in `openspec/changes/let-group-trust-identity-provider/proposal.md`: "(a) such a group is protected. Reason: write access to every state is the highest-impact power; cloud providers keep org-wide write roles out of automatic group sync. ADR 70 d13 (owner) read broadly; text waits."
+
+- Effect: main does not count such a group as protected yet. Task 3.7 and part 4 wait for the change that does.
+- Conflict: none after that change.
+
 **ADR 388: A service token ends when its maker loses the right** (owner-tagged decisions 1, 2 and 5; changed by none).
 
 - Decision 1: "When the maker of a service token loses the last act-as path to the principal of the token, the server revokes the token."
@@ -169,7 +175,7 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 **ADR 397: Sign-in subjects never change** (owner-tagged decisions 1 to 4 and 6; changed by none).
 
 - Decision 3: "An OAuth 2.0 provider uses `sub` only (owner, 2026-11-13)."
-- Effect: this change adds no other claim for the subject, so it does not support Entra ID.
+- This decision is about a plain OAuth 2.0 provider. For OpenID Connect, the code reads only `sub`. This change adds no other claim, so it does not support Entra ID.
 - Conflict: none.
 
 **ADR 53: The life cycle of an access token** (not owner-tagged; changed by ADR 69, 70, 212, 237, 354, 373 and 404).
@@ -184,7 +190,12 @@ Each fact names its file, line and function on main (39dae46c). The change speci
 
 ## Open questions
 
-none
+1. (Owner) ADR 70 decision 19 says that a termination applies at once. May a termination not apply at once in these cases?
+   - A person with protected rights, whose link the server refused.
+   - A linked person who became a break-glass account or a temporary administrator.
+   - Each person of a connection that is suspended after a restore.
+
+   Recommendation: yes for each. A stolen SCIM token must not disable an administrator or the way back. In each case a person gets a critical notification and acts. Nobody builds parts 2 to 5 before the answer. Part 1 touches none of these cases.
 
 Questions considered and answered. RFC 21 proposal P8 gives the design. The lead answered the questions that the RFC left open on 2026-12-22 and 2026-12-23.
 
@@ -194,7 +205,7 @@ Questions considered and answered. RFC 21 proposal P8 gives the design. The lead
 - Can SCIM enable a person again? Only when the same connection disabled the person. It never enables a person that an administrator or another source disabled.
 - What does a mapping of a SCIM group name? The ID that the server gives to the SCIM group. `displayName` can change, and `externalId` is optional for a group.
 - Does the pairing need a decision for each account? No, for a person with no protected rights. The server refuses a person with protected rights.
-- Which site administrator must stay? A lasting one who can sign in (lead, 2026-12-23). A temporary administrator or a break-glass account with no passkey does not count.
+- Which site administrator must stay? The guard of main decides, with its corrected count (lead, 2026-12-23). A break-glass account with a working passkey counts. A temporary administrator, or a break-glass account with no passkey, does not.
 - Can a mass termination disable each ordinary site administrator? Yes, when a break-glass account is a site administrator. The terminations are real, and break-glass is the way back.
 - Does an add to a protected group answer success? No. The SCIM error stays, and the server refuses the mapping earlier.
 - Does a SCIM token outlive its maker? No.
