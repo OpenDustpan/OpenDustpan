@@ -22,7 +22,11 @@ const (
 	// jobSourceRepo is a repository of the installation of the fake.
 	jobSourceRepo = "acme-org/infra"
 	// jobSourceDir is the directory of the workspace in the repository.
-	jobSourceDir = "net"
+	jobSourceDir = "live/app"
+	// jobSourceModule is a module outside that directory, which the workspace uses.
+	jobSourceModule = "modules/net"
+	// jobSourceRoot is in the plan of a tool that reads the root of the repository.
+	jobSourceRoot = "code-of-the-root"
 	// jobSourceExit is the end of a claim whose launcher got no code.
 	jobSourceExit = "ended: exit code 68,"
 )
@@ -148,14 +152,20 @@ func newJobSourceWorld(t *testing.T, cli e2e.Install, store e2e.Store, bin strin
 	return w
 }
 
-// commit pushes the code of the workspace with one resource that has input.
+// commit pushes the code of the workspace. Its one resource has input and comes from
+// a module outside the directory of the workspace.
 func (w *jobSourceWorld) commit(t *testing.T, input string) string {
 	t.Helper()
 
+	const resource = "resource \"terraform_data\" \"net\" {\n  input = %s\n}\n"
+
 	return w.repo.Commit(t, map[string]string{
-		jobSourceDir + "/main.tf": fmt.Sprintf("resource \"terraform_data\" \"net\" {\n  input = %q\n}\n", input),
-		// The root is not the directory of the workspace. A tool that reads it fails.
-		"main.tf": "this is no OpenTofu code\n",
+		jobSourceDir + "/main.tf": fmt.Sprintf("module \"net\" {\n  source = \"../../%s\"\n  name   = %q\n}\n",
+			jobSourceModule, input),
+		jobSourceModule + "/main.tf": "variable \"name\" {\n  type = string\n}\n\n" + fmt.Sprintf(resource, "var.name"),
+		// The root is valid code too, so only the text of the plan shows a tool that
+		// reads the wrong directory.
+		"main.tf": fmt.Sprintf(resource, fmt.Sprintf("%q", jobSourceRoot)),
 	})
 }
 
@@ -255,8 +265,14 @@ func (w *jobSourceWorld) plansPinnedCommit(t *testing.T) {
 
 	log := realRunLog(t, w.env, id)
 	if !strings.Contains(log, "1 to add, 0 to change, 0 to destroy") || !strings.Contains(log, "code-of-the-start") ||
-		strings.Contains(log, "code-after-the-start") {
-		t.Fatalf("the plan did not read the commit %s of the start (the branch has %s now):\n%s", first, second, log)
+		strings.Contains(log, "code-after-the-start") || strings.Contains(log, jobSourceRoot) {
+		t.Fatalf(
+			"the plan did not read %s of the commit %s of the start (the branch has %s now):\n%s",
+			jobSourceDir,
+			first,
+			second,
+			log,
+		)
 	}
 }
 
