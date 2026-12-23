@@ -125,7 +125,8 @@ func TestCancelOfADeletedUnitSaysSo(t *testing.T) {
 				t,
 				"acme",
 				tc.units,
-				append(holds, "job:cancel opentofu:acme/net-"+testUnit)...)
+				append(holds, "job:cancel opentofu:acme/net-"+testUnit)...,
+			)
 
 			// The service answers only what the row proves.
 			var bare job.Job

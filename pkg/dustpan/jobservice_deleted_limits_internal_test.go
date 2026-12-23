@@ -31,9 +31,9 @@ func putAccessLimit(t *testing.T, env *artifactEnv, scope gate.Scope, text strin
 		ns, fence = audit.ServerScope, namespace.Fence{Namespace: "", FailoverVersion: 0}
 	}
 
-	if _, err := env.store.AccessLimits().Put(
-		t.Context(), limit, 0, fence, nsChange(env.ns.CreatedAt, ns, "access-limit"),
-	); err != nil {
+	entry := nsChange(env.ns.CreatedAt, ns, "access-limit")
+
+	if _, err := env.store.AccessLimits().Put(t.Context(), limit, 0, fence, entry); err != nil {
 		t.Fatalf("put the access limit: %v", err)
 	}
 }
@@ -82,21 +82,17 @@ func deleteNetwork(t *testing.T, env *artifactEnv) {
 func limitScope(t *testing.T, env *artifactEnv, level gate.Level) gate.Scope {
 	t.Helper()
 
-	switch level {
-	case gate.LevelInstallation:
-		return gate.InstallationScope()
-	case gate.LevelNamespace:
-		return gate.NamespaceScope(env.ns.Name)
-	case gate.LevelCollection:
-		return gate.CollectionScope(env.ns.Name, "payments")
-	default:
-		scope, err := gate.UnitScope(env.ns.Name, "opentofu", "network")
-		if err != nil {
-			t.Fatalf("unit scope: %v", err)
-		}
-
-		return scope
+	unit, err := gate.UnitScope(env.ns.Name, "opentofu", "network")
+	if err != nil {
+		t.Fatalf("unit scope: %v", err)
 	}
+
+	return map[gate.Level]gate.Scope{
+		gate.LevelInstallation: gate.InstallationScope(),
+		gate.LevelNamespace:    gate.NamespaceScope(env.ns.Name),
+		gate.LevelCollection:   gate.CollectionScope(env.ns.Name, "payments"),
+		gate.LevelUnit:         unit,
+	}[level]
 }
 
 // limitedNetwork returns an environment with the workspace "network" in the
@@ -329,7 +325,8 @@ func TestJobServiceCancelsADamagedJobOfADeletedUnit(t *testing.T) {
 
 		var a job.Actor
 
-		a.Principal = identity.Principal{Subject: "admin", Admin: true}
+		a.Principal = adaPrincipal()
+		a.Principal.Kind, a.Principal.Admin = "", true
 
 		got, err := canceler.Cancel(t.Context(), a, artifactRouteJob, "the row is damaged")
 		if text == "" && (err != nil || got.State != job.StateCanceled) {
