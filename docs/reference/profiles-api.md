@@ -149,8 +149,8 @@ for each of the two phases.
 - A folded text (`>`) that the server cannot store as you wrote it answers
   400. Use `|` or quotes.
 - The block has at most 64 KiB. The size is that of the block as the server
-  writes it as YAML, which can be more than the size of your text. A larger one answers 422. The other parts of
-  the profile do not count.
+  writes it as YAML, which can be more than the size of your text. A larger
+  one answers 422. The other parts of the profile do not count.
 - A change of the block needs `profile:open` as well as `profile:write`,
   because a command can send the secrets of its job to another place. See
   [Routing changes](#routing-changes).
