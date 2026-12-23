@@ -235,6 +235,16 @@ func (f *serveFlags) checkOriginFlags() error {
 	return nil
 }
 
+// checkPaths runs the checks of the paths that the start opens and the log of
+// the settings shows.
+func (f *serveFlags) checkPaths() error {
+	if err := f.checkSecretFiles(); err != nil {
+		return err
+	}
+
+	return f.checkConsoleDir()
+}
+
 // checkConsoleDir refuses a --console-dir that the server cannot serve, before
 // the log of the settings shows the path. A process without the api component
 // does not open it: its log shows the path as set.

@@ -47,7 +47,7 @@ func checkedStart(t *testing.T, args []string) []cli.Resolved {
 		t.Fatalf("resolve: %v", err)
 	}
 
-	for _, check := range []func() error{f.check, f.checkTLSFiles, f.checkPlainHTTP, f.checkSecretFiles, f.checkConsoleDir} {
+	for _, check := range []func() error{f.check, f.checkTLSFiles, f.checkPlainHTTP, f.checkPaths} {
 		if err := check(); err != nil {
 			t.Fatalf("check: %v", err)
 		}
@@ -153,32 +153,35 @@ func TestAStartShowsOnlyAKnownForm(t *testing.T) {
 		"s3-region":      {[]string{"eu-west-1", "garage"}, []string{usageCanary + "/x", usageCanary + "+", "a b", "a.b"}},
 		"oidc-client-id": {nil, []string{usageCanary, "app"}},
 	} {
-		show := func(value string) string {
-			values := companions(t, cli.ByFlag("oidc-client-id"))
-			values["oidc-client-id"] = "app"
-			values[flagName] = value
-
-			for _, r := range checkedStart(t, flagArgs(values)) {
-				if r.Setting.Flag == flagName {
-					return r.Shown()
-				}
-			}
-
-			return ""
-		}
-
 		for _, value := range forms.known {
-			if got := show(value); got != value {
+			if got := shownAtStart(t, flagName, value); got != value {
 				t.Errorf("--%s=%q shows %q, want the value", flagName, value, got)
 			}
 		}
 
 		for _, value := range forms.unknown {
-			if got := show(value); got != "set" {
+			if got := shownAtStart(t, flagName, value); got != "set" {
 				t.Errorf("--%s=%q shows %q, want set", flagName, value, got)
 			}
 		}
 	}
+}
+
+// shownAtStart answers what the log of a start with value for the flag shows.
+func shownAtStart(t *testing.T, flagName, value string) string {
+	t.Helper()
+
+	values := companions(t, cli.ByFlag("oidc-client-id"))
+	values["oidc-client-id"] = "app"
+	values[flagName] = value
+
+	for _, r := range checkedStart(t, flagArgs(values)) {
+		if r.Setting.Flag == flagName {
+			return r.Shown()
+		}
+	}
+
+	return ""
 }
 
 // TestAWholeStartShowsAValueOnlyInItsLine starts serve until it listens, with a
@@ -242,7 +245,8 @@ func TestAWholeStartShowsAValueOnlyInItsLine(t *testing.T) {
 // directory that holds no console, before a line shows the path, with the error
 // of the operating system and no path.
 func TestAConsoleDirectoryIsCheckedBeforeTheLog(t *testing.T) {
-	setServeEnv(t, testKeyBase64())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	empty := filepath.Join(t.TempDir(), usageCanary)
 	if err := os.Mkdir(empty, 0o700); err != nil {

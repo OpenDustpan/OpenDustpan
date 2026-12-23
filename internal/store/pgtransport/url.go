@@ -114,6 +114,16 @@ func CheckURL(raw string) error {
 		return ErrUnclear
 	}
 
+	if err := checkHosts(authority, path); err != nil {
+		return err
+	}
+
+	return checkQuery(query)
+}
+
+// checkHosts refuses a setting in the place of a host or in the path, and a text
+// that is not a list of hosts.
+func checkHosts(authority, path string) error {
 	hosts := authority[strings.Index(authority, "@")+1:]
 
 	// This check comes before the parse of the hosts, because its reason names
@@ -126,6 +136,12 @@ func CheckURL(raw string) error {
 		return ErrUnclear
 	}
 
+	return nil
+}
+
+// checkQuery refuses a query that does not parse, and a setting with a name that
+// PostgreSQL cannot have.
+func checkQuery(query string) error {
 	settings, err := url.ParseQuery(query)
 	if err != nil || strings.ContainsFunc(query, unclearRune) {
 		return ErrQuery

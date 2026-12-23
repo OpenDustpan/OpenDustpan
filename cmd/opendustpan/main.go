@@ -277,11 +277,7 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 
 	// The log of the settings shows each path, so a path that names no file is
 	// refused before it: it can be a secret that was put in the wrong setting.
-	if err := f.checkSecretFiles(); err != nil {
-		return f.nameSource(err)
-	}
-
-	if err := f.checkConsoleDir(); err != nil {
+	if err := f.checkPaths(); err != nil {
 		return f.nameSource(err)
 	}
 
