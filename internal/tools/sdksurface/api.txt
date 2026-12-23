@@ -360,6 +360,7 @@ const pkg/backup.TableUnitState untyped string = "unit_state"
 const pkg/backup.TableUsedTickets untyped string = "used_tickets"
 const pkg/backup.TableWorkspaceClaimTouches untyped string = "workspace_claim_touches"
 const pkg/backup.TableWorkspaceClaims untyped string = "workspace_claims"
+const pkg/backup.UnknownSwapText untyped string = "the server could not read whether the database is restored"
 const pkg/backup.WarnAuditAppendFailed pkg/backup.RestoreWarningCode = "audit-append-failed"
 const pkg/backup.WarnBlobsNotHeld pkg/backup.RestoreWarningCode = "blobs-not-held"
 const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "dev-backup-into-production"
@@ -4371,6 +4372,7 @@ func pkg/backup.EffectiveMissingBlobLimit() pkg/backup.MissingBlobLimit
 func pkg/backup.EffectiveRestoreAccessSettingText(text string) string
 func pkg/backup.EncodeRestoreMaintenance(r pkg/backup.RestoreMaintenanceResult) ([]byte, error)
 func pkg/backup.EncodeRestoreSwap(kept pkg/backup.KeepAccessResult, d pkg/backup.SwapDecision) []byte
+func pkg/backup.EndedRestoreText(op pkg/durable.Operation) (string, bool, error)
 func pkg/backup.IndexPortableFiles(files []pkg/backup.PortableFile, rows map[string]int64) (map[string]pkg/backup.PortableFile, error)
 func pkg/backup.IsAccessTable(table string) bool
 func pkg/backup.IsKeptSettingKey(key string) bool
