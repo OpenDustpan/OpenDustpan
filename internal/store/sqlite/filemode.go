@@ -315,14 +315,28 @@ func prepareDatabaseFile(path string, policy widePolicy) ([]WideFile, error) {
 	return inspectFiles(policy, databaseFiles(path)...)
 }
 
-// warnWideFiles writes one warning for each file in wide, with its path and
+// wideFileName names the file at path in a log line: the database file, its -wal
+// file or its -shm file. The path is a part of the database setting, which can be
+// a secret in the wrong place, so no log line shows it.
+func (s *Store) wideFileName(path string) string {
+	switch path {
+	case s.path + walSuffix:
+		return walSuffix + " file"
+	case s.path + shmSuffix:
+		return shmSuffix + " file"
+	default:
+		return "database file"
+	}
+}
+
+// warnWideFiles writes one warning for each file in wide, with its name and
 // mode. Open calls it when the operator allowed a wider mode, so each start
 // shows which files the server uses with a mode that is not private.
 func (s *Store) warnWideFiles(ctx context.Context, wide []WideFile) {
 	for _, file := range wide {
 		s.logger.WarnContext(ctx,
 			"database file allows group or other access: the server starts because the operator allowed this",
-			slog.String("file", file.Path),
+			slog.String("file", s.wideFileName(file.Path)),
 			slog.String("mode", fmt.Sprintf("%04o", file.Mode)),
 		)
 	}

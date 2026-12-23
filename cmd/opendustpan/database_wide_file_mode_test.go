@@ -88,7 +88,12 @@ func TestServeAllowsWideDatabaseFileWithTheFlag(t *testing.T) {
 	}
 
 	// The warning names the file and the mode. The start log shows the setting.
-	requireHolds(t, logs, "allows group or other access", path, `"mode":"0644"`, "database-allow-wide-file-mode")
+	requireHolds(t, logs, "allows group or other access", `"file":"database file"`, `"mode":"0644"`,
+		"database-allow-wide-file-mode")
+
+	if strings.Contains(logs, path) {
+		t.Errorf("the log shows the path of the database file:\n%s", logs)
+	}
 
 	info, statErr := os.Lstat(path)
 	if statErr != nil || info.Mode().Perm() != wideDatabaseMode {
