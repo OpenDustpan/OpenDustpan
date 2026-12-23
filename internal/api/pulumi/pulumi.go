@@ -1389,6 +1389,8 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
 	case errors.Is(err, identity.ErrJobTokenPhase):
 		return coded(http.StatusForbidden, identity.JobTokenPhaseText, errcode.Forbidden(err)), true
+	case errors.Is(err, stack.ErrOtherJobUpdate):
+		return coded(http.StatusForbidden, otherJobUpdateText, errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	}

@@ -699,7 +699,8 @@ func (s *Updates) Complete(
 // only way to release a stack whose client vanished. A journaled update
 // builds and stores its checkpoint first, with unfinished operations as
 // pending operations. A failed build keeps the journal and ends nothing. It
-// returns ErrJobWrite when ctx names a job that may not write the stack.
+// returns ErrJobWrite when ctx names a job that may not write the stack, and
+// ErrOtherJobUpdate when that job did not start the update.
 func (s *Updates) Cancel(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 	return s.cancelJournaled(ctx, ref, id)
 }
@@ -2255,6 +2256,12 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
+		return Update{}, err
+	}
+
+	// The check comes before the build, which writes a checkpoint. The job of an
+	// update never changes after the start, so one read of it is enough.
+	if err := refuseOtherJobUpdate(ctx, u); err != nil {
 		return Update{}, err
 	}
 

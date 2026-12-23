@@ -184,6 +184,21 @@ func stackPlacement(r *http.Request, p identity.Principal, ref stack.Ref, at pla
 	}, nil
 }
 
+// otherJobUpdateText is the answer to a job that cancels an update that it did not
+// start.
+const otherJobUpdateText = "a job token cancels only an update that its own job started. " +
+	"Cancel this update outside the job with your own access token."
+
+// jobWriteReason returns the reason of the denied audit entry for err, which
+// matches stack.ErrJobWrite.
+func jobWriteReason(err error) string {
+	if errors.Is(err, stack.ErrOtherJobUpdate) {
+		return "the job did not start the update"
+	}
+
+	return "the job may not write the stack"
+}
+
 // writeStateError writes the answer for an error of a state write. A write to
 // a stack in no collection also writes an entry of the refusal to the audit
 // log, with the principal that asked: the entry says that the stack is in no
@@ -207,7 +222,7 @@ func (h *Handler) writeStateError(
 	if errors.Is(err, stack.ErrJobWrite) {
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action: identity.ActionUnitWrite, Object: obj,
-			Reason: "the job may not write the stack", ReasonWithin: nil, Window: 0,
+			Reason: jobWriteReason(err), ReasonWithin: nil, Window: 0,
 		})
 	}
 

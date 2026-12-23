@@ -777,7 +777,9 @@ func gateRoutes() []gateRoute {
 
 				return pulumiReq(http.MethodPost, "/update/"+u.id+"/cancel", "")
 			},
-			planOnly: http.StatusForbidden, afterPlan: http.StatusOK,
+			// The guard allows the job after the plan. The stack service then refuses
+			// it, because a person started the update.
+			planOnly: http.StatusForbidden, afterPlan: http.StatusForbidden,
 		},
 	}
 }
@@ -870,6 +872,8 @@ func TestJobTokenStateGateApplyPhase(t *testing.T) {
 				if status != http.StatusForbidden || !strings.Contains(body, "not locked") {
 					t.Fatalf("status %d, body %s, want the 403 of a write with no lock", status, body)
 				}
+			case tc.name == "pulumi cancel":
+				checkOtherUpdateAnswer(t, status, body)
 			default:
 				checkGateAnswer(t, status, body, tc.afterPlan)
 			}

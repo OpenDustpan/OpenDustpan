@@ -38,6 +38,9 @@ func (brokenJobs) CheckStateWrite(context.Context, string, workspace.ID) error {
 // jobWriter is the job that writes state in the tests of the port.
 const jobWriter = "job-a"
 
+// forceUnlockWrite is the name of the forced release in jobStateWrites.
+const forceUnlockWrite = "force-unlock"
+
 // jobStateWrite is one method of the service that writes state.
 type jobStateWrite struct {
 	name  string
@@ -91,7 +94,7 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
-		{name: "force-unlock", write: func(
+		{name: forceUnlockWrite, write: func(
 			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
 		) error {
 			w, err := svc.GetByID(ctx, f.ws.ID)
@@ -194,7 +197,13 @@ func TestJobWritesStateOnlyWithThePortsAnswer(t *testing.T) {
 			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				checkJobStateWrite(t, method, tc.jobs, tc.want)
+				want := tc.want
+				if method.name == forceUnlockWrite {
+					// No job forces the release, whatever the port answers.
+					want = workspace.ErrJobWrite
+				}
+
+				checkJobStateWrite(t, method, tc.jobs, want)
 			})
 		}
 	}
@@ -280,5 +289,25 @@ func TestTheLockOfTheHTTPBackendRecordsTheJob(t *testing.T) {
 				t.Fatalf("lock = %+v, %v, want the job %q", w.Lock, err, jobID)
 			}
 		})
+	}
+}
+
+// TestJobForcesNoReleaseOfAFreeWorkspace sends the repeat of a force-unlock from a
+// job. A person gets a success with no change for such a repeat. A job is refused
+// before the service reads the workspace.
+func TestJobForcesNoReleaseOfAFreeWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	svc := newServiceWithJobs(t, f, f.blobs, jobwritestest.AnyJob[workspace.ID]{})
+
+	var expect workspace.Lock
+
+	allow := namespace.Overrides{Forced: true, Unlocked: true}
+
+	_, _, err := svc.ForceUnlockLock(workspace.WithJob(t.Context(), jobWriter), f.ws.ID, expect, "alice", allow,
+		func() error { return nil }, restoreTemplate(f.ws))
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("force-unlock = %v, want ErrJobWrite", err)
 	}
 }

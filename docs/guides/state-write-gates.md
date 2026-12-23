@@ -241,6 +241,11 @@ the start, with the operation kind `apply`, `refresh` or `destroy`. The server
 does not check the Pulumi update of a person yet, so the effective value still
 names `pulumi.update` as `unchecked`.
 
+A job cancels only a Pulumi update that its own job started. The server answers
+`403` to a cancel of an update that a person or another job started, and writes a
+denied `unit:write` entry with the job ID to the audit log. A person cancels
+such an update outside the job.
+
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
 decision record for it, and a gate in `enforce` mode with the outcome `deny`
