@@ -47,11 +47,8 @@ func TestCollectionIDRefusesAnInvalidName(t *testing.T) {
 		}
 	}
 
-	if _, found, idErr := svc.CollectionID(
-		t.Context(),
-		identity.CollectionObject("acme", "web"),
-	); found ||
-		idErr != nil {
+	_, found, idErr := svc.CollectionID(t.Context(), identity.CollectionObject("acme", "web"))
+	if found || idErr != nil {
 		t.Errorf("CollectionID(web) = %t, %v, want false and no error", found, idErr)
 	}
 }
