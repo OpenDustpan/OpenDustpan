@@ -298,9 +298,8 @@ type lastingWrite struct {
 }
 
 // lastingWrites returns each write that takes a site administrator in the
-// store, but for the writes of a break-glass account. The floor of the working
-// break-glass accounts refuses those first: two accounts that work must stay,
-// and each of them counts as a site administrator who can sign in.
+// store, but for the writes of a break-glass account, which
+// lastingBreakGlassWrites returns.
 func lastingWrites() []lastingWrite {
 	const group = "grp-keepers"
 
@@ -370,6 +369,77 @@ func lastingWrites() []lastingWrite {
 	}
 }
 
+// lastingBreakGlassWrites returns the disable and the delete of the break-glass
+// account keeperID. The rule of the last break-glass account needs one other
+// enabled account and no passkey of it, so only the count of the site
+// administrators keeps a person who can sign in.
+func lastingBreakGlassWrites() []lastingWrite {
+	const actor = principal.NoticeActorBootstrap
+
+	notices := func(t *testing.T, h LastingAdministratorHarness) principal.BreakGlassNoticeStore {
+		t.Helper()
+
+		port, ok := h.Store.(principal.BreakGlassNoticeStore)
+		if !ok {
+			t.Fatal("the store has no notices of the break-glass accounts")
+		}
+
+		return port
+	}
+
+	return []lastingWrite{
+		{name: "disable of a break-glass account", viaGroup: false, run: func(
+			t *testing.T, h LastingAdministratorHarness,
+		) error {
+			t.Helper()
+
+			n, err := principal.BreakGlassDisableNotice(keeperID, actor, actor, now())
+			if err != nil {
+				t.Fatalf("notice of the disable: %v", err)
+			}
+
+			return notices(t, h).DisableBreakGlassWithNotice(
+				t.Context(), keeperID, ServerChange(now(), "principal:"+keeperID), n,
+			)
+		}},
+		{name: "delete of a break-glass account", viaGroup: false, run: func(
+			t *testing.T, h LastingAdministratorHarness,
+		) error {
+			t.Helper()
+
+			n, err := principal.BreakGlassDeleteNotice(keeperID, actor, actor, now())
+			if err != nil {
+				t.Fatalf("notice of the delete: %v", err)
+			}
+
+			return notices(t, h).DeleteBreakGlassWithNotice(
+				t.Context(), keeperID, ServerChange(now(), "principal:"+keeperID), n,
+			)
+		}},
+	}
+}
+
+// runLastingBreakGlassWrites proves that the disable and the delete of the one
+// break-glass account with a passkey count with the facts of the configuration.
+// Another break-glass account is enabled and has no passkey.
+func runLastingBreakGlassWrites(t *testing.T, newHarness func(t *testing.T) LastingAdministratorHarness) {
+	t.Helper()
+
+	for _, w := range lastingBreakGlassWrites() {
+		t.Run(w.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			seedAdministrator(t, h, keeperID, "local:keeper", true)
+			addPasskey(t, h, keeperID)
+			seedAdministrator(t, h, "prn-spare", "local:spare", true)
+			seedOther("corp:zoe", false)(t, h)
+
+			wantLastingWrite(t, h, w)
+		})
+	}
+}
+
 // RunLastingAdministratorWrites proves that each write counts with the facts of
 // the configuration: it is refused while the second administrator cannot sign
 // in, and passes when the configuration has the identity provider of that
@@ -397,16 +467,27 @@ func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) L
 				)
 			}
 
-			if err := w.run(t, h); !errors.Is(err, access.ErrLastSiteAdministrator) {
-				t.Fatalf("with no provider of the second administrator = %v, want access.ErrLastSiteAdministrator", err)
-			}
-
-			seedFacts("", "corp")(t, h)
-
-			if err := w.run(t, h); err != nil {
-				t.Fatalf("with the provider of the second administrator: %v", err)
-			}
+			wantLastingWrite(t, h, w)
 		})
+	}
+
+	runLastingBreakGlassWrites(t, newHarness)
+}
+
+// wantLastingWrite runs w two times: with no provider of the second
+// administrator, where the store refuses it, and with that provider in the
+// configuration, where it passes.
+func wantLastingWrite(t *testing.T, h LastingAdministratorHarness, w lastingWrite) {
+	t.Helper()
+
+	if err := w.run(t, h); !errors.Is(err, access.ErrLastSiteAdministrator) {
+		t.Fatalf("with no provider of the second administrator = %v, want access.ErrLastSiteAdministrator", err)
+	}
+
+	seedFacts("", "corp")(t, h)
+
+	if err := w.run(t, h); err != nil {
+		t.Fatalf("with the provider of the second administrator: %v", err)
 	}
 }
 
