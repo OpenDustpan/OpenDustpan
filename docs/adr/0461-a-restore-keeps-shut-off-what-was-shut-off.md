@@ -198,8 +198,8 @@ the roles and the grants of the backup, not the leaked token.
     - A connection that the live data does not hold does not come back. A unit that
       names it has no connection until a person makes a new one and sets it.
       When the default connection of the backup does not come back, the namespace has
-      no default until a person sets one, or until a person makes the first new
-      connection.
+      no default until a person sets one. Only when no connection is left, the next
+      new connection becomes the default by itself.
     - The comparison uses the ID of the connection. When a person deleted a connection
       and made a new one after the backup, for example to take the push access away,
       neither exists after the restore, as with a rotated token in decision 3.
