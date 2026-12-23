@@ -3,6 +3,7 @@ package sqlite //nolint:testpackage // The white-box template state is unexporte
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -298,7 +299,7 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 }
 
 // DumpTable returns the rows of table as text, in the order of the text.
-func DumpTable(ctx context.Context, s *Store, table string) (out []string, err error) {
+func DumpTable(ctx context.Context, s *Store, table string) ([]string, error) {
 	columns, err := s.liveColumns(ctx, table)
 	if err != nil {
 		return nil, err
@@ -309,25 +310,20 @@ func DumpTable(ctx context.Context, s *Store, table string) (out []string, err e
 		fields = append(fields, `quote("`+column+`")`)
 	}
 
-	query := `SELECT ` + strings.Join(fields, ` || ',' || `) + ` FROM "` + table + `" ORDER BY 1`
+	query := `SELECT json_group_array(line) FROM (SELECT ` + strings.Join(fields, ` || ',' || `) +
+		` AS line FROM "` + table + `" ORDER BY 1)`
 
-	rows, err := s.conn.QueryContext(ctx, query)
-	if err != nil {
+	var text string
+	if err := statementOf(query).queryRow(ctx, s.conn).Scan(&text); err != nil {
 		return nil, fmt.Errorf("read table %s: %w", table, err)
 	}
 
-	defer func() { err = errors.Join(err, rows.Close()) }()
-
-	for rows.Next() {
-		var row string
-		if scanErr := rows.Scan(&row); scanErr != nil {
-			return nil, fmt.Errorf("read table %s: %w", table, scanErr)
-		}
-
-		out = append(out, row)
+	var lines []string
+	if err := json.Unmarshal([]byte(text), &lines); err != nil {
+		return nil, fmt.Errorf("decode the rows of table %s: %w", table, err)
 	}
 
-	return out, rows.Err()
+	return lines, nil
 }
 
 // SetItemKeyAttemptDeadline makes the attempt deadline of each item key
