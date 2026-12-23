@@ -152,6 +152,21 @@ func (e *Env) JoinFakeRunnerAs(ctx context.Context, tb testing.TB, j RunnerJoin)
 // JoinWithToken signs a join with a token from a guide command.
 func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, token string) *FakeRunner {
 	tb.Helper()
+
+	joined, resp := e.TryJoin(ctx, tb, j, token)
+	if joined == nil {
+		tb.Fatalf("join = %d %s, want 200", resp.Status, resp.Body)
+	}
+
+	return joined
+}
+
+// TryJoin signs a join with a token and returns the runner and the answer. The
+// runner is nil when the server refuses the join.
+func (e *Env) TryJoin(
+	ctx context.Context, tb testing.TB, j RunnerJoin, token string,
+) (*FakeRunner, *session.Response) {
+	tb.Helper()
 	poolID, name := j.Pool, j.Name
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -178,8 +193,12 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 	resp, err := e.protocolClient().Send(ctx, &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
 	})
-	if err != nil || resp.Status != http.StatusOK {
-		tb.Fatalf("join = %+v, %v; want 200", resp, err)
+	if err != nil {
+		tb.Fatalf("join: %v", err)
+	}
+
+	if resp.Status != http.StatusOK {
+		return nil, resp
 	}
 
 	var joined protocol.JoinResponse
@@ -187,7 +206,7 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 		tb.Fatalf("decode the join answer: %v", err)
 	}
 
-	return &FakeRunner{env: e, pool: poolID, id: joined.Runner, priv: priv, lease: joined.Lease.Std()}
+	return &FakeRunner{env: e, pool: poolID, id: joined.Runner, priv: priv, lease: joined.Lease.Std()}, resp
 }
 
 // apiCreated sends an authenticated request as the administrator, wants the
