@@ -594,7 +594,7 @@ a gate in error, and 503 when the engine does not answer.
 | Error code | Meaning |
 | --- | --- |
 | `gate.denied` | A gate in `enforce` mode denies the write, or an approval outcome matched. |
-| `gate.limited` | An access limit forbids the call. The message names the limit and the decision record, on each API. The ID of a limit holds its scope, so the message can show the name of a collection to a caller who has a grant only on a unit in it. |
+| `gate.limited` | An access limit forbids the call. The message names the limit and the decision record, on each API. The ID of a limit holds its scope. So a caller with a grant only on a unit can see the name of its collection. |
 | `gate.limit-principal` | An access limit covers the object, and the server cannot evaluate a limit for this kind of principal yet. |
 | `gate.rule-failed` | A gate gave an error, or its message cannot render. |
 | `gate.unavailable` | The policy engine did not answer. |
