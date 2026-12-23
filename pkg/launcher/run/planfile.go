@@ -105,7 +105,7 @@ func (s stepIdentity) planFile(checkout, path, operation string) (*os.File, erro
 
 // planFileInProcess is planFile for steps that run as the user of the launcher.
 func planFileInProcess(checkout, path, operation string) (*os.File, error) {
-	root, err := os.OpenRoot(checkout)
+	root, err := stepchild.OpenCheckout(checkout, os.Geteuid())
 	if err != nil {
 		return nil, fmt.Errorf("%w: open the checkout: %w", ErrPlanFile, err)
 	}

@@ -82,6 +82,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				stepDirPath:     "",
 				helperDenials:   nil,
 				stepRootDir:     nil,
+				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
 			}
@@ -254,6 +255,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		stepDirPath:     "",
 		helperDenials:   nil,
 		stepRootDir:     nil,
+		stepDirInfo:     nil,
 		procFS:          nil,
 		sandboxErr:      nil,
 	}

@@ -161,8 +161,40 @@ func TestStepChildFileRefuses(t *testing.T) {
 	})
 }
 
-// TestStepChildFileChecksTheOwner checks that the child sends no file of
-// another user, also when it could open it.
+// TestStepChildFileRefusesALinkedCheckout checks that the child opens and makes
+// no file when a step moved the checkout and left a link in its place.
+//
+// Removal test: open the checkout with openRoot.
+func TestStepChildFileRefusesALinkedCheckout(t *testing.T) {
+	t.Parallel()
+
+	base := hostileTree(t)
+
+	link := filepath.Join(base, "linked")
+	if err := os.Symlink(filepath.Join(base, "outside"), link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	before := entries(t, base)
+
+	for _, args := range [][]string{{"open", link, "secret"}, {"create", link, "new"}} {
+		ch := channel(t)
+
+		if code, errOut := bindChild(new(fake), ch.child, args...); code != 1 ||
+			!strings.Contains(errOut, "open the directory") {
+			t.Errorf("%s: exit %d, %q, want the link refused", args[0], code, errOut)
+		}
+
+		noMessage(t, ch.peer)
+	}
+
+	if after := entries(t, base); after != before {
+		t.Fatalf("tree = %s, want no change of %s", after, before)
+	}
+}
+
+// TestStepChildFileChecksTheOwner checks that the child sends no file from a
+// checkout of another user, also when it could open it.
 func TestStepChildFileChecksTheOwner(t *testing.T) {
 	t.Parallel()
 
@@ -176,7 +208,7 @@ func TestStepChildFileChecksTheOwner(t *testing.T) {
 
 	ch := channel(t)
 	if code, errOut := bindChildAs(sys, ch.child, "open", dir, "f"); code != 1 ||
-		!strings.Contains(errOut, stepchild.ErrFileNode.Error()) {
+		!strings.Contains(errOut, stepchild.ErrOwner.Error()) {
 		t.Fatalf("exit %d, %q, want the owner refused", code, errOut)
 	}
 
