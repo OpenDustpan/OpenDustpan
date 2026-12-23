@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -312,10 +311,10 @@ func TestProxyRecordsRateLimit(t *testing.T) {
 	// time before each batch, so a slow test does not refill the limit.
 	const enough = 500
 
-	start := time.Now()
+	start := p.clock.now()
 
 	for range enough {
-		p.clock.offset.Store(int64(-time.Since(start)))
+		p.clock.advance(start.Sub(p.clock.now()))
 
 		status, body := proxy.do(recordsCall(proxy, "0", batchOf(goodRecord)))
 		if status == http.StatusTooManyRequests {
