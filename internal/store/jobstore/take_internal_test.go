@@ -102,6 +102,9 @@ func TestTakeWorkspaceChecksThePlan(t *testing.T) {
 	}
 }
 
+// noClaimTx is a ClaimTx that the check under test never calls.
+type noClaimTx struct{ workspace.ClaimTx }
+
 // TestWholeClaimNeedsThePlan proves that no claim is asked for a plan phase with
 // no plan, also when no other check ran.
 func TestWholeClaimNeedsThePlan(t *testing.T) {
@@ -114,7 +117,7 @@ func TestWholeClaimNeedsThePlan(t *testing.T) {
 		j := takeJob(t)
 		mod(j)
 
-		_, err := wholeClaimOf(t.Context(), nil, transition{from: "", next: j, at: time.Time{}, by: ""})
+		_, err := wholeClaimOf(t.Context(), noClaimTx{}, transition{from: "", next: j, at: time.Time{}, by: ""})
 		if !errors.Is(err, job.ErrPlanStale) || !errors.Is(err, job.ErrNoPlan) {
 			t.Errorf("%s: wholeClaimOf = %v, want ErrPlanStale and ErrNoPlan", name, err)
 		}
