@@ -96,7 +96,7 @@ func TestOutputReadPaths(t *testing.T) {
 		})
 	}
 
-	plugin := sharePlugin(t.Context(), fetcher.CacheDir)
+	plugins := sharePlugins(t.Context(), fetcher.CacheDir)
 
 	for _, label := range e2e.OpenTofu().Versions() {
 		t.Run("opentofu/"+label, func(t *testing.T) {
@@ -114,39 +114,54 @@ func TestOutputReadPaths(t *testing.T) {
 
 					env := e2e.NewEnvWithSignIn(t.Context(), t, cli, db)
 					tofuReadPath(t, env)
-					crossToolReadPath(t, env, pulumiCLI, plugin(t))
+					crossToolReadPath(t, env, pulumiCLI, plugins(t, pulumiCLI))
 				})
 			}
 		})
 	}
 }
 
-// sharePlugin fetches the provider once, only on the shard with a cross-tool
+// crossToolPlugins holds the verified archives of the plugins of the step
+// across tools. The path yaml is empty when the CLI ships the YAML plugin.
+type crossToolPlugins struct {
+	terraform string
+	yaml      string
+}
+
+// sharePlugins fetches the plugins once, only on the shard with a cross-tool
 // case. Each CLI runs in its own project, so --file needs an absolute path.
-func sharePlugin(parent context.Context, cache string) func(*testing.T) string {
-	fetch := sync.OnceValues(func() (string, error) {
+func sharePlugins(parent context.Context, cache string) func(*testing.T, e2e.Install) crossToolPlugins {
+	fetcher := sync.OnceValues(func() (*e2e.Fetcher, error) {
 		dir, err := filepath.Abs(filepath.Join(cache, "pulumi-plugins"))
 		if err != nil {
-			return "", fmt.Errorf("resolve plugin cache: %w", err)
+			return nil, fmt.Errorf("resolve plugin cache: %w", err)
 		}
+
+		return &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}, nil
+	})
+
+	return func(t *testing.T, cli e2e.Install) crossToolPlugins {
+		t.Helper()
 
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 
-		f := &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}
+		f, err := fetcher()
+		if err != nil {
+			t.Fatalf("prepare the plugins before cross-tool read: %v", err)
+		}
 
-		return f.TerraformPlugin(ctx)
-	})
-
-	return func(t *testing.T) string {
-		t.Helper()
-
-		archive, err := fetch()
+		terraform, err := f.TerraformPlugin(ctx)
 		if err != nil {
 			t.Fatalf("prepare Pulumi terraform plugin %s before cross-tool read: %v", e2e.TerraformPluginVersion, err)
 		}
 
-		return archive
+		yaml, err := f.YAMLPlugin(ctx, cli)
+		if err != nil {
+			t.Fatalf("prepare Pulumi YAML plugin %s before cross-tool read: %v", e2e.YAMLPluginVersion, err)
+		}
+
+		return crossToolPlugins{terraform: terraform, yaml: yaml}
 	}
 }
 
@@ -526,7 +541,7 @@ func crossToolProgram(host, token string) string {
 // crossToolReadPath reads the outputs of the producer workspace from a Pulumi
 // stack and checks that the terraform package used the routes of
 // terraform_remote_state. It runs after tofuReadPath on the same server.
-func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archive string) {
+func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, plugins crossToolPlugins) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -534,11 +549,10 @@ func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archiv
 	reader := shareStack("cross-tool-reader")
 
 	env.SetCLI(pulumiCLI)
-	result, err := env.Run(ctx, nil, "plugin", "install", "resource", "terraform",
-		e2e.TerraformPluginVersion, "--exact", "--file", archive)
-	if err != nil || result.ExitCode != 0 {
-		t.Fatalf("install Pulumi terraform plugin %s from verified archive: exit %d, error %v",
-			e2e.TerraformPluginVersion, result.ExitCode, err)
+	installPlugin(t, env, plugins.terraform, "resource", "terraform", e2e.TerraformPluginVersion)
+
+	if plugins.yaml != "" {
+		installPlugin(t, env, plugins.yaml, "language", "yaml", e2e.YAMLPluginVersion)
 	}
 
 	env.WritePulumiProject(t, crossToolProgram(env.Host(), env.TokenA()))
@@ -549,6 +563,19 @@ func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archiv
 	env.Step(ctx, t, redacted(withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true")))
 	env.Step(ctx, t, step("share output cross-tool reader", contains(shareVPC),
 		"stack", "output", "--json", "--stack", reader))
+}
+
+// installPlugin installs a plugin of the Pulumi CLI from a verified archive.
+// The words in plugin are its kind, its name and its version.
+func installPlugin(t *testing.T, env *e2e.Env, archive string, plugin ...string) {
+	t.Helper()
+
+	args := append([]string{"plugin", "install"}, plugin...)
+
+	result, err := env.Run(t.Context(), nil, append(args, "--exact", "--file", archive)...)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("install Pulumi plugin %v from verified archive: exit %d, error %v", plugin, result.ExitCode, err)
+	}
 }
 
 // redacted returns s with its output hidden from the log and the report.

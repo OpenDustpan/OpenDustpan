@@ -262,6 +262,18 @@ func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2
 		t.Fatalf("fetch the Pulumi plugin: %v", err)
 	}
 
+	yaml, err := fetcher.YAMLPlugin(ctx, cli)
+	if err != nil {
+		t.Fatalf("fetch the YAML plugin: %v", err)
+	}
+
+	// The CLI cannot download the plugin here, so a CLI that does not ship it
+	// gets it from the verified archive.
+	installYAML := ""
+	if yaml != "" {
+		installYAML = "  pulumi plugin install language yaml " + e2e.YAMLPluginVersion + " --exact --file '" + yaml + "'\n"
+	}
+
 	source := filepath.Join(run.checkout, "Pulumi.yaml")
 	writeFileIn(t, source, "name: root\nruntime: yaml\noutputs:\n  greeting: hello\n")
 
@@ -276,6 +288,7 @@ func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2
 		"export PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true PATH='" + cli.Dir + "':\"$PATH\"\n" +
 		"if [ \"$1\" = init ]; then\n" +
 		"  pulumi plugin install resource terraform " + e2e.TerraformPluginVersion + " --exact --file '" + plugin + "'\n" +
+		installYAML +
 		"  exec pulumi stack init dev --non-interactive\n" +
 		"fi\n" +
 		"exec pulumi preview --stack dev --non-interactive\n"}
