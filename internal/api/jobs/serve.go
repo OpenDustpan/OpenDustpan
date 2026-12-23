@@ -59,11 +59,11 @@ type jobResponse struct {
 	Trigger    *triggerResponse   `json:"trigger,omitempty"`
 	// WriteBack is present for a write-back job. Notice is in the answer to its
 	// start only.
-	WriteBack    *writeBackResponse `json:"writeBack,omitempty"`
-	Notice       string             `json:"notice,omitempty"`
-	Delivery   *deliveryResponse  `json:"delivery,omitempty"`
-	Cleanup    *cleanupResponse   `json:"cleanup,omitempty"`
-	Closed     *closedResponse    `json:"closed,omitempty"`
+	WriteBack *writeBackResponse `json:"writeBack,omitempty"`
+	Notice    string             `json:"notice,omitempty"`
+	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
+	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
+	Closed    *closedResponse    `json:"closed,omitempty"`
 	// TokenLimit is what the job token can do in the current phase. A job that
 	// can have no live job token has none.
 	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
