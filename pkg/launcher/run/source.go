@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
-	"opendustpan.org/opendustpan/pkg/launcher/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
-	"opendustpan.org/opendustpan/pkg/source/gitpack"
 )
 
 // sourceWait is the wait before the launcher asks again for a source that is
@@ -235,7 +235,7 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 
 	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
-		Limits: checkout.DefaultLimits(), Millis: 0, Directory: r.checkout,
+		Limits: stepchild.DefaultCheckoutLimits(), Millis: 0, Directory: r.checkout,
 		Code: src.Directory,
 	}, pack.read, spool.write)
 	if err == nil {

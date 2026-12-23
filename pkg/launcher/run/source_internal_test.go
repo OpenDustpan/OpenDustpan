@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/launcher/checkout"
+	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )

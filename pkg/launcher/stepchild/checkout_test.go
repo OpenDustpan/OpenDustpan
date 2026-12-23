@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"opendustpan.org/opendustpan/pkg/launcher/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
@@ -18,7 +17,7 @@ import (
 func checkoutInput(dir string) stepchild.CheckoutInput {
 	return stepchild.CheckoutInput{
 		Commit: strings.Repeat("1", 40), Format: "sha1", PackSHA256: strings.Repeat("2", 64), PackSize: 4,
-		Limits: checkout.DefaultLimits(), Millis: 60_000, Directory: dir, Code: "",
+		Limits: stepchild.DefaultCheckoutLimits(), Millis: 60_000, Directory: dir, Code: "",
 	}
 }
 

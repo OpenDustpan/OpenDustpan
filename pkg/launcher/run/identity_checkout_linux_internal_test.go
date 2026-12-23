@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/launcher/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
@@ -51,7 +50,7 @@ func checkoutBy(ctx context.Context, t *testing.T, e childEnv, body string) erro
 	defer spool.close()
 
 	return e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
-		Commit: "", Format: "", PackSHA256: "", PackSize: 0, Limits: checkout.DefaultLimits(), Millis: 0,
+		Commit: "", Format: "", PackSHA256: "", PackSize: 0, Limits: stepchild.DefaultCheckoutLimits(), Millis: 0,
 		Directory: "/checkout", Code: "",
 	}, pack.read, spool.write)
 }

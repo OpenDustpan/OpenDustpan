@@ -1,6 +1,6 @@
 ## Context
 
-The ports are in `internal/source/source.go`. `source.Checkout` describes the checks of ADR 135 decision 4. The launcher may not import `internal/`, so it cannot implement that Go interface. The new packages `pkg/source/gitpack` and `pkg/launcher/checkout` implement its rules, and the interface goes away. The comment of `source.KindFetch` that names the snapshot key as the start key changes with it.
+The ports are in `internal/source/source.go`. `source.Checkout` describes the checks of ADR 135 decision 4. The launcher may not import `internal/`, so it cannot implement that Go interface. The new packages `pkg/launcher/internal/gitpack` and `pkg/launcher/internal/checkout` implement its rules, and the interface goes away. The comment of `source.KindFetch` that names the snapshot key as the start key changes with it.
 
 The code follows the format documents of git: `gitformat-pack` (header, object entries, delta instructions, trailer), `gitformat-index` is not used, and the tree and commit formats of `git-cat-file` and `git-fsck`. No code of git, libgit2 or go-git is copied or imported.
 
@@ -87,7 +87,7 @@ At these limits one checkout needs at most 18 GiB of disk for the content: the p
 - `gitpack.Pack` has unexported fields, and only `gitpack.Read` makes one. `Read` returns a pack only when every entry was read, every delta was resolved and every ID was computed from the content. There is no way to look up an object by offset, so a caller cannot get an object whose hash was not computed.
 - `checkout.plan` is unexported. Only `newPlan` makes one, after all checks, and only a `plan` can write.
 - The checks of untrusted lengths, names and modes cannot be removed by a structure. Each is a guard with a removal test.
-- The depguard rule `launcher` covers `pkg/launcher` only. This change adds the path `pkg/source/gitpack` to it, so that the reader cannot import `internal/` either.
+- `pkg/launcher/internal/gitpack` is below `pkg/launcher`, so only the launcher can import it. It is not part of the SDK, and ADR 272 decision 4 then wants it to be internal. The depguard rule `launcher` covers it, so the reader cannot import the `internal/` of the server.
 
 ## Layers
 
@@ -229,7 +229,7 @@ Authorization: the action `runner:claim`, with the proof of the session key.
 | 404 `not-found` | the job names no commit |
 | 409 `claim-lost`, 401 `bad-proof` | as on the other session paths |
 
-### `pkg/source/gitpack` (new)
+### `pkg/launcher/internal/gitpack` (new)
 
 ```go
 var (
@@ -271,7 +271,7 @@ func (p *Pack) Size(id string, t Type) (int64, error)
 func (p *Pack) Open(id string, t Type) (io.ReadCloser, error)
 ```
 
-### `pkg/launcher/checkout` (new)
+### `pkg/launcher/internal/checkout` (new)
 
 ```go
 var (
