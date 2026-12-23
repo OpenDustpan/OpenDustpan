@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/jobcancel"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -220,7 +221,7 @@ func TestCanceledJobEndsItsStep(t *testing.T) {
 // cancelFlag answers each job as canceling after its first Store of true.
 type cancelFlag struct{ atomic.Bool }
 
-// Canceling implements identity.JobCancels.
+// Canceling implements jobcancel.Reader.
 func (c *cancelFlag) Canceling(context.Context, string) (bool, error) { return c.Load(), nil }
 
 // deniedOf returns the denied entries of action.
@@ -241,7 +242,7 @@ func TestCanceledJobRegistersNoClaim(t *testing.T) {
 	var canceled cancelFlag
 
 	log := newTestAudit()
-	w := newClaimWorldAudited(t, identity.CancelingJobRule{Next: allowAllAuthorizer{}, Jobs: &canceled}, log)
+	w := newClaimWorldAudited(t, jobcancel.Rule{Next: allowAllAuthorizer{}, Jobs: &canceled}, log)
 	w.registerClaim(t, "job-1", "null_resource.a")
 
 	before := w.claimCount(t)

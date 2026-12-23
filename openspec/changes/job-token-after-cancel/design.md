@@ -4,8 +4,8 @@ The job token names a job. The store of the job tokens refuses it when the job e
 
 ## Decisions
 
-1. **One rule for each request with a job token.** `identity.CancelingJobRule` is in the chain of authorizers. It refuses each action of a canceling job that is not on its short list. A new route or a new action is refused without a change of the rule.
-2. **A mark on the route.** The action `unit:write` is also the action of a new lock. So a route marks the last write and the unlock with `identity.WithLastWrite`. A route without the mark is refused.
+1. **One rule for each request with a job token.** `jobcancel.Rule` is in the chain of authorizers. It refuses each action of a canceling job that is not on its short list. A new route or a new action is refused without a change of the rule.
+2. **A mark on the route.** The action `unit:write` is also the action of a new lock. So a route marks the last write and the unlock with `jobcancel.WithLastWrite`. A route without the mark is refused.
 3. **The lock names its job token.** The workspace service compares the job token of the lock with the job of the request. This rule is for every job.
 4. **A second question after the body.** A write asks about the job before the body and again before the commit.
 5. **The lease asks about the job.** The one function that reads the update of a lease request asks the port of the job. An update that a person started has no job, and no question.
@@ -14,7 +14,7 @@ The job token names a job. The store of the job tokens refuses it when the job e
 
 ## Contract
 
-`identity.JobCancels`, the port of the rule. Each method returns an error that wraps `identity.ErrJobNotFound` for an unknown job:
+`jobcancel.Reader`, the port of the rule. Each method returns an error that wraps `identity.ErrJobNotFound` for an unknown job:
 
 - `Canceling(ctx context.Context, jobID string) (bool, error)`
 - `ApplyStepRuns(ctx context.Context, jobID string) (bool, error)`

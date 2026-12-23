@@ -404,7 +404,11 @@ Each namespace that does not exist counts as the same namespace, so a principal 
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
 A new key of a principal that has 64 keys goes to the aggregate key of that principal.
-The entry of this aggregate names the principal, and its flush entry has the action `*` and is in the installation log (`@server`).
+The refusals of a job token do not count in the limit of its principal.
+Each job has its own limit of 64 keys, and all jobs of one principal have a limit of 256 keys.
+A new key of a job that has 64 keys goes to the aggregate key of that job.
+When all jobs of a principal hold 256 keys, a new key of a job goes to the aggregate key of the principal.
+The entry of such an aggregate names the principal, and the job for the aggregate of a job. Its flush entry has the action `*` and is in the installation log (`@server`).
 A denial of a new key beyond the 4096 keys adds to one aggregate for all principals.
 The aggregate writes one entry for each window in the installation log (`@server`). The entry has the action `denials:suppressed` and the subject `denial-limiter`.
 

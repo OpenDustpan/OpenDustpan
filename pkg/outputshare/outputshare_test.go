@@ -35,6 +35,8 @@ func rule(producer identity.Object, consumer outputshare.Consumer) outputshare.R
 		CreatedBy: "p-1",
 		Producer:  producer,
 		Consumer:  consumer,
+		Shares:    outputshare.AllPlain(),
+		Version:   1,
 	}
 }
 

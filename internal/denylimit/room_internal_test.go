@@ -96,13 +96,13 @@ func TestReleaseOfASweptClientKeyDoesNotCountInTheAggregateOfAPrincipal(t *testi
 		t.Fatalf("second key of the principal %+v, want a write", d)
 	}
 
-	if l.keys[aggregateKey(text)] == nil {
+	if l.keys[aggregateKey(text, "")] == nil {
 		t.Fatal("the principal has no aggregate key, so the test cannot prove the guard")
 	}
 
 	l.Release(key("client"), client)
 
-	aggregate := l.keys[aggregateKey(text)]
+	aggregate := l.keys[aggregateKey(text, "")]
 	if aggregate == nil {
 		t.Fatal("the release removed the aggregate key of the principal")
 	}
