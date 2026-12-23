@@ -632,15 +632,46 @@ func TestFireStartDenial(t *testing.T) {
 		Cause:  runner.ErrPoolRequired,
 	}
 
+	ns := identity.NamespaceObject("acme")
+	unit := denied.Object
+	connection := &job.DeniedError{Action: job.ActionNamespaceUseGitHostConnection, Object: ns, Err: nil}
+	elsewhere := &job.DeniedError{
+		Action: job.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject("beta"), Err: nil,
+	}
+
 	for _, tc := range []struct {
 		name   string
 		err    error
 		reason string
+		action identity.Action
+		object identity.Object
 	}{
-		{"missing pool", fmt.Errorf("planner: %w", runner.ErrPoolRequired), "runner.pool-required"},
-		{"unsupported", job.ErrUnsupported, "job.unsupported"},
-		{"server failure", errDatabaseDown, ""},
-		{"denial takes precedence", denied, refusal.ReasonPolicy},
+		{
+			"missing pool", fmt.Errorf("planner: %w", runner.ErrPoolRequired), "runner.pool-required",
+			trigger.StartAction, unit,
+		},
+		{"unsupported", job.ErrUnsupported, "job.unsupported", trigger.StartAction, unit},
+		{"server failure", errDatabaseDown, "", "", unit},
+		{"denial takes precedence", denied, refusal.ReasonPolicy, trigger.StartAction, unit},
+		{
+			"the connection of the location", fmt.Errorf("trigger trg-seed: %w", connection), refusal.ReasonPolicy,
+			job.ActionNamespaceUseGitHostConnection, ns,
+		},
+		{
+			"the code location", &job.DeniedError{Action: job.ActionUnitDefineSteps, Object: unit, Err: nil},
+			refusal.ReasonPolicy, job.ActionUnitDefineSteps, unit,
+		},
+		{"an object of another namespace", elsewhere, refusal.ReasonPolicy, trigger.StartAction, unit},
+		{"a denial with no action", identity.ErrDenied, refusal.ReasonPolicy, trigger.StartAction, unit},
+		{"a denial that the service recorded", &job.DenialRecordedError{Err: connection}, "", "", unit},
+		{
+			"a denial of the saver that the dispatcher recorded",
+			fmt.Errorf("%w: %w", trigger.ErrSaverDenied, identity.ErrDenied), "", "", unit,
+		},
+		{
+			"a denial of the binding that the dispatcher recorded",
+			fmt.Errorf("%w: %w", trigger.ErrRunAs, identity.ErrDenied), "", "", unit,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -660,10 +691,10 @@ func TestFireStartDenial(t *testing.T) {
 				}
 				return
 			}
-			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].ObjectID != netID ||
+			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].ObjectID != tc.object.UnitID() ||
 				!strings.HasPrefix(got[0].Reason, tc.reason+" on POST ") ||
-				got[0].Namespace != "acme" || got[0].Action != string(trigger.StartAction) {
-				t.Fatalf("want one denied plan start with reason %q, got %+v", tc.reason, got)
+				got[0].Namespace != "acme" || got[0].Action != string(tc.action) {
+				t.Fatalf("want one denied %s with reason %q, got %+v", tc.action, tc.reason, got)
 			}
 		})
 	}
