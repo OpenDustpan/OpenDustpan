@@ -53,6 +53,7 @@ func TestBinaryHandoffExchange(t *testing.T) {
 		calls, _ := exchangeRun(t, bin, work, http.StatusOK, 0)
 		want := []string{
 			"POST " + protocol.PathSession,
+			"POST " + protocol.PathSessionRenew,
 			"POST " + session.StepPath(protocol.PathSessionStepBegin, "prepare", 0),
 			"PUT " + session.StepPath(protocol.PathSessionLog, "prepare", 0),
 			"POST " + session.StepPath(protocol.PathSessionStepEnd, "prepare", 0),
@@ -109,6 +110,8 @@ func exchangeRun(t *testing.T, bin, work string, status, code int) ([]string, st
 		switch r.URL.Path {
 		case protocol.PathSession:
 			answerExchange(t, w, r, status)
+		case protocol.PathSessionRenew:
+			answerRenewal(t, w)
 		case protocol.PathSessionFinish:
 			var finish protocol.Finish
 			if json.NewDecoder(r.Body).Decode(&finish) != nil || !finish.Succeeded {
@@ -195,6 +198,24 @@ func answerExchange(t *testing.T, w http.ResponseWriter, r *http.Request, status
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		t.Error("write session response")
+	}
+}
+
+// answerRenewal gives the launcher a new lease. The launcher asks for one before
+// its first step.
+func answerRenewal(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/json")
+
+	err := json.NewEncoder(w).Encode(protocol.RenewResponse{
+		ExpiresAt:   time.Now().Add(time.Minute),
+		Lease:       protocol.FromStd(time.Minute),
+		Canceled:    false,
+		SessionOpen: false,
+	})
+	if err != nil {
+		t.Error("write the renewal response")
 	}
 }
 
