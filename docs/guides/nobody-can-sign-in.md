@@ -373,15 +373,11 @@ rm temp-admin.txt temp-admin.header && touch new-user.done
 
 ### Delete the new user
 
-When this account is the administrator who stays, keep it:
+Delete the new user of step 4. When this account is the administrator who stays,
+skip this block:
 
 ```sh
-touch new-user.done && echo "The new user stays."
-```
-
-Else delete the new user of step 4:
-
-```sh
+rm -f new-user.done && touch new-user.delete
 if [ -n "$TEMP_ENDED" ] && [ -e temp-admin.header ]; then
   echo "Delete the temporary administrator first." >&2
 else
@@ -394,6 +390,20 @@ The error `access.last-site-administrator` says that no other person is a site
 administrator. Keep the new user and this directory. Do step 7 for the person who
 stays, while your requests still work. Then prove the sign-in again, and send the
 block again.
+
+Only when the new user is the administrator who stays, keep this account. The
+command does nothing after the block above:
+
+```sh
+if [ -e new-user.delete ]; then
+  echo "You sent the deletion of the new user, so this command does nothing." >&2
+else
+  touch new-user.done && echo "The new user stays."
+fi
+```
+
+When you sent the deletion by mistake and it failed, send
+`rm new-user.delete` first.
 
 ### Read the audit log
 

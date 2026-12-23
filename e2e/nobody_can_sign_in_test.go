@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -160,14 +161,7 @@ func (s *recoverySeen) check(t *testing.T, page recoveryGuide, cases []recoveryC
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	want := 0
-
-	for _, c := range cases {
-		if c.store == e2e.StoreSQLite {
-			want++
-		}
-	}
-
+	want := sqliteCases(cases)
 	if s.finished[e2e.StoreSQLite] != want {
 		t.Logf("%d of %d SQLite cases finished: no check of the whole page", s.finished[e2e.StoreSQLite], want)
 
@@ -189,6 +183,19 @@ func (s *recoverySeen) check(t *testing.T, page recoveryGuide, cases []recoveryC
 			}
 		}
 	}
+}
+
+// sqliteCases returns the number of the cases on SQLite.
+func sqliteCases(cases []recoveryCase) int {
+	n := 0
+
+	for _, c := range cases {
+		if c.store == e2e.StoreSQLite {
+			n++
+		}
+	}
+
+	return n
 }
 
 // recoveryGuide is the page: its shell blocks by the number of the section,
@@ -267,7 +274,7 @@ func readRecoveryPage(t *testing.T) recoveryGuide {
 	guide := recoveryGuide{blocks: map[string][]string{}, audit: nil}
 
 	parts := regexp.MustCompile(`(?m)^## (\d+)\. .*$`).FindAllStringSubmatchIndex(string(raw), -1)
-	block := regexp.MustCompile("(?ms)^```sh\n(.*?)^```$")
+	block := regexp.MustCompile("(?ms)^```sh\n(.*?\n)```$")
 
 	for i, at := range parts {
 		end := len(raw)
@@ -612,10 +619,9 @@ func recoverySubject(subject string) string {
 	return "A person of the provider"
 }
 
-// endRecovery runs the last parts of step 8, from the audit log to the
-// deletion of the files. session tells that the administrator who stays has
-// the session of this shell.
-func (r *recoveryRun) endRecovery(t *testing.T, session bool) {
+// endTemporaryAdministrator runs the parts of step 8 that read the audit log
+// and delete the temporary administrator.
+func (r *recoveryRun) endTemporaryAdministrator(t *testing.T) {
 	t.Helper()
 
 	r.checkAuditLog(t)
@@ -629,14 +635,16 @@ func (r *recoveryRun) endRecovery(t *testing.T, session bool) {
 	if err != nil || status != http.StatusUnauthorized {
 		t.Errorf("the temporary administrator after the clean-up = %d, %v; want 401", status, err)
 	}
+}
 
-	if session {
-		r.passes(t, pageStep("8", "pageSize=10\""), "\tserver:manage-principals\tprincipal:")
-		r.passes(t, pageStep("8", "sign-out"), "The session ended.")
-		r.fails(t, pageStep("8", "sign-out"), "curl: (")
-	}
+// endSession runs the parts of step 8 for an administrator who stays and has
+// the session of this shell: the newest entries and the sign-out.
+func (r *recoveryRun) endSession(t *testing.T) {
+	t.Helper()
 
-	r.deletesFiles(t)
+	r.passes(t, pageStep("8", "pageSize=10\""), "\tserver:manage-principals\tprincipal:")
+	r.passes(t, pageStep("8", "sign-out"), "The session ended.")
+	r.fails(t, pageStep("8", "sign-out"), "curl: (")
 }
 
 // private returns the directory of step 1.
@@ -655,7 +663,7 @@ func (r *recoveryRun) checkPrivateFiles(t *testing.T) {
 
 		info, err := d.Info()
 		if err != nil {
-			return err
+			return fmt.Errorf("read the mode of %s: %w", path, err)
 		}
 
 		if info.Mode().Perm()&0o077 != 0 {
@@ -785,7 +793,9 @@ func (r *recoveryRun) lostPassword(t *testing.T) {
 	}
 
 	r.passes(t, pageStep("8", deleteNewUser), "The new user is deleted.")
-	r.endRecovery(t, true)
+	r.endTemporaryAdministrator(t)
+	r.endSession(t)
+	r.deletesFiles(t)
 
 	r.signsIn(t, "alice", e2eNewPassword, alice.subject)
 	r.refused(t, recoveryAdmin, "local-user.sign-in-failed")
@@ -892,7 +902,8 @@ func (r *recoveryRun) lostGrant(t *testing.T) {
 	r.usualFresh(t)
 	r.passes(t, pageStep("8", "diff"), "The fresh step is as before.")
 	b.wantGrants(t)
-	r.endRecovery(t, false)
+	r.endTemporaryAdministrator(t)
+	r.deletesFiles(t)
 	b.wantGrants(t)
 }
 
@@ -958,7 +969,8 @@ func (r *recoveryRun) brokenProvider(t *testing.T) {
 		r.consoleCleanUp(t, b, sess, user)
 	} else {
 		r.passes(t, pageStep("8", deleteNewUser), "The new user is deleted.")
-		r.endRecovery(t, false)
+		r.endTemporaryAdministrator(t)
+		r.deletesFiles(t)
 	}
 
 	b.wantGrants(t)
@@ -1045,6 +1057,10 @@ func (r *recoveryRun) endedCleanUp(t *testing.T, user localPerson) {
 
 	r.fails(t, pageStep("8", "pageSize=200"), "curl: (22) The requested URL returned error: 401")
 
+	// A person can keep the new user by mistake. The later deletion takes the
+	// mark back.
+	r.passes(t, pageStep("8", "The new user stays."), "The new user stays.")
+
 	// The wrong order must not delete the account of the session.
 	r.fails(t, pageStep("8", deleteNewUser).afterEnd(), "Delete the temporary administrator first.")
 
@@ -1055,8 +1071,10 @@ func (r *recoveryRun) endedCleanUp(t *testing.T, user localPerson) {
 
 	r.passes(t, pageStep("8", "TEMP_ADMIN=").afterEnd(), "The temporary administrator is deleted.")
 
-	// Nobody else is an administrator: the files and the account stay.
+	// Nobody else is an administrator: the files and the account stay, also
+	// when a person sends each block in the order of the page.
 	r.fails(t, pageStep("8", deleteNewUser).afterEnd(), "access.last-site-administrator")
+	r.fails(t, pageStep("8", "The new user stays."), "You sent the deletion of the new user")
 	r.fails(t, pageStep("8", "rm -r"), "The new user of step 4 still exists.")
 
 	next := r.otherPerson(t)
