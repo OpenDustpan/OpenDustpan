@@ -386,7 +386,7 @@ func testWorkerForeignPreBackup(t *testing.T, newStore RestoreFactory) {
 	id := backup.MintRestoreID()
 	pre := r.startWithPreBackupID(t, a, id, r.backupID)
 
-	if err := r.backups.StartBeforeRestore(t.Context(), pre, backup.MintRestoreID()); err != nil {
+	if err := r.backups.RunBeforeRestore(t.Context(), pre, backup.MintRestoreID()); err != nil {
 		t.Fatalf("start the backup of another restore: %v", err)
 	}
 
