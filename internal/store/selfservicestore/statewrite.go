@@ -110,19 +110,19 @@ func (m StateMarker) mark(ctx context.Context, c *change, w *selfservice.StateWr
 
 // markWriter returns who applied the revision number, from the facts that the
 // record keeps and not from the state write: so no text of it can fail the
-// entry. With a cause, the entry has the server as its subject and nothing of
-// the state write.
+// entry. With a cause, the entry has the server as its subject, the cause, and
+// the state version and the job that the record keeps.
 func markWriter(number int, a *selfservice.Applied) writer {
 	reason := fmt.Sprintf("the job of revision %d wrote the final state of its unit", number)
+	f := a.Facts()
 
 	if cause := a.Cause(); cause != "" {
 		return writer{
 			subject: history.ServerSubject, kind: "", token: "", action: selfservice.ActionStateApply,
-			version: "", job: "", reason: fmt.Sprintf("%s; its origin could not be recorded: %s", reason, cause),
+			version: f.Version, job: string(f.Job),
+			reason: fmt.Sprintf("%s; its origin could not be recorded: %s", reason, cause),
 		}
 	}
-
-	f := a.Facts()
 
 	return writer{
 		subject: f.Subject, kind: string(f.PrincipalKind), token: f.TokenID, action: selfservice.ActionStateApply,

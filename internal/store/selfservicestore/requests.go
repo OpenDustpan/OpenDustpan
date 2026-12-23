@@ -1127,6 +1127,7 @@ func (c *change) record(d *selfservice.RevisionChange) error {
 // checkNoWrite refuses an apply with no state write when the last final state
 // of the unit is a write of that job. A later writer replaces the job in that
 // row, so the caller must also know from the job that its plan had no change.
+// It returns ErrStateWritten.
 func (c *change) checkNoWrite(ctx context.Context, tx RequestTx, a *selfservice.Applied) error {
 	if a == nil || !a.Facts().NoWrite || c.req.UnitID == "" {
 		return nil
@@ -1138,7 +1139,7 @@ func (c *change) checkNoWrite(ctx context.Context, tx RequestTx, a *selfservice.
 	}
 
 	if last == a.Facts().Job {
-		return fmt.Errorf("%w: the job %q wrote the final state of the unit", selfservice.ErrInvalid, last)
+		return fmt.Errorf("%w: the job %q has no apply with no state write", selfservice.ErrStateWritten, last)
 	}
 
 	return nil

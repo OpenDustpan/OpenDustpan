@@ -58,6 +58,11 @@ var (
 	// ErrTransition reports a change of the state of a revision that the
 	// rules do not allow.
 	ErrTransition = errors.New("revision state does not allow this change")
+	// ErrStateWritten reports an apply with no state write (AppliedFacts.NoWrite)
+	// whose job wrote the last final state of the unit. The caller applies the
+	// revision with NewUnrecorded, the cause ApplyCauseConflict and the job, so
+	// the revision does not stay in flight.
+	ErrStateWritten = errors.New("the job wrote the final state of the unit")
 	// ErrPathMismatch reports a request file whose path in git names another
 	// namespace, blueprint or name than its document.
 	ErrPathMismatch = errors.New("request file path does not match its document")

@@ -47,7 +47,7 @@ func bootstrapFacts() selfservice.AppliedFacts {
 
 // TestIncompleteFacts proves that NewApplied refuses facts that are missing,
 // hostile or in conflict, and that RecordApplied gives a record with the cause
-// and with none of the facts.
+// and with at most the version and the job, which the reader takes back.
 func TestIncompleteFacts(t *testing.T) {
 	t.Parallel()
 
@@ -143,12 +143,110 @@ func TestIncompleteFacts(t *testing.T) {
 		}
 
 		got := selfservice.RecordApplied(selfservice.HomeOpenDustpan, f)
-		if got.Cause() != tc.want || got.Facts() != none || got.Origin() != selfservice.ApplyOriginNotRecorded {
-			t.Errorf("RecordApplied(%s) = %+v, want the cause %s and no fact", tc.name, got, tc.want)
+		if got.Cause() != tc.want || got.Origin() != selfservice.ApplyOriginNotRecorded {
+			t.Errorf("RecordApplied(%s) = %+v, want the cause %s", tc.name, got, tc.want)
 		}
 
-		if c := changesText(got); c != "apply-origin=not-recorded apply-cause="+string(tc.want) {
-			t.Errorf("Changes(%s) = %s, want only the cause", tc.name, c)
+		if again, err := selfservice.NewUnrecorded(got.Cause(), got.Facts()); err != nil || *again != *got {
+			t.Errorf("NewUnrecorded(%s) = %+v, %v, want the record %+v", tc.name, again, err, got)
+		}
+	}
+}
+
+// kept returns facts with only a version and a job.
+func kept(version string, id job.ID) selfservice.AppliedFacts {
+	var f selfservice.AppliedFacts
+
+	f.Version, f.Job = version, id
+
+	return f
+}
+
+// TestKeptFacts proves that a record with a cause keeps the version and the job
+// when each one is valid by itself, and never the writer.
+func TestKeptFacts(t *testing.T) {
+	t.Parallel()
+
+	byJob := writeFacts()
+	byJob.Credential, byJob.Job = identity.CredentialJobToken, "job-1"
+
+	for _, tc := range []struct {
+		edit func(f *selfservice.AppliedFacts)
+		name string
+		want string
+	}{
+		{
+			func(f *selfservice.AppliedFacts) { f.PrincipalKind = "robot" }, "an unknown kind",
+			"principal-kind-unknown apply-state-version=sv-1 apply-job=job-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.Bootstrap = true }, "a conflict of the writer",
+			"facts-conflict apply-state-version=sv-1 apply-job=job-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.TokenID = "t\n" }, "a token ID that is not valid",
+			"id-not-valid apply-state-version=sv-1 apply-job=job-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.Version = "s\n" }, "a version that is not valid",
+			"id-not-valid apply-job=job-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.Job = "j\n" }, "a job that is not valid",
+			"id-not-valid apply-state-version=sv-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.Version = "" }, "no version",
+			"state-version-missing apply-job=job-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.Credential = identity.CredentialAccessToken },
+			"a job with no job token", "facts-conflict apply-state-version=sv-1",
+		},
+		{
+			func(f *selfservice.AppliedFacts) { f.Credential = "ci" }, "a job with an unknown credential",
+			"credential-unknown apply-state-version=sv-1",
+		},
+	} {
+		f := byJob
+		tc.edit(&f)
+
+		got := changesText(selfservice.RecordApplied(selfservice.HomeGit, f))
+		if want := "apply-origin=not-recorded apply-cause=" + tc.want; got != want {
+			t.Errorf("RecordApplied(%s) = %s, want %s", tc.name, got, want)
+		}
+	}
+}
+
+// TestNewUnrecordedIsStrict proves that the reader refuses each record that
+// RecordApplied cannot make.
+func TestNewUnrecordedIsStrict(t *testing.T) {
+	t.Parallel()
+
+	withWriter := kept("sv-1", "job-1")
+	withWriter.Subject = "alice"
+
+	for _, tc := range []struct {
+		name  string
+		cause selfservice.ApplyCause
+		kept  selfservice.AppliedFacts
+	}{
+		{"a raw text", "the disk is full", kept("", "")},
+		{"no cause", "", kept("sv-1", "job-1")},
+		{"a subject", selfservice.ApplyCauseConflict, withWriter},
+		{"no write", selfservice.ApplyCauseConflict, noWriteFacts()},
+		{"a version that is not plain", selfservice.ApplyCauseID, kept("sv\n", "")},
+		{"a long job ID", selfservice.ApplyCauseID, kept("", job.ID(strings.Repeat("a", audit.MaxJobIDLen+1)))},
+		{"missing facts and a version", selfservice.ApplyCauseMissing, kept("sv-1", "")},
+		{"missing facts and a job", selfservice.ApplyCauseMissing, kept("", "job-1")},
+		{"a missing version and a version", selfservice.ApplyCauseVersion, kept("sv-1", "")},
+		{"a missing subject and no version", selfservice.ApplyCausePrincipal, kept("", "job-1")},
+		{"an unknown kind and no version", selfservice.ApplyCauseKind, kept("", "job-1")},
+		{"an unknown credential and no version", selfservice.ApplyCauseAuth, kept("", "")},
+		{"an unknown credential and a job", selfservice.ApplyCauseAuth, kept("sv-1", "job-1")},
+	} {
+		if a, err := selfservice.NewUnrecorded(tc.cause, tc.kept); !errors.Is(err, selfservice.ErrInvalid) || a != nil {
+			t.Errorf("NewUnrecorded(%s) = %+v, %v, want ErrInvalid", tc.name, a, err)
 		}
 	}
 }
@@ -174,12 +272,8 @@ func TestRecordApplied(t *testing.T) {
 	}
 
 	a := selfservice.RecordApplied(selfservice.HomeGit, noWriteFacts())
-	if a.Cause() != selfservice.ApplyCauseConflict {
-		t.Errorf("RecordApplied(git, no write) = %+v, want a conflict", a)
-	}
-
-	if a, err := selfservice.NewUnrecorded("the disk is full"); !errors.Is(err, selfservice.ErrInvalid) || a != nil {
-		t.Errorf("NewUnrecorded(a raw text) = %v, %v, want ErrInvalid", a, err)
+	if a.Cause() != selfservice.ApplyCauseConflict || a.Facts() != kept("", "job-1") {
+		t.Errorf("RecordApplied(git, no write) = %+v, want a conflict and the job", a)
 	}
 }
 
@@ -400,7 +494,22 @@ func checkSubjectUse(t *testing.T, f selfservice.AppliedFacts, a *selfservice.Ap
 func TestStoredAppliedTakesOnlyTheSafeForm(t *testing.T) {
 	t.Parallel()
 
-	for _, subject := range []string{"alice\n", "alice\u202e", "\xff", strings.Repeat("a", 1025), ""} {
+	start, sum := strings.Repeat("a", 128), strings.Repeat("0a", 32)
+
+	for _, subject := range []string{
+		"alice\n", "alice\u202e", "\xff", strings.Repeat("a", 1025), "",
+		`"alice`, `"`, `"a" b`, `"alice"`, `"\u0061\n"`, `"\u00e9"`,
+		`"` + start + `"`,
+		`"` + start + `" sha256:`,
+		`"` + start + `" sha256:` + sum[2:],
+		`"` + start + `" sha256:` + sum + "0a",
+		`"` + start + `" sha256:` + strings.ToUpper(sum),
+		`"` + start + `" sha256:` + strings.Repeat("x", 64),
+		`"` + start + `" sha256:` + sum + " b",
+		`"` + start[1:] + `" sha256:` + sum,
+		`"` + start + `a" sha256:` + sum,
+		`"\u0061` + start[1:] + `" sha256:` + sum,
+	} {
 		f := writeFacts()
 		f.Subject = subject
 

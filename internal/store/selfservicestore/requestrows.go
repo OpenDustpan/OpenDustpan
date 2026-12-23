@@ -110,8 +110,8 @@ func (r *RevisionRow) key() string {
 type revisionRecord struct {
 	BreakGlass *recordBreakGlass `json:"breakGlass,omitempty"`
 	Applied    *recordApplied    `json:"applied,omitempty"`
-	// ApplyCause is set in place of Applied when the facts could not be
-	// recorded.
+	// ApplyCause says why the facts could not be recorded. Then Applied has at
+	// most the state version and the job, and is not there when it has none.
 	ApplyCause selfservice.ApplyCause `json:"applyCause,omitempty"`
 	Decision   policy.Combined        `json:"decision"`
 	Decisions  []recordDecision       `json:"decisions,omitempty"`
@@ -524,8 +524,12 @@ func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit i
 	}
 
 	if rev.Applied != nil {
-		if rec.ApplyCause = rev.Applied.Cause(); rec.ApplyCause == "" {
-			rec.Applied = new(recordApplied(rev.Applied.Facts()))
+		rec.ApplyCause = rev.Applied.Cause()
+
+		var none selfservice.AppliedFacts
+
+		if facts := rev.Applied.Facts(); facts != none {
+			rec.Applied = new(recordApplied(facts))
 		}
 	}
 
@@ -551,15 +555,22 @@ func encodeRecord(ref selfservice.RequestRef, rev *selfservice.Revision, limit i
 // decodeApplied reads how the revision was applied into rev. It leaves rev as it
 // is for a record that does not say it.
 func decodeApplied(rec *revisionRecord, rev *selfservice.Revision) error {
-	var err error
+	var (
+		none, facts selfservice.AppliedFacts
+		err         error
+	)
+
+	if rec.Applied != nil {
+		if facts = selfservice.AppliedFacts(*rec.Applied); facts == none {
+			return fmt.Errorf("%w: a record with an apply that has no fact", selfservice.ErrInvalid)
+		}
+	}
 
 	switch {
-	case rec.Applied != nil && rec.ApplyCause != "":
-		return fmt.Errorf("%w: a record with the facts of an apply and a cause for none", selfservice.ErrInvalid)
-	case rec.Applied != nil:
-		rev.Applied, err = selfservice.StoredApplied(selfservice.AppliedFacts(*rec.Applied))
 	case rec.ApplyCause != "":
-		rev.Applied, err = selfservice.NewUnrecorded(rec.ApplyCause)
+		rev.Applied, err = selfservice.NewUnrecorded(rec.ApplyCause, facts)
+	case rec.Applied != nil:
+		rev.Applied, err = selfservice.StoredApplied(facts)
 	default:
 	}
 

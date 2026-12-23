@@ -2,6 +2,7 @@ package selfservice
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -54,8 +55,8 @@ type AppliedFacts struct {
 	// Version is the ID of the state version.
 	Version string
 	// Subject, in the safe form that NewApplied gives it, PrincipalKind,
-	// Credential and TokenID name who wrote the state
-	// version, and with what. PrincipalKind is empty only for Bootstrap. TokenID
+	// Credential and TokenID name who wrote the state version, and with what. PrincipalKind is empty only for
+	// Bootstrap. TokenID
 	// is empty for a credential with no stored access token.
 	Subject       string
 	PrincipalKind identity.Kind
@@ -105,7 +106,8 @@ func (c ApplyCause) known() bool {
 }
 
 // Applied is how a revision was applied: its facts, or the cause why they could
-// not be recorded. Only the functions of this file make one. It does not
+// not be recorded, with the facts that hold without the others: the state
+// version and the job. Only the functions of this file make one. It does not
 // change.
 type Applied struct {
 	cause ApplyCause
@@ -129,7 +131,7 @@ func NewApplied(f AppliedFacts) (*Applied, error) {
 // kept. The subject is in its safe form already. It returns ErrInvalid for each
 // other subject and for facts that NewApplied refuses.
 func StoredApplied(f AppliedFacts) (*Applied, error) {
-	if len(f.Subject) > MaxAppliedSubjectBytes || !plain(f.Subject) {
+	if !isSafeSubject(f.Subject) {
 		return nil, fmt.Errorf("%w: the subject of an apply is not in its safe form", ErrInvalid)
 	}
 
@@ -169,22 +171,78 @@ func safeSubject(s string) string {
 	)
 }
 
+// isSafeSubject reports whether safeSubject can give s.
+func isSafeSubject(s string) bool {
+	if len(s) > MaxAppliedSubjectBytes || !plain(s) {
+		return false
+	}
+
+	if !strings.HasPrefix(s, `"`) {
+		return true
+	}
+
+	if subject, err := strconv.Unquote(s); err == nil {
+		return safeSubject(subject) == s
+	}
+
+	// The long form. The hash is of the whole subject, which is not kept, so
+	// only its form can be checked.
+	quoted, sum, _ := strings.Cut(s, `" sha256:`)
+	quoted += `"`
+
+	start, err := strconv.Unquote(quoted)
+	raw, hexErr := hex.DecodeString(sum)
+
+	return err == nil && len(start) == quotedSubjectBytes && strconv.QuoteToASCII(start) == quoted &&
+		hexErr == nil && len(raw) == sha256.Size && hex.EncodeToString(raw) == sum
+}
+
 // NewUnrecorded returns the record of an apply whose facts could not be
-// recorded because of cause, or ErrInvalid for a cause that is not in the list.
-func NewUnrecorded(cause ApplyCause) (*Applied, error) {
+// recorded because of cause. kept has the facts that hold without the others:
+// at most Version and Job. It returns ErrInvalid for a cause that is not in the
+// list, and for kept facts that RecordApplied does not keep with that cause.
+func NewUnrecorded(cause ApplyCause, kept AppliedFacts) (*Applied, error) {
 	if !cause.known() {
 		return nil, fmt.Errorf("%w: a cause that is not in the list", ErrInvalid)
 	}
 
-	var none AppliedFacts
+	var only AppliedFacts
 
-	return &Applied{cause: cause, facts: none}, nil
+	only.Version, only.Job = kept.Version, kept.Job
+
+	if kept != only || !kept.validIDs() || !cause.agrees(&kept) {
+		return nil, fmt.Errorf("%w: facts that the cause %s does not keep", ErrInvalid, cause)
+	}
+
+	return &Applied{cause: cause, facts: kept}, nil
+}
+
+// agrees reports whether RecordApplied can keep the version and the job of kept
+// with the cause c.
+func (c ApplyCause) agrees(kept *AppliedFacts) bool {
+	switch c {
+	case ApplyCauseMissing:
+		return kept.Version == "" && kept.Job == ""
+	case ApplyCauseVersion:
+		return kept.Version == ""
+	case ApplyCausePrincipal, ApplyCauseKind:
+		return kept.Version != ""
+	case ApplyCauseAuth:
+		// A job holds only with a job token, which is a known credential.
+		return kept.Version != "" && kept.Job == ""
+	case ApplyCauseID, ApplyCauseConflict:
+		return true
+	default:
+		return false
+	}
 }
 
 // RecordApplied returns the record of f for a request whose home is home. It
 // always returns one: facts that NewApplied or CheckAppliedHome refuses give a
-// record with the cause and with none of f. So no fact keeps a revision in
-// flight or fails a state write. The caller must match the job first.
+// record with the cause. So no fact keeps a revision in flight or fails a state
+// write. With a cause, the record keeps the state version and the job when each
+// one is valid by itself, and nothing of the writer. A job counts only with a
+// job token or with NoWrite. The caller must match the job first.
 func RecordApplied(home HomeKind, f AppliedFacts) *Applied {
 	f.Subject = safeSubject(f.Subject)
 
@@ -194,12 +252,25 @@ func RecordApplied(home HomeKind, f AppliedFacts) *Applied {
 	}
 
 	if cause != "" {
-		var none AppliedFacts
-
-		return &Applied{cause: cause, facts: none}
+		return &Applied{cause: cause, facts: f.kept()}
 	}
 
 	return &Applied{cause: "", facts: f}
+}
+
+// kept returns the facts of f that hold when the others do not.
+func (f *AppliedFacts) kept() AppliedFacts {
+	var out AppliedFacts
+
+	if validID(f.Version, MaxAppliedIDBytes) {
+		out.Version = f.Version
+	}
+
+	if (f.NoWrite || f.Credential == identity.CredentialJobToken) && validID(string(f.Job), audit.MaxJobIDLen) {
+		out.Job = f.Job
+	}
+
+	return out
 }
 
 // check returns why f is no record of an apply, or an empty cause.
@@ -273,23 +344,14 @@ func knownCredential(c identity.Credential) bool {
 
 // validIDs reports whether each ID, which the server made, is short and plain.
 func (f *AppliedFacts) validIDs() bool {
-	for _, c := range []struct {
-		text  string
-		limit int
-	}{
-		{f.Version, MaxAppliedIDBytes},
-		{f.TokenID, MaxAppliedIDBytes},
-		{string(f.Job), audit.MaxJobIDLen},
-	} {
-		if len(c.text) > c.limit || !plain(c.text) {
-			return false
-		}
-	}
-
-	return true
+	return validID(f.Version, MaxAppliedIDBytes) && validID(f.TokenID, MaxAppliedIDBytes) &&
+		validID(string(f.Job), audit.MaxJobIDLen)
 }
 
-// Facts returns the facts of a. They are empty when a has a cause.
+func validID(id string, limit int) bool { return len(id) <= limit && plain(id) }
+
+// Facts returns the facts of a. When a has a cause, they have at most the state
+// version and the job.
 func (a *Applied) Facts() AppliedFacts { return a.facts }
 
 // Cause returns why the facts of a are not recorded, or an empty cause.

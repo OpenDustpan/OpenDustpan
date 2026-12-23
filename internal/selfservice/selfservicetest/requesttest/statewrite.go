@@ -176,7 +176,7 @@ func checkMarkEntry(t *testing.T, h *Harness, req *selfservice.Request) {
 
 // testStateWriteUnrecorded proves that no fact of the writer fails the state
 // write of the job: the revision is applied, and its record and its entry have
-// the cause and nothing of the writer. The bootstrap administrator has a kind of
+// the cause, the job and the version, and nothing of the writer. The bootstrap administrator has a kind of
 // its own.
 func testStateWriteUnrecorded(t *testing.T, h *Harness) {
 	t.Helper()
@@ -187,12 +187,13 @@ func testStateWriteUnrecorded(t *testing.T, h *Harness) {
 		edit func(w *selfservice.StateWrite)
 		want string
 	}{
-		{func(w *selfservice.StateWrite) { w.Version = "" }, unrecorded(selfservice.ApplyCauseVersion)},
-		{func(w *selfservice.StateWrite) { w.Subject = "" }, unrecorded(selfservice.ApplyCausePrincipal)},
-		{func(w *selfservice.StateWrite) { w.PrincipalKind = "" }, unrecorded(selfservice.ApplyCauseKind)},
-		{func(w *selfservice.StateWrite) { w.PrincipalKind = "robot" }, unrecorded(selfservice.ApplyCauseKind)},
-		{func(w *selfservice.StateWrite) { w.TokenID = "tok\x00" }, unrecorded(selfservice.ApplyCauseID)},
-		{func(w *selfservice.StateWrite) { w.Bootstrap = true }, unrecorded(selfservice.ApplyCauseConflict)},
+		{func(w *selfservice.StateWrite) { w.Version = "" }, unrecorded(selfservice.ApplyCauseVersion, "")},
+		{func(w *selfservice.StateWrite) { w.Subject = "" }, unrecorded(selfservice.ApplyCausePrincipal, "sv-1")},
+		{func(w *selfservice.StateWrite) { w.PrincipalKind = "" }, unrecorded(selfservice.ApplyCauseKind, "sv-1")},
+		{func(w *selfservice.StateWrite) { w.PrincipalKind = "robot" }, unrecorded(selfservice.ApplyCauseKind, "sv-1")},
+		{func(w *selfservice.StateWrite) { w.TokenID = "tok\x00" }, unrecorded(selfservice.ApplyCauseID, "sv-1")},
+		{func(w *selfservice.StateWrite) { w.Version = "sv\x00" }, unrecorded(selfservice.ApplyCauseID, "")},
+		{func(w *selfservice.StateWrite) { w.Bootstrap = true }, unrecorded(selfservice.ApplyCauseConflict, "sv-1")},
 		{
 			func(w *selfservice.StateWrite) {
 				w.Subject, w.PrincipalKind, w.TokenID, w.Bootstrap = "admin", "", "", true
@@ -218,8 +219,13 @@ func testStateWriteUnrecorded(t *testing.T, h *Harness) {
 	}
 }
 
-func unrecorded(cause selfservice.ApplyCause) string {
-	return history.ServerSubject + "     apply-cause=" + string(cause) + " apply-origin=not-recorded"
+func unrecorded(cause selfservice.ApplyCause, version string) string {
+	changes := "apply-cause=" + string(cause) + " apply-job=job-1 apply-origin=not-recorded"
+	if version != "" {
+		changes += " apply-state-version=" + version
+	}
+
+	return strings.Join([]string{history.ServerSubject, "", "", "job-1", version, changes}, " ")
 }
 
 // checkRecorded checks that revision n is applied, and that its record and the
@@ -392,20 +398,46 @@ func testNoWriteAfterWrite(t *testing.T, h *Harness) {
 
 	before := count(t, h)
 	c = move(&req, selfservice.StateApplied)
-	c.Applied = applied(selfservice.AppliedFacts{
+	noWrite := applied(selfservice.AppliedFacts{
 		Version: "", Subject: "", PrincipalKind: "", Credential: "", TokenID: "", Bootstrap: false, Job: "job-1",
 		NoWrite: true,
 	})
+	c.Applied = noWrite
 
 	_, err := h.Requests(nil).Change(t.Context(), c, h.Fence, saying(&c))
-	wantErr(t, "Change(no state write of a job that wrote one)", err, selfservice.ErrInvalid)
+	wantErr(t, "Change(no state write of a job that wrote one)", err, selfservice.ErrStateWritten)
 
 	if after := count(t, h); after != before || get(t, h, name).Version != req.Version {
 		t.Errorf("rows after the refused change = %+v, want %+v", after, before)
 	}
 
+	// The caller then says that the facts are in conflict, so the revision ends.
+	var kept selfservice.AppliedFacts
+
+	kept.Job = "job-1"
+
+	if c.Applied, err = selfservice.NewUnrecorded(selfservice.ApplyCauseConflict, kept); err != nil {
+		t.Fatalf("NewUnrecorded() = %v, want nil", err)
+	}
+
+	change(t, h, c)
+
+	e := lastEntry(t, h)
+	if err = selfservice.CheckAppliedEntry([]audit.Entry{e}, c.Applied); err != nil {
+		t.Errorf("the entry of the conflict = %+v, %v, want the cause and the job", e, err)
+	}
+
+	rev, err := h.Requests(nil).Revision(t.Context(), req.ID, 1)
+	if err != nil || rev.State != selfservice.StateApplied || rev.Applied == nil || *rev.Applied != *c.Applied {
+		t.Errorf("Revision() = %+v, %v, want applied with the conflict and the job", rev, err)
+	}
+
 	// The final state of an earlier job does not count.
+	req = runNext(t, h)
 	exec(t, h, `UPDATE unit_state SET final_job = 'job-0'`)
+
+	c = move(&req, selfservice.StateApplied)
+	c.Applied = noWrite
 	change(t, h, c)
 }
 

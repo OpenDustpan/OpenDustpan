@@ -154,6 +154,15 @@ func testAppliedEntryOfOthers(t *testing.T, h Harness, f fixture) {
 			t.Errorf("Change(failed, an entry of an apply) = %v, want ErrInvalidEntry", err)
 		}
 
+		// The second time, the revision ended and has no record.
+		withFacts := c
+		withFacts.Applied = applied(workstation())
+
+		_, err := h.Requests.Change(t.Context(), withFacts, f.fence, changed())
+		if !errors.Is(err, selfservice.ErrInvalid) {
+			t.Errorf("Change(failed, with facts) = %v, want ErrInvalid", err)
+		}
+
 		if after := len(entries(t, h)); after != before {
 			t.Errorf("the refused entries of an apply: %d stored, want 0", after-before)
 		}
@@ -230,8 +239,8 @@ func noWrite(id job.ID) selfservice.AppliedFacts {
 	}
 }
 
-// testUnrecorded proves that a change with a cause in place of the facts applies
-// the revision, and that the store keeps the cause.
+// testUnrecorded proves that a change with a cause in place of the writer applies
+// the revision, and that the store keeps the cause and the state version.
 func testUnrecorded(t *testing.T, h Harness, f fixture) {
 	t.Helper()
 
@@ -241,8 +250,9 @@ func testUnrecorded(t *testing.T, h Harness, f fixture) {
 	a := selfservice.RecordApplied(selfservice.HomeGit, facts)
 	rev := applyAs(t, h, f, a)
 
-	if rev.Applied == nil || rev.Applied.Cause() != selfservice.ApplyCauseKind || *rev.Applied != *a {
-		t.Errorf("Revision() applied = %+v, want the cause %s", rev.Applied, selfservice.ApplyCauseKind)
+	if rev.Applied == nil || rev.Applied.Cause() != selfservice.ApplyCauseKind || *rev.Applied != *a ||
+		rev.Applied.Facts().Version != facts.Version {
+		t.Errorf("Revision() applied = %+v, want the cause %s and the version", rev.Applied, selfservice.ApplyCauseKind)
 	}
 }
 
