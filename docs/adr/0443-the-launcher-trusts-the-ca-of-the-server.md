@@ -44,9 +44,10 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
    the roots of the image.
 5. **A step cannot change it (lead).** The launcher keeps the certificates in memory. It
    refuses a file in the work directory or the secrets directory. It also refuses
-   a file that the group or other users can write, and a file that the user of the steps owns.
-   The user of the steps is the step user, or the user of the launcher when there is no
-   step user. So a step cannot change the file for the next job. Each of these checks covers the target of
+   a file that the group or other users can write. It refuses a file that the user of the steps
+   owns, except when the file is on a mount that is read only. The user of the steps is the step
+   user, or the user of the launcher when there is no step user. So a step cannot change the
+   file for the next job. The runner and the coordinator give a step no other path to the file. Each of these checks covers the target of
    a link too: a link to a file in the work directory is refused.
 6. **The operator can see it (lead).** The log of the launcher names the subject, the end
    date and the SHA-256 of each added CA, before the session exchange. The launcher sends the same values in
@@ -71,9 +72,11 @@ An item with the tag "(lead)" is a decision of the lead of 23 December 2026.
   already change `--server`, so the file gives no new right.
 - A CA that ends stops the launcher at the session exchange. The log of the launcher and
   the earlier jobs in the API have the end date.
-- The user of the launcher cannot own the file. In a sandbox, the file belongs to root and is
-  mounted read only. A person who starts the launcher by hand without a step user needs a
-  file of another user.
+- A launcher with no step user needs a file of another user or a read-only mount. This is so for a
+  launcher that runs as root, and for the isolation `process`, where the runner has the same user.
+  Kubernetes mounts a ConfigMap and a Secret read only.
+- The file has only certificates and white space. A CA bundle with comments between the
+  certificates is refused, and the guide gives the command that removes them.
 - The certificate of `opendustpan dev` is not a CA, so the flag refuses it.
 
 ## Alternatives

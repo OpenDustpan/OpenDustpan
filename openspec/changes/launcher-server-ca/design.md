@@ -10,7 +10,7 @@ target comes from the opened file, so the check of the directory and the read se
 | The size, before the read and again at the read | above 64 KiB |
 | The place of the given path and of the target, against the given and the resolved work directory and secrets directory | in one of them |
 | The mode | the group or other users can write |
-| The owner | the user of the steps: the step user, or the user of the launcher when there is no step user |
+| The owner, when the mount of the opened file is not read only (`fstatfs`, `ST_RDONLY`) | the user of the steps: the step user, or the user of the launcher when there is no step user |
 | The blocks | none, more than 64, another type than `CERTIFICATE`, headers, or other text before, between or after the blocks |
 | Each certificate | does not parse, or is not a CA (basic constraints) |
 | Each subject | above 1024 bytes, not UTF-8, or with a control character |
@@ -64,7 +64,7 @@ is in RFC 3339 and UTC. The list has 1 to 64 entries, and an absent field means 
 
 The server checks the field after the proof and the nonce and before it uses the handoff token, in the same place as
 the step user. A list that is empty or too long, an unknown or a double key, a subject outside the limits or
-another hash gives 400 `runner.invalid` with one fixed reason. The refusal writes a denied audit entry. The
+another hash gives 400 `invalid` (`protocol.ErrorInvalid`) with one fixed reason. The refusal writes a denied audit entry. The
 values are a report of the launcher: the server does not use them for a decision.
 
 ```go
@@ -83,12 +83,17 @@ func CheckServerCAs(cas []ServerCA) error
 // Phase.ServerCAs is the list of the last launcher of the phase, or nil.
 
 // RecordStore.RecordServerCAs replaces the list of the phase of pc. It returns ErrInvalid for a
-// bad list, and the errors of BeginStep for the claim.
+// bad list, namespace.ErrFenced for a stale fence, ErrNotFound for an unknown job, and
+// ErrClaimLost for a claim that is not live. It also works while a cancel is requested.
 RecordServerCAs(ctx context.Context, pc PhaseClaim, cas []ServerCA) error
 ```
 
 `protocol.SessionRequest` gets `ServerCAs json.RawMessage` with the tag `json:"serverCAs,omitempty"`. A
 strict tokenizer reads it, like the step user. `runner.SessionOpen` does not change.
+
+The handler records the list after it made the answer of the session, in the same place as the audit entry
+of the step user. A record that fails gives the error of the store, and the launcher starts no step. The
+session of a sweep has no job and no phase: the server checks the list and records nothing.
 
 The phase in the job record gets `serverCAs`. The job record is one stored document, so no table and no
 column changes. The task 2.2 checks this first and corrects this section if a column is necessary.

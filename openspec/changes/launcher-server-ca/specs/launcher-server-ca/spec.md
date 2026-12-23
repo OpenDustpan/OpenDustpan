@@ -38,6 +38,10 @@ roots of the image.
 - **WHEN** the file is a pipe, a directory, above 64 KiB, empty, has more than 64 certificates, or has a certificate that is not a CA
 - **THEN** the launcher ends with the exit code 64 and names the reason
 
+#### Scenario: Read-only mount
+- **WHEN** the user of the steps owns the file, and the mount of the file is read only
+- **THEN** the launcher accepts the file
+
 #### Scenario: Damaged block
 - **WHEN** the file has a damaged block, or other text outside the blocks, and also a valid CA
 - **THEN** the launcher ends with the exit code 64
@@ -47,7 +51,7 @@ roots of the image.
 - **THEN** the launcher ends with the exit code 64
 
 #### Scenario: File of the user of the steps
-- **WHEN** the step user owns the file, or the launcher has no step user and its own user owns the file
+- **WHEN** the step user owns the file, or the launcher has no step user and its own user owns the file, and the mount is not read only
 - **THEN** the launcher ends with the exit code 64
 
 ### Requirement: Show the added CAs

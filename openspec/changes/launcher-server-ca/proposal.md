@@ -21,7 +21,7 @@ The user path:
 | Error | What the person reads |
 | --- | --- |
 | The file has a private key | `--server-ca-file: the file has a private key. Give a file with certificates only.` |
-| A step could change the file | `--server-ca-file: the user of the steps owns the file. Give a file of another user, for example root.` |
+| A step could change the file | `--server-ca-file: the user of the steps owns the file. Mount it read only, or give a file of another user.` |
 | The file is not valid | `--server-ca-file: <reason>`, for example `the file is above 64 KiB` |
 
 ## What Changes
