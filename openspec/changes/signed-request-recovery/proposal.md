@@ -387,6 +387,3 @@ Questions considered and answered:
   said? No. RFC 21 is not accepted for O8, and no ADR asks for a wait. The add
   needs a fresh authentication and a reason, and it sends a notice to every
   site administrator, so a second administrator sees it.
-- Adversarial second pass: not run on this version. Task 0.2 runs it with a
-  model of another provider before the first test. Each answer goes into this
-  proposal, answered or as an open question.

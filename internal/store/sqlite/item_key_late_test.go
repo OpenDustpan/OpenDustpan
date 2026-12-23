@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -30,10 +31,15 @@ func (r jobRunner) Logger() *slog.Logger { return nil }
 func TestLateItemKeyCommits(t *testing.T) {
 	t.Parallel()
 
-	storetest.RunLateItemKeyCommits(t, func(t *testing.T) storetest.LateKeyRig {
+	// The template must exist before a bubble starts: every test shares it.
+	if _, err := migratedTemplatePath(); err != nil {
+		t.Fatalf("build store template: %v", err)
+	}
+
+	storetest.RunLateItemKeyCommits(t, synctest.Test, func(t *testing.T) storetest.LateKeyRig {
 		t.Helper()
 
-		s := open(t)
+		s := openTemplated(t)
 
 		return storetest.LateKeyRig{
 			Store: s, Jobs: jobRunner{s: s},
