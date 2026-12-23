@@ -125,13 +125,6 @@ func NewRecorder() *Recorder {
 	}
 }
 
-func (r *Recorder) startCalls() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.calls
-}
-
 // FailFor makes each start of unit return err.
 func (r *Recorder) FailFor(unit graph.Unit, err error) {
 	r.mu.Lock()
@@ -188,6 +181,13 @@ func (r *Recorder) Jobs() []job.ID {
 	slices.Sort(out)
 
 	return out
+}
+
+func (r *Recorder) startCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.calls
 }
 
 // Sizes and times that the cases use.
