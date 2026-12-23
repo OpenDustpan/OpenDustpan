@@ -376,36 +376,70 @@ func reasonsOf(entries []audit.Entry) []protocol.GitRefusedReason {
 	return out
 }
 
-// TestStepEndGitRefusalOverflowFails proves that the refusals of a full limiter
-// are not lost when the entry of its count fails: the answer is 503 with no
-// entry, and the retry in the same minute writes each entry and the count.
+// TestStepEndGitRefusalOverflowFails proves that the count of a full limiter is
+// not lost when its entry fails: the refusals have their entry already, so the
+// end answers 204, and the limiter keeps the count.
 //
-// Removal test: keep the write of the limiter after that failure, and the retry
-// writes nothing.
+// Removal test: remove the Hold after a failed entry, and the limiter has no
+// count.
 func TestStepEndGitRefusalOverflowFails(t *testing.T) {
 	t.Parallel()
 
-	s, log, failing := newFailingGitRefusalEnv(t, fullLimiter())
+	limiter := fullLimiter()
+	s, log, _ := newFailingGitRefusalEnv(t, limiter)
 	l := s.launch()
 
 	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
-	l.expect(t, "end with the audit down", gitRefusalEnd(l, manyGitRefusals(2)),
+
+	noPath := protocol.GitRefusal{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1}
+	l.expect(t, "end whose entry fails", gitRefusalEnd(l, []protocol.GitRefusal{noPath}),
 		http.StatusServiceUnavailable, protocol.ErrorUnavailable)
+	l.expect(t, "end whose count fails", gitRefusalEnd(l, []protocol.GitRefusal{otherRepository("acme/other")}),
+		http.StatusNoContent, "")
 
-	if got := log.gitRefusalEntries(); len(got) != 0 {
-		t.Fatalf("entries while the store fails = %+v, want none", got)
+	if got := log.gitRefusalEntries(); len(got) != 1 {
+		t.Fatalf("entries = %+v, want one", got)
 	}
 
-	failing.fail.Store(false)
+	if got := limiter.Drain(); len(got) != 1 || !got[0].Overflow || got[0].Suppressed != 1 {
+		t.Fatalf("counts in the limiter = %+v, want the one of the failed report", got)
+	}
+}
 
-	l.expect(t, "retry", gitRefusalEnd(l, manyGitRefusals(2)), http.StatusNoContent, "")
+// TestFailedFlushKeepsTheCounts proves that the counts of other keys stay in the
+// limiter when the audit store does not take their entries.
+//
+// Removal test: remove the Hold after a failed entry, and the limiter has no
+// count.
+func TestFailedFlushKeepsTheCounts(t *testing.T) {
+	t.Parallel()
 
-	if got := log.gitRefusalEntries(); len(got) != 2 {
-		t.Fatalf("entries after the retry = %+v, want 2", got)
+	clock := newFakeClock()
+	limiter := denylimit.New(limiterConfig(0, clock.Now))
+
+	for _, principal := range []string{"one", "two"} {
+		for range 3 {
+			limiter.Allow(denylimit.Key{Principal: principal, Action: "other:action", Kind: "k", Scope: "s"})
+		}
 	}
 
-	if got := log.suppressedEntries(); len(got) != 1 || !strings.HasPrefix(got[0].Reason, "1 refusals") {
-		t.Fatalf("entries with the count of the limiter = %+v, want one that counts the failed report", got)
+	s, _, _ := newFailingGitRefusalEnv(t, limiter)
+	l := s.launch()
+
+	clock.Advance(2 * denylimit.DefaultWindow)
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end", gitRefusalEnd(l, []protocol.GitRefusal{otherRepository("acme/other")}),
+		http.StatusNoContent, "")
+
+	kept := map[string]int{}
+
+	for _, p := range limiter.Drain() {
+		kept[p.Key.Principal] += p.Suppressed
+	}
+
+	if kept["one"] != 2 || kept["two"] != 2 {
+		t.Fatalf("kept counts = %v, want 2 for one and 2 for two", kept)
 	}
 }
 
@@ -737,8 +771,8 @@ func fullLimiter() *denylimit.Limiter {
 }
 
 // TestStepEndGitRefusalsFullLimiter proves that a full table of the limiter
-// does not remove the entries: the first end writes its entries and the count
-// of the limiter.
+// does not remove the entries: the first end writes its entries. The limiter
+// held nothing back, so there is no entry with a count.
 func TestStepEndGitRefusalsFullLimiter(t *testing.T) {
 	t.Parallel()
 
@@ -752,8 +786,8 @@ func TestStepEndGitRefusalsFullLimiter(t *testing.T) {
 		t.Fatalf("entries = %+v, want 2", got)
 	}
 
-	if got := log.suppressedEntries(); len(got) != 1 {
-		t.Fatalf("entries with the count of the limiter = %+v, want 1", got)
+	if got := log.suppressedEntries(); len(got) != 0 {
+		t.Fatalf("entries with the count of the limiter = %+v, want none", got)
 	}
 }
 

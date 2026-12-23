@@ -338,7 +338,7 @@ func (r *Recorder) RecordVersion(
 
 	var decision denylimit.Decision
 	if hint.ByClient {
-		decision = r.limiter.AllowClient(key, clientNetwork(clientip.String(req)), d.Window)
+		decision = r.limiter.AllowClient(key, ClientNetwork(clientip.String(req)), d.Window)
 	} else {
 		decision = r.limiter.AllowWindow(key, d.Window)
 	}
@@ -391,10 +391,10 @@ const (
 // text of such an address is request text, so all of them count as one network.
 const unparsedNetwork = "@unparsed"
 
-// clientKey returns the text of the client of the key: an IPv4 address in full,
+// ClientKey returns the text of the client of the key: an IPv4 address in full,
 // an IPv6 address as its /64 prefix, and for an address that does not parse the
 // cleaned and bounded text. addr is the answer of clientip.String.
-func clientKey(addr string) string {
+func ClientKey(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return Clean(addr, maxSubjectBytes)
@@ -417,17 +417,17 @@ func clientKey(addr string) string {
 	return prefix.String()
 }
 
-// clientNetwork returns the network of the client for the aggregate key: an IPv4
+// ClientNetwork returns the network of the client for the aggregate key: an IPv4
 // /24 or an IPv6 /48. An address that does not parse gives unparsedNetwork. addr
 // is the answer of clientip.String.
-func clientNetwork(addr string) string {
+func ClientNetwork(addr string) string {
 	parsed, err := netip.ParseAddr(addr)
 	if err != nil {
 		return unparsedNetwork
 	}
 
-	// Defense in depth: see clientKey; a mapped address must not give the
-	// network ::/48. This does not rely on clientip.Of or on clientKey.
+	// Defense in depth: see ClientKey; a mapped address must not give the
+	// network ::/48. This does not rely on clientip.Of or on ClientKey.
 	parsed = parsed.Unmap()
 
 	bits := ipv6NetworkBits
@@ -506,7 +506,7 @@ func (r *Recorder) limiterKey(
 ) denylimit.Key {
 	principal := Clean(p.Subject, maxSubjectBytes)
 	if hint.ByClient {
-		principal = clientKey(clientip.String(req))
+		principal = ClientKey(clientip.String(req))
 	}
 
 	kind := r.keyKind(d.Object)

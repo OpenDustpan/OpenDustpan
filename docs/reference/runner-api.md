@@ -245,7 +245,10 @@ these checks, writes the
 entry `handoff-refused`. The server limits the entries for each client address
 (an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
 and each window, so a flood of one reason from one address does
-not hide a refusal of another reason. It writes one count entry for the refusals
+not hide a refusal of another reason. For a runner that the server authenticated, the
+limit is for the runner and not for the address. When too many addresses
+send refusals, the clients of one network (an IPv4 /24, an IPv6 /48) share one
+entry. The entry `handoff-refused` then has the change `network`. It writes one count entry for the refusals
 that it holds back. The refusal stands when the limit or a failed write stops an
 entry.
 
@@ -549,10 +552,9 @@ For each entry of the list, the server writes one audit entry before it answers
 204. The audit entry has the action `source:fetch`, the event
 `git-request-refused` and the outcome `denied`. It names the step, the reason,
 the repository, the count and the connection. The job, the namespace and the
-stack or workspace come from the claim of the session. The server writes the
-entries of a step one time in each minute, also when the launcher sends the
-step end again. When the server cannot write an entry, it answers 503 with the
-code `unavailable`, and the launcher sends the end again.
+stack or workspace come from the claim of the session. When the server cannot
+write an entry, it answers 503 with the code `unavailable`, and the launcher
+sends the end again.
 
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
@@ -560,7 +562,29 @@ namespace of the pool, before it answers 204. The reason is
 `sweep failed: reason <reason>; claim <operation> token <n>; job <job>; step <step>`.
 When the server cannot write the entry, it answers 503 with the code
 `unavailable`. The launcher sends the end again, and the server writes the entry
-on the retry. The step end holds no process name. Read the entries with:
+on the retry. The step end holds no process name.
+
+The server writes the entries for `helperDenials`, `gitRefusals` and
+`sweepFailure` one time in each minute for each step, also when the launcher
+sends the step end again. The next entry has the number of step ends that wrote
+no entry. For `helperDenials` and `sweepFailure`, the reason then ends with
+`; <n> further reports since the last entry`. For `gitRefusals`, the entry has the
+change `suppressed`. When the launcher sends no more step ends, the number goes
+to one entry in the installation log, as
+[each other limited refusal does](../guides/audit-log.md). That entry has the
+outcome `denied`, also for a failed sweep. Its subject is the session, its
+object names the step, and it does not name the job.
+
+A later step end in the same minute can have other reasons. Its reasons get no
+entry, only the number does. A session has a limit of 64 keys, one for each
+report of each step. The reports above the limit share one key, so they get one
+report in each minute. When the server has no room for a new key, the report can
+get no entry of its own: the entry with the action `denials:suppressed` then has
+the number of such reports and refusals. Clients that the server did not
+authenticate cannot cause this alone, because the keys of their addresses have
+one quarter of the room at most.
+
+Read the entries of a failed sweep with:
 
 ```sh
 curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
