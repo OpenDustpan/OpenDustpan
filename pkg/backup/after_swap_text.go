@@ -100,7 +100,10 @@ func EndedRestoreText(op durable.Operation) (string, bool, error) {
 		)
 	}
 
-	if _, swapped := op.Step(RestoreStepSwap); !swapped {
+	in, inputErr := readRestoreInput(op)
+
+	// A check changes no data, but it records each step too.
+	if _, swapped := op.Step(RestoreStepSwap); !swapped || (inputErr == nil && in.CheckOnly) {
 		return before, true, nil
 	}
 
@@ -108,7 +111,7 @@ func EndedRestoreText(op durable.Operation) (string, bool, error) {
 
 	// An input that does not decode names no backup. The row still says what
 	// happened to the database.
-	if in, err := readRestoreInput(op); err == nil {
+	if inputErr == nil {
 		after += ", then " + restoreBefore(in.PreBackupID)
 	}
 

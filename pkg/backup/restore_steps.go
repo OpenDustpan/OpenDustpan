@@ -254,29 +254,12 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 		held = true
 	}
 
-	op, swap := s.readSwap(ctx, sc.Operation, in)
-	sc.Operation = op
-
-	text := failedRestoreText(sc.Operation, in, swap, cause)
-	end := RestoreEnd{
-		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil, LeaveMaintenance: !held,
+	text, swap, finishErr := s.finishFailed(ctx, &sc, in, cause, !held)
+	if errors.Is(finishErr, ErrRestoreLiveChanged) {
+		// The swap committed after the read of the operation. The store wrote
+		// nothing, and a second read sees the swap.
+		text, swap, finishErr = s.finishFailed(ctx, &sc, in, cause, !held)
 	}
-
-	if code := restoreErrorCode(cause); code != "" {
-		end.DevReport = refusedReport(sc.Operation, cause, code)
-	}
-
-	if swap == swapDone {
-		if stop := s.auditAfterSwap(ctx, sc, in, &end); stop != nil {
-			return stop
-		}
-	}
-
-	s.cleanAfterFailure(ctx, sc, in)
-
-	fence := sc.Operation.Claim.Step(RestoreStepFinish)
-
-	_, finishErr := s.live.FinishRestore(ctx, fence, end)
 
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
@@ -295,6 +278,42 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	default:
 		return durable.Permanent(errors.Join(cause, fmt.Errorf("mark restore %s failed: %w", in.ID, finishErr)))
 	}
+}
+
+// finishFailed writes the end of the restore in that cause failed: the audit
+// entries of a restore that swapped, the cleanup and the row. It sets the
+// steps of sc to the ones that the store holds. It returns the error text of
+// the row, what is known about the swap, and the error of the write. The error
+// is ErrRestoreLiveChanged when the text says that the live data did not change
+// and the store holds a record of the swap.
+func (s *RestoreService) finishFailed(
+	ctx context.Context, sc *durable.StepContext, in restoreInput, cause error, leave bool,
+) (string, swapState, error) {
+	op, swap := s.readSwap(ctx, sc.Operation, in)
+	sc.Operation = op
+
+	end := RestoreEnd{
+		ID: in.ID, State: RestoreFailed, Error: failedRestoreText(op, in, swap, cause), EndedAt: s.now().UTC(),
+		DevReport: nil, LeaveMaintenance: leave,
+		// A check records its swap step and changes no data.
+		LiveUnchanged: swap == swapNotDone && !in.CheckOnly,
+	}
+
+	if code := restoreErrorCode(cause); code != "" {
+		end.DevReport = refusedReport(op, cause, code)
+	}
+
+	if swap == swapDone {
+		if stop := s.auditAfterSwap(ctx, *sc, in, &end); stop != nil {
+			return end.Error, swap, stop
+		}
+	}
+
+	s.cleanAfterFailure(ctx, *sc, in)
+
+	_, err := s.live.FinishRestore(ctx, op.Claim.Step(RestoreStepFinish), end)
+
+	return end.Error, swap, err
 }
 
 // swapState says what is known about the swap of a restore that fails. The
@@ -321,14 +340,23 @@ const (
 // Only the step that runs now can have a record that op does not hold: the
 // claim read the other ones. So a restore whose copy step has no record never
 // started the swap, and it needs no read.
+//
+// The read takes no lock, so a swap whose commit still runs can end after it.
+// FinishRestore reads the record again under the lock and refuses an end that
+// disagrees with it.
 func (s *RestoreService) readSwap(
 	ctx context.Context, op durable.Operation, in restoreInput,
 ) (durable.Operation, swapState) {
+	// A check changes no data, but it records each step too.
+	if in.CheckOnly {
+		return op, swapNotDone
+	}
+
 	if _, swapped := op.Step(RestoreStepSwap); swapped {
 		return op, swapDone
 	}
 
-	if _, copied := op.Step(RestoreStepCopyBlobs); !copied || in.CheckOnly {
+	if _, copied := op.Step(RestoreStepCopyBlobs); !copied {
 		return op, swapNotDone
 	}
 
@@ -1594,6 +1622,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreSucceeded, Error: "", EndedAt: s.now().UTC(), DevReport: &report,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	if _, err := s.live.FinishRestore(ctx, sc.Fence, end); err != nil {

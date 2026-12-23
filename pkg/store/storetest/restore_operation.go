@@ -363,6 +363,7 @@ func testRestoreOpCheckFence(t *testing.T, newStore RestoreFactory) {
 
 	_, err := ops.FinishRestore(ctx, taken.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil, LeaveMaintenance: false,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -440,6 +441,7 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 
 	row, err := ops.FinishRestore(ctx, held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: ended, DevReport: &final, LeaveMaintenance: false,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
@@ -454,6 +456,7 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 
 	_, err = ops.FinishRestore(ctx, held.Claim.Step("finish-again"), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "late", EndedAt: ended, DevReport: nil, LeaveMaintenance: false,
+		LiveUnchanged: false,
 	})
 	if !errors.Is(err, backup.ErrRestoreNotRunning) {
 		t.Fatalf("second finish: error = %v, want ErrRestoreNotRunning", err)
@@ -530,6 +533,7 @@ func testRestoreOpFenceRefused(t *testing.T, newStore RestoreFactory) {
 			_, err := ops.FinishRestore(t.Context(), fence, backup.RestoreEnd{
 				ID: id, State: backup.RestoreFailed, Error: "stale", EndedAt: now(), DevReport: nil,
 				LeaveMaintenance: false,
+				LiveUnchanged:    false,
 			})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("finish with %s: error = %v, want %v", tc.name, err, tc.want)
@@ -576,6 +580,7 @@ func testRestoreOpFinishLeaves(t *testing.T, newStore RestoreFactory) {
 			_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 				ID: id, State: backup.RestoreFailed, Error: "corrupt", EndedAt: now(), DevReport: nil,
 				LeaveMaintenance: tc.leave,
+				LiveUnchanged:    false,
 			})
 			if err != nil {
 				t.Fatalf("finish failed: %v", err)
@@ -952,6 +957,7 @@ func testRestoreOpEnterRaced(t *testing.T, newStore RestoreFactory) {
 
 	_, err = ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "raced", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)

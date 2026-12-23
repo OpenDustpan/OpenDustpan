@@ -44,6 +44,12 @@ func restoreLostEndCases() []restoreCase {
 				testLostSwapAnswer(t, newStore, lostSwap{noRead: true})
 			},
 		},
+		{
+			name: "a swap that commits after the read of the operation says that the database is restored",
+			test: testLateSwap,
+		},
+		{name: "an end that says that the live data did not change is refused after the swap", test: testRefusedEnd},
+		{name: "a check whose end fails does not say that the database is restored", test: testLostEndOfCheck},
 		{name: "the steps of the guide bring back the data when many live blobs are missing", test: testGuideAfterSwap},
 	}
 }
@@ -290,6 +296,141 @@ func testLostSwapAnswer(t *testing.T, newStore RestoreFactory, lost lostSwap) {
 	r.mustSayRestored(t, row, "restore failed: "+want+": ", next)
 }
 
+// lateLive gives an error at the swap and keeps the swap for later, as a
+// connection does that is lost while the database still commits.
+type lateLive struct {
+	*lossyLive
+
+	later func() error
+}
+
+// ApplyRestoreArea implements backup.RestoreStaging.
+func (l *lateLive) ApplyRestoreArea(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, d backup.SwapDecision,
+) (backup.KeepAccessResult, error) {
+	l.later = func() error {
+		_, err := l.lossyLive.ApplyRestoreArea(ctx, f, a, d)
+
+		return err
+	}
+
+	return backup.KeepAccessResult{ExpiredUpdateLeases: 0}, errLostAnswer
+}
+
+// lateOps is a durable store that reads the operation first, and then lets the
+// swap of live commit.
+type lateOps struct {
+	*stepGate
+
+	live *lateLive
+}
+
+// Get implements durable.Store.
+func (o lateOps) Get(ctx context.Context, id durable.ID) (durable.Operation, error) {
+	op, err := o.stepGate.Get(ctx, id)
+	if err != nil {
+		return op, fmt.Errorf("get: %w", err)
+	}
+
+	if later := o.live.later; later != nil {
+		o.live.later = nil
+
+		if err := later(); err != nil {
+			return op, fmt.Errorf("late swap: %w", err)
+		}
+	}
+
+	return op, nil
+}
+
+// testLateSwap commits the swap of the last try between the read of the
+// operation and the write of the end.
+//
+// Removal test: remove refuseSwappedEnd from FinishRestore of the store, or the
+// second call of finishFailed.
+func testLateSwap(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRig(t, newStore)
+	live := &lateLive{lossyLive: newLossyLive(t, r), later: nil}
+	live.checks.Store(durable.DefaultMaxAttempts - 1)
+
+	ops := lateOps{stepGate: newStepGate(t, r, "", gateNone), live: live}
+	a := r.service(
+		t,
+		workerService{owner: "instance-a", ops: ops, live: live, maint: nil, blobs: nil, lockWait: 0, afterApply: nil},
+	)
+
+	row := r.driveToEnd(t, a, r.start(t, a, false, false))
+	r.mustSayRestored(t, row, "restore failed: "+backup.AfterSwapText+": ", r.backupID)
+}
+
+// testRefusedEnd ends a restore whose swap is recorded with a text that says
+// that the live data did not change. The store refuses it and writes nothing.
+//
+// Removal test: remove refuseSwappedEnd from FinishRestore of the store.
+func testRefusedEnd(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ops, durableOps := restorePortsOf(t, s).ops, s.DurableOperationsPort()
+	id := mustStartRestoreOp(t, ops)
+	held := mustClaimRestoreOp(t, durableOps, "instance-a")
+	recordSteps(t, durableOps, held, []string{backup.RestoreStepSwap})
+
+	finish := held.Claim.Step(backup.RestoreStepFinish)
+	end := backup.RestoreEnd{
+		ID: id, State: backup.RestoreFailed, Error: "restore failed", EndedAt: now(), DevReport: nil,
+		LeaveMaintenance: false, LiveUnchanged: true,
+	}
+
+	if _, err := ops.FinishRestore(t.Context(), finish, end); !errors.Is(err, backup.ErrRestoreLiveChanged) {
+		t.Fatalf("end after the swap: error = %v, want ErrRestoreLiveChanged", err)
+	}
+
+	if row := mustGetRestore(t, s, id); row.State != backup.RestoreChecking || row.Error != "" {
+		t.Fatalf("restore after the refused end = %q %q, want it unchanged", row.State, row.Error)
+	}
+
+	mustLackStep(t, durableOps, held.ID, backup.RestoreStepFinish)
+
+	end.LiveUnchanged = false
+	if _, err := ops.FinishRestore(t.Context(), finish, end); err != nil {
+		t.Fatalf("end that does not say that the live data stayed: %v", err)
+	}
+}
+
+// testLostEndOfCheck fails each end write of a check until its last try. A
+// check records the swap step, but it changes no data.
+//
+// Removal test: remove the check of CheckOnly from readSwap.
+func testLostEndOfCheck(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRig(t, newStore)
+	live := newLossyLive(t, r)
+	live.finishes.Store(durable.DefaultMaxAttempts)
+
+	a := r.service(
+		t,
+		workerService{owner: "instance-a", ops: nil, live: live, maint: nil, blobs: nil, lockWait: 0, afterApply: nil},
+	)
+
+	row := r.driveToEnd(t, a, r.start(t, a, true, false))
+	if row.State != backup.RestoreFailed || strings.Contains(row.Error, backup.AfterSwapText) {
+		t.Errorf("check = %q %q, want failed with no word on a restored database", row.State, row.Error)
+	}
+
+	if !r.hasLater(t) {
+		t.Error("the check changed the live data")
+	}
+
+	of := "restore " + row.ID.String() + " of backup " + r.backupID.String()
+	if n := r.restoreEntries(t, of+" failed before the swap"); n != 1 {
+		t.Errorf("audit entries of the failed check = %d, want 1", n)
+	}
+}
+
 // testGuideAfterSwap does the steps of the guide after a restore that failed
 // after its swap, with more missing live blobs than the bound allows and one
 // changed object that has no good bytes.
@@ -309,8 +450,7 @@ func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
 
 	r.backupID = big
 
-	// The restore copies the blobs in key order and stops at the changed one.
-	// So the changed one is the first key that only the big backup names.
+	// The changed one is the first key that only the big backup names.
 	changed := slices.MinFunc(keys[1:], func(a, b blob.Key) int { return strings.Compare(a.String(), b.String()) })
 	row := r.restoreAfterChange(t, func() {
 		for _, key := range keys {
@@ -319,6 +459,13 @@ func testGuideAfterSwap(t *testing.T, newStore RestoreFactory) {
 
 		putBlob(t, r.target, mustBlobKey(t, "blobs/"+changed.String()), []byte("changed"))
 	}, strconv.Quote("blobs/"+changed.String()))
+
+	// The restore copies some blobs at the same time, so it can put good ones
+	// back before it stops at the changed one. Without them, the number of the
+	// missing blobs is always above the bound.
+	for _, key := range keys {
+		r.deleteLive(t, key)
+	}
 
 	r.mustCheckBoth(t, row, changed)
 

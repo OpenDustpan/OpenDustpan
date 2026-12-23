@@ -203,6 +203,7 @@ func testSupersededSweepRestore(t *testing.T, r *blobDeleteRig) {
 	claimed := mustClaimRestoreOp(t, r.store.DurableOperationsPort(), "instance-a")
 	_, err = ops.FinishRestore(ctx, claimed.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreSucceeded, Error: "", EndedAt: now(), DevReport: nil, LeaveMaintenance: false,
+		LiveUnchanged: false,
 	})
 	if err != nil {
 		t.Fatalf("finish restore: %v", err)

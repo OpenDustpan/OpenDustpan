@@ -342,6 +342,15 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
 ) (backup.RestoreRecord, error) {
+	op, err := l.ops.Get(ctx, f.Operation)
+	if err != nil {
+		return backup.RestoreRecord{}, fmt.Errorf("get: %w", err)
+	}
+
+	if _, swapped := op.Step(backup.RestoreStepSwap); swapped && end.LiveUnchanged {
+		return backup.RestoreRecord{}, backup.ErrRestoreLiveChanged
+	}
+
 	if err := l.recordFence(ctx, f, end.ID, nil); err != nil {
 		return backup.RestoreRecord{}, err
 	}
@@ -408,6 +417,7 @@ func (l *restoreServiceLive) FailEndedRestores(
 		row, err := l.end(ctx, backup.RestoreEnd{
 			ID: rows[i].ID, State: backup.RestoreFailed, Error: text, EndedAt: endedAt, DevReport: nil,
 			LeaveMaintenance: leave,
+			LiveUnchanged:    false,
 		})
 		if err != nil {
 			return failed, err

@@ -807,7 +807,8 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 	_, swapped := op.Step(RestoreStepSwap)
 	_, applied := op.Step(RestoreStepAfterApply)
 
-	if !swapped {
+	// A check changes no data, but it records each step too.
+	if !swapped || in.CheckOnly {
 		end := restoreEndStopped
 		if op.State == durable.StateCanceled {
 			end = restoreEndCanceled

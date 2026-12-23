@@ -154,7 +154,7 @@ func TestChangedObjectTextCutsTheKey(t *testing.T) {
 // TestEndedRestoreText proves the text of a restore that ended with no end
 // write, for each state of its operation and each record of the swap.
 //
-// Removal test: remove the check of the swap record.
+// Removal test: remove the check of the swap record, or the check of CheckOnly.
 func TestEndedRestoreText(t *testing.T) {
 	t.Parallel()
 
@@ -167,6 +167,13 @@ func TestEndedRestoreText(t *testing.T) {
 	input, err := json.Marshal(in)
 	if err != nil {
 		t.Fatalf("encode the input: %v", err)
+	}
+
+	in.CheckOnly = true
+
+	check, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("encode the input of a check: %v", err)
 	}
 
 	steps := func(names ...string) []durable.StepRecord {
@@ -197,6 +204,7 @@ func TestEndedRestoreText(t *testing.T) {
 			"restore stopped with no end" + next + command,
 		},
 		"no input": {durable.StateFailed, steps(RestoreStepSwap), []byte("{"), "restore stopped with no end" + next},
+		"a check":  {durable.StateFailed, steps(RestoreStepSwap), check, RestoreStoppedText},
 		"runs":     {durable.StateRunning, steps(RestoreStepSwap), input, ""},
 	} {
 		var op durable.Operation

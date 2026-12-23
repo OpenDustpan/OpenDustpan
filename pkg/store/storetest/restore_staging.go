@@ -365,6 +365,7 @@ func (r *stagedRestore) finishAndCleanNext(t *testing.T, foreign backup.StagingA
 	end := backup.RestoreEnd{
 		ID: r.id, State: backup.RestoreFailed, Error: "stopped", EndedAt: now(), DevReport: nil,
 		LeaveMaintenance: false,
+		LiveUnchanged:    false,
 	}
 
 	if _, err := r.ops.FinishRestore(ctx, r.held.Claim.Step(backup.RestoreStepFinish), end); err != nil {
