@@ -970,7 +970,9 @@ func (e *Env) StartServerExpectingRefusal(ctx context.Context, tb testing.TB, db
 	cfg := e.backendCfg
 	cfg.dbURL = dbURL
 
-	cmd, out, err := spawnBinaryBackend(ctx, cfg, e.backendPort)
+	// The server picks its own port, so a port in use never looks like a
+	// refusal of the database.
+	cmd, out, err := spawnBinaryBackend(ctx, cfg, "0")
 	if err != nil {
 		tb.Fatalf("%v", err)
 	}
