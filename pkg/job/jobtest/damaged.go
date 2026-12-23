@@ -192,6 +192,12 @@ func testDamagedCancelFence(t *testing.T, h Harness) {
 
 	damage(t, h, bad.ID)
 
+	// The harness can raise the fence of each namespace, so the other one comes after.
+	fresh, err := h.Domain.BumpFence(t.Context(), f.fence)
+	if err != nil {
+		t.Fatalf("BumpFence = %v", err)
+	}
+
 	other, err := h.Domain.CreateNamespace(t.Context(), "globex")
 	if err != nil {
 		t.Fatalf("CreateNamespace = %v", err)
@@ -200,11 +206,6 @@ func testDamagedCancelFence(t *testing.T, h Harness) {
 	otherUnit, err := h.Domain.CreateUnit(t.Context(), other, "opentofu", "network")
 	if err != nil {
 		t.Fatalf("CreateUnit = %v", err)
-	}
-
-	fresh, err := h.Domain.BumpFence(t.Context(), f.fence)
-	if err != nil {
-		t.Fatalf("BumpFence = %v", err)
 	}
 
 	mine, theirs := entry(f.unit, job.ActionJobCancel), entry(otherUnit, job.ActionJobCancel)
