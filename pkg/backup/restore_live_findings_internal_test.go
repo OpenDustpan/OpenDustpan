@@ -412,8 +412,10 @@ func TestLiveBlobsErrorQuotesHostileKeys(t *testing.T) {
 
 	for _, sentinel := range []error{ErrLiveBlobsDamaged, ErrLiveBlobsMissing} {
 		refused := &LiveBlobsError{
-			Sentinel: sentinel, Findings: BlobFindings{Named: 2, Missing: 2, Damaged: 2, Keys: nil, Files: nil},
-			Limit: EffectiveMissingBlobLimit(), Keys: []string{"a\r\nINFO forged", `b"c`},
+			Sentinel: sentinel,
+			Findings: BlobFindings{Named: 2, Missing: 2, Damaged: 2, DamagedHeld: 0, Keys: nil, Files: nil},
+			Limit:    EffectiveMissingBlobLimit(),
+			Keys:     []string{"a\r\nINFO forged", `b"c`},
 		}
 
 		text := sanitizeRestoreError(refused)

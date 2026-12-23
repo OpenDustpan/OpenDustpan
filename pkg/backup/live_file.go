@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/registry"
 )
 
 // LiveFileKind says what a file of the live blob store holds.
@@ -61,7 +62,13 @@ const MaxReportedLiveFiles = 100
 type LiveFile struct {
 	Kind  LiveFileKind `json:"kind"`
 	State DamageState  `json:"state"`
-	Key   string       `json:"key"`
+	// Reason says how the backup found the damage, for example unopened for
+	// sealed bytes that do not open.
+	Reason DamageReason `json:"reason"`
+	Key    string       `json:"key"`
+	// RestoredBackup says whether the backup that a restore restores holds a
+	// copy of the file. It is empty in an answer that is not about a restore.
+	RestoredBackup CopyState `json:"restoredBackup,omitempty"`
 	// Text names the file in one line, for example `state of workspace "net"
 	// in namespace "acme", version sv-1 (serial 3)`.
 	Text        string `json:"text"`
@@ -97,6 +104,17 @@ type LiveFile struct {
 	NamesUnread bool `json:"namesUnread,omitempty"`
 }
 
+// CopyState says whether a backup holds a copy of a live file.
+type CopyState string
+
+const (
+	// CopyHeld says that the manifest of the backup lists a copy of the file.
+	CopyHeld CopyState = "held"
+	// CopyNotHeld says that the backup holds no copy, for example of a file
+	// that is newer than the backup.
+	CopyNotHeld CopyState = "not-held"
+)
+
 // FileRelease is a registry release that names a file.
 type FileRelease struct {
 	Name    string `json:"name"`
@@ -110,7 +128,8 @@ const MaxReleasesOfFile = 10
 // key decides the kind: a key of any other form is LiveFileOther.
 func liveFileOf(entry DamagedBlob) LiveFile {
 	file := LiveFile{
-		Kind: LiveFileOther, State: entry.State, Key: truncateKey(entry.Key), Text: "", NamespaceID: "",
+		Kind: LiveFileOther, State: entry.State, Reason: entry.Reason, RestoredBackup: "",
+		Key: truncateKey(entry.Key), Text: "", NamespaceID: "",
 		Namespace: "", UnitID: "", Unit: "", Release: "", Version: "", Number: 0, ItemID: "",
 		Releases: nil, OtherReleases: 0, ManifestDiffers: false, NamesUnread: false,
 	}
@@ -205,6 +224,25 @@ func (f LiveFile) describe() string {
 	}
 
 	return "file of an unknown kind"
+}
+
+// shortText returns the text of f in at most limit bytes: it names fewer
+// releases and counts the others. It returns "" when no text fits.
+func (f LiveFile) shortText(limit int) string {
+	if len(f.Text) <= limit {
+		return f.Text
+	}
+
+	for len(f.Releases) > 1 {
+		f.Releases = f.Releases[:len(f.Releases)-1]
+		f.OtherReleases++
+
+		if text := f.describe(); len(text) <= limit {
+			return text
+		}
+	}
+
+	return ""
 }
 
 // describeRegistry returns the text of f, a registry file. It never holds a
@@ -483,6 +521,35 @@ func (f *LiveFile) addRelease(release FileRelease) {
 	f.Releases = append(f.Releases, release)
 }
 
+// maxFilesOfReleaseRow is the most files of one release: its archives, the
+// checksums file and the signature file.
+const maxFilesOfReleaseRow = registry.MaxArchives + 2
+
+// markCopies sets on each file of found whether restored, the manifest of the
+// backup that a restore restores, lists a copy of it. It also counts the
+// damaged files of manifest, the backup that made found, with such a copy. A
+// manifest is not signed, so this only informs a person: each guard of the
+// restore checks the bytes.
+func markCopies(found *BlobFindings, manifest, restored Manifest) {
+	held := make(map[string]bool, len(restored.Blobs))
+	for i := range restored.Blobs {
+		held[truncateKey(restored.Blobs[i].Key)] = true
+	}
+
+	for i := range found.Files {
+		found.Files[i].RestoredBackup = CopyNotHeld
+		if held[found.Files[i].Key] {
+			found.Files[i].RestoredBackup = CopyHeld
+		}
+	}
+
+	for _, entry := range manifest.Damaged {
+		if entry.State != DamageMissing && held[truncateKey(entry.Key)] {
+			found.DamagedHeld++
+		}
+	}
+}
+
 // registryRowKeys returns the blob keys of the files that a release row names,
 // each key once.
 func registryRowKeys(row namedRow) ([]string, error) {
@@ -499,7 +566,13 @@ func registryRowKeys(row namedRow) ([]string, error) {
 		return nil, fmt.Errorf("a registry release row holds stored files that do not decode: %w", ErrCorrupt)
 	}
 
+	if len(docs) > maxFilesOfReleaseRow {
+		return nil, fmt.Errorf("a registry release row names %d files, more than %d: %w",
+			len(docs), maxFilesOfReleaseRow, ErrCorrupt)
+	}
+
 	keys := make([]string, 0, len(docs))
+	seen := make(map[string]bool, len(docs))
 
 	for _, doc := range docs {
 		key, err := RegistryFileBlobKey(row.text(portColNamespaceID), doc.SHA256)
@@ -507,7 +580,9 @@ func registryRowKeys(row namedRow) ([]string, error) {
 			return nil, fmt.Errorf("a registry release row names a file with a hash that is not valid: %w", ErrCorrupt)
 		}
 
-		if !slices.Contains(keys, key) {
+		if !seen[key] {
+			seen[key] = true
+
 			keys = append(keys, key)
 		}
 	}

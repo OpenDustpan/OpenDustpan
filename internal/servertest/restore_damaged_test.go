@@ -119,6 +119,8 @@ type findingsDoc struct {
 type fileDoc struct {
 	Kind      string `json:"kind"`
 	State     string `json:"state"`
+	Reason    string `json:"reason"`
+	Restored  string `json:"restoredBackup"`
 	Key       string `json:"key"`
 	Text      string `json:"text"`
 	Namespace string `json:"namespace"`
@@ -276,6 +278,7 @@ func readFile(t *testing.T, root *os.Root, key string) []byte {
 type damagedRig struct {
 	c        *servertest.Cluster
 	root     *os.Root
+	target   *os.Root
 	backupID string
 	victim   string
 	first    []byte
@@ -290,7 +293,9 @@ func newDamagedRig(t *testing.T) damagedRig {
 
 	const n = 2
 
-	target, err := blobfs.Open(t.TempDir())
+	targetDir := t.TempDir()
+
+	target, err := blobfs.Open(targetDir)
 	if err != nil {
 		t.Fatalf("open backup target: %v", err)
 	}
@@ -315,26 +320,34 @@ func newDamagedRig(t *testing.T) damagedRig {
 		t.Fatalf("backup %s = %q (%s), want succeeded", backupID, got.State, got.Error)
 	}
 
-	root, err := os.OpenRoot(c.BlobDir())
-	if err != nil {
-		t.Fatalf("open the blob directory: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if err := root.Close(); err != nil {
-			t.Errorf("close the blob directory: %v", err)
-		}
-	})
-
+	root := openRoot(t, c.BlobDir())
 	blobs := stateBlobs(t, root)
 	if len(blobs) != n {
 		t.Fatalf("state blobs = %v, want %d", blobs, n)
 	}
 
 	return damagedRig{
-		c: c, root: root, backupID: backupID, victim: blobs[0],
+		c: c, root: root, target: openRoot(t, targetDir), backupID: backupID, victim: blobs[0],
 		first: readFile(t, root, blobs[0]), other: readFile(t, root, blobs[1]), names: names,
 	}
+}
+
+// openRoot opens dir until the test ends.
+func openRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("close the directory: %v", err)
+		}
+	})
+
+	return root
 }
 
 // mustStatesRead checks that the state of each workspace of the rig reads
@@ -599,5 +612,92 @@ func mustNameBoth(t *testing.T, doc restoreDoc, missing, damaged string) {
 	want := "lost state: " + first.Text + " (missing); " + second.Text + " (damaged). The backup"
 	if !strings.Contains(doc.Error, want) {
 		t.Fatalf("error = %q, want %q", doc.Error, want)
+	}
+}
+
+// TestRestoreAfterACopyOfTheStateFromTheBackup damages every state file of the
+// live store, and one that is newer than the backup. The answer says which files
+// the backup holds. To move the files away stops the next restore at the bound
+// on missing files. To copy them from the backup target has no bound: the
+// restore then succeeds and every state of the backup reads.
+func TestRestoreAfterACopyOfTheStateFromTheBackup(t *testing.T) {
+	t.Parallel()
+
+	r := newDamagedRig(t)
+	old := stateBlobs(t, r.root)
+	writeWorkspace(t, r.c, "newer")
+
+	for _, key := range stateBlobs(t, r.root) {
+		if err := r.root.WriteFile(key, []byte("tampered"), 0o600); err != nil {
+			t.Fatalf("damage the live blob: %v", err)
+		}
+	}
+
+	doc := runRestore(t, r.c, r.backupID)
+	mustSayCopies(t, doc, old)
+
+	for i, key := range old {
+		if err := r.root.Rename(key, "moved-"+strconv.Itoa(i)); err != nil {
+			t.Fatalf("move the live blob away: %v", err)
+		}
+	}
+
+	newer := stateBlobs(t, r.root)
+	if len(newer) != 1 {
+		t.Fatalf("state blobs = %v, want the newer one", newer)
+	}
+
+	if err := r.root.Rename(newer[0], "moved-newer"); err != nil {
+		t.Fatalf("move the newer blob away: %v", err)
+	}
+
+	moved := runRestore(t, r.c, r.backupID)
+	if moved.State != string(backup.RestoreFailed) ||
+		!strings.Contains(moved.Error, "found 3 of 3 live blobs missing") {
+		t.Fatalf("restore after 3 moves = %q (%s), want failed at the bound", moved.State, moved.Error)
+	}
+
+	for _, key := range old {
+		if err := r.root.WriteFile(key, readFile(t, r.target, "blobs/"+key), 0o600); err != nil {
+			t.Fatalf("copy the state from the backup: %v", err)
+		}
+	}
+
+	if again := runRestore(t, r.c, r.backupID); again.State != string(backup.RestoreSucceeded) {
+		t.Fatalf("restore after the copy = %q (%s), want succeeded", again.State, again.Error)
+	}
+
+	if got := readFile(t, r.root, r.victim); !bytes.Equal(got, r.first) {
+		t.Fatalf("live blob after the copy = %d bytes, want its first bytes", len(got))
+	}
+
+	r.mustStatesRead(t, "state copied from the backup")
+}
+
+// mustSayCopies checks that doc is a stop at 3 state files that do not open, and
+// that the answer and the text say that the backup holds a copy of held only.
+func mustSayCopies(t *testing.T, doc restoreDoc, held []string) {
+	t.Helper()
+
+	if doc.State != string(backup.RestoreFailed) || doc.PreBackupFound == nil || len(doc.PreBackupFound.Files) != 3 {
+		t.Fatalf("restore = %q (%s) %+v, want failed with 3 files", doc.State, doc.Error, doc.PreBackupFound)
+	}
+
+	for _, text := range []string{"holds a copy of 2 of these 3.", "Copy each one from blobs/<key>"} {
+		if !strings.Contains(doc.Error, text) {
+			t.Fatalf("error = %q, want %q", doc.Error, text)
+		}
+	}
+
+	for _, file := range doc.PreBackupFound.Files {
+		want := string(backup.CopyNotHeld)
+		if slices.Contains(held, file.Key) {
+			want = string(backup.CopyHeld)
+		}
+
+		if file.Restored != want || file.Reason != string(backup.ReasonUnopened) {
+			t.Fatalf("file %s = %q with reason %q, want %q and %q",
+				file.Key, file.Restored, file.Reason, want, backup.ReasonUnopened)
+		}
 	}
 }

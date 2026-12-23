@@ -200,6 +200,8 @@ const pkg/backup.CodeLiveBlobsDamaged pkg/backup.RestoreErrorCode = "restore.liv
 const pkg/backup.CodeLiveBlobsMissing pkg/backup.RestoreErrorCode = "restore.live-blobs-missing"
 const pkg/backup.CodeNoWorkingBreakGlass pkg/backup.RestoreErrorCode = "principal.no-working-break-glass"
 const pkg/backup.CodePreBackupForeign pkg/backup.RestoreErrorCode = "restore.pre-backup-foreign"
+const pkg/backup.CopyHeld pkg/backup.CopyState = "held"
+const pkg/backup.CopyNotHeld pkg/backup.CopyState = "not-held"
 const pkg/backup.DamageMismatch pkg/backup.DamageState = "damaged"
 const pkg/backup.DamageMissing pkg/backup.DamageState = "missing"
 const pkg/backup.DamagedJobPrefix untyped string = "damaged job "
@@ -6020,7 +6022,7 @@ type pkg/audit/audittest.Store interface{pkg/namespace.Store; pkg/audit.Store; p
 type pkg/audit/audittest.TestStore struct{Store pkg/audit/audittest.Store; TamperEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64, field string, value string) error; DeleteEntry func(ctx context.Context, ns pkg/namespace.Name, seq int64) error}
 type pkg/backup.AccessKeepingApplier interface{ApplyStagingKeepingAccess(ctx context.Context) (pkg/backup.KeepAccessResult, error)}
 type pkg/backup.Applier interface{ApplyStaging(ctx context.Context) error}
-type pkg/backup.BlobFindings struct{Named int "json:\"named\""; Missing int "json:\"missing\""; Damaged int "json:\"damaged\""; Keys []string "json:\"keys\""; Files []pkg/backup.LiveFile "json:\"files,omitempty\""}
+type pkg/backup.BlobFindings struct{Named int "json:\"named\""; Missing int "json:\"missing\""; Damaged int "json:\"damaged\""; Keys []string "json:\"keys\""; DamagedHeld int "json:\"damagedHeld,omitempty\""; Files []pkg/backup.LiveFile "json:\"files,omitempty\""}
 type pkg/backup.BlobRef struct{MD5 [16]byte; Key string; Size int64; Sealed bool}
 type pkg/backup.BlobsNotBackedError struct{Count int; First string}
 type pkg/backup.CarriedTOTPDisable struct{FactorID string; PersonID string}
@@ -6030,6 +6032,7 @@ type pkg/backup.CheckStore interface{DiscardStaging(ctx context.Context) error; 
 type pkg/backup.ClearedRecoveryCodes struct{Codes int64}
 type pkg/backup.Column struct{Name string; Kind pkg/backup.Kind}
 type pkg/backup.Config struct{Exporter pkg/backup.PortableExporter; Jobs pkg/backup.JobRowChecker; Registry pkg/backup.Registry; Kinds pkg/backup.KindReader; Blobs pkg/blob.Store; StateOpener pkg/backup.StateOpener; Target pkg/blob.Store; TargetName string; Now func() time.Time; Version string; MaxSQLBytes int64; Operations pkg/durable.Store; Owner string; Lease time.Duration; Logger *log/slog.Logger}
+type pkg/backup.CopyState string
 type pkg/backup.Coverage interface{CheckCoverage(ctx context.Context) error}
 type pkg/backup.DamageReason string
 type pkg/backup.DamageState string
@@ -6059,7 +6062,7 @@ type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pk
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
 type pkg/backup.LiveBlobsError struct{Sentinel error; Findings pkg/backup.BlobFindings; Limit pkg/backup.MissingBlobLimit; Keys []string}
-type pkg/backup.LiveFile struct{Kind pkg/backup.LiveFileKind "json:\"kind\""; State pkg/backup.DamageState "json:\"state\""; Key string "json:\"key\""; Text string "json:\"text\""; NamespaceID string "json:\"-\""; Namespace string "json:\"namespace,omitempty\""; UnitID string "json:\"unitID,omitempty\""; Unit string "json:\"unit,omitempty\""; Release string "json:\"release,omitempty\""; Version string "json:\"version,omitempty\""; Number int64 "json:\"number,omitempty\""; ItemID string "json:\"-\""; Releases []pkg/backup.FileRelease "json:\"releases,omitempty\""; OtherReleases int "json:\"otherReleases,omitempty\""; ManifestDiffers bool "json:\"manifestDiffers,omitempty\""; NamesUnread bool "json:\"namesUnread,omitempty\""}
+type pkg/backup.LiveFile struct{Kind pkg/backup.LiveFileKind "json:\"kind\""; State pkg/backup.DamageState "json:\"state\""; Reason pkg/backup.DamageReason "json:\"reason\""; Key string "json:\"key\""; RestoredBackup pkg/backup.CopyState "json:\"restoredBackup,omitempty\""; Text string "json:\"text\""; NamespaceID string "json:\"-\""; Namespace string "json:\"namespace,omitempty\""; UnitID string "json:\"unitID,omitempty\""; Unit string "json:\"unit,omitempty\""; Release string "json:\"release,omitempty\""; Version string "json:\"version,omitempty\""; Number int64 "json:\"number,omitempty\""; ItemID string "json:\"-\""; Releases []pkg/backup.FileRelease "json:\"releases,omitempty\""; OtherReleases int "json:\"otherReleases,omitempty\""; ManifestDiffers bool "json:\"manifestDiffers,omitempty\""; NamesUnread bool "json:\"namesUnread,omitempty\""}
 type pkg/backup.LiveFileKind string
 type pkg/backup.MFARestore struct{Carried pkg/backup.CarriedTOTPLocks; Ended pkg/backup.EndedTOTPLocks; Dropped pkg/backup.DroppedTOTPAttempts; Cleared pkg/backup.ClearedRecoveryCodes; CarriedDisables []pkg/backup.CarriedTOTPDisable; EndedDisables []pkg/backup.EndedTOTPDisable}
 type pkg/backup.Manifest struct{CreatedAt time.Time "json:\"createdAt\""; ID pkg/backup.ID "json:\"id\""; Dialect pkg/backup.Dialect "json:\"dialect\""; PrimaryInstallations []string "json:\"primaryInstallations\""; WrapperIDs []string "json:\"wrapperIds\""; Blobs []pkg/backup.ManifestBlob "json:\"blobs\""; Version string "json:\"version\""; SQLSHA256 string "json:\"sqlSha256\""; Format int "json:\"format\""; SchemaVersion int "json:\"schemaVersion\""; SQLSize int64 "json:\"sqlSize\""; Attempt string "json:\"attempt\""; RowCounts map[string]int64 "json:\"rowCounts\""; SQLFormat string "json:\"sqlFormat\""; SQLFiles []pkg/backup.PortableFile "json:\"sqlFiles\""; InstallationKind pkg/installation.Kind "json:\"installationKind\""; Unverified []string "json:\"unverified,omitempty\""; Damaged []pkg/backup.DamagedBlob "json:\"damaged,omitempty\""; RegistryFiles map[string]pkg/backup.RegistryFileSection "json:\"registryFiles\""}

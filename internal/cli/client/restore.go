@@ -92,10 +92,10 @@ const restoreResumeHelp = "the server resumes restore %s on its own and it needs
 // restoreDamagedHelp names the one command that helps after a restore that
 // stopped at live blobs whose bytes do not match their records or do not
 // open: the server text names the keys, and the operator puts their good
-// bytes back first, or moves the wrong files away: a restore writes a missing
-// file back from its backup.
-const restoreDamagedHelp = "put the good bytes back at the keys above from a copy of the blob store, or move the " +
-	"wrong files away and keep them, then " +
+// bytes back first. To copy them has no bound. To move the wrong files away
+// has the bound on missing live blobs.
+const restoreDamagedHelp = "put the good bytes back at the keys above: copy them from blobs/<key> in the backup " +
+	"target when the backup holds the file, or from another copy of the blob store, then " +
 	restoreRerunHelp
 
 // restoreMissingHelp names the one command that helps after a restore that

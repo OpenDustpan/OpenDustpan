@@ -221,6 +221,9 @@ type BlobFindings struct {
 	Missing int      `json:"missing"`
 	Damaged int      `json:"damaged"`
 	Keys    []string `json:"keys"`
+	// DamagedHeld counts the damaged blobs of which the backup that a restore
+	// restores holds a copy. It is 0 for findings of no restore.
+	DamagedHeld int `json:"damagedHeld,omitempty"`
 	// Files names the first MaxReportedLiveFiles files, lost state first.
 	Files []LiveFile `json:"files,omitempty"`
 }
@@ -248,7 +251,7 @@ func findingsOf(manifest Manifest) BlobFindings {
 
 	out := BlobFindings{
 		Named:   len(named),
-		Missing: 0, Damaged: 0, Keys: []string{}, Files: nil,
+		Missing: 0, Damaged: 0, DamagedHeld: 0, Keys: []string{}, Files: nil,
 	}
 
 	for _, entry := range manifest.Damaged {
@@ -385,11 +388,15 @@ func (e *LiveBlobsError) refusal(keys string) string {
 
 	return fmt.Sprintf("the backup before the restore found %d live blobs whose bytes do not match their "+
 		"records or do not open: %s. %sA restore never writes over a live blob, so it changed no live data. "+
-		"Put the good bytes back at these keys from a copy of the blob store, or move the wrong files away and "+
-		"keep them. The backup in the backup target holds a copy at blobs/<key>, and a restore of it writes a "+
-		"missing file back. Then run opendustpan restore again. Sealed bytes that do not open can also come from "+
-		"a wrong key-encryption key: %s: %s",
-		e.Findings.Damaged, keys, missing, ErrLiveBlobsDamaged, ErrCorrupt)
+		"The backup that you restore holds a copy of %d of these %d. Copy each one from blobs/<key> in the "+
+		"backup target over the live file, or take the good bytes from another copy of the blob store. You can "+
+		"also move a wrong file away: a restore writes a missing file back when its backup holds the file. But "+
+		"a restore stops when more than %d live blobs are missing, or more than %d percent when more than %d. "+
+		"Keep each moved file until you have checked that its data is back. If every state file of a namespace "+
+		"is in the list, move no file: check the key-encryption keys first. Then run opendustpan restore "+
+		"again: %s: %s",
+		e.Findings.Damaged, keys, missing, e.Findings.DamagedHeld, e.Findings.Damaged,
+		e.Limit.Count, e.Limit.Percent, e.Limit.PercentAbove, ErrLiveBlobsDamaged, ErrCorrupt)
 }
 
 // maxStateTexts bounds the state files that a refusal and a log line name. The

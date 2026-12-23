@@ -49,8 +49,8 @@ func writeLiveFindings(stdout io.Writer, holder string, found *LiveFindings) err
 	files := found.Files[:min(len(found.Files), backup.MaxReportedLiveFiles)]
 	for i := range files {
 		file := &files[i]
-		fmt.Fprintf(&b, "  %s %s: %s\n",
-			cleanLiveText(string(file.State)), cleanLiveText(file.Text), cleanLiveText(file.Key))
+		fmt.Fprintf(&b, "  %s %s: %s%s\n",
+			liveState(file), cleanLiveText(file.Text), cleanLiveText(file.Key), copyText(file.RestoredBackup))
 	}
 
 	if rest := found.Missing + found.Damaged - len(files); rest > 0 {
@@ -68,6 +68,29 @@ func writeLiveFindings(stdout io.Writer, holder string, found *LiveFindings) err
 	}
 
 	return nil
+}
+
+// liveState returns the state of file with the reason of the damage.
+func liveState(file *backup.LiveFile) string {
+	state := cleanLiveText(string(file.State))
+	if reason := cleanLiveText(string(file.Reason)); reason != "" && file.State != backup.DamageMissing {
+		state += " (" + reason + ")"
+	}
+
+	return state
+}
+
+// copyText says whether the backup that the restore restores holds a copy of
+// a file. It returns "" when the answer does not say it.
+func copyText(state backup.CopyState) string {
+	switch state {
+	case backup.CopyHeld:
+		return " (the backup that you restore holds a copy)"
+	case backup.CopyNotHeld:
+		return " (the backup that you restore holds no copy)"
+	default:
+		return ""
+	}
 }
 
 // cleanLiveText removes line breaks and hidden characters from a text of the

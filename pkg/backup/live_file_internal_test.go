@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -248,7 +249,7 @@ func TestRecordNotHeldNamesTheFiles(t *testing.T) {
 func TestFindingsAuditObjectFitsAnEvent(t *testing.T) {
 	t.Parallel()
 
-	found := BlobFindings{Named: 2000, Missing: 1200, Damaged: 0, Keys: nil, Files: nil}
+	found := BlobFindings{Named: 2000, Missing: 1200, Damaged: 0, DamagedHeld: 0, Keys: nil, Files: nil}
 	for i := range MaxReportedLiveFiles {
 		file := liveFileOf(entryOf(fmt.Sprintf("namespaces/ns-a/registry/sha256/%0300d", i), DamageMissing))
 		file.Release, file.Version = strings.Repeat("\"", 500), strings.Repeat("\\", 500)
@@ -351,7 +352,7 @@ func TestLiveBlobsErrorNamesLostStateFirst(t *testing.T) {
 
 		return file
 	}
-	found := BlobFindings{Named: 900, Missing: 1, Damaged: 1, Keys: []string{"k"}, Files: []LiveFile{
+	found := BlobFindings{Named: 900, Missing: 1, Damaged: 1, DamagedHeld: 0, Keys: []string{"k"}, Files: []LiveFile{
 		state("ws-lost", DamageMissing), state("ws-bad", DamageMismatch),
 	}}
 
@@ -372,5 +373,82 @@ func TestLiveBlobsErrorNamesLostStateFirst(t *testing.T) {
 	found.Damaged = 500
 	if got := lostStateTexts(found, maxStateTexts); !strings.HasSuffix(got, "; and at least 4 more") {
 		t.Fatalf("lost state = %q, want a lower bound of 4 more", got)
+	}
+}
+
+// TestReleaseRowKeys proves that a release row gives each key once, in the
+// order of the row, and that a row with more files than a release can have is
+// corrupt.
+func TestReleaseRowKeys(t *testing.T) {
+	t.Parallel()
+
+	const ns = "ns-aaaaaaaaaaaaaaaaaaaa"
+
+	row := func(hashes ...string) namedRow {
+		docs := make([]map[string]string, 0, len(hashes))
+		for _, hash := range hashes {
+			docs = append(docs, map[string]string{"sha256": hash})
+		}
+
+		stored, err := json.Marshal(docs)
+		if err != nil {
+			t.Fatalf("encode the files: %v", err)
+		}
+
+		return namedRow{
+			values: []any{ns, string(stored)}, pos: map[string]int{portColNamespaceID: 0, "stored_files_json": 1},
+		}
+	}
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	prefix := "namespaces/" + ns + "/registry/sha256/"
+
+	keys, err := registryRowKeys(row(b, a, b, a))
+	if err != nil || !slices.Equal(keys, []string{prefix + b, prefix + a}) {
+		t.Fatalf("keys = %v, %v, want each key once in the order of the row", keys, err)
+	}
+
+	full := slices.Repeat([]string{a}, maxFilesOfReleaseRow)
+	if _, err := registryRowKeys(row(full...)); err != nil {
+		t.Fatalf("keys of a full release = %v, want nil", err)
+	}
+
+	if _, err := registryRowKeys(row(append(full, a)...)); err == nil || !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("keys of a row with too many files = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestShortTextNamesTheFirstReleases proves that a text that is too long for an
+// audit event names the first releases and counts the others, and that the
+// event holds it.
+func TestShortTextNamesTheFirstReleases(t *testing.T) {
+	t.Parallel()
+
+	file := liveFileOf(entryOf("namespaces/ns-a/registry/sha256/aa", DamageMissing))
+	for i := range MaxReleasesOfFile {
+		file.addRelease(FileRelease{Name: fmt.Sprintf("r%d-%s", i, strings.Repeat("n", 100)), Version: "1.0.0"})
+	}
+
+	file.OtherReleases = 5
+	file.Text = file.describe()
+
+	short := file.shortText(maxRestoreEventBytes / 2)
+	if len(file.Text) <= maxRestoreEventBytes/2 || short == "" || len(short) > maxRestoreEventBytes/2 {
+		t.Fatalf("short text = %d of %d bytes, want at most %d", len(short), len(file.Text), maxRestoreEventBytes/2)
+	}
+
+	named := strings.Count(short, "-nnn")
+	if named == 0 || !strings.Contains(short, fmt.Sprintf(" and %d more", MaxReleasesOfFile+5-named)) {
+		t.Fatalf("short text = %q, want the first releases and the count of the others", short)
+	}
+
+	found := BlobFindings{
+		Named: 1, Missing: 1, Damaged: 0, DamagedHeld: 0, Keys: nil, Files: []LiveFile{file},
+	}
+	if object := notHeldAuditObject(keyInput(), found); !strings.Contains(object, short) {
+		t.Fatalf("event = %q, want the short text", object)
+	}
+
+	if len(file.Releases) != MaxReleasesOfFile || file.shortText(1) != "" {
+		t.Fatalf("releases = %d, want the file unchanged and no text in 1 byte", len(file.Releases))
 	}
 }

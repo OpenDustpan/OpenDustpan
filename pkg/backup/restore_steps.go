@@ -836,6 +836,10 @@ func (s *RestoreService) stepPreBackup(ctx context.Context, sc durable.StepConte
 		return nil, fmt.Errorf("read the backup of the live data before restore %s: %w", in.ID, err)
 	}
 
+	if markErr := s.markRestoredCopies(ctx, sc, in, manifest, &found); markErr != nil {
+		return nil, markErr
+	}
+
 	if recordErr := s.recordPreBackupFindings(ctx, sc.Fence, in, pre.ID, found); recordErr != nil {
 		return nil, recordErr
 	}
@@ -886,6 +890,31 @@ func (s *RestoreService) startPreBackup(ctx context.Context, fence durable.StepF
 	return nil
 }
 
+// markRestoredCopies sets on found, the findings of the backup before restore
+// in with manifest, which files the backup that in restores holds a copy of.
+// A backup before the restore that found nothing reads nothing more.
+func (s *RestoreService) markRestoredCopies(
+	ctx context.Context, sc durable.StepContext, in restoreInput, manifest Manifest, found *BlobFindings,
+) error {
+	if found.Empty() {
+		return nil
+	}
+
+	st, _, err := stageResultOf(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	restored, err := s.readPinnedManifest(ctx, in.BackupID, st.pinned())
+	if err != nil {
+		return err
+	}
+
+	markCopies(found, manifest, restored)
+
+	return nil
+}
+
 // preBackupResult is the result of the pre-backup step, stored in the step
 // record under the fence of the step: what the backup before the restore
 // found at the live blobs.
@@ -897,7 +926,7 @@ type preBackupResult struct {
 // from the stored result of the pre-backup step. It reports false for a step
 // with no result, or with a result that does not decode.
 func preBackupFindingsOf(op durable.Operation) (BlobFindings, bool) {
-	none := BlobFindings{Named: 0, Missing: 0, Damaged: 0, Keys: nil, Files: nil}
+	none := BlobFindings{Named: 0, Missing: 0, Damaged: 0, DamagedHeld: 0, Keys: nil, Files: nil}
 
 	rec, ok := op.Step(RestoreStepPreBackup)
 	if !ok || len(rec.Result) == 0 {
@@ -1687,8 +1716,8 @@ func firstFindings(head string, found BlobFindings) string {
 		file := &found.Files[i]
 		part := strconv.Quote(truncateKey(file.Key))
 		// A text of many long names gives way to the other keys.
-		if len(file.Text) <= maxRestoreEventBytes/2 {
-			part += " (" + file.Text + ")"
+		if text := file.shortText(maxRestoreEventBytes / 2); text != "" {
+			part += " (" + text + ")"
 		}
 
 		parts = append(parts, part)

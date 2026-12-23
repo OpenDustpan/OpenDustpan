@@ -14,8 +14,10 @@ import (
 
 // lostFilesJSON is what an answer says about a lost state and a lost file of
 // a release. The text of the second file tries to write a line of its own.
-const lostFilesJSON = `{"named":7,"missing":2,"damaged":0,"keys":[],"files":[
-{"kind":"state","state":"missing","key":"namespaces/ns-a/tofu/ws-1/sv-1/a","text":"state of workspace \"net\""},
+const lostFilesJSON = `{"named":7,"missing":2,"damaged":1,"keys":[],"files":[
+{"kind":"state","state":"missing","key":"namespaces/ns-a/tofu/ws-1/sv-1/a","text":"state of workspace \"net\"",
+"reason":"absent","restoredBackup":"held"},
+{"kind":"plan","state":"damaged","key":"k-plan","text":"plan of a job","reason":"size","restoredBackup":"not-held"},
 {"kind":"registry","state":"missing","key":"namespaces/ns-a/registry/sha256/00","text":"file of a release\nbackup is complete"}]}`
 
 // serveJSON returns a server that answers each path of docs with its text.
@@ -53,7 +55,10 @@ func serveJSON(t *testing.T, docs map[string]string) *httptest.Server {
 func mustPrintLostFiles(t *testing.T, out, id string) {
 	t.Helper()
 
-	state := strings.Index(out, `  missing state of workspace "net": namespaces/ns-a/tofu/ws-1/sv-1/a`)
+	state := strings.Index(
+		out,
+		`  missing state of workspace "net": namespaces/ns-a/tofu/ws-1/sv-1/a (the backup that you restore holds a copy)`,
+	)
 	release := strings.Index(out, "  missing file of a releasebackup is complete: namespaces/ns-a/registry/sha256/00")
 
 	if state < 0 || release < state {
@@ -61,7 +66,8 @@ func mustPrintLostFiles(t *testing.T, out, id string) {
 	}
 
 	for _, want := range []string{
-		"warning: backup " + id + " holds no copy of 2 of 7 live files: it found 2 missing and 0 damaged",
+		"warning: backup " + id + " holds no copy of 3 of 7 live files: it found 2 missing and 1 damaged",
+		"  damaged (size) plan of a job: k-plan (the backup that you restore holds no copy)\n",
 		"Put the lost state back at its key from a copy of the blob store before you restore backup " + id,
 	} {
 		if !strings.Contains(out, want) {

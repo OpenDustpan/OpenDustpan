@@ -99,8 +99,8 @@ func TestRestoreOfCorruptDataNamesTheBackupCheck(t *testing.T) {
 func TestRestoreStoppedAtLiveBlobsNamesTheRepair(t *testing.T) {
 	t.Setenv(client.AdminTokenEnvVar, "test-token")
 
-	damagedHelp := "put the good bytes back at the keys above from a copy of the blob store, or move the wrong files " +
-		"away and keep them, then run opendustpan " +
+	damagedHelp := "put the good bytes back at the keys above: copy them from blobs/<key> in the backup target " +
+		"when the backup holds the file, or from another copy of the blob store, then run opendustpan " +
 		"restore --server %s --backup bkp-aaa again"
 	missingHelp := "run opendustpan store check --server %s --target blobs to check the blob store setting of the " +
 		"server, then run opendustpan restore --server %s --backup bkp-aaa again"

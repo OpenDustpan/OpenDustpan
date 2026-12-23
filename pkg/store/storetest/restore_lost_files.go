@@ -141,7 +141,9 @@ func liveFile(kind backup.LiveFileKind, state backup.DamageState, text string) b
 	return backup.LiveFile{
 		Kind:            kind,
 		State:           state,
+		Reason:          "",
 		Key:             "",
+		RestoredBackup:  "",
 		Text:            text,
 		NamespaceID:     "",
 		Namespace:       "",
