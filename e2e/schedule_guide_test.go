@@ -53,10 +53,10 @@ const (
 )
 
 // Match the whole block before substituting fixture IDs or varying the body.
-func scheduleWriteCommand(t *testing.T, g operatorGuide, index int) (string, string) {
+func scheduleWriteCommand(t *testing.T, g operatorGuide, index int) (route, method string) {
 	t.Helper()
 
-	var route, example, method string
+	var example string
 	switch index {
 	case 0:
 		route, example = scheduleRoute, dailyRule
