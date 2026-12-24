@@ -387,7 +387,10 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		// Defense in depth: Followers can return a stale selection. Check the
 		// complete row again before we look up the service.
 		current, err := d.load(ctx, t.Unit.Namespace, t.ID)
-		if err != nil || current != *t {
+		if err != nil {
+			return job.Actor{}, reloadRefusal(err)
+		}
+		if current != *t {
 			return job.Actor{}, ErrRunAs
 		}
 
@@ -401,6 +404,26 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 
 	return job.Actor{}, ErrRunAs
 }
+
+// A missing, disabled or invalid trigger gives a conclusive refusal.
+// Validate can also report a self-follow or an invalid run-as ID.
+func reloadRefusal(err error) error {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrInvalid) ||
+		errors.Is(err, ErrCycle) || errors.Is(err, ErrRunAs) {
+		return ErrRunAs
+	}
+	return reloadReadError{}
+}
+
+// Keep the refusal and its audit reason. Only the caller needs to know
+// that the check failed. Do not retain the store error or the trigger ID.
+type reloadReadError struct{}
+
+func (reloadReadError) Error() string { return ErrRunAs.Error() }
+
+func (reloadReadError) Unwrap() error { return ErrRunAs }
+
+func (reloadReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
 
 // checkService checks the grants of the run-as principal on the target and on
 // the source of t. The authorizer looks the service up by its subject, so
