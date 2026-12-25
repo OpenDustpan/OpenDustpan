@@ -52,11 +52,16 @@ const (
 	savedScheduleRoute = scheduleRoute + "/$trigger_id"
 )
 
+type scheduleCommand struct {
+	route  string
+	method string
+}
+
 // Match the whole block before substituting fixture IDs or varying the body.
-func scheduleWriteCommand(t *testing.T, g operatorGuide, index int) (route, method string) {
+func scheduleWriteCommand(t *testing.T, g operatorGuide, index int) scheduleCommand {
 	t.Helper()
 
-	var example string
+	var route, method, example string
 	switch index {
 	case 0:
 		route, example = scheduleRoute, dailyRule
@@ -72,19 +77,20 @@ func scheduleWriteCommand(t *testing.T, g operatorGuide, index int) (route, meth
 	if strings.TrimSpace(g.commands[index].Text()) != want {
 		t.Fatalf("schedule block %d differs from the tested command", index+1)
 	}
-	return route, method
+	return scheduleCommand{route: route, method: method}
 }
 
 // Only fixed options and the local server reach curl. Never execute page text.
 func scheduleWrite(t *testing.T, g operatorGuide, index int, body string, status int) []byte {
 	t.Helper()
 
-	route, method := scheduleWriteCommand(t, g, index)
+	write := scheduleWriteCommand(t, g, index)
+	route := write.route
 	for key, id := range g.ids {
 		route = strings.ReplaceAll(route, "$"+key, id)
 	}
 	cmd := exec.CommandContext(t.Context(), "curl", "-q", "-sS", "--fail-with-body", "-H", "@access.header")
-	cmd.Args = append(cmd.Args, strings.Fields(method)...)
+	cmd.Args = append(cmd.Args, strings.Fields(write.method)...)
 	cmd.Args = append(cmd.Args, "-d", body, "-w", "\n%{http_code}", g.server.URL+operatorBase+route)
 	cmd.Dir = g.dir
 	cmd.Env = []string{"CURL_CA_BUNDLE=" + g.server.CABundle()}
