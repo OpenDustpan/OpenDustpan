@@ -2,11 +2,14 @@ package decisionrecord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -16,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -94,15 +98,78 @@ func (h *Handler) issueBreakGlass(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
-	pass := issued.Pass
+	answer, err := passAnswer(issued.Pass.WithUnitName(issued.Unit.String()))
+	if err != nil {
+		h.writePassError(ctx, w, err)
+
+		return
+	}
+
+	idempotent.Write(w, answer)
+}
+
+// issueBreakGlassKeyed serves the issue of a pass for a request that may have the
+// Idempotency-Key header. The wrapper authorized the caller first, so a replay
+// never skips the check of the action. A replay answers the pass that the first
+// request made: the pass is for the same person and works one time.
+func (h *Handler) issueBreakGlassKeyed(w http.ResponseWriter, r *http.Request, p identity.Principal, t target) {
+	if !idempotent.Present(r) {
+		h.issueBreakGlass(w, r, p, t)
+
+		return
+	}
+
+	if h.idem == nil {
+		h.writePassError(r.Context(), w, errNoKeyStore)
+
+		return
+	}
+
+	err := h.idem.Handle(w, r, idempotent.Call{
+		Principal:    p.Subject,
+		Build:        passAnswer,
+		SecretAnswer: nil,
+		Required:     false,
+		Serve:        func(w http.ResponseWriter, r *http.Request) { h.issueBreakGlass(w, r, p, t) },
+	})
+	if err != nil {
+		h.writePassError(r.Context(), w, err)
+	}
+}
+
+// errNoKeyStore is the answer to a key on a server that keeps no key records.
+var errNoKeyStore = problem.BadRequest(
+	errcode.RequestIdempotencyKeyUnavailable,
+	"this server keeps no Idempotency-Key records: send the request without the header",
+)
+
+// errPassResult reports a store that passed another result than the stored pass.
+var errPassResult = errors.New("the store passed no break-glass pass for the answer")
+
+// passAnswer makes the answer for a stored pass. The stored answer of a keyed
+// request and the sent answer both come from it.
+func passAnswer(result any) (idempotency.Answer, error) {
+	pass, ok := result.(gate.BreakGlassPass)
+	if !ok {
+		return idempotency.Answer{}, errPassResult
+	}
+
 	key := pass.Key()
 
-	w.Header().Set("Cache-Control", "no-store")
-	h.writeJSON(ctx, w, http.StatusCreated, breakGlassPass{
-		ID: pass.ID(), Record: pass.Record(), Unit: issued.Unit.String(), UnitID: key.UnitID,
+	body, err := json.Marshal(breakGlassPass{
+		ID: pass.ID(), Record: pass.Record(), Unit: pass.UnitName(), UnitID: key.UnitID,
 		OperationKind: string(key.Kind), Reason: pass.Reason(), FinalGates: pass.FinalGates(),
 		IssuedAt: pass.IssuedAt(), ExpiresAt: pass.ExpiresAt(),
 	})
+	if err != nil {
+		return idempotency.Answer{}, fmt.Errorf("encode the break-glass pass: %w", err)
+	}
+
+	return idempotency.Answer{
+		Status:  http.StatusCreated,
+		Headers: map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"},
+		Body:    append(body, '\n'),
+	}, nil
 }
 
 // passEntry returns the audit entry of the issue with the facts of the

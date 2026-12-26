@@ -86,6 +86,8 @@ type BreakGlassPass struct {
 	// finalGates is true for a pass that also passes a final gate of the
 	// installation in error.
 	finalGates bool
+	// unitName is the name of the unit in the result of an issue, or empty.
+	unitName string
 }
 
 // NewBreakGlassPass returns a new pass with a new ID, for key, that names the
@@ -122,7 +124,7 @@ func LoadBreakGlassPass(id, reason string, key BreakGlassKey, record RecordID, a
 	}
 
 	return BreakGlassPass{
-		id: id, reason: reason, key: key, record: record, issuedAt: at, finalGates: false,
+		id: id, reason: reason, key: key, record: record, issuedAt: at, finalGates: false, unitName: "",
 	}, nil
 }
 
@@ -277,6 +279,18 @@ func BreakGlassUseEntry(rec Record, key BreakGlassKey) audit.Entry {
 	}
 }
 
+// WithUnitName returns a copy of p with the object of its unit, for example
+// "opentofu:acme/web". Only the result of an issue has the name. No store keeps it,
+// and no check reads it: a pass is for the stable ID of its unit.
+func (p BreakGlassPass) WithUnitName(unit string) BreakGlassPass {
+	p.unitName = unit
+
+	return p
+}
+
+// UnitName returns the name that WithUnitName set, or the empty string.
+func (p BreakGlassPass) UnitName() string { return p.unitName }
+
 // BreakGlassIssueEntry returns the audit entry of the issue of p for the
 // refused write of rec. e holds the facts of the request: the time, the
 // subject, the client and the channel. The entry has the kind override, the
@@ -335,7 +349,8 @@ type BreakGlassStore interface {
 	// ErrInvalid for a pass that NewBreakGlassPass did not make and for an
 	// entry or a fence of another namespace, ErrConflict for a used ID, and
 	// the fence errors of Objects. A failed call keeps nothing and appends
-	// nothing.
+	// nothing. When ctx carries an idempotency.Completion, the last step of the
+	// transaction finishes it with pass.WithUnitName(e.Object).
 	IssueBreakGlassPass(ctx context.Context, pass BreakGlassPass, fence namespace.Fence, e audit.Entry) error
 	// UseBreakGlassPass uses the pass that rec.BreakGlass names, for the
 	// write of rec with key, in one transaction that checks fence. The pass
