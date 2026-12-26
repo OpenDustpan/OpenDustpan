@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,6 +129,58 @@ func TestProtectedMemberCheckReach(t *testing.T) {
 
 	if adminErr := f.tokens.CheckReach(ctx, admin(), f.ops.ID); adminErr != nil {
 		t.Fatalf("check reach of the administrator = %v, want no error", adminErr)
+	}
+}
+
+// refusalMisses reports whether err is a reach refusal that names action as
+// missing.
+func refusalMisses(err error, action string) bool {
+	refused, ok := errors.AsType[access.ReachRefusal](err)
+
+	return ok && slices.ContainsFunc(refused.MissingActions(), func(h access.HeldAction) bool {
+		return string(h.Action) == action
+	})
+}
+
+// TestDataRoleMemberCheckReach proves that a group that writes in each
+// namespace guards the tokens of its members as an operator group does, and
+// that a group that only reads does not.
+func TestDataRoleMemberCheckReach(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		role    string
+		missing string
+	}{
+		{role: access.RoleViewer, missing: ""},
+		{role: access.RoleWriter, missing: "unit:write"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.role, func(t *testing.T) {
+			t.Parallel()
+
+			f := newReachFixture(t)
+			group := operatorGroup(t, &f, tc.role, f.ops.ID)
+
+			err := f.tokens.CheckReach(t.Context(), as(f.holder), f.ops.ID)
+
+			if tc.missing == "" {
+				if err != nil {
+					t.Fatalf("check reach = %v, want no error", err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, accesstoken.ErrReachExceeded) || !strings.Contains(err.Error(), group.ID) {
+				t.Fatalf("check reach = %v, want a refusal that names the group %q", err, group.ID)
+			}
+
+			if !refusalMisses(err, tc.missing) {
+				t.Fatalf("refusal %v does not name the missing action %s", err, tc.missing)
+			}
+		})
 	}
 }
 

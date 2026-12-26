@@ -418,7 +418,7 @@ func TestStateWriteGatesSeeTheJobClaim(t *testing.T) {
 			t.Parallel()
 
 			j := testPlanJob("job-1", tt.current)
-			j.Spec.Unit = web
+			j.Spec.Unit = web.WithUnitID("ws-claim-web")
 
 			svc := newClaimGuard(t, &claimGuardJobStore{Store: nil, j: j})
 
