@@ -205,7 +205,12 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), badEnd)
 	})
 	wantInvalid(t, "report a success with no step record", func() (int, []byte) {
-		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return r.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},
+		)
 	})
 	wantInvalid(t, "store a chunk for a step that never began", func() (int, []byte) {
 		return r.launcher.PutLog(ctx, t, pathOf(protocol.PathSessionLog, step, 0), chunk)
