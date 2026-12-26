@@ -3351,6 +3351,7 @@
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
             "preferences.field-read-only": "#/components/schemas/PreferencesFieldReadOnlyError",
+            "registry.publish-busy": "#/components/schemas/RegistryPublishBusyError",
             "registry.spools-busy": "#/components/schemas/RegistrySpoolsBusyError",
             "request.body-too-large": "#/components/schemas/RequestBodyTooLargeError",
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
@@ -3416,6 +3417,9 @@
           },
           {
             "$ref": "#/components/schemas/PreferencesFieldReadOnlyError"
+          },
+          {
+            "$ref": "#/components/schemas/RegistryPublishBusyError"
           },
           {
             "$ref": "#/components/schemas/RegistrySpoolsBusyError"
@@ -3745,6 +3749,7 @@
           "profile.conflict",
           "profile.deletion-protected",
           "profile.final",
+          "profile.flag-change-needs-manage",
           "profile.import-cycle",
           "profile.in-use",
           "profile.invalid",
@@ -3767,6 +3772,7 @@
           "registry.no-keys",
           "registry.not-found",
           "registry.not-staged",
+          "registry.publish-busy",
           "registry.signature-invalid",
           "registry.signature-untrusted-key",
           "registry.spools-busy",
@@ -3843,7 +3849,9 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.other-site",
           "sign-in.refused",
+          "sign-in.subject-missing",
           "sign-in.unavailable",
           "sink.access-token",
           "sink.conflict",
@@ -3890,6 +3898,7 @@
           "state-version.too-complex",
           "state-version.too-large",
           "state-version.upload-denied",
+          "state-version.upload-locked",
           "state-version.whole-unit-locked",
           "state.bad-path",
           "state.read-timeout",
@@ -8400,11 +8409,27 @@
       },
       "ProfileEntry": {
         "properties": {
+          "access": {
+            "description": "Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "string"
+          },
+          "allowReviewUnitApplies": {
+            "description": "The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
+          "allowUntrustedPreviews": {
+            "description": "The plan of an untrusted ref gets the secret. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
           "description": {
             "type": "string"
           },
           "final": {
             "type": "boolean"
+          },
+          "id": {
+            "description": "The stable ID of the entry.",
+            "type": "string"
           },
           "kind": {
             "type": "string"
@@ -8423,6 +8448,8 @@
           }
         },
         "required": [
+          "allowReviewUnitApplies",
+          "allowUntrustedPreviews",
           "path",
           "secret"
         ],
@@ -8463,6 +8490,25 @@
         ],
         "type": "object"
       },
+      "ProfileLoginBlock": {
+        "properties": {
+          "allowUntrustedPreviews": {
+            "description": "The plan of an untrusted ref uses the login. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowUntrustedPreviews",
+          "name"
+        ],
+        "type": "object"
+      },
       "ProfileRevision": {
         "properties": {
           "author": {
@@ -8477,6 +8523,12 @@
           "entries": {
             "items": {
               "$ref": "#/components/schemas/ProfileEntry"
+            },
+            "type": "array"
+          },
+          "loginBlocks": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileLoginBlock"
             },
             "type": "array"
           },
@@ -8495,6 +8547,12 @@
           },
           "sha256": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/WarningEntry"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -9079,6 +9137,47 @@
         "required": [
           "name",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyError": {
+        "description": "The error answer with the code registry.publish-busy.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RegistryPublishBusyErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "registry.publish-busy"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyErrorArgs": {
+        "description": "The arguments of the text of the error with the code registry.publish-busy.",
+        "properties": {
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retryAfterSeconds"
         ],
         "type": "object"
       },
@@ -10201,6 +10300,12 @@
                 "type": "string"
               }
             ]
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "runAsPrincipal": {
             "type": "string"
@@ -12037,6 +12142,22 @@
           "needsNewSave": {
             "type": "boolean"
           },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "runAsPrincipal": {
             "type": "string"
           },
@@ -12168,6 +12289,14 @@
           "revision"
         ],
         "type": "object"
+      },
+      "TriggerPathsOrigin": {
+        "enum": [
+          "trigger",
+          "unit",
+          "built-in-default"
+        ],
+        "type": "string"
       },
       "TriggerSourceRequest": {
         "properties": {
@@ -13645,6 +13774,21 @@
         "required": [
           "labels",
           "references"
+        ],
+        "type": "object"
+      },
+      "WarningEntry": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
         ],
         "type": "object"
       },
