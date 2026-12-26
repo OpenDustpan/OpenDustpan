@@ -3,7 +3,10 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -38,9 +41,9 @@ func (t *profileTree) remove(key string) {
 }
 
 // merge merges src into t: a later item wins, a map merges key by key, a
-// list or a scalar replaces, and a null removes. Replacing or removing a
-// final value of another profile fails with ErrFinal, which names the path
-// and both profiles. current names the profile that merges, for the error.
+// list or a scalar replaces, and a null removes. Replacing or removing a final value of another profile
+// fails with ErrFinal, which names the path and both profiles. current names
+// the profile that merges, for the error.
 func (t *profileTree) merge(src *profileTree, current Profile) error {
 	for _, leaf := range src.leaves {
 		if leaf.value == nil {
@@ -135,13 +138,18 @@ func (r *openResolver) computeTemplates(
 	ctx context.Context, p Profile, merged *profileTree, templates []templateLeaf,
 ) error {
 	for _, tmpl := range templates {
-		got, err := r.computeTemplate(ctx, p, merged, tmpl.source)
+		got, err := r.computeTemplate(ctx, p, merged, tmpl)
 		if err != nil {
 			return err
 		}
 
+		// Defense in depth: a save refuses $neverStore without $secret, so each
+		// never-store value is a secret already. The never mark still counts as a
+		// secret here, so that a stored document of another source cannot lose the
+		// mark; it does not rely on the check of the save.
 		leaf := tmpl.leaf
-		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret, leaf.never || got.never
+		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
+			leaf.never || got.never
 
 		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}}
 		if err := merged.merge(computed, p); err != nil {
@@ -163,7 +171,7 @@ type templateResult struct {
 // computeTemplate computes one template against tree and answers the value
 // with the secret and never-store marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
-	ctx context.Context, p Profile, tree *profileTree, source string,
+	ctx context.Context, p Profile, tree *profileTree, tmpl templateLeaf,
 ) (templateResult, error) {
 	values := tree.toMap()
 
@@ -173,10 +181,15 @@ func (r *openResolver) computeTemplate(
 	)
 
 	eval := func(inner string) (any, error) {
-		// The checks read the expression with its quoted strings blanked:
-		// text in quotes names no path. refsInText reads template text, so
-		// the inner expression goes back in its delimiters.
-		for _, ref := range refsInText("${" + blankQuoted(inner) + "}") {
+		reads, err := r.svc.evaluator.Reads(inner)
+		if err != nil {
+			// The error of the engine may quote the expression, which the
+			// open never carries.
+			return nil, fmt.Errorf("%w: profile %q has an expression that does not compute",
+				ErrReference, p.Name)
+		}
+
+		for _, ref := range reads {
 			if !pathExists(values, ref) {
 				return nil, fmt.Errorf(
 					"%w: profile %q reads a path that is not in values: %s",
@@ -188,24 +201,94 @@ func (r *openResolver) computeTemplate(
 			secret, never = secret || marks.secret, never || marks.never
 		}
 
-		out, err := r.svc.evaluator.Eval(ctx, inner, values)
+		// The expression sees only the paths whose marks count above. So a
+		// read that Reads does not name finds no value, and no value can lose
+		// its mark.
+		out, err := r.svc.evaluator.Eval(ctx, inner, valuesAt(values, reads))
 		if err != nil {
-			// The error of the engine may quote a value of the environment,
-			// so the open never carries it: it names the profile and the
-			// path only.
-			return nil, fmt.Errorf("%w: profile %q has an expression that does not compute",
-				ErrReference, p.Name)
+			return nil, evalError(err, p, tmpl.leaf.key)
+		}
+
+		if err := r.spend(out.Value); err != nil {
+			return nil, err
 		}
 
 		return out.Value, nil
 	}
 
-	value, err := renderTemplate(source, eval)
+	value, err := renderTemplate(tmpl.source, eval)
 	if err != nil {
 		return templateResult{}, err
 	}
 
 	return templateResult{value: value, secret: secret, never: never}, nil
+}
+
+// evalError is the error of the open for the error err of an expression at the
+// path key of p. The error of the engine may quote a value of the environment,
+// so the open never carries it.
+func evalError(err error, p Profile, key string) error {
+	if errors.Is(err, ErrUnfinished) {
+		// The run gives no way to tell a slow server from an expression that
+		// needs too much work, so the text names both.
+		return fmt.Errorf(
+			"%w: the expression at path %q of profile %q reached the time limit, or the server had no free run. "+
+				"The server can be slow, or the expression can need too much work. "+
+				"Open the profile again. If the error stays, make the expression simpler",
+			ErrUnfinished,
+			key,
+			p.Name,
+		)
+	}
+
+	return fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
+}
+
+// spend takes the size of value from the budget of the open for computed
+// values, and returns ErrLimit when the budget ends. An expression can copy a
+// value many times, so a small document could else make a value of any size.
+// The walk stops when the budget ends, so its work has the same limit.
+//
+// Defense in depth: Open checks the size of the whole answer too. This check
+// stays because the memory is in use before that check.
+func (r *openResolver) spend(value any) error {
+	r.budget = spendValue(value, r.budget)
+	if r.budget < 0 {
+		return fmt.Errorf("%w: the computed values of an open have at most %d bytes", ErrLimit, MaxResultBytes)
+	}
+
+	return nil
+}
+
+// valueCost is the budget that each value takes besides its text. A number
+// has at most 24 bytes in JSON, and an interface value takes 16 bytes of memory.
+const valueCost = 24
+
+// spendValue returns budget less the size of value: the bytes of each string
+// and key, and valueCost for each value. It stops below zero.
+func spendValue(value any, budget int) int {
+	budget -= valueCost
+
+	if text, ok := value.(string); ok {
+		return budget - len(text)
+	}
+
+	// A function of the engine can give a typed list, for example a list of
+	// strings, so the kind counts and not the type.
+	v := reflect.ValueOf(value)
+	if kind := v.Kind(); kind == reflect.Slice || kind == reflect.Array {
+		for i := 0; i < v.Len() && budget >= 0; i++ {
+			budget = spendValue(v.Index(i).Interface(), budget)
+		}
+	}
+
+	if v.Kind() == reflect.Map {
+		for it := v.MapRange(); budget >= 0 && it.Next(); {
+			budget = spendValue(it.Value().Interface(), budget-len(it.Key().String()))
+		}
+	}
+
+	return budget
 }
 
 // joinRef joins path segments for an error.
@@ -236,14 +319,50 @@ func pathExists(values map[string]any, ref []string) bool {
 	return true
 }
 
+// valuesAt answers a copy of values that holds only the parts at reads. Each
+// read exists in values.
+func valuesAt(values map[string]any, reads [][]string) map[string]any {
+	out := map[string]any{}
+
+	// The shortest read comes first: it holds each longer read under it.
+	sorted := slices.SortedStableFunc(slices.Values(reads), func(a, b []string) int { return len(a) - len(b) })
+
+	for n, ref := range sorted {
+		if len(ref) == 0 {
+			return values
+		}
+
+		held := slices.ContainsFunc(sorted[:n], func(up []string) bool { return slices.Equal(up, ref[:len(up)]) })
+		if held {
+			continue
+		}
+
+		var part any = values
+
+		for _, seg := range ref {
+			level, ok := part.(map[string]any)
+			if !ok {
+				break
+			}
+
+			part = level[seg]
+		}
+
+		setNested(out, ref, part)
+	}
+
+	return out
+}
+
 // leafMarks are the marks of the leaves under a path.
 type leafMarks struct {
 	secret bool
 	never  bool
 }
 
-// marksOf answers the secret and never-store marks of the leaves at or under
-// ref: an expression that reads a secret feeds a secret result.
+// marksOf answers the secret and never-store marks of the leaves at, under or
+// above ref: an expression that reads a secret feeds a secret result. A leaf
+// above ref is a computed map or list that ref reads a part of.
 func (t *profileTree) marksOf(ref []string) leafMarks {
 	var marks leafMarks
 
@@ -251,7 +370,8 @@ func (t *profileTree) marksOf(ref []string) leafMarks {
 
 	for _, leaf := range t.leaves {
 		joined := strings.Join(leaf.segments, "\x00")
-		if joined == prefix || strings.HasPrefix(joined, prefix+"\x00") {
+		if len(ref) == 0 || joined == prefix ||
+			strings.HasPrefix(joined, prefix+"\x00") || strings.HasPrefix(prefix, joined+"\x00") {
 			marks.secret, marks.never = marks.secret || leaf.secret, marks.never || leaf.never
 		}
 	}
@@ -443,91 +563,6 @@ func splitPlaceholder(source string, next int) (string, int, error) {
 	}
 
 	return "", 0, fmt.Errorf("%w: an expression never ends: %q", ErrReference, source)
-}
-
-// blankQuoted blanks the quoted strings of an expression with spaces: text
-// in quotes names no path and no name outside values. A quoted span that is
-// an index key (after "["), such as values["db-host"], stays: it names the
-// key that the expression reads.
-func blankQuoted(source string) string {
-	var sb strings.Builder
-
-	sb.Grow(len(source))
-
-	scan := quoteScan{quote: 0, escaped: false, index: false}
-
-	for i := range len(source) {
-		scan.step(source[i], &sb)
-	}
-
-	return sb.String()
-}
-
-// quoteScan holds the quoted-string state of blankQuoted.
-type quoteScan struct {
-	quote   byte
-	escaped bool
-	// index reports a "[" as the last byte outside a string: the next quoted
-	// span is an index key.
-	index bool
-}
-
-// step writes one byte of source to sb, blanking quoted text that is not an
-// index key.
-func (q *quoteScan) step(c byte, sb *strings.Builder) {
-	if q.quote != 0 {
-		q.stepInside(c, sb)
-
-		return
-	}
-
-	q.stepOutside(c, sb)
-}
-
-// stepInside writes one byte inside a quoted span.
-func (q *quoteScan) stepInside(c byte, sb *strings.Builder) {
-	if q.index {
-		sb.WriteByte(c)
-	} else {
-		sb.WriteByte(' ')
-	}
-
-	q.quote, q.escaped = advanceQuote(q.quote, q.escaped, c)
-}
-
-// stepOutside writes one byte outside a quoted span.
-func (q *quoteScan) stepOutside(c byte, sb *strings.Builder) {
-	switch c {
-	case '"', '\'', '`':
-		q.quote, q.escaped = c, false
-
-		if q.index {
-			sb.WriteByte(c)
-		} else {
-			sb.WriteByte(' ')
-		}
-	default:
-		sb.WriteByte(c)
-
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			q.index = c == '['
-		}
-	}
-}
-
-// advanceQuote moves the quoted-string state past c: it answers the quote
-// and escaped values after c.
-func advanceQuote(quote byte, escaped bool, c byte) (byte, bool) {
-	switch {
-	case escaped:
-		return quote, false
-	case c == '\\':
-		return quote, true
-	case c == quote:
-		return 0, false
-	default:
-		return quote, false
-	}
 }
 
 // selectPaths answers the session leaves of tree: the asked paths, or every

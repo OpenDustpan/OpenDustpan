@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -176,13 +177,34 @@ func (s *Store) swapStaging(ctx context.Context, plan swapPlan) (backup.KeepAcce
 		CommitQuery:    "",
 	}
 
+	// Only a fenced restore has a durable holder. The two direct staging
+	// methods have no holder and log no wait.
+	wait := &swapWait{logger: nil, holder: nil, locked: false}
+	if plan.before != nil {
+		wait.logger = s.logger
+	}
+
+	defer wait.end()
+
 	var kept backup.KeepAccessResult
 
-	err := s.inLongTx(ctx, backupBound(), opts, func(tx pgx.Tx) error {
-		return s.swapTx(ctx, tx, plan, &kept)
+	// Each attempt for the swap lock is a transaction of its own. An attempt
+	// that does not get the lock rolls back before its first change, and
+	// releases the lock of the scope @server.
+	err := retrySwapLock(ctx, wait, func() error {
+		return s.inLongTx(ctx, backupBound(), opts, func(tx pgx.Tx) error {
+			return s.swapTx(ctx, tx, swapTry{plan: plan, wait: wait}, &kept)
+		})
 	})
 
 	return kept, err
+}
+
+// swapTry is one attempt of the swap of plan. wait counts the wait for the
+// swap lock over all the attempts.
+type swapTry struct {
+	plan swapPlan
+	wait *swapWait
 }
 
 // swapTx is the transaction of swapStaging on tx. It sets kept as swapIn
@@ -191,22 +213,26 @@ func (s *Store) swapStaging(ctx context.Context, plan swapPlan) (backup.KeepAcce
 // The swap takes the advisory lock of the scope @server first, before the swap
 // lock on the revocation journal. A write that runs in maintenance mode takes
 // the same advisory lock before it inserts into the journal, so the swap and
-// those writes cannot deadlock. The lock lasts to the commit of the swap.
-func (s *Store) swapTx(ctx context.Context, tx pgx.Tx, plan swapPlan, kept *backup.KeepAccessResult) error {
+// those writes cannot deadlock. The lock lasts to the end of tx. When a
+// snapshot read holds the swap lock, tx ends with errSwapLockHeld after one
+// short wait, so the other writes of the scope do not wait for that read.
+func (s *Store) swapTx(ctx context.Context, tx pgx.Tx, try swapTry, kept *backup.KeepAccessResult) error {
 	run := func(_ context.Context, fn func(q *db.Queries) error) error {
 		return fn(s.queries.WithTx(tx))
 	}
 
 	return runServerAuditTx(ctx, run, func(srv serverAuditTx) error {
-		return s.swapLockedTx(ctx, tx, srv, plan, kept)
+		return s.swapLockedTx(ctx, tx, srv, try, kept)
 	})
 }
 
 // swapLockedTx is swapTx after the transaction took the advisory lock of the
 // server audit scope.
 func (s *Store) swapLockedTx(
-	ctx context.Context, tx pgx.Tx, srv serverAuditTx, plan swapPlan, kept *backup.KeepAccessResult,
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, try swapTry, kept *backup.KeepAccessResult,
 ) error {
+	plan := try.plan
+
 	var live string
 
 	if err := statementOf("SELECT current_schema()").queryRow(ctx, tx).Scan(&live); err != nil {
@@ -217,16 +243,9 @@ func (s *Store) swapLockedTx(
 		return fmt.Errorf("apply staging schema %q over %q: %w", plan.staging, live, backup.ErrCorrupt)
 	}
 
-	// Only a fenced restore has a durable holder. The two direct staging
-	// methods have no holder and keep their previous logging behavior.
-	var logger *slog.Logger
-	if plan.before != nil {
-		logger = s.logger
-	}
-
 	// The swap lock comes before the swap touches a live table, so that no
 	// snapshot read overlaps the swap.
-	if err := lockSwap(ctx, tx, live, logger); err != nil {
+	if err := lockSwap(ctx, tx, live, try.wait); err != nil {
 		return err
 	}
 
@@ -414,6 +433,10 @@ func (s *Store) finishSwap(
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended.
 	if err := s.replayRevocations(ctx, srv, tx, live, names.restore); err != nil {
+		return err
+	}
+
+	if err := endRestoredSessions(ctx, srv, tx, live, names.restore); err != nil {
 		return err
 	}
 
@@ -825,6 +848,51 @@ func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error)
 	}
 
 	return out, nil
+}
+
+// endRestoredSessions ends every console session of the restored schema live,
+// in tx, and deletes every sign-in request, also the request of a signed-in
+// person that proves the sign-in again. It appends one audit entry in srv, the
+// locked server audit transaction of tx, when it changed a row. The rows of a
+// backup can hold a session that ended later, or a request that was used
+// later, so none from before the restore stays. It runs after the replay of
+// the revocations, which keeps the time and the reason of an earlier end.
+//
+// Defense in depth: the replay ends the sessions that were revoked in this
+// stay in maintenance mode, and the empty session key ring ends the access
+// cookies. This end stays and does not rely on them.
+func endRestoredSessions(
+	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string, restore backup.RestoreID,
+) error {
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	end := "UPDATE " + pgIdent(live) + ".sessions SET ended_at_ms = $1, end_reason = $2 WHERE ended_at_ms IS NULL"
+
+	sessions, err := statementOf(end).exec(ctx, tx, nowMs, string(session.ReasonRestore))
+	if err != nil {
+		return fmt.Errorf("end restored sessions: %w", err)
+	}
+
+	pending, err := statementOf("DELETE FROM "+pgIdent(live)+".sign_in_requests").exec(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("delete restored sign-in requests: %w", err)
+	}
+
+	if sessions.RowsAffected() == 0 && pending.RowsAffected() == 0 {
+		return nil
+	}
+
+	entry := backup.EndedSessionsEntry(
+		restore, sessions.RowsAffected(), pending.RowsAffected(), codec.FromMillis(nowMs),
+	)
+	if _, err := appendServerEntry(ctx, srv, entry); err != nil {
+		return fmt.Errorf("append ended sessions entry: %w", err)
+	}
+
+	return nil
 }
 
 // appendDroppedRunnerCredentials appends the audit entry of the dropped

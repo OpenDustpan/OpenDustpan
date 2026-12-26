@@ -77,8 +77,8 @@ plan read and the current version. The new plan needs approval again.
 ## Set the approval default of a namespace
 
 `PUT /api/dustpan/v1/namespaces/<namespace>/approval-default` sets the default.
-The request must come from a console session with a recent sign-in (see
-[Roles and actions](#roles-and-actions)). The body holds the count of approvals
+While the setting `freshAuthEnabled` is on, the request must come from a console
+session with a recent sign-in (see [Roles and actions](#roles-and-actions)). The body holds the count of approvals
 and the approvers:
 
 ```json
@@ -150,7 +150,9 @@ none. The answer has an `ETag` header with the version.
 
 A `PUT` with no `If-Match` header replaces the stored default, or creates it. A
 `PUT` with `If-Match: "<version>"` replaces that version only. If another
-request changed the default, the server answers 409 and changes nothing.
+request changed the default, the server answers 409 and changes nothing. A `PUT`
+with `If-None-Match: *` only creates the default. If one exists, the server
+answers 412 with the code `gate.object-exists` and changes nothing.
 
 `DELETE` on the same path removes the default and answers 204. It answers 204
 also when the namespace sets no default. After that, the namespace needs no
@@ -163,7 +165,8 @@ An approval rule has an ID, the approvers, a count and a timeout. A gate names a
 rule as `approval:<id>`.
 
 `PUT /api/dustpan/v1/namespaces/<namespace>/approval-rules/<id>` stores a rule.
-It needs a console session with a recent sign-in. The body is:
+While the setting `freshAuthEnabled` is on, it needs a console session with a
+recent sign-in. The body is:
 
 ```json
 {"count": 2, "approvers": {"groups": ["platform"]}, "timeoutSeconds": 86400}
@@ -214,7 +217,7 @@ percent-encoding: the stack `web/prod` is `web%2Fprod`. The default and the
 rules of a unit stay with the unit, also after a rename. A new unit that has the
 name of a removed unit starts with none.
 
-The routes need the same actions, the same body, the same `If-Match` rules and
+The routes need the same actions, the same body, the same `If-Match` and `If-None-Match` rules and
 the same sign-in as the routes of the namespace. The installation has approval
 rules and no approval default. Its routes need `installation:read-gates` and
 `installation:manage-gates` (see [Roles and actions](#roles-and-actions)).
@@ -306,7 +309,7 @@ The rules:
   plan, the old approvals do not count, and the job waits again.
 - The approval of a `destroy` job needs a fresh MFA step only when the setting
   `freshAuthEnabled` is on (see "The setting freshAuthEnabled"). With the setting
-  on, sign in with a passkey or a password and a second factor. A missing
+  on, sign in with a passkey. A missing
   or stale step gives 403 and `mfa.fresh-step-required`. A rejection needs
   no step. With the setting off, a person can use an access token that holds
   the required grants.
@@ -415,8 +418,16 @@ the new value.
   if you can start a new directory to turn it off again.
 - A server has no console sign-in when it has no OIDC or LDAP provider and no
   `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a
-  loopback address). On such a server, an access token with the settings grant
-  can turn the setting off. This is a known gap. A later change closes it.
+  loopback address). Such a server cannot ask for a sign-in, so it refuses the
+  change to off with 403 `mfa.fresh-step-required`, and the setting stays on.
+  The refusal writes an audit entry, and the message names
+  `--fresh-auth-enabled`. To turn the setting off, restart
+  `opendustpan serve` with `--fresh-auth-enabled=false`.
+- `--fresh-auth-enabled`, `DUSTPAN_FRESH_AUTH_ENABLED` and the key
+  `freshAuthEnabled` of the configuration file lock the setting to on or to
+  off. A read of the settings then shows `locked: true` and the source `flag`,
+  `env` or `file`. A change of the setting to `true` or `false` through the
+  API gets 409 `settings.locked`. `opendustpan dev` does not read them.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy` for a person who meets the approval rules. The server still checks
@@ -439,7 +450,11 @@ With the setting `freshAuthEnabled` on, an access token, a job token, a trust
 token or an agent cannot give the fresh step for a destroy approval. A break-glass session does not bypass this check.
 The refusal changes no approval and writes an approval denial to the audit log.
 
-The refusal names `/api/server/sign-in/{provider}?fresh=1` for a new sign-in.
+For a console session, the refusal holds the path of the sign-in that helps in the field `reauthenticate`. For
+the approval of a destroy, it is the sign-in with a passkey, `/api/dustpan/v1/sign-in/passkey/begin`. For a job
+confirmation, it is the sign-in at the identity provider of the session, for example
+`/api/server/sign-in/corp?fresh=1`, when the provider uses OpenID Connect. For each other session, for example of
+a local user, an LDAP provider or a plain OAuth 2.0 provider, it is the sign-in with a passkey.
 A person with no factor must first open the factor enrollment page. The first
 factor needs an email code, a key that the Git host lists, or an enrollment
 code from an administrator. A session alone is not proof of an enrolled factor.
@@ -448,8 +463,8 @@ Use the same console session for the sign-in and the approval. Send both
 cookies and the CSRF header. Omit the Authorization header. The server
 uses the time of the step in the access cookie. A password alone or an SSO
 sign-in alone cannot approve a destroy. The refusal starts with
-“Destroy approval needs a fresh step.” Sign in with a passkey or a password
-and a second factor, then check the plan again before you approve.
+“Destroy approval needs a fresh step.” Sign in with a passkey,
+then check the plan again before you approve.
 
 For a job confirmation, the requester can also use a recent SSO authentication.
 A confirmation still needs a step when the setting is off. Only the original
@@ -480,12 +495,13 @@ Only the `admin` role among the namespace roles can set or remove. A person
 whom a rule gates can read that rule. A grant on another namespace gives nothing
 here.
 
-A change needs a console session with a recent sign-in. If the sign-in is older
-than the freshness window of the installation, the server answers 401 with the
-path of a new sign-in, and changes nothing. An access token never gives a
-recent sign-in: a change with an access token answers 403 with the error code
-`mfa.fresh-step-required`, changes nothing, and adds a failure entry to the
-audit log. A read works with an access token.
+While the setting `freshAuthEnabled` is on, a change needs a console session with
+a recent sign-in. If the sign-in is older than the freshness window of the
+installation, the server answers 403 with the error code
+`mfa.fresh-step-required` and the path of a new sign-in, and changes nothing. An
+access token never gives a recent sign-in: a change with an access token answers
+403 with the same code, changes nothing, and adds a failure entry to the audit
+log. A read works with an access token.
 
 ## Errors
 
@@ -493,10 +509,13 @@ audit log. A read works with an access token.
 | --- | --- |
 | 400 | The body is not one JSON object, holds an unknown field, or is larger than 64 KiB. The error code is `request.body-invalid`. |
 | 400 | The `If-Match` value is not one version in quotes, for example `abc` or `"0"`. The error code is `request.if-match-invalid`. |
-| 401 | The request has no valid credential, or a console session must sign in again. |
-| 403 | The caller lacks the action on this namespace or on the installation, or a change came with an access token. |
+| 400 | The `If-None-Match` value is not `*`, or the request has `If-Match` too. The error code is `request.if-none-match-invalid`. |
+| 401 | The request has no valid credential. |
+| 403 | The caller lacks the action on this namespace or on the installation. |
+| 403 | `freshAuthEnabled` is on, and a change came with an access token or an old sign-in. |
 | 404 | The namespace, the default or the rule does not exist. |
 | 409 | The stored version changed, or (rule PUT) a wider scope holds a rule with this ID. |
+| 412 | The `PUT` has `If-None-Match: *` and the default or the rule exists. The error code is `gate.object-exists`. |
 | 422 | A field is outside its bounds, the ID is not valid, or a stored gate names the rule. The approvers cannot be met, for example a group that does not exist or a count above the people who can approve. |
 
 ## The audit log

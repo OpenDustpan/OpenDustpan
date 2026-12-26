@@ -42,23 +42,16 @@ example `tofu force-unlock`, ends the lock of the tool only.
 A tool that already holds its own lock on the stack or workspace keeps it. The
 lock holder can still write state and release the lock. A request that is in
 progress at the moment of the lock can pass: the check and the request run in
-separate transactions. The next request meets the lock. This holds for the start
-of a Pulumi update and for the rename and the move of a stack or workspace out of
-a collection. The check of the lock request of OpenTofu, the check of the
-removal of a stack or workspace, the check of a move out of a collection and
-the check of a restore run in the transaction of the write, so a lock taken
-before the write commits is seen.
+separate transactions. The next request meets the lock. This holds for the
+rename of a stack. The check of the lock request of OpenTofu, the check of a
+state write of OpenTofu that holds no lock, the check of the start of a Pulumi
+update, the check of the removal of a stack or workspace, the check of a move
+out of a collection and the check of a restore of a removed stack or workspace
+run in the transaction of the write, so a lock taken before that check is seen.
 
 ## Jobs
 
-The job rules below are part of the job domain, but the server does not run them
-yet. The server has no job store, and the clock that lets a running phase pass
-the lock is not connected. Until a job store is connected, no job is started or
-dispatched, so the lock check of a job has no effect. The check of a job token
-on a lock request fails closed: a job token never passes a manual lock now.
-
-When a job store is connected, a manual lock stops the jobs of the units that it
-covers:
+A manual lock stops the jobs of the stacks and workspaces that it covers:
 
 - A new job for a covered unit does not start. The job is queued with the wait
   reason `locked`. This holds for a plan job too.
@@ -71,7 +64,8 @@ covers:
 - A phase that already runs, runs to its end. The lock request of OpenTofu and
   the start of a Pulumi update that this phase makes with its job token pass the
   lock, when the phase started before the lock. A job whose phase started after
-  the lock, and a job of another unit, meet the lock.
+  the lock, and a job of another unit, meet the lock. When the server cannot
+  read the start of the phase, the request meets the lock.
 - Break-glass does not pass a manual lock. `namespace:break-freeze` lets a job
   start in a change freeze. It gives no way past a manual lock. The way out is the
   force-unlock.
@@ -378,6 +372,14 @@ exist. It answers 409 when the lock changed while the server removed it. The new
 lock stays. Read the lock again, then decide again.
 
 ## Audit
+
+A state write of OpenTofu without the tool lock that a manual lock stops writes
+a denied entry with the action `unit:write-unlocked`. The server records the use
+of the unlocked-write switch before it writes the state. When a lock arrives
+during the write, the audit log can thus hold that entry and the denied entry
+for one write. The denied entry says that the server did not keep the state.
+Repeated refusals of one person in one namespace within one minute give one
+denied entry, which names the first workspace.
 
 Each lock and each removal writes an audit entry in the same transaction as the
 change. The entry names the person, the action, the object and the reason. A

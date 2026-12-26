@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -27,7 +28,8 @@ type Tokens interface {
 // grants of the group, and a grant on a service principal with a delegation
 // action lets its holder act as that principal, with every grant that it
 // has now or gets later, so the reach of each such principal must fit
-// inside the reach of the caller. access.Service meets it.
+// inside the reach of the caller. It also checks a change of the trust of a
+// group against the reach of the group. access.Service meets it.
 type GroupReach interface {
 	// CheckGroupReach returns an error that wraps identity.ErrDenied when
 	// the reach of caller does not hold every action that the current
@@ -38,6 +40,13 @@ type GroupReach interface {
 	// groupID, by caller, runs in its write: the check of CheckGroupReach,
 	// with the reads of the transaction.
 	GroupReachCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
+	// GroupTrustCheck returns the check that a change of the trust of the
+	// group groupID, by caller, runs in its write transaction: caller still
+	// holds server:manage-sign-in on the installation, and the reach of
+	// caller covers the reach of the group. The check refuses with an error
+	// that wraps identity.ErrDenied or access.ErrEscalation, also when it
+	// cannot read what it needs.
+	GroupTrustCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
@@ -94,6 +103,7 @@ type Service struct {
 	tokens            Tokens
 	installationReach InstallationReach
 	testPeriod        breakGlassTestPeriod
+	trust             groupTrustGuards
 	now               func() time.Time
 	newID             func(prefix string) string
 }
@@ -127,6 +137,7 @@ func NewService(cfg Config) (*Service, error) {
 		tokens:            cfg.Tokens,
 		installationReach: nil,
 		testPeriod:        nil,
+		trust:             groupTrustGuards{reach: nil, fresh: freshstep.Guard{}},
 		now:               now,
 		newID:             newID,
 	}, nil
@@ -860,13 +871,12 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 	return s.signIn(ctx, e, in, Principal.Validate)
 }
 
-// CreateLocalPerson makes the person of the local user userID, with the
-// subject LocalSubjectPrefix and userID, and the entry e. An empty display
-// name takes the subject. It is the only path that makes a principal with a
-// subject that starts with LocalSubjectPrefix. It returns ErrReservedSubject
-// for a subject that is not the one of userID, ErrInvalid for a value that
-// is not valid, and the errors of RecordStore.CreatePrincipal.
-func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, displayName string) (Principal, error) {
+// NewLocalPerson returns the person of a new local user userID, with a new ID
+// and the subject LocalSubjectPrefix and userID. An empty display name takes
+// the subject. It stores nothing: localuser.Store.CreateUser stores the
+// person and the local user in one transaction, so that a refused local user
+// leaves no person. It returns ErrInvalid for a value that is not valid.
+func (s *Service) NewLocalPerson(userID, displayName string) (Principal, error) {
 	subject := LocalSubjectPrefix + userID
 	if displayName == "" {
 		displayName = subject
@@ -885,12 +895,8 @@ func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, 
 		Namespace:   "", GroupCount: 0, BreakGlass: false,
 	}
 
-	if err := p.validateLocalPerson(userID); err != nil {
+	if err := p.ValidateLocalPerson(userID); err != nil {
 		return Principal{}, err
-	}
-
-	if err := s.store.CreatePrincipal(ctx, p, change(e, at, Ref(p.ID))); err != nil {
-		return Principal{}, fmt.Errorf("create principal %q: %w", subject, err)
 	}
 
 	return p, nil

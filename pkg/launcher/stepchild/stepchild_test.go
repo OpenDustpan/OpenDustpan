@@ -174,6 +174,25 @@ func TestStepChildRefuses(t *testing.T) {
 		{"write outside a step directory", nil, "x", []string{"write", root, "profile", "ok"}},
 		{"write to another directory name", nil, "x", []string{"write", sdir, "home", "ok"}},
 		{"write of 65537 bytes", nil, big, []string{"write", sdir, "profile", "big"}},
+		{"write of another file in the step directory", nil, "x", []string{"write", sdir, ".", "helper.sock"}},
+		{"write of the configuration in the profile parent", nil, "x", []string{"write", root, ".", "tofu.tfrc"}},
+		{"write of a path as the configuration", nil, "x", []string{"write", sdir, ".", "../tofu.tfrc"}},
+		{"link in a directory that is not the home", nil, "", []string{"link", sdir}},
+		{"link in a relative home", nil, "", []string{"link", "home"}},
+		{"link in an unclean home", nil, "", []string{"link", sdir + "/../home"}},
+		{"link with a second argument", nil, "", []string{"link", root + "/home", "/bin/sh"}},
+		{"link with no home", nil, "", []string{"link"}},
+		{"link in a missing home", nil, "", []string{"link", root + "/home"}},
+		{"write of another file in the Pulumi home", nil, "x", []string{"write", sdir, "pulumi-home", "config.json"}},
+		{"Pulumi home outside a step directory", nil, "", []string{"mkdir", root, "pulumi-home"}},
+		{"check outside a step directory", nil, "", []string{"check", root, "profile"}},
+		{"check of the step directory", nil, "", []string{"check", sdir, "."}},
+		{"check of a file name that a write refuses", nil, "", []string{"check", sdir, "profile", "../profile/ok"}},
+		{"check of a missing directory", nil, "", []string{"check", sdir, "pulumi-home"}},
+		{"check with no directory", nil, "", []string{"check", sdir}},
+		{"plugins outside a step directory", nil, "", []string{"plugins", root, root + "/home"}},
+		{"plugins of a directory that is not the home", nil, "", []string{"plugins", sdir, root}},
+		{"plugins of an unclean home", nil, "", []string{"plugins", sdir, root + "/x/../home"}},
 		{"remove of a name outside the allowlist", nil, "", []string{"remove", root, "etc"}},
 	}
 
@@ -287,6 +306,133 @@ func TestStepChildWrite(t *testing.T) {
 	}
 }
 
+// TestStepChildWriteConfig checks the write of the OpenTofu configuration in
+// the directory of the step, and that a write never goes through a link there.
+func TestStepChildWriteConfig(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+	sdir := filepath.Join(root, "s-0")
+	path := filepath.Join(sdir, "tofu.tfrc")
+
+	if r := call(new(fake), nil, "text", "write", sdir, ".", "tofu.tfrc"); r.code != 0 {
+		t.Fatalf("write exit %d: %s", r.code, r.stderr)
+	}
+
+	if info, err := os.Lstat(path); err != nil || info.Mode() != 0o600 {
+		t.Fatalf("tofu.tfrc = %v, %v, want a regular file with mode 0600", info, err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	target := filepath.Join(outsideOf(root), "tofu.tfrc")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if code := exitCode(new(fake), "text", "write", sdir, ".", "tofu.tfrc"); code != 1 {
+		t.Fatalf("a write at a link exit %d, want 1", code)
+	}
+
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the target of the link = %v, want no file", err)
+	}
+}
+
+// TestStepChildWriteChecksTheOwner checks that a write in the step directory of
+// another user than the child is refused before it makes a file.
+//
+// Removal test: remove the check of the owner from openOwned.
+func TestStepChildWriteChecksTheOwner(t *testing.T) {
+	t.Parallel()
+
+	sdir := filepath.Join(tree(t), "s-0")
+	sys := new(fake).system()
+	sys.Euid = func() int { return os.Geteuid() + 1 }
+
+	var errOut bytes.Buffer
+
+	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
+		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
+	})
+	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrOwner.Error()) {
+		t.Fatalf("exit %d, %q, want 1 and ErrOwner", code, errOut.String())
+	}
+
+	if info, err := os.Lstat(filepath.Join(sdir, "tofu.tfrc")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused file = %v, %v, want no file", info, err)
+	}
+}
+
+// TestStepChildWriteChecksTheNewFile checks that a write puts no content in a new
+// file of another user.
+//
+// Removal test: remove the call of checkNewFile from doWrite.
+func TestStepChildWriteChecksTheNewFile(t *testing.T) {
+	t.Parallel()
+
+	sdir := filepath.Join(tree(t), "s-0")
+	path := filepath.Join(sdir, "tofu.tfrc")
+
+	// The check of the directory passes. The user changes when the file exists.
+	sys := new(fake).system()
+	sys.Euid = func() int {
+		if _, err := os.Lstat(path); err == nil {
+			return os.Geteuid() + 1
+		}
+
+		return os.Geteuid()
+	}
+
+	var errOut bytes.Buffer
+
+	code := stepchild.Main([]string{"write", sdir, ".", "tofu.tfrc"}, &errOut, &stepchild.IO{
+		Stdin: strings.NewReader("secret"), Stdout: &bytes.Buffer{}, Environ: nil, Sys: sys,
+	})
+	if code != 1 || !strings.Contains(errOut.String(), stepchild.ErrFile.Error()) {
+		t.Fatalf("exit %d, %q, want 1 and ErrFile", code, errOut.String())
+	}
+
+	if info, err := os.Lstat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("the refused file = %v, %v, want no content", info, err)
+	}
+}
+
+// TestStepChildRefusesALinkedStepDirectory checks that a check and a link of the
+// plugins refuse a step directory that a step moved and replaced with a link.
+//
+// Removal test: open the directory with openRoot in doCheck, or the step
+// directory in LinkPluginCache.
+func TestStepChildRefusesALinkedStepDirectory(t *testing.T) {
+	t.Parallel()
+
+	root := pulumiTree(t)
+	sdir, home := filepath.Join(root, "s-0"), filepath.Join(root, "home")
+	moved := filepath.Join(root, "moved")
+
+	if r := call(new(fake), nil, "", "check", sdir, "pulumi-home"); r.code != 0 {
+		t.Fatalf("check before the move = %d %s, want 0", r.code, r.stderr)
+	}
+
+	if err := errors.Join(os.Rename(sdir, moved), os.Symlink(moved, sdir)); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+
+	if r := call(new(fake), nil, "", "check", sdir, "pulumi-home"); r.code != 1 {
+		t.Errorf("check = %d, want 1", r.code)
+	}
+
+	if r := call(new(fake), nil, "", "plugins", sdir, home); r.code != 1 {
+		t.Errorf("plugins = %d, want 1", r.code)
+	}
+
+	if _, err := os.Lstat(filepath.Join(moved, "pulumi-home", "plugins")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the link in the moved directory = %v, want none", err)
+	}
+}
+
 // TestStepChildRemoveReadGroup checks the other operations.
 func TestStepChildRemoveReadGroup(t *testing.T) {
 	t.Parallel()
@@ -303,6 +449,11 @@ func TestStepChildRemoveReadGroup(t *testing.T) {
 
 	if _, err := os.Lstat(filepath.Join(root, "s-0")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("s-0 after the remove = %v, want it gone", err)
+	}
+
+	// The launcher asks only for a directory that it made.
+	if r := call(new(fake), nil, "", "remove", root, "s-0"); r.code != 1 {
+		t.Fatalf("remove of a missing directory exit %d, want 1", r.code)
 	}
 
 	f := new(fake)

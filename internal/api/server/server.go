@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
+	apiroute "opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -60,7 +61,11 @@ const bearerScheme = "Bearer "
 type Config struct {
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
-	Logger        *slog.Logger
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate apiroute.AddressChecker
+	Logger      *slog.Logger
 	// Namespaces creates namespaces whose primary installation is the installation of the server.
 	Namespaces *namespace.Service
 	// Backups runs installation backups against the configured target. Nil
@@ -223,9 +228,10 @@ type Config struct {
 	// is created. A nil value makes a create with a
 	// lock fail at use.
 	LockRecorder LockRecorder
-	// NamespaceRecorder creates a namespace and its lock entry in one
-	// transaction. A nil value makes a create with a
-	// lock and no access service fail at use.
+	// NamespaceRecorder creates a namespace with its lock entry, and changes
+	// the override switches of a namespace with their entry, each in one
+	// transaction. A nil value makes a create with a lock and no access
+	// service fail at use, and each change of the switches too.
 	NamespaceRecorder audit.NamespaceRecorder
 }
 
@@ -265,9 +271,11 @@ type JournalReporter interface {
 
 // Handler serves the installation API under /api/server/.
 type Handler struct {
-	authn       identity.Authenticator
-	authz       identity.Authorizer
-	guard       *denials.Recorder
+	authn identity.Authenticator
+	authz identity.Authorizer
+	guard *denials.Recorder
+	// addresses checks the client address before a resolver reads the target.
+	addresses   apiroute.AddressChecker
 	logger      *slog.Logger
 	namespaces  *namespace.Service
 	backups     *backup.Service
@@ -382,6 +390,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		authn:            cfg.Authenticator,
 		authz:            cfg.Authorizer,
 		guard:            guard,
+		addresses:        cfg.AddressGate,
 		logger:           cfg.Logger,
 		namespaces:       cfg.Namespaces,
 		backups:          cfg.Backups,
@@ -546,25 +555,9 @@ type notFoundWriter struct {
 	notFound bool
 }
 
-// FlushError sends the data written so far to the client, so a stream reaches it
-// before the handler ends. It does not expose the other optional methods of
-// the writer below, such as Hijack.
-func (c *notFoundWriter) FlushError() error {
-	if err := http.NewResponseController(c.ResponseWriter).Flush(); err != nil {
-		return fmt.Errorf("flush: %w", err)
-	}
-
-	return nil
-}
-
-// SetWriteDeadline limits the time of the next writes of a stream.
-func (c *notFoundWriter) SetWriteDeadline(t time.Time) error {
-	if err := http.NewResponseController(c.ResponseWriter).SetWriteDeadline(t); err != nil {
-		return fmt.Errorf("set write deadline: %w", err)
-	}
-
-	return nil
-}
+// Unwrap returns the writer below, so that http.ResponseController reaches
+// its flush and its deadlines.
+func (c *notFoundWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // WriteHeader swallows a 404 without the JSON media type and records it.
 // Every other status passes through.
@@ -689,7 +682,10 @@ func problemFor(err error) (problem.Problem, bool) {
 		// The catalog checks the code and the arguments. When it refuses, the
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
-		return problem.New(coded.status, coded.code, coded.message, coded.args...), true
+		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.NoSignIn = errors.Is(err, errNoFactorStep)
+
+		return p, true
 	}
 
 	f := classify(err)
@@ -812,7 +808,7 @@ func classify(err error) failure {
 func classifyRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):

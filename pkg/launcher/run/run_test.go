@@ -2,6 +2,7 @@ package run_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -504,31 +505,155 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 	}
 }
 
-// TestARunWithNoStepUserIgnoresTheCapabilities is the proof that a launcher with
-// no step user behaves as before: the capability rule does not check it, so a
-// launcher with its default capabilities and without no_new_privs still runs
-// its steps as the launcher user, with no field of the step end that a server
-// without a step user would not know.
+// errFailedRead is the error of a failed read of the capability sets.
+var errFailedRead = errors.New("the capability read failed in the test")
+
+// TestARunWithNoStepUserRefusesACapability gives a launcher with no step user
+// each set that the rule refuses, as if the drop had left it. The run ends with
+// launcher.ExitSandbox before the session exchange, and no step starts.
 //
-// Removal test: apply the capability rule to a launcher with no step user, and
-// the run ends with launcher.ExitSandbox.
-func TestARunWithNoStepUserIgnoresTheCapabilities(t *testing.T) {
+// Removal test: skip the capability rule for a launcher with no step user, and
+// each row runs its step.
+func TestARunWithNoStepUserRefusesACapability(t *testing.T) {
+	t.Parallel()
+
+	// Capability 0 is CAP_CHOWN.
+	const chown = 1
+
+	cases := []struct {
+		name string
+		sets runner.CapabilitySets
+		err  error
+	}{
+		{"permitted", runner.CapabilitySets{Permitted: chown, Effective: 0, Ambient: 0, NoNewPrivs: true}, nil},
+		{"effective", runner.CapabilitySets{Permitted: 0, Effective: chown, Ambient: 0, NoNewPrivs: true}, nil},
+		{"ambient", runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: chown, NoNewPrivs: true}, nil},
+		{"no_new_privs", runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: false}, nil},
+		{
+			"failed read",
+			runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true},
+			errFailedRead,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("ok", "true"))
+			rc := config(t, f)
+			rc.Capabilities = func() (runner.CapabilitySets, error) { return tc.sets, tc.err }
+
+			wantExit(t, rc, launcher.ExitSandbox)
+
+			if len(f.begun) != 0 || f.finish != nil {
+				t.Fatalf("begun = %v, finish = %+v, want no step and no finish", f.begun, f.finish)
+			}
+		})
+	}
+}
+
+// TestARunOnAnOldGVisorNamesTheMissingLine gives the run the status text that an
+// old gVisor writes, as its source shows it. The run ends with
+// launcher.ExitSandbox and starts no step. Its message names the missing line and
+// gVisor.
+//
+// Removal test: return no error for a line that is not there, and the message is
+// another one: no_new_privs is not set.
+func TestARunOnAnOldGVisorNamesTheMissingLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		status = "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n" +
+			"CapBnd:\t0000000000000000\nSeccomp:\t0\n"
+		want = "the line CapAmb is missing. In a gVisor sandbox, the gVisor version may be too old"
+	)
+
+	f := newFake(step("ok", "true"))
+	rc := config(t, f)
+	rc.Capabilities = func() (runner.CapabilitySets, error) { return runner.ReadCapabilitySets(status) }
+
+	wantExit(t, rc, launcher.ExitSandbox)
+
+	if len(f.begun) != 0 || f.finish != nil {
+		t.Fatalf("begun = %v, finish = %+v, want no step and no finish", f.begun, f.finish)
+	}
+
+	if messages := rc.messages.String(); !strings.Contains(messages, want) {
+		t.Fatalf("messages = %s, want %q", messages, want)
+	}
+}
+
+// TestARunWithNoStepUserRefusesASecondRead gives a launcher with no step user
+// empty sets at the start check, and a capability or an error at the read after
+// it. The run ends with launcher.ExitSandbox, and no step starts.
+//
+// Removal test: skip the second read for a launcher with no step user, and each
+// row runs its step.
+func TestARunWithNoStepUserRefusesASecondRead(t *testing.T) {
+	t.Parallel()
+
+	empty := runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true}
+	// Capability 0 is CAP_CHOWN.
+	left := runner.CapabilitySets{Permitted: 1, Effective: 0, Ambient: 0, NoNewPrivs: true}
+
+	for _, tc := range []struct {
+		name string
+		sets runner.CapabilitySets
+		err  error
+	}{
+		{"a capability", left, nil},
+		{"a failed read", empty, errFailedRead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("ok", "true"))
+			rc := config(t, f)
+			reads := 0
+			rc.Capabilities = func() (runner.CapabilitySets, error) {
+				reads++
+				if reads == 1 {
+					return empty, nil
+				}
+
+				return tc.sets, tc.err
+			}
+
+			wantExit(t, rc, launcher.ExitSandbox)
+
+			if len(f.begun) != 0 || reads != 2 {
+				t.Fatalf("begun = %v after %d reads, want no step after 2 reads", f.begun, reads)
+			}
+		})
+	}
+}
+
+// TestARunWithNoStepUserSendsNoRunAs checks that the end of a step has no runAs
+// when the launcher has no step user.
+func TestARunWithNoStepUserSendsNoRunAs(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("ok", "true"))
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if end := f.ends["ok"]; len(end.RunAs) != 0 {
+		t.Fatalf("end of ok = %+v, want no runAs for a launcher with no step user", end)
+	}
+}
+
+// TestARunNeedsACapabilityReader checks that a launcher with no step user and no
+// reader of its capabilities is refused: the rule must run.
+func TestARunNeedsACapabilityReader(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(step("ok", "true"))
 	rc := config(t, f)
-	rc.Capabilities = func() (runner.CapabilitySets, error) {
-		return runner.CapabilitySets{Permitted: 1<<41 - 1, Effective: 1<<41 - 1, Ambient: 0, NoNewPrivs: false}, nil
-	}
+	rc.Capabilities = nil
 
-	wantExit(t, rc, launcher.ExitOK)
-
-	if f.finish == nil || !f.finish.Succeeded {
-		t.Fatalf("finish = %+v, want succeeded", f.finish)
-	}
-
-	if end := f.ends["ok"]; len(end.RunAs) != 0 {
-		t.Fatalf("end of ok = %+v, want no runAs for a launcher with no step user", end)
+	if code := run.Run(t.Context(), rc.Config); code == launcher.ExitOK || len(f.begun) != 0 {
+		t.Fatalf("exit %d, begun %v, want a refusal and no step", code, f.begun)
 	}
 }
 
@@ -641,7 +766,15 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 			return nil
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false})
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
+		)
 	}
 
 	wantExit(t, config(t, f), launcher.ExitOK)
@@ -671,7 +804,13 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 		return refusal(409, protocol.ErrorClaimLost)
 	}
 
-	wantExit(t, config(t, f), launcher.ExitClaimLost)
+	// The clock stands still, so the lease never ends: only the answer of the
+	// server can end the step before its timeout.
+	f.assignment.Steps[0].Timeout = protocol.FromStd(20 * time.Second)
+	cfg := config(t, f)
+	cfg.Clock = func() (time.Duration, error) { return 0, nil }
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
 	wantGone(t, childOf(t, f.log("wait")))
 
 	if f.finishes != 0 || len(f.ends) != 0 {
@@ -918,6 +1057,94 @@ func toolStep(script string) protocol.Step {
 	s.Role = string(job.RoleTool)
 
 	return s
+}
+
+// TestToolStepGetsTheOpenTofuConfiguration proves the files of a tool step: the
+// variable names the configuration in the directory of the step, only its user
+// reads it, the helper link starts the launcher, and the configuration is gone
+// for the next step. A hook step gets no variable.
+func TestToolStepGetsTheOpenTofuConfiguration(t *testing.T) {
+	t.Parallel()
+
+	first := toolStep(`grep -q '^credentials_helper "dustpan" {}$' "$TF_CLI_CONFIG_FILE" &&
+test "$(stat -c %a "$TF_CLI_CONFIG_FILE")" = 600 &&
+test -x "$HOME/.terraform.d/plugins/terraform-credentials-dustpan" &&
+echo "$TF_CLI_CONFIG_FILE" > "$HOME/path" && echo config-found`)
+	second := step("hook", "sh", "-c",
+		`test -s "$HOME/path" && test ! -e "$(cat "$HOME/path")" && echo "gone:${TF_CLI_CONFIG_FILE:-unset}"`)
+	f := newFake(first, second)
+	rc := config(t, f)
+
+	if code := run.Run(t.Context(), rc.Config); code != launcher.ExitOK {
+		t.Fatalf("Run() = %d, want ExitOK", code)
+	}
+
+	if got := f.log("tool"); !strings.Contains(got, "config-found") {
+		t.Errorf("log of the tool step = %q, want the configuration", got)
+	}
+
+	if got := f.log("hook"); !strings.Contains(got, "gone:unset") {
+		t.Errorf("log of the hook step = %q, want no configuration", got)
+	}
+}
+
+// TestToolStepGetsThePulumiHome proves the files of a tool step of a Pulumi
+// job: a Pulumi home with the credentials file and the shared plugin directory,
+// and the variables of the CLI. The token is masked in the log, and the home is
+// gone after the step.
+//
+// Removal test: remove the call of addPulumi from addToolFiles.
+func TestToolStepGetsThePulumiHome(t *testing.T) {
+	t.Parallel()
+
+	first := toolStep(`f="$PULUMI_HOME/credentials.json"
+test "$(stat -c %a "$f")" = 600 && test "$(stat -c %a "$PULUMI_HOME")" = 700 &&
+grep -q "\"current\":\"$PULUMI_BACKEND_URL\"" "$f" && echo x > "$PULUMI_HOME/plugins/kept" &&
+echo "$PULUMI_HOME" > "$HOME/path" && cat "$f" &&
+echo "store=$PULUMI_CREDENTIAL_STORE helper=$PULUMI_CREDENTIAL_HELPER tofu=${TF_CLI_CONFIG_FILE:-unset}"`)
+	second := step("hook", "sh", "-c", `test -s "$HOME/path" && test ! -e "$(cat "$HOME/path")" &&
+test -e "$HOME/.pulumi/plugins/kept" && echo "gone:${PULUMI_HOME:-unset}:${PULUMI_BACKEND_URL:-unset}"`)
+	f := newFake(first, second)
+	f.assignment.Tool = "pulumi"
+	rc := config(t, f)
+
+	if code := run.Run(t.Context(), rc.Config); code != launcher.ExitOK {
+		t.Fatalf("Run() = %d, want ExitOK; log %q", code, f.log("tool"))
+	}
+
+	got := f.log("tool")
+	if !strings.Contains(got, "store=plaintext helper=none tofu=unset") {
+		t.Errorf("log of the tool step = %q, want the variables of the CLI", got)
+	}
+
+	if strings.Contains(got, stubBearer()) || !strings.Contains(got, "[masked]") {
+		t.Error("the log of the tool step holds the job token, or no mask")
+	}
+
+	if hook := f.log("hook"); !strings.Contains(hook, "gone:unset:unset") {
+		t.Errorf("log of the hook step = %q, want no Pulumi home and the kept plugin", hook)
+	}
+}
+
+// TestToolStepRefusesAPlantedHelper proves that a hook step cannot put another
+// credentials helper in the way: the tool step after it does not start, and
+// its reason names the file.
+//
+// Removal test: remove the call of scanPlugins, and the tool step starts.
+func TestToolStepRefusesAPlantedHelper(t *testing.T) {
+	t.Parallel()
+
+	hook := step("hook", "sh", "-c", `mkdir -p "$HOME/.terraform.d/plugins" &&
+echo x > "$HOME/.terraform.d/plugins/terraform-credentials-dustpan_v9.9.9"`)
+	f := newFake(hook, toolStep("echo started"))
+	rc := config(t, f)
+
+	run.Run(t.Context(), rc.Config)
+
+	got := f.log("tool")
+	if strings.Contains(got, "started") || !strings.Contains(got, "terraform-credentials-dustpan_v9.9.9") {
+		t.Errorf("log of the tool step = %q, want no start and the name of the planted file", got)
+	}
 }
 
 // TestToolStepGetsTheHelperSocket proves the helper socket of a tool step: the

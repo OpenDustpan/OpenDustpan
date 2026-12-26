@@ -92,12 +92,26 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-An entry holds exactly one of `$value`, `$secret` and `$sealed`. A key that
+A key under `values` is never empty. A map in a list or in
+a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
+the base64 text with no tag. An entry holds exactly one of `$value`,
+`$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
-`$secret`. Comments and the order of keys stay, and the spacing can change.
+`$secret`. Each value and the order of keys stay. The spacing and the quotes can
+change, and a folded text (`>`) becomes a literal text (`|`). Comments stay, but
+one in an empty map or list, or beside a tag with no value, can go, and one in a
+nested list can move. The server refuses a text that it cannot write again with the
+same values, for example a `|+` text at the end of `values` with a comment after it.
+Write such a text in double quotes.
+
+A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
+reads `#b` as a comment, so the server refuses the save. Write a secret that holds
+` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. A
+line that starts with `#` is always a comment and stays in the stored text, so write a
+secret of more than one line in double quotes or after `|`.
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
@@ -249,6 +263,11 @@ import cannot change: the open answers 422. An expression reads `values`
 only: any other name answers 422. A profile with a provider block answers
 422, because no provider runs yet.
 
+A value that an expression computes from a secret is a secret too. The server
+finds the reads in the syntax of the expression. An index that is not a string
+literal, for example `values.db[values.key]`, counts as a read of all of
+`values.db`.
+
 An open needs `profile:open` only, with no fresh sign-in. A personal token
 opens with no recent sign-in. A job token answers 403. This differs from the
 reveal, which needs a console session with a recent sign-in. An open writes
@@ -257,7 +276,9 @@ profiles that it read, and never a value. A denial writes one entry with the
 outcome `denied`.
 
 An open reads at most 64 revisions, follows imports at most 16 levels deep,
-and answers at most 4 MiB. The server sets no limit on the number of live
+and answers at most 4 MiB. The values that its expressions compute have the
+same limit of 4 MiB in total. Each computed value also counts 24 bytes of
+overhead, so many small values reach the limit earlier. The server sets no limit on the number of live
 sessions of an owner.
 
 ## Read an open session
@@ -274,10 +295,18 @@ curl -s -H "Authorization: token $TOKEN" \
 `?path=region` reads one path. An unknown path answers 404. The answer has
 `Cache-Control: no-store`, because it can hold secrets.
 
-A read checks `profile:open` again. After the grant ends, the read answers
-403 and deletes the session. A read by another principal answers 404: it never
-shows that the session exists. A session that ended answers 404. A forged ID
-answers 404.
+A read checks `profile:open` again on the profile and on each profile that the
+open imported. After one of these grants ends, the read answers 403 and
+deletes the session. A new grant does not bring the session back. The audit
+entry of the delete has the reason `the server deletes the open session after
+a denied read`. If the delete fails, the
+reason is `the server could not delete the open session after a denied read`.
+The session then stays until it expires, and each read of it checks the grants
+again. If the session ended at the same time, the reason is `the open session
+ended before the denied read could delete it`.
+
+A read by another principal answers 404: it never shows that the session
+exists. A session that ended answers 404. A forged ID answers 404.
 
 ## Routing changes
 
@@ -291,8 +320,11 @@ well as `profile:write`. Without it, the answer is 403 with the error code
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts
-as a read of the whole tree. A create with a provider block is a routing
-change.
+as a read of the whole tree. An open computes the expressions from the first
+to the last, so another order of the expressions that a block or an export
+reads is a routing change too. Comments do not count. Quotes count only when
+they change the type of a value, for example `1` and `'1'`. A create with a
+provider block is a routing change.
 
 ## Tags
 
@@ -596,6 +628,7 @@ errors, `errorCode`.
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
 | 428 | A write with no `If-Match` |
+| 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 
 ## Backups and deletes
 
