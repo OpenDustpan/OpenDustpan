@@ -53,6 +53,7 @@ const (
 	portColPosition      = "position"
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
+	portColItem          = "item"
 	portColPrincipalID   = "principal_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
@@ -568,6 +569,25 @@ func portableSpec() []PortableTable {
 				{Name: "end_state", Kind: KindText},
 				{Name: portColReason, Kind: KindText},
 				{Name: portColEndedAtMs, Kind: KindTime},
+			},
+		},
+		{
+			Table:   "file_sets",
+			OrderBy: []string{portColNamespaceID, portColTool, portColUnitID, portColItem},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColTool, Kind: KindText},
+				{Name: portColUnitID, Kind: KindText},
+				{Name: portColItem, Kind: KindText},
+				{Name: "manifest", Kind: KindBytes},
+				{Name: "tar_size", Kind: KindInteger},
+				{Name: "item_key_id", Kind: KindText},
+				{Name: portColCreatedBy, Kind: KindText},
+				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: "tar_blob", Kind: KindText},
+				{Name: "stored_size", Kind: KindInteger},
+				{Name: "stored_md5", Kind: KindBytes},
+				{Name: "redacted_at_ms", Kind: KindTime},
 			},
 		},
 		{

@@ -143,6 +143,8 @@ func sweepDeleteEntry(object string) audit.Entry {
 type sweptUnit struct {
 	id     string
 	prefix string
+	// fileSets is the directory of the uploaded file sets of the unit.
+	fileSets string
 }
 
 // deleteUnits creates and deletes one stack and one workspace in acme, and
@@ -173,12 +175,19 @@ func (f sweepFixture) deleteUnits(t *testing.T) []sweptUnit {
 	}
 
 	units := []sweptUnit{
-		{id: st.ID.String(), prefix: "namespaces/" + ns.ID.String() + "/pulumi/" + st.ID.String() + "/"},
-		{id: ws.ID.String(), prefix: "namespaces/" + ns.ID.String() + "/tofu/" + ws.ID.String() + "/"},
+		{
+			id: st.ID.String(), prefix: "namespaces/" + ns.ID.String() + "/pulumi/" + st.ID.String() + "/",
+			fileSets: "namespaces/" + ns.ID.String() + "/file-sets/pulumi/" + st.ID.String() + "/",
+		},
+		{
+			id: ws.ID.String(), prefix: "namespaces/" + ns.ID.String() + "/tofu/" + ws.ID.String() + "/",
+			fileSets: "namespaces/" + ns.ID.String() + "/file-sets/opentofu/" + ws.ID.String() + "/",
+		},
 	}
 
 	for _, u := range units {
 		f.putBlob(ctx, t, u.prefix+"first")
+		f.putBlob(ctx, t, u.fileSets+"first")
 	}
 
 	if err := f.svc.stacks.Delete(ctx, ref, sweepDeleteEntry("pulumi:acme/web/prod")); err != nil {
@@ -251,6 +260,7 @@ func TestRetentionSweepRemovesALateBlob(t *testing.T) {
 	// blob now, and its SQL commit fails.
 	for _, u := range units {
 		f.putBlob(t.Context(), t, u.prefix+"late")
+		f.putBlob(t.Context(), t, u.fileSets+"late")
 	}
 
 	f.clock.advance(inventory.BlobPurgeGrace - time.Hour)
@@ -304,13 +314,16 @@ func (f sweepFixture) checkSweep(t *testing.T, when string, want sweepCounts) {
 	}
 }
 
-// checkBlobs checks that each unit has want blobs under its prefix.
+// checkBlobs checks that each unit has want blobs under its prefix, and want
+// blobs of its file sets.
 func (f sweepFixture) checkBlobs(t *testing.T, units []sweptUnit, want int, when string) {
 	t.Helper()
 
 	for _, u := range units {
-		if n := f.blobCount(t, u.prefix); n != want {
-			t.Fatalf("blobs of %s %s = %d, want %d", u.id, when, n, want)
+		for _, dir := range []string{u.prefix, u.fileSets} {
+			if n := f.blobCount(t, dir); n != want {
+				t.Fatalf("blobs of %s in %s %s = %d, want %d", u.id, dir, when, n, want)
+			}
 		}
 	}
 }

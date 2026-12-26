@@ -20,12 +20,15 @@ import (
 	"regexp"
 	"slices"
 
+	"opendustpan.org/opendustpan/internal/filesets"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // ErrRow reports a row that names a blob in a way that no server writes: an ID
@@ -64,6 +67,20 @@ type PlanRow struct {
 	JobID       string
 	ID          string
 	Body        string
+	Shredded    bool
+}
+
+// FileSetRow is one row of the table of file sets, with the item key of the file
+// set. Attempt is empty when the tar file is not stored yet.
+type FileSetRow struct {
+	NamespaceID string
+	Tool        string
+	UnitID      string
+	Item        string
+	Attempt     string
+	StoredSize  int64
+	StoredMD5   []byte
+	Redacted    bool
 	Shredded    bool
 }
 
@@ -226,6 +243,41 @@ func (c *Collector) Plan(row PlanRow) error {
 
 		c.add(key, part.StoredSize, sum[:])
 	}
+
+	return nil
+}
+
+// FileSet adds the sealed tar file of a file set. A file set with no tar file
+// yet, a redacted one and one of a shredded key have no blob to copy.
+func (c *Collector) FileSet(row FileSetRow) error {
+	if row.Shredded || row.Redacted || row.Attempt == "" {
+		return nil
+	}
+
+	ref, err := filesets.RefOf(history.ItemRef{
+		// The name of the namespace is not a part of the key: only its ID is.
+		Unit: history.Unit{Namespace: "any", Tool: row.Tool, ID: row.UnitID},
+		Kind: secret.ItemKindFileSet, Item: row.Item,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: file set %q: %w", ErrRow, row.Item, err)
+	}
+
+	rel, err := filesets.BlobKey(ref, row.Attempt)
+	if err != nil {
+		return fmt.Errorf("%w: file set %q: %w", ErrRow, row.Item, err)
+	}
+
+	if !idRE.MatchString(row.NamespaceID) {
+		return fmt.Errorf("%w: file set %q", ErrRow, row.Item)
+	}
+
+	key, err := scopedKey(row.NamespaceID, rel.String())
+	if err != nil {
+		return err
+	}
+
+	c.add(key, row.StoredSize, row.StoredMD5)
 
 	return nil
 }

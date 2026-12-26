@@ -519,7 +519,7 @@ func (s *Store) purgeUnit(
 
 		e.Changes = append(e.Changes, removed...)
 
-		if err := deleteUnitLinks(ctx, q, fence.Namespace, u.id); err != nil {
+		if err := deleteUnitLinks(ctx, q, fence.Namespace, u); err != nil {
 			return err
 		}
 
@@ -594,32 +594,32 @@ func insertBlobPurge(ctx context.Context, q *db.Queries, ns namespace.Name, u pu
 	return nil
 }
 
-// deleteUnitLinks deletes the rows that other features keep for the unit unitID
-// of the namespace ns: its collection membership, its manual locks and its
-// latest drift result, and its unit settings.
-func deleteUnitLinks(ctx context.Context, q *db.Queries, ns namespace.Name, unitID string) error {
-	if err := q.DeleteCollectionMembersOfUnit(ctx, unitID); err != nil {
+// deleteUnitLinks deletes the rows that other features keep for the unit u
+// of the namespace ns: its collection membership, its manual locks, its latest
+// drift result, its unit settings and its uploaded file sets.
+func deleteUnitLinks(ctx context.Context, q *db.Queries, ns namespace.Name, u purgedUnit) error {
+	if err := q.DeleteCollectionMembersOfUnit(ctx, u.id); err != nil {
 		return fmt.Errorf("delete collection membership: %w", err)
 	}
 
 	err := q.DeleteManualLocksOfObject(ctx, db.DeleteManualLocksOfObjectParams{
-		Kind: string(manuallock.KindUnit), ObjectID: unitID,
+		Kind: string(manuallock.KindUnit), ObjectID: u.id,
 	})
 	if err != nil {
 		return fmt.Errorf("delete manual lock: %w", err)
 	}
 
-	err = q.DeleteDriftResult(ctx, db.DeleteDriftResultParams{UnitID: unitID, Namespace: ns.String()})
+	err = q.DeleteDriftResult(ctx, db.DeleteDriftResultParams{UnitID: u.id, Namespace: ns.String()})
 	if err != nil {
 		return fmt.Errorf("delete drift result: %w", err)
 	}
 
-	err = q.DeleteUnitSettingsOfUnit(ctx, db.DeleteUnitSettingsOfUnitParams{UnitID: unitID, Namespace: ns.String()})
+	err = q.DeleteUnitSettingsOfUnit(ctx, db.DeleteUnitSettingsOfUnitParams{UnitID: u.id, Namespace: ns.String()})
 	if err != nil {
 		return fmt.Errorf("delete unit settings: %w", err)
 	}
 
-	return nil
+	return deleteFileSets(ctx, q, ns, u)
 }
 
 // maxBlobPurgeList bounds one list of blob purges.

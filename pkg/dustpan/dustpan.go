@@ -3526,7 +3526,10 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 	// with the at value fails.
 	history := historyOf(cfg.inventoryReader)
 
-	stacks, workspaces := unitLifecycles(svc, cfg)
+	lifecycles, err := lifecyclesByTool(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	// The move check is the escalation check of the access service. A store
 	// with no roles and grants gives no checker, so a move is refused there.
@@ -3559,10 +3562,7 @@ func newInventoryHandler(svc services, cfg *settings, onFailure func()) (http.Ha
 		Units:         cfg.inventoryReader,
 		Deleted:       deleted,
 		History:       history,
-		Lifecycles: map[string]inventory.Lifecycle{
-			pulumiTool:   stacks,
-			opentofuTool: workspaces,
-		},
+		Lifecycles:    lifecycles,
 		ReadScope:     newDeletedReadScope(cfg.authorizer, svc.collections),
 		Collections:   svc.collections,
 		Placements:    svc.placements,
@@ -3597,13 +3597,28 @@ func historyOf(r inventory.Reader) inventory.HistoryReader { //nolint:ireturn //
 	return nil
 }
 
+// lifecyclesByTool returns unitLifecycles by the name of the tool.
+func lifecyclesByTool(svc services, cfg *settings) (map[string]inventory.Lifecycle, error) {
+	stacks, workspaces, err := unitLifecycles(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]inventory.Lifecycle{pulumiTool: stacks, opentofuTool: workspaces}, nil
+}
+
 // unitLifecycles returns the restore and purge of each tool. The
 // inventory API and the retention sweep share them.
-func unitLifecycles(svc services, cfg *settings) (pulumiLifecycle, opentofuLifecycle) {
+func unitLifecycles(svc services, cfg *settings) (pulumiLifecycle, opentofuLifecycle, error) {
 	blobs := blobPurger{logger: cfg.logger}
 
-	return pulumiLifecycle{stacks: svc.stacks, updates: svc.updates, blobs: blobs},
-		opentofuLifecycle{workspaces: svc.workspaces, blobs: blobs}
+	fileSets, err := newFileSetPurger(cfg)
+	if err != nil {
+		return pulumiLifecycle{}, opentofuLifecycle{}, err
+	}
+
+	return pulumiLifecycle{stacks: svc.stacks, updates: svc.updates, fileSets: fileSets, blobs: blobs},
+		opentofuLifecycle{workspaces: svc.workspaces, fileSets: fileSets, blobs: blobs}, nil
 }
 
 // installationDeps carries the services of the installation API.

@@ -16,7 +16,7 @@ func pgCopyItemKeyTables() []pgCopyTable {
 		{
 			table: "item_keys",
 			columns: []string{
-				"id", pgColNamespaceID, pgColScopeID, pgColKind, "item", pgColWrapperID, pgColCreatedAtMs,
+				"id", pgColNamespaceID, pgColScopeID, pgColKind, pgColItem, pgColWrapperID, pgColCreatedAtMs,
 				"shredded_at_ms", "blob_version", "blob_size", "blob_md5", "blob_attempt",
 			},
 			orderBy: []string{"id"},
@@ -32,6 +32,10 @@ func checkStagedOwnedRows(ctx context.Context, pool pgQuerier, staging string) e
 	}
 
 	if err := checkStagedItemKeys(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	if err := checkStagedFileSets(ctx, pool, staging); err != nil {
 		return err
 	}
 

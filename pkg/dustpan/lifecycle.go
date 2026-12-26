@@ -8,6 +8,7 @@ import (
 	"time"
 
 	inventoryapi "opendustpan.org/opendustpan/internal/api/inventory"
+	"opendustpan.org/opendustpan/internal/filesets"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -69,11 +70,13 @@ func (b blobPurger) deleteBlobs(
 type pulumiLifecycle struct {
 	stacks  *stack.Service
 	updates *stack.Updates
-	blobs   blobPurger
+	// fileSets deletes the uploaded file sets of a purged stack.
+	fileSets *filesets.Purger
+	blobs    blobPurger
 }
 
 var _ inventory.Lifecycle = pulumiLifecycle{
-	stacks: nil, updates: nil, blobs: blobPurger{logger: nil},
+	stacks: nil, updates: nil, fileSets: nil, blobs: blobPurger{logger: nil},
 }
 
 // Restore implements inventory.Lifecycle. name is the stack name: the stack
@@ -132,7 +135,7 @@ func (l pulumiLifecycle) purgeUnit(
 	}
 
 	l.blobs.deleteBlobs(ctx, pulumiTool, unitID, func(c context.Context) error {
-		return l.updates.DeleteStackBlobs(c, nsID, id)
+		return l.DeletePurgedBlobs(c, nsID, unitID)
 	})
 
 	return nil
@@ -141,10 +144,12 @@ func (l pulumiLifecycle) purgeUnit(
 // opentofuLifecycle implements inventory.Lifecycle for OpenTofu workspaces.
 type opentofuLifecycle struct {
 	workspaces *workspace.Service
-	blobs      blobPurger
+	// fileSets deletes the uploaded file sets of a purged workspace.
+	fileSets *filesets.Purger
+	blobs    blobPurger
 }
 
-var _ inventory.Lifecycle = opentofuLifecycle{workspaces: nil, blobs: blobPurger{logger: nil}}
+var _ inventory.Lifecycle = opentofuLifecycle{workspaces: nil, fileSets: nil, blobs: blobPurger{logger: nil}}
 
 // Restore implements inventory.Lifecycle.
 func (l opentofuLifecycle) Restore(
@@ -201,7 +206,7 @@ func (l opentofuLifecycle) purgeUnit(
 	}
 
 	l.blobs.deleteBlobs(ctx, opentofuTool, unitID, func(c context.Context) error {
-		return l.workspaces.DeletePurgedBlobs(c, nsID, id)
+		return l.DeletePurgedBlobs(c, nsID, unitID)
 	})
 
 	return nil

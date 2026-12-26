@@ -221,6 +221,7 @@ var Tables = []string{
 	portTableStateVersions,
 	"configuration_versions",
 	"remote_runs",
+	"file_sets",
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,

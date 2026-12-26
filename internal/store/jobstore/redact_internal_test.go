@@ -62,8 +62,8 @@ func (redactedKeyRefKeys) GetNamespace(context.Context, namespace.Name) (namespa
 func TestRedactedKeyRefRefusesAKeyOfAnotherNamespace(t *testing.T) {
 	t.Parallel()
 
-	in := &redactInput{
-		r: history.Redaction{
+	in := &RedactInput{
+		Redaction: history.Redaction{
 			At: time.Unix(0, 0).UTC(),
 			Item: history.ItemRef{
 				Unit: history.Unit{Namespace: "other-ns", Tool: "opentofu", ID: "unt-1"},
@@ -73,7 +73,7 @@ func TestRedactedKeyRefRefusesAKeyOfAnotherNamespace(t *testing.T) {
 			Reason: "a token in the log", Cause: history.CauseRequest, ItemKey: "itk-scope",
 			AuditHash: "", Blobs: nil, Targets: nil,
 		},
-		e: audit.Entry{
+		Entry: audit.Entry{
 			At: time.Unix(0, 0).UTC(), Namespace: "acme", Subject: "ana", IDPSubject: "", TokenID: "tok-1",
 			Action: "unit:redact", Object: "opentofu:acme/unt-1", Version: "jlv-old", ValuePath: "",
 			ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1", UserAgent: "scope-test",
@@ -81,8 +81,8 @@ func TestRedactedKeyRefRefusesAKeyOfAnotherNamespace(t *testing.T) {
 			ObjectID: "unt-1", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 1, PrincipalKind: "",
 			JobID: "", Reason: "a token in the log", Origin: nil,
 		},
-		f:       namespace.Fence{Namespace: "acme", FailoverVersion: 1},
-		targets: nil,
+		Fence:   namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+		Targets: nil,
 	}
 
 	tx := redactedKeyRefTx{
@@ -90,7 +90,7 @@ func TestRedactedKeyRefRefusesAKeyOfAnotherNamespace(t *testing.T) {
 		redactedKeyProvider[secret.ItemKeyTx]{keys: redactedKeyRefKeys{}},
 	}
 
-	_, err := redactedKeyRef(t.Context(), tx, in, &redactTarget{rule: nil, mark: nil, what: "log version", itemKey: ""})
+	_, err := redactedKeyRef(t.Context(), tx, in, &RedactTarget{Rule: nil, Mark: nil, What: "log version", ItemKey: ""})
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("redactedKeyRef = %v, want ErrFenced", err)
 	}

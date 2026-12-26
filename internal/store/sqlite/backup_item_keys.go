@@ -41,6 +41,10 @@ func checkStagedOwnedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time
 		return err
 	}
 
+	if err := checkStagedFileSets(ctx, conn); err != nil {
+		return err
+	}
+
 	return checkStagedJobArtifacts(ctx, conn)
 }
 

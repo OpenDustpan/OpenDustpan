@@ -97,12 +97,14 @@ const (
 	ItemKindPlan ItemKind = "plan"
 	// ItemKindJobLog is one version of a job log, with all its chunks.
 	ItemKindJobLog ItemKind = "job-log"
+	// ItemKindFileSet is the tar file of one uploaded file set.
+	ItemKindFileSet ItemKind = "file-set"
 )
 
 // Valid reports whether k is one of the item kinds.
 func (k ItemKind) Valid() bool {
 	switch k {
-	case ItemKindState, ItemKindPlan, ItemKindJobLog:
+	case ItemKindState, ItemKindPlan, ItemKindJobLog, ItemKindFileSet:
 		return true
 	default:
 		return false

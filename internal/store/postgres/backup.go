@@ -38,6 +38,7 @@ const pgMD5Len = 16
 const (
 	pgColArrival     = "arrival"
 	pgColUnitID      = "unit_id"
+	pgColItem        = "item"
 	pgColSecret      = "secret"
 	pgColNameKey     = "name_key"
 	pgColCreatedAtMs = "created_at_ms"
@@ -2685,6 +2686,15 @@ func pgCopyRemoteRunTables() []pgCopyTable {
 				"end_state", pgColReason, pgColEndedAtMs,
 			},
 			orderBy: []string{"id"},
+		},
+		{
+			table: "file_sets",
+			columns: []string{
+				pgColNamespaceID, pgColTool, pgColUnitID, pgColItem, "manifest", "tar_size",
+				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
+				"redacted_at_ms",
+			},
+			orderBy: []string{pgColNamespaceID, pgColTool, pgColUnitID, pgColItem},
 		},
 	}
 }
