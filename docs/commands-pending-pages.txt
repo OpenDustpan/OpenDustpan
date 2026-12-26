@@ -61,6 +61,7 @@ docs/guides/runner-step-user.md
 docs/guides/runners.md
 docs/guides/s3-blobs.md
 docs/guides/saved-views.md
+docs/guides/schedule-triggers.md
 docs/guides/session-keys.md
 docs/guides/settings.md
 docs/guides/several-instances.md

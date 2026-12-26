@@ -397,18 +397,29 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 }
 
 // parseForSave parses the text of a create or a save of a profile of ns, and
-// checks the rules that need the namespace.
+// checks the rules that hold for a new text only. A stored text can break them, and
+// a read or an open of it must still work.
 func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
 	doc, err := ParseDocument(text)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := doc.checkUnitOutputs(ns); err != nil {
+	if err := doc.checkNewText(ns); err != nil {
 		return nil, err
 	}
 
 	return doc, nil
+}
+
+// checkNewText checks the rules for each text that becomes a new revision of a
+// profile of ns: a create, a save and a rollback.
+func (d *Document) checkNewText(ns namespace.Name) error {
+	if err := d.checkUnitOutputs(ns); err != nil {
+		return err
+	}
+
+	return d.refuseBlockNeverStore()
 }
 
 // Save adds a revision on top of the revision that the caller read.

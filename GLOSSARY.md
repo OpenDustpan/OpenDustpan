@@ -732,7 +732,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. Access management on the installation includes a grant on the installation of an action that manages access, principals, tokens or trust rules in a namespace. They also include the operator family and the configuration of the identity provider and SCIM. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -1036,8 +1036,16 @@ _Copy says_: "housekeeping principal".
 A trigger of the kind `follows`. It names a source unit. After the source applies, a plan of the unit of the trigger starts. A unit of one tool can follow a unit of another tool. The server refuses a cycle of follows triggers when a person saves one. A follows trigger is a declared dependency edge (ADR 153).
 _Avoid_: Downstream run, chained run, pipeline, dependency (an edge that a read of outputs makes is a dependency, ADR 153)
 
-**Delivery (of a follows trigger)**:
-The planned record for one follows trigger and one final state version of its source unit. The design calls for one pending delivery per enabled follows trigger when an OpenTofu state version becomes final. Each retry uses the same delivery. The server currently refuses automatic starts for follows triggers.
+**Slot (of a schedule trigger)**:
+One UTC time that matches the frequency of a schedule trigger. The slot tells when a plan is due. The job can start later or never start. In the planned design, if the server misses several slots, it considers only the latest due slot.
+_Avoid_: Tick, job start time, period
+
+**Pause (of a schedule trigger)**:
+In the planned design, a pause stops new slot claims. It leaves the enabled setting unchanged. A person can still fire the trigger by hand as the caller. The design calls for a pause after 5 refused slots in a row. Each refused slot counts once. An outage or a full job limit leaves the count unchanged. The outcome `started` resets the count. An invalid trigger row or a cursor outside the schedule can also cause a pause. A save keeps the pause. When a person resumes the trigger, the server clears the count and skips the slots missed during the pause.
+_Avoid_: Disable, delete, retry delay
+
+**Delivery (of a follows or schedule trigger)**:
+The planned record of one trigger and the event that makes a plan due. When an OpenTofu state version becomes final, the design calls for one pending delivery per enabled follows trigger on that source unit. For a schedule trigger, the design calls for one pending delivery per claimed slot. Each retry uses the same delivery. The server currently refuses automatic starts for both kinds.
 _Avoid_: Attempt, retry, job
 
 **Outcome of a delivery**:
