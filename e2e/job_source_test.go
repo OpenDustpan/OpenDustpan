@@ -121,6 +121,7 @@ func newJobSourceWorld(t *testing.T, cli e2e.Install, store e2e.Store, bin strin
 	fake := e2e.NewGitHostFakeWithWorker(t)
 	env := e2e.NewEnvWithGitHostAndCLI(t.Context(), t, cli, store, fake)
 	poolID := realRunSetup(t, env)
+	createJobsWorkspace(t, env)
 
 	w := &jobSourceWorld{
 		env: env, fake: fake, repo: fake.Events().AddGitRepo(t, jobSourceRepo), connection: "", runner: nil,
