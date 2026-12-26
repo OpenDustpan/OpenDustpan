@@ -968,9 +968,16 @@ func classifyMaintenance(err error) (failure, bool) {
 }
 
 // classifyUncheckedRestore maps a leave that does not name the restore that
-// keeps maintenance mode, or that names one while none keeps it, to 409.
+// keeps maintenance mode, or that names one while none keeps it, to 409. No leave
+// ends the mode while the restore still checks its data, so the text then says
+// to wait.
 func classifyUncheckedRestore(err error) (failure, bool) {
+	unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err)
+
 	switch {
+	case ok && unchecked.Running:
+		return failCoded(http.StatusConflict, unchecked.Error(), errcode.MaintenanceRestoreUnchecked,
+			uncheckedArgs(err)...), true
 	case errors.Is(err, maintenance.ErrRestoreUnchecked):
 		return failCoded(http.StatusConflict, maintenance.ErrRestoreUnchecked.Error()+
 			": check the data, then name the restore to leave maintenance mode",

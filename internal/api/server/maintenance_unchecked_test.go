@@ -75,6 +75,24 @@ func plantUncheckedID(t *testing.T, path, id, text string) {
 	}
 }
 
+// runUnchecked makes the planted restore id a restore that still checks its live
+// data.
+func runUnchecked(t *testing.T, path, id string) {
+	t.Helper()
+
+	conn, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+
+	const query = `UPDATE restores SET state = 'applying', ended_at_ms = NULL, error = '' WHERE id = ?`
+
+	_, execErr := conn.ExecContext(t.Context(), query, id)
+	if err := errors.Join(execErr, conn.Close()); err != nil {
+		t.Fatalf("run the unchecked restore %s: %v", id, err)
+	}
+}
+
 // enterForUnchecked moves the installation of the stores and of the handler to
 // maintenance mode.
 func enterForUnchecked(t *testing.T, stores backupStores, handler testHandler) {
@@ -251,6 +269,8 @@ type leaveCase struct {
 	code, restore string
 	// denied and left are the counts of the audit entries.
 	denied, left int
+	// running reports that the planted restore still checks its live data.
+	running bool
 }
 
 // leaveCases returns each answer of a leave, with the hostile bodies.
@@ -266,29 +286,31 @@ func leaveCases() []leaveCase {
 	invalid := errcode.RequestBodyInvalid
 
 	return []leaveCase{
-		{"the restore that keeps the mode", keeper, naming(keeper), false, http.StatusOK, "", "", 0, 1},
-		{"an empty body", keeper, "", false, conflict, unchecked, keeper, 1, 0},
-		{"an empty object", keeper, "{}", false, conflict, unchecked, keeper, 1, 0},
-		{"another restore", keeper, naming(other), false, conflict, unchecked, keeper, 1, 0},
-		{"an empty body and no restore", "", "", false, http.StatusOK, "", "", 0, 0},
-		{"an empty object and no restore", "", "{}", false, http.StatusOK, "", "", 0, 0},
-		{"a restore that does not keep the mode", "", naming(other), false, conflict, none, "", 1, 0},
-		{"a restore in normal operation", "", naming(other), true, http.StatusOK, "", "", 0, 0},
-		{"an empty body in normal operation", "", "", true, http.StatusOK, "", "", 0, 0},
-		{"an empty ID", keeper, naming(""), false, bad, invalid, "", 0, 0},
-		{"an uppercase ID", keeper, naming("rst-AAAAAAAAAAAAAAAAAAAA"), false, bad, invalid, "", 0, 0},
-		{"a longer ID", keeper, naming(keeper + "a"), false, bad, invalid, "", 0, 0},
-		{"a line break", keeper, naming(keeper + "\\r\\n"), false, bad, invalid, "", 0, 0},
-		{"a path", keeper, naming("rst-../../../../etc/pass"), false, bad, invalid, "", 0, 0},
-		{"a number", keeper, `{"uncheckedRestore":1}`, false, bad, invalid, "", 0, 0},
-		{"an unknown field", keeper, `{"restore":"` + keeper + `"}`, false, bad, invalid, "", 0, 0},
+		{"the restore that keeps the mode", keeper, naming(keeper), false, http.StatusOK, "", "", 0, 1, false},
+		{"an empty body", keeper, "", false, conflict, unchecked, keeper, 1, 0, false},
+		{"an empty object", keeper, "{}", false, conflict, unchecked, keeper, 1, 0, false},
+		{"another restore", keeper, naming(other), false, conflict, unchecked, keeper, 1, 0, false},
+		{"the restore while it checks its data", keeper, naming(keeper), false, conflict, unchecked, keeper, 1, 0, true},
+		{"an empty body while a restore checks its data", keeper, "", false, conflict, unchecked, keeper, 1, 0, true},
+		{"an empty body and no restore", "", "", false, http.StatusOK, "", "", 0, 0, false},
+		{"an empty object and no restore", "", "{}", false, http.StatusOK, "", "", 0, 0, false},
+		{"a restore that does not keep the mode", "", naming(other), false, conflict, none, "", 1, 0, false},
+		{"a restore in normal operation", "", naming(other), true, http.StatusOK, "", "", 0, 0, false},
+		{"an empty body in normal operation", "", "", true, http.StatusOK, "", "", 0, 0, false},
+		{"an empty ID", keeper, naming(""), false, bad, invalid, "", 0, 0, false},
+		{"an uppercase ID", keeper, naming("rst-AAAAAAAAAAAAAAAAAAAA"), false, bad, invalid, "", 0, 0, false},
+		{"a longer ID", keeper, naming(keeper + "a"), false, bad, invalid, "", 0, 0, false},
+		{"a line break", keeper, naming(keeper + "\\r\\n"), false, bad, invalid, "", 0, 0, false},
+		{"a path", keeper, naming("rst-../../../../etc/pass"), false, bad, invalid, "", 0, 0, false},
+		{"a number", keeper, `{"uncheckedRestore":1}`, false, bad, invalid, "", 0, 0, false},
+		{"an unknown field", keeper, `{"restore":"` + keeper + `"}`, false, bad, invalid, "", 0, 0, false},
 		{
 			"a repeated field", keeper, `{"uncheckedRestore":"` + other + `","uncheckedRestore":"` + keeper + `"}`,
-			false, bad, invalid, "", 0, 0,
+			false, bad, invalid, "", 0, 0, false,
 		},
-		{"null", keeper, "null", false, bad, invalid, "", 0, 0},
+		{"null", keeper, "null", false, bad, invalid, "", 0, 0, false},
 		{
-			"a body over the limit", keeper, naming(keeper) + strings.Repeat(" ", 5<<10), false, bad, invalid, "", 0, 0,
+			"a body over the limit", keeper, naming(keeper) + strings.Repeat(" ", 5<<10), false, bad, invalid, "", 0, 0, false,
 		},
 	}
 }
@@ -309,6 +331,10 @@ func TestLeaveMaintenanceNeedsTheUncheckedRestore(t *testing.T) {
 
 			if tc.planted != "" {
 				plantUncheckedID(t, stores.path, tc.planted, uncheckedError)
+			}
+
+			if tc.running {
+				runUnchecked(t, stores.path, tc.planted)
 			}
 
 			if !tc.normal {
@@ -368,6 +394,17 @@ func mustLeaveAnswer(t *testing.T, body string, tc leaveCase) {
 
 	if doc.ErrorCode != tc.code || doc.ErrorArgs["restore"] != tc.restore {
 		t.Fatalf("POST leave answers %s, want the code %q and the restore %q", body, tc.code, tc.restore)
+	}
+
+	if tc.code != errcode.MaintenanceRestoreUnchecked {
+		return
+	}
+
+	// No leave ends the mode while the restore runs, so its text must not tell
+	// the caller to name the restore.
+	waits, names := strings.Contains(body, "wait for its end"), strings.Contains(body, "name the restore")
+	if waits != tc.running || names == tc.running {
+		t.Fatalf("POST leave answers %s, want the way out of a restore with running = %t", body, tc.running)
 	}
 }
 
