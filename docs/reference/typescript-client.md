@@ -30,8 +30,10 @@ const { body, etag } = await client.getProfile({ path: { namespace: "dev", profi
 ```
 
 Each method takes one argument. Its members are `path`, `query`, `body`,
-`ifMatch`, `idempotencyKey` and `signal`. A member is there only if the
-operation takes it. Each method returns the success status, the `ETag` header
+`ifMatch`, `createOnly`, `idempotencyKey` and `signal`. A member is there only
+if the operation takes it. `createOnly: true` sends `If-None-Match: *`: the call
+makes the object and never replaces one. The client refuses it together with
+`ifMatch`. Each method returns the success status, the `ETag` header
 and the validated body.
 
 An operation that takes `Idempotency-Key` gets a new random key from the
