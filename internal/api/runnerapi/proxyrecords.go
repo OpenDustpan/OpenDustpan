@@ -316,6 +316,9 @@ type recordsBody struct {
 // recordBody is protocol.ProxyRecord as the server reads it. The server ignores a field that
 // it does not know, so a misspelled field must not read as empty or as 0: a record with no
 // reason says that the request had no failure. A nil field is an absent one.
+//
+// A field that a later release adds must be optional here: a job proxy of an earlier
+// release does not send it, and the refusal of a batch is final.
 type recordBody struct {
 	ID        *int64     `json:"id"`
 	Part      *string    `json:"part"`
