@@ -98,7 +98,7 @@ func TestPutAccessLimitChecksTheGroupReach(t *testing.T) {
 				Engine: &fakeEngine{
 					Engine: nil, diags: nil, err: nil, membershipErr: nil, checks: nil, schema: nil,
 				},
-				LimitGroups: tc.reach(&caller, &text), Now: configNow,
+				LimitGroups: tc.reach(&caller, &text), Fresh: nil, Now: configNow,
 			})
 			if err != nil {
 				t.Fatalf("NewConfigService() = %v", err)

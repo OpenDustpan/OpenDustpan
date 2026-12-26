@@ -161,10 +161,25 @@ type Revision struct {
 	// names of the document at the save. The store keeps them as the
 	// referrer index (Store.Referrers).
 	Reads []ID
+	// Units holds the source of each key of each block that reads the outputs
+	// of units, in the order of the block and the key. A save resolves it from
+	// the text, and a rollback copies it: the text of a source never decides
+	// what an open reads. A purge of a source does not change it.
+	Units []UnitRead
 	// Retracted is set when a person retracted the revision: nobody opens
 	// it, imports it, rolls back to it or tags it. It is nil for a revision
 	// that is not retracted. A retraction never changes the document.
 	Retracted *Retraction
+}
+
+// UnitRead is one source of a block that reads the outputs of units.
+type UnitRead struct {
+	// Block is the name of the block, and Key is its key under with.units.
+	Block string
+	Key   string
+	// Unit carries the stable ID of the source. Its name is the name at the
+	// save. It is for people only, for example when the source is gone.
+	Unit identity.Object
 }
 
 // Referrer is a live profile whose newest revision imports a profile or

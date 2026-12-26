@@ -461,6 +461,7 @@ runner key cannot call them.
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
+| `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
 | `POST /session/finish` | `succeeded` and a reason | 204 |
@@ -483,8 +484,10 @@ SHA-256 of the handoff token in hex, and the new key signs the proof. A second
 exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
-and the git credential mode of the pool. It holds no secret. It has no source
-yet. The assignment of an apply phase right after a plan phase has `plan`: the
+and the git credential mode of the pool. It holds no secret. The assignment of a
+job that names a commit has `source`: the `commit`, the `objectFormat`, the
+`directory` of the code, and the `packSha256` and the `packSize` of the code. The
+last two are empty until the server has the code. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
 of each part. It also has `applyPath`, the path in the checkout where the steps of
 the apply phase read `plan-apply`. This is the path that the plan phase declared
@@ -681,6 +684,18 @@ and it deletes each part that the committed plan does not name. It deletes only
 blobs that are older than one hour, and it keeps the parts of a claim that is
 live.
 
+`GET /session/source` streams the code of the commit that the job names, as one
+git pack. The commit comes from the job of the session, never from the request,
+so a launcher cannot read the code of another job. The headers `Content-Length`,
+`Dustpan-Commit` and `Dustpan-Pack-SHA256` have the size, the commit and the hash
+that the server stored, so the launcher checks the bytes that it received. The
+stream ends after 10 minutes, and a session has at most two streams at the same
+time: one more gets `rate-limited`. While the server still gets the code from the Git
+host, the answer is `source-not-ready` with `Retry-After`. When the code never
+comes, the answer is `source-failed`, and `message` has the reason. A job that
+waited during a restore gets it too, because a backup has no code: start the job
+again. A job that names no commit, and a sweep, get `not-found`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
@@ -842,11 +857,55 @@ for the settings that the assignment carries.
 | --- | --- | --- |
 | `POST /proxy/session` | the proxy handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the proxy assignment |
 | `POST /proxy/session/upstream-credential` | none | the user name and the password of the upstream proxy |
+| `POST /proxy/session/records/{seq}` | a batch of the records of the job proxy | none (204) |
 
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
+
+The open of a proxy session also opens the proxy log of the claim. If the server
+cannot store that log, it opens no session.
+
+A batch of records has a number from 0 and the body `{"records": [...]}` with 1
+to 1,000 records and at most 1 MiB. A record has the fields `id`, `part`
+(`start`, `end` or `refused`), `time`, `operation`, `mode`, `method`, `host`,
+`path`, `rule`, `reason`, `status` and `bytes`. It has no query, no header and no
+body of the request. The path is complete, so a secret in a path, for example in
+the URL of a webhook, is in the record. All records of a batch have the operation
+of the job. A request has one `start` and one `end`, or one `refused`. If the job proxy sends a batch again with the same number
+and the same records, the server stores it once. The proxy log of one session has
+at most 50,000 batches and 256 MiB.
+
+After the last batch, the job proxy sends the body
+`{"records": [], "last": {"missing": 0}}` with the next number. `missing` is the
+number of records that it could not send. The server then takes no other batch of
+the session.
+
+The server takes the records and this end mark for at most 30 seconds after the
+end of the phase, and only from the proxy session of the claim that ended the
+phase. After that, the answer is 409 `claim-lost`. A batch with a request that
+started after the end of the phase gets 400 `request-after-end`. Send the records
+before that request again in a smaller batch with the same number.
+
+The server refuses a whole batch and stores none of its records. For each refused
+batch, it writes an audit entry with the action `runner.proxy-records.refused` in
+the namespace of the pool. The entry names the reason, the claim and the job, and
+never holds a value of the batch. For one runner, the audit log keeps the first
+refusal of each window and counts the others in the next entry.
+
+| Reason | Cause | Answer |
+| --- | --- | --- |
+| `batch-number` | the number is not from 0 to 49,999 in its shortest form | `invalid` |
+| `body-too-large` | the body has more than 1 MiB | `invalid` |
+| `body-decode` | the body is not valid JSON, has a field two times, or has a field name in another letter case | `invalid` |
+| `record-invalid` | the batch has no record or more than 1,000, or a field of a record is missing or not valid | `invalid` |
+| `log-cap` | the batch passes a limit of the proxy log | `invalid` |
+| `out-of-order` | the batch is not the next one | `invalid` |
+| `end-mark` | an end mark has records, has no empty list of records, or has no number of missing records | `invalid` |
+| `late` | the time after the end of the phase passed, or a request of the batch started after that end | `claim-lost` or `request-after-end` |
+| `hash-mismatch` | a stored batch with the same number has other records | `conflict` |
+| `log-refused` | the proxy log of the session does not take the batch, for example because it belongs to another session | `invalid` |
 
 A runner with the isolation `process` cannot keep proxy rules. The server reads the
 stored isolation of the runner on the handoff path, on the session path and on the
@@ -891,6 +950,8 @@ Each answer with a status of 400 or more has the body
 | `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
+| `source-not-ready` | 409 | The server still gets the code of the job. Wait for `Retry-After`. |
+| `source-failed` | 409 | The code of the job never comes. `message` has the reason, and no step starts. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
