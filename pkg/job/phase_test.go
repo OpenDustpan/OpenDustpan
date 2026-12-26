@@ -555,12 +555,9 @@ func TestCheckSuccessAsksForThePlanOfThePlanPhase(t *testing.T) {
 
 		for phase, kind := range kinds {
 			want := i == 0 && phase == 0
-			if err := job.CheckSuccess(
-				&j,
-				phase,
-				1,
-			); errors.Is(err, job.ErrUnprovenSuccess) != want ||
-				(err != nil) != want {
+
+			err := job.CheckSuccess(&j, phase, 1)
+			if errors.Is(err, job.ErrUnprovenSuccess) != want || (err != nil) != want {
 				t.Errorf("the %s step declares a plan: CheckSuccess of the phase %s = %v, want refused = %v",
 					declares, kind, err, want)
 			}
