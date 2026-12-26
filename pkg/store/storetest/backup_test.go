@@ -2305,7 +2305,7 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 		return maintenance.ErrInvalidState
 	}
 
-	setInstallation(s, state)
+	s.data.installation = state
 
 	return nil
 }
@@ -2318,26 +2318,16 @@ func (s *fakeBackupStore) LeaveMaintenance(context.Context) error {
 	switch {
 	case s.closed:
 		return errFakeClosed
-	case s.data.installation != maintenance.StateMaintenance:
-		return maintenance.ErrStateChanged
 	case s.chain.Pending:
 		return maintenance.ErrHeld
+	case s.data.installation != maintenance.StateMaintenance:
+		return maintenance.ErrStateChanged
 	}
 
 	s.data.installation = maintenance.StateNormal
 	s.chain.EnteredMaintenance = false
 
 	return nil
-}
-
-// setInstallation stores state in s. An enter clears the maintenance note of the audit
-// chain, which an earlier stay can leave. The caller holds the lock.
-func setInstallation(s *fakeBackupStore, state maintenance.State) {
-	if state == maintenance.StateMaintenance {
-		s.chain.EnteredMaintenance = false
-	}
-
-	s.data.installation = state
 }
 
 // ChainRecord answers the record of the audit chain, as audit.ChainStore does.
@@ -2394,7 +2384,9 @@ func (s *fakeBackupStore) SetStateIf(
 		return maintenance.ErrStateChanged
 	}
 
-	setInstallation(s, next)
+	// Each change of the state ends the maintenance note of the audit chain.
+	s.data.installation = next
+	s.chain.EnteredMaintenance = false
 
 	return nil
 }
