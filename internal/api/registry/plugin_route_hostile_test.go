@@ -38,10 +38,12 @@ type readCounter struct {
 }
 
 // Publish counts the call and passes it to the wrapped store.
-func (c *readCounter) Publish(ctx context.Context, r registry.Release, fence namespace.Fence, e audit.Entry) error {
+func (c *readCounter) Publish(
+	ctx context.Context, r registry.Release, hold registry.BlobHold, fence namespace.Fence, e audit.Entry,
+) error {
 	c.publishes.Add(1)
 
-	return c.Store.Publish(ctx, r, fence, e)
+	return c.Store.Publish(ctx, r, hold, fence, e)
 }
 
 // Get counts the call and passes it to the wrapped store.

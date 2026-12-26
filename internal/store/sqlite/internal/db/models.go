@@ -1348,6 +1348,14 @@ type RedactionTarget struct {
 	LastError   string
 }
 
+type RegistryBlobHold struct {
+	NamespaceID string
+	Sha256      string
+	Holder      string
+	Purpose     string
+	ExpiresAtMs int64
+}
+
 type RegistryKey struct {
 	NamespaceID string
 	Fingerprint string

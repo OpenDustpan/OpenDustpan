@@ -5830,6 +5830,49 @@ FROM saved_views AS v
 WHERE v.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)) AND v.owner = sqlc.arg(owner)
 ORDER BY v.id;
 
+-- name: AddRegistryBlobHolds :execrows
+-- Adds one hold for each content hash of the JSON list hashes, in one statement.
+-- It adds no hold when a live hold of the purpose blocked_by is on one of the
+-- hashes. The caller checks the fence in the same transaction.
+INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+SELECT (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), CAST(h.value AS TEXT),
+    CAST(sqlc.arg(holder) AS TEXT), CAST(sqlc.arg(purpose) AS TEXT), CAST(sqlc.arg(expires_at_ms) AS INTEGER)
+FROM json_each(sqlc.arg(hashes)) AS h
+WHERE NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND o.sha256 IN (SELECT value FROM json_each(sqlc.arg(hashes)))
+      AND o.purpose = sqlc.arg(blocked_by) AND o.expires_at_ms > sqlc.arg(now_ms)
+);
+
+-- name: CountRegistryBlobHoldsOfHolder :one
+-- The number of the content hashes of the JSON list hashes on which one publish
+-- has a live hold.
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND sha256 IN (SELECT value FROM json_each(sqlc.arg(hashes))) AND holder = sqlc.arg(holder)
+  AND purpose = 'publish' AND expires_at_ms > sqlc.arg(now_ms);
+
+-- name: DeleteEndedRegistryBlobHolds :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND expires_at_ms <= sqlc.arg(now_ms);
+
+-- name: DeleteRegistryBlobHoldsOfHolder :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND holder = sqlc.arg(holder);
+
+-- name: RegistryBlobNamed :one
+-- Reports whether a release row of the namespace holds the hash in the text of
+-- any column that names a file. The match is on the text and not on the decoded
+-- document, so a row that does not decode still keeps its blobs.
+SELECT EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND instr(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST(sqlc.arg(sha256) AS TEXT)) > 0
+) AS named;
+
 -- name: InsertRegistryRelease :execrows
 -- The caller checks the fence in the same transaction. A release of the same
 -- address and version is not written.

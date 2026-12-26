@@ -49,7 +49,7 @@ func sqlitePasskeyChallengeColumns() []string {
 // which a backup leaves out.
 func sqliteLocalUserResetColumns() []string {
 	return []string{
-		"id", "user_id", backupColPrincipalID, "digest", "purpose", backupColCreatedBy, backupColReason,
+		"id", "user_id", backupColPrincipalID, "digest", backupColPurpose, backupColCreatedBy, backupColReason,
 		"revoke_access_tokens", backupColCreatedAtMs, "expires_at_ms",
 	}
 }

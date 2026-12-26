@@ -12,7 +12,7 @@ The user path this change must make work:
 
 1. **Server start.** The server starts. A schedule row of the installation starts the registry sweep each interval, with no upload needed.
 2. **API.** The Operator reads the sweep counters and the last run time from the metrics endpoint (NEW: registry sweep series).
-3. **Docs page.** The Operator reads the docs page to learn the 24-hour age, the reference rule, the mark expiry and the pause during maintenance mode.
+3. **Docs page.** The Operator reads the docs page to learn the 24-hour age, the reference rule, the hold times and the pause during maintenance mode.
 
 Errors the person may hit, and the one command that helps:
 
@@ -29,48 +29,49 @@ Evidence for the claims above:
 
 ## What Changes
 
-- A background sweep on the installation deletes staged files older than 24 hours that no publish moved, across all namespaces
-- The baseline of each dialect gets a creation time column (Unix milliseconds, set on the database clock) and a moved flag on the staged row; a staged key with no row is an unknown key
-- The age of a staged file comes from that stored creation time
-- The sweep deletes content blobs that no live release references, only when they are older than 24 hours, and keeps shared blobs
-- The reference check and the publish insert of a reference both take a row lock on one content-key row in the same SQL transaction, so the two are ordered
-- The sweep marks a blob in a SQL table that a restore does not replace, and a mark expires after 1 hour
-- The sweep is a server task on a schedule row of the installation and uses no runner pool
-- The sweep resumes after a takeover and checks the fencing token before each delete
-- The sweep pauses in maintenance mode, so it never deletes a blob that a restore writes
-- A metric shows staged deletes, content deletes and the last run time for the installation, as totals over all namespaces
-- A conformance test covers a paged listing with many keys
+- A schedule of the installation, in the worker component, deletes each staged file that is older than 24 hours, in every namespace
+- The sweep deletes each content blob older than 24 hours that no release row names. A blob that two releases share stays until no row names it
+- The age is the modification time of the blob store, compared with the database clock. No staged row and no moved flag are added: main has no staged row, and a publish that ends deletes its staged files
+- A new table, `registry_blob_holds`, orders a publish and a delete of the same content. A publish holds each content hash of its release from before the copy until the release is stored (at most 30 minutes). A delete holds the hash until the blob store reports the delete (at most 1 hour). A live hold of one kind refuses the other
+- A publish that meets a delete waits up to 5 seconds, and then answers 503 `registry.publish-busy` with `Retry-After`. It keeps the staged files, so the client sends the same request again
+- Each delete appends its audit entry in the transaction that allows it, before the blob store deletes the blob
+- The sweep has its own housekeeping principal, role and action, so each permission is a stored grant
+- The sweep holds a blob delete lease for each delete. It deletes nothing while a backup or a restore runs, and nothing in maintenance mode
+- The sweep resumes after a takeover, and each delete checks the claim of the run in its transaction
+- The deletion of staged files at the start of an upload goes away: it wrote no record and used the clock of the instance
+- A metric shows staged deletes, content deletes and the last run time of the installation
+- The registry limits document shows the age in effect
 
 Out of scope:
 
 - Publish, signature and checksum checks of registry releases
-- The copy of registry release files in a backup and a restore (its own change)
+- The copy of registry release files in a backup and a restore (main does it)
 - Curated upstream rules
 - Console pages for the sweep
 - A runner pool purpose for sweeps
 - A metric label for each namespace
 
-Depends on:
-
-- h1-hash-provider-archive-registry
-- backups-do-not-copy-files
+Depends on: nothing. The two changes that this section named before are on main: a release stores its h1 hash, and a backup copies the files of the registry releases (`internal/store/blobrefs`).
 
 ## Usability
 
 Where the path still costs the person time or surprises them:
 
 - The Operator sees counters and a last run time. The docs page says how to find why a file remains.
-- A fixed 24-hour age can surprise a team that uploads before a weekend publish. The docs page states the age and the mark expiry.
+- A fixed 24-hour age can surprise a team that uploads before a weekend publish. The docs page states the age and the hold times.
 
 ## What main already does
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The registry package exists with its tests (`pkg/registry/registry_test.go:54 (TestAddressValidate)`)
-- The registry upload route POST /api/dustpan/v1/namespaces/{namespace}/registry/uploads exists (`internal/api/registry/routes.go:60 (buildRoutes)`)
-- The registry error code registry.not-staged exists (`internal/errcode/catalog_registry.go:23 (RegistryNotStaged)`)
-- A sweep of unreferenced blobs exists for stack updates and is a model for the test (`pkg/stack/updates_test.go:1628 (TestSweepDeletesUnreferencedBlobs)`)
-- Components start background work by component (`pkg/dustpan/components_internal_test.go:71 (TestStartBackgroundByComponent)`)
+- The registry package exists with its tests (`pkg/registry/registry_test.go:57 (TestAddressValidate)`)
+- The registry upload route POST /api/dustpan/v1/namespaces/{namespace}/registry/uploads exists (`internal/api/registry/routes.go:78 (buildRoutes)`)
+- The registry error code registry.not-staged exists (`internal/errcode/catalog_registry.go:27 (RegistryNotStaged)`)
+- A sweep of unreferenced blobs exists for stack updates and is a model for the test (`pkg/stack/updates_test.go:1877 (TestSweepDeletesUnreferencedBlobs)`)
+- Components start background work by component (`pkg/dustpan/components_internal_test.go:73 (TestStartBackgroundByComponent)`)
+- The sweep of job artifacts is the model of a scheduled sweep with a principal, a cursor, an audit entry and a step output (`pkg/job/artifactsweep.go`)
+- A blob delete lease orders each blob delete and a restore (`pkg/backup/blobguard`), and a restore waits until no lease is live before it checks the named blobs (`pkg/backup/restore_steps.go`, `waitForBlobDeletes`)
+- `blob.SweepNow` refuses a sweep when the clock of the instance and the clock of the database differ by more than 2 minutes (`pkg/blob/attempt.go`)
 - An installation sweep route POST /api/dustpan/v1/deleted-units/sweep exists for deleted units (`internal/api/server/deleted.go:30 (deletedSweepPath)`)
 
 ## Owner decisions that apply
@@ -91,7 +92,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "A port for durable operations, with our own adapter. A tool-neutral package in `pkg` defines a port for durable operations: operations with a start key, explicit steps, a claim, retry with backoff, cancel and schedules."
 - Quote: "A schedule is a row. A periodic job that needs one runner per installation is a schedule row with `next_run_at`. One conditional `UPDATE` claims a due row and moves `next_run_at` forward."
 - Quote: "Control tables stay outside the restore swap."
-- Effect: The sweep is a schedule row that starts a durable run with a claim and a fencing token. The mark table and the cursor are control tables, so a restore never brings back an old mark.
+- Effect: The sweep is a schedule row that starts a durable run with a claim and a fencing token. A backup leaves the hold table and the cursor out, and a restore empties them, so a restore never brings back an old hold.
 - Conflict: none.
 
 **ADR 322: No migrations or compatibility code before the first tag** (owner-tagged: decision 1).
@@ -99,7 +100,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Decisions that apply: 1 (changed).
 - Changed by: ADR 325 changes decision 1; ADR 325 changes decision 5; ADR 325 changes decision 6; ADR 326 extends decision 1; ADR 362 changes decision 5. Chain to the end: ADR 325, ADR 326, ADR 362, ADR 363.
 - Current rule: this ADR, with ADR 325, 326, 362.
-- Quote: "One baseline for each dialect until the first tag (owner). Each dialect keeps one numbered migration file, the baseline `pkg/store/<dialect>/migrations/<NNNN>_baseline.sql`."
+- Quote: "One baseline for each dialect until the first tag (owner). Each dialect keeps one numbered migration file, the baseline `pkg/store/<dialect>/migrations/<NNNN>_baseline.sql`." The files are in `internal/store/<dialect>/migrations/` now (ADR 272).
 - Effect: New tables and columns edit each baseline in place. No numbered migration is added. Later ADRs in the chain (325, 362) change decisions 1, 5 and 6; this change touches only the in-place edit, which they keep until the first tag.
 - Conflict: none.
 
@@ -110,6 +111,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR.
 - Quote: "The registry service copies a staged file to its content key in a function `promote`. The glossary entry **Staged file** says that a publish "moves" it. The function takes that word."
 - Effect: Text and code say that a publish moves a staged file.
+- Conflict: none.
+
+**ADR 370, 394 and 433: Housekeeping principals** (owner-tagged: ADR 394 decision 2).
+
+- Decisions that apply: ADR 370 decision 2 (current), ADR 394 decision 2 (current), ADR 433 decision 1 (current).
+- Quote (ADR 394): "Each sweep has its own narrow action (owner, 2026-11-22)." and "Six new actions in the `server` family"
+- Effect: The sweep runs as `housekeeping:registry-sweep`. Its role holds only the action `server:sweep-registry` and is granted on `@server`, as the role of the sweep of job artifacts is. That sweep deletes blobs of each namespace too.
 - Conflict: none.
 
 **ADR 396: Sweeps run on the team's own runners, and the CLI does not audit its own usage errors** (owner-tagged: decision 1).
@@ -131,8 +139,9 @@ Questions considered and answered:
 - Where does the sweep run, and does it need a runner pool? Owner decision, 23 Nov 2026 (ADR 396): a sweep of a team runs on a runner pool of the team. This change names no pool and uses no runner pool. The sweep is a server task of the installation, in the worker component.
 - Is the staged age 24 hours fixed or a setting? Fixed 24 hours in code, as the issue states. No setting is added.
 - Does the sweep need a schema migration? ADR 322 decision 1: edit the baseline in place. No numbered migration.
-- Do the mark tables survive a restore? ADR 72 decision 5: they are control tables outside the restore swap, so an old mark never returns.
-- What about staged files that have no row or no creation time? No tag shipped the staged row shape, so no conversion code is written (ADR 322 decision 2). A staged key with no row is an unknown key and follows the 24-hour listing-age rule.
-- Which clock measures age? The database clock (ADR 72 decision 2) for stored times. For an unknown key only, the listing time of the store.
+- Do the holds survive a restore? No. A backup leaves them out and a restore empties them. A publish from before the restore then stores no release (fail closed). A delete from before the restore holds a blob delete lease, and the restore waits for the lease.
+- Which clock measures age? The modification time that the blob store gives, compared with the database clock. A sweep deletes nothing when the two server clocks differ by more than 2 minutes. A blob with no modification time stays.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
+
+Updated on 21 December 2026 to match main. The mark table, the content-key rows and the staged rows of the first draft became one hold table, because main has no staged row and already has the blob delete lease and the housekeeping principals.

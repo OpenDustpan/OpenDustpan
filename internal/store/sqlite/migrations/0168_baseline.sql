@@ -1337,6 +1337,19 @@ CREATE TABLE person_preferences (
     updated_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The holds on the content blobs of the registry. A publish holds the blobs that
+-- its release names, and a delete of the registry sweep holds the blob that it
+-- deletes. A live hold of one kind refuses the other. A backup leaves the table
+-- out and a restore empties it: a publish from before the restore then fails.
+CREATE TABLE registry_blob_holds (
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    sha256        TEXT    NOT NULL,
+    holder        TEXT    NOT NULL,
+    purpose       TEXT    NOT NULL CHECK (purpose IN ('publish', 'delete')),
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, sha256, holder)
+) STRICT;
+
 CREATE TABLE registry_releases (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     kind             TEXT    NOT NULL,

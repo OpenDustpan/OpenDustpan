@@ -83,9 +83,11 @@ type faultStore struct {
 }
 
 // Publish returns the error of the store, or stores the release.
-func (f faultStore) Publish(ctx context.Context, r registry.Release, fence namespace.Fence, e audit.Entry) error {
+func (f faultStore) Publish(
+	ctx context.Context, r registry.Release, hold registry.BlobHold, fence namespace.Fence, e audit.Entry,
+) error {
 	if f.err == nil {
-		return f.memStore.Publish(ctx, r, fence, e)
+		return f.memStore.Publish(ctx, r, hold, fence, e)
 	}
 
 	return f.err

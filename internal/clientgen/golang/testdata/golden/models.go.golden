@@ -396,6 +396,7 @@ const (
 	ErrorCodeRegistryNoKeys                        ErrorCode = "registry.no-keys"
 	ErrorCodeRegistryNotFound                      ErrorCode = "registry.not-found"
 	ErrorCodeRegistryNotStaged                     ErrorCode = "registry.not-staged"
+	ErrorCodeRegistryPublishBusy                   ErrorCode = "registry.publish-busy"
 	ErrorCodeRegistrySignatureInvalid              ErrorCode = "registry.signature-invalid"
 	ErrorCodeRegistrySignatureUntrustedKey         ErrorCode = "registry.signature-untrusted-key"
 	ErrorCodeRegistrySpoolsBusy                    ErrorCode = "registry.spools-busy"
