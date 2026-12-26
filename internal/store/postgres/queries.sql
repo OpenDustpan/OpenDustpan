@@ -7603,7 +7603,7 @@ ORDER BY c.seq;
 
 -- name: ListJobPlanIDs :many
 -- The ID of each plan row of one job: a stored plan, a plan that a replan
--- cleared and a reserved plan. The sweep of the artifact blobs keeps every
+-- or a later claim cleared and a reserved plan. The sweep of the artifact blobs keeps every
 -- part of each of these plans.
 SELECT p.id
 FROM job_plans AS p

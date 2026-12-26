@@ -213,7 +213,7 @@ func dispatch(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time
 
 // claim records a claim or a takeover of the current phase. The claim of a
 // plan phase also records the current state version of the unit. It drops the plan of
-// the claim that it replaces: the new claim plans again, and a phase never shows a plan
+// an earlier claim of the phase: the new claim plans again, and a phase never shows a plan
 // that its last claim did not make. The row and the parts of that plan stay until their
 // retention ends, as after a replan.
 func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
