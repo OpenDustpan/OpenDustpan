@@ -145,16 +145,42 @@ decision can take the lock of its plan, but it cannot write state under that
 lock. The server reads the job when the job token writes a state version or
 declares one, also under a lock, and answers `403` with the code `gate.denied`.
 No gate runs again. A phase that passed the apply decision writes under its
-lock, also while a cancel of the job runs. The TFE-compatible API gives an
-upload URL for a declared version. The upload does not read the job again.
+lock, also while a cancel of the job runs. A canceled job takes no new lock. See
+[What the job can still do](job-cancel.md#what-the-job-can-still-do). The
+TFE-compatible API gives an upload URL for a declared version. The server reads
+the job again when the body of the upload ends, and it refuses the upload of a
+job that ended. The answer is `403`, or `409` with the code `claim.ended` when
+the claim of the job ended first.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
 decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
-A job token never changes the tags of a stack or a manual lock, in any phase.
-The server answers `403` with the code `access.denied`.
+An apply job cannot restore an older version. It can import a deployment, and the
+content of this import can be old. The gates check the import as each other write.
+
+A job token never changes the tags of a stack or a manual lock, in any phase. It
+also never changes a grant, even when the person who started the job is an
+administrator. The server answers `403` with the code `access.denied`, and the
+audit entry of the refusal has the ID of the job.
+
+A job acts only on what it started itself, in each phase:
+
+- It starts and cancels only a Pulumi update that it created itself. The update of
+  the person who started the job is not its own. The update of another job of that
+  person is not its own.
+- It writes state only under a lock that it took itself. Under a lock of that
+  person, the write gets the answer of a locked workspace.
+- It never restores an older state version. A person does this.
+
+For an update or a restore, the server answers `403` with the code `access.denied`
+and writes a denied `unit:write` entry to the audit log.
+
+The text of a `403` for a job token says that the job token is the reason. It
+names the action when an action is missing. The job token has a short list of
+actions, and not the rights of the person who started the job. Do such a step
+outside the job, with your own access token.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the

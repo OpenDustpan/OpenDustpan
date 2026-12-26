@@ -697,6 +697,12 @@ func checkRouteScope(t *testing.T, route pulumi.Route, public map[string]bool) {
 		checkPublicRoute(t, route, public)
 	case pulumi.ScopeAuthorized:
 		checkAuthorizedRoute(t, route, public)
+	case pulumi.ScopeStartupRead:
+		if pattern != "GET /api/user" && pattern != "GET /api/user/organizations/default" {
+			t.Fatalf("route %q uses the scope of the start-up reads", pattern)
+		}
+
+		checkAuthorizedRoute(t, route, public)
 	case pulumi.ScopeUpdateLease:
 		checkLeaseRoute(t, route, public)
 	default:
