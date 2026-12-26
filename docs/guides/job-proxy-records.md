@@ -121,9 +121,13 @@ machine dies. They also do not have:
 - A request whose record did not reach the server in 30 seconds after the end of
   the phase. The state is then `not-complete`.
 - After the server refused the records for good, for example because the log of
-  the phase is full, each request of a step gets 503 and has no record, also a
-  request to the OpenDustpan server. The job log has the line
+  the phase is full, each request of a step to another host gets 503 and has no
+  record. The job log has the line
   `blocked by the job proxy: - -: records-unavailable: <code>`.
+- A connection to the OpenDustpan server that opened when the proxy could not
+  keep its record. The proxy lets it through, so that the job can save its state
+  and report its end. The state is then `not-complete`, and `missing` counts the
+  connection.
 
 ## How long the records stay
 

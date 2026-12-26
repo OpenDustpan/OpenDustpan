@@ -597,6 +597,11 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 		t.Fatalf("append by the new claim = %v", err)
 	}
 
+	mark := job.ProxyLogMark{Batches: 1, Missing: 3}
+	if err = h.Proxy.MarkProxyLog(t.Context(), second.Claim, sessionTwo, mark); err != nil {
+		t.Fatalf("mark by the new claim = %v", err)
+	}
+
 	endSteps(t, h.Harness, second)
 
 	if err = h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
@@ -605,8 +610,9 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 
 	got := proxyEntries(t, h, f, first.Claim.Job)
 	if len(got) != 1 || changeOf(&got[0], "allowed") != "2" || changeOf(&got[0], "refused") != "1" ||
-		changeOf(&got[0], "sessions") != "2" || changeOf(&got[0], "lastSession") != sessionTwo {
-		t.Fatalf("entries = %+v; want one with 2 allowed, 1 refused and 2 sessions", got)
+		changeOf(&got[0], "sessions") != "2" || changeOf(&got[0], "lastSession") != sessionTwo ||
+		changeOf(&got[0], "missing") != "3" {
+		t.Fatalf("entries = %+v; want one with 2 allowed, 1 refused, 2 sessions and 3 missing", got)
 	}
 }
 

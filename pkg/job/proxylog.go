@@ -448,8 +448,16 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 	}
 
 	p.ProxyLogs = append(p.ProxyLogs, ProxyLog{
-		Token: pc.Claim.Token, Owner: pc.Claim.Owner, Session: o.Session, RulesDigest: o.RulesDigest, OpenedAt: now,
-		EndedAt: time.Time{}, EndedPhase: false, Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil, Mark: nil,
+		Token:       pc.Claim.Token,
+		Owner:       pc.Claim.Owner,
+		Session:     o.Session,
+		RulesDigest: o.RulesDigest,
+		OpenedAt:    now,
+		EndedAt:     time.Time{},
+		EndedPhase:  false,
+		Counts:      proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
+		Log:         nil,
+		Mark:        nil,
 	})
 
 	return true, nil
@@ -502,6 +510,9 @@ func EndProxyLogs(j *Job, phase int, end *OperationEnd, now time.Time) *audit.En
 		total proxyrecord.RecordCounts
 		last  *ProxyLog
 		ended int
+		// missing is the number of the requests with no record that the end marks named
+		// before the end of the phase. A late mark has its own entry.
+		missing int64
 	)
 
 	for i := range j.Phases[phase].ProxyLogs {
@@ -520,6 +531,11 @@ func EndProxyLogs(j *Job, phase int, end *OperationEnd, now time.Time) *audit.En
 
 		total.Allowed += l.Counts.Allowed
 		total.Refused += l.Counts.Refused
+
+		if l.Mark != nil {
+			missing += l.Mark.Missing
+		}
+
 		last = l
 		ended++
 	}
@@ -528,14 +544,19 @@ func EndProxyLogs(j *Job, phase int, end *OperationEnd, now time.Time) *audit.En
 		return nil
 	}
 
-	entry := proxyEntry(j, phase, now, []audit.Change{
+	changes := []audit.Change{
 		textChange("phase", string(j.Phases[phase].Kind)),
 		textChange("allowed", strconv.FormatInt(total.Allowed, 10)),
 		textChange("refused", strconv.FormatInt(total.Refused, 10)),
 		textChange("rulesDigest", "sha256:"+last.RulesDigest),
 		textChange("sessions", strconv.Itoa(ended)),
 		textChange("lastSession", last.Session),
-	})
+	}
+	if missing > 0 {
+		changes = append(changes, textChange("missing", strconv.FormatInt(missing, 10)))
+	}
+
+	entry := proxyEntry(j, phase, now, changes)
 
 	return &entry
 }
