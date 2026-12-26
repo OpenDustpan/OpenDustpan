@@ -11,12 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/callerror"
@@ -107,7 +109,7 @@ func TestStreamGivesSafeErrors(t *testing.T) {
 		"sink": {"/plan", failingSink{}, callerror.Unknown},
 	} {
 		resp, err := tr.Stream(t.Context(), &session.StreamRequest{
-			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil, NewConn: false},
 			Body:    nil, Size: 0, Sink: tc.sink, SinkMax: 3,
 		})
 		if err == nil {
@@ -128,7 +130,7 @@ func TestAnUploadNamesTheLocalFault(t *testing.T) {
 	t.Parallel()
 
 	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
-		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
 		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
 	})
 	if err == nil {
@@ -158,6 +160,7 @@ func TestStreamQuotesNoBrokenAnswer(t *testing.T) {
 		_, err = tr.Stream(t.Context(), &session.StreamRequest{
 			Request: session.Request{
 				Method: http.MethodPut, Path: "/plan", Body: nil, Header: map[string]string{"Proof": peer.Secret},
+				NewConn: false,
 			},
 			Body: strings.NewReader("a plan"), Size: 6, Sink: io.Discard, SinkMax: maxAnswer,
 		})
@@ -549,6 +552,90 @@ func TestADeadConnectionIsReplaced(t *testing.T) {
 	if err := call(); err != nil {
 		t.Fatalf("the next call = %v, want a new connection", err)
 	}
+}
+
+// errStopHere ends a request before its dial.
+var errStopHere = errors.New("the test ends the request here")
+
+// timeLimit returns the time limit of the request that call sends through ht.
+func timeLimit(ht *http.Transport, call func() error) (time.Duration, error) {
+	limit := time.Duration(0)
+	proxy := ht.Proxy
+	ht.Proxy = func(r *http.Request) (*url.URL, error) {
+		if at, ok := r.Context().Deadline(); ok {
+			limit = time.Until(at)
+		}
+
+		return nil, errStopHere
+	}
+
+	defer func() { ht.Proxy = proxy }()
+
+	err := call()
+
+	return limit, err
+}
+
+// checkConnSettings checks that ht pings a silent connection and has the lowest TLS
+// version of the policy.
+func checkConnSettings(t *testing.T, name string, ht *http.Transport) {
+	t.Helper()
+
+	if h := ht.HTTP2; h == nil || h.SendPingTimeout != pingAfter || h.PingTimeout != pingTimeout {
+		t.Errorf("%s: HTTP/2 settings = %+v, want a ping", name, h)
+	}
+
+	if c := ht.TLSClientConfig; c == nil || c.MinVersion != tls.VersionTLS13 {
+		t.Errorf("%s: the lowest TLS version is not 1.3", name)
+	}
+}
+
+// TestTransportLimits checks that each client of the transport has a time limit, pings a
+// silent connection, and asks for the TLS version of the policy also for the connection to
+// the server after a CONNECT.
+func TestTransportLimits(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		tr, err := newTransport("https://dustpan.example.com", tlspolicy.Policy{})
+		if err != nil {
+			t.Fatalf("newTransport: %v", err)
+		}
+
+		do := func(newConn bool) func() error {
+			return func() error {
+				_, err := tr.Do(t.Context(), &session.Request{
+					Method: http.MethodPost, Path: "/x", Body: nil, Header: nil, NewConn: newConn,
+				})
+
+				return err
+			}
+		}
+		stream := func() error {
+			_, err := tr.Stream(t.Context(), &session.StreamRequest{
+				Request: session.Request{Method: http.MethodGet, Path: "/x", Body: nil, Header: nil, NewConn: false},
+				Body:    nil, Size: 0, Sink: nil, SinkMax: 0,
+			})
+
+			return err
+		}
+
+		for name, tc := range map[string]struct {
+			ht   *http.Transport
+			call func() error
+			want time.Duration
+		}{
+			"client": {tr.tr, do(false), callTimeout},
+			"once":   {tr.onceTr, do(true), callTimeout},
+			"stream": {tr.tr, stream, streamTimeout},
+		} {
+			if got, err := timeLimit(tc.ht, tc.call); got != tc.want || err == nil {
+				t.Errorf("%s: time limit = %s, %v, want %s and the error of the test", name, got, err, tc.want)
+			}
+
+			checkConnSettings(t, name, tc.ht)
+		}
+	})
 }
 
 // TestTransportNewConn checks that a request with NewConn makes a new CONNECT
