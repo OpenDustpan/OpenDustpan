@@ -41,6 +41,7 @@ const (
 	keyErrorCode    = "errorCode"
 	keyErrorArgs    = "errorArgs"
 	ifMatchName     = "IfMatch"
+	ifNoneMatchName = "IfNoneMatch"
 	ifMatchReqName  = "IfMatchRequired"
 	etagName        = "ETag"
 	actionsKey      = "x-dustpan-actions"
@@ -251,16 +252,23 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 			),
 			ifMatchName: headerParameter(
 				"If-Match",
-				"The ETag of the version that the request replaces. A version that does not match answers 412.",
+				"The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				false,
 			),
 			ifMatchReqName: headerParameter(
 				"If-Match",
 				"The ETag of the version that the request replaces. The request needs it: without it the answer is 428. "+
-					"A version that does not match answers 412.",
+					"A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				true,
+			),
+			ifNoneMatchName: headerParameter(
+				"If-None-Match",
+				"The value * makes the object only when it does not exist. When it exists, the answer is 412 and "+
+					"nothing changes. A request with If-Match and If-None-Match answers 400.",
+				object{keyType: typeString},
+				false,
 			),
 		},
 		"headers": object{
@@ -393,6 +401,10 @@ func operationObject(op Operation, failure string) object {
 		params = append(params, object{keyRef: refParameters + ifMatchReqName})
 	}
 
+	if op.CreateOnly {
+		params = append(params, object{keyRef: refParameters + ifNoneMatchName})
+	}
+
 	success := object{keyDescription: "The request succeeded."}
 	if response := op.bodies().Response; response.kind == bodyTyped {
 		success[keyContent] = object{mediaJSON: object{keySchema: response.ref()}}
@@ -440,6 +452,11 @@ func operationObject(op Operation, failure string) object {
 // nil when the route says that it has none. A PATCH sends a merge patch.
 func requestBody(op Operation) object {
 	request := op.bodies().Request
+	if request.kind == bodyBinary {
+		// In OpenAPI 3.1 the media type alone describes raw bytes.
+		return object{keyRequired: true, keyContent: object{"application/octet-stream": object{}}}
+	}
+
 	if request.kind != bodyTyped {
 		return nil
 	}

@@ -60,6 +60,7 @@ func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configu
 
 	cfg := jobsapi.Config{
 		AddressGate:    nil,
+		Edits:          nil,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           newFakeJobs(j),

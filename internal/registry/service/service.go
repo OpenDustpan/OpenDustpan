@@ -242,6 +242,9 @@ type Service struct {
 	// production, which means the temporary directory of the system. A test of
 	// the package sets it to check that no spool file keeps a name.
 	spoolDir string
+	// publishWait bounds the wait of a publish for a delete of the same content.
+	// New sets it to the constant; a test of the package makes it shorter.
+	publishWait time.Duration
 	// pluginURLs signs the plugin download URLs, or is nil.
 	pluginURLs *pluginurl.Signer
 	// grantNames names the grants in the entries of the signed URLs, or is nil.
@@ -325,6 +328,8 @@ func New(cfg Config) (*Service, error) {
 		tempAdmins: cfg.TempAdmins,
 		grantNames: cfg.GrantNames,
 		spoolDir:   "",
+
+		publishWait: publishWait,
 	}
 
 	s.spoolBlob = s.checkedSpool

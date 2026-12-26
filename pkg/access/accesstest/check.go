@@ -1120,6 +1120,103 @@ func seedReachInventory(t *testing.T, s access.Store, ps principal.Store) {
 	if err := ps.CreateNamespacePrincipal(t.Context(), svc, fence, scoped(entry(), "acme")); err != nil {
 		t.Fatalf("create namespace principal: %v", err)
 	}
+
+	seedDisabledTarget(t, ps)
+}
+
+// seedDisabledTarget stores a disabled and a deleted service principal. The
+// disabled one has one membership in effect, one that was removed and one that
+// is suspended.
+func seedDisabledTarget(t *testing.T, ps principal.Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	for _, id := range []string{"prn-off", "prn-gone"} {
+		p := principal.Principal{
+			CreatedAt: at(0), UpdatedAt: at(0), ID: id, Subject: id, DisplayName: "",
+			Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
+			BreakGlass: false, DisabledAt: time.Time{},
+		}
+		if err := ps.CreatePrincipal(ctx, p, entry()); err != nil {
+			t.Fatalf("create principal %s: %v", id, err)
+		}
+	}
+
+	for id, state := range map[string]principal.MembershipState{
+		"grp-1": principal.MembershipStateActive,
+		"grp-2": principal.MembershipStateActive,
+		"grp-3": principal.MembershipStateSuspended,
+	} {
+		m := principal.Membership{
+			AddedAt: at(1), SuspendedAt: time.Time{}, GroupID: id, PrincipalID: "prn-off",
+			Source: principal.MembershipSourceLocal, SourceID: "", State: state, Pinned: false,
+		}
+		if state == principal.MembershipStateSuspended {
+			m.SuspendedAt = at(1)
+		}
+
+		allow := principal.MemberCheck(func(context.Context, principal.GroupReads) error { return nil })
+		if err := ps.AddMember(ctx, m, entry(), allow, nil); err != nil {
+			t.Fatalf("add member of %s: %v", id, err)
+		}
+	}
+
+	if err := ps.RemoveMember(ctx, "grp-2", "prn-off", entry()); err != nil {
+		t.Fatalf("remove member: %v", err)
+	}
+
+	if err := ps.DisablePrincipal(ctx, "prn-off", entry()); err != nil {
+		t.Fatalf("disable principal: %v", err)
+	}
+
+	if err := ps.DeletePrincipal(ctx, "prn-gone", entry()); err != nil {
+		t.Fatalf("delete principal: %v", err)
+	}
+}
+
+// assertTargetSubjects checks GrantTargetSubjects: it gives the principal and
+// its memberships in effect, also when the principal is disabled. SubjectsOf in
+// the same transaction gives nothing for a disabled principal.
+func assertTargetSubjects(ctx context.Context, rr access.ReachReads) error {
+	alice := []string{"group:grp-1", "group:grp-2", "group:grp-3", "principal:prn-a"}
+
+	for _, tc := range []struct {
+		subject          string
+		target, ordinary []string
+	}{
+		{subject: "alice", target: alice, ordinary: alice},
+		{subject: "prn-off", target: []string{"group:grp-1", "principal:prn-off"}, ordinary: nil},
+		{subject: "prn-gone", target: nil, ordinary: nil},
+		{subject: "nobody", target: nil, ordinary: nil},
+	} {
+		for _, read := range []struct {
+			run  func(context.Context, string) ([]access.Subject, error)
+			name string
+			want []string
+		}{
+			{name: "GrantTargetSubjects", run: rr.GrantTargetSubjects, want: tc.target},
+			{name: "SubjectsOf", run: rr.SubjectsOf, want: tc.ordinary},
+		} {
+			subjects, err := read.run(ctx, tc.subject)
+			if err != nil {
+				return fmt.Errorf("%s of %s: %w", read.name, tc.subject, err)
+			}
+
+			got := make([]string, 0, len(subjects))
+			for _, s := range subjects {
+				got = append(got, string(s.Kind)+":"+s.ID)
+			}
+
+			slices.Sort(got)
+
+			if !slices.Equal(got, read.want) {
+				return fmt.Errorf("%w: %s of %s = %v, want %v", errSeededRead, read.name, tc.subject, got, read.want)
+			}
+		}
+	}
+
+	return nil
 }
 
 // errSeededRead marks a reach read that did not find what seedReachInventory
@@ -1135,6 +1232,10 @@ func assertSeededReads(ctx context.Context, rr access.ReachReads) error {
 	}
 
 	if err := assertSeededCollections(ctx, rr); err != nil {
+		return err
+	}
+
+	if err := assertTargetSubjects(ctx, rr); err != nil {
 		return err
 	}
 

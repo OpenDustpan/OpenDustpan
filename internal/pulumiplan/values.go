@@ -1,6 +1,7 @@
 package pulumiplan
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -119,12 +120,16 @@ func isComputed(text string) bool {
 
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
-func hide(reason plansummary.MaskReason, value any) *planread.Node {
-	if holdsUnknown(value) {
-		return planread.SensitiveUnknown(1)
+func hide(reason plansummary.MaskReason, value map[string]any) *planread.Node {
+	if !holdsUnknown(value) {
+		return planread.Masked(reason, value)
 	}
 
-	return planread.Masked(reason, value)
+	// The signature is a constant of Pulumi and no part of the value.
+	content := maps.Clone(value)
+	delete(content, signatureKey)
+
+	return planread.MaskedUnknown(reason, 1, classifier{reveal: true}.object(content).Known())
 }
 
 // holdsUnknown reports whether a part of value is not known before the apply.

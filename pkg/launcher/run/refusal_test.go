@@ -187,34 +187,56 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 	}{
 		{
 			"an output whose kind holds a line feed", "plan",
-			[]protocol.Output{{Kind: "plan\napply", Path: "tfplan", Needed: true}},
+			[]protocol.Output{{Kind: "plan\napply", Path: "tfplan", Args: nil, Needed: true}},
 			`this launcher release cannot upload output "planapply"`,
 		},
 		{
 			"an output whose kind holds a carriage return", "plan",
-			[]protocol.Output{{Kind: "plan\rapply", Path: "tfplan", Needed: false}},
+			[]protocol.Output{{Kind: "plan\rapply", Path: "tfplan", Args: nil, Needed: false}},
 			`this launcher release cannot upload output "planapply"`,
 		},
 		{
 			"a path out of the checkout", "plan",
-			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Needed: true}},
+			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Args: nil, Needed: true}},
 			`the path of output "plan-apply" is not inside the checkout`,
 		},
 		{
 			"an absolute path", "plan",
-			[]protocol.Output{{Kind: "plan-apply", Path: "/etc/passwd", Needed: true}},
+			[]protocol.Output{{Kind: "plan-apply", Path: "/etc/passwd", Args: nil, Needed: true}},
 			`the path of output "plan-apply" is not inside the checkout`,
 		},
 		{
-			"one kind twice", "plan",
+			"one kind twice",
+			"plan",
 			[]protocol.Output{
-				{Kind: "plan-apply", Path: "a", Needed: true}, {Kind: "plan-apply", Path: "b", Needed: true},
+				{
+					Kind:   "plan-apply",
+					Path:   "a",
+					Args:   nil,
+					Needed: true,
+				},
+				{Kind: "plan-apply", Path: "b", Args: nil, Needed: true},
 			},
 			`the phase declares output "plan-apply" more than once`,
 		},
 		{
+			"a plan to apply from a program", "plan",
+			[]protocol.Output{{Kind: "plan-apply", Path: "", Args: []string{"touch", "x"}, Needed: true}},
+			`the program of output "plan-apply" is not valid`,
+		},
+		{
+			"a program and a path", "plan",
+			[]protocol.Output{{Kind: "plan-display", Path: "plan.json", Args: []string{"true"}, Needed: false}},
+			`the program of output "plan-display" is not valid`,
+		},
+		{
+			"a relative program", "plan",
+			[]protocol.Output{{Kind: "plan-display", Path: "", Args: []string{"./tofu"}, Needed: false}},
+			`the program of output "plan-display" is not valid`,
+		},
+		{
 			"an output of an apply phase", "apply",
-			[]protocol.Output{{Kind: "plan-apply", Path: "tfplan", Needed: false}},
+			[]protocol.Output{{Kind: "plan-apply", Path: "tfplan", Args: nil, Needed: false}},
 			`the step declares output "plan-apply", and only a plan phase stores an output`,
 		},
 	}
@@ -273,7 +295,15 @@ func cancelDuringBegin(f *fakeServer, _ runConfig) {
 			}
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Time{}, Canceled: true, SessionOpen: false})
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Time{},
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
+		)
 	}
 }
 

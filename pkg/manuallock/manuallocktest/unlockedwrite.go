@@ -25,8 +25,12 @@ func unlockedFixture(t *testing.T, s Store) *fixture {
 	f.put(t, f.web, f.payments)
 
 	on := namespace.Overrides{Forced: false, Unlocked: true}
-	if err := s.SetOverrides(t.Context(), f.ns.Name, on, f.ns.Fence()); err != nil {
-		t.Fatalf("SetOverrides: %v", err)
+	e := auditFor(f.ns.Fence())
+	e.Action = "namespace:set-overrides"
+	e.Object = f.ns.Name.String()
+
+	if err := s.SetOverridesRecording(t.Context(), f.ns.Name, on, f.ns.Fence(), e); err != nil {
+		t.Fatalf("SetOverridesRecording: %v", err)
 	}
 
 	w := f.workspaceOf(t, s)
