@@ -10,7 +10,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // planEvaluator evaluates the gates of one decision point. The gate service

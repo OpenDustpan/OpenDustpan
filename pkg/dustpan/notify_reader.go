@@ -13,7 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// principalGetter reads the principal that a notification operation names.
+// principalGetter reads a principal by its stable ID: the one that a notification
+// operation names, or the starter of a job.
 // *principal.Service implements it.
 type principalGetter interface {
 	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
