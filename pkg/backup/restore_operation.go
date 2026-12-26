@@ -616,6 +616,17 @@ type RestoreStaging interface {
 	// ErrCorrupt when a does not exist. The live data stays unchanged.
 	DropStagedIssuerKeys(ctx context.Context, a StagingArea, keep string) ([]IssuerKeysDropped, error)
 
+	// CheckKeptAccess compares the current rows of the access tables with the
+	// staged area a, as a swap that keeps the access tables does. It returns an
+	// *AccessMismatchError when a current row names a namespace that has another
+	// ID in a, or a namespace, a unit, a collection or a profile that a does not
+	// hold. It returns ErrInvalidRestoreID for an area that is not valid and
+	// ErrCorrupt when a does not exist. It changes nothing.
+	//
+	// The live data can change after the call, so ApplyRestoreArea makes the
+	// same check again in the swap.
+	CheckKeptAccess(ctx context.Context, a StagingArea) error
+
 	// ApplyRestoreArea swaps the area a into the live data, as
 	// Applier.ApplyStaging does, or as AccessKeepingApplier does when
 	// d.KeepAccessTables is true. For each key in d.KeepSettingKeys it also
@@ -629,8 +640,8 @@ type RestoreStaging interface {
 	// the same transaction with EncodeRestoreSwap of its result. On PostgreSQL the old live data stays as the previous
 	// schema of the restore of a, for CleanRestoreAreas. It returns
 	// ErrInvalidRestoreID for an area that is not valid, ErrCorrupt when a does
-	// not exist, the errors of the fence, ErrDevBackupRefused and
-	// ErrRestoreAccessMismatch, with no change.
+	// not exist, the errors of the fence, ErrDevBackupRefused and an error that
+	// matches ErrRestoreAccessMismatch, with no change.
 	ApplyRestoreArea(
 		ctx context.Context, f durable.StepFence, a StagingArea, d SwapDecision,
 	) (KeepAccessResult, error)
@@ -665,9 +676,12 @@ var ErrRestoreBusy = errors.New("restore cleanup waits for a lock on the old dat
 // ErrCleanupDeferralLimit reports a cleanup that waited MaxCleanupDeferrals
 // times for a lock on the old data. The restore ends failed after its swap:
 // the restored data stays live, and the old data stays until an operator
-// ends the session that holds the lock and a later restore cleans it.
+// ends the session that holds the lock and drops it, or a later restore cleans
+// it. The text names the command, because no other place shows an operator that
+// the old data stayed.
 var ErrCleanupDeferralLimit = errors.New("restore cleanup stopped after 10 waits for a lock on the old data; " +
-	"the restored data is live; end the session that holds the lock, and the next restore drops the old data")
+	"the restored data is live and the old data stays; end the session that holds the lock, then run " +
+	`DROP SCHEMA "restore_prev_<id>" CASCADE with the restore ID without rst-, or let the next restore drop it`)
 
 // MaxSwapRollbacks is the number of swap tries of one restore that can roll
 // back. A swap try that does not commit changes no live data: for example, the
@@ -892,13 +906,14 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // restoreSwapResult is the result that ApplyRestoreArea records with the
 // swap step.
 type restoreSwapResult struct {
-	ExpiredUpdateLeases int64    `json:"expiredUpdateLeases"`
-	KeepAccessTables    bool     `json:"keepAccessTables"`
-	Widened             bool     `json:"widened"`
-	KeepSettingKeys     []string `json:"keepSettingKeys"`
-	SettingBefore       string   `json:"settingBefore"`
-	SettingAfter        string   `json:"settingAfter"`
-	SettingStatic       bool     `json:"settingStatic"`
+	ExpiredUpdateLeases int64         `json:"expiredUpdateLeases"`
+	Runners             RunnerChanges `json:"runners"`
+	KeepAccessTables    bool          `json:"keepAccessTables"`
+	Widened             bool          `json:"widened"`
+	KeepSettingKeys     []string      `json:"keepSettingKeys"`
+	SettingBefore       string        `json:"settingBefore"`
+	SettingAfter        string        `json:"settingAfter"`
+	SettingStatic       bool          `json:"settingStatic"`
 }
 
 // EncodeRestoreSwap returns the step result that ApplyRestoreArea records
@@ -910,14 +925,14 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases,
-		KeepAccessTables:    d.KeepAccessTables, Widened: d.Widened,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, Runners: kept.Runners,
+		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"keepAccessTables":true,` +
+		return []byte(`{"expiredUpdateLeases":0,"runners":{},"keepAccessTables":true,` +
 			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
 	}
 
@@ -929,10 +944,10 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 	out, err := parseRestoreSwap(result)
 	if err != nil {
-		return KeepAccessResult{ExpiredUpdateLeases: 0}, err
+		return KeepAccessResult{}, err
 	}
 
-	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases}, nil
+	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, Runners: out.Runners}, nil
 }
 
 // DecodeRestoreSwapDecision returns the decision that EncodeRestoreSwap
@@ -969,7 +984,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// a line break, one of 1 MiB, or "unknown". The audit entries and the log
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
-	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
+	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 || !out.Runners.valid() ||
 		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,

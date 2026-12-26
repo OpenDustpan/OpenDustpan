@@ -3,6 +3,7 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -40,7 +41,9 @@ func (t *profileTree) remove(key string) {
 }
 
 // merge merges src into t: a later item wins, a map merges key by key, a
-// list or a scalar replaces, and a null removes. Replacing or removing a final value of another profile
+// list or a scalar replaces, and a null removes. The null stays in t as a
+// removed path, so that it also removes the value of an earlier import when t
+// is an import itself. Replacing or removing a final value of another profile
 // fails with ErrFinal, which names the path and both profiles. current names
 // the profile that merges, for the error.
 func (t *profileTree) merge(src *profileTree, current Profile) error {
@@ -69,7 +72,7 @@ func (t *profileTree) replaceLeaf(leaf mergeLeaf, current Profile) error {
 			continue
 		}
 
-		if old.final && old.from != current.ID {
+		if old.final && old.from != current.ID && !old.sameSource(leaf) {
 			return finalError(leaf.key, old, current)
 		}
 	}
@@ -82,21 +85,35 @@ func (t *profileTree) replaceLeaf(leaf mergeLeaf, current Profile) error {
 }
 
 // removeLeaf removes the subtree at the key of leaf. A final value in the
-// subtree fails.
+// subtree fails, and so does a part of a computed map.
 func (t *profileTree) removeLeaf(leaf mergeLeaf, current Profile) error {
 	for _, old := range t.leaves {
 		if !coversLeaf(leaf.key, old.key) {
 			continue
 		}
 
-		if old.final && old.from != current.ID {
+		if old.final && old.from != current.ID && !old.sameSource(leaf) {
 			return finalError(leaf.key, old, current)
+		}
+
+		// A computed map is one leaf. A null for a part of it would else change
+		// nothing, and the value that the author removed would stay.
+		if _, isMap := old.value.(map[string]any); isMap && old.key != leaf.key {
+			return fmt.Errorf("%w: profile %q removes the path %q, which is a part of the computed map %q",
+				ErrInvalid, current.Name, leaf.key, old.key)
 		}
 	}
 
 	t.invalidateBelow(leaf.key)
+	t.set(leaf)
 
 	return nil
+}
+
+// sameSource reports whether other is the same leaf of the same revision: two
+// imports can reach one profile, and its final value then meets itself.
+func (l mergeLeaf) sameSource(other mergeLeaf) bool {
+	return l.from == other.from && l.fromRev == other.fromRev && l.key == other.key
 }
 
 // coversLeaf reports whether key names old itself or a leaf under it: equal,
@@ -137,7 +154,7 @@ func (r *openResolver) computeTemplates(
 	ctx context.Context, p Profile, merged *profileTree, templates []templateLeaf,
 ) error {
 	for _, tmpl := range templates {
-		got, err := r.computeTemplate(ctx, p, merged, tmpl.source)
+		got, err := r.computeTemplate(ctx, p, merged, tmpl)
 		if err != nil {
 			return err
 		}
@@ -170,7 +187,7 @@ type templateResult struct {
 // computeTemplate computes one template against tree and answers the value
 // with the secret and never-store marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
-	ctx context.Context, p Profile, tree *profileTree, source string,
+	ctx context.Context, p Profile, tree *profileTree, tmpl templateLeaf,
 ) (templateResult, error) {
 	values := tree.toMap()
 
@@ -205,11 +222,7 @@ func (r *openResolver) computeTemplate(
 		// its mark.
 		out, err := r.svc.evaluator.Eval(ctx, inner, valuesAt(values, reads))
 		if err != nil {
-			// The error of the engine may quote a value of the environment,
-			// so the open never carries it: it names the profile and the
-			// path only.
-			return nil, fmt.Errorf("%w: profile %q has an expression that does not compute",
-				ErrReference, p.Name)
+			return nil, evalError(err, p, tmpl.leaf.key)
 		}
 
 		if err := r.spend(out.Value); err != nil {
@@ -219,12 +232,32 @@ func (r *openResolver) computeTemplate(
 		return out.Value, nil
 	}
 
-	value, err := renderTemplate(source, eval)
+	value, err := renderTemplate(tmpl.source, eval)
 	if err != nil {
 		return templateResult{}, err
 	}
 
 	return templateResult{value: value, secret: secret, never: never}, nil
+}
+
+// evalError is the error of the open for the error err of an expression at the
+// path key of p. The error of the engine may quote a value of the environment,
+// so the open never carries it.
+func evalError(err error, p Profile, key string) error {
+	if errors.Is(err, ErrUnfinished) {
+		// The run gives no way to tell a slow server from an expression that
+		// needs too much work, so the text names both.
+		return fmt.Errorf(
+			"%w: the expression at path %q of profile %q reached the time limit, or the server had no free run. "+
+				"The server can be slow, or the expression can need too much work. "+
+				"Open the profile again. If the error stays, make the expression simpler",
+			ErrUnfinished,
+			key,
+			p.Name,
+		)
+	}
+
+	return fmt.Errorf("%w: profile %q has an expression that does not compute", ErrReference, p.Name)
 }
 
 // spend takes the size of value from the budget of the open for computed
@@ -367,6 +400,11 @@ func (t *profileTree) toMap() map[string]any {
 	out := map[string]any{}
 
 	for _, leaf := range t.leaves {
+		// A nil value is a removed path.
+		if leaf.value == nil {
+			continue
+		}
+
 		setNested(out, leaf.segments, leaf.value)
 	}
 
@@ -557,7 +595,7 @@ func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]
 
 	if r.asked == nil {
 		for _, leaf := range tree.leaves {
-			if leaf.never {
+			if leaf.never || leaf.value == nil {
 				continue
 			}
 
@@ -569,7 +607,7 @@ func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]
 
 	for path := range r.asked {
 		n, ok := tree.byKey[path]
-		if !ok {
+		if !ok || tree.leaves[n].value == nil {
 			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
 				ErrInvalid, root.Name, path)
 		}

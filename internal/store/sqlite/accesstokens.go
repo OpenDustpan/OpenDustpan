@@ -134,11 +134,13 @@ func (s *Store) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (acc
 		RevokedAtMs: row.RevokedAtMs, ReplacedBy: row.ReplacedBy, CreatedBy: row.CreatedBy, MakerID: row.MakerID,
 		DisabledAtMs: row.DisabledAtMs, IpAllowlist: row.IpAllowlist,
 	}))
-	if err != nil {
+
+	var badList *accesstoken.IPAllowlistError
+	if err != nil && !errors.As(err, &badList) {
 		return accesstoken.Match{}, fmt.Errorf("decode access token: %w", err)
 	}
 
-	return accesstoken.Match{
+	m := accesstoken.Match{
 		Token: tok,
 		Owner: codec.FromAccessTokenOwnerRow(codec.AccessTokenOwnerRow{
 			ID: row.PrincipalID, Subject: row.Subject, DisplayName: row.DisplayName, Kind: row.PrincipalKind,
@@ -152,7 +154,17 @@ func (s *Store) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (acc
 			DisableBreakGlass: row.PolicyDisableBreakGlass, UpdatedAtMs: row.PolicyUpdatedAtMs,
 			ExchangeLifetimeMs: row.PolicyExchangeLifetimeMs,
 		}),
-	}, nil
+	}
+
+	if row.PrincipalDeletedAtMs.Valid {
+		return m, accesstoken.ErrOwnerDeleted
+	}
+
+	if err != nil {
+		return m, fmt.Errorf("decode access token: %w", err)
+	}
+
+	return m, nil
 }
 
 // ListTokens implements accesstoken.Store. It reads the page and the total

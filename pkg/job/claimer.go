@@ -130,6 +130,8 @@ type DurableClaimer struct {
 	applyGate  ApplyClaimGate
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
+	// remaining counts the resources that a destroy left.
+	remaining   remainingResources
 	giveBacks   *giveBackAudit
 	observer    ClaimObserver
 	pollSkipped func(int64)
@@ -214,6 +216,7 @@ func NewClaimer(
 		gates:       gates,
 		applyGate:   nil,
 		denialAudit: nil,
+		remaining:   nil,
 		giveBacks:   nil,
 		now:         time.Now,
 		observer:    NoopClaimObserver{},
@@ -341,10 +344,10 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 		// A canceling job keeps its cancel: the release ends it canceled.
 		if j.State != StateCanceling && j.Phases[pc.Phase].Refusals+1 >= MaxRefusals && pe.event != EventPhaseFailed {
 			pe.event = EventPhaseFailed
-			pe.reason = ReasonRefused
+			pe.reason = RefusedReason(reason)
 			pe.operation = OperationEnd{
 				Claim: pc.Claim, Kind: EndFail, Refusal: true,
-				Failure: durable.Failure{Message: ReasonRefused, Final: true, RetryAfter: 0},
+				Failure: durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
 			}
 		}
 
@@ -372,6 +375,10 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 		}
 	}
 
+	if j.State == StateCanceling && j.pushUnknown() {
+		why = reasonPushUnknown(j.ID)
+	}
+
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil,
 		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
@@ -381,7 +388,13 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 // Finish implements Claimer. It ends the claim with the context of
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
-// write-back executor calls Recorder.Delivered first.
+// write-back executor calls Recorder.Delivered first. It returns
+// ErrUnprovenSuccess for a success that the step records do not support. The
+// refusal is not a failure of the tool: the claim stays as it is, and its loss or
+// its release ends the phase with the rule of AfterLostClaim.
+//
+// Defense in depth: the session layer checks the step records too. The check
+// here stays so that a new caller cannot report a success that did not happen.
 //
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
@@ -405,7 +418,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
-		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
+		proven, err := c.provenOutcome(ctx, j, &pc, o)
+		if err != nil {
+			return phaseEnd{}, err
+		}
+
+		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, proven)
 
 		var delivery *DeliveryResult
 
@@ -419,14 +437,14 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			delivery = &d
 		}
 
-		if o.Succeeded {
+		if proven.Succeeded {
 			return phaseEnd{
 				event: ev, reason: "", delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
 
-		reason := o.Message
+		reason := proven.Message
 		if reason == "" {
 			reason = "the executor reported that the phase failed"
 		}
@@ -667,6 +685,32 @@ func (c *DurableClaimer) claimRunnable(
 	return Assignment{}, claimError(fmt.Errorf("claim: %d operations skipped: %w", maxSkippedClaims, durable.ErrNoWork))
 }
 
+// checkOutcome refuses a success that the step records of j do not support. It
+// returns ErrClaimLost when another claim replaced pc: the holder of a replaced
+// claim has no end records under the current claim, and it must learn that it
+// lost the phase.
+func (c *DurableClaimer) checkOutcome(ctx context.Context, j *Job, pc *PhaseClaim, o Outcome) error {
+	if !o.Succeeded {
+		return nil
+	}
+
+	refusal := CheckSuccess(j, pc.Phase, pc.Claim.Token)
+	if refusal == nil {
+		return nil
+	}
+
+	op, err := c.operations.Get(ctx, pc.Claim.Operation)
+	if err != nil {
+		return fmt.Errorf("read the operation of job %s: %w", pc.Job, claimError(err))
+	}
+
+	if op.State != durable.StateRunning || op.Claim.Token != pc.Claim.Token || op.Claim.Owner != pc.Claim.Owner {
+		return fmt.Errorf("%w: %w: job %s", ErrClaimLost, durable.ErrClaimLost, pc.Job)
+	}
+
+	return refusal
+}
+
 // requireApplyClaim denies the end of an apply phase without an accepted
 // claim. See checkApplyClaim.
 func (c *DurableClaimer) requireApplyClaim(ctx context.Context, pc PhaseClaim, kind PhaseKind) error {
@@ -847,7 +891,10 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, delivery: nil,
+			// The claim is refused, because its run would repeat a change. The
+			// entry commits with the end of the phase.
+			entries: []audit.Entry{c.claimEntry(op, &j, audit.OutcomeDenied, why)},
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
@@ -998,7 +1045,14 @@ func (c *DurableClaimer) endUnrunnable(ctx context.Context, op *durable.Operatio
 		return none, false, c.giveBackOrEnd(ctx, j, op.Claim, err)
 	}
 
-	return none, false, c.endPhase(ctx, op.Claim, j, fence, releaseEnd(j, j.Current, op.Claim))
+	pe := releaseEnd(j, j.Current, op.Claim)
+	if pe.event == EventPhaseFailed {
+		// A change began, so the claim is refused as in claimOnce. A release by
+		// the holder uses releaseEnd too, and it refuses no claim.
+		pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, pe.reason)}
+	}
+
+	return none, false, c.endPhase(ctx, op.Claim, j, fence, pe)
 }
 
 // applyClaim applies the event of the claim of op to j, bound to that claim.
@@ -1302,12 +1356,24 @@ func (c *DurableClaimer) checkFence(ctx context.Context, pc *PhaseClaim, j *Job)
 }
 
 // claimEntries returns the audit entries of the claim op of the current
-// phase of j: the entry of runner:claim for a phase that changes resources,
-// and none for a phase that changes nothing. A takeover is a claim too. The
-// entry commits with the event of the claim. The end of a phase, a release and
+// phase of j: the entry of runner:claim for a phase that changes resources and
+// for a claim that drops the plan of an earlier claim, and none for another phase
+// that changes nothing. A takeover is a claim too. The entry commits with the event of the claim. The end of a phase, a
+// release and
 // a renewal write none.
 func (c *DurableClaimer) claimEntries(op *durable.Operation, j *Job) []audit.Entry {
-	if j.Current >= len(j.Phases) || !j.Phases[j.Current].Kind.Changes() {
+	if j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	if p.Kind == PhasePlan && p.Plan != nil {
+		reason := "the job drops the plan " + p.Plan.ID + " of an earlier claim, because the phase plans again"
+
+		return []audit.Entry{c.claimEntry(op, j, audit.OutcomeSuccess, reason)}
+	}
+
+	if !p.Kind.Changes() {
 		return nil
 	}
 

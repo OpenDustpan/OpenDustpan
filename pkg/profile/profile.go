@@ -48,6 +48,10 @@ var (
 	// ErrReference reports an expression that reads a name other than
 	// values. The message names the profile and the path.
 	ErrReference = errors.New("profile expression reads an unknown name")
+	// ErrUnfinished reports an expression that did not finish: it reached the
+	// time limit, or the server had no free run. The expression can be correct,
+	// so a second open can succeed. The message names the profile and the path.
+	ErrUnfinished = errors.New("profile expression did not finish")
 	// ErrImportCycle reports imports that make a cycle. The message names
 	// the cycle.
 	ErrImportCycle = errors.New("profile imports make a cycle")
@@ -68,12 +72,19 @@ var (
 // identity.ErrDenied.
 type RoutingError struct {
 	Changes []string
+	// MissingIDs names the stored secrets of Changes that arrived with no $id.
+	MissingIDs []string
 }
 
 // Error implements error.
 func (e *RoutingError) Error() string {
-	return "this change moves where secrets go (" + strings.Join(e.Changes, ", ") +
-		") and needs profile:open"
+	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
+	if len(e.MissingIDs) == 0 {
+		return text
+	}
+
+	return text + ". These $sealed values have no $id: " + strings.Join(e.MissingIDs, ", ") +
+		". Read the profile again and keep the $id line of each entry"
 }
 
 // Unwrap returns identity.ErrDenied.
@@ -88,6 +99,10 @@ const (
 	MaxLeaves = 4096
 	// MaxDepth is the deepest nesting of values.
 	MaxDepth = 32
+	// MaxPathBytes is the longest path of a value: its keys, joined with dots. Each
+	// value under a key repeats the key in its path, so one long key makes a compare
+	// of two documents slow.
+	MaxPathBytes = 512
 	// MaxProviderBlocks is the largest number of provider blocks.
 	MaxProviderBlocks = 64
 	// MaxRotatorBlocks is the largest number of rotator blocks.
@@ -146,10 +161,25 @@ type Revision struct {
 	// names of the document at the save. The store keeps them as the
 	// referrer index (Store.Referrers).
 	Reads []ID
+	// Units holds the source of each key of each block that reads the outputs
+	// of units, in the order of the block and the key. A save resolves it from
+	// the text, and a rollback copies it: the text of a source never decides
+	// what an open reads. A purge of a source does not change it.
+	Units []UnitRead
 	// Retracted is set when a person retracted the revision: nobody opens
 	// it, imports it, rolls back to it or tags it. It is nil for a revision
 	// that is not retracted. A retraction never changes the document.
 	Retracted *Retraction
+}
+
+// UnitRead is one source of a block that reads the outputs of units.
+type UnitRead struct {
+	// Block is the name of the block, and Key is its key under with.units.
+	Block string
+	Key   string
+	// Unit carries the stable ID of the source. Its name is the name at the
+	// save. It is for people only, for example when the source is gone.
+	Unit identity.Object
 }
 
 // Referrer is a live profile whose newest revision imports a profile or

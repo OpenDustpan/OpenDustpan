@@ -283,7 +283,7 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 		return nil, nil //nolint:nilnil // No sign-in is a valid setup: the APIs take access tokens only.
 	}
 
-	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer)}
+	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer), sessionauth.WithStepMethods(in.StepMethod)}
 	if cfg.installationKind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(devRefusalAudit(cfg)))
 	}
@@ -315,14 +315,14 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	providers := make([]session.Provider, 0, len(cfg.oidcProviders))
 	for _, p := range cfg.oidcProviders {
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: "",
+			ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: "",
 		})
 	}
 
 	for i := range cfg.ldapProviders {
 		p := &cfg.ldapProviders[i]
 		providers = append(providers, session.Provider{
-			ID: p.ID, Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: p.URL,
+			ID: p.ID, Issuer: "", UserinfoURL: "", DirectoryURL: p.URL,
 		})
 	}
 

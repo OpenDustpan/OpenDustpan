@@ -12,6 +12,10 @@ a join token. The server serves these routes only when the installation has a
 public URL. The [runner API reference](../reference/runner-api.md) has the
 fields and the limits.
 
+Each job on the pool uses its own job token.
+[Jobs and agents](../reference/code-rules.md#jobs-and-agents) lists what a job
+token can do.
+
 The examples use a personal token in `$TOKEN`, the host `dustpan.example.com` and
 the namespace `acme`. The token needs these actions on the namespace:
 
@@ -110,6 +114,14 @@ A draining runner claims no new work. It keeps the work that it has.
 curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/drain" \
   -H "Authorization: Bearer $TOKEN"
 ```
+
+To retry a drain or a retirement, send the same `Idempotency-Key` header
+on the first request and the retry. Use a new random key for each change.
+For 24 hours, the same principal can repeat the same request on the same
+path and get the first success response with `Idempotent-Replayed: true`.
+The server checks access again. A different body with the same key gives
+422. A second request while the first one runs gives 409, and a key that is
+not valid gives 400. Without the header, each request runs separately.
 
 ## Retire a runner
 

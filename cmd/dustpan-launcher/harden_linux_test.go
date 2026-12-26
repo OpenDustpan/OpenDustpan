@@ -87,7 +87,12 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == protocol.PathSessionRenew:
 		s.writeJSON(
 			w,
-			&protocol.RenewResponse{ExpiresAt: time.Now().Add(time.Minute), Canceled: false, SessionOpen: false},
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now().Add(time.Minute),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    false,
+				SessionOpen: false,
+			},
 		)
 	case r.URL.Path == protocol.PathSessionFinish:
 		var f protocol.Finish

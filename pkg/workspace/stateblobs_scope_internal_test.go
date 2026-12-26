@@ -243,10 +243,6 @@ func (s *countingNamespaces) GetNamespace(_ context.Context, name namespace.Name
 	}, nil
 }
 
-func (s *countingNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return errNotUsed
-}
-
 func (s *countingNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	s.reads.Add(1)
 

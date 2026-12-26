@@ -14,7 +14,9 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -87,6 +89,10 @@ func parseExport(r *http.Request) (exportRequest, error) {
 
 	var out exportRequest
 
+	if err := checkExportQuery(query); err != nil {
+		return out, err
+	}
+
 	switch format := query.Get("format"); format {
 	case "", exportFormatJSON:
 		out.format = exportFormatJSON
@@ -122,6 +128,40 @@ func parseExport(r *http.Request) (exportRequest, error) {
 	}
 
 	return out, nil
+}
+
+// errUnknownExportName reports an export query with a name that the export does
+// not know. The text does not repeat the name, which the caller chose.
+var errUnknownExportName = problem.BadRequest(errcode.RequestInvalidQuery,
+	"the export knows organization, format, from, to and fromSequence: remove each other name from the query")
+
+// checkExportQuery refuses a query that does not give one readable value for
+// each name, and a name that the export does not know. The parser leaves out a
+// pair that it cannot read, and a read of a repeated, an empty or a misspelled
+// name loses a bound that the caller sent. The export would then send more
+// entries than the caller asked for, so each such query is refused.
+func checkExportQuery(query apidesc.Query) error {
+	if query.Err() != nil {
+		return errUnreadableQuery
+	}
+
+	names := []string{"organization", "format", "from", "to", "fromSequence"}
+
+	if len(query.Except(names...)) > 0 {
+		return errUnknownExportName
+	}
+
+	for _, name := range names {
+		if !query.Has(name) {
+			continue
+		}
+
+		if len(query.All(name)) != 1 || query.Get(name) == "" {
+			return problem.BadRequest(errcode.RequestInvalidQuery, "send "+name+" one time, with a value")
+		}
+	}
+
+	return nil
 }
 
 // parseMs reads an optional number of Unix milliseconds. The second result
@@ -321,7 +361,7 @@ func (o *exportWriter) write(e audit.Entry) error {
 // recordExport writes the audit entry of the export in the scope that it
 // reads: kind audit-read, with the range in the object. It fails closed.
 func (h *Handler) recordExport(r *http.Request, p identity.Principal, ns namespace.Name, req exportRequest) error {
-	facts := requestfacts.Read(r, audit.NormalizeChannel(apidesc.Header(r, channelHeader)))
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
 
 	action := identity.ActionNamespaceReadAudit
 	if ns == audit.ServerScope {

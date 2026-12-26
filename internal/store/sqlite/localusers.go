@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -24,8 +25,16 @@ var (
 )
 
 // CreateUser implements localuser.Store.
-func (s *Store) CreateUser(ctx context.Context, u localuser.User, e audit.Entry) error {
-	if err := u.Validate(); err != nil {
+func (s *Store) CreateUser(
+	ctx context.Context, p principal.Principal, u localuser.User, created, e audit.Entry,
+) error {
+	if err := localuserstore.CheckCreate(p, u); err != nil {
+		return err
+	}
+
+	// Defense in depth: the service builds a server entry. The append does not
+	// refuse an entry of another scope, so this check stays.
+	if err := validServerEntry(created); err != nil {
 		return err
 	}
 
@@ -33,6 +42,14 @@ func (s *Store) CreateUser(ctx context.Context, u localuser.User, e audit.Entry)
 	defer s.mu.RUnlock()
 
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		if err := insertPrincipal(ctx, q, p); err != nil {
+			return err
+		}
+
+		if _, err := appendAuditEntry(ctx, q, created); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+
 		return localuserstore.CreateUser(ctx, localUserTx{q: q, entry: &e}, u)
 	})
 }

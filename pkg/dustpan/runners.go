@@ -282,6 +282,26 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 	return nil
 }
 
+// wireRemainingResources gives the claimer the count of the resources that a destroy
+// left. A server that has no reader of the state of a tool is an error, not a skip: the
+// claimer would end each destroy job failed.
+func wireRemainingResources(cfg *settings, svc services, claimer job.Claimer) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok || svc.updates == nil || svc.workspaces == nil {
+		return errNoRemainingResources
+	}
+
+	count := unitResources{
+		units: jobUnits{facts: newInventoryFacts(cfg)}, stacks: svc.updates, workspaces: svc.workspaces,
+	}
+
+	if err := dc.UseRemainingResources(count); err != nil {
+		return fmt.Errorf("give the claimer the count of the remaining resources: %w", err)
+	}
+
+	return nil
+}
+
 // newJobClaimer builds the claimer of runner jobs with its apply gate, and
 // returns it as the blocker of the job of a refused claim too. A server with
 // no claimer function returns nil for both. A server that keeps claims refuses
@@ -314,6 +334,10 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	if err := wireRemainingResources(cfg, svc, claimer); err != nil {
+		return none, fmt.Errorf("runner api: %w", err)
 	}
 
 	return jobClaiming{claimer: claimer, blocker: blocker}, nil
@@ -383,17 +407,22 @@ func newRunnerHandler(
 		forges = svc.forgeSvc
 	}
 
-	handler, err := runnerapi.NewHandler(runnerapi.Config{
+	config := runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
 		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
 		ServerURL: publicURL, Now: cfg.now, PollInterval: 0, Stopping: cfg.pollStop.ch,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
-		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
+		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, Sources: nil, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
 		Claims: claims, JobBlocker: blocker, Forges: forges,
-	})
+	}
+	if sourceErr := setSourceReader(&config, cfg, svc); sourceErr != nil {
+		return nil, sourceErr
+	}
+
+	handler, err := runnerapi.NewHandler(config)
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)
 	}
@@ -415,24 +444,10 @@ type sessionDeps struct {
 func sessionDepsOf(cfg *settings, svc services, applyGate job.ApplyClaimGate) (sessionDeps, error) {
 	var deps sessionDeps
 
-	deps.recorder = cfg.jobRecorder
-
-	if deps.recorder == nil {
-		built, ok, err := newDurableRecorder(&jobRecorderInputs{
-			jobs: cfg.jobStore, blobs: cfg.blobStore, updates: cfg.updateStore, namespaceStore: cfg.namespaceStore,
-			wrapper: cfg.secretWrapper, now: cfg.now, namespaces: svc.namespaces, logger: cfg.logger,
-			retention: cfg.jobRetention, gate: applyGate,
-		})
-		if err != nil {
-			return deps, err
-		}
-
-		if ok {
-			deps.recorder = built
-		}
+	err := deps.setRecorder(cfg, svc, applyGate)
+	if err != nil {
+		return deps, err
 	}
-
-	var err error
 
 	if deps.plans, err = planDepsOf(deps.recorder, svc, cfg); err != nil {
 		return deps, err
@@ -443,6 +458,30 @@ func sessionDepsOf(cfg *settings, svc services, applyGate job.ApplyClaimGate) (s
 	}
 
 	return deps, nil
+}
+
+// setRecorder sets the recorder of WithJobRecorder, else the one that the server
+// builds itself. It sets none when the server lacks a part of it.
+func (d *sessionDeps) setRecorder(cfg *settings, svc services, applyGate job.ApplyClaimGate) error {
+	d.recorder = cfg.jobRecorder
+	if d.recorder != nil {
+		return nil
+	}
+
+	built, ok, err := newDurableRecorder(&jobRecorderInputs{
+		jobs: cfg.jobStore, blobs: cfg.blobStore, updates: cfg.updateStore, namespaceStore: cfg.namespaceStore,
+		wrapper: cfg.secretWrapper, now: cfg.now, namespaces: svc.namespaces, logger: cfg.logger,
+		retention: cfg.jobRetention, gate: applyGate,
+	})
+	if err != nil {
+		return err
+	}
+
+	if ok {
+		d.recorder = built
+	}
+
+	return nil
 }
 
 // jobTokenIssuer is what the credentials path of a job session needs: the
@@ -466,6 +505,10 @@ var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of 
 var errClaimerNoApplyGate = errors.New(
 	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
 )
+
+// errNoRemainingResources is the error of a server that runs jobs and cannot count the
+// resources that a destroy left.
+var errNoRemainingResources = errors.New("the server cannot count the resources that a destroy job leaves")
 
 // errClaimerNoDenialAudit is the error of a server whose namespace store has no
 // audit log for the denied applies of the job layer.
@@ -503,7 +546,13 @@ func newRunnerPoolsHandler(
 		return nil, false, nil
 	}
 
+	idem, err := idempotencyMiddleware(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
+		Idempotency: idem,
 		AddressGate: routeAddressGate(cfg),
 		Namespaces:  svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
 		Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
@@ -663,8 +712,8 @@ func newProxySessionService(cfg *settings, svc services) (*proxysessionsvc.Servi
 
 	proxies, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: settingsStore, Rules: rules.ProxyRules(), Secrets: svc.secrets, Namespaces: svc.namespaces,
-		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Units: cfg.inventoryReader,
-		Audit: entries, Logger: cfg.logger, Now: cfg.now,
+		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Runners: cfg.runners,
+		Units: cfg.inventoryReader, Audit: entries, Logger: cfg.logger, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("proxy session service: %w", err)
