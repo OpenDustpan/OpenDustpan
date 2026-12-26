@@ -266,15 +266,18 @@ const maxKeyedBodyBytes = 1 << 20
 // newKeys returns the middleware of the Idempotency-Key header over records, or nil
 // when the server keeps no replay records.
 func newKeys(records idempotency.Store, logger *slog.Logger) (*idempotent.Middleware, error) {
-	if records == nil {
-		return nil, nil //nolint:nilnil // No records: a request with the header answers 400.
-	}
+	var keys *idempotent.Middleware
 
-	keys, err := idempotent.New(idempotent.Config{
-		Store: records, Logger: logger, Now: nil, MaxBodyBytes: maxKeyedBodyBytes,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("idempotency middleware: %w", err)
+	// Without records keys stays nil, and a request with the header answers 400.
+	if records != nil {
+		var err error
+
+		keys, err = idempotent.New(idempotent.Config{
+			Store: records, Logger: logger, Now: nil, MaxBodyBytes: maxKeyedBodyBytes,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("idempotency middleware: %w", err)
+		}
 	}
 
 	return keys, nil
