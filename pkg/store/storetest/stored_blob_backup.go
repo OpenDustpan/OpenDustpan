@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -35,6 +36,8 @@ import (
 type StoredBlobBackupRig struct {
 	Recorder jobtest.RecorderHarness
 	Registry registry.Store
+	// Redactions is the redaction store of the jobs of the same database.
+	Redactions job.RedactionStore
 	// Keys is the store of the namespaces and the data keys. The restore
 	// proves the key-encryption key with a data key, so a case makes one.
 	Keys interface {
@@ -54,6 +57,10 @@ type StoredDigestEraser interface {
 	// EraseLogChunkDigests clears the stored size and the stored MD5 of every
 	// log chunk.
 	EraseLogChunkDigests(ctx context.Context) error
+	// SetPlainLogChunkDigests sets the stored size of every log chunk to the
+	// size of its plaintext, and the stored MD5 to 16 zero bytes. An earlier
+	// build wrote these values for a log version that a redaction made.
+	SetPlainLogChunkDigests(ctx context.Context) error
 	// EraseRegistryReleaseFiles clears the stored files of every registry
 	// release, so a release row names its file hashes without the size and
 	// the MD5 of the stored bytes.
@@ -92,6 +99,14 @@ func RunStoredBlobBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 	t.Run("provider file flags", func(t *testing.T) {
 		t.Parallel()
 		testProviderFlagBackup(t, newRig)
+	})
+	t.Run("a log version that a redaction made", func(t *testing.T) {
+		t.Parallel()
+		testReplacedLogBackup(t, newRig)
+	})
+	t.Run("a redaction replaces a log version with a wrong record", func(t *testing.T) {
+		t.Parallel()
+		testReplacedLogRepair(t, newRig)
 	})
 
 	in := newStoredBlobInput(t)
@@ -144,6 +159,137 @@ func RunStoredBlobBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 		if !sameBlob(t, dest.Recorder.Blobs, key, source.Recorder.Blobs, key) {
 			t.Errorf("restored blob %q differs from the blob of the source", key)
 		}
+	}
+}
+
+// testReplacedLogBackup proves that the record of a log version that a redaction
+// made names the size and the MD5 of its sealed bytes: a backup compares each
+// blob with its record, copies it, and a restore brings the text back.
+func testReplacedLogBackup(t *testing.T, newRig StoredBlobBackupFactory) {
+	t.Helper()
+
+	const text = "the log without the token\n"
+
+	in := newStoredBlobInput(t)
+	source := newRig(t, in)
+	version, _ := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
+	ns := seedNamespace(t, source, in.Key)
+
+	backupID := makeStoredBlobBackup(t, source)
+	checkLogBlobsCopied(t, in, source, backupID, version)
+
+	dest := newRig(t, in)
+	restoreID := backup.RestoreID(ident.NewID("rst-"))
+
+	if err := dest.Restores.Start(t.Context(), restoreID, restoreRequest(backupID)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitItemKeyRestore(t, dest.Restores, restoreID)
+
+	if got := jobtest.LogText(t, dest.Recorder, ns.Name, version); got != text {
+		t.Errorf("log after the restore = %q, want %q", got, text)
+	}
+}
+
+// testReplacedLogRepair proves the way out for a log version that an earlier
+// build recorded with the size of its plaintext and no MD5. The backup refuses
+// it. A redaction that replaces the marker by itself makes a version with the
+// same text and a right record, and the next backup succeeds.
+func testReplacedLogRepair(t *testing.T, newRig StoredBlobBackupFactory) {
+	t.Helper()
+
+	in := newStoredBlobInput(t)
+	source := newRig(t, in)
+	text := "token=" + job.RedactMarker + "\n"
+	version, replace := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
+	ns := seedNamespace(t, source, in.Key)
+
+	if err := source.Eraser.SetPlainLogChunkDigests(t.Context()); err != nil {
+		t.Fatalf("set the wrong digests: %v", err)
+	}
+
+	_, err := source.Backups.Run(t.Context(), backup.ID(ident.NewID("bkp-")))
+	if !errors.Is(err, backup.ErrFailed) || !strings.Contains(err.Error(), version) {
+		t.Fatalf("backup with the wrong record = %v, want ErrFailed that names %s", err, version)
+	}
+
+	version = replace(t, text)
+	checkLogBlobsCopied(t, in, source, makeStoredBlobBackup(t, source), version)
+
+	if got := jobtest.LogText(t, source.Recorder, ns.Name, version); got != text {
+		t.Errorf("log after the repair = %q, want the same text %q", got, text)
+	}
+}
+
+// seedNamespace makes a data key in the namespace of the seeded log, which the
+// restore proves the key-encryption key with, and returns the namespace.
+func seedNamespace(t *testing.T, rig *StoredBlobBackupRig, wrapper secret.Wrapper) namespace.Namespace {
+	t.Helper()
+
+	ns, err := rig.Recorder.Namespaces.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get namespace: %v", err)
+	}
+
+	makeDataKey(t, rig, ns, wrapper)
+
+	return ns
+}
+
+// makeStoredBlobBackup makes a backup of rig and returns its ID.
+func makeStoredBlobBackup(t *testing.T, rig *StoredBlobBackupRig) backup.ID {
+	t.Helper()
+
+	id := backup.ID(ident.NewID("bkp-"))
+	if _, err := rig.Backups.Run(t.Context(), id); err != nil {
+		t.Fatalf("run backup: %v", err)
+	}
+
+	return id
+}
+
+// checkLogBlobsCopied proves that the backup id names one blob of the log
+// version, with the size and the MD5 of the live bytes, and holds a copy of it.
+func checkLogBlobsCopied(
+	t *testing.T, in StoredBlobBackupInput, rig *StoredBlobBackupRig, id backup.ID, version string,
+) {
+	t.Helper()
+
+	manifest, err := rig.Backups.ReadManifest(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+
+	if len(manifest.Unverified) != 0 {
+		t.Errorf("manifest lists %v as not copied, want none", manifest.Unverified)
+	}
+
+	found := 0
+
+	for i := range manifest.Blobs {
+		entry := &manifest.Blobs[i]
+		if !strings.Contains(entry.Key, "/log/"+version+"/") {
+			continue
+		}
+
+		found++
+
+		live := readBlob(t, rig.Recorder.Blobs, entry.Key)
+		want := blob.DigestBytes(live)
+
+		if entry.Size != want.Size || entry.MD5 != hex.EncodeToString(want.MD5[:]) {
+			t.Errorf("manifest entry of %q = %d bytes, MD5 %s; the live blob has %d, %x",
+				entry.Key, entry.Size, entry.MD5, want.Size, want.MD5)
+		}
+
+		if !bytes.Equal(live, readBlob(t, in.Target, "blobs/"+entry.Key)) {
+			t.Errorf("backup copy of blob %q differs from the live blob", entry.Key)
+		}
+	}
+
+	if found != 1 {
+		t.Errorf("manifest names %d blobs of the log version %s, want 1", found, version)
 	}
 }
 

@@ -348,6 +348,12 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={
   in a copy that a runner or a person made.
 - Rotate each secret that was in the log.
 
+A log that an earlier build redacted can stop each backup with the error
+`backup data is corrupt: blob "…/log/jlv-…" holds N bytes, the SQL data names M`.
+Redact the current version of that log one more time.
+Send `[redacted]` as the match. The text of the log does not change.
+The job ID and the log version are in the key of the blob.
+
 ### Errors
 
 The server answers in this order:

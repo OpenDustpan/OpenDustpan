@@ -5003,6 +5003,7 @@ func pkg/job.WithGiveBackAudit(auditor pkg/audit.ServerStore, count func(code st
 func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
+func pkg/job/jobtest.LogText(t *testing.T, h pkg/job/jobtest.RecorderHarness, ns pkg/namespace.Name, version string) string
 func pkg/job/jobtest.NewRecorderHarness(t *testing.T, parts pkg/job/jobtest.RecorderParts) pkg/job/jobtest.RecorderHarness
 func pkg/job/jobtest.NewRecorderHarnessWithRetention(t *testing.T, parts pkg/job/jobtest.RecorderParts, retention pkg/history.RetentionSettings) pkg/job/jobtest.RecorderHarness
 func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
@@ -5013,6 +5014,7 @@ func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.Record
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
 func pkg/job/jobtest.SeedArtifacts(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.ArtifactSeed
+func pkg/job/jobtest.SeedReplacedLog(t *testing.T, h pkg/job/jobtest.RecorderHarness, redactions pkg/job.RedactionStore, text string) (string, func(t *testing.T, text string) string)
 func pkg/jobproxy.CanonicalPath(p string) (#rv1 string, #rv2 bool)
 func pkg/jobproxy.Join(sets ...pkg/jobproxy.RuleSet) (pkg/jobproxy.RuleSet, error)
 func pkg/jobproxy.Match(r pkg/jobproxy.Rendered, req pkg/jobproxy.Request) pkg/jobproxy.Decision
@@ -6829,7 +6831,7 @@ type pkg/job.LogClose struct{Version string; Chunks int; SHA256 string; Size int
 type pkg/job.LogExpectation struct{Chunks int; SHA256 string}
 type pkg/job.LogRef struct{ID string; ItemKey pkg/secret.ItemKeyID; Version int; Chunks int; SHA256 string; Size int64; CreatedAt time.Time; ClosedAt time.Time; ExpiresAt time.Time; RedactedAt time.Time; ReplacedBy string; Matches int; Replaces string}
 type pkg/job.LogReplacement struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; From string; Body io.Reader; By string}
-type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.ChunkRow}
+type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.ChunkRow; Stored []pkg/blob.Digest}
 type pkg/job.LogVersionReserve struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; ID string; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.Lookup interface{Get(ctx context.Context, id pkg/job.ID) (pkg/job.Job, error); JobOfKey(ctx context.Context, ns pkg/namespace.Name, key string) (pkg/job.Job, bool, error)}
 type pkg/job.NamespaceReader interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
@@ -8089,8 +8091,8 @@ type pkg/store/storetest.StoreCheckFactory func(t *testing.T) pkg/store/storetes
 type pkg/store/storetest.StoreCheckStore struct{Records internal/storecheck.Records; Ops pkg/durable.Store; Witness pkg/store/storetest.NullEndedWitness}
 type pkg/store/storetest.StoredBlobBackupFactory func(t *testing.T, in pkg/store/storetest.StoredBlobBackupInput) *pkg/store/storetest.StoredBlobBackupRig
 type pkg/store/storetest.StoredBlobBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
-type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
-type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error}
+type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Redactions pkg/job.RedactionStore; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
+type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error; SetPlainLogChunkDigests(ctx context.Context) error}
 type pkg/store/storetest.SupersededMarkAger interface{AgeSupersededMarks(ctx context.Context, stackID pkg/stack.ID, at time.Time) error}
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore

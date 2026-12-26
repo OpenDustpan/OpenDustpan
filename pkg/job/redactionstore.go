@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -45,6 +46,10 @@ type LogVersionCommit struct {
 	// confirmed and names the blob key of its winning attempt. Each blob key
 	// must name a log blob of Job.
 	Chunks []ChunkRow
+	// Stored holds one entry for each row of Chunks, in the same order: the size
+	// and the MD5 of the sealed bytes that the blob store holds under the blob
+	// key of the row. A backup compares the blob with them.
+	Stored []blob.Digest
 }
 
 // RedactionStore is the transactional side of the job store for the artifacts

@@ -523,7 +523,34 @@ func checkLogVersionCommit(c *job.LogVersionCommit) error {
 			c.Next.Chunks, len(c.Chunks))
 	}
 
-	return checkCommitChunks(c.Chunks)
+	if err := checkCommitChunks(c.Chunks); err != nil {
+		return err
+	}
+
+	return checkStoredChunks(len(c.Chunks), c.Stored)
+}
+
+// checkStoredChunks refuses a list that does not hold one entry for each of the
+// chunks of a commit, and an entry with no size or no MD5.
+//
+// Defense in depth: the artifact store measures the bytes that it writes. This
+// check stays so that a new caller of the port cannot record a chunk that each
+// later backup finds damaged.
+func checkStoredChunks(chunks int, stored []blob.Digest) error {
+	if len(stored) != chunks {
+		return fmt.Errorf("%w: the request has %d chunk rows and %d entries for their stored bytes", job.ErrInvalid,
+			chunks, len(stored))
+	}
+
+	var none blob.Digest
+
+	for i := range stored {
+		if stored[i].Size <= 0 || stored[i].MD5 == none.MD5 {
+			return fmt.Errorf("%w: chunk %d has no size or no MD5 of its stored bytes", job.ErrInvalid, i)
+		}
+	}
+
+	return nil
 }
 
 // checkCommitChunks refuses a chunk row that is not confirmed, has a negative
@@ -674,7 +701,7 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 	}
 
 	next := c.Next
-	if chunkErr := insertConfirmedChunks(ctx, tx, c.Namespace, &next, c.Chunks); chunkErr != nil {
+	if chunkErr := insertConfirmedChunks(ctx, tx, c); chunkErr != nil {
 		return job.LogRef{}, chunkErr
 	}
 
@@ -740,18 +767,16 @@ func checkReplaceable(v *job.LogRef) error {
 	}
 }
 
-// insertConfirmedChunks stores one confirmed chunk row of the log version next
-// for each row of chunks.
-func insertConfirmedChunks(
-	ctx context.Context, tx Tx, ns namespace.Name, next *job.LogRef, chunks []job.ChunkRow,
-) error {
-	for i, c := range chunks {
-		if err := tx.InsertChunk(ctx, ns, next.ID, i, c); err != nil {
+// insertConfirmedChunks stores one confirmed chunk row of the log version of c
+// for each of its chunks, with the size and the MD5 of the stored bytes.
+func insertConfirmedChunks(ctx context.Context, tx Tx, c *job.LogVersionCommit) error {
+	for i, row := range c.Chunks {
+		if err := tx.InsertChunk(ctx, c.Namespace, c.Next.ID, i, row); err != nil {
 			return err
 		}
 
-		stored := StoredChunk{Digest: blob.Digest{Size: c.Size, MD5: [16]byte{}}, BlobKey: c.BlobKey}
-		if err := tx.ConfirmChunk(ctx, ns, next.ID, i, stored); err != nil {
+		stored := StoredChunk{Digest: c.Stored[i], BlobKey: row.BlobKey}
+		if err := tx.ConfirmChunk(ctx, c.Namespace, c.Next.ID, i, stored); err != nil {
 			return err
 		}
 	}
