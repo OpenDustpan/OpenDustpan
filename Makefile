@@ -536,7 +536,7 @@ docs-commands-check: ## Run each shell block of README, docs/guides and docs/ref
 	E2E_DOCS_COMMANDS=1 go test -tags e2e -count=1 -timeout 60m -run 'TestDocsCommands|TestDocsCommandRunsAsWritten' ./e2e/
 
 e2e-ha: ## Drive three server binaries of one installation behind a round-robin proxy on PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL; E2E_HA_BACKUP_MB sets the backup size; see e2e/doc.go). The takeover during a paused S3 upload also needs E2E_BLOBS=s3 and an S3 endpoint, and skips without them. Not part of check; the e2e-ha-nightly workflow (e2e/e2e-ha-nightly.workflow.yml) runs it.
-	E2E_INSTANCES=3 go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m -run '^(TestHighAvailability|TestHaKillBackupTakeover)$$' ./e2e/
+	E2E_INSTANCES=3 go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m -run '^(TestHighAvailability|TestHaKillBackupTakeover|TestRestartAfterRestoreInMaintenance)$$' ./e2e/
 
 CLIENTGEN := go run ./cmd/clientgen -target typescript -description internal/api/apidesc/openapi.json -out clients/typescript
 

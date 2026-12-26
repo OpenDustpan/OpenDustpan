@@ -209,7 +209,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		deleted:              nil,
 		signInRequests:       nil,
 		signInPruneEvery:     0,
-		signInProviders:      providerBinding{store: nil, providers: nil},
+		signInProviders:      providerBinding{store: nil, binds: nil, providers: nil},
 		durable:              durableStore,
 		durableOwner:         owner,
 		inactivityEvery:      scheduleTestEvery,

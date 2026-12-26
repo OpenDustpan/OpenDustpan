@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -28,6 +29,12 @@ func TestSessionKeyConformance(t *testing.T) {
 			}
 
 			return l.Entries
+		}, EnterMaintenance: func(t *testing.T) {
+			t.Helper()
+
+			if err := s.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+				t.Fatalf("enter maintenance mode: %v", err)
+			}
 		}}
 	})
 }

@@ -75,6 +75,12 @@ The server adds a version at these times. Each add writes the audit entry
 - When the database holds no version while the server runs, for example after
   a restore. The cause is `restore`, and the version seals at once.
 
+In maintenance mode, the server adds no version. A rotation that is due waits,
+and the current version continues to seal. The server writes one log line about
+the wait and rotates after the mode ends. The retirement of a superseded
+version waits in the same way, with its own log line, and the server does not
+use this version in that time. A request to rotate in the mode answers 503.
+
 A superseded version retires 604860 seconds (`retireAfterSeconds`) after the
 next version starts to seal: the longest maximum length of a session (7 days)
 and one reload interval. The server writes `session:key-retired` with the
@@ -170,6 +176,36 @@ A backup holds no session key version. A restore through the backup feature
 empties the ring, and each instance makes a new version within one reload
 interval with the cause `restore`. Each signed URL ends. The restore also ends
 each session, in the transaction that swaps in the backup.
+
+When the installation is in maintenance mode, the ring stays empty until the
+mode ends. A server that starts in this time starts with no session key and
+writes this log line:
+
+```text
+the installation is in maintenance mode and has no session key: the server seals no cookie and signs no URL, and it makes a session key after maintenance mode ends
+```
+
+Until the installation has a session key:
+
+- The read of the ring answers 200 with an empty `keys` list.
+- No session cookie opens and no person can sign in to the console. A request
+  that needs a fresh step is refused.
+- The download document and the files of the OpenTofu registry, and the
+  download address of a Pulumi plugin, answer 503. A signed address from
+  before the restore answers 403.
+- An access token works. Leave maintenance mode with one:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/maintenance/leave
+```
+
+The leave needs the action `server:maintenance`. It needs no session and no
+fresh step. If you have no token, restart the server with a new value of
+`DUSTPAN_ADMIN_TOKEN`, or with a new token in the file that
+`DUSTPAN_ADMIN_TOKEN_FILE` names. Then use this bootstrap admin token as
+`$TOKEN`. After the leave, the server makes one version within one reload
+interval, with no restart. All instances use the same version.
 
 A restore of the database outside the backup feature, for example from a
 snapshot of the volume or a restore to a point in time, brings back the ring

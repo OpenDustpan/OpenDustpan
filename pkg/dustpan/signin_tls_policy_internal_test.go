@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net/http"
@@ -69,7 +70,9 @@ func checkConfiguredProvider(t *testing.T, issuer string, policy tlspolicy.Polic
 	provider, err := signInProvider(OIDCProvider{
 		HTTPClient: nil, ID: "corp", DisplayName: "Corp", Issuer: issuer, ClientID: "dustpan",
 		ClientSecret: "not-a-secret", Scopes: nil, AutoCreate: false,
-	}, "https://dustpan.example", time.Now, policy, nil)
+	}, "https://dustpan.example", providerDeps{
+		now: time.Now, tls: policy, enabled: func(context.Context) (bool, error) { return true, nil },
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

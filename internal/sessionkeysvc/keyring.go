@@ -17,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -166,6 +167,23 @@ type Ring struct {
 	lastOnDemand time.Time
 	lastStaleOK  time.Time
 	lastStaleLog time.Time
+	// waiting is true while r holds no version because maintenance mode
+	// refused the first one.
+	waiting bool
+	// waits holds the writes that maintenance mode refused in the last pass of
+	// maintain.
+	waits modeWaits
+}
+
+// modeWaits names the due writes of one pass of maintain that maintenance mode
+// refused. Each one waits for the end of the mode.
+type modeWaits struct {
+	// rotation is the ID of the version whose rotation waits.
+	rotation string
+	// cause is the cause of that rotation.
+	cause KeyCause
+	// retire holds the IDs of the superseded versions whose retirement waits.
+	retire []string
 }
 
 // NewRing builds the ring with BuildRing and loads it with Load.
@@ -206,15 +224,18 @@ func BuildRing(c RingConfig) (*Ring, error) {
 		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, mu: sync.Mutex{}, keys: nil,
 		sealCounts: map[string]uint64{}, sealLimit: limit, lastReload: time.Time{},
 		lastOnDemand: time.Time{}, lastStaleOK: time.Time{}, lastStaleLog: time.Time{},
+		waiting: false, waits: modeWaits{rotation: "", cause: "", retire: nil},
 	}
 
 	return r, nil
 }
 
 // Load reads the ring for the first time: it makes the first version when
-// none exists, with the cause first-start. It returns an error that names the
-// key ID and the wrapper ID when a version does not unwrap, and the server
-// does not start then.
+// none exists, with the cause first-start. In maintenance mode nothing makes
+// a version: Load then succeeds with a ring that holds none, and Reload makes
+// the first version after the mode. It returns an error that names the key ID
+// and the wrapper ID when a version does not unwrap, and the server does not
+// start then.
 func (r *Ring) Load(ctx context.Context) error {
 	return r.reloadWith(ctx, KeyCauseFirstStart)
 }
@@ -260,7 +281,10 @@ func (r *Ring) Run(ctx context.Context) error {
 // store does not list, adds a version that seals at once when the store
 // lists none (a restore), retires each superseded version after
 // KeyRetireAfter, and adds a version at the end of the period or at the seal
-// count. Run calls it each KeyReloadInterval.
+// count. Run calls it each KeyReloadInterval. Maintenance mode refuses each
+// add: a ring whose store lists no version then holds none, and refuses each
+// seal, open and purpose key, and a ring with a due rotation keeps its
+// version. The first Reload after the mode makes up for both.
 func (r *Ring) Reload(ctx context.Context) error {
 	return r.reloadWith(ctx, KeyCauseRestore)
 }
@@ -506,8 +530,9 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 
 	created := createdAfter(now, latestCreated(stored))
 
+	// With no earlier version, no other version can seal in the delay.
 	delay := session.KeySealDelay
-	if retireAll {
+	if retireAll || len(stored) == 0 {
 		delay = 0
 	}
 
@@ -559,25 +584,65 @@ func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	return nil
 }
 
-// readStore lists the store, adds a version that seals at once when it lists
-// none, unwraps each version that r does not hold yet, and swaps the
-// versions of r. A version that does not unwrap fails the load, so the ring
-// keeps its earlier versions and goes stale.
-func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
-	stored, err := r.store.ListKeys(ctx)
-	if err != nil {
-		return fmt.Errorf("list the session keys: %w", err)
+// holdNone drops each version of r, because the store lists none and
+// maintenance mode refuses the first one. The read of the store succeeded, so
+// it counts as a reload: r is not stale, it is empty, and it refuses each
+// seal, open and purpose key. It logs once, until a version exists again.
+func (r *Ring) holdNone(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.keys = nil
+	r.lastReload = r.clock()
+	clear(r.sealCounts)
+
+	if r.waiting {
+		return
 	}
 
-	if len(stored) == 0 {
-		now := createdAfter(r.clock(), time.Time{})
-		if _, addErr := r.addKey(ctx, now, 0, emptyCause, r.serverEntry(now)); addErr != nil {
-			return addErr
-		}
+	r.waiting = true
+	r.logger.WarnContext(ctx, "the installation is in maintenance mode and has no session key: "+
+		"the server seals no cookie and signs no URL, and it makes a session key after maintenance mode ends")
+}
 
-		if stored, err = r.store.ListKeys(ctx); err != nil {
-			return fmt.Errorf("list the session keys: %w", err)
-		}
+// listStored lists the store. When the store lists no version, it adds one
+// that seals at once and lists the store again. In maintenance mode that add
+// fails with maintenance.ErrInMaintenance.
+func (r *Ring) listStored(ctx context.Context, emptyCause KeyCause) ([]session.WrappedKey, error) {
+	stored, err := r.store.ListKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if len(stored) > 0 {
+		return stored, nil
+	}
+
+	if addErr := r.addFirstKey(ctx, emptyCause); addErr != nil {
+		return nil, addErr
+	}
+
+	if stored, err = r.store.ListKeys(ctx); err != nil {
+		return nil, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	return stored, nil
+}
+
+// readStore lists the store with listStored, unwraps each version that r does
+// not hold yet, and swaps the versions of r. In maintenance mode an empty store
+// stays empty and r holds none. A version that does not unwrap fails the load,
+// so the ring keeps its earlier versions and goes stale.
+func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
+	stored, err := r.listStored(ctx, emptyCause)
+	if errors.Is(err, maintenance.ErrInMaintenance) {
+		r.holdNone(ctx)
+
+		return nil
+	}
+
+	if err != nil {
+		return err
 	}
 
 	keys, err := r.unwrapAll(ctx, stored)
@@ -598,6 +663,12 @@ func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
 
 	r.keys = keys
 	r.lastReload = r.clock()
+
+	if r.waiting && len(keys) > 0 {
+		r.waiting = false
+		r.logger.InfoContext(ctx, "the session key ring has a session key again: "+
+			"the server seals cookies and signs URLs", slog.String("key_id", keys[0].id))
+	}
 
 	for id := range r.sealCounts {
 		if !slices.ContainsFunc(keys, func(k *ringKey) bool { return k.id == id }) {
@@ -675,13 +746,44 @@ func (r *Ring) unwrap(ctx context.Context, w *session.WrappedKey) (*ringKey, err
 	return &ringKey{createdAt: w.CreatedAt, sealsFrom: w.SealsFrom, aead: aead, id: w.ID, key: key}, nil
 }
 
+// addFirstKey stores a version that seals at once when the store still lists
+// none. Another instance can store the first version after the list of this
+// one: the store then keeps that version only, and the caller lists it.
+func (r *Ring) addFirstKey(ctx context.Context, cause KeyCause) error {
+	now := createdAfter(r.clock(), time.Time{})
+
+	_, err := r.storeKey(ctx, newKey{at: now, delay: 0, cause: cause, entry: r.serverEntry(now)}, r.store.AddFirstKey)
+	if errors.Is(err, session.ErrAlreadyExists) {
+		return nil
+	}
+
+	return err
+}
+
 // addKey makes a random version created at now that seals delay after now,
 // wraps it, and stores it with e. It returns the key ID.
 func (r *Ring) addKey(
 	ctx context.Context, now time.Time, delay time.Duration, cause KeyCause, e audit.Entry,
 ) (string, error) {
+	return r.storeKey(ctx, newKey{at: now, delay: delay, cause: cause, entry: e}, r.store.AddKey)
+}
+
+// newKey is a version to make: its creation time, the delay until it seals, the
+// cause of the add and the template of its audit entry.
+type newKey struct {
+	at    time.Time
+	cause KeyCause
+	entry audit.Entry
+	delay time.Duration
+}
+
+// storeKey is addKey with the write of the store.
+func (r *Ring) storeKey(
+	ctx context.Context, k newKey, store func(ctx context.Context, k session.WrappedKey, e audit.Entry) error,
+) (string, error) {
 	id := ident.NewID(session.KeyIDPrefix)
-	sealsFrom := now.Add(delay)
+	now, cause, e := k.at, k.cause, k.entry
+	sealsFrom := now.Add(k.delay)
 
 	key := make([]byte, keyBytes)
 	_, _ = rand.Read(key)
@@ -714,7 +816,7 @@ func (r *Ring) addKey(
 		WrapperID: r.wrapper.ID(), Ciphertext: wrapped,
 	}
 
-	if err := r.store.AddKey(ctx, w, e); err != nil {
+	if err := store(ctx, w, e); err != nil {
 		return "", fmt.Errorf("store the session key %s: %w", id, err)
 	}
 
@@ -735,8 +837,43 @@ func (r *Ring) serverEntry(at time.Time) audit.Entry {
 
 // maintain retires each superseded version past its time, and adds a
 // version at the end of the period or at the seal count. It reports whether
-// it wrote.
+// it wrote. A write that maintenance mode refuses waits for a later pass.
 func (r *Ring) maintain(ctx context.Context) (bool, error) {
+	var waits modeWaits
+
+	wrote, err := r.maintainPass(ctx, &waits)
+	r.noteWaits(ctx, waits)
+
+	return wrote, err
+}
+
+// noteWaits keeps the waits of this pass, and logs each kind of wait that the
+// pass before did not have. So a stay in maintenance mode gives one line for
+// each kind, and a pass after the mode forgets both, also when another replica
+// made the writes.
+func (r *Ring) noteWaits(ctx context.Context, waits modeWaits) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	before := r.waits
+	r.waits = waits
+
+	if waits.rotation != "" && before.rotation == "" {
+		r.logger.WarnContext(ctx, "the installation is in maintenance mode, so the due rotation of the session key "+
+			"waits: the server keeps the session key and rotates it after maintenance mode ends",
+			slog.String("key_id", waits.rotation), slog.String("cause", string(waits.cause)))
+	}
+
+	if len(waits.retire) > 0 && len(before.retire) == 0 {
+		r.logger.WarnContext(ctx, "the installation is in maintenance mode, so the retirement of superseded session "+
+			"keys waits: the server does not use these keys and retires them after maintenance mode ends",
+			slog.String("key_ids", strings.Join(waits.retire, ",")))
+	}
+}
+
+// maintainPass is one pass of maintain. It sets in waits each write that
+// maintenance mode refused.
+func (r *Ring) maintainPass(ctx context.Context, waits *modeWaits) (bool, error) {
 	now := r.clock()
 
 	r.mu.Lock()
@@ -752,7 +889,7 @@ func (r *Ring) maintain(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	wrote := r.retireDue(ctx, keys, now)
+	wrote := r.retireDue(ctx, keys, now, waits)
 
 	newest := keys[0]
 	if newest.sealsFrom.After(now) {
@@ -775,7 +912,14 @@ func (r *Ring) maintain(ctx context.Context) (bool, error) {
 
 	created := createdAfter(now, newest.createdAt)
 
-	if _, err := r.addKey(ctx, created, session.KeySealDelay, cause, r.serverEntry(now)); err != nil {
+	_, err := r.addKey(ctx, created, session.KeySealDelay, cause, r.serverEntry(now))
+	if errors.Is(err, maintenance.ErrInMaintenance) {
+		waits.rotation, waits.cause = newest.id, cause
+
+		return wrote, nil
+	}
+
+	if err != nil {
 		return wrote, err
 	}
 
@@ -785,8 +929,8 @@ func (r *Ring) maintain(ctx context.Context) (bool, error) {
 // retireDue retires each version of keys past its retire time at now, and
 // reports whether it wrote. The ring refuses each due version in memory
 // whatever the result of the write, and tries the write again at the next
-// reload.
-func (r *Ring) retireDue(ctx context.Context, keys []*ringKey, now time.Time) bool {
+// reload. It sets in waits the versions that maintenance mode keeps.
+func (r *Ring) retireDue(ctx context.Context, keys []*ringKey, now time.Time, waits *modeWaits) bool {
 	var due []string
 
 	for i, k := range keys {
@@ -804,7 +948,14 @@ func (r *Ring) retireDue(ctx context.Context, keys []*ringKey, now time.Time) bo
 	e.Object = "session-keys"
 	e.Changes = retireChanges(due, KeyCauseSuperseded)
 
-	if err := r.store.RetireKeys(ctx, due, now, e); err != nil {
+	err := r.store.RetireKeys(ctx, due, now, e)
+	if errors.Is(err, maintenance.ErrInMaintenance) {
+		waits.retire = due
+
+		return false
+	}
+
+	if err != nil {
 		r.logger.ErrorContext(ctx, "retire the superseded session keys",
 			slog.String("key_ids", strings.Join(due, ",")), slog.String("error", err.Error()))
 
@@ -858,15 +1009,16 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 }
 
 // reloadIfStale reads the ring again when its last reload is older than
-// RingStaleAfter, at most once each KeyOnDemandReloadEvery on the clock of
-// the ring. Run reloads on the system clock; this read covers a ring whose
-// clock moved further than Run saw. A reload that fails changes nothing: the
-// stale check after it still refuses.
+// RingStaleAfter, or when it waits for the first version, at most once each
+// KeyOnDemandReloadEvery on the clock of the ring. So the first seal after
+// maintenance mode does not wait for the next interval. Run reloads on the
+// system clock; this read covers a ring whose clock moved further than Run saw.
+// A reload that fails changes nothing: the stale check after it still refuses.
 func (r *Ring) reloadIfStale(ctx context.Context) {
 	now := r.clock()
 
 	r.mu.Lock()
-	stale := now.Sub(r.lastReload) > session.RingStaleAfter
+	stale := r.waiting || now.Sub(r.lastReload) > session.RingStaleAfter
 	due := stale && (now.Before(r.lastStaleOK) || now.Sub(r.lastStaleOK) >= session.KeyOnDemandReloadEvery)
 
 	if due {
@@ -910,6 +1062,11 @@ func (r *Ring) sealingKey(ctx context.Context) (*ringKey, error) {
 		}
 
 		return k, nil
+	}
+
+	if r.waiting {
+		return nil, fmt.Errorf("%w: the installation has no session key, and the server makes one after "+
+			"maintenance mode ends", session.ErrNoSealingKey)
 	}
 
 	return nil, session.ErrNoSealingKey

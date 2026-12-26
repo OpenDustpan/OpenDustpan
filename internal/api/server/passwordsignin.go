@@ -278,6 +278,16 @@ func (h *Handler) providerPasswordSignIn(
 		return
 	}
 
+	// Defense in depth: the method reads the same switch and refuses too. This
+	// check stays so that no password reaches the service while the provider is
+	// off, and it does not rely on the method. The person caused nothing, so
+	// the budget of the address does not change.
+	if h.signIn.offReason(p.ID) != ProviderOn {
+		h.writeError(ctx, w, errProviderOff)
+
+		return
+	}
+
 	res, err := h.signIn.service.CompletePassword(ctx, &signinsvc.PasswordRequest{
 		Entry: signInEntry(r, "", session.ActionSignIn),
 		Provider: signinsvc.Provider{
@@ -329,7 +339,7 @@ func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter
 // passwordProviderOf returns the wire form of a password provider of the
 // configuration of the server, with its effective LDAP settings and never the
 // bind password.
-func passwordProviderOf(p *PasswordProvider) providerResponse {
+func passwordProviderOf(p *PasswordProvider, off ProviderOffReason) providerResponse {
 	s := &p.LDAP
 
 	return providerResponse{
@@ -343,9 +353,10 @@ func passwordProviderOf(p *PasswordProvider) providerResponse {
 		Scopes:           []string{},
 		Version:          0,
 		AutoCreate:       p.AutoCreate,
-		Enabled:          true,
+		Enabled:          off == ProviderOn,
 		ClientSecretSet:  false,
 		IssuerRefused:    false,
+		OffReason:        string(off),
 		Mode:             string(session.ModeLDAP),
 		AuthorizationURL: "",
 		TokenURL:         "",
