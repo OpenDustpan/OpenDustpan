@@ -23,6 +23,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -804,6 +805,26 @@ func settingsCases(fx *fixtures) []StoreCase {
 			Want:     nil,
 			Checks: "ListApprovalDefaultsEveryScope returns the approval default of each scope that sets one, " +
 				"with its scope, version and approvers, once each, and no setting of another kind.",
+		},
+		{
+			Name:     "settings-completion",
+			Port:     PortSettings,
+			Method:   gate.Settings.PutApprovalDefault,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     nil,
+			Checks:   "A put and a delete of the approval default and a put of the carry-over setting with a Completion store the answer of the request.",
+		},
+		{
+			Name:     "settings-completion-lost",
+			Port:     PortSettings,
+			Method:   gate.Settings.DeleteApprovalDefault,
+			Kinds:    nil,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     idempotency.ErrLost,
+			Checks:   "A put and a delete of the approval default with a lost record return ErrLost and change nothing.",
 		},
 		{
 			Name: "carry-over-default-off", Port: PortSettings, Method: gate.Settings.CarryOver, Kinds: nil,

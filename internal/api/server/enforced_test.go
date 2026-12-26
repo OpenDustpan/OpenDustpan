@@ -3,6 +3,7 @@ package server_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 )
 
@@ -75,21 +76,28 @@ func TestStoredRulesShowNotEnforced(t *testing.T) {
 
 	rule := gateBase + testNamespace + gateRulesURL + "/ops"
 	def := gateBase + testNamespace + gateDefault
-	owners := gateBase + testNamespace + "/ownership-rules/ops"
-
-	for _, put := range []struct{ path, body string }{
-		{rule, `{"count":1,"approvers":{"groups":["ops"]},"freshAuthSeconds":300}`},
-		{owners, `{"count":1,"approvers":{"groups":["ops"]},"freshAuthSeconds":300}`},
-		{def, `{"count":1,"approvers":{},"freshAuthSeconds":300}`},
-	} {
-		rec := e.sendWithSession(t, http.MethodPut, e.freshSignIn(t), put.path, put.body)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("PUT %s = %d %s, want 200", put.path, rec.Code, rec.Body.String())
-		}
-	}
 
 	for _, on := range []bool{false, true} {
 		e.freshOn.Store(on)
+
+		// A set of an ownership rule that exists needs If-Match, so each state
+		// makes a rule of its own.
+		owners := gateBase + testNamespace + "/ownership-rules/ops-" + strconv.FormatBool(on)
+		puts := []struct{ path, body string }{
+			{rule, `{"count":1,"approvers":{"groups":["ops"]},"freshAuthSeconds":300}`},
+			{owners, `{"count":1,"approvers":{"groups":["ops"]},"freshAuthSeconds":300}`},
+			{def, `{"count":1,"approvers":{},"freshAuthSeconds":300}`},
+		}
+
+		// The answer of a write shows the value too.
+		for _, put := range puts {
+			rec := e.sendWithSession(t, http.MethodPut, e.freshSignIn(t), put.path, put.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT %s = %d %s, want 200", put.path, rec.Code, rec.Body.String())
+			}
+
+			enforcedWant{what: "PUT " + put.path, enforced: on}.check(t, readEnforced(t, rec.Body.String()))
+		}
 
 		enforcedWant{what: "rule", enforced: on}.check(t, e.getEnforced(t, rule))
 		enforcedWant{what: "ownership rule", enforced: on}.check(t, e.getEnforced(t, owners))

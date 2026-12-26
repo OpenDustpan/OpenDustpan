@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -387,33 +388,38 @@ func (h *Handler) readApprovalDefault(
 func (h *Handler) writeApprovalDefault(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	serveGateSet(h, w, r, p, gateSet[gate.ApprovalDefault]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.ApprovalDefault, error) {
+			return h.putApprovalDefault(w, r, p, obj)
+		},
+		answer: approvalDefaultAnswer(h.freshRequired(r.Context())),
+		refuse: h.refuseGate,
+	})
+}
+
+// putApprovalDefault reads, checks and stores the approval default of the request r.
+func (h *Handler) putApprovalDefault(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.ApprovalDefault, error) {
 	ctx := r.Context()
 
 	scope, err := gateScopeOf(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalDefault{}, err
 	}
 
 	var in approvalDefaultBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.ApprovalDefault{}, decodeErr
 	}
 
 	if hiddenErr := in.Approvers.refuseHiddenUsers(); hiddenErr != nil {
-		h.writeError(ctx, w, hiddenErr)
-
-		return
+		return gate.ApprovalDefault{}, hiddenErr
 	}
 
 	fresh, err := freshOf(in.FreshAuthSeconds)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalDefault{}, err
 	}
 
 	want, err := h.expectedVersion(r, func() (int64, error) {
@@ -422,9 +428,7 @@ func (h *Handler) writeApprovalDefault(
 		return d.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalDefault{}, err
 	}
 
 	d := gate.ApprovalDefault{
@@ -434,13 +438,10 @@ func (h *Handler) writeApprovalDefault(
 
 	stored, err := h.gates.PutApprovalDefault(ctx, d, want.prev, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, h.approversAnswer(ctx, p, d.Approvers, want.failure(err)))
-
-		return
+		return gate.ApprovalDefault{}, h.approversAnswer(ctx, p, d.Approvers, want.failure(err))
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, approvalDefaultOf(stored, h.freshRequired(ctx)))
+	return stored, nil
 }
 
 // removeApprovalDefault serves DELETE {scope}/approval-default.
@@ -451,13 +452,18 @@ func (h *Handler) writeApprovalDefault(
 func (h *Handler) removeApprovalDefault(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	h.serveGateRemove(w, r, p, func(r *http.Request) error { return h.deleteApprovalDefault(r, p, obj) }, h.refuseGate)
+}
+
+// deleteApprovalDefault deletes the approval default of the scope of the request r.
+func (h *Handler) deleteApprovalDefault(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) error {
 	ctx := r.Context()
 
 	scope, err := gateScopeOf(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	prev, err := h.existingVersion(r, func() (int64, error) {
@@ -466,33 +472,29 @@ func (h *Handler) removeApprovalDefault(
 		return d.Version, getErr
 	})
 	if errors.Is(err, gate.ErrNotFound) {
-		w.WriteHeader(http.StatusNoContent)
+		idempotency.NothingToWrite(ctx)
 
-		return
+		return nil
 	}
 
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
 	err = h.gates.DeleteApprovalDefault(ctx, scope, prev, gateEntry(r, p, obj))
 	if errors.Is(err, gate.ErrNotFound) {
 		// The default went away between the read and the delete. The goal of
 		// the request holds, so the answer is the same as for no default.
-		w.WriteHeader(http.StatusNoContent)
+		idempotency.NothingToWrite(ctx)
 
-		return
+		return nil
 	}
 
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return err
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // listApprovalRules serves GET {scope}/approval-rules.
@@ -584,33 +586,38 @@ func (h *Handler) readApprovalRule(
 func (h *Handler) writeApprovalRule(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
+	serveGateSet(h, w, r, p, gateSet[gate.ApprovalRule]{
+		put: func(w http.ResponseWriter, r *http.Request) (gate.ApprovalRule, error) {
+			return h.putApprovalRule(w, r, p, obj)
+		},
+		answer: approvalRuleAnswer(h.freshRequired(r.Context())),
+		refuse: h.refuseGate,
+	})
+}
+
+// putApprovalRule reads, checks and stores the approval rule of the request r.
+func (h *Handler) putApprovalRule(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (gate.ApprovalRule, error) {
 	ctx := r.Context()
 
 	scope, id, err := h.ruleKey(r, obj)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalRule{}, err
 	}
 
 	var in approvalRuleBody
 	if decodeErr := decodeGateBody(w, r, &in); decodeErr != nil {
-		h.writeError(ctx, w, decodeErr)
-
-		return
+		return gate.ApprovalRule{}, decodeErr
 	}
 
 	if in.ID != "" {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
+		return gate.ApprovalRule{}, errInvalidBody
 	}
 
 	rule, err := approvalRuleFrom(scope, id, in)
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalRule{}, err
 	}
 
 	want, err := h.expectedVersion(r, func() (int64, error) {
@@ -619,20 +626,15 @@ func (h *Handler) writeApprovalRule(
 		return cur.Version, getErr
 	})
 	if err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return gate.ApprovalRule{}, err
 	}
 
 	stored, err := h.gates.PutApprovalRule(ctx, rule, want.prev, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, h.approversAnswer(ctx, p, rule.Approvers, want.failure(err)))
-
-		return
+		return gate.ApprovalRule{}, h.approversAnswer(ctx, p, rule.Approvers, want.failure(err))
 	}
 
-	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, approvalRuleOf(stored, h.freshRequired(ctx)))
+	return stored, nil
 }
 
 // approvalRuleFrom builds the rule of a request body.

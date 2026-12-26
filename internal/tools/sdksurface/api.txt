@@ -2947,6 +2947,7 @@ func (*pkg/housekeepingtest.Grants).ListObjects(context.Context, pkg/identity.Pr
 func (*pkg/housekeepingtest.Grants).Revoke(subject string, action pkg/identity.Action, object pkg/identity.Object)
 func (*pkg/idempotency.Completion).Finish(result any, store func(token string, a pkg/idempotency.Answer) error) error
 func (*pkg/idempotency.Completion).Stored() bool
+func (*pkg/idempotency.Completion).WroteNothing() bool
 func (*pkg/idempotency/idempotencytest.Memory).Abandon(_ context.Context, ref pkg/idempotency.Ref, token string) error
 func (*pkg/idempotency/idempotencytest.Memory).Begin(_ context.Context, ref pkg/idempotency.Ref, material []byte, now time.Time, _ ...pkg/idempotency.BeginOption) (pkg/idempotency.Result, error)
 func (*pkg/idempotency/idempotencytest.Memory).Complete(_ context.Context, ref pkg/idempotency.Ref, token string, a pkg/idempotency.Answer) error
@@ -4866,6 +4867,7 @@ func pkg/idempotency.Fingerprint(key []byte, material []byte) []byte
 func pkg/idempotency.JobStartRetention() pkg/idempotency.Retention
 func pkg/idempotency.NewCompletion(ref pkg/idempotency.Ref, token string, build func(result any) (pkg/idempotency.Answer, error)) *pkg/idempotency.Completion
 func pkg/idempotency.NewRetention(d time.Duration) (pkg/idempotency.Retention, error)
+func pkg/idempotency.NothingToWrite(ctx context.Context)
 func pkg/idempotency.ParseKey(s string) (pkg/idempotency.Key, error)
 func pkg/idempotency.Storable(status int) bool
 func pkg/idempotency.WithCompletion(ctx context.Context, c *pkg/idempotency.Completion) context.Context
