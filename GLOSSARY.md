@@ -846,6 +846,10 @@ _Copy says_: "write without the lock", with the permission (`unit:write-unlocked
 One immutable copy of the state of a workspace, with a lineage and a serial.
 _Avoid_: Snapshot, revision, checkpoint
 
+**State generation**:
+The number of times that a workspace got a new current state version. It is 0 for a workspace with no state. The store adds 1 in the transaction that moves the current state version, also when the content is the same. A restore of a backup can set it back.
+_Avoid_: Epoch, write counter, revision
+
 **Client-encryption bit**:
 Whether the client encrypted the content of one state version, held as the type `workspace.ClientEncrypted`. The value `ClientEncryptedYes` marks a content that is the OpenTofu encryption envelope. The value `ClientEncryptedNo` marks a plaintext content. The value `ClientEncryptedUnknown` marks a version that the server stored before it kept the bit. The server writes the bit at the finalize of a version and reads the bit from the row without a state blob read. A version whose bit is unknown has its bit read from the blob. A restored version holds the unknown bit, so the server reads its bit from the blob again.
 _Avoid_: Encryption flag, encrypted marker
@@ -1031,6 +1035,14 @@ _Copy says_: "housekeeping principal".
 **Follows trigger**:
 A trigger of the kind `follows`. It names a source unit. After the source applies, a plan of the unit of the trigger starts. A unit of one tool can follow a unit of another tool. The server refuses a cycle of follows triggers when a person saves one. A follows trigger is a declared dependency edge (ADR 153).
 _Avoid_: Downstream run, chained run, pipeline, dependency (an edge that a read of outputs makes is a dependency, ADR 153)
+
+**Delivery (of a follows trigger)**:
+The planned record for one follows trigger and one final state version of its source unit. The design calls for one pending delivery per enabled follows trigger when an OpenTofu state version becomes final. Each retry uses the same delivery. The server currently refuses automatic starts for follows triggers.
+_Avoid_: Attempt, retry, job
+
+**Outcome of a delivery**:
+The state of the delivery in the planned design. It stays `pending` between attempts. It ends as `started`, `refused`, `canceled`, `superseded` or `expired`. A successful manual fire that names the latest final version also records `started`. A fire without a version leaves deliveries unchanged. The outcome `started` means the server created a plan job. The job can still fail.
+_Avoid_: Job result, plan result, attempt count
 
 **Registry release**:
 One published version of an OpenTofu provider or module in a namespace, with its archives, their SHA-256 hashes and the record of who published it. It never changes after the publish (RFC 101). A module release holds one archive and no signature.

@@ -1194,7 +1194,10 @@ func checkOneGroupGrant(ctx context.Context, w *Service, caller identity.Princip
 		return fmt.Errorf("%w: read the role %q: %w", identity.ErrDenied, grant.Role, err)
 	}
 
-	if err := w.checkPrincipalReach(ctx, caller, grant.Object, role); err != nil {
+	// Defense in depth: the target counts as if it were enabled, as in
+	// CheckGroupReach before the write. This check does not rely on that one: a
+	// grant of the target that commits between the two counts only here.
+	if _, err := w.checkedPrincipalReach(ctx, caller, grant.Object, role, grantTargetReach); err != nil {
 		return fmt.Errorf("%w: %w", identity.ErrDenied, err)
 	}
 
@@ -1947,13 +1950,16 @@ func (e *escalationError) MissingActions() []HeldAction {
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {
-	_, err := s.checkedPrincipalReach(ctx, granter, obj, role)
+	_, err := s.checkedPrincipalReach(ctx, granter, obj, role, ReachOf)
 
 	return err
 }
 
+type targetReachReader func(context.Context, ReachConfig, string) (Reach, error)
+
 func (s *Service) checkedPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
+	readTarget targetReachReader,
 ) (reachCheck, error) {
 	var empty reachCheck
 
@@ -1968,7 +1974,7 @@ func (s *Service) checkedPrincipalReach(
 
 	principalID := obj.PrincipalID()
 
-	check, err := s.missingReachActions(ctx, granter, principalID)
+	check, err := s.missingReachActions(ctx, granter, principalID, readTarget)
 
 	if refusal := refuseReach(ctx, principalID, check, err); refusal != nil {
 		return empty, refusal
@@ -2012,7 +2018,7 @@ type reachCheck struct {
 // hold. A missing port and a granter with no principal record answer an
 // error: the caller then refuses the grant.
 func (s *Service) missingReachActions(
-	ctx context.Context, granter identity.Principal, principalID string,
+	ctx context.Context, granter identity.Principal, principalID string, readTarget targetReachReader,
 ) (reachCheck, error) {
 	if err := s.reachReady(); err != nil {
 		return reachCheck{}, err
@@ -2028,7 +2034,7 @@ func (s *Service) missingReachActions(
 		return reachCheck{}, fmt.Errorf("read the reach of the caller: %w", err)
 	}
 
-	target, err := ReachOf(ctx, s.reach, principalID)
+	target, err := readTarget(ctx, s.reach, principalID)
 	if err != nil {
 		return reachCheck{holder: holder, proof: nil, missing: nil},
 			fmt.Errorf("read the reach of principal %q: %w", principalID, err)

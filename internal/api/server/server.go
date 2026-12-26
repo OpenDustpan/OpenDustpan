@@ -228,9 +228,10 @@ type Config struct {
 	// is created. A nil value makes a create with a
 	// lock fail at use.
 	LockRecorder LockRecorder
-	// NamespaceRecorder creates a namespace and its lock entry in one
-	// transaction. A nil value makes a create with a
-	// lock and no access service fail at use.
+	// NamespaceRecorder creates a namespace with its lock entry, and changes
+	// the override switches of a namespace with their entry, each in one
+	// transaction. A nil value makes a create with a lock and no access
+	// service fail at use, and each change of the switches too.
 	NamespaceRecorder audit.NamespaceRecorder
 }
 
@@ -681,7 +682,10 @@ func problemFor(err error) (problem.Problem, bool) {
 		// The catalog checks the code and the arguments. When it refuses, the
 		// bug is in the server and not in the request, so the writer answers
 		// the internal error.
-		return problem.New(coded.status, coded.code, coded.message, coded.args...), true
+		p := problem.New(coded.status, coded.code, coded.message, coded.args...)
+		p.NoSignIn = errors.Is(err, errNoFactorStep)
+
+		return p, true
 	}
 
 	f := classify(err)
@@ -804,7 +808,7 @@ func classify(err error) failure {
 func classifyRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return failCoded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return failCoded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrInvalidObject):
