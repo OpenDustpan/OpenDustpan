@@ -329,7 +329,7 @@ func (h *Handler) unlockWorkspace(
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
 	unlocked, err := h.workspaces.Unlock(
-		workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID), id, p.Subject,
+		workspace.WithLockToken(workspace.WithJob(ctx, p.JobMark()), p.TokenID), id, p.Subject,
 	)
 	if err != nil {
 		if errors.Is(err, workspace.ErrLockTokenMismatch) {
@@ -493,11 +493,12 @@ func (h *Handler) forceUnlockWorkspace(
 	}
 
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
-		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,
+		workspace.WithJob(ctx, p.JobMark()), id, expect, p.Subject, allow, record,
 		forceUnlockEntry(r, p, obj, attrs.Reason),
 	)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
+		h.rules().RecordJobUnlockRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return

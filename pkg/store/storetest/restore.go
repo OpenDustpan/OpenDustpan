@@ -135,6 +135,7 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		},
 		{name: "a restore leaves no replay record", test: testRestoreEmptiesIdempotencyRecords},
 		{name: "a restore leaves no job token", test: testRestoreEmptiesJobTokens},
+		{name: "each kind of restore leaves the same data", test: testRestoreKindsLeaveTheSameData},
 		{name: "a restore keeps the touched-base check of the apply claims", test: testRestoreKeepsTheTouchedBaseCheck},
 		{name: "a backup holds no open session and a restore leaves none", test: testRestoreEmptiesOpenSessions},
 		{name: "a restore that replaces the access tables ends every session", test: testReplaceRestoreEndsSessions},
@@ -1225,6 +1226,16 @@ func chainAt() time.Time {
 func testRestoreKeepsChainRecord(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
+	forEachRestoreKind(t, func(t *testing.T, kind RestoreKind) {
+		t.Helper()
+		restoreKeepsChainRecord(t, newStore, kind)
+	})
+}
+
+// restoreKeepsChainRecord is testRestoreKeepsChainRecord for one kind of restore.
+func restoreKeepsChainRecord(t *testing.T, newStore RestoreFactory, kind RestoreKind) {
+	t.Helper()
+
 	want := audit.ChainRecord{
 		ChangedAt:          chainAt(),
 		ChangedBy:          "dst",
@@ -1235,7 +1246,7 @@ func testRestoreKeepsChainRecord(t *testing.T, newStore RestoreFactory) {
 		LogReplaced:        false,
 	}
 
-	to, _ := restoreChain(t, newStore, func(from chainRestoreStore, _ namespace.Namespace) {
+	to, _ := restoreChain(t, newStore, kind, func(from chainRestoreStore, _ namespace.Namespace) {
 		saveChainRecord(t, from, audit.ChainRecord{
 			ChangedAt: chainAt(), ChangedBy: "src", State: audit.ChainStateOff, Pending: true,
 			EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
@@ -1534,7 +1545,17 @@ func checkReopenedControlRow(t *testing.T, dst RestoreStore, id backup.RestoreID
 func testRestoreChainAgreesAfterMigration(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	to, acme := restoreChain(t, newStore, func(from chainRestoreStore, acme namespace.Namespace) {
+	forEachRestoreKind(t, func(t *testing.T, kind RestoreKind) {
+		t.Helper()
+		restoreChainAgreesAfterMigration(t, newStore, kind)
+	})
+}
+
+// restoreChainAgreesAfterMigration is testRestoreChainAgreesAfterMigration for one kind of restore.
+func restoreChainAgreesAfterMigration(t *testing.T, newStore RestoreFactory, kind RestoreKind) {
+	t.Helper()
+
+	to, acme := restoreChain(t, newStore, kind, func(from chainRestoreStore, acme namespace.Namespace) {
 		appendDecrypts(t, from, acme, chainAt(), 1)
 
 		change := audit.ChainChange{At: chainAt().Add(time.Minute), By: "src", To: audit.ChainStateOff}
@@ -1583,7 +1604,7 @@ func restoredFence(t *testing.T, s audit.Store, name namespace.Name) namespace.F
 //
 //nolint:ireturn // The cases use the ports of both SQL adapters, which share no concrete type.
 func restoreChain(
-	t *testing.T, newStore RestoreFactory,
+	t *testing.T, newStore RestoreFactory, kind RestoreKind,
 	fill func(from chainRestoreStore, acme namespace.Namespace), target func(to chainRestoreStore),
 ) (chainRestoreStore, namespace.Namespace) {
 	t.Helper()
@@ -1610,9 +1631,7 @@ func restoreChain(
 		t.Fatalf("stage restore: %v", err)
 	}
 
-	if err := ps.dst.ApplyStaging(ctx); err != nil {
-		t.Fatalf("apply staging area: %v", err)
-	}
+	ApplyStagedAs(t, ps.dst, kind)
 
 	return to, acme
 }
