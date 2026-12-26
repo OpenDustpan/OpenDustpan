@@ -193,22 +193,35 @@ func ParseSweepFailure(s string) (SweepFailure, error) {
 }
 
 // LogVersionOf returns the log version with the ID version from the step
-// records of the phases of j, or nil. It finds the current version of a step
-// and its earlier versions, so a retry after a redaction still finds the old
-// version.
+// records and the proxy logs of the phases of j, or nil. It finds the current
+// version of a step and its earlier versions, so a retry after a redaction still
+// finds the old version.
 func LogVersionOf(j *Job, version string) *LogRef {
 	for i := range j.Phases {
-		for k := range j.Phases[i].Steps {
-			s := &j.Phases[i].Steps[k]
-			if s.Log != nil && s.Log.ID == version {
-				return s.Log
-			}
+		if l := proxyLogVersion(&j.Phases[i], version); l != nil {
+			return l
+		}
 
-			for e := range s.Earlier {
-				if s.Earlier[e].ID == version {
-					return &s.Earlier[e]
-				}
+		for k := range j.Phases[i].Steps {
+			if l := stepLogVersion(&j.Phases[i].Steps[k], version); l != nil {
+				return l
 			}
+		}
+	}
+
+	return nil
+}
+
+// stepLogVersion returns the log version with the ID version of the step s, or
+// nil.
+func stepLogVersion(s *StepRecord, version string) *LogRef {
+	if s.Log != nil && s.Log.ID == version {
+		return s.Log
+	}
+
+	for e := range s.Earlier {
+		if s.Earlier[e].ID == version {
+			return &s.Earlier[e]
 		}
 	}
 

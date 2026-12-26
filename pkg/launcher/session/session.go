@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strconv"
 	"strings"
@@ -67,78 +68,45 @@ type Response struct {
 }
 
 // Transport sends one request to the server and returns its answer. It
-// returns an error only when it got no answer. The launcher binary gives an
+// returns an error only when it got no answer. The error should be a SafeError:
+// the client leaves out the text of any other one. The launcher binary gives an
 // HTTPS transport.
 type Transport interface {
 	Do(ctx context.Context, req *Request) (*Response, error)
 }
 
-// Error is the refusal of an answer: its status and its error body. The body
-// holds text of the server, and a server or a proxy can send the request back
-// in it, with the handoff token. So the body is in a function: no format verb
-// and no log of an Error can print it.
+// SafeError is an error of a Transport with a text that a log can hold.
+type SafeError interface {
+	error
+	// SafeText returns a text that holds no byte of the answer and no part of the
+	// URL.
+	SafeText() string
+}
+
+// Error is the refusal of a call by the server. It holds no text of the answer:
+// a message can quote the request, which holds the handoff token.
 type Error struct {
 	Status int
+	// Code is one of the Error constants of the runner protocol, or "unknown"
+	// for any other code. For an answer with no code it is "unavailable" with
+	// the status 429 or 5xx, and else empty.
+	Code string
 	// RetryAfter is the value of the header Retry-After of the answer, or 0.
 	RetryAfter time.Duration
-	body       func() protocol.Error
 }
 
-// newError returns the Error of the answer resp with body.
-func newError(resp *Response, body protocol.Error) *Error {
-	return &Error{
-		Status: resp.Status, RetryAfter: resp.RetryAfter, body: func() protocol.Error { return body },
-	}
-}
-
-// Body returns the error body of the answer. A caller must not put its text
-// into a log, an error, a reason or a report.
-func (e *Error) Body() protocol.Error {
-	if e.body == nil {
-		return protocol.Error{Code: "", Message: "", Supported: ""}
-	}
-
-	return e.body()
-}
-
-// Error returns the status of the answer, and its code when the protocol
-// defines the code. It never returns other text of the server.
+// Error returns the status and the code of the answer.
 func (e *Error) Error() string {
-	text := "the server answered with the status " + strconv.Itoa(e.Status)
-	code := e.Body().Code
-
-	switch {
-	case code == "":
-		return text
-	case knownCode(code):
-		return text + " and the code " + code
-	default:
-		return text + " and an unknown code"
+	if e.Code == "" {
+		return fmt.Sprintf("the server answered %d", e.Status)
 	}
-}
 
-// knownCode reports whether the protocol defines the code.
-func knownCode(code string) bool {
-	switch code {
-	case protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
-		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
-		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
-		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
-		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
-		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorIsolationRefused,
-		protocol.ErrorClaimOverlap, protocol.ErrorClaimClosureUnproven, protocol.ErrorClaimStaleBase,
-		protocol.ErrorClaimEmptySet, protocol.ErrorClaimBadBase, protocol.ErrorClaimLocked,
-		protocol.ErrorClaimEnded, protocol.ErrorClaimRequired, protocol.ErrorUnprocessable,
-		protocol.ErrorForbidden, protocol.ErrorGone:
-		return true
-	default:
-		return false
-	}
+	return fmt.Sprintf("the server answered %d %s", e.Status, e.Code)
 }
 
 // Is matches the sentinel of the code of e.
 func (e *Error) Is(target error) bool {
-	switch e.Body().Code {
+	switch e.Code {
 	case protocol.ErrorClaimLost:
 		return target == ErrClaimLost
 	case protocol.ErrorVersionUnsupported:
@@ -203,7 +171,8 @@ func (c *Client) Signed(
 }
 
 // Send sends req with the release header and no proof. It returns an error
-// that wraps ErrUnavailable when the transport got no answer.
+// that wraps ErrUnavailable when the transport got no answer. The text of that
+// error holds the call and the safe text of the failure only.
 func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 	header := maps.Clone(req.Header)
 	if header == nil {
@@ -214,7 +183,7 @@ func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 
 	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
+		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
 
 	return resp, nil
@@ -293,7 +262,7 @@ func rawStepUser(u *runner.StepUser) (json.RawMessage, error) {
 // job session. It returns an error that wraps ErrVersionUnsupported or
 // ErrVersionAhead for a release that the server refuses, ErrUnavailable
 // when the server did not answer, and ErrRefused for any other refusal.
-// The error never holds the token.
+// The error never holds the token, also when an answer quotes the request.
 func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -322,7 +291,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
 		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
 	if err != nil {
-		return nil, err
+		return nil, withoutToken(err, handoff)
 	}
 
 	if err = check(resp, statusOK); err != nil {
@@ -385,7 +354,7 @@ func check(resp *Response, want int) error {
 
 	var body protocol.Error
 	if resp.Status >= statusError && json.Unmarshal(resp.Body, &body) == nil && body.Code != "" {
-		return newError(resp, body)
+		return &Error{Status: resp.Status, Code: knownCode(body.Code), RetryAfter: resp.RetryAfter}
 	}
 
 	// A proxy or a load balancer in front of the server answers 429 and
@@ -396,9 +365,80 @@ func check(resp *Response, want int) error {
 		code = protocol.ErrorUnavailable
 	}
 
-	return newError(resp, protocol.Error{
-		Code: code, Message: "the answer has the status " + strconv.Itoa(resp.Status), Supported: "",
-	})
+	return &Error{Status: resp.Status, Code: code, RetryAfter: resp.RetryAfter}
+}
+
+// unknownCode replaces a code that is not a code of the runner protocol.
+const unknownCode = "unknown"
+
+// knownCode returns code when it is a code of the runner protocol, else
+// unknownCode. Any other code is text of the server.
+func knownCode(code string) string {
+	switch code {
+	case protocol.ErrorInvalid, protocol.ErrorBadProof, protocol.ErrorKeyExpired, protocol.ErrorRetired,
+		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
+		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
+		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
+		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
+		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone:
+		return code
+	default:
+		return unknownCode
+	}
+}
+
+// unsafeFailure is the text of a failed call whose transport gives no safe text.
+const unsafeFailure = "the call failed, and the text of the error is left out, because it can hold bytes of the answer"
+
+// failedCallError is the failure of a call that got no answer.
+type failedCallError struct {
+	cause error
+	text  string
+}
+
+// failedCall returns err with the text of its method SafeText, and with a fixed
+// text for an error that has no such method: an HTTP client quotes the bytes of
+// an answer that it cannot read, and they can hold a token that no mask knows.
+func failedCall(err error) error {
+	text := unsafeFailure
+	if safe, ok := errors.AsType[SafeError](err); ok {
+		text = safe.SafeText()
+	}
+
+	return &failedCallError{cause: err, text: text}
+}
+
+func (e *failedCallError) Error() string { return e.text }
+
+// Format implements fmt.Formatter, so that no verb writes the cause.
+func (e *failedCallError) Format(f fmt.State, verb rune) {
+	text := e.text
+	if verb == 'q' {
+		text = strconv.Quote(text)
+	}
+
+	if _, err := io.WriteString(f, text); err != nil {
+		// The package fmt keeps the error of the writer.
+		return
+	}
+}
+
+// Unwrap returns the cause, for errors.Is and errors.As. Its text is not safe.
+func (e *failedCallError) Unwrap() error { return e.cause }
+
+// withoutToken returns err with no token in its text.
+//
+// Defense in depth: Send writes only the safe text of an error, and the transport
+// of the launcher makes that text from fixed words. This check does not rely on
+// them, so that a transport whose safe text quotes the request does not put the
+// token into the error.
+func withoutToken(err error, token string) error {
+	text := err.Error()
+	if token == "" || !strings.Contains(text, token) {
+		return err
+	}
+
+	return &failedCallError{cause: err, text: strings.ReplaceAll(text, token, "[masked]")}
 }
 
 // Post sends a signed POST of the session with a JSON body (nil sends

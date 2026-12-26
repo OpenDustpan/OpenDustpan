@@ -76,8 +76,7 @@ func TestBinaryHandoffExchange(t *testing.T) {
 func checkExchangeFailure(t *testing.T, work, stderr string) {
 	t.Helper()
 	const warning = `level=WARN msg="open the job session"`
-	if strings.Count(stderr, warning) != 1 ||
-		!strings.Contains(stderr, "the status 401 and the code "+protocol.ErrorTokenUsed) {
+	if strings.Count(stderr, warning) != 1 || !strings.Contains(stderr, "401 "+protocol.ErrorTokenUsed) {
 		t.Error("want one warning for a used handoff token")
 	}
 	for _, field := range []string{"success", "succeeded", "step=", "claim=", "session="} {
