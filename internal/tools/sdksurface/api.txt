@@ -8402,6 +8402,8 @@ var pkg/backup.ErrLiveBlobDeletes error
 var pkg/backup.ErrLiveBlobUnopened error
 var pkg/backup.ErrLiveBlobsDamaged error
 var pkg/backup.ErrLiveBlobsMissing error
+var pkg/backup.ErrLiveDatabaseLinked error
+var pkg/backup.ErrLiveDatabaseWide error
 var pkg/backup.ErrManifestKindInvalid error
 var pkg/backup.ErrMissingDependency error
 var pkg/backup.ErrNoDataKey error

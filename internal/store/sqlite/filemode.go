@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
+
+	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // ErrFileMode reports a database file, or one of its -wal and -shm files,
@@ -17,6 +19,14 @@ import (
 // The store refuses such a file and changes nothing: the operator decides
 // what to do with the mode.
 var ErrFileMode = errors.New("database file is not private to the owner")
+
+// errWideMode and errHardLinks say why a file is not private. Each refusal
+// that wraps ErrFileMode for this reason wraps one of them too, so that
+// checkLiveFiles can name the repair.
+var (
+	errWideMode  = fmt.Errorf("%w: group or other users can access", ErrFileMode)
+	errHardLinks = fmt.Errorf("%w: more than one hard link", ErrFileMode)
+)
 
 // widePolicy says what a check does with a file that group or other users can
 // access: refuse it, or list it and go on.
@@ -168,9 +178,9 @@ func checkFileInfo(name string, info os.FileInfo, policy widePolicy) (bool, erro
 	}
 
 	return false, fmt.Errorf(
-		"%w: group or other users can access %q (mode %04o): run chmod 600 %q, "+
+		"%w %q (mode %04o): run chmod 600 %q, "+
 			"or change the mount permissions of the volume (Docker or Kubernetes) so that only the owner can access the file",
-		ErrFileMode, name, perm, name,
+		errWideMode, name, perm, name,
 	)
 }
 
@@ -186,8 +196,8 @@ func checkLinkCount(name string, info os.FileInfo) error {
 
 	if links := widen(stat.Nlink); links > 1 {
 		return fmt.Errorf(
-			"%w: %q has %d hard links: remove the other links so that the file has one link",
-			ErrFileMode, name, links,
+			"%w: %q has %d hard links: run find / -samefile %q to list them, and remove the other links",
+			errHardLinks, name, links, name,
 		)
 	}
 
@@ -242,6 +252,12 @@ func createDatabaseFile(path string) error {
 // and refuse a wide mode or a link. A missing database file makes no sidecar
 // file, and the check decides there too.
 func makeSidecarFiles(path string) error {
+	return makeFilesOf(path, databaseFiles(path)[1:]...)
+}
+
+// makeFilesOf makes each missing file in names with the mode of the database
+// file at path, by the rules of makeSidecarFiles.
+func makeFilesOf(path string, names ...string) error {
 	info, err := os.Lstat(path)
 
 	switch {
@@ -254,7 +270,7 @@ func makeSidecarFiles(path string) error {
 		return nil
 	}
 
-	for _, name := range databaseFiles(path)[1:] {
+	for _, name := range names {
 		file, createErr := os.OpenFile(filepath.Clean(name), os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 		if errors.Is(createErr, os.ErrExist) {
 			continue
@@ -325,6 +341,29 @@ func (s *Store) warnWideFiles(ctx context.Context, wide []WideFile) {
 			slog.String("file", file.Path),
 			slog.String("mode", fmt.Sprintf("%04o", file.Mode)),
 		)
+	}
+}
+
+// checkLiveFiles refuses a restore while a file of the live database is not
+// private to the owner. The error names the file for the server log. It also
+// wraps the error of the backup package whose text the restore stores, so that
+// the answer of the API names the repair.
+//
+// Defense in depth: privateVFS checks the database file when a step of the
+// restore opens it. That check stays, because the mode can change after this
+// one. It is weaker for the other files: the open of a wide -wal file fails
+// without ErrFileMode, and the VFS does not see the -shm file. This check covers
+// all three files and does not rely on privateVFS.
+func (s *Store) checkLiveFiles() error {
+	_, err := inspectFiles(s.widePolicy(), databaseFiles(s.path)...)
+
+	switch {
+	case errors.Is(err, errWideMode):
+		return fmt.Errorf("%w: %w", backup.ErrLiveDatabaseWide, err)
+	case errors.Is(err, errHardLinks):
+		return fmt.Errorf("%w: %w", backup.ErrLiveDatabaseLinked, err)
+	default:
+		return err
 	}
 }
 

@@ -304,10 +304,10 @@ func TestCaptureIsOwnerOnly(t *testing.T) {
 }
 
 // openTestStore opens a store at path and closes it when the test ends.
-func openTestStore(t *testing.T, path string) *Store {
+func openTestStore(t *testing.T, path string, opts ...Option) *Store {
 	t.Helper()
 
-	st, err := Open(t.Context(), path)
+	st, err := Open(t.Context(), path, opts...)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
