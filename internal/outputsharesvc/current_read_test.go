@@ -187,7 +187,7 @@ func (tc currentReadCase) run(t *testing.T, layer string) {
 
 func (tc currentReadCase) checkRefusal(ctx context.Context, t *testing.T, f *followsRead) {
 	t.Helper()
-	dec, err := f.checker.CheckRead(ctx, f.request)
+	dec, err := f.checker.CheckRead(ctx, &f.request)
 	wantHiddenGrant(t, err)
 	if err.Error() != "read of the outputs of opentofu:acme/prod by a job of pulumi:acme/project/test denied by the grant check" {
 		t.Fatalf("unexpected refusal: %v", err)
