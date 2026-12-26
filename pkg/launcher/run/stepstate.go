@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -703,7 +704,7 @@ func readStat(root *os.Root, pid int) (statInfo, error) {
 		return statInfo{group: 0, session: 0, start: ""}, fmt.Errorf("%w: pid %d", ErrStepState, pid)
 	}
 
-	raw, err := root.ReadFile(strconv.Itoa(pid) + "/stat")
+	raw, err := settledStat(func() ([]byte, error) { return root.ReadFile(strconv.Itoa(pid) + "/stat") })
 	if err != nil {
 		return statInfo{group: 0, session: 0, start: ""}, fmt.Errorf("read the stat of pid %d: %w", pid, err)
 	}
@@ -714,6 +715,53 @@ func readStat(root *os.Root, pid int) (statInfo, error) {
 	}
 
 	return info, nil
+}
+
+const (
+	// statReads bounds the reads of one stat file that shows a task in removal,
+	// so the wait for one file ends after about 100 ms with no context.
+	statReads = 100
+	// statReadPause is the time between two of these reads.
+	statReadPause = time.Millisecond
+)
+
+// settledStat reads a stat file with read. While the file shows a task that
+// the kernel removes, it reads the file again, because one such read does not
+// say that the process has ended: when a second thread calls exec, the kernel
+// removes the first thread and the process continues with the same pid. The
+// next read then gives the process, or the error of a pid that does not exist.
+// After statReads reads it returns the last content, and parseStat refuses it:
+// the caller fails and never skips a process that can run.
+func settledStat(read func() ([]byte, error)) ([]byte, error) {
+	raw, err := read()
+	if err != nil || !inRemoval(raw) {
+		return raw, err
+	}
+
+	pause := time.NewTicker(statReadPause)
+	defer pause.Stop()
+
+	for i := 1; i < statReads && err == nil && inRemoval(raw); i++ {
+		<-pause.C
+
+		raw, err = read()
+	}
+
+	return raw, err
+}
+
+// inRemoval reports whether raw is the stat file of a task that the kernel
+// removes at this moment. The kernel then writes -1 for the process group and
+// also for the session. One field of -1 alone is not this case.
+func inRemoval(raw []byte) bool {
+	_, tail, found := strings.CutLast(string(raw), ")")
+	if !found {
+		return false
+	}
+
+	fields := strings.Fields(tail)
+
+	return len(fields) >= minStatFields && fields[groupFieldIndex] == "-1" && fields[sessionFieldIndex] == "-1"
 }
 
 // parseStat returns the process group, the session and the start time of a

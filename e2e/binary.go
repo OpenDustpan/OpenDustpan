@@ -27,12 +27,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ldaptest"
+	"opendustpan.org/opendustpan/internal/listentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -355,89 +355,8 @@ func writeBackendCert(tb testing.TB, dir string) backendCert {
 	return backendCert{cert: certFile, key: keyFile}
 }
 
-// lockedBuffer is a goroutine-safe sink for the binary backend output:
-// the child process writes from exec copy goroutines while the test polls
-// for the listening line.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	n, err := b.buf.Write(p)
-	if err != nil {
-		return n, fmt.Errorf("write log buffer: %w", err)
-	}
-
-	return n, nil
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buf.String()
-}
-
-// listeningPortFromLogs answers the loopback port in the listening log
-// line the server writes after it binds on 127.0.0.1:0.
-func listeningPortFromLogs(logs string) (string, bool) {
-	const prefix = `"addr":"`
-
-	if _, after, found := strings.Cut(logs, prefix); found {
-		if addr, _, found := strings.Cut(after, `"`); found {
-			if _, port, err := net.SplitHostPort(addr); err == nil {
-				return port, true
-			}
-		}
-	}
-
-	const textPrefix = "addr="
-
-	_, after, found := strings.Cut(logs, textPrefix)
-	if !found {
-		return "", false
-	}
-
-	rest := strings.TrimSpace(after)
-	addr, _, _ := strings.Cut(rest, " ")
-
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "", false
-	}
-
-	return port, true
-}
-
-// boundPortFromLogs waits until logs hold the listening line and answers
-// the bound port. It fails the test when the server never logs it.
-func boundPortFromLogs(ctx context.Context, tb testing.TB, logs *lockedBuffer) string {
-	tb.Helper()
-
-	deadline := time.Now().Add(binaryStartTimeout)
-
-	for time.Now().Before(deadline) {
-		if port, ok := listeningPortFromLogs(logs.String()); ok {
-			return port
-		}
-
-		timer := time.NewTimer(binaryStartPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			tb.Fatalf("context done while waiting for the server port\n%s", logs.String())
-		case <-timer.C:
-		}
-	}
-
-	tb.Fatalf("server binary did not log its bound port in time\n%s", logs.String())
-
-	return ""
-}
+// lockedBuffer is the goroutine-safe sink for the output of a server binary.
+type lockedBuffer = listentest.Output
 
 // backendEnv returns the backend process environment: the test tokens, the
 // key and the opt-in of the test database transport, over the current environment without the operator settings they
@@ -626,7 +545,9 @@ func serveArgs(cfg backendConfig, port string) []string {
 // until /health/live answers 204. A port of 0 means serve binds an
 // ephemeral loopback port and the handle reports the bound port from the
 // listening log, so no test closes a listener and binds its port again. A
-// restart passes the bound port again, so the proxy target stays valid.
+// restart passes the bound port again, so the proxy target stays valid. While
+// no server holds that port, another process can take it, so the start runs
+// again while its port is in use.
 //
 // The process ends with owner, the test that made the environment, and not
 // with ctx or tb: a cleanup of owner kills a child that still runs and logs the
@@ -637,28 +558,34 @@ func launchBinaryBackend(
 ) *binaryHandle {
 	tb.Helper()
 
-	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
-		cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		// Register the cleanup before the wait for the port: that wait can end
-		// the test, and only this cleanup then ends the process.
-		owner.Cleanup(func() {
-			// StopServer and KillServer already waited for a process that they ended.
-			if cmd.ProcessState == nil {
-				reapProcess(owner, cmd)
+	cmd, out := listentest.Start(
+		ctx,
+		tb,
+		binaryStartTimeout,
+		listentest.Listening,
+		func() (*exec.Cmd, *lockedBuffer, error) {
+			cmd, out, err := spawnBinaryBackend(context.WithoutCancel(ctx), cfg, port)
+			if err != nil {
+				return nil, nil, err
 			}
 
-			owner.Logf("server binary output:\n%s", out.String())
-		})
+			// Register the cleanup before the wait for the port: that wait can end
+			// the test, and only this cleanup then ends the process.
+			owner.Cleanup(func() {
+				// StopServer and KillServer already waited for a process that they ended.
+				if cmd.ProcessState == nil {
+					listentest.Reap(owner, cmd)
+				}
 
-		return cmd, out, nil
-	})
+				owner.Logf("server binary output:\n%s", out.String())
+			})
+
+			return cmd, out, nil
+		},
+	)
 
 	if port == "0" {
-		port = boundPortFromLogs(ctx, tb, out)
+		port = listentest.BoundPort(ctx, tb, binaryStartTimeout, out)
 	}
 
 	backendURL := "https://127.0.0.1:" + port
@@ -666,95 +593,6 @@ func launchBinaryBackend(
 	waitForBackend(ctx, tb, backendURL, out)
 
 	return &binaryHandle{cmd: cmd, port: port, logs: out, url: backendURL}
-}
-
-// bindInUse is the text of the refusal that the server writes when it cannot
-// bind its port because another socket holds it.
-const bindInUse = "address already in use"
-
-// spawnUntilListening runs spawn, and runs it again while the new process
-// refuses to bind its port. A restart binds the port of the server that the
-// test killed. While no server holds that port, another process of the
-// machine can take it, for example as the local port of an outgoing
-// connection, and the restart then exits with a bind refusal. That state
-// ends when the other socket closes, so the start tries again until
-// binaryStartTimeout. Each refused process is reaped and its output is
-// logged. Any other outcome returns the process: the caller waits for its
-// health answer, and a process that fails in another way fails there.
-func spawnUntilListening(
-	ctx context.Context, tb testing.TB, spawn func() (*exec.Cmd, *lockedBuffer, error),
-) (*exec.Cmd, *lockedBuffer) {
-	tb.Helper()
-
-	deadline := time.Now().Add(binaryStartTimeout)
-
-	for {
-		cmd, out, err := spawn()
-		if err != nil || cmd == nil || out == nil {
-			tb.Fatalf("start server binary: %v", err)
-
-			continue
-		}
-
-		if !awaitBindOutcome(ctx, tb, out, deadline) {
-			return cmd, out
-		}
-
-		reapProcess(tb, cmd)
-
-		tb.Logf("server binary refused its port, starting it again:\n%s", out.String())
-
-		if !time.Now().Before(deadline) {
-			tb.Fatalf("server binary did not start in time: its port stays in use\n%s", out.String())
-		}
-	}
-}
-
-// reapProcess ends cmd with a kill if it still runs, and waits for it. The
-// exit error of a killed process is the expected result. Another error is
-// logged, and does not fail the test.
-func reapProcess(tb testing.TB, cmd *exec.Cmd) {
-	tb.Helper()
-
-	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		tb.Logf("kill server binary: %v", err)
-	}
-
-	if err := cmd.Wait(); err != nil {
-		if _, isExit := errors.AsType[*exec.ExitError](err); !isExit {
-			tb.Logf("wait for server binary: %v", err)
-		}
-	}
-}
-
-// awaitBindOutcome waits until out holds the listening line, the bind refusal
-// or until the deadline. It reports true for the bind refusal. At the deadline
-// it reports false, so that the caller keeps the process and its own wait
-// reports the failure.
-func awaitBindOutcome(ctx context.Context, tb testing.TB, out *lockedBuffer, deadline time.Time) bool {
-	tb.Helper()
-
-	for time.Now().Before(deadline) {
-		logs := out.String()
-
-		if _, ok := listeningPortFromLogs(logs); ok {
-			return false
-		}
-
-		if strings.Contains(logs, bindInUse) {
-			return true
-		}
-
-		timer := time.NewTimer(binaryStartPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			tb.Fatalf("context done while waiting for the server binary\n%s", out.String())
-		case <-timer.C:
-		}
-	}
-
-	return false
 }
 
 // spawnBinaryBackend starts `opendustpan serve` for cfg on port and returns
@@ -1139,7 +977,9 @@ func (e *Env) StartServerExpectingRefusal(ctx context.Context, tb testing.TB, db
 	cfg := e.backendCfg
 	cfg.dbURL = dbURL
 
-	cmd, out, err := spawnBinaryBackend(ctx, cfg, e.backendPort)
+	// The server picks its own port, so a port in use never looks like a
+	// refusal of the database.
+	cmd, out, err := spawnBinaryBackend(ctx, cfg, "0")
 	if err != nil {
 		tb.Fatalf("%v", err)
 	}
@@ -1296,6 +1136,7 @@ func reserveRecordingProxy(
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
+			keepQuery(r)
 			r.Out.Host = r.In.Host
 			// The backend reads the client address of a request from this
 			// header, when it trusts the proxy (--trusted-proxies).
@@ -1345,6 +1186,13 @@ func bufferedHandler(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// keepQuery sends the query to the backend as the client sent it. ReverseProxy
+// removes each part of the query that it cannot parse before it calls Rewrite.
+// The server must see that part, because it refuses such a query.
+func keepQuery(r *httputil.ProxyRequest) {
+	r.Out.URL.RawQuery = r.In.URL.RawQuery
 }
 
 // binaryDatabase returns the --database value of the database the backend
