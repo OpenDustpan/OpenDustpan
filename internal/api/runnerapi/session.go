@@ -1917,9 +1917,9 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 }
 
 // finishPhase ends the phase of sp with the outcome o. It refuses a success that
-// the step records of the job do not support.
+// the step records or the stored plan of the job do not support.
 //
-// Defense in depth: the claimer in pkg/job checks the step records in its write
+// Defense in depth: the claimer in pkg/job checks these records in its write
 // too. The check here stays so that a runner cannot report a success that did not
 // happen to another claimer, and it does not rely on the claimer.
 func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outcome) error {
@@ -1941,14 +1941,18 @@ func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outco
 	return nil
 }
 
-// recordUnprovenFinish writes the audit entry of a success that the step records
-// do not support.
+// recordUnprovenFinish writes the audit entry of a success that the job record
+// does not support.
 func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhase) {
 	var p identity.Principal
 
 	p.Subject, p.JobID = c.session.Runner, string(sp.claim.Job)
-	reason := fmt.Sprintf("finish refused: the step records do not support the success; claim %s token %d; phase %d",
-		c.session.Operation, c.session.Token, sp.claim.Phase)
+	reason := fmt.Sprintf(
+		"finish refused: the records of the phase do not support its success; claim %s token %d; phase %d",
+		c.session.Operation,
+		c.session.Token,
+		sp.claim.Phase,
+	)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
 		Action: actionFinishRefused, Object: identity.NamespaceObject(sp.pool.Namespace), Reason: reason,

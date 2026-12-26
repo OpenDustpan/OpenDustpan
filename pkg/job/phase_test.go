@@ -572,3 +572,48 @@ func TestCheckSuccessCountsEachChangingStep(t *testing.T) {
 		t.Errorf("CheckSuccess with a last step that changes nothing = %v, want nil", err)
 	}
 }
+
+// TestCheckSuccessAsksForThePlanOfThePlanPhase checks that the output of an apply step
+// asks for no stored plan, neither in the plan phase nor in the apply phase, and that
+// the output of a plan step does so in the plan phase only.
+//
+// Removal test: remove the check of the phase of the step, or of the kind of the phase,
+// from checkDeclaredPlan.
+func TestCheckSuccessAsksForThePlanOfThePlanPhase(t *testing.T) {
+	t.Parallel()
+
+	kinds := []job.PhaseKind{job.PhasePlan, job.PhaseApply}
+
+	for i, declares := range kinds {
+		var j job.Job
+
+		j.Phases = make([]job.Phase, len(kinds))
+
+		for k, kind := range kinds {
+			var (
+				s job.Step
+				r job.StepRecord
+			)
+
+			s.Name, s.Phase, s.ChangesResources = string(kind), kind, kind == job.PhaseApply
+			r.Name, r.Token, r.StartedAt, r.FinishedAt = s.Name, 1, time.Unix(1, 0), time.Unix(2, 0)
+
+			if kind == declares {
+				s.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}}
+			}
+
+			j.Spec.Steps = append(j.Spec.Steps, s)
+			j.Phases[k].Kind, j.Phases[k].Steps = kind, []job.StepRecord{r}
+		}
+
+		for phase, kind := range kinds {
+			want := i == 0 && phase == 0
+
+			err := job.CheckSuccess(&j, phase, 1)
+			if errors.Is(err, job.ErrUnprovenSuccess) != want || (err != nil) != want {
+				t.Errorf("the %s step declares a plan: CheckSuccess of the phase %s = %v, want refused = %v",
+					declares, kind, err, want)
+			}
+		}
+	}
+}

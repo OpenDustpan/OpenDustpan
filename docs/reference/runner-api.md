@@ -470,7 +470,9 @@ needs an end record under the current claim for each step of the phase, with the
 exit code 0 or for a step that may fail. A phase with no step does not succeed,
 and an apply phase needs a step that can change resources and that did not end
 with the exit code -1. A step that did not start has the exit code -1, and a step
-that a signal ended has 128 plus the signal number. Otherwise the answer is 400
+that a signal ended has 128 plus the signal number. A plan phase whose steps
+declare an output `plan-display` or `plan-apply` needs a stored plan with each of
+these parts. Otherwise the answer is 400
 `invalid`, and the audit log gets a `runner.finish.refused` entry with outcome
 `denied`. It keeps the first refusal of a runner in each window and counts the
 others in the next entry. The refusal does not end the phase and does not release

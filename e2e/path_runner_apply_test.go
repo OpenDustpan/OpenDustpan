@@ -219,6 +219,7 @@ func runnerApplyPlanRun(
 		},
 	})
 
+	run.endsTheOtherSteps(ctx, t)
 	run.finishesTwice(ctx, t, "the plan phase ended")
 }
 

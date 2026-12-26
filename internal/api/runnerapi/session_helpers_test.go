@@ -48,6 +48,9 @@ type sessionJobs struct {
 
 	// recordToken is the claim token of each step record.
 	recordToken int64
+	// planOutputs are the outputs that the step plan declares. The job has no
+	// stored plan.
+	planOutputs []job.Output
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -63,8 +66,8 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
+		recordToken: 1, planOutputs: nil,
 		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil,
-		recordToken: 1,
 	}
 }
 
@@ -228,6 +231,8 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		testStep("init", job.PhasePlan, false), testStep("plan", job.PhasePlan, false),
 		testStep("apply", job.PhaseApply, true),
 	}
+
+	steps[1].Outputs = f.planOutputs
 
 	var records []job.StepRecord
 

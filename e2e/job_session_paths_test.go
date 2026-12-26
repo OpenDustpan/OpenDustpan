@@ -86,6 +86,7 @@ func runJobSessionLogCap(t *testing.T, store e2e.Store) {
 
 	run := launched{env: env, job: c.job, handoff: c.handoff, launcher: launcher}
 	run.endsTheOtherSteps(ctx, t)
+	run.storesThePlan(ctx, t)
 
 	finish := protocol.Finish{Succeeded: true, Message: "cap step done"}
 	if status, body := launcher.Post(ctx, t, protocol.PathSessionFinish, finish); status != http.StatusNoContent {

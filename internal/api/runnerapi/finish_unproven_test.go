@@ -54,11 +54,18 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 		ended map[string]int
 		// token is the claim token of the records. The live claim has the token 1.
 		token int64
+		// outputs are the outputs that the step plan declares.
+		outputs []job.Output
 	}{
-		"no record":                 {map[string]int{}, 1},
-		"a step is not":             {map[string]int{"init": 0}, 1},
-		"a failed step":             {map[string]int{"init": 0, "plan": code}, 1},
-		"the records of old claims": {map[string]int{"init": 0, "plan": 0}, 0},
+		"no record":                 {map[string]int{}, 1, nil},
+		"a step is not":             {map[string]int{"init": 0}, 1, nil},
+		"a failed step":             {map[string]int{"init": 0, "plan": code}, 1, nil},
+		"the records of old claims": {map[string]int{"init": 0, "plan": 0}, 0, nil},
+		"no stored plan": {
+			map[string]int{"init": 0, "plan": 0},
+			1,
+			[]job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -68,7 +75,7 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 
 			s.jobs.mu.Lock()
 			maps.Copy(s.jobs.ended, tc.ended)
-			s.jobs.recordToken = tc.token
+			s.jobs.recordToken, s.jobs.planOutputs = tc.token, tc.outputs
 			s.jobs.mu.Unlock()
 
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
@@ -80,7 +87,7 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 
 			entries := log.entriesOf("runner.finish.refused")
 			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].JobID != s.work.Job ||
-				!strings.Contains(entries[0].Reason, "the step records do not support the success") {
+				!strings.Contains(entries[0].Reason, "the records of the phase do not support its success") {
 				t.Fatalf("audit entries = %+v, want one denied finish of job %s", entries, s.work.Job)
 			}
 

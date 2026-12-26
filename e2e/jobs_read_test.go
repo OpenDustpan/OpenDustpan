@@ -110,6 +110,7 @@ func (r *launched) streamsWhileTheStepRuns(ctx context.Context, t *testing.T, st
 		})
 	})
 	run.endsTheOtherSteps(ctx, t)
+	run.storesThePlan(ctx, t)
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
 	})
