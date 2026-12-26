@@ -114,8 +114,8 @@ func (j *Job) pushUnknown() bool {
 	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil
 }
 
-// reasonPushUnknown is the reason of a canceled job for which pushUnknown is
-// true.
+// reasonPushUnknown is the reason of a job that failed after a cancel, and for
+// which pushUnknown is true.
 func reasonPushUnknown(id ID) string {
 	return fmt.Sprintf("canceled after the direct push began: its commit can be on the branch. "+
 		"Search the branch for the trailer %q.", TrailerJob+": "+string(id))

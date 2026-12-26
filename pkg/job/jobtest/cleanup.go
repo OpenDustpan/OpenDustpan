@@ -188,8 +188,9 @@ func testBeginCommitRefused(t *testing.T, h RecorderHarness) {
 }
 
 // testCanceledPush cancels write-back jobs whose deliver phase ends with no
-// record of a delivery. Only a direct push that began has the reason with the
-// trailer.
+// record of a delivery. Only a direct push that began ends failed, and has the
+// reason with the trailer. The branch of a review request is a branch of the
+// job, which the server removes, so that job ends canceled.
 func testCanceledPush(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
@@ -204,9 +205,15 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 		j := tc.cancel(t, h, f)
 
 		got := strings.Contains(j.Reason, job.TrailerJob+": "+string(j.ID))
-		if j.State != job.StateCanceled || got != tc.want {
-			t.Fatalf("%s: job = %s with the reason %q, want canceled and the trailer: %t", tc.name, j.State, j.Reason,
-				tc.want)
+
+		state := job.StateCanceled
+		if tc.want {
+			state = job.StateFailed
+		}
+
+		if j.State != state || got != tc.want {
+			t.Fatalf("%s: job = %s with the reason %q, want %s and the trailer: %t", tc.name, j.State, j.Reason,
+				state, tc.want)
 		}
 	}
 }

@@ -129,7 +129,8 @@ const (
 	// of the unit at or after the merge, it also applies
 	// EventStateObserved in the same transaction (Job.ClosedBy).
 	EventMerged Event = "merged"
-	// EventPhaseDone: the current phase succeeded, and more phases follow.
+	// EventPhaseDone: the current phase succeeded, and more phases follow. It is also the
+	// end of the last phase of a canceling job when no change began (Job.ChangeBegan).
 	EventPhaseDone Event = "phase-done"
 	// EventLastPhaseDone: the last phase of a runner job succeeded.
 	EventLastPhaseDone Event = "last-phase-done"
@@ -237,7 +238,8 @@ var transitions = map[State]map[Event]State{
 		// change is EventRelease instead (Job.ChangeBegan).
 		EventPhaseFailed: StateFailed,
 		// The last phase finished before the executor saw the cancel. The
-		// change happened, so the job tells the truth.
+		// change happened, so the job tells the truth. With no change, the
+		// event is EventPhaseDone instead.
 		EventLastPhaseDone: StateSucceeded,
 		// A push cannot be undone. The job waits for the state version, as
 		// without the cancel.

@@ -4,7 +4,8 @@ Status: accepted · 2026-12-22. Decision 1 records the answer of the project own
 
 Changes:
 
-- Changes ADR 100 decision 7: a phase that fails during a cancel ends the job `canceled` when no change began.
+- Changes ADR 100 decision 7: a phase that fails during a cancel, or a last phase that succeeds, ends the job `canceled` when no change began.
+- Changes ADR 100 decision 14: a canceled direct push whose commit began ends `failed`.
 - Changes ADR 101 decision 13: the same rule applies to a phase that a runner reports as failed after a cancel.
 
 ## Context
@@ -22,6 +23,9 @@ The end of a canceling job had a second path. When the executor gave back its
 claim, or lost it, the job ended `canceled` unless a step that changes resources
 began. So the state depended on how the executor stopped.
 
+A plan job that stored its plan in the last moment before it saw the cancel read
+`succeeded`, although it changed nothing.
+
 The question to the project owner was: "Should a job you cancel before it
 changes anything end as "canceled" instead of "failed"?" The answer: "Yes, show
 as canceled".
@@ -38,10 +42,15 @@ as canceled".
    change began:
    - A step that changes resources began, in this phase or an earlier one.
    - The record names a step that the job does not have.
-   - A step of a deliver phase began, or the job has a record of a delivery. Its
-     commit can be in git.
+   - A direct push began, or the job has a record of a delivery. Its commit can be
+     on the branch of a person. The reason names the trailer to search for. The
+     steps of a review request do not count when the executor gives back its claim
+     or loses it: they write only the branch of the job, and the server removes it.
    - The executor reports the failure of a deliver phase, or of another phase that
      can change resources, with no record of a step.
+
+   The rules also apply to a last phase that succeeds. With no change, the job
+   ends `canceled`. With a change, it ends `succeeded`, as before.
 
    The first three rules also apply when the executor gives back its claim or loses
    it.
@@ -53,7 +62,8 @@ Decisions 2 to 4 are the rules that carry out decision 1.
 
 ## Consequences
 
-- A canceled plan job reads `canceled`, also when the tool stopped with an error.
+- A canceled plan job reads `canceled`, also when the tool stopped with an error,
+  and also when the plan was complete. A person can still read that plan.
 - A tool can fail by itself in the time between the cancel and the stop. When no
   change began, the job reads `canceled`. The message of the tool is in the job
   log and in the durable operation.
@@ -74,9 +84,8 @@ Decisions 2 to 4 are the rules that carry out decision 1.
   - A job that waits for the merge of its review request ends `canceled`, and the
     server abandons the delivery.
 
-  The third is a gap. A write-back job whose commit began, and whose executor then
-  gave back its claim, waits for the next claim. A cancel in that time ends it
-  `canceled` at once. The server accepts no write-back job today. This path must
-  follow decision 3 before it does.
-- A phase that succeeds during a cancel does not change: ADR 100 decision 7 decides
-  it.
+  The third is a gap, which issue #6011 records. A direct push that began, and
+  whose executor then gave back its claim, waits for the next claim. A cancel in
+  that time ends the job `canceled` at once, and no reason names the trailer.
+- An apply whose change began and whose last phase succeeds during a cancel still
+  ends `succeeded`: the change happened (ADR 100 decision 7).

@@ -13,12 +13,13 @@ The user path does not change. The person sends the cancel and reads the job. Th
 ## What Changes
 
 1. A phase that fails during a cancel ends the job `canceled` when no change began. The server decides it from its own step records.
-2. The reason of the job names the person, the time and the reason of the cancel.
-3. The state `failed` stays for a change that began, for a deliver phase and for records that do not show what ran.
+2. A last phase that succeeds during a cancel ends the job `canceled` when no change began. So a canceled plan job never reads `succeeded`, and its plan stays readable.
+3. The reason of the job names the person, the time and the reason of the cancel.
+4. The state `failed` stays for a change that began, for a deliver phase and for records that do not show what ran.
 
 ### Not in this change
 
-- The end of a phase that succeeds during a cancel.
+- The end of an apply whose change began and whose last phase succeeds during a cancel. It stays `succeeded`.
 - What a canceled job can still write. The change `job-token-after-cancel` has it.
 
 ## Usability

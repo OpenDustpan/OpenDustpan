@@ -128,16 +128,18 @@ func (j *Job) ChangeBegan() bool {
 	return slices.ContainsFunc(j.Phases[:j.Current+1], func(p Phase) bool {
 		// An executor said that this phase ended, so a phase that can change resources or
 		// deliver a commit has a record of its first step. With no record, nobody knows
-		// what ran.
-		return p.Kind != PhasePlan && len(p.Steps) == 0
+		// what ran. A deliver phase counts also with a record.
+		return p.Kind == PhaseDeliver || p.Kind != PhasePlan && len(p.Steps) == 0
 	})
 }
 
 // recordedChange returns the first recorded step of j that can have changed something, and
 // false when no record tells of one. A step that changes resources counts, and each step of
-// a deliver phase, a step that the job does not have, and a recorded delivery.
+// a deliver phase, a step that the job does not have, a recorded delivery and a direct push
+// that began. The steps of a review request do not count: they write only the branch of the
+// job, which the server removes when the job ends (NeedsAbandon).
 func (j *Job) recordedChange() (string, bool) {
-	if j.Delivery != nil {
+	if j.Delivery != nil || j.pushUnknown() {
 		return WriteBackStepCommit, true
 	}
 
@@ -146,6 +148,10 @@ func (j *Job) recordedChange() (string, bool) {
 
 		for k := range p.Steps {
 			name := p.Steps[k].Name
+			if p.Kind == PhaseDeliver && j.ownBranchStep(name) {
+				continue
+			}
+
 			if s, ok := stepNamed(j.Spec.Steps, name); !ok || s.ChangesResources || p.Kind == PhaseDeliver {
 				return name, true
 			}
@@ -155,9 +161,16 @@ func (j *Job) recordedChange() (string, bool) {
 	return "", false
 }
 
+// ownBranchStep reports whether name is a step of a write-back that writes only the branch
+// of the job. A direct push writes the branch of a person.
+func (j *Job) ownBranchStep(name string) bool {
+	return j.Spec.Delivery == DeliveryReviewRequest &&
+		(name == WriteBackStepCommit || name == WriteBackStepReview)
+}
+
 // afterRelease returns the event of a phase of j whose claim ended with no end write and
 // with no takeover, from the result ev and why of AfterLostClaim. A canceling job takes a
-// stricter rule: its state canceled says that nothing changed, so a commit that began and a
+// stricter rule: its state canceled says that nothing changed, so a direct push that began and a
 // step that the job does not have fail the phase too. A running job waits for the next
 // claim, which looks for the commit.
 func (j *Job) afterRelease(ev Event, why string) (Event, string) {
@@ -168,6 +181,10 @@ func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 	name, ok := j.recordedChange()
 	if !ok {
 		return ev, why
+	}
+
+	if j.pushUnknown() {
+		return EventPhaseFailed, reasonPushUnknown(j.ID)
 	}
 
 	return EventPhaseFailed, fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
@@ -225,8 +242,6 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	switch {
 	case ev == EventPhaseFailed:
 		return ev, why, nil
-	case j.State == StateCanceling && j.pushUnknown():
-		return EventRelease, reasonPushUnknown(j.ID), nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:

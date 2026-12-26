@@ -355,8 +355,9 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 // releaseEnd returns the end of the phase of j that the holder of claim gives
 // back, or that a claimer finds with a requested cancel: the rule of
 // AfterLostClaim with EventRelease, and Job.afterRelease for a canceling job.
-// A step that changes resources and began fails the phase. Else the event is EventRelease, which ends a canceling job
-// canceled and returns a running job to its dispatch.
+// A step that changes resources and began fails the phase. Else the event is
+// EventRelease, which ends a canceling job canceled and returns a running job to its
+// dispatch.
 func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, j.Phases[phase].Steps, EventRelease))
 
@@ -370,10 +371,6 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
-	}
-
-	if j.State == StateCanceling && j.pushUnknown() {
-		why = reasonPushUnknown(j.ID)
 	}
 
 	return phaseEnd{
@@ -424,6 +421,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		}
 
 		if o.Succeeded {
+			// The person canceled the job and nothing changed, so the job ends canceled,
+			// also when its last phase still finished. The phase keeps its plan.
+			if ev == EventLastPhaseDone && j.State == StateCanceling && !j.ChangeBegan() {
+				ev = EventPhaseDone
+			}
+
 			return phaseEnd{
 				event: ev, reason: "", delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
