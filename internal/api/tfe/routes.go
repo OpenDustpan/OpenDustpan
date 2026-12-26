@@ -52,15 +52,21 @@ const (
 	// also takes the console session cookie when the request has no
 	// Authorization header. Only the reveal route may use it.
 	ScopeConsole
-	// ScopeDiscovery serves the entitlement set and the workspace list by
-	// organization. Each also answers a principal who holds a grant on a
+	// ScopeDiscovery serves the workspace list by
+	// organization. It also answers a principal who holds a grant on a
 	// collection or on a unit in the namespace. The
 	// wrapper answers 404 for an unknown organization and for a caller
 	// with no grant in the namespace, with the same body. Each answer that
 	// a grant allowed carries the response header X-Dustpan-Grant-Id with
-	// the stable ID of the grant, never a name. Only these two routes may
-	// use it.
+	// the stable ID of the grant, never a name. Only this route and the
+	// entitlement set, through ScopeStartupRead, may use this check.
 	ScopeDiscovery
+	// ScopeStartupRead is ScopeDiscovery for the read that OpenTofu makes at its
+	// start. It also answers a job token, for the organization of the job only.
+	// A job token of another organization gets the same 404 as for an unknown
+	// organization, with a denied audit entry. Only the entitlement set may use
+	// it.
+	ScopeStartupRead
 	// ScopeRunnerPool serves a route whose path names a runner pool by its ID
 	// and no organization. It needs a signed-in principal. The resolver finds
 	// the namespace of the pool through the pool lookup: an unknown pool
@@ -172,7 +178,7 @@ func (h *Handler) discoveryRoutes() []Route {
 			// response header X-Dustpan-Grant-Id naming the stable ID of
 			// the grant. The handler answers 404 for an unknown organization
 			// and never creates one.
-			Scope:   ScopeDiscovery,
+			Scope:   ScopeStartupRead,
 			Actions: []identity.Action{identity.ActionNamespaceRead},
 			Resolve: resolveOrganization,
 			Serve:   h.entitlementSet,
@@ -604,7 +610,7 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 		return h.enforcePublic(route)
 	case ScopeAuthorized, ScopeConsole:
 		return h.enforceAuthorized(route)
-	case ScopeDiscovery:
+	case ScopeDiscovery, ScopeStartupRead:
 		return h.enforceDiscovery(route)
 	case ScopeRegistry:
 		return h.enforceRegistry(route)

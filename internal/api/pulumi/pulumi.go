@@ -532,6 +532,14 @@ func (h *Handler) includeNamespace(
 	}
 
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
+
+	// The Authorizer refuses a holder of only a collection or unit grant before
+	// it checks the address, so the lookup of the grant refuses the address. The
+	// namespace is skipped for the same reason as above.
+	if errors.Is(holdsErr, ipallow.ErrAddressNotAllowed) {
+		return false, "", nil
+	}
+
 	if holdsErr != nil {
 		// Fail closed: the read of the grants failed, so the request is
 		// refused and the refusal gets an audit entry.
