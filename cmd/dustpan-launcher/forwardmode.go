@@ -40,6 +40,10 @@ const (
 	// its answer. A tool can keep such a connection open, and it would hold its
 	// slot. The job proxy has the same idle limit.
 	forwardIdle = 2 * time.Minute
+	// forwardStall is the time after which a write to a step counts as a stall. At the
+	// limit the forwarder closes such a connection for a new one, so a step that reads
+	// its answer must not reach it, and a new connection waits no longer than this.
+	forwardStall = time.Second
 	// forwardAcceptWait is the wait after the first temporary accept error. Each
 	// further one in a series doubles it, up to forwardAcceptMax.
 	forwardAcceptWait = 5 * time.Millisecond
@@ -70,7 +74,9 @@ type forwarder struct {
 	drain time.Duration
 	// idle is the longest silence of a step after the job proxy ended its side.
 	idle time.Duration
-	log  *slog.Logger
+	// stall is the time after which a write to a step counts as a stall.
+	stall time.Duration
+	log   *slog.Logger
 }
 
 // newForwarder checks the address and the path of a forwarder. The address is
@@ -125,7 +131,7 @@ func forwarderTo(
 ) *forwarder {
 	return &forwarder{
 		listen: ap, target: target, connect: connect, maxConns: forwardMaxConns, drain: forwardDrain,
-		idle: forwardIdle, log: log,
+		idle: forwardIdle, stall: forwardStall, log: log,
 	}
 }
 
@@ -249,7 +255,7 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
-	stalled := newStalledConns()
+	stalled := newStalledConns(f.stall)
 	wait := forwardAcceptWait
 
 	for {
