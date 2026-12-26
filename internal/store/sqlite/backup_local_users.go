@@ -23,7 +23,7 @@ func sqliteLocalUserBackupTables() []sqliteBackupTable {
 				backupColPrincipalID,
 				backupColName,
 				"credential_id",
-				"public_key",
+				backupColPublicKey,
 				"transports",
 				"aaguid",
 				"sign_count",

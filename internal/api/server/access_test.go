@@ -479,6 +479,7 @@ func newAccessFixtureStore(t *testing.T, parts accessFixtureParts, wrap func(acc
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
+		Agreement:          nil,
 		StoreChecks:        nil,
 		Reach:              routeReach(st),
 		LockRecorder:       nil,

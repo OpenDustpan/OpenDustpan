@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -798,6 +799,36 @@ func TestParseVerifyKey(t *testing.T) {
 		if _, err := audit.ParseVerifyKey(bad); !errors.Is(err, audit.ErrInvalidVerifyKey) {
 			t.Fatalf("parse %q: got %v, want ErrInvalidVerifyKey", bad, err)
 		}
+	}
+}
+
+func TestSignerPublicKeys(t *testing.T) {
+	t.Parallel()
+
+	signer, err := audit.NewSigner(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatalf("new signer: %v", err)
+	}
+
+	other, err := audit.NewSigner(bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatalf("new signer: %v", err)
+	}
+
+	if err := signer.AddVerifyKey(other.PublicKey()); err != nil {
+		t.Fatalf("add verify key: %v", err)
+	}
+
+	ids := make([]string, 0, 2)
+	for _, key := range signer.PublicKeys() {
+		ids = append(ids, audit.KeyID(key))
+	}
+
+	want := []string{signer.KeyID(), other.KeyID()}
+	slices.Sort(want)
+
+	if !slices.Equal(ids, want) {
+		t.Errorf("public keys = %v, want %v", ids, want)
 	}
 }
 

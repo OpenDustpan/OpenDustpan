@@ -62,6 +62,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 	maps.Copy(scenarios, maintenanceScenarios())
 	maps.Copy(scenarios, ownTokenScenarios())
 	maps.Copy(scenarios, proxyRuleScenarios())
+	maps.Copy(scenarios, agreementScenarios())
 
 	_, h := newGateHandler(t, adminGatesAndInstallation())
 

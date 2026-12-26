@@ -18,7 +18,7 @@ Give each instance the same values for these settings.
 | `--backup-target` (`DUSTPAN_BACKUP_TARGET`) | One S3-compatible bucket, `s3://<bucket>[/<prefix>]`. |
 | `--public-url` (`DUSTPAN_PUBLIC_URL`) | The URL of the load balancer. |
 | `--oidc-*` settings and `DUSTPAN_OIDC_CLIENT_SECRET` | One set of sign-in providers. |
-| `--audit-chain`, `--audit-signing-key-file`, `--audit-verify-keys-file` | One audit chain setting and one signing key. |
+| `--audit-chain`, `--audit-signing-key-file`, `--audit-verify-keys-file` | One audit chain setting and one signing key. To change the key, see [The audit signing key](#the-audit-signing-key). |
 
 The [configuration reference](../reference/configuration.md) gives each setting.
 
@@ -42,7 +42,134 @@ A start with a different key stops with an error. The first start of an installa
 
 Give each instance the same tokens in the same order. The server gives the subject `admin` to the first token, `admin-2` to the second token, and so on. The server checks the holder of an OpenTofu lock by subject. With another order, one token gets another subject on each instance. A lock that one instance gave can then fail on another instance.
 
-A change to the list needs a restart of each instance.
+So the database keeps a record of the tokens that each position had. Each start compares its list with the record, before it answers a request:
+
+- A token that is recorded for the same position passes.
+- A new token at a position is a replacement. The start records it and writes an audit entry.
+- A token that is recorded for another position stops the start. The error gives both positions and the ID of the record. It never holds the token.
+
+A listed token that is not the newest one of its position also passes. The start then writes a warning with the position and the ID of the record. During a change of the token this is normal. After the change, the warning shows an instance that still has the old token.
+
+The record holds an Argon2id hash of each token with a random salt of the installation, never the token. No API answer, log line, audit entry or OpenDustpan backup holds the hash or the salt. A dump of the database, for example with `pg_dump`, and a copy of the SQLite file hold both. Protect them like the database. A position keeps its last 8 tokens. A list can have at most 32 tokens.
+
+The record is empty on a new database and after you delete its rows. The next start then writes it with its own list. A restore of a backup keeps the record of the live database.
+
+A change to the list needs a restart of each instance. The API shows the record:
+
+```sh
+curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" https://dustpan.example/api/dustpan/v1/bootstrap-tokens
+```
+
+### Replace a token
+
+Change the token at its position on one instance and restart it. Then do the same on the next instance. The old token and the new one sign in as the same subject, so an OpenTofu lock stays valid. Until the last instance has the new token, an instance can get a request with a token that it does not know. That request answers 401. The request did nothing, so send it again.
+
+### Delete a token
+
+Delete the last token of the list, or replace a token in the middle with a new token that you do not keep. When you delete a token in the middle, each later token moves one position, and the start refuses the list.
+
+### Change the order
+
+A new order gives the tokens new subjects. An OpenTofu lock of an old subject then needs a forced unlock.
+
+1. Stop each instance except one.
+2. Delete the record of each token that moves with `DELETE /api/dustpan/v1/bootstrap-tokens/{id}` on the last instance. The request needs the action `server:manage-settings` and writes an audit entry. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
+3. Stop the last instance.
+4. Change the list, and start each instance.
+
+An instance that restarts with the old order between these steps records the old order again.
+
+## The audit signing key
+
+With `--audit-checkpoints` on, an instance that finds a checkpoint of a key that it does not know reports a changed audit log. The other instances then stop signing too, until a new [epoch](audit-log.md#clear-the-alarm) starts.
+
+So the database keeps a record of each public key that signed. Each start must know every recorded key, as its signing key or as a key of `--audit-verify-keys-file`. Else the start stops before it answers a request, and it marks nothing as changed. This applies also to a single server. A start compares two times. The first comparison comes before the start changes the database. So an instance with a wrong key or a wrong list of tokens changes nothing for the other instances. The second comparison is the last step of the start and records the new key. A start that a step refuses, also for the admin tokens, leaves no new key in the record.
+
+The record is empty on a new database, until the first start with `--audit-checkpoints` on, and after you delete its rows. The next start then records its own key and compares it with nothing.
+
+Change the key in this order:
+
+1. Make the new key and get its public key. The [audit log guide](audit-log.md#change-the-signing-key) gives the commands.
+2. On each instance, add the new public key to the file that `--audit-verify-keys-file` names, and restart the instance. Finish this step on every instance before you continue.
+3. On each instance, add the old public key to that file, change the signing key, and restart the instance.
+4. Keep the old public key in the file. The old checkpoints need it.
+
+The record cannot show an instance that already runs. If you leave out step 2 on one instance, that instance reports a changed audit log when another instance signs with the new key.
+
+A start in the wrong order gives this error:
+
+```text
+--audit-verify-keys-file (DUSTPAN_AUDIT_VERIFY_KEYS_FILE): a recorded audit signing key is not known: 21fe31dfa154a261 (recorded by server-a): compare each key ID with the line "audit checkpoints are on" in the start log of the named instance before you trust the key, then add each public key at the end of this text as a line of that file, and start again: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+```
+
+Before you add the key, compare its key ID with the line `audit checkpoints are on` in the start log of the named instance. A person who can write to the database can add a key to the record, with any instance name. The server therefore never takes a key from the record by itself. If no start log has the key ID, do not add the key: find out who wrote the row. The error shows at most 4 keys and the count of the others.
+
+`GET /api/dustpan/v1/audit-signing-keys` lists the recorded keys. A return to an earlier key needs no other step: each instance knows both keys.
+
+### Forget a signing key
+
+If you must not know a recorded key again, do these steps:
+
+1. Start each instance with `--audit-checkpoints=false` and without `--audit-signing-key-file` and `--audit-verify-keys-file`. With checkpoints off, `serve` does not start while one of the two is set.
+2. Delete the record with `DELETE /api/dustpan/v1/audit-signing-keys/{id}`. The request needs the action `server:manage-audit` and writes an audit entry. While the setting [`freshAuthEnabled`](approval-rules.md#the-setting-freshauthenabled) is on, it also needs a console session with a recent sign-in, and an access token answers 403.
+3. Start each instance with checkpoints on. Set `--audit-signing-key-file` again, and `--audit-verify-keys-file` if you had it, without the deleted key in each of them.
+4. [Start a new epoch](audit-log.md#clear-the-alarm), because the checkpoints of the deleted key do not pass the check. If the deleted key started an epoch before, that epoch does not pass the check either, and the request fails. The answer is then 500 and does not name the cause. The server log has the line `audit checkpoint does not match` with the first epoch object that fails. In that case, write down the highest epoch number under `audit-checkpoints/epochs/` in the blob store. Then delete each epoch object of the deleted key. An epoch object is a JSON file, and its field `keyID` names the key. Send the request again until its answer has a higher number.
+
+The server that answers the request refuses the key that it signs with itself: 409 with the code `agreement.key-in-use`. It cannot know the keys of the other running instances. If you leave out step 1 on another instance, that instance continues to sign with the deleted key. An instance that does not know the key then starts, and it reports a changed audit log.
+
+## Repair the record
+
+A start stops when it cannot use a row of the record. The error names the table and the ID of the row. A start also stops when the recorded tokens have no salt, or have another salt or cost than the stored one. The server then cannot compare the tokens. No server repairs this by itself.
+
+Find out first who changed the row. The statements below write no audit entry, so write down what you deleted and why. On PostgreSQL, the tables are in the schema with the suffix `_control`: `public_control` when the database uses the schema `public`. Stop each server first. An instance that a supervisor starts again and again counts as running, so stop it in the supervisor, on PostgreSQL too. Run the statements in the given order. A start between the two statements for the salt and the tokens then refuses and records nothing.
+
+Delete one damaged row. Use the table and the ID of the error.
+
+PostgreSQL:
+
+```sql
+DELETE FROM public_control.bootstrap_tokens WHERE id = 'bat-0123456789abcdef';
+DELETE FROM public_control.audit_signing_keys WHERE key_id = '0123456789abcdef';
+```
+
+SQLite:
+
+```sql
+DELETE FROM bootstrap_tokens WHERE id = 'bat-0123456789abcdef';
+DELETE FROM audit_signing_keys WHERE key_id = '0123456789abcdef';
+```
+
+When the salt is lost, different or damaged, delete all recorded tokens and the salt. Do the same when the error says that the ID of a token row is not allowed. First make sure that each instance has the same tokens in the same order, because the next start compares its list with nothing.
+
+PostgreSQL:
+
+```sql
+DELETE FROM public_control.bootstrap_token_hashing;
+DELETE FROM public_control.bootstrap_tokens;
+```
+
+SQLite:
+
+```sql
+DELETE FROM bootstrap_token_hashing;
+DELETE FROM bootstrap_tokens;
+```
+
+When the error says that the ID of a signing key row is not allowed, delete all recorded signing keys. First make sure that each instance knows the public key of each other instance.
+
+PostgreSQL:
+
+```sql
+DELETE FROM public_control.audit_signing_keys;
+```
+
+SQLite:
+
+```sql
+DELETE FROM audit_signing_keys;
+```
+
+Then start the instances again. The first start records its own signing key and its own tokens.
 
 ## Sign-in sessions
 
@@ -120,7 +247,7 @@ When an instance gets SIGTERM, it does these steps in this order:
 
 1. `/health/ready` and `/health/ready/{component}` answer 503 at once. The body names the failed check `draining`. The answer holds a `Retry-After` header with the drain period in whole seconds, from 1 to 15. `/health/live` still answers 204.
 2. The `worker` component gives back the claim of each durable operation that it runs, and it stops the work. With no wait for the end of the lease, another `worker` process then claims the operation at its next poll. The give-back checks the claim token in the database. It never gives back a claim that another instance took.
-3. The instance keeps serving all requests that do not start a durable operation for a drain of 10 seconds. A load balancer with a health check on `/health/ready` takes the instance out of its pool in this time. The drain has a fixed length and no flag.
+3. The instance keeps serving all requests that do not start a durable operation for a drain of 10 seconds. A load balancer with a health check on `/health/ready` takes the instance out of its pool in this time. The length of the drain is constant, and no flag changes it.
 4. The instance closes the listener and waits at most 30 seconds for the requests in flight. A request that began before the signal gets its answer.
 
 During the drain, a request that starts a durable operation answers 503. These requests start a backup, a restore, a store check, a job or a drift check, fire a trigger or approve an audit chain change. The answer holds the error code `instance.draining` and a `Retry-After` header. The client retries on another instance.

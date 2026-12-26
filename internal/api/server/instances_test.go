@@ -28,6 +28,17 @@ func newInstanceHandler(
 ) testHandler {
 	t.Helper()
 
+	return newInstallationHandler(t, st, instances, nil, deny...)
+}
+
+// newInstallationHandler is newInstanceHandler with the routes of the record
+// of the starts on agreement.
+func newInstallationHandler(
+	t *testing.T, st *sqlite.Store, instances installation.InstanceStore, agreement *apiserver.Agreement,
+	deny ...identity.Action,
+) testHandler {
+	t.Helper()
+
 	denied := map[identity.Action]bool{}
 	for _, action := range deny {
 		denied[action] = true
@@ -79,6 +90,7 @@ func newInstanceHandler(
 		ConsoleSignIn:      consolesignin.NoPublicURL,
 		DenialLimiter:      nil,
 		Instances:          instances,
+		Agreement:          agreement,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
 		NamespaceRecorder:  nil,

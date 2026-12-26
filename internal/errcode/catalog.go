@@ -75,10 +75,16 @@ func Catalog() []Spec {
 // area gets its own list in a file catalog_<area>.go and its own line here,
 // so that two changes to two areas touch different lists.
 func areas() []func() []Spec {
+	return slices.Concat(firstAreas(), lastAreas())
+}
+
+// firstAreas returns the first part of the list of areas.
+func firstAreas() []func() []Spec {
 	return []func() []Spec{
 		accessSpecs,
 		agentSpecs,
 		agentConnectionSpecs,
+		agreementSpecs,
 		auditChainSpecs,
 		auditSpecs,
 		authSpecs,
@@ -106,6 +112,12 @@ func areas() []func() []Spec {
 		maintenanceSpecs,
 		mfaSpecs,
 		mtlsSpecs,
+	}
+}
+
+// lastAreas returns the last part of the list of areas.
+func lastAreas() []func() []Spec {
+	return []func() []Spec{
 		namespaceSpecs,
 		overrideSpecs,
 		passwordSpecs,

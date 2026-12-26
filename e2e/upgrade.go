@@ -452,6 +452,7 @@ func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert
 		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
+		serverEnv:         nil,
 	}
 }
 
@@ -613,6 +614,13 @@ func (e *Env) SetComponents(raw string) {
 // uses. Empty starts the server with no instance name.
 func (e *Env) SetInstanceName(name string) {
 	e.backendCfg.instanceName = name
+}
+
+// SetServerEnv sets the NAME=value pairs that the next StartServer adds to the
+// environment of the server. A pair replaces the variable of the same name, so
+// a step gives the server other admin tokens. No pair removes the earlier ones.
+func (e *Env) SetServerEnv(pairs ...string) {
+	e.backendCfg.serverEnv = pairs
 }
 
 // TryServe runs binPath `serve` once on the database, blob directory and

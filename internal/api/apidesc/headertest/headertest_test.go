@@ -26,7 +26,7 @@ func operation(id, method string, ifMatchRequired, etag bool) apidesc.Operation 
 		ETag:            etag,
 		Query:           nil,
 		Statuses:        []int{200},
-		Bodies:          nil,
+		Bodies:          nil, Description: "",
 	}
 }
 

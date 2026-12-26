@@ -351,6 +351,13 @@ type settings struct {
 	devSignIn        *devsignin.Config
 	// instanceStore keeps the instance version rows. See WithInstanceStore.
 	instanceStore installation.InstanceStore
+	// agreementStore keeps the record of the signing keys and the admin
+	// tokens. See WithAgreementStore.
+	agreementStore installation.AgreementStore
+	// bootstrapTokens is the list of bootstrap admin tokens of the
+	// configured authenticator, or nil. NewServer reads it before the chain
+	// replaces the authenticator, because the chain hides the list.
+	bootstrapTokens tokenVerifiers
 	// builtinStore is the built-in SQLite or PostgreSQL store. See WithSQLite,
 	// WithPostgreSQL and WithBuiltinStore.
 	builtinStore builtinStoreSettings
@@ -530,6 +537,11 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithListenAddr sets the address Run listens on. Defaults to ":8080".
 // It is ignored when WithListener is set: the passed listener wins.
+//
+// Run binds this address after the start steps. When the address is in use, Run
+// fails, but the record of the installation already has the audit signing key
+// and the admin tokens of this start. To bind before the start steps, pass a
+// listener with WithListener.
 func WithListenAddr(addr string) Option {
 	return func(o *settings) { o.listenAddr = addr }
 }
@@ -803,6 +815,9 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// agreement is what the start needs to compare the signing key and the
+	// admin tokens with the record of the installation.
+	agreement agreementStart
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
@@ -958,6 +973,8 @@ func defaultSettings() *settings {
 		installationKind:            "",
 		kindStore:                   nil,
 		instanceStore:               nil,
+		agreementStore:              nil,
+		bootstrapTokens:             nil,
 		devSignIn:                   nil,
 		checkpointDeltaCutoff:       pulumi.DefaultCheckpointDeltaCutoff,
 		auditChain:                  audit.ChainOn,
@@ -1066,6 +1083,8 @@ func buildServer(cfg *settings) (*Server, error) {
 	// cfg: an area constructor takes the ports as arguments instead, and
 	// newServices gets the authorizer as an argument for the manual lock
 	// service.
+	cfg.keepBootstrapTokens()
+
 	ports, err := newAuthPorts(cfg, tokens)
 	if err != nil {
 		return nil, err
@@ -1343,9 +1362,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		registry:    observed.Registry(),
 		tlsCertFile: cfg.tlsCertFile,
 		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
-		observed: observed,
-		chain:    mount.chain,
-		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
+		observed: observed, agreement: newAgreementStart(cfg),
+		chain: mount.chain,
+		ready: mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
@@ -2597,10 +2616,11 @@ func (s *Server) Metrics() *metrics.ServerMetrics {
 // the passed listener, which wins over WithListenAddr. Without it, Run binds
 // WithListenAddr itself. Either way it logs the bound address in the
 // listening line, so a server on :0 reports the port it holds. Run first
-// runs the start-up check that refuses a key-encryption key that opens less
-// than every wrapped key in the database, so a program that embeds
-// the server cannot start with the wrong key. It then marks every running
-// backup and every running restore failed: the server stopped during them.
+// loads the certificate of WithTLS. It then runs the start-up check that
+// refuses a key-encryption key that opens less than every wrapped key in the
+// database, so a program that embeds the server cannot start with the wrong
+// key. It then marks every running backup and every running restore failed:
+// the server stopped during them.
 // These are the steps of Start. Run calls Start, and does not repeat the steps
 // when Start has succeeded before. When ctx
 // is done before these start-up steps end, Run returns nil: the caller asked
@@ -2610,13 +2630,16 @@ func (s *Server) Run(ctx context.Context) error {
 	// stopped, also when a start-up step failed after it wrote the row.
 	defer s.unregisterInstance(ctx)
 
-	if err := s.Start(ctx); err != nil {
-		return startUpResult(ctx, err)
-	}
-
+	// The files of the certificate come before Start: Start records the signing
+	// key and the tokens of this process, and a process that cannot serve must
+	// not leave them in the record.
 	tlsCfg, err := s.tlsConfig()
 	if err != nil {
 		return err
+	}
+
+	if startErr := s.Start(ctx); startErr != nil {
+		return startUpResult(ctx, startErr)
 	}
 
 	ln, err := s.listen(ctx)
@@ -3677,6 +3700,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
+		agreement:        agreementRecord(cfg),
 		installationKind: cfg.installationKind, denialLimiter: cfg.denialLimiter,
 		version: cfg.version, logger: cfg.logger, now: cfg.now,
 	})

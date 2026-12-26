@@ -725,6 +725,43 @@
         ],
         "type": "object"
       },
+      "AuditSigningKey": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "publicKey": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "publicKey",
+          "recordedAt",
+          "recordedBy"
+        ],
+        "type": "object"
+      },
+      "AuditSigningKeys": {
+        "properties": {
+          "signingKeys": {
+            "items": {
+              "$ref": "#/components/schemas/AuditSigningKey"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "signingKeys"
+        ],
+        "type": "object"
+      },
       "BackupAlreadyRunningError": {
         "description": "The error answer with the code backup.already-running.",
         "properties": {
@@ -1075,6 +1112,43 @@
           "keys",
           "missing",
           "named"
+        ],
+        "type": "object"
+      },
+      "BootstrapToken": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recordedAt",
+          "recordedBy",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "BootstrapTokens": {
+        "properties": {
+          "bootstrapTokens": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapToken"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "bootstrapTokens"
         ],
         "type": "object"
       },
@@ -3497,6 +3571,9 @@
           "agent-connection.secret-not-found",
           "agent.sponsor-invalid",
           "agent.subject-reserved",
+          "agreement.invalid-id",
+          "agreement.key-in-use",
+          "agreement.not-found",
           "audit.entry-not-found",
           "audit.entry-read-unavailable",
           "audit.export-not-recorded",
@@ -14592,6 +14669,82 @@
         ]
       }
     },
+    "/api/dustpan/v1/audit-signing-keys": {
+      "get": {
+        "operationId": "listAuditSigningKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditSigningKeys"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-audit",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/audit-signing-keys/{id}": {
+      "delete": {
+        "description": "Deletes one recorded audit signing key. The server that answers refuses the key that it signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running instances. So first start each instance with --audit-checkpoints=false and without --audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication.",
+        "operationId": "deleteAuditSigningKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-audit",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/audit/chain": {
       "get": {
         "operationId": "getAuditChain",
@@ -14823,6 +14976,82 @@
         "x-dustpan-actions": [
           {
             "action": "server:backup",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/bootstrap-tokens": {
+      "get": {
+        "operationId": "listBootstrapTokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapTokens"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:read-settings",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/bootstrap-tokens/{id}": {
+      "delete": {
+        "description": "Deletes the record of one bootstrap admin token. The token itself stays valid on each instance that has it. The next start with the token records it again, at any position. With the setting freshAuthEnabled on, the request needs a fresh authentication.",
+        "operationId": "deleteBootstrapToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "agreement"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-settings",
             "object": "server"
           }
         ]
@@ -33250,6 +33479,9 @@
     },
     {
       "name": "agent"
+    },
+    {
+      "name": "agreement"
     },
     {
       "name": "approvals"

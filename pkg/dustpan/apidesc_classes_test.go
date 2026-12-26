@@ -194,6 +194,7 @@ func keyOfPattern(pattern string) string {
 	}
 
 	return apidesc.Operation{
+		Description:     "",
 		ID:              "",
 		Method:          method,
 		Path:            path,

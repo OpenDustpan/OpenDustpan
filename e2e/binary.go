@@ -195,6 +195,9 @@ type backendConfig struct {
 	// their secrets, when it is not nil. Nil starts the server with no
 	// audit sink.
 	auditSinks *AuditSinkSettings
+	// serverEnv holds NAME=value pairs that replace variables of the backend
+	// environment for a serve process. See SetServerEnv.
+	serverEnv []string
 }
 
 // pemCertificate is the PEM block type of a certificate.
@@ -603,6 +606,7 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 	cmd.Env = append(backendServeEnv(cfg.tokens, cfg.dbURL), cfg.signIn.env()...)
 	cmd.Env = append(cmd.Env, journalingServeEnv(cfg)...)
 	cmd.Env = append(cmd.Env, cfg.auditSinks.env()...)
+	cmd.Env = append(cmd.Env, cfg.serverEnv...)
 	cmd.Env = append(cmd.Env, cfg.ldap.env()...)
 
 	var out lockedBuffer
@@ -732,6 +736,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 		instanceName:      "",
 		publicURL:         "",
 		auditSinks:        nil,
+		serverEnv:         nil,
 	}
 
 	handle := launchBinaryBackend(ctx, tb, tb, cfg, "0")
@@ -1251,6 +1256,7 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		ldap:              nil,
 		publicURL:         "",
 		auditSinks:        nil,
+		serverEnv:         nil,
 	}
 }
 

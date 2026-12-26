@@ -126,7 +126,7 @@ func (h *Handler) buildRoutes() []Route {
 	routes = append(routes, h.passkeySignInRoutes()...)
 	routes = append(routes, h.auditSinkRoutes()...)
 	routes = append(routes, h.checkpointRoutes()...)
-	routes = append(routes, h.instanceRoutes()...)
+	routes = append(routes, slices.Concat(h.instanceRoutes(), h.agreementRoutes())...)
 	routes = append(routes, h.storeCheckRoutes()...)
 	routes = append(routes, h.signInRoutes()...)
 	routes = append(routes, h.directorySignInRoutes()...)
