@@ -2,7 +2,9 @@ package sqlitetest_test
 
 import (
 	"database/sql"
+	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -122,6 +124,54 @@ func TestPathGivesTheDatabaseOfAFirstOpen(t *testing.T) {
 
 	if wantRows, gotRows := countsOf(t, freshFile, want), countsOf(t, copiedFile, got); !maps.Equal(wantRows, gotRows) {
 		t.Fatalf("rows of the copy = %v, want %v", gotRows, wantRows)
+	}
+}
+
+// writer is a Runner that writes to a file of the template directory, or to
+// none if name is empty.
+type writer struct {
+	name string
+	code int
+}
+
+func (w writer) Run() int {
+	if w.name == "" {
+		return w.code
+	}
+
+	root, err := os.OpenRoot(os.Getenv(sqlitetest.TemplateEnv))
+	if err != nil {
+		return -1
+	}
+
+	// A test that removes the file first gets past its read-only mode.
+	err = errors.Join(root.Remove(w.name), root.WriteFile(w.name, []byte("changed"), 0o600), root.Close())
+	if err != nil {
+		return -1
+	}
+
+	return w.code
+}
+
+// TestMainFailsAfterAChangeOfTheTemplate proves that a run fails if a test
+// changed the template, and that Main keeps the exit code of the tests.
+func TestMainFailsAfterAChangeOfTheTemplate(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tests writer
+		want  int
+	}{
+		{name: "tests pass", tests: writer{name: "", code: 0}, want: 0},
+		{name: "tests fail", tests: writer{name: "", code: 3}, want: 3},
+		{name: "template changed", tests: writer{name: "template.db", code: 0}, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(sqlitetest.TemplateEnv, "")
+
+			if got := (sqlitetest.Main{Tests: tc.tests}).Run(); got != tc.want {
+				t.Fatalf("exit code = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
