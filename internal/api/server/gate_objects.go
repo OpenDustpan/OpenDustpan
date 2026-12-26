@@ -76,6 +76,8 @@ type gateObjectResource struct {
 	listBody, itemBody apidesc.Body
 	// reasonQuery is true when the delete takes the query parameter reason.
 	reasonQuery bool
+	// matchRequired is true when a replace and a delete need If-Match.
+	matchRequired bool
 	// single is true for an object that a scope holds once, with no ID in its
 	// path and no list route: the approval default.
 	single bool
@@ -108,25 +110,50 @@ func gateObjectScopes() []gateObjectScope {
 	}
 }
 
-// gateObjectResources returns the gates, the access limits, the approval rules
-// and the approval default.
+// gateObjectResources returns the gates, the access limits, the approval rules,
+// the approval default and the path sets.
 func gateObjectResources() []gateObjectResource {
 	return []gateObjectResource{
 		{
 			segment: "gates", plural: "Gates", singular: "Gate", tag: tagGates,
-			listBody: gateListSchema, itemBody: gateSchema, reasonQuery: true, single: false,
+			listBody: gateListSchema, itemBody: gateSchema, reasonQuery: true, matchRequired: false, single: false,
 		},
 		{
-			segment: "access-limits", plural: "AccessLimits", singular: "AccessLimit", tag: tagAccessLimits,
-			listBody: accessLimitListSchema, itemBody: accessLimitSchema, reasonQuery: false, single: false,
+			segment:       "access-limits",
+			plural:        "AccessLimits",
+			singular:      "AccessLimit",
+			tag:           tagAccessLimits,
+			listBody:      accessLimitListSchema,
+			itemBody:      accessLimitSchema,
+			reasonQuery:   false,
+			matchRequired: false,
+			single:        false,
 		},
 		{
-			segment: "approval-rules", plural: "ApprovalRules", singular: "ApprovalRule", tag: tagApprovals,
-			listBody: approvalRuleListSchema, itemBody: approvalRuleSchema, reasonQuery: false, single: false,
+			segment:       "approval-rules",
+			plural:        "ApprovalRules",
+			singular:      "ApprovalRule",
+			tag:           tagApprovals,
+			listBody:      approvalRuleListSchema,
+			itemBody:      approvalRuleSchema,
+			reasonQuery:   false,
+			matchRequired: false,
+			single:        false,
 		},
 		{
-			segment: "approval-default", plural: "", singular: "ApprovalDefault", tag: tagApprovals,
-			listBody: apidesc.NoBody, itemBody: approvalDefaultSchema, reasonQuery: false, single: true,
+			segment:       "approval-default",
+			plural:        "",
+			singular:      "ApprovalDefault",
+			tag:           tagApprovals,
+			listBody:      apidesc.NoBody,
+			itemBody:      approvalDefaultSchema,
+			reasonQuery:   false,
+			matchRequired: false,
+			single:        true,
+		},
+		{
+			segment: "path-sets", plural: "PathSets", singular: "PathSet", tag: tagPathSets,
+			listBody: pathSetListSchema, itemBody: pathSetSchema, reasonQuery: true, matchRequired: true, single: false,
 		},
 	}
 }
@@ -137,7 +164,7 @@ func (sc *gateObjectScope) holds(res *gateObjectResource) bool {
 }
 
 // gateObjectRoutes returns the rows of the gates, the access limits, the
-// approval rules and the approval defaults of each scope level. A read needs
+// approval rules, the approval defaults and the path sets of each scope level. A read needs
 // the read action of its level, and a write needs the manage action of its
 // level and a fresh sign-in.
 func (h *Handler) gateObjectRoutes() []Route {
@@ -157,6 +184,7 @@ func (h *Handler) gateObjectRoutes() []Route {
 			h.listApprovalRules, h.readApprovalRule, h.writeApprovalRule, h.removeApprovalRule,
 		},
 		"approval-default": {nil, h.readApprovalDefault, h.writeApprovalDefault, h.removeApprovalDefault},
+		"path-sets":        {h.listPathSets, h.readPathSet, h.writePathSet, h.removePathSet},
 	}
 
 	for i := range scopes {
@@ -206,10 +234,11 @@ func (h *Handler) gateObjectRoutes() []Route {
 	return routes
 }
 
-// gateObjectLabels returns the labels of the gate, access limit, approval rule
-// and approval default operations, by the pattern of the route.
+// gateObjectLabels returns the labels of the gate, access limit, approval rule,
+// approval default and path set operations, by the pattern of the route.
 func gateObjectLabels() map[string]apidesc.Label {
-	reason := apidesc.StringParam("reason", "Why a final gate is deleted. A final gate needs a reason to be deleted.")
+	reason := apidesc.StringParam("reason", "Why the object is deleted. "+
+		"A final gate, and a path set that a final gate reads, need a reason to be deleted.")
 	labels := map[string]apidesc.Label{}
 
 	scopes, resources := gateObjectScopes(), gateObjectResources()
@@ -226,12 +255,19 @@ func gateObjectLabels() map[string]apidesc.Label {
 			path := sc.base + "/" + res.segment
 			name := sc.infix + res.singular
 
-			remove := apidesc.Name("delete"+name, res.tag).WithIfMatch().On(sc.kind).
+			match := apidesc.Label.WithIfMatch
+			if res.matchRequired {
+				match = apidesc.Label.WithIfMatchRequired
+			}
+
+			remove := match(apidesc.Name("delete"+name, res.tag)).On(sc.kind).
 				WithBodies(apidesc.NoBody, apidesc.NoBody)
 			if res.reasonQuery {
 				remove = remove.WithQuery(reason)
 			}
 
+			// A PUT takes no If-Match when it makes a new object, so the
+			// header is never required on it.
 			set := apidesc.Name("set"+name, res.tag).WithIfMatch().WithCreateOnly().WithETag().On(sc.kind).
 				WithBodies(res.itemBody, res.itemBody)
 			get := apidesc.Name("get"+name, res.tag).WithETag().On(sc.kind).WithBodies(apidesc.NoBody, res.itemBody)
@@ -257,7 +293,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 	return labels
 }
 
-// The bodies of the gate and access limit operations.
+// The bodies of the gate, access limit and path set operations.
 //
 //nolint:gochecknoglobals // Fixed values; Go has no constant structs.
 var (
@@ -269,6 +305,8 @@ var (
 	accessLimitListSchema = apidesc.Typed[accessLimitListBody](
 		"ListAccessLimitsResponse", apidesc.Named[accessLimitBody]("AccessLimit"),
 	)
+	pathSetSchema     = apidesc.Typed[pathSetBody]("PathSet")
+	pathSetListSchema = apidesc.Typed[pathSetListBody]("ListPathSetsResponse", apidesc.Named[pathSetBody]("PathSet"))
 )
 
 // checkedWithBody names the engine and the fact schema that a gate passed at

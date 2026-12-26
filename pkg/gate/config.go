@@ -76,7 +76,7 @@ type UserResolver interface {
 }
 
 // ConfigService reads and writes the gates, the access limits, the approval
-// defaults and the approval rules of the scopes that hold a namespace. It reads the fence of the
+// defaults, the approval rules and the path sets of the scopes that hold a namespace. It reads the fence of the
 // namespace, completes the audit entry of the caller, and calls the Store,
 // which checks the fence and appends the entry in the transaction of the
 // write.
@@ -170,6 +170,8 @@ const (
 	writeDeleteGate
 	writeSetAccessLimit
 	writeDeleteAccessLimit
+	writeSetPathSet
+	writeDeletePathSet
 )
 
 // auditNames holds the audit action of one write for each level of scope. An
@@ -199,6 +201,10 @@ func (w auditWrite) names() auditNames {
 		return auditNames{namespace: AuditSetAccessLimit, installation: AuditInstallationSetAccessLimit}
 	case writeDeleteAccessLimit:
 		return auditNames{namespace: AuditDeleteAccessLimit, installation: AuditInstallationDeleteAccessLimit}
+	case writeSetPathSet:
+		return auditNames{namespace: AuditSetPathSet, installation: AuditInstallationSetPathSet}
+	case writeDeletePathSet:
+		return auditNames{namespace: AuditDeletePathSet, installation: AuditInstallationDeletePathSet}
 	default:
 		return auditNames{namespace: "", installation: ""}
 	}
@@ -208,9 +214,9 @@ func (w auditWrite) names() auditNames {
 type scopeUse int
 
 const (
-	// useRead reads a gate, an access limit or an approval rule.
+	// useRead reads a gate, an access limit, an approval rule or a path set.
 	useRead scopeUse = iota + 1
-	// useWrite saves or deletes a gate, an access limit or an approval rule.
+	// useWrite saves or deletes a gate, an access limit, an approval rule or a path set.
 	useWrite
 	// useApprovalDefault reads, saves or deletes an approval default.
 	useApprovalDefault
@@ -421,8 +427,8 @@ func (s *ConfigService) DeleteApprovalRule(ctx context.Context, ref ObjectRef, e
 
 // requireScope refuses a scope that the use does not allow. A namespace, a
 // collection and a unit pass for each use. The installation passes for the
-// read and the write of a gate, an access limit and an approval rule, and
-// fails for an approval default, which the installation holds none of. A
+// read and the write of a gate, an access limit, an approval rule and a path
+// set, and fails for an approval default, which the installation holds none of. A
 // blueprint, a profile, the empty scope and an unknown use fail. Defense in
 // depth: the store refuses a scope that holds no configuration too, and the
 // route builds the scope from its path only.

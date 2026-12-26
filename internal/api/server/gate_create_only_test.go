@@ -209,8 +209,15 @@ func TestCreateOnlyPutIsCheckedInTheWrite(t *testing.T) {
 			wantCode(t, late, errcode.GateObjectExists)
 
 			plain := putPrecondition(t, h, target, res.doc, preconditions{noneMatch: nil, match: nil})
-			wantStatus(t, plain, http.StatusConflict)
-			wantCode(t, plain, errcode.GateVersionConflict)
+
+			if res.segment == "path-sets" {
+				// A replace of a path set needs the version.
+				wantStatus(t, plain, http.StatusPreconditionRequired)
+				wantCode(t, plain, errcode.RequestPreconditionRequired)
+			} else {
+				wantStatus(t, plain, http.StatusConflict)
+				wantCode(t, plain, errcode.GateVersionConflict)
+			}
 
 			if got := successfulWrites(t, h, strings.TrimPrefix(target, gateBase+"acme/")); got != 1 {
 				t.Errorf("the audit log holds %d writes of the object, want 1", got)
