@@ -457,7 +457,7 @@ func realRunWait(t *testing.T, env *e2e.Env, id string) {
 // The code is at the root of the checkout: the directory of the code location
 // reaches the launcher only with a source snapshot, which the server does not
 // send yet. The code names no backend, so this test does not prove that a job
-// reads the state of its unit: the launcher gives no credentials to OpenTofu yet.
+// reads the state of its unit. TestLauncherOpenTofuPlan proves that.
 func realRunCode(t *testing.T, moduleURL string) string {
 	t.Helper()
 
