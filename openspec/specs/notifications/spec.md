@@ -104,6 +104,10 @@ The server SHALL check the locks of each namespace once each minute. For each to
 - **WHEN** a manual lock on a workspace is older than the limit, and the creator of a matching subscription can read the workspace
 - **THEN** the notification has the stable ID of the workspace, and the subscription gets it
 
+#### Scenario: a manual lock on a collection needs the read of the collection
+- **WHEN** a manual lock on a collection is older than the limit, and the creator of a matching subscription has `namespace:read` and no `collection:read` on the collection with that stable ID
+- **THEN** the subscription does not get the notification, and the audit log holds a denied entry with the action `collection:read`
+
 ### Requirement: One lock gives one notification
 
 The server SHALL append at most one `lock.held-too-long` notification for one lock, on any number of runs and instances. A lock that is released and taken again SHALL start a new count.

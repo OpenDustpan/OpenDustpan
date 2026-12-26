@@ -86,16 +86,18 @@ type LastRelease struct {
 }
 
 // ManualLock is a manual lock that covers a unit: who holds it, why, since
-// when and on which object. Kind is "unit" or "collection". Object names the
-// object that holds the lock: the unit reference for a unit, or the
-// collection reference <namespace>/<collection> for a collection. A lock on a
+// when and on which object. Kind is "unit", "collection" or "namespace". Object
+// names the object that holds the lock: the unit reference for a unit, the
+// collection reference <namespace>/<collection> for a collection, or the name
+// of the namespace. ObjectID is the stable ID of that object. A lock on a
 // collection covers each unit that is in the collection now.
 type ManualLock struct {
-	Since  time.Time
-	Kind   string
-	Object string
-	Holder string
-	Reason string
+	Since    time.Time
+	Kind     string
+	Object   string
+	ObjectID string
+	Holder   string
+	Reason   string
 }
 
 // Reference returns the unit reference in the form <tool>:<namespace>/<name>.

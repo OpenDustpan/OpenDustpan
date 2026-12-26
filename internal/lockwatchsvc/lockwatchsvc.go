@@ -71,6 +71,9 @@ var errForeignRow = errors.New("lockwatch: the inventory row belongs to another 
 // inventory row, or a row with no stable ID of its unit.
 var errOtherUnit = errors.New("lockwatch: the manual lock does not name the unit of its inventory row")
 
+// errNoObjectID reports a manual lock of a collection with no stable ID.
+var errNoObjectID = errors.New("lockwatch: the manual lock has no ID of its object")
+
 // Namespaces lists the namespaces of the installation. namespace.Store
 // implements it.
 type Namespaces interface {
@@ -337,7 +340,8 @@ func toolNotice(
 // manualNotice returns the notification of the manual lock of e. The lock is on
 // a unit, a collection or the namespace, so one notification names the
 // object of the lock, whatever the number of units that it covers. The dedupe
-// key names a unit by its stable ID, so a rename gives no second notification.
+// key names the object by its stable ID, so a rename gives no second
+// notification.
 func manualNotice(ns *namespace.Namespace, e *inventory.Entry, now time.Time, limit time.Duration) (
 	notify.Notification, error,
 ) {
@@ -351,16 +355,11 @@ func manualNotice(ns *namespace.Namespace, e *inventory.Entry, now time.Time, li
 	ref := obj.String()
 	age := ageOf(m.Since, now)
 
-	key := ref
-	if obj.IsUnit() {
-		key = objectID
-	}
-
 	return notice(ns, &noticeSpec{
 		object: ref, objectID: objectID,
 		summary: "The manual lock of " + m.Holder + " on " + ref + " is held for " + age +
 			", which is more than the limit of " + limit.String() + ".",
-		dedupe: string(notify.LockHeldTooLong) + "/manual/" + m.Kind + "/" + key + "/" + millis(m.Since),
+		dedupe: string(notify.LockHeldTooLong) + "/manual/" + m.Kind + "/" + objectID + "/" + millis(m.Since),
 		attrs: map[string]string{
 			"lock": lockManual, "kind": m.Kind, "object": ref, "holder": m.Holder, "reason": m.Reason,
 			"since": m.Since.UTC().Format(time.RFC3339), "age": age, "limit": limit.String(),
@@ -369,10 +368,28 @@ func manualNotice(ns *namespace.Namespace, e *inventory.Entry, now time.Time, li
 	}), nil
 }
 
+// collectionObject returns the object obj of the collection lock m and its
+// stable ID.
+func collectionObject(m *inventory.ManualLock, obj identity.Object) (identity.Object, string, error) {
+	// Defense in depth: the store builds the object from the kind. This
+	// check stays so that a damaged row never reports a unit with no ID.
+	if !obj.IsCollection() {
+		return identity.Object{}, "", fmt.Errorf("%w: collection lock on %q", errUnknownKind, m.Object)
+	}
+
+	// Defense in depth: the reader of a notification refuses a collection
+	// with no ID. This check stays so that such a notification is never
+	// written.
+	if m.ObjectID == "" {
+		return identity.Object{}, "", fmt.Errorf("%w: collection lock on %q", errNoObjectID, m.Object)
+	}
+
+	return obj, m.ObjectID, nil
+}
+
 // manualObject returns the object of the manual lock of e and its stable ID.
-// The inventory row carries no ID of a collection, so a lock of a collection
-// gives an empty ID. It refuses an object of another namespace, a unit that is
-// not the unit of the row and an unknown kind: fail closed.
+// It refuses an object of another namespace, a unit that is not the unit of the
+// row, a collection with no ID and an unknown kind: fail closed.
 func manualObject(ns *namespace.Namespace, e *inventory.Entry) (identity.Object, string, error) {
 	m := e.ManualLock
 
@@ -400,13 +417,7 @@ func manualObject(ns *namespace.Namespace, e *inventory.Entry) (identity.Object,
 		}
 
 		if manuallock.Kind(m.Kind) == manuallock.KindCollection {
-			// Defense in depth: the store builds the object from the kind. This
-			// check stays so that a damaged row never reports a unit with no ID.
-			if !obj.IsCollection() {
-				return identity.Object{}, "", fmt.Errorf("%w: collection lock on %q", errUnknownKind, m.Object)
-			}
-
-			return obj, "", nil
+			return collectionObject(m, obj)
 		}
 
 		// Defense in depth: the store builds the object of a unit lock from the
