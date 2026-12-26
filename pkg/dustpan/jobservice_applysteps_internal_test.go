@@ -29,7 +29,7 @@ func TestOperationSteps(t *testing.T) {
 		tofuEnv   = "map[TF_IN_AUTOMATION:1]"
 		pulumiEnv = "map[PULUMI_SKIP_UPDATE_CHECK:true]"
 		pulumiExp = "map[PULUMI_EXPERIMENTAL:true PULUMI_SKIP_UPDATE_CHECK:true]"
-		tofuOut   = "[{plan-apply tfplan}]"
+		tofuOut   = "[{plan-apply tfplan []} {plan-display  [tofu show -json tfplan]}]"
 		stack     = "--stack=acme/web/prod"
 	)
 
@@ -69,7 +69,7 @@ func TestOperationSteps(t *testing.T) {
 		},
 		{
 			"pulumi apply", "pulumi", "web/prod", job.OperationApply,
-			"plan/preview changes=false env=" + pulumiExp + " outputs=[{plan-apply pulumi-plan.json}]: " +
+			"plan/preview changes=false env=" + pulumiExp + " outputs=[{plan-apply pulumi-plan.json []}]: " +
 				"pulumi preview --non-interactive " + stack + " --save-plan=pulumi-plan.json\n" +
 				"apply/up changes=true env=" + pulumiExp + " outputs=[]: " +
 				"pulumi up --non-interactive " + stack + " --plan=pulumi-plan.json --yes --skip-preview\n",
