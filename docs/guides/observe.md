@@ -313,6 +313,9 @@ A value that the client sent in quotes shows as `[removed]`.
 A refusal before the server verifies the key or the token of the caller logs at `debug`, with no `error`.
 Examples are a release that the server does not accept and a proof that is not valid.
 Thus a caller with no credentials cannot fill the log.
+To find a runner that the server refuses for its release or its join token, look in the audit log.
+The actions `runner.request.refused` and `runner.join.refused` give the reason.
+`--log-level debug` also shows the line with the request ID.
 An answer with a status of 500 or more has the line `runner request failed`.
 
 ## Send the application log to other targets

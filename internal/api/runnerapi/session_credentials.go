@@ -435,8 +435,8 @@ const sessionLogHash = 16
 // that the session layer refused before the proof check, because the claim of
 // the session is lost or its runner is retired. No proof authenticated the
 // request, so it writes no audit entry. The record holds the reason and a
-// short hash of the session ID, never the ID, the proof or a token. Other
-// errors write no record here.
+// short hash of the session ID, never the ID, the proof or a token. It is at
+// Debug, because a caller with no key can cause it. Other errors write no record here.
 func (h *Handler) logCredentialsSessionRefusal(ctx context.Context, sessionID string, err error) {
 	var reason string
 
@@ -449,7 +449,7 @@ func (h *Handler) logCredentialsSessionRefusal(ctx context.Context, sessionID st
 		return
 	}
 
-	h.logger.WarnContext(ctx, "credentials request refused by the session layer",
+	h.logger.DebugContext(ctx, "credentials request refused by the session layer",
 		slog.String("session", sha256Hex(sessionID)[:sessionLogHash]), slog.String("reason", reason))
 }
 

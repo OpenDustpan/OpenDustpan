@@ -150,6 +150,33 @@ func (e *env) sendForged(method, pattern string, f forged) (int, []byte) {
 	return e.send(req)
 }
 
+// TestARefusalOfADeadJoinTokenIsDebug joins with a used and an expired
+// token. Such a token proves nothing, so its holder cannot fill the log.
+//
+// Guard under test: CheckUse before markVerified in usableJoin.
+func TestARefusalOfADeadJoinTokenIsDebug(t *testing.T) {
+	t.Parallel()
+
+	s := newSessionEnv(t, wiringBackends()[0])
+	used, late := s.joinToken(s.pool), s.joinToken(s.pool)
+	joinedWith(t, s, "builder-2", used)
+
+	join := func(token string) func() (int, []byte) {
+		return func() (int, []byte) { return s.newRunner("builder-3").join(s.pool, token) }
+	}
+
+	checkLevel(t, s.logs, "used token", "DEBUG", join(used))
+	s.clock.advance(8 * 24 * time.Hour)
+	checkLevel(t, s.logs, "expired token", "DEBUG", join(late))
+}
+
+// warnCase is a refused request of a verified caller to a route of the scope.
+type warnCase struct {
+	name  string
+	scope runnerapi.Scope
+	send  func() (int, []byte)
+}
+
 // TestARefusalOfAVerifiedCallerIsWarn sends a refused request for each kind of
 // credential, after the credential verified.
 //
@@ -157,49 +184,93 @@ func (e *env) sendForged(method, pattern string, f forged) (int, []byte) {
 func TestARefusalOfAVerifiedCallerIsWarn(t *testing.T) {
 	t.Parallel()
 
-	s := newSessionEnv(t, wiringBackends()[0])
+	p := newProxyEnv(t)
+	seen := map[runnerapi.Scope]bool{}
 
-	// The order matters: the session needs a handoff token that is newer than the
-	// token of the refused exchange.
-	for _, tc := range []struct {
-		name string
-		send func() (int, []byte)
-	}{
-		{"runner key", func() (int, []byte) {
-			return s.runner.call(protocol.PathHeartbeat, map[string]any{"claims": 1})
-		}},
-		{"handoff token", func() (int, []byte) {
-			x := s.newExchange(s.runner.handoff(s.work.Operation))
-			x.stepUser = []byte(`{"a":1}`)
+	for _, tc := range warnCases(p) {
+		seen[tc.scope] = true
 
-			return s.sendExchange(x)
+		checkLevel(t, p.logs, tc.name, "WARN", tc.send)
+	}
+
+	for _, rt := range p.handler.Routes() {
+		if !seen[rt.Scope] {
+			t.Errorf("no case has a verified caller of the scope %d of %s", rt.Scope, rt.Path)
+		}
+
+		// The handler of a join token marks the caller itself, so each such route
+		// needs its own case.
+		if rt.Scope == runnerapi.ScopeJoinToken && rt.Path != protocol.PathJoin {
+			t.Errorf("no case has a join token for %s", rt.Path)
+		}
+	}
+}
+
+// warnCases returns the cases of the scopes that p serves. The order matters: the
+// session needs a handoff token that is newer than the token of the refused exchange.
+func warnCases(p *proxyEnv) []warnCase {
+	unknownStep := func(token string) exchange {
+		x := p.newExchange(token)
+		x.stepUser = []byte(`{"a":1}`)
+
+		return x
+	}
+
+	var l *launcher
+
+	return []warnCase{
+		{"runner key", runnerapi.ScopeRunnerKey, func() (int, []byte) {
+			return p.runner.call(protocol.PathHeartbeat, map[string]any{"claims": 1})
 		}},
-		{"session key", func() (int, []byte) {
-			l := s.launch()
+		{"handoff token", runnerapi.ScopeHandoffToken, func() (int, []byte) {
+			return p.sendExchange(unknownStep(p.runner.handoff(p.work.Operation)))
+		}},
+		{"session key", runnerapi.ScopeSessionKey, func() (int, []byte) {
+			// A claim has one session, so the case of the proxy uses this one.
+			l = p.launch()
 
 			return l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), map[string]any{"exitCode": "x"}))
 		}},
-		{"join token", func() (int, []byte) {
-			return s.newRunner("builder-3").join("pool-of-another", s.joinToken(s.pool))
+		{"proxy handoff token", runnerapi.ScopeProxyHandoffToken, func() (int, []byte) {
+			return p.proxyExchange(unknownStep(p.proxyHandoff()))
 		}},
-	} {
-		checkLevel(t, s.logs, tc.name, "WARN", tc.send)
+		{"proxy session key", runnerapi.ScopeProxySessionKey, func() (int, []byte) {
+			// The proof verifies, and the kind of the session is wrong.
+			return l.do(l.post(protocol.PathProxyUpstreamCredential, nil))
+		}},
+		{"join token", runnerapi.ScopeJoinToken, func() (int, []byte) {
+			return p.newRunner("builder-3").join("pool-of-another", p.joinToken(p.pool))
+		}},
 	}
 }
 
 // TestARefusalOfAVerifiedClaimsCallerIsWarn is TestARefusalOfAVerifiedCallerIsWarn
-// for the two tokens of the claims routes.
+// for the two tokens of the claims routes. The handler of a job token route marks
+// the caller itself, so the test calls each of these routes.
 func TestARefusalOfAVerifiedClaimsCallerIsWarn(t *testing.T) {
 	t.Parallel()
 
 	w, logs := newLoggedClaims(t)
-	path := strings.NewReplacer("{id}", w.wsID).Replace(runnerapi.PathWorkspaceClaims)
+	path := strings.NewReplacer("{id}", "ws-unknown", "{claimID}", "claim-unknown")
+	routes := 0
 
-	for name, auth := range map[string]string{
-		"access token": "token " + adminToken, "job token": "Bearer " + w.secret["job-1"],
-	} {
-		checkLevel(t, logs, name, "WARN", func() (int, []byte) {
-			return w.call(t, http.MethodPost, path, auth, map[string]any{"base": 1})
-		})
+	for _, rt := range w.env.handler.Routes() {
+		if rt.Scope != runnerapi.ScopeJobToken {
+			continue
+		}
+
+		routes++
+
+		for name, auth := range map[string]string{
+			"access token": "token " + adminToken, "job token": "Bearer " + w.secret["job-1"],
+		} {
+			checkLevel(t, logs, rt.Method+" "+rt.Path+", "+name, "WARN", func() (int, []byte) {
+				return w.call(t, rt.Method, path.Replace(rt.Path), auth, map[string]any{})
+			})
+		}
+	}
+
+	if routes == 0 {
+		t.Error("the handler has no route for a job token")
 	}
 }
