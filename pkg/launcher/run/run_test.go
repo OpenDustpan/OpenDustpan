@@ -1123,8 +1123,12 @@ func TestSlowCredentialsStartNoStepAfterTheLimit(t *testing.T) {
 func TestTheFirstReasonOfAPhaseWins(t *testing.T) {
 	t.Parallel()
 
-	for _, call := range []string{"log", "begin", "credentials"} {
-		for _, reason := range []string{"the job was canceled", "the launcher got a stop signal"} {
+	ends := map[string]func(f *fakeServer, cfg *runConfig) func(){
+		"the job was canceled": cancelOnCall, "the launcher got a stop signal": stopOnCall,
+	}
+
+	for call, install := range slowCalls() {
+		for reason, end := range ends {
 			t.Run(call+", "+reason, func(t *testing.T) {
 				t.Parallel()
 
@@ -1133,23 +1137,7 @@ func TestTheFirstReasonOfAPhaseWins(t *testing.T) {
 				f.assignment.TimeLimit = protocol.FromStd(time.Second)
 
 				cfg := config(t, f)
-				end := endDuringCall(f, &cfg, reason == "the job was canceled", call != "begin")
-
-				switch call {
-				case "log":
-					f.logAnswer = func(name string, _ int) *session.Response { return end(name == "first") }
-				case "begin":
-					f.begin = func(name string) *session.Response { return end(name == "tool") }
-				default:
-					f.credentials = func(string) *session.Response {
-						end(true)
-
-						return answer(200, &protocol.CredentialsResponse{
-							Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
-						})
-					}
-				}
-
+				install(f, end(f, &cfg))
 				wantExit(t, cfg, launcher.ExitOK)
 
 				if f.finish == nil || f.finish.Message != "step tool: "+reason {
@@ -1164,18 +1152,60 @@ func TestTheFirstReasonOfAPhaseWins(t *testing.T) {
 	}
 }
 
-// endDuringCall returns a function that a slow call of f runs. With true, it cancels the
-// job, or sends the stop signal, and then waits until the limit of 1 second ended. The fake
-// holds its lock in some calls: locked gives it back for the wait, so that a renewal can
-// bring the cancel.
-func endDuringCall(f *fakeServer, cfg *runConfig, cancel, locked bool) func(now bool) *session.Response {
-	var (
-		once     sync.Once
-		canceled atomic.Bool
-	)
+// slowCalls returns the calls between two steps. Each one runs end and then waits until
+// the limit of 1 second ended. The fake holds its lock in the calls log and credentials:
+// they give it back for the wait, so that a renewal can bring a cancel.
+func slowCalls() map[string]func(f *fakeServer, end func()) {
+	slow := func(end func()) func() {
+		return sync.OnceFunc(func() {
+			end()
+			<-time.After(1300 * time.Millisecond)
+		})
+	}
+	unlocked := func(f *fakeServer, call func()) {
+		f.mu.Unlock()
+		defer f.mu.Lock()
 
-	stop := make(chan struct{})
-	cfg.Stop = stop
+		call()
+	}
+
+	return map[string]func(f *fakeServer, end func()){
+		"log": func(f *fakeServer, end func()) {
+			call := slow(end)
+			f.logAnswer = func(name string, _ int) *session.Response {
+				if name == "first" {
+					unlocked(f, call)
+				}
+
+				return nil
+			}
+		},
+		"begin": func(f *fakeServer, end func()) {
+			call := slow(end)
+			f.begin = func(name string) *session.Response {
+				if name == "tool" {
+					call()
+				}
+
+				return nil
+			}
+		},
+		"credentials": func(f *fakeServer, end func()) {
+			call := slow(end)
+			f.credentials = func(string) *session.Response {
+				unlocked(f, call)
+
+				return answer(200, &protocol.CredentialsResponse{
+					Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+				})
+			}
+		},
+	}
+}
+
+// cancelOnCall returns a function that cancels the job: the next renewal says so.
+func cancelOnCall(f *fakeServer, _ *runConfig) func() {
+	var canceled atomic.Bool
 
 	f.renew = func(int) *session.Response {
 		if !canceled.Load() {
@@ -1187,26 +1217,15 @@ func endDuringCall(f *fakeServer, cfg *runConfig, cancel, locked bool) func(now 
 		})
 	}
 
-	return func(now bool) *session.Response {
-		if now {
-			once.Do(func() {
-				if cancel {
-					canceled.Store(true)
-				} else {
-					close(stop)
-				}
+	return func() { canceled.Store(true) }
+}
 
-				if locked {
-					f.mu.Unlock()
-					defer f.mu.Lock()
-				}
+// stopOnCall returns a function that sends the stop signal to the launcher.
+func stopOnCall(_ *fakeServer, cfg *runConfig) func() {
+	stop := make(chan struct{})
+	cfg.Stop = stop
 
-				<-time.After(1300 * time.Millisecond)
-			})
-		}
-
-		return nil
-	}
+	return func() { close(stop) }
 }
 
 // TestAStepTimeoutBelowTheLimitStopsTheStep gives a step a shorter timeout than its phase.
