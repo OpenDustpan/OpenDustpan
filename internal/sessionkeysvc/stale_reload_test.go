@@ -135,12 +135,14 @@ func TestStaleRingReloadRace(t *testing.T) {
 	}
 }
 
-// slowKeyStore is a key store whose list waits while hold is not nil.
+// slowKeyStore is a key store whose list waits while hold is not nil. A deaf
+// store does not end the wait with the context.
 type slowKeyStore struct {
 	*sessionkeytest.MemKeyStore
 
 	mu   sync.Mutex
 	hold chan struct{}
+	deaf bool
 }
 
 func (s *slowKeyStore) ListKeys(ctx context.Context) ([]session.WrappedKey, error) {
@@ -148,8 +150,14 @@ func (s *slowKeyStore) ListKeys(ctx context.Context) ([]session.WrappedKey, erro
 	hold := s.hold
 	s.mu.Unlock()
 
-	if hold != nil {
+	if hold != nil && s.deaf {
 		<-hold
+	} else if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("list the keys: %w", ctx.Err())
+		}
 	}
 
 	keys, err := s.MemKeyStore.ListKeys(ctx)
@@ -162,10 +170,10 @@ func (s *slowKeyStore) ListKeys(ctx context.Context) ([]session.WrappedKey, erro
 
 // slowRing returns a stale ring over the store of h, whose next read waits
 // until the caller closes the channel.
-func slowRing(t *testing.T, h sessionkeytest.RingHarness) (*sessionkeysvc.Ring, chan struct{}) {
+func slowRing(t *testing.T, h sessionkeytest.RingHarness, deaf bool) (*sessionkeysvc.Ring, chan struct{}) {
 	t.Helper()
 
-	store := &slowKeyStore{MemKeyStore: h.Store, mu: sync.Mutex{}, hold: nil}
+	store := &slowKeyStore{MemKeyStore: h.Store, mu: sync.Mutex{}, hold: nil, deaf: deaf}
 
 	ring, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
 		Store: store, Wrapper: h.Wrapper, Clock: h.Clock.Now,
@@ -190,48 +198,176 @@ func slowRing(t *testing.T, h sessionkeytest.RingHarness) (*sessionkeysvc.Ring, 
 	return ring, hold
 }
 
+// sealLater starts a seal on ring, and returns when the seal waits or ended.
+func sealLater(ctx context.Context, ring *sessionkeysvc.Ring, now time.Time) <-chan error {
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := ring.Sealer().SealAccess(ctx, access(now))
+		done <- err
+	}()
+
+	synctest.Wait()
+
+	return done
+}
+
 // TestStaleRingWaitsForTheReload proves that a caller that comes while another
-// caller reads a stale ring waits and gets its key. A caller whose context ends
-// first is refused, and the read of the other caller goes on.
+// caller reads a stale ring waits and gets its key, also when the other caller
+// is gone. A waiting caller whose context ends is refused at once.
 //
-// Removal test: return with no wait when another caller reads the ring.
+// Removal test: return with no wait when another caller reads the ring, or read
+// with the context of the first caller.
 func TestStaleRingWaitsForTheReload(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		h := sessionkeytest.NewRingHarness(t)
-		ring, hold := slowRing(t, h)
+		ring, hold := slowRing(t, h, false)
+		before := h.Store.Lists()
+		start := time.Now()
 
-		seal := func(ctx context.Context) <-chan error {
-			done := make(chan error, 1)
+		first, leaveFirst := context.WithCancel(t.Context())
+		third, leaveThird := context.WithCancel(t.Context())
 
-			go func() {
-				_, err := ring.Sealer().SealAccess(ctx, access(h.Clock.Now()))
-				done <- err
-			}()
+		reader := sealLater(first, ring, h.Clock.Now())
+		waiter := sealLater(t.Context(), ring, h.Clock.Now())
+		gone := sealLater(third, ring, h.Clock.Now())
 
-			synctest.Wait()
+		leaveFirst()
+		leaveThird()
 
-			return done
-		}
-
-		short, cancel := context.WithCancel(t.Context())
-		first, second, ended := seal(t.Context()), seal(t.Context()), seal(short)
-
-		cancel()
-
-		if err := <-ended; !errors.Is(err, session.ErrRingStale) {
-			t.Errorf("seal whose context ended = %v, want ErrRingStale", err)
+		if err := <-gone; !errors.Is(err, session.ErrRingStale) || time.Since(start) != 0 {
+			t.Errorf("seal whose context ended = %v after %v, want ErrRingStale at once", err, time.Since(start))
 		}
 
 		close(hold)
 
-		for name, done := range map[string]<-chan error{"first": first, "second": second} {
-			if err := <-done; err != nil {
-				t.Errorf("%s seal on a stale ring = %v, want a wait and a seal", name, err)
-			}
+		if err := <-reader; err != nil {
+			t.Errorf("seal of the caller that read = %v, want a seal", err)
+		}
+
+		if err := <-waiter; err != nil {
+			t.Errorf("seal during the read = %v, want a wait and a seal", err)
+		}
+
+		if got := h.Store.Lists() - before; got != 1 {
+			t.Errorf("store reads = %d, want 1", got)
 		}
 	})
+}
+
+// TestStaleRingSharesASlowRead proves that a store with no answer holds each
+// caller for the limit of one read only, and that no waiting caller starts a
+// read of its own.
+//
+// Removal test: remove the limit of the read, or let each waiting caller read.
+func TestStaleRingSharesASlowRead(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := sessionkeytest.NewRingHarness(t)
+		ring, _ := slowRing(t, h, false)
+		start := time.Now()
+
+		calls := make([]<-chan error, 0, 10)
+		for range cap(calls) {
+			calls = append(calls, sealLater(t.Context(), ring, h.Clock.Now()))
+		}
+
+		for _, done := range calls {
+			if err := <-done; !errors.Is(err, session.ErrRingStale) {
+				t.Errorf("seal with no answer of the store = %v, want ErrRingStale", err)
+			}
+		}
+
+		if took := time.Since(start); took >= session.KeyOnDemandReloadEvery {
+			t.Errorf("the callers waited %v, want less than %v", took, session.KeyOnDemandReloadEvery)
+		}
+	})
+}
+
+// TestStaleRingWaitHasALimit proves that a caller does not wait without end for a
+// read that does not end at its own limit.
+//
+// Removal test: remove the limit of the wait.
+func TestStaleRingWaitHasALimit(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := sessionkeytest.NewRingHarness(t)
+		ring, hold := slowRing(t, h, true)
+		reader := sealLater(t.Context(), ring, h.Clock.Now())
+		waiter := sealLater(t.Context(), ring, h.Clock.Now())
+
+		<-time.After(session.KeyOnDemandReloadEvery)
+		synctest.Wait()
+
+		select {
+		case err := <-waiter:
+			if !errors.Is(err, session.ErrRingStale) {
+				t.Errorf("seal during a read with no end = %v, want ErrRingStale", err)
+			}
+		default:
+			t.Errorf("the seal still waits after %v", session.KeyOnDemandReloadEvery)
+		}
+
+		close(hold)
+
+		if err := <-reader; err != nil {
+			t.Errorf("seal of the caller that read = %v, want a seal", err)
+		}
+	})
+}
+
+// TestStaleRingKeepsTheReadOfALiveCaller proves that a caller whose context
+// ended does not use the one read of the interval.
+//
+// Removal test: remove the check of the context before the read.
+func TestStaleRingKeepsTheReadOfALiveCaller(t *testing.T) {
+	t.Parallel()
+
+	h := sessionkeytest.NewRingHarness(t)
+	h.Clock.Advance(session.RingStaleAfter + time.Minute)
+
+	before := h.Store.Lists()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := h.Ring.Sealer().SealAccess(gone, access(h.Clock.Now())); !errors.Is(err, session.ErrRingStale) {
+		t.Errorf("seal with an ended context = %v, want ErrRingStale", err)
+	}
+
+	if got := h.Store.Lists() - before; got != 0 {
+		t.Errorf("store reads of an ended caller = %d, want 0", got)
+	}
+
+	if _, err := h.Ring.Sealer().SealAccess(t.Context(), access(h.Clock.Now())); err != nil {
+		t.Errorf("seal of the next caller = %v, want a reload and a seal", err)
+	}
+}
+
+// TestStaleRingReadsAfterTheClockWentBack proves that a clock that goes back
+// does not stop the reads of a stale ring until it passes the last read again.
+//
+// Removal test: remove the compare with the last read, and the ring stays stale.
+func TestStaleRingReadsAfterTheClockWentBack(t *testing.T) {
+	t.Parallel()
+
+	h := sessionkeytest.NewRingHarness(t)
+	h.Clock.Advance(session.RingStaleAfter + time.Hour)
+	h.Store.SetFailList(true)
+
+	if _, err := h.Ring.Sealer().SealAccess(t.Context(), access(h.Clock.Now())); !errors.Is(err, session.ErrRingStale) {
+		t.Fatalf("seal on a stale ring with a failed store = %v, want ErrRingStale", err)
+	}
+
+	h.Store.SetFailList(false)
+	h.Clock.Advance(-time.Minute)
+
+	if _, err := h.Ring.Sealer().SealAccess(t.Context(), access(h.Clock.Now())); err != nil {
+		t.Errorf("seal after the clock went back = %v, want a reload and a seal", err)
+	}
 }
 
 // TestStaleRingReloadDropsARemovedKey proves that the reload of a stale ring
