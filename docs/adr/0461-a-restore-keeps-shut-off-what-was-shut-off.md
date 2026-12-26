@@ -211,13 +211,61 @@ the roles and the grants of the backup, not the leaked token.
     - The undo of a restore can lose connections and assignments too, as in decision 11.
     - The result gives the count of each. A restore into an installation that never
       held a namespace is the exception, as in decision 9.
+13. **Other records that somebody took away or narrowed follow the line, in each
+    restore.** They are data of a namespace or of the server, so each restore takes
+    them from the backup. "Tested" means that an end-to-end test shows the harm of
+    today on SQLite and PostgreSQL. "Read, not tested" means that it comes from the
+    code only.
+
+    | | Record | Harm today | With this decision | Proof |
+    | --- | --- | --- | --- | --- |
+    | A1 | Egress allowlist of the model connection | The connection can reach a private host again that an operator took off the list | Only a host that both sides hold is allowed | Read, not tested |
+    | A2 | Proxy rules of jobs | A job can send requests again that somebody stopped | Only a request that both sides allow is allowed | Read, not tested |
+    | A3 | Collection of a stack or workspace | A person with a grant on the old collection can read or change it again | It does not return to a collection that it left | The read is tested |
+    | A4 | IP allowlist | An address that somebody shut out can use the API again | Only an address that both sides allow is allowed. A list that was turned on stays on | Read, not tested |
+    | A5 | Output sharing rule | A job of another stack or workspace reads the outputs again | A deleted rule or output does not come back | A deleted rule is tested, a deleted output is not |
+    | A6 | Trigger | The trigger is back and enabled, and a person can fire it. It starts a plan only | A disabled or deleted trigger comes back disabled | Tested |
+    | A7 | Release of the registry | A client can install a revoked release again | A revoked release stays revoked | Tested with the mirror of a provider |
+    | A8 | Key of the registry | The server trusts a deleted key again | A deleted key does not come back | Read, not tested |
+
+    - A6 becomes worse later. Today no trigger starts a job by itself. When the
+      server starts plans at the times of a schedule, after an apply or on a push, a
+      trigger that somebody shut off makes jobs after a restore with no action of a
+      person.
+    - For A3, the stack or workspace stays in the collection of the live data. When
+      the backup does not hold that collection, it has no collection until a person
+      moves it.
+    - A restore into an installation that never held a namespace is the exception, as
+      in decision 9.
+14. **Three more access tables follow the line, only in a restore that replaces the
+    access tables.** All three are read, not tested.
+
+    | Record | Harm today | With this decision |
+    | --- | --- | --- |
+    | `access_token_policy` | A longer lifetime of access tokens is allowed again | The stricter of the two limits applies |
+    | `session_policy` | A longer session is allowed again | The stricter of the two limits applies |
+    | `agent_sponsor` | A person whom somebody deleted as a sponsor is one again | A deleted sponsor does not come back |
+15. **A stop that somebody set stays.** A freeze, a manual lock or a gate that
+    somebody set after the backup stays in force after the restore.
+    - Harm today, read and not tested: the backup does not hold it, so it is gone. A
+      job runs in a freeze, a locked stack or workspace can change, and a change skips
+      the gate. Nobody gets a message.
+    - This is the reverse of the line: here the restore takes away a stop, and not an
+      access.
+    - A stop on a namespace, a stack or a workspace that the backup does not hold is
+      gone with it.
+    - A gate that somebody only changed after the backup is not covered. The result
+      counts it.
+
+For decisions 13 to 15, the result of the restore gives the count of each kind.
 
 ## Questions to the owner
 
-Questions 1, 2 and 4 have the answer yes or no. Question 3 has the answer yes, no
-or strict. The recommendation is yes to all four. The questions are in the order
-of their weight. The build needs the answers to questions 1 and 2. Questions 3 and
-4 can wait. Until an answer comes, the behavior of today stays for that part.
+Question 3 has the answer yes, no or strict. The others have the answer yes or no.
+The recommendation is yes to all seven. The build needs the answers to questions 1
+and 2. Questions 3 and 4 can wait. Questions 5 to 7 are independent of the others,
+and each can have its own build. Until an answer comes, the behavior of today stays
+for that part.
 
 1. **Does the line apply: what was shut off stays off (decisions 1 to 4 and 10 to 12)?**
    - Gain: a leaked token that somebody revoked, or a person whom somebody
@@ -308,6 +356,30 @@ of their weight. The build needs the answers to questions 1 and 2. Questions 3 a
      grant the role to a new user. It ends after 1 hour by default and after 24
      hours at the latest.
    - With no: the steps of decision 8 stay. Decisions 5 and 6 work with them.
+5. **Does the line cover the records A1 to A8 of decision 13, in each restore?** They
+   are the egress allowlist, the proxy rules, the collection of a stack or workspace,
+   the IP allowlist, the sharing rules, the triggers, and the releases and keys of
+   the registry.
+   - Gain: an access that somebody took away does not come back.
+   - Cost: a restore does not repair a wrong delete of these records. A person makes
+     them again.
+   - Cost: with A4, the two IP allowlists can have no address in common. Then nobody
+     can use the API until the operator turns the lists off with the start option of
+     the server.
+   - With no: the backup decides, as today. The restore guide tells the operator what
+     to check.
+6. **Does the line cover the three access tables of decision 14, in a restore that
+   replaces the access tables?**
+   - Gain: a stricter limit and the removal of a sponsor stay.
+   - Cost: a limit that somebody set too strict by mistake stays. An administrator
+     changes it.
+   - With no: the backup decides, as today.
+7. **Does a stop that somebody set after the backup stay (decision 15)?** The rule: a
+   freeze, a manual lock or a gate that somebody set after the backup stays in force
+   after the restore.
+   - Gain: no job and no change runs that somebody stopped.
+   - Cost: a wrong or hostile stop stays too. A person with the permission ends it.
+   - With no: the stop is gone, as today.
 
 ## Alternatives
 
