@@ -512,8 +512,8 @@ func TestErrorTextIsSafe(t *testing.T) {
 }
 
 // TestTextThatTheEncoderChanges sends a folded text that the YAML encoder writes as another
-// text. The server stores a profile with a secret through the encoder, so the job would run
-// another command. The same text in quotes is valid.
+// text. A start reads the block through the encoder, so the job would run another command. The
+// same text in quotes is valid.
 func TestTextThatTheEncoderChanges(t *testing.T) {
 	t.Parallel()
 

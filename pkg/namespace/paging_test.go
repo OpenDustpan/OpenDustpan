@@ -35,12 +35,6 @@ func (f *pagingFake) GetNamespace(_ context.Context, _ namespace.Name) (namespac
 	return namespace.Namespace{}, namespace.ErrNotFound
 }
 
-func (f *pagingFake) SetOverrides(
-	_ context.Context, _ namespace.Name, _ namespace.Overrides, _ namespace.Fence,
-) error {
-	return nil
-}
-
 func (f *pagingFake) ListNamespaces(_ context.Context) ([]namespace.Namespace, error) {
 	return nil, nil
 }
@@ -73,12 +67,6 @@ func (f *storeOnly) CreateNamespace(_ context.Context, _ namespace.Namespace) er
 
 func (f *storeOnly) GetNamespace(_ context.Context, _ namespace.Name) (namespace.Namespace, error) {
 	return namespace.Namespace{}, namespace.ErrNotFound
-}
-
-func (f *storeOnly) SetOverrides(
-	_ context.Context, _ namespace.Name, _ namespace.Overrides, _ namespace.Fence,
-) error {
-	return nil
 }
 
 func (f *storeOnly) ListNamespaces(_ context.Context) ([]namespace.Namespace, error) {

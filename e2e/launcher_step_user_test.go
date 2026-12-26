@@ -31,7 +31,7 @@ const executableMode os.FileMode = 0o755
 
 // stepUserShim prints the user, the groups and the effective capabilities of
 // the step process on one line each.
-const stepUserShim = "#!/bin/sh\nid -u\nid -G\ngrep '^CapEff:' /proc/self/status\n"
+const stepUserShim = "#!/bin/sh\nid -u\nid -G\ngrep '^CapEff:' /proc/self/status\n" + writePlan
 
 // TestLauncherStepUser drives the real launcher binary as user 0 with exactly
 // the capabilities CAP_SETUID and CAP_SETGID and the step user 3000:3000. It
@@ -96,6 +96,11 @@ func TestLauncherStepUser(t *testing.T) {
 				t.Parallel()
 
 				stepRootGoneAndAudited(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
+			})
+			t.Run("cancel", func(t *testing.T) {
+				t.Parallel()
+
+				cancelEndsTheStep(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
 			})
 		})
 	}
@@ -415,7 +420,7 @@ func backgroundProcessEnds(t *testing.T, env *e2e.Env, how background) {
 		return "#!/bin/sh\n" +
 			"if [ \"$1\" = init ]; then\n" + start + "fi\n" +
 			"if [ \"$1\" = plan ]; then kill -0 \"$(cat " + out + "/pid)\" 2>/dev/null && echo alive > " + out + "/alive; fi\n" +
-			"exit 0\n"
+			writePlan + "exit 0\n"
 	})
 	if code != int(launcher.ExitOK) {
 		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
@@ -462,4 +467,156 @@ func stepRootGoneAndAudited(t *testing.T, env *e2e.Env) {
 	if count := strings.Count(body, `"runner.phase.step-user"`); count != 1 {
 		t.Fatalf("audit entries runner.phase.step-user = %d, want 1: %s", count, body)
 	}
+}
+
+// cancelShim runs as the step user. The step init leaves a process in its group
+// and becomes a sleep. The shell starts that process with SIGINT ignored, so
+// the SIGINT of the cancel does not end it. The sleep is longer than
+// launcherLimit: a launcher that does not stop the step fails the test. A
+// later step writes the file after.
+const cancelShim = `#!/bin/sh
+if [ "$1" != init ]; then echo ran > "%[1]s/after"; exit 0; fi
+sleep 300 </dev/null >/dev/null 2>&1 &
+echo "$$" > "%[1]s/leader"
+echo "$!" > "%[1]s/child"
+exec sleep 300
+`
+
+// interruptedExit is the exit code of a step that SIGINT ended: 128 and 2.
+const interruptedExit = 130
+
+// cancelEndsTheStep cancels the job through the API while its first step runs
+// as the step user. The launcher must end each process of the step and start no
+// later step, the step record must hold the exit code of the SIGINT, and the
+// job must end failed with the cancel as its reason: a stopped step can have
+// changed resources, so the server never reports such a job as canceled.
+//
+// Removal test: ignore the cancel in the answer of the renewal, and the
+// launcher does not end in launcherLimit.
+func cancelEndsTheStep(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	c := claimAPhase(t, env)
+	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
+
+	dirs := stepUserTree(t)
+	writeShim(t, dirs.tools, strings.ReplaceAll(cancelShim, "%[1]s", dirs.out))
+
+	// The step user must execute the shim.
+	if err := os.Chmod(filepath.Join(dirs.tools, "tofu"), executableMode); err != nil {
+		t.Fatalf("chmod the shim: %v", err)
+	}
+
+	cmd, stderr := startStepUserCmd(t, env, dirs, c.handoff)
+
+	pids := map[string]int{}
+
+	for _, name := range []string{"leader", "child"} {
+		pid, err := strconv.Atoi(strings.TrimSpace(waitForSyncFile(t, dirs.out, name)))
+		if err != nil {
+			t.Fatalf("the process ID of the %s: %v", name, err)
+		}
+
+		// The test must not pass for a process that never ran as the step user.
+		if uid := processUser(t, pid); uid != stepUserID {
+			t.Fatalf("the %s runs as the user %d, want %d", name, uid, stepUserID)
+		}
+
+		pids[name] = pid
+	}
+
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "cancel the job", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, c.job) + "/cancel", Body: `{"reason":"wrong branch"}`,
+		Want: http.StatusOK, Scheme: "token", Check: claimedJobState(c.job, "canceling"),
+	})
+
+	if code := waitLauncher(t, cmd); code != int(launcher.ExitOK) {
+		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr.String())
+	}
+
+	for name, pid := range pids {
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill(%d, 0) = %v, want ESRCH: the %s outlived the cancel", pid, err, name)
+		}
+	}
+
+	if after := readOut(t, dirs.out, "after"); after != "" {
+		t.Error("a later step ran after the cancel")
+	}
+
+	checkCanceledStep(t, env, c.job)
+}
+
+// processUser returns the user that owns the process pid.
+func processUser(t *testing.T, pid int) uint32 {
+	t.Helper()
+
+	info, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	if err != nil {
+		t.Fatalf("stat the process %d: %v", pid, err)
+	}
+
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("the process %d has no owner", pid)
+	}
+
+	return owner.Uid
+}
+
+// canceledJob is the part of the job document that holds the state, the reason
+// and the exit code of each step.
+type canceledJob struct {
+	State  string          `json:"state"`
+	Reason string          `json:"reason"`
+	Phases []canceledPhase `json:"phases"`
+}
+
+// canceledPhase is a phase of canceledJob.
+type canceledPhase struct {
+	Steps []canceledStep `json:"steps"`
+}
+
+// canceledStep is a step of canceledPhase.
+type canceledStep struct {
+	Name     string `json:"name"`
+	ExitCode int    `json:"exitCode"`
+	RunAs    *runAs `json:"runAs"`
+}
+
+// checkCanceledStep reads the job through the API and checks that it ended
+// failed with the cancel as its reason, and that its only step record is init
+// with the exit code of SIGINT and the step user.
+func checkCanceledStep(t *testing.T, env *e2e.Env, jobID string) {
+	t.Helper()
+
+	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the canceled job", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, jobID), Body: "", Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error {
+			var doc canceledJob
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				return fmt.Errorf("decode job: %w", err)
+			}
+
+			if doc.State != "failed" || doc.Reason != "step init: the job was canceled" ||
+				len(doc.Phases) == 0 || len(doc.Phases[0].Steps) != 1 {
+				return fmt.Errorf(
+					"%w: want a job failed by the cancel with one step record in %s",
+					errLauncherRun,
+					body,
+				)
+			}
+
+			s := doc.Phases[0].Steps[0]
+			if s.Name != "init" || s.ExitCode != interruptedExit || s.RunAs == nil ||
+				s.RunAs.UID != stepUserID || s.RunAs.GID != stepUserID {
+				return fmt.Errorf("%w: want init with exit code %d as 3000:3000 in %s",
+					errLauncherRun, interruptedExit, body)
+			}
+
+			return nil
+		},
+	})
 }

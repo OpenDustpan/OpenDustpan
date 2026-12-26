@@ -83,12 +83,12 @@ func ParseNode(n *yaml.Node) (Block, error) {
 		return Block{}, tooLarge(len(text))
 	}
 
-	// A profile with a secret is stored as the encoder writes it. The encoder
-	// can change a folded text, and then a job would run another command than
-	// the one that a person wrote and read.
+	// A start reads the block as the encoder writes it. The encoder can change a
+	// folded text, and then a job would run another command than the one that a
+	// person wrote and read.
 	var stored yaml.Node
 
-	const changed = "the text changes when the server stores it: write it with | or in quotes"
+	const changed = "the text changes when the server writes it for a job: write it with | or in quotes"
 
 	if err := yaml.Unmarshal(text, &stored); err != nil || len(stored.Content) != 1 {
 		return Block{}, invalidAt(n, changed)
@@ -101,12 +101,12 @@ func ParseNode(n *yaml.Node) (Block, error) {
 	return blockOf(n)
 }
 
-// encodeIndent is the indentation of a stored profile document. The encoder changes other
-// texts with another indentation, so ParseNode uses the same one.
+// encodeIndent is the indentation of an encoded block. The encoder changes other texts with
+// another indentation, so ParseNode checks the text of this one.
 const encodeIndent = 2
 
-// Encode writes n as the server writes a profile document. A profile document uses it too, so
-// the text that ParseNode checks is the text that the server stores.
+// Encode writes the block n as YAML. The caller of ParseNode uses it to give the block of a
+// document to a start, so the text that ParseNode checks is the text that the start reads.
 func Encode(n *yaml.Node) ([]byte, error) {
 	var buf bytes.Buffer
 

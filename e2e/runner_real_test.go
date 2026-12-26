@@ -75,7 +75,12 @@ func checkJoinLists(t *testing.T, env *e2e.Env) {
 		t.Fatal("wrong-pool join changed the token")
 	}
 
+	mismatch := joinDenial{subject: token.ID, reason: "pool-mismatch"}
+	checkJoinDenials(t, env, mismatch)
+	checkJoinedRunners(t, env)
 	member := view.join(t, rec, pool, token.Token)
+	joined := joinSuccess{subject: token.ID, pool: pool, runner: member.ID}
+	checkJoinedRunners(t, env, joined)
 	used := check(member)
 	usedAt := tokenTime(t, used["usedAt"])
 	if usedAt.Before(tokenTime(t, before["createdAt"])) || !usedAt.Before(tokenTime(t, before["expiresAt"])) {
@@ -87,9 +92,12 @@ func checkJoinLists(t *testing.T, env *e2e.Env) {
 		t.Fatal("wrong metadata after join")
 	}
 
-	// Sign again with a fresh key so only the token is reused.
-	resp, _ = sendLoopJoin(t, env, rec, pool, token.Token)
+	// A fresh key and name leave only the used token to block the join.
+	target := loopJoinTarget{env: env, rec: rec, poolID: pool}
+	resp, _ = target.send(t, token.Token, "another-runner")
 	checkJoinError(t, resp, http.StatusUnauthorized, protocol.ErrorTokenUsed, runner.ErrTokenUsed)
+	checkJoinDenials(t, env, joinDenial{subject: token.ID, reason: "token-used"}, mismatch)
+	checkJoinedRunners(t, env, joined)
 	if !maps.Equal(check(member), want) {
 		t.Fatal("replay changed the used token")
 	}

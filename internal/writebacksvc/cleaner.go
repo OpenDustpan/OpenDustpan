@@ -1,9 +1,3 @@
-// Package writebacksvc holds the parts of write-back that the server runs with
-// no person. The Cleaner is the first: it takes back what a write-back job that
-// ended without success left on the Git host.
-//
-// No reason of a job, audit entry or comment of the package holds a text of the
-// Git host or a value of an edit.
 package writebacksvc
 
 import (

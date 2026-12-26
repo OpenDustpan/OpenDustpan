@@ -48,7 +48,7 @@ func (s *Store) RequireDefaults(
 		from := cur.State
 		cur.State = job.StateAwaitingApproval
 		cur.Reason = job.ReasonApprovalDefault
-		cur.Wait = job.WaitNone
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
 		cur.StateChangedAt = now
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
 		cur.Version++

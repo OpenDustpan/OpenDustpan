@@ -144,6 +144,37 @@ func Sign(key ed25519.PrivateKey, subject string, signed runner.Signed, now time
 func (c *Client) Signed(
 	ctx context.Context, key ed25519.PrivateKey, subject string, req *Request, contentSHA256 []byte,
 ) (*Response, error) {
+	header, err := c.signedHeader(key, subject, req, contentSHA256)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.Send(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+}
+
+// Send sends req with the release header and no proof. It returns an error
+// that wraps ErrUnavailable when the transport got no answer.
+func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
+	header := maps.Clone(req.Header)
+	if header == nil {
+		header = map[string]string{}
+	}
+
+	header[protocol.HeaderRelease] = c.Release
+
+	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
+	}
+
+	return resp, nil
+}
+
+// signedHeader returns the header of req with the proof of subject and key. See
+// Signed for contentSHA256.
+func (c *Client) signedHeader(
+	key ed25519.PrivateKey, subject string, req *Request, contentSHA256 []byte,
+) (map[string]string, error) {
 	sum := contentSHA256
 	if sum == nil {
 		h := sha256.Sum256(req.Body)
@@ -167,25 +198,7 @@ func (c *Client) Signed(
 		header[protocol.HeaderContentSHA256] = hex.EncodeToString(contentSHA256)
 	}
 
-	return c.Send(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
-}
-
-// Send sends req with the release header and no proof. It returns an error
-// that wraps ErrUnavailable when the transport got no answer.
-func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
-	header := maps.Clone(req.Header)
-	if header == nil {
-		header = map[string]string{}
-	}
-
-	header[protocol.HeaderRelease] = c.Release
-
-	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, err)
-	}
-
-	return resp, nil
+	return header, nil
 }
 
 // now returns the time of a proof.
@@ -302,9 +315,15 @@ const (
 	statusServerError     = 500
 )
 
+// The header of a body and its value for raw bytes.
+const (
+	headerContentType = "Content-Type"
+	contentBytes      = "application/octet-stream"
+)
+
 // jsonHeader returns the content type of a JSON body.
 func jsonHeader() map[string]string {
-	return map[string]string{"Content-Type": "application/json"}
+	return map[string]string{headerContentType: "application/json"}
 }
 
 // check returns nil when resp has the status want, else an error that
@@ -368,7 +387,7 @@ func (s *Session) PutLogChunk(ctx context.Context, path string, chunk []byte) (*
 		Method: methodPut,
 		Path:   path,
 		Body:   chunk,
-		Header: map[string]string{"Content-Type": "application/octet-stream"},
+		Header: map[string]string{headerContentType: contentBytes},
 	}, sum[:])
 }
 
