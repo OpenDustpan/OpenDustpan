@@ -219,12 +219,13 @@ type defaultStore interface {
 	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
 	// and ErrInvalid for an incompatible gate or no increase.
 	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
-	// HoldDefaults keeps the queued job at WaitApprovalDefaults and appends
-	// e, the denied entry of the recheck, in one transaction. It changes no
-	// gate and no approval. It returns ErrConflict for a stale job or a job
-	// that is not queued, ErrNotFound outside the fence, and ErrInvalid for
-	// an entry that is not a denied entry of the job.
-	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// Hold keeps the queued job at the wait h and appends e, the denied entry of
+	// the refused dispatch, in one transaction. It changes no gate and no
+	// approval. It returns ErrConflict for a stale job or a job that is not
+	// queued, ErrNotFound outside the fence, and ErrInvalid for a wait that is
+	// not valid (WaitHold.Validate) or an entry that is not a denied entry of
+	// the job.
+	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements
@@ -248,6 +249,7 @@ type defaultStore interface {
 // and changes nothing on an error: its audit entries roll back with it.
 type Store interface {
 	ResultStore
+	Lookup
 
 	// Create persists j as queued with its wait reason j.Wait, with e, and
 	// returns it. When dispatch is not nil, the job starts dispatched and
@@ -261,16 +263,14 @@ type Store interface {
 	// stores the job whatever manual lock covers the unit: the lock stops
 	// the dispatch, not the queue. A second create with the
 	// key of j returns the first job and created false, when the spec is
-	// equal. A key names its job for 24 hours from the creation of that job:
+	// equal, or for a job with edits when SameEditStart is true. A key names its job for 24 hours from the creation of
+	// that job:
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
 	// ErrLimit when the unit has MaxOpenPerUnit jobs that
 	// are not terminal, or the namespace MaxOpenPerNamespace.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
-	// Get returns the job id, or ErrNotFound. It returns an error that wraps
-	// ErrDamaged for a row whose body does not decode.
-	Get(ctx context.Context, id ID) (Job, error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
 	// that does not decode is in Page.Damaged, with its job ID, its unit ID
 	// and the kind of the damage, and is not in Page.Jobs: one damaged row
@@ -344,7 +344,10 @@ type Store interface {
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its
-	//     retention ends.
+	//     retention ends. The next EventDispatch of the plan phase starts
+	//     its ended operation again, and the claim token goes on, so no
+	//     claim of the run before is live and no step record is replaced.
+	//     The dispatch of another phase that had a claim is ErrInvalid.
 	//   - c.End: it ends the durable operation of c.End.Claim in the same
 	//     transaction, with the rules of durable.Store.Complete, Fail or
 	//     Release, and checks the token of the claim and its expiry on the
@@ -601,4 +604,15 @@ type ResultStore interface {
 	// changes nothing, and stores no entry, when the job has this result
 	// already.
 	SetCleanup(ctx context.Context, id ID, c Cleanup, fence namespace.Fence, e []audit.Entry) error
+}
+
+// Lookup reads one job.
+type Lookup interface {
+	// Get returns the job id, or ErrNotFound. It returns an error that wraps
+	// ErrDamaged for a row whose body does not decode.
+	Get(ctx context.Context, id ID) (Job, error)
+	// JobOfKey returns the job of the namespace ns that the stored key names
+	// (Job.IdempotencyKey), and false when the key is empty, names no job, or
+	// names a job that is older than the retention of keys. It changes nothing.
+	JobOfKey(ctx context.Context, ns namespace.Name, key string) (Job, bool, error)
 }

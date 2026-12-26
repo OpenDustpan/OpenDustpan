@@ -445,11 +445,11 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 	}
 
 	j := job.Job{
-		ID:             job.ID(ident.NewID(job.IDPrefix)),
-		NamespaceID:    "",
-		Spec:           spec(unit, op),
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
+		ID:          job.ID(ident.NewID(job.IDPrefix)),
+		NamespaceID: "",
+		Spec:        spec(unit, op),
+		State:       job.StateQueued,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Phases:         make([]job.Phase, len(phases)),
 		Current:        0,

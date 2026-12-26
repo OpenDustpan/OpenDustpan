@@ -288,3 +288,53 @@ func TestApproveNamesTheRealRefusal(t *testing.T) {
 		})
 	}
 }
+
+// TestWindowRefusalNamesTheSignIn proves that the refusal of a step older than the
+// window of a requirement names a sign-in that gives a step that the route accepts.
+// The approval of a destroy counts only a factor, so it never names the provider.
+func TestWindowRefusalNamesTheSignIn(t *testing.T) {
+	t.Parallel()
+
+	const (
+		factor   = "/api/dustpan/v1/sign-in/passkey/begin"
+		provider = "/api/server/sign-in/corp%2Feu?fresh=1"
+	)
+
+	for _, tc := range []struct {
+		name       string
+		credential string
+		provider   string
+		op         job.Operation
+		want       string
+	}{
+		{"identity provider", "stale", "corp/eu", job.OperationApply, provider},
+		{"local user", "stale", "local", job.OperationApply, factor},
+		{"providers down", "stale", "down", job.OperationApply, factor},
+		{"destroy, identity provider", "stale", "corp/eu", job.OperationDestroy, factor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			proof := proofCase{name: tc.credential, method: sessionauth.SignInPasskey, age: time.Hour, want: ""}
+			req, v, checker := signedVerdictOf(t, proof, tc.provider, approvalsURL(testJob), goodApprove)
+
+			svc := newActionsRig(t).svc
+			svc.err = stepWindowError{}
+
+			r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) {
+				j := windowJob(t, gate.FreshAuth{Set: true, Seconds: int(requestWindow / time.Second)})
+				j.Spec.Operation = tc.op
+				cfg.Starter, cfg.Sessions, cfg.Now, cfg.Jobs = svc, checker, v.Now, newFakeJobs(j)
+			})
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+
+			step := "Sign in again with a passkey"
+			if tc.want == provider {
+				step = "Sign in again at the identity provider"
+			}
+
+			checkStaleStep(t, rec, tc.want, step)
+		})
+	}
+}
