@@ -18,6 +18,7 @@ Changed by:
 - ADR 300 changes decision 1: a job with no profile is valid. It runs with no cloud credentials.
 - ADR 438 changes decision 8: the commands can also come from the settings file or from a profile that the unit selects.
 - ADR 439 changes decision 13: the grace of the runner pool replaces the values of 10 minutes and 10 seconds.
+- ADR 464 changes decision 13: a phase that fails during a cancel ends the job `canceled` when no change began.
 
 ## Context
 

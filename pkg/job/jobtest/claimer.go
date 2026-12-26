@@ -1247,46 +1247,151 @@ func testFinishLost(t *testing.T, h Harness) {
 	}
 }
 
+// canceledBy is the reason that Service.Cancel writes to the job.
+const canceledBy = "canceled by al at 2026-12-22T10:00:00Z: wrong branch"
+
+// testFinishCancel checks a phase that finishes during a cancel. The job tells what
+// happened. A failed phase in which no change began ends canceled, with the reason of the
+// cancel, whatever the executor reports.
 func testFinishCancel(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
+	stopped := job.Outcome{Succeeded: false, Message: "step plan: exit code 1"}
+	succeeded := job.Outcome{Succeeded: true, Message: ""}
 
 	tests := []struct {
-		name string
-		op   job.Operation
-		out  job.Outcome
-		want job.State
+		name  string
+		op    job.Operation
+		steps []job.Step
+		// begin is the step that a phase that failed began, or empty for none. A phase
+		// that succeeded ended each step.
+		begin  string
+		out    job.Outcome
+		want   job.State
+		reason string
 	}{
-		{"a failed phase", job.OperationPlan, job.Outcome{Succeeded: false, Message: "stopped"}, job.StateFailed},
+		{"a failed phase with no step", job.OperationPlan, nil, "", stopped, job.StateCanceled, canceledBy},
 		{
-			"the last phase done before the cancel", job.OperationPlan,
-			job.Outcome{Succeeded: true, Message: ""},
-			job.StateSucceeded,
+			"a failed phase before the change", job.OperationRefresh, changeSteps(), "prepare",
+			stopped, job.StateCanceled, canceledBy,
 		},
 		{
-			"a phase that is not the last", job.OperationApply,
-			job.Outcome{Succeeded: true, Message: ""},
-			job.StateCanceled,
+			"a failed phase after a change began", job.OperationRefresh, changeSteps(), stepApply,
+			stopped, job.StateFailed, stopped.Message,
 		},
+		{
+			"a failed phase that can change resources, with no record", job.OperationRefresh, changeSteps(), "",
+			stopped, job.StateFailed, stopped.Message,
+		},
+		{"a plan that was complete", job.OperationPlan, nil, "", succeeded, job.StateCanceled, canceledBy},
+		{
+			"the last phase done after a change", job.OperationRefresh, changeSteps(), "",
+			succeeded, job.StateSucceeded, "",
+		},
+		{"a phase that is not the last", job.OperationApply, nil, "", succeeded, job.StateCanceled, canceledBy},
 	}
 
-	for i, tc := range tests {
-		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: nil})
+	for i := range tests {
+		tc := &tests[i]
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: tc.steps})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
-		endSteps(t, h, &a)
-		cancelJob(t, h, f, j.ID)
+
+		if tc.out.Succeeded {
+			endSteps(t, h, &a)
+		} else if tc.begin != "" {
+			record(t, h, &a, begun(&a, tc.begin))
+		}
+
+		cancelWithReason(t, h, f, j.ID)
 
 		if err := h.Claimer.Finish(t.Context(), a.Claim, tc.out); err != nil {
 			t.Fatalf("Finish during a cancel, %s = %v", tc.name, err)
 		}
 
-		if got := jobOf(t, h, j.ID); got.State != tc.want {
-			t.Fatalf("job after Finish during a cancel, %s = %s, want %s", tc.name, got.State, tc.want)
+		if got := jobOf(t, h, j.ID); got.State != tc.want || got.Reason != tc.reason {
+			t.Fatalf("job after Finish during a cancel, %s = %s, %q; want %s, %q", tc.name, got.State, got.Reason,
+				tc.want, tc.reason)
 		}
 
 		if op := opState(t, h, a.Claim); op.State != durable.StateCanceled {
 			t.Fatalf("operation after Finish during a cancel, %s = %s, want canceled", tc.name, op.State)
+		}
+	}
+
+	checkFailedDeliverCancel(t, h, f)
+	checkReleasedDeliverCancel(t, h, f)
+}
+
+// cancelWithReason cancels the running job id with the reason canceledBy, two times. The
+// second cancel has another reason, which the job does not take.
+func cancelWithReason(t *testing.T, h Harness, f fixture, id job.ID) {
+	t.Helper()
+
+	for _, reason := range []string{canceledBy, "canceled by bob"} {
+		cur := jobOf(t, h, id)
+		c := change(&cur, job.EventCancel)
+		c.Reason = reason
+
+		if got := apply(t, h, f, c); got.State != job.StateCanceling || got.Reason != canceledBy {
+			t.Fatalf("job after a cancel = %s, %q; want canceling, %q", got.State, got.Reason, canceledBy)
+		}
+	}
+}
+
+// checkFailedDeliverCancel checks that a deliver phase that failed during a cancel ends
+// failed: a commit can be in git, although no step says so.
+func checkFailedDeliverCancel(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	j := deliverJob(t, h, f, "unit-deliver")
+	a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
+	cancelWithReason(t, h, f, j.ID)
+
+	refused := job.Outcome{Succeeded: false, Message: "push refused"}
+	if err := h.Claimer.Finish(t.Context(), a.Claim, refused); err != nil {
+		t.Fatalf("Finish of a failed deliver phase during a cancel = %v", err)
+	}
+
+	if got := jobOf(t, h, j.ID); got.State != job.StateFailed || got.Reason != refused.Message {
+		t.Fatalf("job after a failed deliver phase during a cancel = %s, %q; want failed with the message", got.State,
+			got.Reason)
+	}
+}
+
+// checkReleasedDeliverCancel checks a deliver phase that the executor gives back during a
+// cancel. The job ends failed when the commit began, because it can be in git, and canceled
+// when no step began. A job that nobody canceled waits for the next claim.
+func checkReleasedDeliverCancel(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		name, unit    string
+		began, cancel bool
+		want          job.State
+	}{
+		{"a commit that began", "unit-commit-began", true, true, job.StateFailed},
+		{"no step", "unit-no-commit", false, true, job.StateCanceled},
+		// The next claim looks for the commit, so the job goes on.
+		{"a commit that began and no cancel", "unit-commit-kept", true, false, job.StateDispatched},
+	} {
+		j := deliverJob(t, h, f, tc.unit)
+		a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
+
+		if tc.began {
+			record(t, h, &a, begun(&a, job.WriteBackStepCommit))
+		}
+
+		if tc.cancel {
+			cancelWithReason(t, h, f, j.ID)
+		}
+
+		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+			t.Fatalf("Release of a deliver phase with %s = %v", tc.name, err)
+		}
+
+		if got := jobOf(t, h, j.ID); got.State != tc.want {
+			t.Fatalf("job after a release with %s = %s, want %s", tc.name, got.State, tc.want)
 		}
 	}
 }

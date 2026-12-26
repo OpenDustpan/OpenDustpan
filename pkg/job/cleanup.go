@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 )
@@ -114,11 +115,51 @@ func (j *Job) pushUnknown() bool {
 	return j.Spec.Delivery == DeliveryDirectPush && j.Intent != nil && j.Delivery == nil
 }
 
-// reasonPushUnknown is the reason of a canceled job for which pushUnknown is
-// true.
-func reasonPushUnknown(id ID) string {
-	return fmt.Sprintf("canceled after the direct push began: its commit can be on the branch. "+
-		"Search the branch for the trailer %q.", TrailerJob+": "+string(id))
+// deliveryUnknown returns the reason of a job that failed after a cancel, when the server
+// does not know if its direct push or its review request is on the Git host. It is empty
+// for each other job.
+func (j *Job) deliveryUnknown() string {
+	if j.pushUnknown() {
+		return fmt.Sprintf("canceled after the direct push began. It is not known if the commit is on the branch. "+
+			"Search the branch for the trailer %q.", TrailerJob+": "+string(j.ID))
+	}
+
+	if j.Spec.Delivery != DeliveryReviewRequest || j.Intent == nil || j.Delivery != nil || !j.reviewBegan() {
+		return ""
+	}
+
+	return fmt.Sprintf("canceled after the open of the review request began. It is not known if the review request "+
+		"exists or is merged. Search the repository for a review request from the branch %s.", quotedBranch(j.Intent.Branch))
+}
+
+// maxQuotedBranch is the count of characters of a quoted branch that a reason names.
+const maxQuotedBranch = maxBranchLen + 2
+
+// quotedBranch returns the branch in quotation marks. The quotation can make a character
+// longer, and a cut name leads a search to the wrong branch. So a name that is too long
+// is not in the text.
+func quotedBranch(branch string) string {
+	if q := strconv.Quote(branch); utf8.RuneCountInString(q) <= maxQuotedBranch {
+		return q
+	}
+
+	return "of the job"
+}
+
+// reviewBegan reports whether the open of the review request of j began.
+func (j *Job) reviewBegan() bool {
+	return slices.ContainsFunc(j.Phases, func(p Phase) bool {
+		return p.Kind == PhaseDeliver && slices.ContainsFunc(p.Steps, func(r StepRecord) bool {
+			return r.Name == WriteBackStepReview
+		})
+	})
+}
+
+// deliveredNow reports whether the current phase of j recorded its delivery. The commit
+// or the review request is on the Git host, so the job waits for its state version, also
+// after a cancel.
+func (j *Job) deliveredNow() bool {
+	return j.Delivery != nil && j.Current >= 0 && j.Current < len(j.Phases) && j.Phases[j.Current].Kind == PhaseDeliver
 }
 
 // AbandonKey returns the durable start key of the operation of KindAbandon of

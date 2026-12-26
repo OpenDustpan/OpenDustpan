@@ -35,6 +35,8 @@ Changed by:
 - ADR 439 changes decision 9: after a recorded changing start with no result, the outcome is unknown and not failed.
 - ADR 439 changes decision 14: `job.reconcile` gives the outcome unknown in the same case.
 - ADR 452 extends decision 4: a refresh that a CLI starts has the phases plan and apply.
+- ADR 464 changes decision 7: a phase that fails, or a last phase that succeeds, during a cancel ends the job `canceled` with no change.
+- ADR 464 changes decision 14: a canceled direct push whose commit began ends `failed`.
 
 ## Context
 

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -332,7 +333,8 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
 		pe := releaseEnd(j, pc.Phase, pc.Claim)
-		if !reason.Counts() {
+		// A phase that recorded its delivery did its work, so its end is no refusal.
+		if !reason.Counts() || pe.event == EventDelivered {
 			return pe, nil
 		}
 
@@ -354,11 +356,13 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 
 // releaseEnd returns the end of the phase of j that the holder of claim gives
 // back, or that a claimer finds with a requested cancel: the rule of
-// AfterLostClaim with EventRelease. A step that changes resources and began
-// fails the phase. Else the event is EventRelease, which ends a canceling job
-// canceled and returns a running job to its dispatch.
+// AfterLostClaim with EventRelease, and Job.afterRelease for a canceling job.
+// A step that changes resources and began fails the phase. A canceling job that recorded
+// its delivery gets EventDelivered. Else the event is
+// EventRelease, which ends a canceling job canceled and returns a running job to its
+// dispatch.
 func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
-	ev, why := AfterLostClaim(j.Spec.Steps, j.Phases[phase].Steps, EventRelease)
+	ev, why := j.afterRelease(AfterLostClaim(j.Spec.Steps, j.Phases[phase].Steps, EventRelease))
 
 	if ev == EventPhaseFailed {
 		return phaseEnd{
@@ -372,14 +376,28 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 		}
 	}
 
-	if j.State == StateCanceling && j.pushUnknown() {
-		why = reasonPushUnknown(j.ID)
+	// The phase did its work, so its operation must not go back to a claimer, also when it
+	// has no cancel request.
+	kind := EndRelease
+	if ev == EventDelivered {
+		kind = EndComplete
 	}
 
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil,
-		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
+		operation: OperationEnd{Claim: claim, Kind: kind, Refusal: false, Failure: noFailure()},
 	}
+}
+
+// succeededPhase returns the event of a phase that succeeded with the event ev. When a
+// person canceled the job and nothing changed, the job ends canceled, also when its last
+// phase still finished. The phase keeps its plan.
+func (j *Job) succeededPhase(ev Event) Event {
+	if ev == EventLastPhaseDone && j.State == StateCanceling && !j.ChangeBegan() {
+		return EventPhaseDone
+	}
+
+	return ev
 }
 
 // Finish implements Claimer. It ends the claim with the context of
@@ -435,7 +453,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 
 		if o.Succeeded {
 			return phaseEnd{
-				event: ev, reason: "", delivery: delivery, entries: nil,
+				event: j.succeededPhase(ev), reason: "", delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
@@ -445,8 +463,10 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			reason = "the executor reported that the phase failed"
 		}
 
+		ev, why := j.failedPhase(reason)
+
 		return phaseEnd{
-			event: ev, reason: reason, delivery: delivery, entries: nil,
+			event: ev, reason: why, delivery: nil, entries: nil,
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndFail,
@@ -986,7 +1006,7 @@ func logText(s string) string {
 	s = urlUserinfo.ReplaceAllString(s, "://redacted@")
 
 	return strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
+		if ident.IsHiddenRune(r) {
 			return '?'
 		}
 

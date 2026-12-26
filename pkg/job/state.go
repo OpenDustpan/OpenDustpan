@@ -31,8 +31,8 @@ const (
 	// state version that closes it.
 	StateSucceeded State = "succeeded"
 	// StateFailed: a phase failed, or its executor stopped during a step
-	// that changes resources. A failure during a cancel also ends here, so
-	// the job never hides that a change began.
+	// that changes resources. A failure during a cancel also ends here when
+	// a change began, so the job never hides that change.
 	StateFailed State = "failed"
 	// StateCanceled: a principal canceled the job.
 	StateCanceled State = "canceled"
@@ -170,7 +170,8 @@ const (
 	// of the unit at or after the merge, it also applies
 	// EventStateObserved in the same transaction (Job.ClosedBy).
 	EventMerged Event = "merged"
-	// EventPhaseDone: the current phase succeeded, and more phases follow.
+	// EventPhaseDone: the current phase succeeded, and more phases follow. It is also the
+	// end of the last phase of a canceling job when no change began (Job.ChangeBegan).
 	EventPhaseDone Event = "phase-done"
 	// EventLastPhaseDone: the last phase of a runner job succeeded.
 	EventLastPhaseDone Event = "last-phase-done"
@@ -274,11 +275,12 @@ var transitions = map[State]map[Event]State{
 		// (AfterLostClaim), so it never ends canceled.
 		EventRelease:   StateCanceled,
 		EventPhaseDone: StateCanceled,
-		// A failure is never hidden behind the cancel: a step can have
-		// changed resources before it stopped.
+		// A change is never hidden behind the cancel. A failure before any
+		// change is EventRelease instead (Job.ChangeBegan).
 		EventPhaseFailed: StateFailed,
 		// The last phase finished before the executor saw the cancel. The
-		// change happened, so the job tells the truth.
+		// change happened, so the job tells the truth. With no change, the
+		// event is EventPhaseDone instead.
 		EventLastPhaseDone: StateSucceeded,
 		// A push cannot be undone. The job waits for the state version, as
 		// without the cancel.
@@ -293,6 +295,24 @@ var transitions = map[State]map[Event]State{
 		EventCancel:        StateCanceled,
 		EventExpire:        StateExpired,
 	},
+}
+
+// SetsReason reports whether the change from the state from to the state to with the event
+// ev writes its reason to the job. A terminal state records why the job ended, and a
+// replan records why the job plans again while it stays queued. A cancel of a running job
+// records who canceled it. A job that then ends canceled keeps this reason: a later event
+// does not know the person.
+func SetsReason(from, to State, ev Event) bool {
+	switch {
+	case from == StateCanceling:
+		// Awaiting-state too: the change happened, so the job does not keep the
+		// reason of a cancel that came too late.
+		return to != StateCanceling && to != StateCanceled
+	case to == StateCanceling:
+		return true
+	default:
+		return to.Terminal() || ev == EventReplan
+	}
 }
 
 // Next returns the state of a job in the state from after the event ev. It returns an error

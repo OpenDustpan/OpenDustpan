@@ -178,7 +178,10 @@ type Claimer interface {
 	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
 	// Finish ends the phase with o, and moves the job by the state machine:
 	// to the next phase, to succeeded or to failed. A phase that fails
-	// during a cancel ends the job failed, never canceled. The end of the
+	// during a cancel ends the job canceled when no change began
+	// (Job.ChangeBegan), and failed when one began. A last phase that
+	// succeeds during a cancel ends it canceled or succeeded by the same
+	// rule. The end of the
 	// operation and the event of the job commit in one transaction
 	// (Change.End), bound to the claim c, and the call does not stop when the
 	// context of the request ends. A successful Finish of a deliver phase
