@@ -2584,6 +2584,37 @@
         ],
         "type": "object"
       },
+      "DecisionGateResponse": {
+        "properties": {
+          "failed": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "id",
+          "outcome",
+          "policy",
+          "version"
+        ],
+        "type": "object"
+      },
       "DecisionRecord": {
         "properties": {
           "action": {
@@ -2965,6 +2996,15 @@
           "at": {
             "format": "date-time",
             "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "gates": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionGateResponse"
+            },
+            "type": "array"
           },
           "record": {
             "type": "string"

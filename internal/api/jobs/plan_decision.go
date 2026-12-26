@@ -1,0 +1,125 @@
+package jobs
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// DecisionRecords reads the decision records of a namespace. gate.Records meets
+// it.
+type DecisionRecords interface {
+	// Get returns the record id of ns. It returns gate.ErrNotFound for an
+	// unknown ID and for a record of another namespace.
+	Get(ctx context.Context, ns namespace.Name, id gate.RecordID) (gate.Record, error)
+}
+
+// decisionResponse names the decision record of a stored plan and its result:
+// allow, warn, awaiting-approval, deny or error.
+type decisionResponse struct {
+	Record string    `json:"record"`
+	Result string    `json:"result"`
+	At     time.Time `json:"at"`
+	// Gates names the gates that gave the result. Only a caller who may read
+	// the gates of the namespace gets it, and Cause.
+	Gates []decisionGateResponse `json:"gates,omitempty"`
+	// Cause says why no gate decided, for example because a fact has no source.
+	Cause string `json:"cause,omitempty"`
+}
+
+// decisionGateResponse is one gate that matched or failed.
+type decisionGateResponse struct {
+	// ID is the ID of the gate in its scope, and the name that people see.
+	ID string `json:"id"`
+	// Policy names the gate in the whole installation: its scope and its ID.
+	Policy  string `json:"policy"`
+	Version int64  `json:"version"`
+	Outcome string `json:"outcome"`
+	// Failed is true for a gate that the engine could not evaluate.
+	Failed  bool   `json:"failed"`
+	Message string `json:"message,omitempty"`
+}
+
+// decisionOf returns the answer for d, or nil for a phase with no decision.
+func decisionOf(d *job.PlanDecision) *decisionResponse {
+	if d == nil {
+		return nil
+	}
+
+	return &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, Gates: nil, Cause: ""}
+}
+
+// fillDecisions adds the gates behind each plan decision of j to out, when p may
+// read the gates of the namespace. The answer never fails for them: the job
+// document stays complete without them, and it has the ID of the record.
+func (h *Handler) fillDecisions(ctx context.Context, p identity.Principal, j *job.Job, out *jobResponse) {
+	if h.decisions == nil {
+		return
+	}
+
+	ns := j.Spec.Unit.Namespace()
+	checked := false
+
+	for i := range j.Phases {
+		if j.Phases[i].Decision == nil || i >= len(out.Phases) || out.Phases[i].Decision == nil {
+			continue
+		}
+
+		// The same action as the route of the decision record. A refusal writes no
+		// entry, because the caller asked for the job and gets it.
+		if !checked &&
+			h.authz.Authorize(ctx, p, identity.ActionNamespaceReadGates, identity.NamespaceObject(ns)) != nil {
+			return
+		}
+
+		checked = true
+
+		rec, err := h.decisions.Get(ctx, ns, j.Phases[i].Decision.Record)
+		if err != nil {
+			h.logger.WarnContext(ctx, "the job answer names no gate of a plan decision",
+				slog.String("job", string(j.ID)), slog.String("error", err.Error()))
+
+			continue
+		}
+
+		// Defense in depth: the store selects the record by its namespace, and the
+		// reconcile stored the ID. This check stays so that a damaged or restored
+		// job never shows the gates of another change. It does not rely on either.
+		if rec.Namespace != ns || rec.Change.Kind != gate.ChangeJob || rec.Change.ID != string(j.ID) {
+			h.logger.WarnContext(ctx, "the decision record of a job names another change",
+				slog.String("job", string(j.ID)))
+
+			continue
+		}
+
+		fillDecision(out.Phases[i].Decision, &rec)
+	}
+}
+
+// fillDecision adds the gates of rec that gave its result, and its cause.
+func fillDecision(out *decisionResponse, rec *gate.Record) {
+	for i := range rec.Units {
+		u := &rec.Units[i]
+		if out.Cause == "" {
+			out.Cause = string(u.Cause)
+		}
+
+		for k := range u.Gates {
+			g := &u.Gates[k]
+			// A gate in evaluate mode and a skipped error change no result.
+			if g.Mode != gate.ModeEnforce || g.Skipped || (!g.Matched && !g.Error) {
+				continue
+			}
+
+			out.Gates = append(out.Gates, decisionGateResponse{
+				ID: string(g.Policy.ID), Policy: g.Policy.String(), Version: g.Version,
+				Outcome: string(g.Outcome), Failed: g.Error, Message: g.Message,
+			})
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -312,5 +313,22 @@ func TestPlanGatesDisabledStarter(t *testing.T) {
 
 	if _, err := g.decide(t.Context(), &j, planTestFence()); !errors.Is(err, principal.ErrNotFound) {
 		t.Fatalf("decide with a deleted starter = %v, want ErrNotFound", err)
+	}
+}
+
+// TestJobsAPIReadsTheDecisionRecords proves that the jobs API of a server that
+// keeps gates gets the reader of the decision records.
+func TestJobsAPIReadsTheDecisionRecords(t *testing.T) {
+	t.Parallel()
+
+	env := artifactWiring(t)
+
+	var config jobsapi.Config
+	if err := addOptionalPorts(&config, env.svc, env.cfg); err != nil {
+		t.Fatalf("addOptionalPorts: %v", err)
+	}
+
+	if config.Decisions == nil {
+		t.Fatal("the jobs API names no gate of a plan decision")
 	}
 }

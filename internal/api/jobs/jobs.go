@@ -72,6 +72,10 @@ type Config struct {
 	// Edits shows the values of the edits of a write-back job. Nil serves no
 	// route for them: the server then starts no write-back job.
 	Edits EditViewer
+	// Decisions reads the decision records of the plans of jobs, for the names of
+	// the gates in the read of one job. Nil names none: a server that keeps no
+	// gates has no record.
+	Decisions DecisionRecords
 	// Principals checks the stable ID of the requester on each confirmation verdict.
 	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
@@ -152,6 +156,7 @@ type Handler struct {
 	approvers   gate.ApproverPolicy
 	starter     job.Starter
 	edits       EditViewer
+	decisions   DecisionRecords
 	principals  job.PrincipalIDs
 	freezes     job.FreezeStore
 	workers     admit.Source
@@ -207,7 +212,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logs:        logLimits(cfg.Logs),
 		streams:     nil, cursors: cfg.Cursors,
 		approvers: cfg.Approvers,
-		edits:     cfg.Edits, starter: cfg.Starter, principals: cfg.Principals,
+		edits:     cfg.Edits, starter: cfg.Starter, principals: cfg.Principals, decisions: cfg.Decisions,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,

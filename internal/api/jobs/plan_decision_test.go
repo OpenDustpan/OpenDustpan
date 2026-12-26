@@ -1,13 +1,18 @@
 package jobs_test
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // TestGetJobShowsThePlanDecision proves that a phase names the decision record of
@@ -33,5 +38,173 @@ func TestGetJobShowsThePlanDecision(t *testing.T) {
 
 	if rec := serve(t, handler, get); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
 		t.Fatalf("answer = %d %s, want %s", rec.Code, rec.Body.String(), want)
+	}
+}
+
+// fakeRecords is a jobsapi.DecisionRecords with one record.
+type fakeRecords struct {
+	rec gate.Record
+	err error
+}
+
+func (f fakeRecords) Get(context.Context, namespace.Name, gate.RecordID) (gate.Record, error) {
+	return f.rec, f.err
+}
+
+// gateResult returns the result of the gate id of the namespace acme.
+func gateResult(id gate.ID, mode gate.Mode, matched, failed, skipped bool) gate.PolicyResult {
+	return gate.PolicyResult{
+		Policy: gate.PolicyID{Scope: gate.NamespaceScope("acme"), ID: id}, Version: 3, Mode: mode,
+		Outcome: gate.OutcomeDeny, Matched: matched, Error: failed, Diagnostic: "secret-diagnostic",
+		Skipped: skipped, BrokenBy: "", Message: "message of " + string(id),
+	}
+}
+
+// recordOfJob returns the decision record of testJob.
+func recordOfJob() gate.Record {
+	var (
+		rec  gate.Record
+		unit gate.UnitResult
+	)
+
+	unit.Gates = []gate.PolicyResult{
+		gateResult("matched", gate.ModeEnforce, true, false, false),
+		gateResult("failed", gate.ModeEnforce, false, true, false),
+		gateResult("only-evaluated", gate.ModeEvaluate, true, false, false),
+		gateResult("skipped", gate.ModeEnforce, false, true, true),
+		gateResult("no-match", gate.ModeEnforce, false, false, false),
+	}
+	rec.Namespace, rec.Units = "acme", []gate.UnitResult{unit}
+	rec.Change = gate.ChangeRef{Kind: gate.ChangeJob, ID: testJob}
+
+	return rec
+}
+
+// decisionAnswer is the part of the job document that the tests read.
+type decisionAnswer struct {
+	Phases []decisionPhase `json:"phases"`
+}
+
+type decisionPhase struct {
+	Decision decisionDoc `json:"decision"`
+}
+
+type decisionDoc struct {
+	Record string         `json:"record"`
+	Cause  string         `json:"cause"`
+	Gates  []decisionGate `json:"gates"`
+}
+
+type decisionGate struct {
+	ID      string `json:"id"`
+	Policy  string `json:"policy"`
+	Version int64  `json:"version"`
+	Outcome string `json:"outcome"`
+	Failed  bool   `json:"failed"`
+	Message string `json:"message"`
+}
+
+// getDecision reads testJob with a denied plan, from a server with records.
+func getDecision(t *testing.T, records jobsapi.DecisionRecords, holds ...string) (decisionAnswer, string) {
+	t.Helper()
+
+	var (
+		d   job.PlanDecision
+		out decisionAnswer
+	)
+
+	stored := runningJob(t, testJob)
+	d.Record, d.Result, d.At = "gdr-1", gate.ResultDeny, time.Unix(1, 0).UTC()
+	stored.Phases[0].Decision = &d
+
+	cfg := handlerConfig(t, newAuthorizer(holds...), handlerDeps{
+		jobs: newFakeJobs(stored), units: nil, starter: nil, entries: nil, artifacts: nil, planReaders: nil,
+		logs: nil, cursors: nil,
+	})
+	cfg.Decisions = records
+
+	rec := serve(t, serveConfig(t, cfg), request{
+		method: http.MethodGet, path: jobPath("acme", testJob), token: testToken,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if len(out.Phases) == 0 || out.Phases[0].Decision.Record != "gdr-1" {
+		t.Fatalf("answer = %s, want the record ID for each caller", rec.Body.String())
+	}
+
+	return out, rec.Body.String()
+}
+
+// readGates is the check of a caller who may read the gates of acme.
+func readGates() string {
+	return string(identity.ActionNamespaceReadGates) + " " + identity.NamespaceObject("acme").String()
+}
+
+// TestGetJobNamesTheGatesOfTheDecision proves that the answer names each gate
+// that gave the result, and no gate that changed nothing.
+func TestGetJobNamesTheGatesOfTheDecision(t *testing.T) {
+	t.Parallel()
+
+	doc, body := getDecision(t, fakeRecords{rec: recordOfJob(), err: nil}, append(holdsBoth(), readGates())...)
+
+	gates := doc.Phases[0].Decision.Gates
+	if len(gates) != 2 || gates[0].ID != "matched" || gates[0].Failed || gates[1].ID != "failed" ||
+		!gates[1].Failed {
+		t.Fatalf("gates = %+v, want the matched one and the failed one", gates)
+	}
+
+	if g := gates[0]; g.Policy != "namespace/acme/matched" || g.Version != 3 || g.Outcome != "deny" ||
+		g.Message != "message of matched" {
+		t.Fatalf("gate = %+v", g)
+	}
+
+	if strings.Contains(body, "secret-diagnostic") {
+		t.Fatalf("the answer has the text of the engine: %s", body)
+	}
+
+	rec := recordOfJob()
+	rec.Units[0].Gates, rec.Units[0].Cause = nil, gate.CauseNoProducer
+
+	doc, _ = getDecision(t, fakeRecords{rec: rec, err: nil}, append(holdsBoth(), readGates())...)
+	if doc.Phases[0].Decision.Cause != string(gate.CauseNoProducer) {
+		t.Fatalf("cause = %q, want %q", doc.Phases[0].Decision.Cause, gate.CauseNoProducer)
+	}
+}
+
+// TestGetJobHidesTheGates proves that a caller who may not read the gates, and a
+// record that is not the one of the job, give an answer with no gate.
+func TestGetJobHidesTheGates(t *testing.T) {
+	t.Parallel()
+
+	foreign, otherSpace, order := recordOfJob(), recordOfJob(), recordOfJob()
+	foreign.Change.ID, otherSpace.Namespace, order.Change.Kind = "job-other", "other", gate.ChangeChangeOrder
+
+	reader := append(holdsBoth(), readGates())
+
+	for name, tc := range map[string]struct {
+		records jobsapi.DecisionRecords
+		holds   []string
+	}{
+		"no action":                {fakeRecords{rec: recordOfJob(), err: nil}, holdsBoth()},
+		"record of another job":    {fakeRecords{rec: foreign, err: nil}, reader},
+		"record of another space":  {fakeRecords{rec: otherSpace, err: nil}, reader},
+		"record of a change order": {fakeRecords{rec: order, err: nil}, reader},
+		"no record":                {fakeRecords{rec: recordOfJob(), err: gate.ErrNotFound}, reader},
+		"no store":                 {nil, reader},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			doc, body := getDecision(t, tc.records, tc.holds...)
+			if d := doc.Phases[0].Decision; len(d.Gates) != 0 || d.Cause != "" || strings.Contains(body, "message of") {
+				t.Fatalf("answer = %s, want no gate", body)
+			}
+		})
 	}
 }
