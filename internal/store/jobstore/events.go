@@ -39,7 +39,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
-	if err := countRefusal(next, c); err != nil {
+	if err := countRefusal(next, c, now); err != nil {
 		return err
 	}
 
@@ -61,15 +61,15 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	}
 }
 
-// countRefusal adds 1 to Phase.Refusals of the current phase when the end of
+// countRefusal adds the refusal to Phase.Refusals of the current phase when the end of
 // the change asks for it. Only a release or a failed phase of a claimed phase
 // counts a refusal.
 //
 // Defense in depth: the claimer chooses the event, and the handler checks the
 // reason. This check stays so that a new caller of the store cannot count a
 // refusal on another event.
-func countRefusal(next *job.Job, c *job.Change) error {
-	if c.End == nil || !c.End.Refusal {
+func countRefusal(next *job.Job, c *job.Change, now time.Time) error {
+	if c.End == nil || c.End.Refusal == "" {
 		return nil
 	}
 
@@ -81,7 +81,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 		return fmt.Errorf("%w: job %s has no phase to refuse", job.ErrInvalid, next.ID)
 	}
 
-	next.Phases[next.Current].Refusals++
+	p := &next.Phases[next.Current]
+	p.Refusals = c.End.Refuse(p.Refusals, now)
 
 	return nil
 }
@@ -250,7 +251,7 @@ func replan(next *job.Job) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
-	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].Refusals = nil
 	next.Phases[next.Current].StartedAt = time.Time{}
 	next.Phases[next.Current].FinishedAt = time.Time{}
 

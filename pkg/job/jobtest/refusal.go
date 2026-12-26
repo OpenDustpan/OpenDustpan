@@ -83,7 +83,7 @@ func testRefusalOnOtherEvent(t *testing.T, h Harness) {
 
 	c := change(&before, job.EventLastPhaseDone)
 	c.End = &job.OperationEnd{
-		Claim: a.Claim.Claim, Kind: job.EndComplete, Refusal: true,
+		Claim: a.Claim.Claim, Kind: job.EndComplete, Refusal: job.ReleaseLauncherExit, Avoid: nil,
 		Failure: durable.Failure{Message: "", Final: false, RetryAfter: 0},
 	}
 
@@ -92,9 +92,9 @@ func testRefusalOnOtherEvent(t *testing.T, h Harness) {
 	}
 
 	got := jobOf(t, h, j.ID)
-	if got.Version != before.Version || got.State != before.State || got.Phases[0].Refusals != 0 {
+	if got.Version != before.Version || got.State != before.State || len(got.Phases[0].Refusals) != 0 {
 		t.Fatalf("job after the refused change = version %d, %s, %d refusals; want version %d, %s, 0",
-			got.Version, got.State, got.Phases[0].Refusals, before.Version, before.State)
+			got.Version, got.State, len(got.Phases[0].Refusals), before.Version, before.State)
 	}
 
 	if op := opState(t, h, a.Claim); op.State != durable.StateRunning {

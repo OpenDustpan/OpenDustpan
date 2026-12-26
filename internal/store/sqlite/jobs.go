@@ -643,6 +643,15 @@ func (t *jobTx) EndOperation(ctx context.Context, end *job.OperationEnd) error {
 		rule = failEnd(end.Failure)
 	case job.EndRelease:
 		rule = releaseEnd
+
+		if end.Avoid != nil {
+			avoiding, err := avoidingReleaseEnd(*end.Avoid)
+			if err != nil {
+				return fmt.Errorf("release operation %s: %w", end.Claim.Operation, err)
+			}
+
+			rule = avoiding
+		}
 	default:
 		return fmt.Errorf("%w: unknown end %q", job.ErrInvalid, end.Kind)
 	}

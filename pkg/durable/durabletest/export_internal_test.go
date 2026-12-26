@@ -18,6 +18,7 @@ const (
 	BreakTxStart       = breakTxStart
 	BreakExpiryCount   = breakExpiryCount
 	BreakMaxVersions   = breakMaxVersions
+	BreakAvoid         = breakAvoid
 	BreakTickBacklog   = breakTickBacklog
 	BreakNoSchedule    = breakNoScheduleOnNoWork
 )
