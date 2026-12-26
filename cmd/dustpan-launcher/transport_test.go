@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -438,6 +439,48 @@ func TestADeadConnectionIsReplaced(t *testing.T) {
 
 	if err := call(); err != nil {
 		t.Fatalf("the next call = %v, want a new connection", err)
+	}
+}
+
+// TestTransportLimits checks that each client of the transport refuses a redirect, pings a
+// silent connection, has a time limit, and asks for the TLS version of the policy also for
+// the connection to the server after a CONNECT.
+func TestTransportLimits(t *testing.T) {
+	t.Parallel()
+
+	tr, err := newTransport("https://dustpan.example.com", tlspolicy.Policy{})
+	if err != nil {
+		t.Fatalf("newTransport: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		client  *http.Client
+		timeout time.Duration
+	}{
+		"client": {tr.client, callTimeout},
+		"once":   {tr.once, callTimeout},
+		"stream": {tr.stream, streamTimeout},
+	} {
+		if tc.client.Timeout != tc.timeout {
+			t.Errorf("%s: time limit = %s, want %s", name, tc.client.Timeout, tc.timeout)
+		}
+
+		if tc.client.CheckRedirect == nil || !errors.Is(tc.client.CheckRedirect(nil, nil), errRedirect) {
+			t.Errorf("%s: a redirect is not refused", name)
+		}
+
+		ht, ok := tc.client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("%s: transport = %T, want *http.Transport", name, tc.client.Transport)
+		}
+
+		if ht.HTTP2 == nil || ht.HTTP2.SendPingTimeout != pingAfter || ht.HTTP2.PingTimeout != pingTimeout {
+			t.Errorf("%s: HTTP/2 settings = %+v, want a ping", name, ht.HTTP2)
+		}
+
+		if ht.TLSClientConfig == nil || ht.TLSClientConfig.MinVersion != tls.VersionTLS13 {
+			t.Errorf("%s: the lowest TLS version is not 1.3", name)
+		}
 	}
 }
 
