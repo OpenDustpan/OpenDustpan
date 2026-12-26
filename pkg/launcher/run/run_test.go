@@ -1037,7 +1037,7 @@ func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
 	t.Parallel()
 
 	late := step("late", "true")
-	late.Outputs = []protocol.Output{{Kind: "unknown", Path: "plan", Needed: true}}
+	late.Outputs = []protocol.Output{{Kind: "unknown", Path: "plan", Args: nil, Needed: true}}
 
 	f := newFake(step("first", "printf", "x"), late)
 	f.assignment.TimeLimit = protocol.FromStd(time.Second)
