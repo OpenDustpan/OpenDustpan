@@ -28,6 +28,7 @@ access token or a console session.
 | Method and path | Action | Answer |
 | --- | --- | --- |
 | `POST /namespaces/{namespace}/jobs` | `namespace:read` on the namespace, and the action for the operation on the stack or workspace in the body | The new job, with status 201 |
+| `GET /namespaces/{namespace}/jobs/{job_id}/edits` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and one of `job:approve` and `unit:write-back` on it | The old and the new values of the edits |
 | `POST /namespaces/{namespace}/jobs/{job_id}/approvals` | `namespace:read` on the namespace, and `job:read` and `job:approve` on the stack or workspace of the job | The job after the verdict, with status 201 |
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
@@ -170,11 +171,67 @@ fails with the same code in each start request.
 | `review-request` (the default) | Commits to the new branch `dustpan/<job ID>`, and opens a review request into the branch of the code location |
 | `direct-push` | Commits to the branch of the code location |
 
-The answer has the field `writeBack`. It names the delivery, who chose it, and
-the files and keys of the edits. It has no value. The answer to the start also
+The answer has the field `writeBack`. It names the delivery, who chose it, the
+files and keys of the edits, and the path of their values. It has no value. The answer to the start also
 has the field `notice` with the text about secrets. The audit entry of the start
 has the delivery, the repository, the branch, the base commit, and the keys of
 each file. It has no value.
+
+#### See the values of the edits
+
+`GET /namespaces/{namespace}/jobs/{job_id}/edits` gives the old and the new value
+of each key, so that an approver can read an edit before the approval. The field
+`editsPath` of `writeBack` has this path.
+
+```json
+{
+  "baseCommit": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "edits": [
+    {"path": "net.auto.tfvars.json", "key": "size", "before": "small", "after": "large"},
+    {"path": "net.auto.tfvars.json", "key": "zone", "before": "a"}
+  ]
+}
+```
+
+`before` is the value at the base commit. It is not there when the file does not
+have the key. A `before` of `null` is a key with the value null. `after` is not
+there when the edit deletes the key. For an encrypted value of a Pulumi stack
+settings file, `before` is not there and `secret` is `true`. A number that JSON
+cannot write, for example `017`, `1_000` or `.inf`, is a text.
+
+A character that shows as nothing is a JSON escape in the answer, for example
+`\u202e`, which changes the direction of the text. A JSON decoder turns the
+escape back into the character. A client that shows the values must make such
+characters visible again.
+
+The caller needs `job:read`, and `job:approve` or `unit:write-back`. The
+[access limits](gate-config-api.md) of the unit apply. A job token cannot read the
+values. A person with `unit:write-back` can start an edit of any key of the
+files in `writeBack.files`, and can then read the old value of that key here.
+So this person can read each value of these files that is not encrypted.
+
+The edits of a job cannot change after its start. So an approval of the job
+covers the values that this route showed. Each request that the server allows
+writes an audit entry with the action `job:view-edits` and no value, before the
+server reads the Git host. The entry stays when that read fails, and when the
+answer is 429. The server answers a second read of a job from its memory for 5
+minutes, also when an administrator deleted the Git host connection in that time.
+It checks the permission and writes the audit entry for each request all the same.
+The answer has the header `Cache-Control: no-store`.
+
+| Status | `errorCode` | Cause |
+| --- | --- | --- |
+| 400 | `job.invalid` | The server cannot read a file at the base commit, for example because it is too large or has a key two times |
+| 403 | `access.denied` | The caller has neither `job:approve` nor `unit:write-back` |
+| 403 | `gate.limited` | An access limit refuses the caller |
+| 403 | `gate.rule-failed` | The server cannot evaluate an access limit |
+| 404 | `job.not-found` | The job does not exist, the caller cannot read it, or it has no edits |
+| 409 | `job.base-commit-gone` | The Git host does not have the base commit, or the connection cannot see the repository. Check the connection, then start a new job. |
+| 409 | `job.damaged` | The server cannot read the stored job |
+| 409 | `job.git-host-refused` | The Git host refused the connection or the repository |
+| 429 | `job.too-many-edits` | The server reads the values of 8 jobs in one minute with one Git host connection, on each server instance. A second read of the same job in 5 minutes does not count. Wait one minute. |
+| 503 | `job.git-host-unavailable` | The Git host did not answer. Retry the request. |
+| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 
 A retry with the same `Idempotency-Key` gives the first job, also when the
 branch or the delivery of the unit changed since then.
@@ -216,10 +273,11 @@ The `errorCode` is a stable code for a program.
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
+| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
-| 429 | `job.too-many-edits` | A namespace can start 30 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
+| 429 | `job.too-many-edits` | A namespace can start 10 edits in one minute with one Git host connection, on each server instance. A refused start counts too. |
 | 409 | `runner.pool-required` | The namespace has no pool for jobs or the selected pool cannot run jobs there. The error arguments are `purpose=jobs`, and `feature=job-start` or, for a request with `edits`, `feature=write-back`. |
 | 409 | `job.git-host-refused` | The Git host refused the code location of a write-back, or the namespace does not have the connection. Check the connection, the repository and the branch in the settings of the unit. |
 | 409 | `job.frozen` | A change freeze refuses the start |
@@ -281,10 +339,11 @@ A refusal with the code `access.denied`, `job.no-requirement`, `job.agent-denied
 `denied` to the audit log. A request that is not valid, a job that does not wait, and a
 version conflict add none.
 
-This version cannot give the server the MFA step of a console session yet. So the
-server refuses the approval of a destroy with 403 and the code `mfa.fresh-step-required`, and
-changes nothing. A rejection of a destroy works.
-The refusal names the sign-in path and the ways to enroll the first factor.
+With the setting `freshAuthEnabled` on, the approval of a destroy needs a recent passkey or MFA step of the
+console session. Without one, the server answers 403 with the code `mfa.fresh-step-required` and changes
+nothing. For a console session, the field `reauthenticate` names `/api/dustpan/v1/sign-in/passkey/begin`, the
+sign-in with a passkey. A request with an access token gets no such field. The message names the ways to enroll
+the first factor. A rejection of a destroy needs no step.
 See [Destroy approval and the fresh step](../guides/approval-rules.md#destroy-approval-and-the-fresh-step).
 
 Example:
@@ -309,6 +368,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object, has an unknown field, or has an `Idempotency-Key` header |
 | 401 | `auth.unauthenticated` | The caller did not sign in |
+| 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit |
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
@@ -539,7 +599,10 @@ runs each tick. The schedule does these steps in this order:
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
    job back: start a new job. A job that still waits for a busy workspace, a change freeze
-   or a manual lock stays `queued`, and the server writes nothing for it.
+   or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
+   what holds it. The server writes them, with one audit entry with outcome
+   `denied`, when the reason or the holder changes, and not at each run. A second
+   change freeze is another holder. The dispatch of the job clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `@server`, the principal kind is `service`, and the entry holds the
@@ -558,6 +621,7 @@ schedule.
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
+| `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
@@ -572,7 +636,7 @@ schedule.
 | `source` | Where the start came from: `api`, `agent`, `self-service`, `forge`, `schedule` or `trigger` |
 | `breakGlass` | `reason` and `freeze`, when the job started through an active change freeze |
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
-| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service) and `files`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
+| `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service), `files` and `editsPath`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
 | `notice` | In the answer to the start of a write-back only: the values go into git in plain text. |
 | `delivery` | The result of the deliver phase of a write-back job |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
@@ -587,7 +651,10 @@ calls no provider and does not start again. See
 [Refused claims](../guides/refused-claims.md).
 
 The `unit.name` field keeps the name from the start of the job. A rename does
-not change it. To find the current stack or workspace, use `unit.id`.
+not change it. To find the current stack or workspace, use `unit.id`. A rename
+alone does not stop the dispatch of a queued job. The steps of the job also keep
+the name from the start. The default steps of a Pulumi stack name the stack, so
+they can fail after a rename: start a new job.
 
 A step never shows its arguments or its variables. The document does not show
 the idempotency key, the durable operation of a phase or
@@ -601,7 +668,7 @@ the item key of a plan or of a log.
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
-| `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. |
+| `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |

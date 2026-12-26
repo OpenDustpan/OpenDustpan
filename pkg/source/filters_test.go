@@ -457,6 +457,9 @@ func TestURLPatternValidateNamesTheHostRule(t *testing.T) {
 		{"user", "https://u@git.example.com/a/b", false},
 		{"port", "https://git.example.com:8443/a/b", false},
 		{"empty host", "https:///a/b", false},
+		{"not UTF-8", "https://git.example.com/a/\xff", false},
+		{"control character", "https://git.example.com/a/\x01", false},
+		{"zero width space", "https://git.example.com/a/b\u200b", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
