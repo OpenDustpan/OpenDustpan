@@ -1001,6 +1001,11 @@ func pgCopyGrantTables() []pgCopyTable {
 		},
 		pgProbeUsage(),
 		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
+			orderBy: []string{sinkColRef},
+		},
+		{
 			table: "agent_secret_items",
 			columns: []string{
 				sinkColRef, pgColName, sinkColCiphertext, pgColCreatedAtMs, "changed_at_ms", agentColLastUsedAtMs,
@@ -2652,7 +2657,11 @@ func checkStagedTrustAndAgentRecords(
 		return err
 	}
 
-	return checkStagedProbeUsage(ctx, pool, staging)
+	if err := checkStagedProbeUsage(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	return checkStagedAgentKey(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass
