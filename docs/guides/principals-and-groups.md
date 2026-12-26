@@ -185,7 +185,9 @@ of the principal. When you revoke the grant, the next run changes nothing and
 writes one audit entry with the outcome `denied`. The entry names the
 principal and the action that it does not hold. The other tasks continue to
 run. A temporary administrator whose period ended cannot sign in, also when
-the grant of `housekeeping:temp-admin-expiry` is revoked. To start a task
+the grant of `housekeeping:temp-admin-expiry` is revoked. Without that grant,
+the server also gives no warning before the last site administrator expires: the
+check runs each 5 minutes and writes one `denied` entry each time. To start a task
 again, grant its role to its principal again, for example the role
 `housekeeping-token-sweep` on `@server`.
 
@@ -476,13 +478,20 @@ the server writes `group-claim:refuse-member` with the reason
 `the removal would leave no site administrator`.
 
 A claim add also runs the cover check of a member add through the API. A group
-can hold `principal:manage-tokens` on a service principal of a namespace, and
-that group is not protected. The reach of the person that the claim adds must
-cover the reach of that service principal. If it does not, the claim adds no
+can hold `principal:manage-tokens` on a service principal of the installation.
+Such a group is protected, so a claim can add a member only when the group
+trusts the identity provider. The reach of the person that the claim adds must
+then cover the reach of that service principal. A disabled service principal
+counts as if it were enabled. If the reach does not cover it, the claim adds no
 membership, and the audit entry `group-claim:refuse-member` has the reason
 `the member does not cover the reach of the group`. To let the person join,
 give the person the grants that the service holds, or add the member through
 `POST /api/server/groups/{id}/members` as a caller whose reach covers it.
+
+The server does not create a grant of `token-manager` on a service principal of
+a namespace. If a group holds such a grant, for example from an old backup, the
+server refuses each add of a member, except one by the bootstrap administrator.
+Revoke the grant to let members join.
 
 A read that can return secret material stays sensitive. A secret setting, for
 example the database URL or a credential, shows only whether it holds a value,
