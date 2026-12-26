@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/notifydispatch"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -270,13 +271,11 @@ type listedScopes struct {
 
 func (l listedScopes) Scopes(context.Context, string) ([]notify.Scope, error) { return l.scopes, nil }
 
-// TestStopHidesNoErrorOfAnotherScope proves that Run logs the error of a scope
-// when the next scope ends with a cancel.
-//
-// Removal test: skip each round error that is a cancel in Run, or keep the
-// cancel error of a scope in eachScope, and this test fails.
-func TestStopHidesNoErrorOfAnotherScope(t *testing.T) {
-	t.Parallel()
+// stopLog runs a dispatcher over two scopes until the fence read of the second
+// scope stops it, and returns its log. The fence read of the first scope gives
+// first while the context still runs.
+func stopLog(t *testing.T, first error) string {
+	t.Helper()
 
 	r := newRig(t)
 	r.st = listedScopes{notifStore: r.st, scopes: []notify.Scope{notify.ServerScope(), r.scope}}
@@ -289,7 +288,7 @@ func TestStopHidesNoErrorOfAnotherScope(t *testing.T) {
 		calls++
 
 		if calls == 1 {
-			return namespace.Fence{}, errDown
+			return namespace.Fence{}, first
 		}
 
 		cancel()
@@ -302,9 +301,106 @@ func TestStopHidesNoErrorOfAnotherScope(t *testing.T) {
 	r.log = slog.New(slog.NewTextHandler(&out, nil))
 	r.dispatcher().Run(ctx)
 
-	got := out.String()
+	return out.String()
+}
+
+// TestStopHidesNoErrorOfAnotherScope proves that Run logs the error of a scope
+// when the next scope ends with a cancel.
+//
+// Removal test: keep the cancel error of a scope in eachScope, and this test
+// fails.
+func TestStopHidesNoErrorOfAnotherScope(t *testing.T) {
+	t.Parallel()
+
+	got := stopLog(t, errDown)
 	if !strings.Contains(got, errDown.Error()) || strings.Contains(got, context.Canceled.Error()) {
 		t.Fatalf("log = %q, want the error of the first scope and no cancel", got)
+	}
+}
+
+// TestRunLogsACancelErrorOfALiveRound proves that Run logs a cancel error that
+// a scope gave while the context still ran.
+//
+// Removal test: skip each round error that is a cancel in Run, and this test
+// fails.
+func TestRunLogsACancelErrorOfALiveRound(t *testing.T) {
+	t.Parallel()
+
+	got := stopLog(t, context.Canceled)
+	if strings.Count(got, context.Canceled.Error()) != 1 || !strings.Contains(got, "scope @server") {
+		t.Fatalf("log = %q, want the cancel error of the first scope only", got)
+	}
+}
+
+// TestStopKeepsARealError proves that a stop drops a cancel error only: another
+// error of the scope where the round stops stays.
+func TestStopKeepsARealError(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	r.fencer = fencerFunc(func() (namespace.Fence, error) {
+		cancel()
+
+		return namespace.Fence{}, errDown
+	})
+
+	if err := r.dispatcher().RunOnce(ctx); !errors.Is(err, errDown) {
+		t.Fatalf("RunOnce = %v, want errDown", err)
+	}
+}
+
+// failedLists is a store that gives an error for the scope list of the route
+// round, of the deliver round, or of both.
+type failedLists struct {
+	notifStore
+
+	route, deliver error
+}
+
+func (f failedLists) Scopes(context.Context, string) ([]notify.Scope, error) { return nil, f.route }
+
+func (f failedLists) DueScopes(context.Context, time.Time) ([]notify.Scope, error) {
+	return nil, f.deliver
+}
+
+// TestFailedScopeListIsAnError proves that the error of each scope list reaches
+// the caller, and that a cancel error after a stop does not.
+func TestFailedScopeListIsAnError(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name           string
+		route, deliver error
+		stopped        bool
+		want           error
+	}{
+		{"the route list fails", errDown, nil, false, errDown},
+		{"the deliver list fails", nil, errDown, false, errDown},
+		{"a cancel of the route list after a stop", context.Canceled, nil, true, nil},
+		{"a cancel of the deliver list after a stop", nil, context.Canceled, true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.st = failedLists{notifStore: r.st, route: tt.route, deliver: tt.deliver}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			if tt.stopped {
+				cancel()
+			}
+
+			if err := r.dispatcher().RunOnce(ctx); !errors.Is(err, tt.want) {
+				t.Fatalf("RunOnce = %v, want %v", err, tt.want)
+			}
+		})
 	}
 }
 
