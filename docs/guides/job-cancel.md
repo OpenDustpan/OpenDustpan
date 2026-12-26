@@ -108,6 +108,11 @@ at the latest 12 minutes after the cancel request. It never decrypts a value aft
 the cancel, and a plan phase encrypts nothing. Check the resources of the stack
 before you retry.
 
+The job token does not cancel an update after the cancel of the job, also not the
+update of the job itself. A `pulumi` command that stops in the usual way ends its
+update with the lease. If the command was killed, the update stays open. A person
+then cancels it with `pulumi cancel` and their own access token.
+
 The runner itself can still upload the plan of a step that made one before it
 stopped. This plan starts nothing: a canceled job has no next step.
 
