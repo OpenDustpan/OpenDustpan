@@ -114,3 +114,48 @@ func TestABatchFitsAChunk(t *testing.T) {
 		t.Errorf("a batch has at most %d bytes and a chunk %d", proxyrecord.MaxBatchBytes, job.MaxLogChunk)
 	}
 }
+
+// TestEndProxyLogsNamesOneClaim checks which log may take late records: the log of the
+// claim that ended the phase last. A phase that runs again after a new plan ends again.
+//
+// Guards under test: the token of the end, and the clear of EndedPhase.
+func TestEndProxyLogsNamesOneClaim(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	var first, second, third job.ProxyLog
+
+	first.Token, second.Token, third.Token = 1, 2, 3
+
+	var j job.Job
+
+	j.Phases = make([]job.Phase, 1)
+	j.Phases[0].ProxyLogs = []job.ProxyLog{first, second}
+
+	check := func(when string, end *job.OperationEnd, want ...bool) {
+		t.Helper()
+
+		if job.EndProxyLogs(&j, 0, end, at) == nil {
+			t.Fatalf("%s: no entry", when)
+		}
+
+		for i, l := range j.Phases[0].ProxyLogs {
+			if l.EndedPhase != want[i] {
+				t.Errorf("%s: the log of claim %d ended the phase = %t, want %t", when, l.Token, l.EndedPhase, want[i])
+			}
+		}
+	}
+
+	var end job.OperationEnd
+
+	end.Claim.Token = 2
+	check("the first end", &end, false, true)
+
+	j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, third)
+	end.Claim.Token = 3
+	check("the end after a new plan", &end, false, false, true)
+
+	j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, first)
+	check("an end with no claim", nil, false, false, false, false)
+}
