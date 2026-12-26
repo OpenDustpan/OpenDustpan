@@ -877,7 +877,7 @@ func TestForwardModeKeepsAnUpload(t *testing.T) {
 // queueAtEnd is the connection of a step that notes, at the end of its write side, which
 // connection the queue would close.
 type queueAtEnd struct {
-	net.Conn
+	halfPipe
 
 	stalled *stalledConns
 	oldest  *carried
@@ -886,7 +886,7 @@ type queueAtEnd struct {
 func (c *queueAtEnd) CloseWrite() error {
 	c.oldest = c.stalled.oldest()
 
-	return nil
+	return c.halfPipe.CloseWrite()
 }
 
 // TestForwardModeQueuesBeforeTheEnd checks that a connection is in the queue before its step
@@ -910,7 +910,7 @@ func TestForwardModeQueuesBeforeTheEnd(t *testing.T) {
 	defer closeForTest(t, step)
 
 	stalled := newStalledConns()
-	conn := &queueAtEnd{Conn: inner, stalled: stalled, oldest: nil}
+	conn := &queueAtEnd{halfPipe: halfPipe{inner}, stalled: stalled, oldest: nil}
 	c := newCarried(conn, func() {})
 
 	f.carry(t.Context(), c, stalled)
