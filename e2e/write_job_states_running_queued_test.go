@@ -101,7 +101,7 @@ func inventoryRunningJob(t *testing.T, env *e2e.Env) {
 			ctx,
 			t,
 			protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil},
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
 		)
 	})
 	check("succeeded", "")

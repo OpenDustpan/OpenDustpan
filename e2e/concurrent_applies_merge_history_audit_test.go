@@ -154,8 +154,17 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	a.writesTheStep(ctx, t, a.launcher.Assignment.Steps[0].Name, []byte("merged\n"))
 	a.endsTheOtherSteps(ctx, t)
 	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
-		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: true, Message: "the merge of job A committed", ResourcesLeft: nil})
+		return a.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{
+				Succeeded:     true,
+				Message:       "the merge of job A committed",
+				ResourcesLeft: nil,
+				LeaseLost:     false,
+			},
+		)
 	})
 	run.checkStaleBase(t, second.id, "aws_instance.a")
 }

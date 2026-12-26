@@ -1983,7 +1983,7 @@ var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // number of the members that the server ignored. A report with no number,
 // with a number below 0 or with no valid name of the state is not valid. A finish with no count is valid.
 func decodeFinish(body []byte) (protocol.Finish, int, error) {
-	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil, LeaseLost: false}
 
 	ignored, err := decodeBody(body, &req)
 	if err != nil {

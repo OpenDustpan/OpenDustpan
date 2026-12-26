@@ -775,6 +775,12 @@ type Finish struct {
 	// the state after a destroy. It is absent when the launcher did not count, which
 	// is different from the count 0.
 	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+	// LeaseLost is true when the launcher counted the claim as lost before
+	// this report and ended its steps. The claim can still be live on the
+	// server, because the answer to a renewal can get lost. The last state
+	// write of the step can be missing then, so the server keeps the lock of
+	// the unit.
+	LeaseLost bool `json:"leaseLost,omitempty"`
 }
 
 // ResourcesLeft is a count of the managed resources in one state.

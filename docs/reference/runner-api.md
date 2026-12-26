@@ -463,7 +463,7 @@ runner key cannot call them.
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded` and a reason, and after a destroy `resourcesLeft` | 204 |
+| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost` | 204 |
 
 The server does not take the word of a runner for a success. `succeeded: true`
 needs an end record under the current claim for each step of the phase, with the

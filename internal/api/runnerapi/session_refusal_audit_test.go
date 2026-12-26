@@ -510,7 +510,7 @@ func jobSessionRoutes() []sessionRoute {
 			build: func(l *launcher) lcall {
 				return l.post(
 					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil},
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
 				)
 			},
 		},

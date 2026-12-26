@@ -481,8 +481,8 @@ const (
 	// failed. No step began. The launcher reported the failure.
 	ExitSource ExitCode = 68
 	// ExitClaimLost: the claim ended under the launcher: another claim
-	// replaced it, or it expired. The launcher stopped its step and
-	// reported nothing more.
+	// replaced it, or it expired. The launcher stopped its step. It
+	// reported at most the result of a phase that changes resources.
 	ExitClaimLost ExitCode = 69
 	// ExitUnreported: the launcher could not report the end of the phase
 	// to the server after its retries. The claim expires, and the rules

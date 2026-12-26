@@ -170,7 +170,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
-		renewSent:       time.Time{}, endWork: nil, events: make(chan struct{}, 1), resourcesLeft: nil,
+		renewSent:       time.Time{}, endWork: nil, events: make(chan struct{}, 1),
+		resourcesLeft:   nil, beganChange: false, taken: false,
 		checkout:        "",
 		home:            "",
 		tmp:             "",
@@ -427,6 +428,12 @@ type phaseRun struct {
 	signalErr error
 	// renewSent is the time of the last renewal. mu guards it too.
 	renewSent time.Time
+	// beganChange is true after the launcher asked the server to record the
+	// begin of a step that changes resources. mu guards it too.
+	beganChange bool
+	// taken is true after the server took the finish of the phase, or ended the
+	// phase itself. Only the goroutine of the phase uses it.
+	taken bool
 	// endWork ends the context of the steps and of the calls of the session. mu
 	// guards it too.
 	endWork context.CancelFunc
@@ -650,12 +657,20 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	if reason, code := unsupported(r.sess.AssignmentVersion, a); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
-		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil}, code)
+		return r.finish(
+			ctx,
+			protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil, LeaseLost: false},
+			code,
+		)
 	}
 
 	r.endLeftSteps(ctx)
 
 	if code, ok := r.startLease(ctx); !ok {
+		if r.isLost() {
+			return r.endLost(ctx)
+		}
+
 		return code
 	}
 
@@ -680,16 +695,17 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(work, outcome, launcher.ExitOK)
+		code = r.finishSteps(ctx, work, outcome)
 	}
 
 	stopRenew()
 	loops.Wait()
 
-	if r.isLost() {
-		r.log.WarnContext(ctx, "the claim is lost: the launcher reports nothing more")
-
-		return launcher.ExitClaimLost
+	// A renewal that the server refuses because it already took the finish also
+	// marks the claim as lost. The server has the outcome then, and gets no
+	// second one.
+	if r.isLost() && !r.taken {
+		return r.endLost(ctx)
 	}
 
 	if code == launcher.ExitOK && r.sandboxFailed() {
@@ -719,10 +735,32 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 // outcome, launcher.ExitClaimLost when the claim is lost, and
 // launcher.ExitUnreported when the report failed.
 func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.ExitCode) launcher.ExitCode {
-	err := r.retry(ctx, func() error { return r.sess.Finish(ctx, f) })
+	return r.finished(ctx, r.retry(ctx, func() error { return r.sess.Finish(ctx, f) }), code)
+}
 
+// finishSteps is finish for the outcome of the steps, while the renewal runs.
+// Without the result of a change, nobody knows if the change was complete. So
+// the launcher goes on while it holds the claim, for at most lateResultFor.
+//
+// waits ends with the claim, and ends only the waits. A call that is on its way
+// goes on until its answer or its time limit: the server can have taken it, and
+// must not get a second result.
+func (r *phaseRun) finishSteps(ctx, waits context.Context, f protocol.Finish) launcher.ExitCode {
+	err := r.retryWithin(waits, func() error { return r.tryFinish(ctx, f) })
+	if lateRetry(err) && !r.isLost() && r.changeBegan() {
+		err = r.keepTrying(ctx, waits, f)
+	}
+
+	return r.finished(ctx, err, launcher.ExitOK)
+}
+
+// finished returns the exit code of a finish that ended with err, and code when
+// the server took it.
+func (r *phaseRun) finished(ctx context.Context, err error, code launcher.ExitCode) launcher.ExitCode {
 	switch {
 	case err == nil:
+		r.taken = true
+
 		return code
 	case errors.Is(err, session.ErrClaimLost):
 		r.log.WarnContext(ctx, "finish the phase: the claim is lost")
@@ -883,25 +921,27 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		switch {
 		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil}
+			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil, LeaseLost: false}
 		case res.reason != "":
 			return protocol.Finish{
 				Succeeded:     false,
 				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
 				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}
 		case res.exitCode != 0 && !step.AllowFailure:
 			return protocol.Finish{
 				Succeeded:     false,
 				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
 				ResourcesLeft: nil,
+				LeaseLost:     false,
 			}
 		default:
 			// The step succeeded, or its failure is allowed: the next step runs.
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft}
+	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft, LeaseLost: false}
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the
@@ -915,6 +955,7 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 		Succeeded:     false,
 		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
 		ResourcesLeft: nil,
+		LeaseLost:     false,
 	}
 }
 
@@ -939,6 +980,7 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 		Succeeded:     false,
 		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
 		ResourcesLeft: nil,
+		LeaseLost:     false,
 	}
 }
 
