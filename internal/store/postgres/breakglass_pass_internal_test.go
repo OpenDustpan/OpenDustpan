@@ -77,12 +77,14 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 	var facts gate.Facts
 
 	rec := gate.Record{
-		ID:        gate.NewRecordID(),
-		Point:     gate.PointStateWrite,
-		Change:    gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
-		Namespace: ns,
-		At:        at,
-		Subject:   "alice",
+		OnlyGateErrors: false,
+		SubjectID:      "",
+		ID:             gate.NewRecordID(),
+		Point:          gate.PointStateWrite,
+		Change:         gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
+		Namespace:      ns,
+		At:             at,
+		Subject:        "alice",
 		Schema: gate.SchemaVersion{
 			Subject: "",
 			Major:   0,
@@ -92,6 +94,7 @@ func TestUseOfAChangedPassRowFails(t *testing.T) {
 		Units: []gate.UnitResult{
 			{
 				Unit:   gate.UnitRef{Object: unit},
+				UnitID: "",
 				Facts:  facts,
 				Digest: "",
 				Gates:  nil,

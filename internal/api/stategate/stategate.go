@@ -224,7 +224,13 @@ type Write struct {
 // Recorder writes the audit entry of a refused write. The adapter binds it to
 // the request, so that the entry names the route, the principal and the
 // client. The reason is a short sentence with no value of the request.
-type Recorder func(ctx context.Context, reason string)
+type Recorder func(ctx context.Context, reason, cause string)
+
+// CausePassRefused is the cause of a refusal whose break-glass pass was
+// refused. Each other refusal has the empty cause. The adapter gives the cause
+// to the limiter as its code, so that a plain refusal just before never hides a
+// refused pass.
+const CausePassRefused = "pass-refused"
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
@@ -463,9 +469,9 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
 	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
-		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
+		log.WarnContext(ctx, "state write not decided: the store is lost",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
-		record(ctx, "the store cannot take the decision record")
+		recordLostStore(ctx, record, err)
 
 		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 	}
@@ -482,6 +488,21 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	}
 
 	return refuse(ctx, log, w, record, refused)
+}
+
+// recordLostStore writes the audit entry of a write that a lost store stopped. A
+// store that fails at the check of a break-glass pass can have taken the
+// decision record, so the entry names the pass and not the record. Its cause is
+// its own, so that the limiter never hides it behind another failure of the
+// store.
+func recordLostStore(ctx context.Context, record Recorder, err error) {
+	if errors.Is(err, gate.ErrPassRefused) {
+		record(ctx, "the store cannot check the break-glass pass of the request", CausePassRefused)
+
+		return
+	}
+
+	record(ctx, "the store cannot take the decision record", "")
 }
 
 // jobModelDenial reports whether refused is a refusal of the job model: it
@@ -567,7 +588,15 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		record(ctx, "state.write refused with "+code)
+		reason, cause := "state.write refused with "+code, ""
+		if errors.Is(refused, gate.ErrPassRefused) {
+			// A pass that someone else sends, or sends again, must differ from
+			// a plain refusal in the audit log.
+			reason += ", and the break-glass pass of the request was refused"
+			cause = CausePassRefused
+		}
+
+		record(ctx, reason, cause)
 	}
 
 	return Outcome{

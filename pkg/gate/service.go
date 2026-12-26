@@ -85,8 +85,11 @@ type SubjectSource interface {
 }
 
 // UnitInfo is what the server keeps about a unit for the gates and the
-// access limits: its collection and its labels.
+// access limits: its stable ID, its collection and its labels.
 type UnitInfo struct {
+	// ID is the stable ID of the unit, or empty when the source keeps none. A
+	// decision record and a break-glass pass name the unit by it.
+	ID string
 	// Collection is the collection of the unit, or the empty name for a unit
 	// in no collection.
 	Collection collection.Name
@@ -94,10 +97,10 @@ type UnitInfo struct {
 	Labels []string
 }
 
-// UnitSource gives the collection and the labels of a unit with one read, so
-// that both facts come from one state of the unit.
+// UnitSource gives the stable ID, the collection and the labels of a unit with
+// one read, so that these facts come from one state of the unit.
 type UnitSource interface {
-	// Unit returns the collection and the labels of unit. It returns
+	// Unit returns the stable ID, the collection and the labels of unit. It returns
 	// ErrNotFound for a unit that does not exist.
 	Unit(ctx context.Context, unit identity.Object) (UnitInfo, error)
 }
@@ -146,6 +149,9 @@ type Change struct {
 	// BreakGlass is the ID of the break-glass pass that the change
 	// presents, or empty. A pass passes only the gates in error.
 	BreakGlass string
+	// Caller is the principal of the request, or nil. The use of a break-glass
+	// pass checks its action, so a change with no caller uses no pass.
+	Caller *identity.Principal
 	// Fence is the fence of Namespace. The record of a refusal is written
 	// with it.
 	Fence namespace.Fence
@@ -206,6 +212,7 @@ type Service struct {
 	kindReader KindReader
 	isDev      DevSubjectMatcher
 	breakGlass BreakGlassStore
+	authz      identity.Authorizer
 	now        func() time.Time
 	log        *slog.Logger
 }
@@ -228,6 +235,9 @@ type ServiceConfig struct {
 	// no store is wired, and a change that sets BreakGlass is refused with
 	// ErrUnavailable.
 	BreakGlass BreakGlassStore
+	// Authorizer checks the break-glass action of the caller again when a write
+	// uses a pass. NewService refuses a pass store with no authorizer.
+	Authorizer identity.Authorizer
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 	Log *slog.Logger
@@ -242,7 +252,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		return nil, fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
 	}
 
-	if err := checkProducers(cfg.Producers); err != nil {
+	if err := errors.Join(checkProducers(cfg.Producers), checkBreakGlassPorts(&cfg)); err != nil {
 		return nil, err
 	}
 
@@ -257,11 +267,21 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 
 	return &Service{
-		breakGlass: bg,
-		store:      cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
+		breakGlass: bg, authz: cfg.Authorizer,
+		store: cfg.Store, engine: cfg.Engine, producers: slices.Clone(cfg.Producers), units: cfg.Units,
 		subjects: cfg.Subjects, fences: cfg.Fences, kindReader: cfg.KindReader, isDev: cfg.IsDev, now: now,
 		log: cfg.Log,
 	}, nil
+}
+
+// checkBreakGlassPorts returns ErrInvalid for a pass store with no authorizer:
+// no server keeps passes and checks no grant at their use.
+func checkBreakGlassPorts(cfg *ServiceConfig) error {
+	if cfg.BreakGlass != nil && cfg.Authorizer == nil {
+		return fmt.Errorf("%w: a store of break-glass passes needs an authorizer", ErrInvalid)
+	}
+
+	return nil
 }
 
 // checkProducers returns ErrInvalid for a producer of facts that the service

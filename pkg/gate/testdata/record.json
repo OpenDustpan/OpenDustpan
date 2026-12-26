@@ -8,6 +8,7 @@
   "namespace": "acme",
   "at": "2026-10-19T12:00:00Z",
   "subject": "alice",
+  "principalID": "",
   "schema": "change.planned/1.0",
   "pathSets": [
     {
@@ -19,6 +20,7 @@
   "units": [
     {
       "unit": "pulumi:acme/web/prod",
+      "unitID": "",
       "facts": {
         "budget": {
           "available": true,
@@ -126,6 +128,7 @@
           "version": 2,
           "mode": "enforce",
           "outcome": "approval:finance",
+          "final": false,
           "matched": true,
           "error": false,
           "diagnostic": "",
@@ -204,6 +207,7 @@
   ],
   "breakGlass": "",
   "result": "awaiting-approval",
+  "onlyGateErrors": false,
   "action": "",
   "count": 1,
   "lastAt": "2026-10-19T12:00:00Z"

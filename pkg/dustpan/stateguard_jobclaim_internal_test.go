@@ -79,6 +79,7 @@ func newClaimGuardWithSubjects(t *testing.T, subjects gate.SubjectSource) *gateS
 		Fences:     namespaceFences{namespaces: nss},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: slog.Default(),
 		BreakGlass: nil,
+		Authorizer: nil,
 	})
 	if err != nil {
 		t.Fatalf("gate.NewService: %v", err)
@@ -175,7 +176,7 @@ func TestStateWriteGatesNoJobStoreAudited(t *testing.T) {
 	out := admitter.Admit(t.Context(), stategate.Write{
 		Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 		Source: gate.SourceCLI, State: nil, StateErr: nil,
-	}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
+	}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
 	if out.Allowed || out.Refusal == nil || out.Code != errcode.GateDenied ||
 		!errors.Is(out.Refusal, identity.ErrDenied) {
@@ -255,7 +256,7 @@ func TestStateWriteGatesJobClaimRefusalsAudited(t *testing.T) {
 			out := admitter.Admit(t.Context(), stategate.Write{
 				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
-			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
+			}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
 			if out.Allowed || out.Refusal == nil || out.Code != errcode.GateDenied ||
 				!errors.Is(out.Refusal, identity.ErrDenied) || !strings.Contains(out.Refusal.Error(), tt.want) {
@@ -356,7 +357,7 @@ func TestStateWriteGatesJobClaimSourceRefusalsAudited(t *testing.T) {
 			out := admitter.Admit(t.Context(), stategate.Write{
 				Principal: p, Unit: web, Operation: gate.OperationLock, Action: identity.ActionUnitWrite,
 				Source: gate.SourceCLI, State: nil, StateErr: nil,
-			}, func(_ context.Context, reason string) { reasons = append(reasons, reason) })
+			}, func(_ context.Context, reason, _ string) { reasons = append(reasons, reason) })
 
 			if out.Allowed || out.Refusal == nil || out.Code != tt.code ||
 				errors.Is(out.Refusal, identity.ErrDenied) != tt.denied ||

@@ -2625,11 +2625,17 @@
           "namespace": {
             "type": "string"
           },
+          "onlyGateErrors": {
+            "type": "boolean"
+          },
           "pathSets": {
             "items": {
               "$ref": "#/components/schemas/DecisionRecordPathSet"
             },
             "type": "array"
+          },
+          "principalID": {
+            "type": "string"
           },
           "requirements": {
             "items": {
@@ -2671,7 +2677,9 @@
           "id",
           "lastAt",
           "namespace",
+          "onlyGateErrors",
           "pathSets",
+          "principalID",
           "requirements",
           "result",
           "schema",
@@ -2810,6 +2818,9 @@
           "error": {
             "type": "boolean"
           },
+          "final": {
+            "type": "boolean"
+          },
           "matched": {
             "type": "boolean"
           },
@@ -2837,6 +2848,7 @@
           "brokenBy",
           "diagnostic",
           "error",
+          "final",
           "matched",
           "message",
           "mode",
@@ -2949,6 +2961,9 @@
           },
           "unit": {
             "type": "string"
+          },
+          "unitID": {
+            "type": "string"
           }
         },
         "required": [
@@ -2956,7 +2971,8 @@
           "digest",
           "gates",
           "result",
-          "unit"
+          "unit",
+          "unitID"
         ],
         "type": "object"
       },

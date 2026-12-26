@@ -367,6 +367,7 @@ func TestStateChangeNeedsExactlyOneUnit(t *testing.T) {
 		Holders:    nil,
 		PlanLock:   false,
 		BreakGlass: "",
+		Caller:     nil,
 		Fence:      e.fence,
 		State:      w.State,
 		PathSets:   nil,

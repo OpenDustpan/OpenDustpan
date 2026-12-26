@@ -27,7 +27,7 @@ type failingUnits struct{ swUnits }
 
 func (u failingUnits) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
 	if strings.HasSuffix(obj.String(), "/web") {
-		return gate.UnitInfo{Collection: "", Labels: nil}, errReadDetail
+		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errReadDetail
 	}
 
 	return u.swUnits.Unit(ctx, obj)
@@ -38,10 +38,22 @@ type unknownWeb struct{ swUnits }
 
 func (u unknownWeb) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
 	if strings.HasSuffix(obj.String(), "/web") {
-		return gate.UnitInfo{Collection: "", Labels: nil}, gate.ErrNotFound
+		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, gate.ErrNotFound
 	}
 
 	return u.swUnits.Unit(ctx, obj)
+}
+
+// otherIDWeb gives the ID of another unit for the unit web.
+type otherIDWeb struct{ swUnits }
+
+func (u otherIDWeb) Unit(ctx context.Context, obj identity.Object) (gate.UnitInfo, error) {
+	info, err := u.swUnits.Unit(ctx, obj)
+	if strings.HasSuffix(obj.String(), "/web") {
+		info.ID = "ws-another"
+	}
+
+	return info, err
 }
 
 // errHostile is an error with a line break and an escape sequence.
@@ -51,7 +63,7 @@ var errHostile = errors.New("detail\nlevel=ERROR forged\x1b[2J")
 type hostileUnits struct{}
 
 func (hostileUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{Collection: "", Labels: nil}, errHostile
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errHostile
 }
 
 // isWeb reports whether the unit at index i of c is the unit web.
@@ -107,6 +119,11 @@ func noFactsCases(t *testing.T) map[string]noFactsCase {
 			wantErr:   gate.ErrUnavailable,
 			web:       gate.CauseUnitUnread,
 			other:     gate.CauseAnotherUnit,
+		},
+		"another unit for the reference": {
+			units: otherIDWeb{known}, configErr: nil, sameID: false, bothFail: false,
+			producers: []gate.Producer{changeProducer()},
+			wantErr:   gate.ErrUnavailable, web: gate.CauseUnitUnread, other: gate.CauseAnotherUnit,
 		},
 		"unit not known": {
 			units: swUnknownUnits{
@@ -228,7 +245,12 @@ func checkNoFacts(t *testing.T, tc noFactsCase, units []string, causes ...gate.C
 		e.putPathSet(t, atCollection, "network")
 	}
 
-	_, err := e.svc.Evaluate(t.Context(), e.change(t, units...))
+	c := e.change(t, units...)
+	for i, name := range units {
+		c.Units[i] = c.Units[i].WithUnitID("ws-test-" + name)
+	}
+
+	_, err := e.svc.Evaluate(t.Context(), c)
 
 	refusal, ok := errors.AsType[*gate.RefusalError](err)
 	if !ok || !errors.Is(err, tc.wantErr) {
@@ -246,6 +268,12 @@ func checkNoFacts(t *testing.T, tc noFactsCase, units []string, causes ...gate.C
 		}
 	}
 
+	for i, name := range units {
+		if got := rec.Units[i].UnitID; got != "ws-test-"+name {
+			t.Errorf("unit %d has the ID %q, want the ID of the reference", i, got)
+		}
+	}
+
 	checkNoFactsRecord(t, rec, causes...)
 }
 
@@ -254,6 +282,11 @@ func checkNoFactsRecord(t *testing.T, rec gate.Record, causes ...gate.Cause) {
 
 	if rec.Result != gate.ResultError || rec.AutoApply || rec.Change.ID == "" || rec.Subject != "alice" {
 		t.Errorf("record = %+v, want the result error for the change of alice", rec)
+	}
+
+	// A break-glass pass needs a record that only gates in error refused.
+	if rec.OnlyGateErrors {
+		t.Error("the record says that only gates in error refused the change")
 	}
 
 	got := make([]gate.Cause, 0, len(rec.Units))
@@ -355,7 +388,7 @@ type endingUnits struct {
 func (u endingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
 	u.end()
 
-	return gate.UnitInfo{Collection: "", Labels: nil}, errReadDetail
+	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errReadDetail
 }
 
 // TestChangePlannedWithoutFactsEndedCall has a call whose context ends while the
