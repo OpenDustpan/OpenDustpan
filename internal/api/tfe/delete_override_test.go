@@ -283,6 +283,72 @@ func TestDeleteHoldsTheBudgetOfItsState(t *testing.T) {
 	}
 }
 
+// fillBudget holds n bytes of budget until the test ends, for a running request of
+// the caller of workspaceRequest.
+func fillBudget(t *testing.T, budget *bodygate.Gate, n int64) {
+	t.Helper()
+
+	caller, err := storedTokenAuthenticator{}.AuthenticateToken(t.Context(), "test-token")
+	if err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+
+	lease, err := budget.Open(httptest.NewRecorder(), workspaceRequest(t, http.MethodPost, "/", ""), caller.Subject, n)
+	if err != nil {
+		t.Fatalf("open the running request: %v", err)
+	}
+
+	t.Cleanup(lease.Release)
+
+	if err := lease.Charge(n); err != nil {
+		t.Fatalf("fill the budget: %v", err)
+	}
+}
+
+// TestDeleteInAFullBudget deletes while another request of the same person holds the
+// whole budget. The delete of a workspace with no state reads nothing, so it must
+// pass. A workspace with a state must wait.
+func TestDeleteInAFullBudget(t *testing.T) {
+	t.Parallel()
+
+	const full = 100
+
+	for name, tc := range map[string]struct {
+		size     int64
+		wantCode int
+	}{
+		"no state": {0, http.StatusNoContent},
+		"a state":  {1, http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var passed []audit.Entry
+
+			budget := bodygate.New(full)
+			handler := newDeleteHandler(t, allowAll(), countedWorkspaces{
+				stubWorkspaces: stubWorkspaces{}, count: workspace.ResourcesNone, countErr: nil, refusal: nil,
+				entries: &passed, size: tc.size, sizeErr: nil, onCount: func() {},
+			}, &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}, budget)
+
+			req := workspaceRequest(t, http.MethodDelete, "/api/v2/organizations/acme/workspaces/web", "")
+
+			fillBudget(t, budget, full)
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantCode {
+				t.Errorf("delete answers %d %s, want %d", rec.Code, rec.Body, tc.wantCode)
+			}
+
+			if held := budget.InFlight(); held != full {
+				t.Errorf("the budget holds %d bytes after the answer, want %d", held, full)
+			}
+		})
+	}
+}
+
 // damagedOutputs is a store whose current state version has outputs that do not
 // open.
 type damagedOutputs struct {

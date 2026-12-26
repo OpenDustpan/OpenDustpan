@@ -244,12 +244,12 @@ func (h *Handler) deleteWorkspace(
 
 	// The count reads the state as a stream. A large state costs the fixed
 	// buffers, a small one its size, and a workspace with no state nothing.
-	lease, ok := h.holdCost(w, r, p.Subject, min(size, bodygate.StreamCost))
+	release, ok := h.holdCost(w, r, p.Subject, min(size, bodygate.StreamCost))
 	if !ok {
 		return
 	}
 
-	defer lease.Release()
+	defer release()
 
 	if err := h.forceDelete(r, p, obj, ref); err != nil {
 		h.guard.RecordFollowerRefusal(r, p, obj, err)

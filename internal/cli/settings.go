@@ -459,9 +459,11 @@ var Settings = []*Setting{
 		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",
 	).WithFile("max-checkpoint-bytes"),
 	intSetting(
-		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "33554432",
+		"max-secret-batch-bytes",
+		"DUSTPAN_MAX_SECRET_BATCH_BYTES",
+		"33554432",
 		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`.",
+		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this.",
 	).WithFile("max-secret-batch-bytes"),
 	intSetting(
 		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "33554432",
@@ -473,11 +475,13 @@ var Settings = []*Setting{
 		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
 			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
 		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
+			"The server can use several times this memory, because it also holds the decoded values and the answers. "+
 			"The budget covers OpenTofu state uploads as well, and the read of the state in the delete of an "+
 			"OpenTofu workspace. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
-			"that can never fit answers 413.",
+			"that can never fit answers 413. One person gets at most one half of the budget, but the only running "+
+			"request of a person can use more.",
 	).WithFile("max-body-bytes-in-flight"),
 	intSetting(
 		"max-plugin-spools", "DUSTPAN_MAX_PLUGIN_SPOOLS", "8",
@@ -945,6 +949,7 @@ var Settings = []*Setting{
 			"`dev` clears the variable from its environment after the read, and `dev.env` takes "+
 			"the token from the variable in the shell that loads it.",
 	).WithSensitive(),
+
 	stringSetting(
 		history.PlanRetentionFlag, history.PlanRetentionEnv, retentionDefault,
 		"how long a stored plan stays, from 24h to 87600h ("+history.PlanRetentionEnv+")",
@@ -974,25 +979,6 @@ var Settings = []*Setting{
 		"Set for a tool step only: the path of the Unix socket on which the launcher answers its helpers "+
 			"for OpenTofu and git. The variable holds a path.",
 	),
-	intSetting(
-		"max-secret-batch-bytes",
-		"DUSTPAN_MAX_SECRET_BATCH_BYTES",
-		"33554432",
-		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this.",
-	).WithFile("max-secret-batch-bytes"),
-	intSetting(
-		"max-body-bytes-in-flight", "DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT", "134217728",
-		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
-			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
-		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
-			"The server can use several times this memory, because it also holds the decoded values and the answers. "+
-			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
-			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
-			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
-			"that can never fit answers 413. One person gets at most one half of the budget, but the only running "+
-			"request of a person can use more.",
-	).WithFile("max-body-bytes-in-flight"),
 }
 
 // stepInput declares a variable that the launcher sets for the process of a
