@@ -8,27 +8,39 @@ the change, and one path removes it. So an end that nobody thought of leaves the
 | Event | Transaction | Effect on the row |
 | --- | --- | --- |
 | The begin record of a step that changes resources | the write of the record (`BeginStep`) | insert, one row for each job and phase |
-| A signed success of the phase, in time, with no `leaseLost` | the end of the phase (`effects`) | delete |
+| A signed success of the phase, in time, with no `leaseLost`, when each changing step that began ended by itself | the end of the phase (`effects`) | delete |
 | A signed failure, in time | the same | open question 1 |
-| Each other end: `leaseLost`, release, takeover, cancel, reconcile, damaged job | the same, when the path passes there | set `opened_at` and the reason |
-| The lease ends and nothing else runs | none | the row blocks by itself (see below) |
+| A second changing step of the phase | the write of the record | the row stays, and `opened_at` is never cleared |
+| Each other end: `leaseLost`, release, takeover, reconcile, the end of a canceled phase | the same, when the path passes there | set `opened_at` and the reason |
+| The lease ends, or the job is damaged, and nothing else runs | none | the row blocks by itself (see below); the periodic step opens it |
 | The release by a person | its own | delete, with an audit entry |
 
-`Store.CancelDamaged` and the end of the claims by the periodic run do not pass `effects`. The row
-stays, and it blocks. Only the notification comes later, from `job.reconcile`.
+A step ended by itself when its end record has an exit code that is not -1 and not 129 to 159.
+
+The request of a cancel does not open the hold. The phase can still end with a signed success.
+
+**The periodic step.** `Store.CancelDamaged` and the end of the claims by the periodic run do not pass
+`effects`. `job.reconcile` does not see a job whose lease ended while no runner polls for it: its query
+returns only operations that ended or do not exist. So a schedule `change-hold.open` reads the table, and
+opens each row whose job is not live. It writes the audit entry and the notification. The hold blocks
+before this step too.
 
 ## When a row blocks
 
 One function answers, in the transaction of the write:
 
-> The row blocks each other holder, except while its job is live and covered. A job is live while the
-> lease of its operation is live and `opened_at` is not set. It is covered while it holds the state lock
-> or a live apply claim of the unit.
+> A row whose job is not live is **open**, and it blocks each write of the table below. A job is live while
+> the lease of the operation in the row is live and `opened_at` is not set.
+>
+> A row whose job is live blocks each other holder too, with one exception: a new claim, while the job
+> holds a live apply claim. Then the overlap rule of the claims decides.
 
-- While the job is live and covered, main's rules decide: the state lock and the claims stop the others.
-  So two applies with claims that share nothing go on.
+- So two applies with claims that share nothing go on. A normal lock, a write with no lock, a rollback and
+  a delete by others are refused during an apply that holds only a claim. On main, a live claim stops none
+  of these.
 - The job of the row passes its own row until `opened_at` is set or its lease ends.
-- A failed read, a row that cannot be decoded, or a job that is missing blocks.
+- A failed read or a row that cannot be decoded blocks. A row of a missing or damaged job is open, so a
+  person can release it.
 - The time comes from the clock of the database, as for the lease.
 
 A hold does not stop a claim that was live before it. The write of that claim goes on, because a refusal
@@ -46,12 +58,18 @@ would lose the state of a complete change.
 | Undelete | `refuseRestoreUnderLock` | the undelete |
 | Dispatch of an apply or a destroy phase | `checkDispatch` | the dispatch; the job waits with the reason `change-hold` |
 | Claim of such a phase by a runner | `bindClaim` | the claim, because the dispatch can be older than the hold |
+| Rename of a stack | `RenameStack` | the rename, because the import that the Pulumi CLI does next is refused |
 
-A rename and a move to another collection keep the unit ID, so they keep the hold and go on. A plan, a
-preview and each read go on.
+A dispatched job has no way back to the queue. When its claim is refused, the claimer gives the operation
+back, and the job expires as it does today. The reason of the job names the hold.
 
-One table test has a row for each path and for both stores. A second test reads the list of routes with
-a state write from `stategate.CheckedPaths` and fails for a route that the table does not name.
+A move to another collection keeps the unit ID and the hold, so it goes on. A plan, a preview and each
+read go on. A refresh job writes state, so it waits as an apply does.
+
+One table test has a row for each path and for both stores. The table has
+also the paths that go on, with the value "allowed". A second test reads `stategate.CheckedPaths` and
+`stategate.UncheckedPaths`, and fails for a path that the table does not name. The start of a Pulumi update
+is in the second list.
 
 The manual lock is the pattern: its readers sit in the same transactions. The hold does not use its
 table. A manual lock has one row for each object, its holder can remove it, and a phase that started
@@ -61,8 +79,12 @@ before it passes.
 
 `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release`
 
-- It removes each open hold of the unit and the state lock that the job of the hold left, in one
-  transaction. A state lock of another holder stays.
+- It uses the path of the force-unlock of today, and removes the open holds in the last transaction of that
+  path. So the state gets a version with a new lineage, and an old saved plan or state file is refused. The
+  version is written also when the job left no state lock.
+- For a client-encrypted state, the forced-write switch must be on, as for a force-unlock.
+- For a stack, it ends the update that the job left as running, and invalidates its lease.
+- A state lock of another holder stays.
 - `tofu force-unlock` sends no reason. On a unit with an open hold it answers 409 and names the command
   of the release. The force-unlock route of the TFE-compatible API with a reason does the same as the
   release route. The HTTP backend has no field for a reason, so it always gets the 409.
@@ -79,7 +101,7 @@ before it passes.
 | `unit_id`, `cause`, `job_id`, `phase` | the primary key |
 | `namespace_id`, `tool` | the owner of the unit |
 | `cause` | `end-not-confirmed`; a CHECK holds the list, so a second cause is one more value |
-| `claim_token` | the claim that recorded the start |
+| `operation_id`, `claim_token` | the durable operation and the claim that recorded the start; they give the lease when the job is missing |
 | `started_at_ms` | the time of the recorded start |
 | `opened_at_ms` | the time when the hold opened, or NULL |
 | `reason` | the reason code of the opening, or empty |
@@ -98,7 +120,8 @@ A foreign key to `namespaces` only. The row must survive the job and its claims.
 | 403 | `forbidden` | no `unit:write-forced`; or the caller is not a person |
 | 404 | `lock.target-not-found` | the unit does not exist, or the caller cannot read it |
 | 409 | `change-hold.changed` | the open holds are not the ones of the request |
-| 409 | `change-hold.none` | the unit has no open hold |
+| 409 | `change-hold.none` | the unit has no row |
+| 409 | the code of the force-unlock | the forced-write switch is off for a client-encrypted state |
 | 409 | `change-hold.job-runs` | the job of the hold is still live; the text names the cancel |
 
 **Refused write:** 409 `change-hold.held`. The Pulumi CLI and OpenTofu show the text. It names the unit,
@@ -122,10 +145,10 @@ holds first and sends the jobs that it showed.
 
 ## Launcher
 
-`leaseLost` is on the wire already. This change makes the server read it. The launcher changes only when
-open question 1 gets the proposed answer: the end record of a changing step must say that a signal ended
-its process. It has 128 plus the number of the signal today, and a tool can return that value too, so the
-server treats 129 to 159 as a signal. That is the strict side.
+`leaseLost` comes with the change `launcher-late-result`. This change makes the server read it. The end
+record of a step has 128 plus the number of the signal, or -1 when the launcher lost the process. A tool
+can return 129 to 159 too, and the server treats that as a signal. That is the strict side. So the launcher
+itself needs no change.
 
 ## Defense in depth
 

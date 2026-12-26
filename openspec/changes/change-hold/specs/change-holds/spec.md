@@ -28,6 +28,11 @@ The server SHALL remove a change hold only for a signed success of the phase bef
 - **WHEN** the finish says that the launcher lost its lease, whatever result it reports, while the claim is live on the server
 - **THEN** the job keeps the reported result, and the hold stays open
 
+#### Scenario: Killed step in a success
+
+- **WHEN** a signed success comes for a phase in which a signal ended a changing step, or the launcher lost its process
+- **THEN** the hold stays open
+
 #### Scenario: Any other end
 
 - **WHEN** the lease ends, the runner gives the phase back, a person cancels the job, another runner takes the phase, or a reconcile ends the job after a recorded start
@@ -51,6 +56,11 @@ The server SHALL refuse each new state lock, each new apply claim, each state wr
 
 - **WHEN** a caller uses any of these paths on a held stack or workspace
 - **THEN** the server changes nothing and answers 409 with the unit, the job and the command of the release
+
+#### Scenario: Live job with a claim only
+
+- **WHEN** a job holds only an apply claim, its changing step runs, and another caller asks for the state lock or deletes the unit
+- **THEN** the server refuses the call
 
 #### Scenario: Unreadable hold
 
@@ -86,6 +96,11 @@ The server SHALL release a change hold only for a person with `unit:write-forced
 - **WHEN** such a person releases the hold
 - **THEN** the hold and the state lock that its job left are gone in one transaction, with one audit entry that has the person, the reason and the jobs
 
+#### Scenario: Old file after the release
+
+- **WHEN** a person released the hold of a workspace, and a caller uploads a state file from before the release
+- **THEN** the server refuses the upload, because the release wrote a state version with a new lineage
+
 #### Scenario: Caller that is not a person
 
 - **WHEN** a job token, a service, a workload or an agent sends the release, also with a grant of the action
@@ -117,5 +132,5 @@ The server SHALL show an open hold in the job document and the unit document, an
 
 #### Scenario: Notification
 
-- **WHEN** a hold opens
+- **WHEN** a hold opens, also when the only runner died and no other runner polls
 - **THEN** the server sends one event `job.end-not-confirmed` with the severity critical, and writes one audit entry with the reason code
