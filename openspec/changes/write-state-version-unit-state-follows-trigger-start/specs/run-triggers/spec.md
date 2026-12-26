@@ -82,7 +82,7 @@ When a newer final version is published, the server SHALL end each older pending
 
 ### Requirement: Original lease for an automatic start
 
-For each automatic try the store SHALL issue an opaque receipt in the delivery reference only after the claim commits. It SHALL retain the original store claim time and full claimed row. The server SHALL reject invalid proof before protected lookups. It SHALL write one denied audit entry for each missing or foreign receipt. At job creation it SHALL check the current fence, identity and grants and check the original claim against the locked row and fresh store time before any write or replay success. No caller can supply, derive or renew the claim time.
+For each automatic try the store SHALL issue an opaque receipt in the delivery reference only after the claim commits. It SHALL retain the original store claim time and full claimed row. The server SHALL reject invalid proof before protected lookups. It SHALL record each missing or foreign receipt as a denial through the shared denial limiter. At job creation it SHALL check the current fence, identity and grants and check the original claim against the locked row and fresh store time before any write or replay success. No caller can supply, derive or renew the claim time.
 
 #### Scenario: Lost claim
 - **WHEN** the receipt is valid, but a row field differs, the row is gone, or the clock is before the claim or at least 60 seconds after it
@@ -90,7 +90,7 @@ For each automatic try the store SHALL issue an opaque receipt in the delivery r
 
 #### Scenario: No valid receipt
 - **WHEN** the receipt is missing, has another type or claim time, or comes from another store
-- **THEN** the server refuses the call with one denied entry with the reason `trigger.delivery-proof`. The entry names the namespace of the fence and nothing from the try. No delivery or job changes.
+- **THEN** the server refuses the call and records the denial with the reason `trigger.delivery-proof`. Later identical refusals raise the count of the limiter. The entry names the namespace of the fence and nothing from the try. No delivery or job changes.
 
 #### Scenario: Publication expires during the lease
 - **WHEN** the publication reaches 24 hours with the original claim still live
@@ -102,15 +102,23 @@ For each automatic try the store SHALL issue an opaque receipt in the delivery r
 
 ### Requirement: Refuse a corrupt delivery at selection
 
-Within the claim transaction the store SHALL validate the locked due pending row of the fenced namespace before any dependent lookup. For malformed stored data it SHALL refuse only that row and append one denied audit entry atomically.
+Within the claim transaction the store SHALL validate the locked due pending row of the fenced namespace before any lookup of its trigger, principal, units or jobs. For malformed stored data it SHALL refuse only that row and append one denied audit entry atomically.
 
 #### Scenario: Bad row before a valid follower
 - **WHEN** the oldest due row has a malformed ID or schedule
-- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, the fence namespace and the fallback actor. The entry names the trigger ID and the version ID when each one is valid. It lists the parts that the store could not read, without their bytes. It has no configurer. It returns no try, does no dependent lookup and creates no job or dispatch. The next round can take the next row.
+- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, and the fence namespace. The entry names the trigger ID and the version ID when each one is valid. It lists the parts that the store could not read, without their bytes. When the trigger ID names a valid trigger of the namespace, the entry names its run-as principal as the actor and its last saver as the configurer. Else it names `system` and no configurer. The store returns no try, does no other lookup and creates no job or dispatch. The next round can take the next row.
 
 #### Scenario: Backup after a refusal
-- **WHEN** a namespace holds a delivery that was refused as damaged and a backup runs
-- **THEN** the backup leaves out that delivery, holds its audit entry, and restores without an error.
+- **WHEN** a namespace holds a damaged delivery with any outcome and a backup runs
+- **THEN** the backup leaves out that delivery, records the count, and restores without an error.
+
+#### Scenario: Fire after a refusal of a damaged row
+- **WHEN** a person fires the version of a delivery that was refused as damaged
+- **THEN** the server stores the source, target and run-as IDs of the trigger in the row, and a later backup restores it.
+
+#### Scenario: Due time far in the future
+- **WHEN** a pending delivery has a next try more than 61 minutes after the clock of the store
+- **THEN** the delivery is due at once.
 
 #### Scenario: Failed selection or refusal
 - **WHEN** the fence is stale, the row is outside the selection, a read fails or the update or audit append fails
