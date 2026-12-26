@@ -1,52 +1,36 @@
 ## ADDED Requirements
 
-### Requirement: The fetch finds the content that a snapshot does not have
+### Requirement: The end of a plan phase reports the missing code
 
-When the server gets the pack of a commit, it SHALL count the submodules and the Git LFS files of the commit, and SHALL record the counts and at most 50 paths in the transaction that makes the snapshot ready.
+When a launcher ends a phase of a job with a commit, it SHALL report the number of submodules and of Git LFS files whose content it did not write, and at most 50 of their paths. The server SHALL store the report in the transaction that ends the phase.
 
 #### Scenario: A commit with a submodule
-- **WHEN** a commit has one submodule and no Git LFS file, and `failOnDenied` is `false`
-- **THEN** the snapshot is ready, and its record has the counts 1 and 0 and the path of the submodule.
+- **WHEN** a commit has one submodule that the source does not have, and its plan phase succeeds
+- **THEN** the record of the phase has the count 1 for submodules, the count 0 for Git LFS files, and the path of the submodule.
 
 #### Scenario: A complete commit
-- **WHEN** a commit has no submodule and no Git LFS file
-- **THEN** the record has two zero counts and no path.
+- **WHEN** the launcher wrote the content of every entry of the commit
+- **THEN** the record of the phase has two zero counts and no path.
+
+#### Scenario: A success with no report
+- **WHEN** a launcher ends a plan phase of a job with a commit with success, and the report is absent
+- **THEN** the server answers 400 `invalid`, and the phase does not succeed.
+
+#### Scenario: A hostile report
+- **WHEN** a report has a negative count, 51 paths, more paths than the counts say, an unknown kind, or a path with a line feed
+- **THEN** the server answers 400 `invalid`, stores nothing and writes an audit entry.
 
 #### Scenario: A path with a control character
-- **WHEN** the path of a submodule has a line feed
-- **THEN** the record has the path in its quoted form.
-
-#### Scenario: A pack that is not correct
-- **WHEN** the pack has an object whose content does not match its ID, or a tree above a limit
-- **THEN** the snapshot is not ready, the fetch fails for good, and no temporary file stays.
-
-### Requirement: failOnDenied fails only a commit with denied content
-
-With `failOnDenied`, the fetch SHALL fail when the commit has a submodule or a Git LFS file that the filter does not allow, and SHALL NOT fail for any other commit.
-
-#### Scenario: A commit without such content
-- **WHEN** `failOnDenied` is `true`, and the commit has no submodule and no Git LFS file
-- **THEN** the snapshot is ready and the job runs.
-
-#### Scenario: A commit with a submodule that is not allowed
-- **WHEN** `failOnDenied` is `true`, and the commit has a submodule
-- **THEN** the job fails before its first step, and the reason has the counts and the path.
-
-#### Scenario: Content that the filter allows
-- **WHEN** the filter has a pattern in `submodules`, and the commit has a submodule
-- **THEN** the job fails before its first step, and the reason says that this server release cannot get submodules.
+- **WHEN** the path of a submodule in the commit has a line feed
+- **THEN** the launcher sends the path in its quoted form, and the server accepts the report.
 
 ### Requirement: The person who approves sees the missing code
 
-The server SHALL store the record of the snapshot with the end of each phase of a job with a commit. The job answer SHALL give the counts of each phase. The plan summary SHALL give the counts and the paths of its plan phase, in the same answer as the plan binding. A phase with no record SHALL show `null`.
+The job answer SHALL give the counts of each phase. The plan summary SHALL give the counts and the paths of its plan phase, in the same answer as the plan binding. A phase with no report SHALL show `null`.
 
 #### Scenario: The plan summary names the paths
 - **WHEN** a person reads the summary of a plan that ran with one missing submodule
 - **THEN** each page of the answer has the counts and the path.
-
-#### Scenario: The snapshot is gone
-- **WHEN** the retention deleted the snapshot, and the plan still exists
-- **THEN** the plan summary still has the counts and the path.
 
 #### Scenario: A reader of the job who cannot read the plan
 - **WHEN** a person holds the right to read the job, and not the right to read the plan
@@ -54,7 +38,7 @@ The server SHALL store the record of the snapshot with the end of each phase of 
 
 #### Scenario: The command shows it first
 - **WHEN** a person runs `opendustpan job plan` for such a plan
-- **THEN** the output has the counts, the paths and the name `failOnDenied` before the first change.
+- **THEN** the output has the counts, the paths and the text that the plan can be wrong, before the first change.
 
 #### Scenario: A redacted plan
 - **WHEN** the plan is redacted
