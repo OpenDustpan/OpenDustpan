@@ -6702,7 +6702,7 @@ type pkg/inventory.ChangeCursor struct{Seq int64}
 type pkg/inventory.ChangeKind string
 type pkg/inventory.DeletedCursor struct{Tool string; Name string; UnitID string}
 type pkg/inventory.DeletedEntry struct{DeletedAt time.Time; PurgeAfter time.Time; Namespace pkg/namespace.Name; Tool string; UnitID string; Name string}
-type pkg/inventory.DeletedFacts struct{Collection string; Labels map[string]string}
+type pkg/inventory.DeletedFacts struct{Name string; Collection string; Labels map[string]string}
 type pkg/inventory.DeletedFactsReader interface{GetDeletedUnitFacts(ctx context.Context, ns pkg/namespace.Name, tool string, unitID string) (pkg/inventory.DeletedFacts, error)}
 type pkg/inventory.DeletedPage struct{Next *pkg/inventory.DeletedCursor; Entries []pkg/inventory.DeletedEntry; Total int}
 type pkg/inventory.DeletedQuery struct{PurgeBefore time.Time; After *pkg/inventory.DeletedCursor; Namespace pkg/namespace.Name; Tool string; NamePrefix string; UnitIDs []string; Limit int; Restricted bool}

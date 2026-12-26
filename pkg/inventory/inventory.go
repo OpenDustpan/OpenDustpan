@@ -162,9 +162,11 @@ type DeletedEntry struct {
 }
 
 // DeletedFacts holds what the gates and the access limits need about a
-// deleted unit: the collection that still holds it and its labels. A deleted
+// deleted unit: its name, the collection that still holds it and its labels. A deleted
 // unit keeps its membership of a collection until it is purged.
 type DeletedFacts struct {
+	// Name is the name of the unit at its deletion.
+	Name string
 	// Collection is the name of the collection of the unit, or empty when the
 	// unit has none.
 	Collection string

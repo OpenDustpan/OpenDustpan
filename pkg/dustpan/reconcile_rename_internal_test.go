@@ -133,6 +133,19 @@ func (e *renameEnv) rename(t *testing.T) {
 	}
 }
 
+// remove deletes the stack name.
+func (e *renameEnv) remove(t *testing.T, name string) {
+	t.Helper()
+
+	entry := nsChange(e.ns.CreatedAt, e.ns.Name, "pulumi:acme/"+name)
+
+	err := e.store.DeleteStack(t.Context(), e.ref(t, name), e.ns.Fence(), stack.EmptyGuard(),
+		inventory.Deletion{Entry: entry, PurgeAfter: e.ns.CreatedAt.Add(time.Hour)})
+	if err != nil {
+		t.Fatalf("delete the stack %s: %v", name, err)
+	}
+}
+
 func (e *renameEnv) ref(t *testing.T, name string) stack.Ref {
 	t.Helper()
 
@@ -443,6 +456,53 @@ func TestLimitFollowsTheRenamedStack(t *testing.T) {
 	}
 }
 
+// TestLimitFollowsTheDeletedStack proves that an access limit on the new name of a
+// stack still stops an action on its job after the stack is deleted, and that the
+// decision record holds the new name.
+//
+// Removal test: use the name of the reference in deletedEntry, or the object of the
+// call in noteLimitRefusal.
+func TestLimitFollowsTheDeletedStack(t *testing.T) {
+	t.Parallel()
+
+	onEachRenameStore(t, func(t *testing.T, e *renameEnv) {
+		t.Helper()
+
+		j := e.create(t)
+		e.rename(t)
+		e.limit(t, renameNew)
+		e.remove(t, renameNew)
+
+		var p identity.Principal
+
+		p.Subject = "bo"
+
+		authorizer := gate.LimitedAuthorizer(allowAllAuthorizer{}, e.svc.stateWrite.svc)
+
+		var refused *gate.RefusalError
+
+		err := authorizer.Authorize(t.Context(), p, job.ActionJobApprove, j.Spec.Unit)
+		if !errors.Is(err, gate.ErrLimited) || !errors.As(err, &refused) {
+			t.Fatalf("Authorize on the deleted stack = %v, want the limit", err)
+		}
+
+		store, ok := e.cfg.namespaceStore.(gate.Store)
+		if !ok {
+			t.Fatal("the store keeps no gates")
+		}
+
+		rec, err := store.Records().Get(t.Context(), e.ns.Name, refused.Record)
+		if err != nil {
+			t.Fatalf("read the decision record: %v", err)
+		}
+
+		want := e.reference(t, renameNew).String()
+		if len(rec.Units) != 1 || rec.Units[0].Unit.String() != want {
+			t.Fatalf("the record has %d units, want one unit %s", len(rec.Units), want)
+		}
+	})
+}
+
 // approveByService approves the waiting job as the person bo, through the job service
 // of the server.
 func (e *renameEnv) approveByService(t *testing.T, j *job.Job) error {
@@ -508,9 +568,9 @@ func TestApproveOfARenamedStack(t *testing.T) {
 
 // TestJobWritesItsRenamedStackOnly proves that the job model of a state write goes
 // by the stable ID: the job writes its stack under the new name, and not a new stack
-// with the old name.
+// with the old name, and not a stack that does not exist.
 //
-// Removal test: compare the names in jobTokenWrite.
+// Removal test: compare the names in jobTokenWrite, or allow an unknown unit there.
 func TestJobWritesItsRenamedStackOnly(t *testing.T) {
 	t.Parallel()
 
@@ -528,7 +588,7 @@ func TestJobWritesItsRenamedStackOnly(t *testing.T) {
 		w.Principal.Credential = identity.CredentialJobToken
 		w.Operation, w.Action = gate.OperationApply, identity.ActionUnitWrite
 
-		for name, denied := range map[string]bool{renameNew: false, renameOld: true} {
+		for name, denied := range map[string]bool{renameNew: false, renameOld: true, "web/none": true} {
 			w.Unit = e.reference(t, name)
 
 			err := e.svc.stateWrite.svc.GuardJobWrite(t.Context(), w)
@@ -551,13 +611,7 @@ func TestNewStackWithTheNameGetsNoJob(t *testing.T) {
 
 		e.create(t)
 
-		entry := nsChange(e.ns.CreatedAt, e.ns.Name, "pulumi:acme/"+renameOld)
-
-		err := e.store.DeleteStack(t.Context(), e.ref(t, renameOld), e.ns.Fence(), stack.EmptyGuard(),
-			inventory.Deletion{Entry: entry, PurgeAfter: e.ns.CreatedAt.Add(time.Hour)})
-		if err != nil {
-			t.Fatalf("delete the stack: %v", err)
-		}
+		e.remove(t, renameOld)
 
 		seedStack(t, e.store, e.ns, renameOld, reuseID)
 

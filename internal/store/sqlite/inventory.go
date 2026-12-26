@@ -623,12 +623,15 @@ func (s *Store) GetDeletedUnitFacts(
 	// collection and the labels come from one snapshot of the database. The
 	// read lock only guards the connection across a restore swap: writers take
 	// it shared too, so it does not give a snapshot.
-	facts := inventory.DeletedFacts{Collection: "", Labels: map[string]string{}}
+	facts := inventory.DeletedFacts{Name: "", Collection: "", Labels: map[string]string{}}
 
 	err := s.inDeletedFactsReadTx(ctx, func(q *db.Queries) error {
-		if _, err := deletedUnit(ctx, q, ns, tool, unitID); err != nil {
+		entry, err := deletedUnit(ctx, q, ns, tool, unitID)
+		if err != nil {
 			return err
 		}
+
+		facts.Name = entry.Name
 
 		name, err := q.GetUnitCollection(ctx, unitID)
 		switch {
