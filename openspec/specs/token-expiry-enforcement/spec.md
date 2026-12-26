@@ -51,7 +51,7 @@ When a request carries a value of the form of an access token secret, the server
 
 ### Requirement: audit-refusal-of-access-token
 
-When the server refuses a value of the form of an access token secret on the request path, the server SHALL write one audit entry in the server scope with the outcome denied, the reason, the source address and the request ID, and the token ID when the token is known. This does not apply to a refusal by the IP allowlist of a token, which has its own entry, or to a request that the sign-in failure limit refuses with no lookup.
+When the server refuses a value of the form of an access token secret on the request path, the server SHALL count the refusal and write an audit entry in the server scope with the outcome denied, the reason, the source address and the request ID, and the token ID when the token is known. The server SHALL write the entry after the answer, so that the time of the answer does not depend on the write. This does not apply to a refusal by the IP allowlist of a token, which has its own entry, or to a request that the sign-in failure limit refuses with no lookup.
 
 #### Scenario: ended token
 - **WHEN** a client sends an expired token
@@ -60,6 +60,10 @@ When the server refuses a value of the form of an access token secret on the req
 #### Scenario: unknown token
 - **WHEN** a client sends a value of the form of a secret that no token has
 - **THEN** one entry holds the reason unknown token and no token ID
+
+#### Scenario: token of a deleted principal
+- **WHEN** a client sends a token whose principal was deleted
+- **THEN** the entry holds the reason principal deleted and the ID of that token
 
 #### Scenario: the store returns an unsafe ID
 - **WHEN** the stored token ID does not have the form of a token ID: the prefix `tok-`, then ASCII letters, digits, `-`, `_` and `.`, in 64 bytes or fewer
@@ -80,6 +84,18 @@ When the server refuses a value of the form of an access token secret on the req
 #### Scenario: the audit write fails
 - **WHEN** the audit store cannot write the entry of a refusal
 - **THEN** the client still gets the 401, the server logs the failure and counts it
+
+### Requirement: limit-audit-entries-of-refusals
+
+The server SHALL write one entry for the first refusal of a key in a window of 1 minute, and a later entry SHALL give the number of the refusals that wrote no entry of their own. The key of a refusal that names a token is the token, the reason and the client. The key of any other refusal is the client and the reason. When the limit on the number of keys is reached, one entry SHALL give the number of the refusals over the limit.
+
+#### Scenario: repeated guesses
+- **WHEN** one client sends 50 unknown values in one window, and one more in the next window
+- **THEN** two entries exist, and the reason of the second entry says that 49 further refusals had no entry
+
+#### Scenario: guesses do not hide a stored token
+- **WHEN** a client sends more guesses than the limit records, and then a revoked token
+- **THEN** one entry holds the reason revoked and the ID of that token
 
 ### Requirement: own-list-status-filter
 

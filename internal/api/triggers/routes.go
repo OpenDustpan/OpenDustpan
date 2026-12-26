@@ -7,7 +7,6 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/requestid"
-	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
@@ -26,7 +25,8 @@ const (
 )
 
 // TargetResolver finds the object of a request: the namespace, the unit and,
-// for a trigger route, the trigger. It answers errNotFound for an object that
+// where needed, the trigger. Fire reads the trigger after authorization.
+// It answers errNotFound for an object that
 // does not exist. It runs after the sign-in and before any authorization
 // check.
 type TargetResolver func(r *http.Request) (target, error)
@@ -120,7 +120,7 @@ func (h *Handler) buildRoutes() []Route {
 			Actions: []identity.Action{
 				trigger.StartAction,
 			},
-			Resolve:        h.resolveTrigger,
+			Resolve:        h.resolveUnit,
 			Serve:          h.fireTrigger,
 			IdempotencyKey: true,
 		},
@@ -182,17 +182,15 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, session, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
 			return
 		}
 
-		if session {
-			ctx = sessionauth.WithSession(ctx)
-			r = r.WithContext(ctx)
-		}
+		ctx = route.WithCaller(ctx, caller)
+		r = r.WithContext(ctx)
 
 		// A write with the key would silently lose its replay protection: the
 		// routes of this API take no key, except the fire route, so the server

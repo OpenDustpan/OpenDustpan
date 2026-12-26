@@ -109,11 +109,11 @@ func checkForceUnlockEntry(t *testing.T, tc forceUnlockEntryCase) {
 
 	ctx := t.Context()
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, tc.allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, tc.allow); err != nil {
 		t.Fatalf("set namespace switches: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, tc.allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, tc.allow, switchEntry()); err != nil {
 		t.Fatalf("set unit switches: %v", err)
 	}
 

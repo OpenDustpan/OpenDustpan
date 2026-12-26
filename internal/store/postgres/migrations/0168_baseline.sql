@@ -344,6 +344,35 @@ CREATE TABLE first_administrator_codes (
     CONSTRAINT first_administrator_codes_reason_check CHECK ((reason <> ''::text))
 );
 
+-- A corrupt follower must not block publication. Check only fields the
+-- server supplies, never the IDs copied from the trigger.
+CREATE TABLE follows_deliveries (
+    namespace_id       TEXT NOT NULL,
+    trigger_id         TEXT NOT NULL,
+    source_unit_id     TEXT NOT NULL,
+    version_id         TEXT NOT NULL,
+    target_unit_id     TEXT NOT NULL,
+    run_as_id          TEXT NOT NULL,
+    outcome            TEXT NOT NULL,
+    reason             TEXT NOT NULL,
+    limit_name         TEXT NOT NULL,
+    limit_value        BIGINT NOT NULL,
+    job_id             TEXT NOT NULL,
+    started_by         TEXT NOT NULL,
+    newer_version_id   TEXT NOT NULL,
+    published_at_ms    BIGINT NOT NULL,
+    ended_at_ms        BIGINT NOT NULL,
+    attempt_count      BIGINT NOT NULL,
+    next_attempt_ms    BIGINT NOT NULL,
+    claim_id           TEXT NOT NULL,
+    outage_since_ms    BIGINT NOT NULL,
+    notified_at_ms     BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id, trigger_id, version_id),
+    CHECK (outcome IN ('pending', 'started', 'refused', 'canceled', 'superseded', 'expired')),
+    CHECK ((outcome = 'started') = (job_id <> '')),
+    CHECK ((outcome = 'superseded') = (newer_version_id <> ''))
+);
+
 CREATE TABLE forge_account_links (
     kind text NOT NULL,
     host text NOT NULL,
@@ -1191,6 +1220,14 @@ CREATE TABLE oidc_providers (
     created_at_ms bigint NOT NULL
 );
 
+CREATE TABLE output_sharing_rule_outputs (
+    namespace text NOT NULL,
+    rule_id text NOT NULL,
+    name text NOT NULL,
+    secret boolean NOT NULL,
+    CONSTRAINT output_sharing_rule_outputs_name_check CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 256)))
+);
+
 CREATE TABLE output_sharing_rules (
     namespace text NOT NULL,
     id text NOT NULL,
@@ -1201,13 +1238,16 @@ CREATE TABLE output_sharing_rules (
     consumer_id text DEFAULT ''::text NOT NULL,
     created_by text NOT NULL,
     created_at_ms bigint NOT NULL,
+    shares_each_plain boolean NOT NULL,
+    version bigint NOT NULL,
     CONSTRAINT output_sharing_rules_namespace_check CHECK ((consumer_namespace = namespace)),
     CONSTRAINT output_sharing_rules_consumer_check CHECK ((((consumer_kind = 'namespace'::text) AND (consumer_id = ''::text)) OR ((consumer_kind = ANY (ARRAY['unit'::text, 'collection'::text])) AND (consumer_id <> ''::text)))),
     CONSTRAINT output_sharing_rules_created_at_ms_check CHECK ((created_at_ms >= 0)),
     CONSTRAINT output_sharing_rules_created_by_check CHECK ((created_by <> ''::text)),
     CONSTRAINT output_sharing_rules_id_check CHECK (((length(id) >= 1) AND (length(id) <= 64) AND (id ~ '^[a-z0-9_-]+$'::text))),
     CONSTRAINT output_sharing_rules_producer_check CHECK (((producer_kind = 'namespace'::text) = (producer_id = ''::text))),
-    CONSTRAINT output_sharing_rules_producer_kind_check CHECK ((producer_kind = ANY (ARRAY['unit'::text, 'collection'::text, 'namespace'::text])))
+    CONSTRAINT output_sharing_rules_producer_kind_check CHECK ((producer_kind = ANY (ARRAY['unit'::text, 'collection'::text, 'namespace'::text]))),
+    CONSTRAINT output_sharing_rules_version_check CHECK ((version >= 1))
 );
 
 CREATE TABLE passkey_challenges (
@@ -1767,7 +1807,8 @@ CREATE TABLE sign_in_providers (
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
-    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text])))
+    CONSTRAINT sign_in_providers_mode_check CHECK ((mode = ANY (ARRAY['oidc'::text, 'oauth'::text]))),
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))
 );
 
 CREATE TABLE sign_in_requests (
@@ -2024,6 +2065,9 @@ CREATE TABLE updates (
     token_id text DEFAULT ''::text NOT NULL,
     journal_records_changed boolean DEFAULT false NOT NULL,
     job_id text DEFAULT ''::text NOT NULL,
+    job_operation text DEFAULT ''::text NOT NULL,
+    job_claim bigint DEFAULT 0 NOT NULL,
+    job_fence bigint DEFAULT 0 NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
     cli_version text DEFAULT ''::text NOT NULL
 );
@@ -2125,6 +2169,10 @@ CREATE TABLE workspaces (
     lock_job_id text DEFAULT ''::text NOT NULL,
     locked_at_ms bigint DEFAULT 0 NOT NULL,
     current_state_version_id text DEFAULT ''::text NOT NULL,
+    state_generation bigint NOT NULL DEFAULT 0 CHECK (
+        (current_state_version_id = '' AND state_generation = 0) OR
+        (current_state_version_id <> '' AND state_generation > 0)
+    ),
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     allow_forced_writes boolean DEFAULT false NOT NULL,
@@ -2161,7 +2209,8 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
-    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);
 
 ALTER TABLE ONLY access_token_policy
     ADD CONSTRAINT access_token_policy_pkey PRIMARY KEY (id);
@@ -2466,6 +2515,9 @@ ALTER TABLE ONLY object_context
 ALTER TABLE ONLY oidc_providers
     ADD CONSTRAINT oidc_providers_pkey PRIMARY KEY (provider_id);
 
+ALTER TABLE ONLY output_sharing_rule_outputs
+    ADD CONSTRAINT output_sharing_rule_outputs_pkey PRIMARY KEY (namespace, rule_id, name);
+
 ALTER TABLE ONLY output_sharing_rules
     ADD CONSTRAINT output_sharing_rules_pkey PRIMARY KEY (namespace, id);
 
@@ -2743,6 +2795,13 @@ CREATE INDEX durable_operations_created ON durable_operations USING btree (creat
 CREATE INDEX durable_operations_open ON durable_operations USING btree (created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
 
 CREATE INDEX durable_operations_open_kind ON durable_operations USING btree (kind, created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
+
+CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_attempt_ms) WHERE outcome = 'pending';
+
+CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
+    WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
 CREATE INDEX forge_account_links_principal ON forge_account_links USING btree (principal_id);
 
@@ -3097,6 +3156,9 @@ ALTER TABLE ONLY object_context_owners
 
 ALTER TABLE ONLY passkeys
     ADD CONSTRAINT passkeys_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY output_sharing_rule_outputs
+    ADD CONSTRAINT output_sharing_rule_outputs_rule_fkey FOREIGN KEY (namespace, rule_id) REFERENCES output_sharing_rules(namespace, id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY output_sharing_rules
     ADD CONSTRAINT output_sharing_rules_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);

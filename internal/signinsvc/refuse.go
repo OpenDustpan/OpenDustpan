@@ -53,7 +53,13 @@ const denyTimeout = 5 * time.Second
 // logged and counted, and never lets the sign-in through.
 func (s *Service) record(ctx context.Context, req *Request, r *refusal) {
 	subject := "sign-in:" + req.Provider.ID
-	if r.idpSubject != "" && req.Provider.ID != session.LocalProviderID {
+
+	// Defense in depth: no configuration takes a reserved provider ID, and the
+	// principal service refuses a reserved subject. The two checks stay so that
+	// a refused sign-in never names a principal of the server. They do not rely
+	// on the configuration, and neither relies on the other.
+	if r.idpSubject != "" && !session.ReservedProviderID(req.Provider.ID) &&
+		!errors.Is(r.cause, principal.ErrReservedSubject) {
 		subject = session.SubjectPrefix(req.Provider.ID) + r.idpSubject
 	}
 
@@ -289,7 +295,8 @@ func (s *Service) disableRefusal(ctx context.Context, req *Request, err error) e
 	}
 
 	return s.refuse(ctx, req, &refusal{
-		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject, cause: req.MethodErr,
+		reason: reason, answer: AnswerFailed, idpSubject: req.Assertion.Subject,
+		cause: errors.Join(req.MethodErr, err),
 	})
 }
 
