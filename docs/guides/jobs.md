@@ -377,7 +377,8 @@ The server answers in this order:
    change, also when other matches are in it. Read the log again and send only
    text that it holds.
    A caller with no `job:read-logs` on the unit gets the code `job.invalid`
-   and no positions, because the positions tell which texts the log holds.
+   and no positions, because the positions tell which texts the log holds. That
+   caller gets the same answer when the new text of the log is too large.
 7. An error 500 can leave a new version while the old version stays readable.
    The new version shows in `log`, and the old one shows under `earlier` with
    `redacted` as `false`. Send the same request again to finish the redaction.

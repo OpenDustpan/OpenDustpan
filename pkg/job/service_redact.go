@@ -219,15 +219,15 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 	return out, matches, nil
 }
 
-// withoutLogFacts returns err for a caller that may read the log of j. For
-// every other caller it takes the positions and the counts out of an
-// UnmatchedError. They tell which texts of the request the log holds, and a
-// request with one text that is surely not in the log changes nothing, so a
-// caller with unit:redact alone could test guesses again and again. The answer
-// without them is the same for each guess. An authorization that fails returns
-// its own error.
+// withoutLogFacts returns err, an error of substitute, for a caller that may
+// read the log of j. Every other caller gets one fixed text for each refusal
+// that depends on the text of the log: a match that is not there, with its
+// position, and a new text that is too large. Such a refusal changes nothing in
+// the log, so a caller with unit:redact alone could test guesses again and again
+// with a request that surely fails. An authorization that fails returns its own
+// error.
 func (s *service) withoutLogFacts(ctx context.Context, a Actor, j *Job, err error) error {
-	if _, ok := errors.AsType[*UnmatchedError](err); !ok {
+	if !errors.Is(err, ErrInvalid) {
 		return err
 	}
 
@@ -238,8 +238,8 @@ func (s *service) withoutLogFacts(ctx context.Context, a Actor, j *Job, err erro
 		return err
 	case errors.Is(denied, identity.ErrDenied):
 		return fmt.Errorf(
-			"%w: one or more substitutions match nothing in the log, and the log did not change; "+
-				"only a caller with %s gets their positions", ErrInvalid, ActionJobReadLogs,
+			"%w: one or more substitutions match nothing in the log or make it too large, and the log did not change; "+
+				"only a caller with %s gets the cause", ErrInvalid, ActionJobReadLogs,
 		)
 	default:
 		return fmt.Errorf("authorize %s: %w", ActionJobReadLogs, denied)

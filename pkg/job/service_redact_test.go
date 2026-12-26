@@ -373,44 +373,62 @@ func TestServiceActionsRedactRefusesAMatchThatIsNotThere(t *testing.T) {
 // TestServiceActionsRedactTellsNoGuessToACallerThatMayNotReadTheLog checks that
 // a caller with unit:redact and no job:read-logs gets the same refusal for a
 // guess that is in the log and for one that is not, next to a text that is
-// surely not in it. No refusal writes a version.
+// surely not in it. In a large log, a short guess that is there also makes the
+// new text too large. No refusal writes a version.
 func TestServiceActionsRedactTellsNoGuessToACallerThatMayNotReadTheLog(t *testing.T) {
 	t.Parallel()
 
-	refuse := func(t *testing.T, fail error, matches ...string) error {
-		t.Helper()
+	const absent = "not in the log"
 
-		arts := newSvcArtifacts("token=hunter2")
-		r := redactRig(t, arts)
-		r.seedLog(nil)
+	for name, tc := range map[string]struct{ log, right, wrong string }{
+		"a match that is not there": {log: "token=hunter2", right: "hunter2", wrong: "hunter3"},
+		"a new text that is too large": {
+			log:   strings.Repeat("x", job.MaxRedactLogBytes/len(job.RedactMarker)+1),
+			right: "x", wrong: "y",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		key := string(job.ActionJobReadLogs) + " " + r.unit.String()
-		delete(r.authz.allow, key)
-		r.authz.fail[key] = fail
+			right := refuseUnread(t, tc.log, nil, tc.right, absent)
+			wrong := refuseUnread(t, tc.log, nil, tc.wrong, absent)
 
-		_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", matches...))
-		if err == nil || arts.replaced != nil || len(arts.redacted) != 0 {
-			t.Fatalf("RedactLog = %v, replaced %q and redacted %v, want a refusal and no write",
-				err, arts.replaced, arts.redacted)
-		}
+			if !errors.Is(right, job.ErrInvalid) || right.Error() != wrong.Error() {
+				t.Errorf("a right guess = %q, a wrong guess = %q, want one ErrInvalid for both", right, wrong)
+			}
 
-		if _, ok := errors.AsType[*job.UnmatchedError](err); ok {
-			t.Errorf("RedactLog = %#v, want no positions and no counts", err)
-		}
+			if err := refuseUnread(t, tc.log, errNoRights, tc.right, absent); !errors.Is(err, errNoRights) {
+				t.Errorf("RedactLog with a failed authorization = %v, want its error", err)
+			}
+		})
+	}
+}
 
-		return err
+// refuseUnread sends a redaction of a log with the text log for a caller with no
+// job:read-logs, and returns the refusal. fail is the error of that
+// authorization, nil for a denial.
+func refuseUnread(t *testing.T, log string, fail error, matches ...string) error {
+	t.Helper()
+
+	arts := newSvcArtifacts(log)
+	r := redactRig(t, arts)
+	r.seedLog(nil)
+
+	key := string(job.ActionJobReadLogs) + " " + r.unit.String()
+	delete(r.authz.allow, key)
+	r.authz.fail[key] = fail
+
+	_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", matches...))
+	if err == nil || arts.replaced != nil || len(arts.redacted) != 0 {
+		t.Fatalf("RedactLog = %v, replaced %d bytes and redacted %v, want a refusal and no write",
+			err, len(arts.replaced), arts.redacted)
 	}
 
-	right := refuse(t, nil, "hunter2", "not in the log")
-
-	wrong := refuse(t, nil, "hunter3", "not in the log")
-	if !errors.Is(right, job.ErrInvalid) || right.Error() != wrong.Error() {
-		t.Errorf("a right guess = %q, a wrong guess = %q, want one ErrInvalid for both", right, wrong)
+	if _, ok := errors.AsType[*job.UnmatchedError](err); ok {
+		t.Errorf("RedactLog = %v, want no positions and no counts", err)
 	}
 
-	if err := refuse(t, errNoRights, "hunter2", "not in the log"); !errors.Is(err, errNoRights) {
-		t.Errorf("RedactLog with a failed authorization = %v, want its error", err)
-	}
+	return err
 }
 
 // TestServiceActionsRedactCountsAMatchInsideALongerOne checks that a match that
