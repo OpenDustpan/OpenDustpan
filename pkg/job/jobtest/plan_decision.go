@@ -20,7 +20,7 @@ import (
 // requires from each adapter.
 type planStore interface {
 	DecidePlan(ctx context.Context, expected *job.Job, d job.PlanDecision, fence namespace.Fence, e audit.Entry) error
-	HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error
+	HoldPlan(ctx context.Context, expected *job.Job, h job.PlanHolder, fence namespace.Fence, e audit.Entry) error
 }
 
 // planDecisionCases returns the cases of the decision of a stored plan.
@@ -45,6 +45,7 @@ func planDecisionCases() []suiteCase {
 		{"a claim ends an apply phase that no gate decided", testClaimEndsUndecided},
 		{"a new decision replaces one that decides nothing", testReplaceInvalidDecision},
 		{"the gates get a plan with a warn, open approvals or an error once", testReconcileHeldDecision},
+		{"a new cause of the wait gets one entry", testReconcileHoldNewCause},
 		{"the reconcile records the refusal when it cannot show the wait", testReconcileHoldFails},
 	}
 }
@@ -354,13 +355,17 @@ func testHoldPlan(t *testing.T, h Harness) {
 
 	x := planFixture(t, h)
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+	if err := x.store.HoldPlan(t.Context(), &x.q, job.PlanHolderNone, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("HoldPlan with a success entry = %v, want ErrInvalid", err)
 	}
 
 	x.e.Outcome = audit.OutcomeDenied
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, x.e); err != nil {
+	if err := x.store.HoldPlan(t.Context(), &x.q, "text of a caller", x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("unknown holder = %v, want ErrInvalid", err)
+	}
+
+	if err := x.store.HoldPlan(t.Context(), &x.q, job.PlanHolderNone, x.f.fence, x.e); err != nil {
 		t.Fatalf("HoldPlan = %v", err)
 	}
 
@@ -576,7 +581,7 @@ func checkAskedAgain(t *testing.T, h Harness, f fixture, id job.ID, result gate.
 	for _, at := range []struct {
 		ahead time.Duration
 		asks  bool
-	}{{planRetry - 2*time.Minute, false}, {planRetry, true}, {planRetry, true}, {-time.Hour, true}} {
+	}{{planRetry - 2*time.Minute, false}, {planRetry, true}, {planRetry, true}, {-48 * time.Hour, true}} {
 		if at.asks && result == gate.ResultError {
 			want++
 		}
@@ -586,6 +591,35 @@ func checkAskedAgain(t *testing.T, h Harness, f fixture, id job.ID, result gate.
 		}
 
 		checkHoldDenials(t, h, f, id, want)
+	}
+}
+
+// testReconcileHoldNewCause proves that a job that already waits shows a cause that
+// a new evaluation cannot remove, one time, and keeps it over a short fault.
+func testReconcileHoldNewCause(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	q := undecided(t, h, f)
+
+	for i, step := range []struct {
+		gates   planGates
+		holder  job.PlanHolder
+		entries int
+	}{
+		{gatesWith(gate.ResultError), job.PlanHolderNone, 1},
+		{gatesFail(job.ErrPlanStarter), job.PlanHolderStarter, 2},
+		{gatesFail(job.ErrPlanStarter), job.PlanHolderStarter, 2},
+		{gatesFail(job.ErrConflict), job.PlanHolderStarter, 2},
+		{gatesFail(job.ErrPlanCredential), job.PlanHolderCredential, 3},
+	} {
+		reconcilePlansAhead(t, h, step.gates, planRetry)
+		checkHoldDenials(t, h, f, q.ID, step.entries)
+
+		got, err := h.Jobs.Get(t.Context(), q.ID)
+		if err != nil || got.Wait != job.WaitPlanGates || got.WaitsFor != string(step.holder) {
+			t.Fatalf("step %d: wait %q for %q, %v; want the holder %q", i, got.Wait, got.WaitsFor, err, step.holder)
+		}
 	}
 }
 
@@ -657,7 +691,7 @@ func checkPlanWrites(t *testing.T, h Harness, x *planRig, want error) {
 	hold := x.e
 	hold.Outcome = audit.OutcomeDenied
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, hold); !errors.Is(err, want) {
+	if err := x.store.HoldPlan(t.Context(), &x.q, job.PlanHolderNone, x.f.fence, hold); !errors.Is(err, want) {
 		t.Fatalf("HoldPlan = %v, want %v", err, want)
 	}
 
@@ -820,7 +854,7 @@ type noHold struct {
 }
 
 // HoldPlan implements the plan decision store.
-func (noHold) HoldPlan(context.Context, *job.Job, namespace.Fence, audit.Entry) error {
+func (noHold) HoldPlan(context.Context, *job.Job, job.PlanHolder, namespace.Fence, audit.Entry) error {
 	return job.ErrUnitOutsideFence
 }
 

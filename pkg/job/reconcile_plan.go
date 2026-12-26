@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -52,10 +53,14 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 	}
 }
 
+// maxPlanRetryAhead is far more than the difference of the clocks of the store and
+// of the server, which must not cause an evaluation at each run.
+const maxPlanRetryAhead = 24 * time.Hour
+
 // askAgain reports whether the gates get the plan of j again: their last
 // evaluation ended in an error, and the time of the next one is there. A warn and
 // open approvals keep their first decision, because the facts of the plan stay. A
-// time too far ahead, for example of a restored row, does not hold the job.
+// time a day ahead, for example of a restored row, does not hold the job.
 func (run *reconcileRun) askAgain(j *Job) bool {
 	d := j.Phases[j.Current].Decision
 
@@ -65,7 +70,7 @@ func (run *reconcileRun) askAgain(j *Job) bool {
 
 	next, again := d.NextEvaluation()
 
-	return again && (!run.now.Before(next) || next.Sub(run.now) > 2*planRetryAfter)
+	return again && (!run.now.Before(next) || next.Sub(run.now) > maxPlanRetryAhead)
 }
 
 // askPlanGates asks the gates for the decision of the plan of j, stores it and
@@ -161,7 +166,8 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 		return nil
 	}
 
-	e := run.entry(j, identity.ActionJobReconcile, undecidedPlanReason(cause))
+	holder, why := undecidedPlan(cause)
+	e := run.entry(j, identity.ActionJobReconcile, why)
 	e.Outcome = audit.OutcomeDenied
 
 	store, ok := run.r.cfg.Store.(planDecisionStore)
@@ -171,7 +177,7 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 		return run.denyPlan(ctx, fence, &e)
 	}
 
-	err = store.HoldPlan(ctx, j, fence, e)
+	err = store.HoldPlan(ctx, j, holder, fence, e)
 	if err == nil {
 		run.res.Waiting++
 
@@ -189,18 +195,18 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 	return run.denyPlan(ctx, fence, &e)
 }
 
-// undecidedPlanReason returns the audit reason for the cause of a hold. Each text
-// is fixed, or holds the result and the record ID of a valid decision only.
-func undecidedPlanReason(cause error) string {
+// undecidedPlan returns the holder and the audit reason for the cause of a hold.
+// Each text is fixed, or holds the result and the record ID of a valid decision only.
+func undecidedPlan(cause error) (PlanHolder, string) {
 	switch {
 	case errors.Is(cause, ErrPlanHeld):
-		return cause.Error()
+		return PlanHolderNone, cause.Error()
 	case errors.Is(cause, ErrPlanStarter):
-		return "the gates did not get the stored plan: " + ErrPlanStarter.Error()
+		return PlanHolderStarter, "the gates did not get the stored plan: " + ErrPlanStarter.Error()
 	case errors.Is(cause, ErrPlanCredential):
-		return "the gates did not get the stored plan: " + ErrPlanCredential.Error()
+		return PlanHolderCredential, "the gates did not get the stored plan: " + ErrPlanCredential.Error()
 	default:
-		return "the gates did not decide the stored plan"
+		return PlanHolderNone, "the gates did not decide the stored plan"
 	}
 }
 
