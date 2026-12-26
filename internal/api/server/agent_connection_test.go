@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -947,5 +948,66 @@ func TestSecretServicePath_Refused(t *testing.T) {
 
 	if strings.Contains(fmt.Sprintf("%+v", last), "api-key") {
 		t.Fatalf("denial entry %+v holds a request value", last)
+	}
+}
+
+func TestHMACKey_NoRoute(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			checkHMACKeyRoute(t, method)
+		})
+	}
+}
+
+func checkHMACKeyRoute(t *testing.T, method string) {
+	t.Helper()
+	f := allowAgent(t)
+	wrapper, err := secret.NewBuiltinWrapper([]byte(installationKey))
+	if err != nil {
+		t.Fatal("wrapper")
+	}
+	now := func() time.Time { return time.Unix(1730000000, 0) }
+	sealer, err := secret.NewInstallationSecrets(secret.InstallationConfig{Keys: f.store, Wrapper: wrapper, Now: now})
+	if err != nil {
+		t.Fatal("installation secrets")
+	}
+	if err = agentsvc.EnsureHMACKey(t.Context(), f.store, sealer, now()); err != nil {
+		t.Fatal(err)
+	}
+	rec := serveAgent(t, f.handler, http.MethodGet, "/api/agent/secrets", "")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "{\"secrets\":[]}" {
+		t.Fatal("unexpected secret list")
+	}
+	before, err := f.store.ReadAgentHMACKey(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(f.audit.entries)
+	resp := serveAgent(t, f.handler, method, "/api/agent/secrets/"+agent.HMACKeyID, `{"value":"replacement"}`)
+	checkKeyDenial(t, f.audit.entries[n:], method, resp)
+	after, readErr := f.store.ReadAgentHMACKey(t.Context())
+	if readErr != nil || !bytes.Equal(before, after) {
+		t.Fatal("key changed through secret route")
+	}
+}
+
+func checkKeyDenial(t *testing.T, entries []audit.Entry, method string, resp *httptest.ResponseRecorder) {
+	t.Helper()
+	message := agentsvc.ErrInvalidRef.Error()
+	body := decodeErrorBody(t, resp)
+	if resp.Code != http.StatusBadRequest || body.Code != resp.Code || body.Message != message ||
+		body.ErrorCode != "agent-connection.secret-invalid" {
+		t.Fatal("unexpected response to key change")
+	}
+	if len(entries) != 1 {
+		t.Fatal("expected one denial")
+	}
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Namespace != audit.ServerScope || e.Action != "server:manage-agent" ||
+		e.Reason != message+" on "+method+" /api/agent/secrets/{ref}" ||
+		strings.Contains(fmt.Sprintf("%+v", e), "replacement") {
+		t.Fatal("wrong denial or disclosed input")
 	}
 }

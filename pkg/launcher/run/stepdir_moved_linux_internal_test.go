@@ -48,7 +48,7 @@ func movedCases() map[string]func(dir, to string) error {
 // directory, and the next step could read it.
 //
 // Removal test: remove the call of checkEmptyRoot or checkSameDir from
-// endStepDir.
+// removeStepDir.
 func TestEndStepDirRefusesAMovedDirectory(t *testing.T) {
 	t.Parallel()
 
