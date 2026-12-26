@@ -464,11 +464,13 @@ func (e *renameEnv) approveByService(t *testing.T, j *job.Job) error {
 	return err
 }
 
-// TestApproveOfARenamedStack proves, through the job service, that a person can approve
-// the job of a renamed stack, and that an access limit on its new name stops the
-// approval and keeps the job.
+// TestApproveOfARenamedStack proves, through the job service, that the approval of a
+// person dispatches the job of a renamed stack at once, and that an access limit on its
+// new name stops the approval and keeps the job. A runner gets the job with the stable
+// ID of the stack.
 //
-// Removal test: ask the engine with the object of the call in askLimits.
+// Removal test: ask the engine with the object of the call in askLimits, or compare the
+// name of the inventory entry in queuedMembership.
 func TestApproveOfARenamedStack(t *testing.T) {
 	t.Parallel()
 
@@ -485,7 +487,7 @@ func TestApproveOfARenamedStack(t *testing.T) {
 				e.reconcile(t)
 				e.rename(t)
 
-				want := job.StateQueued
+				want := job.StateDispatched
 
 				if limited != "" {
 					want = job.StateAwaitingApproval
@@ -501,8 +503,26 @@ func TestApproveOfARenamedStack(t *testing.T) {
 				}
 
 				e.wantJob(t, want)
+
+				if limited == "" {
+					e.wantClaimAfterApproval(t)
+				}
 			})
 		})
+	}
+}
+
+// wantClaimAfterApproval checks that the dispatched job shows no reason of the approval
+// wait that ended, and that a runner gets it with the stable ID of the renamed stack.
+func (e *renameEnv) wantClaimAfterApproval(t *testing.T) {
+	t.Helper()
+
+	if got := e.wantJob(t, job.StateDispatched); got.Reason != "" {
+		t.Fatalf("reason of the dispatched job = %q, want none", got.Reason)
+	}
+
+	if a := e.claim(t); a.Job.ID != artifactRouteJob || a.Job.Spec.Unit.UnitID() != renameID {
+		t.Fatalf("claim = job %s of unit %q, want the job of %q", a.Job.ID, a.Job.Spec.Unit.UnitID(), renameID)
 	}
 }
 
