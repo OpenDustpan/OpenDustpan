@@ -275,7 +275,7 @@ func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []proto
 			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step.Name, 0), protocol.StepEnd{
 				ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		})
 	}
