@@ -303,7 +303,7 @@ func (e *openerEnv) joinRunner(pool, name string) openerRunner {
 	}
 
 	resp, err := e.client.Send(e.t.Context(), &session.Request{
-		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("join of %s = %+v, %v; want 200", name, resp, err)
@@ -346,7 +346,7 @@ func (e *openerEnv) claimFor(rn openerRunner, jobID string) openerClaim {
 	resp, err := e.client.Signed(e.t.Context(), rn.key, rn.id, &session.Request{
 		Method: http.MethodPost, Path: protocol.PathPoll,
 		Body:   openerJSON(e.t, protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion}),
-		Header: nil,
+		Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("poll of %s = %+v, %v; want 200", rn.id, resp, err)
@@ -360,7 +360,7 @@ func (e *openerEnv) claimFor(rn openerRunner, jobID string) openerClaim {
 	path := strings.NewReplacer("{operation}", work.Operation).Replace(protocol.PathClaimHandoff)
 
 	resp, err = e.client.Signed(e.t.Context(), rn.key, rn.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		e.t.Fatalf("handoff of %s = %+v, %v; want 200", rn.id, resp, err)
@@ -514,7 +514,7 @@ func TestOpenerHostileCases(t *testing.T) {
 		path := strings.NewReplacer("{operation}", e.claim[0].operation).Replace(protocol.PathClaimProxyHandoff)
 
 		resp, err := e.client.Signed(t.Context(), e.noClaim.key, e.noClaim.id, &session.Request{
-			Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+			Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 		}, nil)
 		if err != nil {
 			t.Fatalf("proxy handoff of the runner with no claim: %v", err)
@@ -534,7 +534,7 @@ func (e *openerEnv) openerHandoffToken(t *testing.T, c openerClaim) string {
 	path := strings.NewReplacer("{operation}", c.operation).Replace(protocol.PathClaimProxyHandoff)
 
 	resp, err := e.client.Signed(t.Context(), c.runner.key, c.runner.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil || resp.Status != http.StatusOK {
 		t.Fatalf("proxy handoff = %+v, %v; want 200", resp, err)
@@ -573,7 +573,7 @@ func openerExchange(t *testing.T, e *openerEnv, bodyToken, proofToken string) *s
 
 	resp, err := e.client.Signed(t.Context(), priv, hex.EncodeToString(tok[:]), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathProxySession, Body: raw,
-		Header: map[string]string{"Content-Type": "application/json"},
+		Header: map[string]string{"Content-Type": "application/json"}, NewConn: false,
 	}, nil)
 	if err != nil {
 		t.Fatalf("exchange the proxy session: %v", err)
@@ -933,5 +933,90 @@ func TestOpenerReleasesAClaim(t *testing.T) {
 				t.Fatal("Release = nil, want an error for an operation that is not valid")
 			}
 		})
+	}
+}
+
+// quoteTransport is a transport that quotes a secret in the error of the call to
+// path, as a transport that cannot read an answer does.
+type quoteTransport struct {
+	next         session.Transport
+	path, secret string
+}
+
+func (q quoteTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if req.Path == q.path {
+		return nil, fmt.Errorf("%w: malformed answer %s to %s", errTransportDown, q.secret, req.Body)
+	}
+
+	resp, err := q.next.Do(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("send to the next transport: %w", err)
+	}
+
+	return resp, nil
+}
+
+// TestOpenErrorHoldsNoProxyToken checks an error of the transport that quotes the
+// request or an answer with a token that the client never read.
+func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
+	t.Parallel()
+
+	for name, path := range map[string]string{
+		"handoff": strings.Replace(protocol.PathClaimProxyHandoff, "{operation}", "op-1", 1),
+		"session": protocol.PathProxySession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			token, unknown := openerScriptedHandoff, "dph_"+rand.Text()
+			steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
+			c := openerClientWith(t, quoteTransport{
+				next: &openerScripted{t: t, steps: steps, i: 0}, path: path, secret: unknown,
+			})
+
+			_, err := c.Open(t.Context(), "op-1")
+			if err == nil || !errors.Is(err, session.ErrUnavailable) || !errors.Is(err, errTransportDown) {
+				t.Fatalf("Open = %v, want ErrUnavailable with its cause", err)
+			}
+
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), unknown) {
+				t.Fatalf("Open = %v, want no token", err)
+			}
+		})
+	}
+}
+
+// unsafeTextError is an error of a transport that breaks the rule of
+// session.SafeError: its safe text quotes the request.
+type unsafeTextError struct{ error }
+
+func (e unsafeTextError) SafeText() string { return e.Error() }
+
+// unsafeTransport is quoteTransport with errors of the type unsafeTextError.
+type unsafeTransport struct{ next quoteTransport }
+
+func (u unsafeTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := u.next.Do(ctx, req)
+	if err != nil {
+		return nil, unsafeTextError{err}
+	}
+
+	return resp, nil
+}
+
+// TestOpenChecksTheSafeTextForTheToken checks the opener alone: the safe text of
+// the transport holds the token that the opener sent.
+func TestOpenChecksTheSafeTextForTheToken(t *testing.T) {
+	t.Parallel()
+
+	token := openerScriptedHandoff
+	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
+	c := openerClientWith(t, unsafeTransport{quoteTransport{
+		next: &openerScripted{t: t, steps: steps, i: 0}, path: protocol.PathProxySession, secret: "",
+	}})
+
+	_, err := c.Open(t.Context(), "op-1")
+	if err == nil || strings.Contains(err.Error(), token) || !errors.Is(err, session.ErrUnavailable) {
+		t.Fatalf("Open = %v, want ErrUnavailable and no token", err)
 	}
 }

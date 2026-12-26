@@ -3,9 +3,9 @@ package dustpan
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -32,7 +32,7 @@ func TestNotifyDispatcherWiring(t *testing.T) {
 
 	// With a Reader and a sink store the server wires the dispatcher with
 	// the same senders as the test route.
-	path := filepath.Join(t.TempDir(), "dustpan.db")
+	path := sqlitetest.Path(t)
 	s, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)

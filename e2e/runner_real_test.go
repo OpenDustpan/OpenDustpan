@@ -94,8 +94,10 @@ func checkJoinLists(t *testing.T, env *e2e.Env) {
 
 	// A fresh key and name leave only the used token to block the join.
 	target := loopJoinTarget{env: env, rec: rec, poolID: pool}
+	audit := runnerAuditCounts(t, env)
 	resp, _ = target.send(t, token.Token, "another-runner")
 	checkJoinError(t, resp, http.StatusUnauthorized, protocol.ErrorTokenUsed, runner.ErrTokenUsed)
+	audit.checkJoinRefusal(t, env)
 	checkJoinDenials(t, env, joinDenial{subject: token.ID, reason: "token-used"}, mismatch)
 	checkJoinedRunners(t, env, joined)
 	if !maps.Equal(check(member), want) {

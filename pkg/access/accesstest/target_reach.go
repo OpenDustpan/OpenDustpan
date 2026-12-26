@@ -103,6 +103,30 @@ func testTargetReachDisabledChain(t *testing.T, s access.Store) {
 	}
 }
 
+// testTargetReachDisabledDataRole checks that a data role on the installation
+// protects a group that reaches the role only through a disabled principal.
+func testTargetReachDisabledDataRole(t *testing.T, s access.Store) {
+	t.Helper()
+
+	rs := reachStores(t, s)
+	server := identity.ServerObject()
+
+	mustCreatePerson(t, rs, "prn-member", "member")
+	mustCreateService(t, rs, "prn-writer", "svc-writer")
+
+	group := mustCreateMemberGroup(t, rs, "grp-writer", "grp-writer", "prn-member")
+	mustCreateGrant(t, rs, newGrant("grt-act", group, access.RoleTokenManager, identity.PrincipalObject("prn-writer")))
+	mustCreateGrant(t, rs, newGrant("grt-data", principalSubject("prn-writer"), access.RoleWriter, server))
+
+	if err := rs.DisablePrincipal(t.Context(), "prn-writer", entry()); err != nil {
+		t.Fatalf("disable prn-writer: %v", err)
+	}
+
+	if !protectedOf(t, reachConfig(rs), group.ID) {
+		t.Error("the group is not protected, want protected by the data role")
+	}
+}
+
 // testTargetReachDisabledBot checks that a target reach counts a disabled
 // service principal that an edge on a namespace reaches, and that the reach of
 // a caller does not.

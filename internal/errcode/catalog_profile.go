@@ -11,6 +11,8 @@ const (
 	ProfileLimit = "profile.limit"
 	// ProfileNotFound means that the profile does not exist.
 	ProfileNotFound = "profile.not-found"
+	// ProfileFlagChangeNeedsManage means that a change of a flag of the profile needs the manage action.
+	ProfileFlagChangeNeedsManage = "profile.flag-change-needs-manage"
 	// ProfileRoutingChangeNeedsOpen means that a change of the routing of the profile needs the open action.
 	ProfileRoutingChangeNeedsOpen = "profile.routing-change-needs-open"
 	// ProfileSchemaVersion means that the profile has a schema version that the server does not know.
@@ -44,6 +46,11 @@ func profileSpecs() []Spec {
 		{Code: ProfileInvalid, Meaning: "the profile is not valid", Args: nil},
 		{Code: ProfileLimit, Meaning: "the profile is over a limit", Args: nil},
 		{Code: ProfileNotFound, Meaning: "the profile does not exist", Args: nil},
+		{
+			Code:    ProfileFlagChangeNeedsManage,
+			Meaning: "a change of a flag of the profile needs the manage action",
+			Args:    nil,
+		},
 		{
 			Code:    ProfileRoutingChangeNeedsOpen,
 			Meaning: "a change of the routing of the profile needs the open action",

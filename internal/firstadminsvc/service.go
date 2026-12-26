@@ -17,10 +17,10 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/textmask"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/firstadmin"
@@ -568,13 +568,7 @@ func (e scrubbed) Unwrap() error { return e.cause }
 // the text of this error in an answer, and a driver error may echo a statement
 // with its arguments. This layer does not rely on that.
 func redact(text string, secrets []string) string {
-	for _, secret := range secrets {
-		if secret != "" {
-			text = strings.ReplaceAll(text, secret, "[redacted]")
-		}
-	}
-
-	return text
+	return textmask.Replace(text, "[redacted]", secrets)
 }
 
 // principalRuleOf returns the sentinel of the rule of CheckPrincipal that err
