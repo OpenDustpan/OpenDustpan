@@ -202,3 +202,36 @@ func TestRollbackRoutingDenialIsAudited(t *testing.T) {
 		t.Errorf("newest audit entry = %+v, want a denied entry", l.Entries)
 	}
 }
+
+// TestRollbackHidesAnImport rolls back to a revision that imports the profile
+// b, once while b exists and once after its deletion. A caller with no
+// profile:read gets the same answer both times. A writer, who can read the
+// document, sees that b is gone.
+func TestRollbackHidesAnImport(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	app := appWithThree(t, f, "app")
+
+	rollback := func(subject string) response {
+		return f.do(t, send(subject, http.MethodPost, app.path+"/rollback", `{"revision":2}`).
+			withHeader("If-Match", app.etag))
+	}
+
+	exists := rollback("writeonly")
+	wantCode(t, "rollback while b exists", exists, http.StatusForbidden)
+
+	b := f.do(t, send("admin", http.MethodGet, base+"/b", ""))
+	wantCode(t, "delete b", f.do(t, send("admin", http.MethodDelete, base+"/b", "").
+		withHeader("If-Match", b.header.Get("ETag"))), http.StatusNoContent)
+
+	gone := rollback("writeonly")
+	if gone.code != exists.code || gone.body != exists.body {
+		t.Errorf("rollback with b gone = %d %s, want the answer from before, %d %s",
+			gone.code, gone.body, exists.code, exists.body)
+	}
+
+	if got := rollback("writer"); got.code != http.StatusBadRequest || !strings.Contains(got.body, "no profile b exists") {
+		t.Errorf("rollback by a writer with b gone = %d %s, want 400 with the cause", got.code, got.body)
+	}
+}
