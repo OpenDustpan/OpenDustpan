@@ -422,6 +422,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				backupColCreatedAtMs,
 				backupColUpdatedAtMs,
 				"allow_forced_writes",
@@ -788,6 +789,7 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 			},
 		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 

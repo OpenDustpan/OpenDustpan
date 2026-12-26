@@ -36,6 +36,10 @@ var (
 	// ErrNotFound reports a trigger that does not exist in the namespace that
 	// a call names.
 	ErrNotFound = errors.New("trigger not found")
+	// ErrDeliveryLost reports a stale or missing delivery claim.
+	ErrDeliveryLost = errors.New("delivery claim is no longer live")
+	// ErrDeliveryExpired reports that the publication is too old for another try.
+	ErrDeliveryExpired = errors.New("delivery has expired")
 	// ErrCycle reports a follows trigger that closes a loop of units. The
 	// error is a *CycleError that holds the path.
 	ErrCycle = errors.New("trigger closes a loop of units")
@@ -104,6 +108,11 @@ func Kinds() []Kind {
 // Valid reports whether k is a kind of a trigger.
 func (k Kind) Valid() bool {
 	return slices.Contains(Kinds(), k)
+}
+
+// allowsBinding permits a saved selection. It does not authorize a start.
+func (k Kind) allowsBinding() bool {
+	return k == KindFollows || k == KindSchedule
 }
 
 // Frequency says when a schedule trigger starts. Exactly one of Preset and
@@ -188,8 +197,8 @@ type Trigger struct {
 	LastSaver string
 	// LastSaverID is the ID of the principal record of LastSaver.
 	LastSaverID string
-	// RunAsID is the stable ID of the service principal for an automatic follows plan. An empty ID permits no automatic
-	// start.
+	// RunAsID is the stable ID of the service principal selected for follows or schedule.
+	// The selection alone never authorizes an automatic start.
 	RunAsID string
 }
 
@@ -215,7 +224,7 @@ func (t Trigger) Validate() error {
 	}
 
 	if t.RunAsID != "" {
-		if _, err := identity.ParsePrincipalObject(t.RunAsID); err != nil || t.Kind != KindFollows {
+		if _, err := identity.ParsePrincipalObject(t.RunAsID); err != nil || !t.Kind.allowsBinding() {
 			return ErrRunAs
 		}
 	}

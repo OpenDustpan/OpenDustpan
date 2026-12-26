@@ -28,7 +28,10 @@ import (
 // registry API under /api/dustpan/v1/namespaces/{namespace}/registry. With a
 // public URL too, it serves the provider registry protocol of OpenTofu under
 // /v1/providers/ and the module registry protocol under /v1/modules/, and
-// advertises them as providers.v1 and modules.v1 in service discovery.
+// advertises them as providers.v1 and modules.v1 in service discovery. These
+// protocols need the session key ring and the store of WithIssuerStore, which
+// finds the namespace of an address that holds a namespace ID. Without one of
+// them the server does not start.
 // Without them the server serves no registry route.
 func WithRegistry(releases registry.Store, keys registry.KeyStore) Option {
 	return func(o *settings) {
@@ -213,6 +216,15 @@ func newRegistryProtocol(
 		return nil, fmt.Errorf("%w: %w", errRegistryNoSessionKeys, ErrMissingOption)
 	}
 
+	// Fail closed: without the store that finds a namespace by its ID, an
+	// address with an ID cannot be served, so the server does not start.
+	if cfg.issuerStore == nil {
+		return nil, fmt.Errorf(
+			"the registry needs the issuer store to find a namespace by its ID: %w",
+			ErrMissingOption,
+		)
+	}
+
 	port := "443"
 	if u.Scheme == "http" {
 		port = "80"
@@ -220,6 +232,7 @@ func newRegistryProtocol(
 
 	return &tfe.RegistryConfig{
 		Service:     regSvc,
+		Namespaces:  cfg.issuerStore,
 		Grants:      grants,
 		Host:        strings.ToLower(u.Host),
 		DefaultPort: port,

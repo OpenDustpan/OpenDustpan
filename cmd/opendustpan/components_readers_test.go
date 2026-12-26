@@ -120,10 +120,10 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make, and
-	// to the calls of the write-back cleanup, which the worker component runs.
+	// to the calls of the write-back jobs, which the worker component runs.
 	"gitHost": {
-		"newGitHostService": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "gitHostRules": "api",
+		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
+		"newUnitSettingsHandler": "api", "gitHostRules": "all",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
@@ -183,19 +183,20 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// subscription service of the api component and the dispatcher of the
 	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers":            "api",
-		"mountAPI":               "api",
-		"newSinksHandler":        "api",
-		"newNotifyDispatcher":    "worker",
-		"newNotifyWorker":        "worker",
-		"newSubscriptionService": "api",
-		"newProfileAPIs":         "api",
-		"removalAlertServiceOf":  "api",
-		"sinkSenders":            "api",
-		"lockWatchOf":            "worker",
-		"resolveFilterObjects":   "all",
-		"configureTokenWarnings": "worker",
-		"newProfilePurger":       "worker",
+		"allHandlers":                "api",
+		"mountAPI":                   "api",
+		"newSinksHandler":            "api",
+		"newNotifyDispatcher":        "worker",
+		"newNotifyWorker":            "worker",
+		"newSubscriptionService":     "api",
+		"newProfileAPIs":             "api",
+		"removalAlertServiceOf":      "api",
+		"sinkSenders":                "api",
+		"lockWatchOf":                "worker",
+		"resolveFilterObjects":       "all",
+		"configureTokenWarnings":     "worker",
+		"configureLastAdminWarnings": "worker",
+		"newProfilePurger":           "worker",
 	},
 }
 

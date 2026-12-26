@@ -498,7 +498,9 @@ func (s *RestoreService) restoreRegistryFiles(
 
 	r := registryRestore{store: store, visible: nil}
 	for _, nsID := range namespaces {
-		section := manifest.RegistryFiles[nsID]
+		// The backup holds no copy of a file of its damaged list: the restore
+		// leaves that live key as it is, and its answer names the file.
+		section := heldRegistryFiles(manifest, nsID)
 
 		files, readErr := s.readRegistryFiles(ctx, in, nsID, section)
 		if readErr != nil {
