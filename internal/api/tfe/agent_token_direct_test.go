@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -107,22 +108,37 @@ func signedInAt() time.Time {
 // session check would authenticate.
 type acceptingSessions struct{}
 
-func (acceptingSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (acceptingSessions) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{
 		Session: session.Session{
-			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: signedInAt(), EndedAt: time.Time{},
-			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
-			Generation: 1,
+			CreatedAt:    time.Time{},
+			LastSeenAt:   time.Time{},
+			AuthTime:     signedInAt(),
+			EndedAt:      time.Time{},
+			ID:           "ses-1",
+			PrincipalID:  "prn-1",
+			Provider:     "corp",
+			EndReason:    "",
+			SignInReason: "",
+			SourceIP:     "",
+			UserAgent:    "",
+			Generation:   1,
 		},
 		Owner: session.Owner{
 			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "prn-1", Subject: "corp:alice", DisplayName: "Alice",
 			Kind: principal.KindPerson, BreakGlass: false,
 		},
-		Digest:     session.Digest{},
-		Policy:     session.DefaultPolicy(),
-		Accounts:   session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
-		Generation: 1,
+		Digest:          session.Digest{},
+		Policy:          session.DefaultPolicy(),
+		Accounts:        session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
+		RequestRecorded: false, Generation: 1,
 	}, nil
+}
+
+func (s acceptingSessions) AuthenticateSignOut(
+	ctx context.Context, k session.Secret, e audit.Entry,
+) (session.Match, error) {
+	return s.Authenticate(ctx, k, e)
 }
 
 // TestAgentTokenRouteTakesNoSessionCookie sends the agent token request with a

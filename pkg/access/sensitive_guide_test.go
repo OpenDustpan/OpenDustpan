@@ -54,3 +54,49 @@ func TestGuideListsEachSensitiveAction(t *testing.T) {
 		}
 	}
 }
+
+// TestDocsNameEachReadOnlyDataAction proves that the guide names the data actions of the roles viewer and auditor,
+// which do
+// not protect a group. The conformance suite proves that the protected check
+// uses the same actions.
+func TestDocsNameEachReadOnlyDataAction(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(guidePath)
+	if err != nil {
+		t.Fatalf("read the guide: %v", err)
+	}
+
+	_, list, found := strings.Cut(string(raw), "These data actions on the installation do not protect a group:\n")
+	if !found {
+		t.Fatal("the guide has no list of the data actions that do not protect a group")
+	}
+
+	list, _, _ = strings.Cut(strings.TrimPrefix(list, "\n"), "\n\n")
+
+	names := regexp.MustCompile("`([a-z-]+:[a-z-]+)`").FindAllStringSubmatch(list, -1)
+
+	listed := make([]identity.Action, 0, len(names))
+	for _, m := range names {
+		listed = append(listed, identity.Action(m[1]))
+	}
+
+	viewer, okViewer := access.BuiltInRole(access.RoleViewer)
+	auditor, okAuditor := access.BuiltInRole(access.RoleAuditor)
+
+	if !okViewer || !okAuditor {
+		t.Fatalf("built-in roles viewer %t and auditor %t, want both", okViewer, okAuditor)
+	}
+
+	var want []identity.Action
+
+	for _, action := range access.Actions(access.FamilyData) {
+		if viewer.Has(action) || auditor.Has(action) {
+			want = append(want, action)
+		}
+	}
+
+	if !slices.Equal(listed, want) {
+		t.Errorf("the guide lists %v, want %v in the same order", listed, want)
+	}
+}
