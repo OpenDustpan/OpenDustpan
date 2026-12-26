@@ -62,7 +62,7 @@ func (g *Gate) Open(w http.ResponseWriter, r *http.Request, subject string, n in
 		return nil, refusal(err)
 	}
 
-	b := newBody(w, r, hold, n)
+	b := newBody(w, r, hold, n, g.Max())
 	b.now = g.now
 	r.Body = b
 
@@ -90,13 +90,13 @@ func (l *Lease) Charge(n int64) error {
 
 // Cover makes the reservation of the body at least n bytes, for a server that uses
 // more memory for the body than its size. It adds nothing to a body whose arrived bytes
-// already reserve n. It returns ErrFull or ErrOwnerFull and changes nothing when the
-// bytes do not fit. Only the goroutine that reads the body calls it.
+// already reserve n. It returns ErrFull, ErrOwnerFull or ErrNeverFits and changes
+// nothing when the bytes do not fit. Only the goroutine that reads the body calls it.
 func (l *Lease) Cover(n int64) error {
 	l.body.used = max(l.body.used, n)
 
 	if err := l.body.fit(); err != nil {
-		return refusal(err)
+		return l.body.refusalOf(err)
 	}
 
 	return nil
@@ -148,7 +148,7 @@ func (l *Lease) FinishIn(d time.Duration) {
 	}
 }
 
-// Refusal returns ErrSlow, ErrFull or ErrOwnerFull when a read of the body ended
-// with it, else nil. A caller that gets the error of a store asks here, because the
+// Refusal returns ErrSlow, ErrFull, ErrOwnerFull or ErrNeverFits when a read of the
+// body ended with it, else nil. A caller that gets the error of a store asks here, because the
 // store may not wrap the error of the reader.
 func (l *Lease) Refusal() error { return l.body.refused() }

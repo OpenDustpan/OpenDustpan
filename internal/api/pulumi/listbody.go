@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 const (
@@ -200,6 +201,8 @@ func (h *Handler) refuseBody(
 	switch {
 	case errors.Is(err, errBodyTooLong):
 		h.writeTooLarge(w, r, limit)
+	case errors.Is(err, bodygate.ErrNeverFits), errors.Is(busy, bodygate.ErrNeverFits):
+		h.writeError(r.Context(), w, fmt.Errorf("%w: %w", stack.ErrTooLarge, bodygate.ErrNeverFits))
 	case errors.Is(err, bodygate.ErrFull):
 		h.writeBusy(w, r, bodygate.ErrFull)
 	case errors.Is(err, bodygate.ErrOwnerFull):

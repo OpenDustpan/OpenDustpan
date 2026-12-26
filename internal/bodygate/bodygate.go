@@ -51,12 +51,16 @@ const gzipExpansion = 8
 // ownerParts is the part of the gate that one owner gets: one half.
 const ownerParts = 2
 
-// Errors of a request that gets no reservation. Both end when other requests end.
+// Errors of a request that gets no reservation. The first two end when other requests
+// end.
 var (
 	// ErrFull reports that the free part of the gate is not enough.
 	ErrFull = errors.New("server is busy")
 	// ErrOwnerFull reports that the caller holds its part of the gate.
 	ErrOwnerFull = errors.New("you have too many large requests at the same time")
+	// ErrNeverFits reports a body that needs more than the whole gate. Another try
+	// cannot succeed.
+	ErrNeverFits = errors.New("the body needs more memory than --max-body-bytes-in-flight allows")
 )
 
 // Gate bounds concurrent large bodies by bytes in flight. A large body

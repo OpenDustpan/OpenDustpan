@@ -410,3 +410,35 @@ func TestWriterThatHidesTheDeadline(t *testing.T) {
 		t.Errorf("write = %d, %v, want no byte and ErrNotSupported", n, err)
 	}
 }
+
+// TestBodyThatNeverFits proves that a body gets its own error when the server needs more
+// memory for it than the whole gate has. A retry cannot help then.
+func TestBodyThatNeverFits(t *testing.T) {
+	t.Parallel()
+
+	c := slow(1000, 5)
+	lease, body := openBody(t, bodygate.NewWithClock(4000, c.now), c, "", 4000)
+
+	if err := lease.Charge(2500); err != nil {
+		t.Fatal(err)
+	}
+
+	chunk := make([]byte, 1000)
+
+	if _, err := body.Read(chunk); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := body.Read(chunk); !errors.Is(err, bodygate.ErrNeverFits) ||
+		!errors.Is(lease.Refusal(), bodygate.ErrNeverFits) {
+		t.Errorf("read = %v, refusal %v, want ErrNeverFits", err, lease.Refusal())
+	}
+
+	if err := lease.Cover(1501); !errors.Is(err, bodygate.ErrNeverFits) {
+		t.Errorf("cover = %v, want ErrNeverFits", err)
+	}
+
+	if err := lease.Discard(1 << 20); err != nil || c.count != 0 {
+		t.Errorf("discard = %v with %d chunks left, want none", err, c.count)
+	}
+}

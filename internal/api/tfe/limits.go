@@ -1,10 +1,13 @@
 package tfe
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // hold reserves the bytes of one large body for the caller owner. It answers 503
@@ -22,8 +25,9 @@ func (h *Handler) hold(w http.ResponseWriter, r *http.Request, owner string, n i
 }
 
 // refuseLate answers 503 for a body that arrived too slowly, or that found no memory
-// for its next bytes, and reports whether it answered. A caller asks it
-// before it answers with the error of the service.
+// for its next bytes, and reports whether it answered. A body that can never fit gets 413,
+// because another try cannot succeed. A caller asks it before it answers with the error
+// of the service.
 func (h *Handler) refuseLate(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) bool {
 	err := lease.Refusal()
 	if err == nil {
@@ -32,6 +36,12 @@ func (h *Handler) refuseLate(w http.ResponseWriter, r *http.Request, lease *body
 
 	if discardErr := lease.Discard(h.maxState); discardErr != nil {
 		h.logger.DebugContext(r.Context(), "the rest of a refused body did not arrive")
+	}
+
+	if errors.Is(err, bodygate.ErrNeverFits) {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: %w", workspace.ErrBudgetTooSmall, err))
+
+		return true
 	}
 
 	h.writeBusy(w, r, err)

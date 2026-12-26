@@ -27,6 +27,8 @@ type body struct {
 	hold             *share.Hold
 	part, most, cost int64
 	arrived, used    int64
+	// capacity is the size of the whole gate.
+	capacity int64
 
 	// waited is the time in Read since the last ProgressBytes, and fresh is the
 	// bytes since then.
@@ -52,7 +54,7 @@ type body struct {
 	refusal error
 }
 
-func newBody(w http.ResponseWriter, r *http.Request, hold *share.Hold, n int64) *body {
+func newBody(w http.ResponseWriter, r *http.Request, hold *share.Hold, n, capacity int64) *body {
 	cost := int64(1)
 	if strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip") {
 		cost = gzipExpansion
@@ -66,17 +68,18 @@ func newBody(w http.ResponseWriter, r *http.Request, hold *share.Hold, n int64) 
 		most:    n,
 		cost:    cost,
 		arrived: 0, used: 0,
-		waited:  0,
-		fresh:   0,
-		total:   0,
-		finish:  time.Time{},
-		err:     nil,
-		mu:      sync.Mutex{},
-		conn:    http.NewResponseController(w),
-		served:  served(r),
-		armed:   false,
-		closed:  false,
-		refusal: nil,
+		capacity: capacity,
+		waited:   0,
+		fresh:    0,
+		total:    0,
+		finish:   time.Time{},
+		err:      nil,
+		mu:       sync.Mutex{},
+		conn:     http.NewResponseController(w),
+		served:   served(r),
+		armed:    false,
+		closed:   false,
+		refusal:  nil,
 	}
 }
 
@@ -113,7 +116,7 @@ func (b *body) Read(p []byte) (int, error) {
 
 	// The rest of a refused body goes away at once and needs no memory.
 	if fitErr := b.fit(); fitErr != nil && !errors.Is(fitErr, share.ErrReleased) {
-		return 0, b.fail(refusal(fitErr))
+		return 0, b.fail(b.refusalOf(fitErr))
 	}
 
 	if err != nil {
@@ -157,12 +160,7 @@ func (b *body) count(n int, d time.Duration) {
 // fit makes the hold of the body the larger of two sizes: what arrived, at most what
 // the request asked for at the start, and what the server uses for it.
 func (b *body) fit() error {
-	want := b.most
-	if b.arrived < b.most/b.cost {
-		want = b.arrived * b.cost
-	}
-
-	want = max(want, b.used)
+	want := b.want()
 	if want <= b.part {
 		return nil
 	}
@@ -174,6 +172,25 @@ func (b *body) fit() error {
 	b.part = want
 
 	return nil
+}
+
+// want returns the bytes that the body needs now.
+func (b *body) want() int64 {
+	size := b.most
+	if b.arrived < b.most/b.cost {
+		size = b.arrived * b.cost
+	}
+
+	return max(size, b.used)
+}
+
+// refusalOf turns the error of fit into the one that the client gets.
+func (b *body) refusalOf(err error) error {
+	if b.hold.Size()-b.part+b.want() > b.capacity {
+		return ErrNeverFits
+	}
+
+	return refusal(err)
 }
 
 // served reports whether a real server handles r. A test can call a handler with no
@@ -247,9 +264,14 @@ func (b *body) shut() {
 
 // resume lets a read go on after a refusal of the memory. The body itself is good.
 func (b *body) resume() {
-	if errors.Is(b.err, ErrFull) || errors.Is(b.err, ErrOwnerFull) {
+	if noMemory(b.err) {
 		b.err = nil
 	}
+}
+
+// noMemory reports whether err refuses a body that is good in itself.
+func noMemory(err error) bool {
+	return errors.Is(err, ErrFull) || errors.Is(err, ErrOwnerFull) || errors.Is(err, ErrNeverFits)
 }
 
 func (b *body) refused() error {
@@ -262,7 +284,7 @@ func (b *body) refused() error {
 func (b *body) fail(err error) error {
 	b.err = err
 
-	if errors.Is(err, ErrSlow) || errors.Is(err, ErrFull) || errors.Is(err, ErrOwnerFull) {
+	if errors.Is(err, ErrSlow) || noMemory(err) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 

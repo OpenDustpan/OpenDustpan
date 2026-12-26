@@ -116,7 +116,8 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 }
 
 // refuseLate answers 503 for a body that arrived too slowly, or that found no memory
-// after it lost its reservation, and reports whether it answered.
+// for its next bytes, and reports whether it answered. A body that can never fit gets
+// 413, because another try cannot succeed.
 func (h *Handler) refuseLate(ctx context.Context, w http.ResponseWriter, lease *bodygate.Lease) bool {
 	err := lease.Refusal()
 	if err == nil {
@@ -125,6 +126,12 @@ func (h *Handler) refuseLate(ctx context.Context, w http.ResponseWriter, lease *
 
 	if discardErr := lease.Discard(h.ws.MaxStateBytes()); discardErr != nil {
 		h.logger.DebugContext(ctx, "the rest of a refused body did not arrive")
+	}
+
+	if errors.Is(err, bodygate.ErrNeverFits) {
+		h.writeError(ctx, w, fmt.Errorf("%w: %w", workspace.ErrBudgetTooSmall, err))
+
+		return true
 	}
 
 	h.writeBusy(w, err)
@@ -502,7 +509,7 @@ func readCharged(r io.Reader, lease *bodygate.Lease) ([]byte, error) {
 		if n > 0 {
 			if !lease.Grow(int64(n)) {
 				if lease.Held()+int64(n) > lease.Capacity() {
-					return nil, fmt.Errorf("%w: the state of the write needs more than %d bytes of the body budget",
+					return nil, fmt.Errorf("%w: the state of the write needs more than %d bytes: raise --max-body-bytes-in-flight",
 						workspace.ErrBudgetTooSmall, lease.Capacity())
 				}
 
