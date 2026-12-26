@@ -362,6 +362,15 @@ type DurableStep struct {
 	DoneAtMs    int64
 }
 
+type ExternalPrincipal struct {
+	PrincipalID          string
+	Username             string
+	ClassificationRuleID string
+	ClassifiedAtMs       int64
+	ClassifiedBy         string
+	OwnerID              string
+}
+
 type FirstAdministrator struct {
 	ID          int64
 	PrincipalID string
@@ -1538,6 +1547,17 @@ type SelfServiceBlueprintVersion struct {
 	PublishedBy   string
 	PublishedAtMs int64
 	Retired       int64
+}
+
+type ServiceClassificationRule struct {
+	ID                 string
+	Glob               string
+	ExistingPrincipals string
+	OwnerID            string
+	CreatedBy          string
+	CreatedAtMs        int64
+	UpdatedAtMs        int64
+	Revision           int64
 }
 
 type Session struct {

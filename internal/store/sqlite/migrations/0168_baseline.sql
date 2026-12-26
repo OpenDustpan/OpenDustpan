@@ -1607,6 +1607,23 @@ CREATE TABLE self_service_blueprint_versions (
     FOREIGN KEY (namespace_id, name) REFERENCES self_service_blueprints (namespace_id, name)
 ) STRICT;
 
+-- The check of the ID and of the revision lets the server name and delete a rule
+-- whose other values it cannot read.
+CREATE TABLE service_classification_rules (
+    id                  TEXT    NOT NULL PRIMARY KEY CHECK (
+        length(CAST(id AS BLOB)) BETWEEN 5 AND 64 AND length(CAST(id AS BLOB)) = length(id)
+        AND id GLOB 'scr-?*'
+        AND id NOT GLOB '*[^A-Za-z0-9_.-]*'
+    ),
+    glob                TEXT    NOT NULL,
+    existing_principals TEXT    NOT NULL CHECK (existing_principals IN ('refuse', 'skip')),
+    owner_id            TEXT    NOT NULL,
+    created_by          TEXT    NOT NULL,
+    created_at_ms       INTEGER NOT NULL,
+    updated_at_ms       INTEGER NOT NULL,
+    revision            INTEGER NOT NULL CHECK (revision >= 1)
+) STRICT;
+
 CREATE TABLE quota_keys (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     blueprint     TEXT    NOT NULL,
@@ -2026,6 +2043,20 @@ CREATE TABLE used_tickets (
 ) STRICT;
 
 CREATE INDEX used_tickets_until ON used_tickets (until_ms);
+
+-- The last username of an account of a sign-in provider, the classification and
+-- the owner. The values are not columns of principals: a lookup of a principal
+-- by its ID runs for each request, and a wide row makes the planner of the other
+-- dialect leave the primary key. A row with no rule belongs to a person.
+CREATE TABLE external_principals (
+    principal_id           TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    username               TEXT    NOT NULL CHECK (username <> ''),
+    classification_rule_id TEXT    NOT NULL,
+    classified_at_ms       INTEGER NOT NULL,
+    classified_by          TEXT    NOT NULL,
+    owner_id               TEXT    NOT NULL,
+    CHECK ((classification_rule_id = '') = (classified_at_ms = 0) AND (classification_rule_id = '') = (classified_by = ''))
+) STRICT;
 
 -- The marker "first administrator made": the one fact that closes the route of
 -- the one-time code for good. It holds stable IDs only, never names. The IDs
