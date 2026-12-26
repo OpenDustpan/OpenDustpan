@@ -189,7 +189,7 @@ func TestForwardModeRefusesHostileInput(t *testing.T) {
 
 // TestForwardModeRefusesHostilePorts is the denial test of the vsock port.
 //
-// Guards under test: the number check and the two limits in newVsockForwarder, the
+// Guards under test: the number check in newVsockForwarder, the limits in vsockPortAllowed, the
 // loopback check for a vsock forwarder, and the rule of one target in ParseForwardFlags.
 func TestForwardModeRefusesHostilePorts(t *testing.T) {
 	t.Parallel()
@@ -200,6 +200,8 @@ func TestForwardModeRefusesHostilePorts(t *testing.T) {
 		"zero":                 {"--listen", listen, "--vsock-port", "0"},
 		"a privileged port":    {"--listen", listen, "--vsock-port", "1023"},
 		"any port":             {"--listen", listen, "--vsock-port", "4294967295"},
+		"the first reserved":   {"--listen", listen, "--vsock-port", "1073741824"},
+		"the last reserved":    {"--listen", listen, "--vsock-port", "2147483647"},
 		"above 32 bits":        {"--listen", listen, "--vsock-port", "4294968320"},
 		"negative":             {"--listen", listen, "--vsock-port", "-1024"},
 		"a plus sign":          {"--listen", listen, "--vsock-port", "+1024"},
@@ -219,7 +221,7 @@ func TestForwardModeRefusesHostilePorts(t *testing.T) {
 		}
 	}
 
-	for _, port := range []string{"1024", "4294967294"} {
+	for _, port := range []string{"1024", "1073741823", "2147483648", "4294967294"} {
 		if _, err := newVsockForwarder(listen, port, newLogger(io.Discard, run.NewLogMask())); err != nil {
 			t.Errorf("port %s = %v, want a forwarder", port, err)
 		}
