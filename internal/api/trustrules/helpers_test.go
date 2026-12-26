@@ -337,8 +337,7 @@ func withTestSession(h http.Handler) http.Handler {
 		}
 
 		if v := r.Header.Get(sessionHeader); v == "1" || v == "old" {
-			ctx := sessionauth.WithSession(r.Context())
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "local"})
+			ctx := sessionauth.WithSession(r.Context(), sessionauth.SignIn{At: at, Provider: "local"})
 			r = r.WithContext(ctx)
 		}
 

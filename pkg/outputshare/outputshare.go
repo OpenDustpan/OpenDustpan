@@ -151,7 +151,7 @@ func (r AttachmentRef) Validate() error {
 		return fmt.Errorf("%w: the profile ID of the attachment reference", ErrInvalid)
 	}
 
-	if !validRefPart(r.Block, MaxBlockBytes, "._") {
+	if !validRefPart(r.Block, MaxBlockBytes, "._"+upperLetters) {
 		return fmt.Errorf("%w: the block name of the attachment reference", ErrInvalid)
 	}
 
@@ -168,6 +168,9 @@ func (r AttachmentRef) Validate() error {
 func ValidStableID(s string) bool {
 	return validRefPart(s, MaxIDBytes, "_")
 }
+
+// upperLetters are the uppercase letters. A block name can have them, and an ID cannot.
+const upperLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 // validRefPart reports whether s has 1 to limit bytes from a-z, 0-9, "-" and
 // the bytes of extra.

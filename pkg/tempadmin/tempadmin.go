@@ -52,6 +52,11 @@ var (
 // end together.
 const Lifetime = 24 * time.Hour
 
+// LastAdministratorWarning is the time before the expiry of a temporary
+// administrator in which the server warns that no other site administrator
+// exists.
+const LastAdministratorWarning = 30 * time.Minute
+
 // maxIDLength bounds the principal ID of a record, in bytes.
 const maxIDLength = 64
 
@@ -248,6 +253,19 @@ type Store interface {
 	// the open of the review writes its own, and the mark only records
 	// that the open happened.
 	MarkTempAdminReviewOpened(ctx context.Context, principalID string, at time.Time) error
+}
+
+// LastAdministratorReader finds the temporary administrators whose expiry
+// leaves the installation with no site administrator.
+type LastAdministratorReader interface {
+	// ListLastSiteAdministratorExpiries returns the records that did not end
+	// and whose expiry is after now and at or before until, when the person is
+	// a site administrator now and no other person is one after the expiry. It
+	// orders them by expiry and then by principal ID. Another person does not
+	// count when the person is disabled or deleted, is itself a temporary
+	// administrator that ends by then, or holds the role by a grant that ends
+	// by then. The answer is one consistent read.
+	ListLastSiteAdministratorExpiries(ctx context.Context, now, until time.Time) ([]TempAdmin, error)
 }
 
 // Reader reads temporary administrator records. Store implements it. The
