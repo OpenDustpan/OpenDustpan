@@ -322,7 +322,9 @@ write-back that made its commit and waits for its state version stays open too.
 
 The state and the reason of an ended job describe the job when the backup was
 made. A job that waited in the backup can have run after the backup, and the
-restored data does not show it.
+restored data does not show it. The field `restored` of each job that had not
+ended in the backup names the restore, its time and the state of the job in the
+backup.
 
 - A job with the state `canceled` had changed nothing when the backup was made.
 - A job that was running in the backup has the state `failed`. If its change had

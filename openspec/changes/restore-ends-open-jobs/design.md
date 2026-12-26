@@ -51,7 +51,7 @@ A job document gets one optional field. `at` is a time in RFC 3339 and UTC.
 "restored": {"restore": "rst-…", "at": "2026-12-23T01:02:03Z", "stateInBackup": "running"}
 ```
 
-`restoreID` is absent for a swap that no restore operation started.
+`restore` is absent for a swap that no restore operation started.
 
 ```go
 // EndedSession returns ErrNotFound for an unknown session and for a session
