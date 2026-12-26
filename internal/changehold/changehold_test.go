@@ -115,6 +115,9 @@ func TestValidate(t *testing.T) {
 
 	damaged := map[string]func(h *changehold.Hold){
 		"no unit":                    func(h *changehold.Hold) { h.UnitID = "" },
+		"a dot in the unit ID":       func(h *changehold.Hold) { h.UnitID = "ws.1" },
+		"a newline in the unit ID":   func(h *changehold.Hold) { h.UnitID = "ws\n1" },
+		"a unit ID that is too long": func(h *changehold.Hold) { h.UnitID = strings.Repeat("a", 129) },
 		"no job":                     func(h *changehold.Hold) { h.Job = "" },
 		"no operation":               func(h *changehold.Hold) { h.Operation = "" },
 		"unknown cause":              func(h *changehold.Hold) { h.Cause = "other" },

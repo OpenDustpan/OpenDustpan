@@ -233,6 +233,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -1014,20 +1015,12 @@ func knownHeldUnits(units []string) bool {
 	}
 
 	for _, id := range units {
-		if id == "" || len(id) > maxHeldUnitIDBytes || strings.ContainsFunc(id, notInUnitID) {
+		if !changehold.KnownUnitID(id) {
 			return false
 		}
 	}
 
 	return true
-}
-
-// maxHeldUnitIDBytes bounds the stable ID of a held unit.
-const maxHeldUnitIDBytes = 128
-
-// notInUnitID reports whether r is outside of the characters of a stable ID.
-func notInUnitID(r rune) bool {
-	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
 }
 
 // MaxRestoreEvents bounds the audit events of one restore.

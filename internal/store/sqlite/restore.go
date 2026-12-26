@@ -535,9 +535,9 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 }
 
 // applyStagedFence fences the staged namespaces, writes the bookkeeping row,
-// resets the runtime rows, copies the control tables and applies the journaled
-// revocations again, and merges the change holds, in one transaction. It
-// returns the count of the update leases that it expired and the held units.
+// resets the runtime rows, copies the control tables, takes away the access
+// that ended before the swap and merges the change holds, in one transaction.
+// It returns what it changed.
 func applyStagedFence(
 	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
 	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,

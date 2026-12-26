@@ -42,7 +42,7 @@ type heldHarness struct {
 	RecorderHarness
 
 	// AddHold stores an open hold of another job on the unit unitID.
-	AddHold func(t *testing.T, unitID string)
+	AddHold func(t *testing.T, unitID, jobID string)
 }
 
 // holdCase is one way in which a phase ends.
@@ -99,7 +99,7 @@ func RunChangeHolds(
 // returns stores on an empty database, and a function that stores an open hold
 // of another job on a unit.
 func RunHeldUnit(
-	t *testing.T, newStores func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID string)),
+	t *testing.T, newStores func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID, jobID string)),
 ) {
 	t.Helper()
 
@@ -116,7 +116,7 @@ func RunHeldUnit(
 
 		h := newHarness(t)
 		f := setUp(t, h.Harness)
-		h.AddHold(t, f.unit.UnitID())
+		h.AddHold(t, f.unit.UnitID(), "job-lost")
 
 		waiting := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
 
@@ -134,12 +134,26 @@ func RunHeldUnit(
 		testExpiryDuringCancelHolds(t, newHarness(t))
 	})
 
+	t.Run("a step does not begin on a hold of its phase that opened", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		f := setUp(t, h.Harness)
+		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+		a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+		h.AddHold(t, f.unit.UnitID(), string(j.ID))
+
+		if err := h.Recorder.BeginStep(t.Context(), a.Claim, "apply"); !errors.Is(err, job.ErrConflict) {
+			t.Fatalf("BeginStep = %v, want ErrConflict", err)
+		}
+	})
+
 	t.Run("a plan goes on", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t)
 		f := setUp(t, h.Harness)
-		h.AddHold(t, f.unit.UnitID())
+		h.AddHold(t, f.unit.UnitID(), "job-lost")
 
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
 		claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
@@ -151,7 +165,7 @@ func RunHeldUnit(
 		h := newHarness(t)
 		f := setUp(t, h.Harness)
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
-		h.AddHold(t, f.unit.UnitID())
+		h.AddHold(t, f.unit.UnitID(), "job-lost")
 
 		_, err := h.Claimer.Claim(t.Context(), request(runnerOne, time.Minute, runnerKind(&j)))
 		if !errors.Is(err, durable.ErrNoWork) {

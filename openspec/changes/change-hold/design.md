@@ -76,6 +76,14 @@ entry, as for an enforced gate. It changed nothing, and the reason of the job na
 A move to another collection keeps the unit ID and the hold, so it goes on. A plan, a preview and each
 read go on. A drift check has only a plan phase: it goes on, and it never ends a hold.
 
+An OpenTofu plan takes the state lock. So a lock with a job token passes when the stored job runs, is of this
+workspace and is in a phase that changes nothing. The request does not say the phase. Such a lock writes no
+state: the declare and the finalize refuse it while a hold of another job stands. The server cannot tell the
+lock of a person's plan from the lock of an apply. It refuses that lock, and the person plans with
+`-lock=false`.
+
+A write with no lock always counts as a write of no job, because a job token cannot make one.
+
 One table test has a row for each path and for both stores. The table has
 also the paths that go on, with the value "allowed". A second test reads `stategate.CheckedPaths` and
 `stategate.UncheckedPaths`, and fails for a path that the table does not name. The start of a Pulumi update

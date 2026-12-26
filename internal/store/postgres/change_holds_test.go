@@ -40,15 +40,16 @@ func TestChangeHoldStopsTheJobs(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string)) {
+	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string, string)) {
 		t.Helper()
 
 		r := newRecorderHarness(t, base)
 
-		return r.h, func(t *testing.T, unitID string) {
+		return r.h, func(t *testing.T, unitID, jobID string) {
 			t.Helper()
 
-			if _, err := postgres.Pool(r.store).Exec(t.Context(), storetest.OpenHoldStatement(unitID)); err != nil {
+			if _, err := postgres.Pool(r.store).
+				Exec(t.Context(), storetest.OpenHoldOfJobStatement(unitID, jobID)); err != nil {
 				t.Fatalf("add a change hold: %v", err)
 			}
 		}
@@ -69,7 +70,7 @@ func TestChangeHoldStopsEachWritePath(t *testing.T) {
 		s, raw := openJobTokenStore(t, base)
 
 		return storetest.ChangeHoldWorld{
-			Workspaces: s, Updates: s, Claims: s,
+			Workspaces: s, Updates: s, Claims: s, EmptyBytes: "''",
 			Exec: func(t *testing.T, statement string) {
 				t.Helper()
 

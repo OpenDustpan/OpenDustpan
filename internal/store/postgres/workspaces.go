@@ -1133,7 +1133,11 @@ func checkFinalizeHolder(
 	ctx context.Context, q *db.Queries, row codec.StateVersionRow, wrow db.Workspace,
 ) error {
 	if !row.UnlockedWrite {
-		return checkFinalizeLock(wrow, row.LockID, row.Holder)
+		if err := checkFinalizeLock(wrow, row.LockID, row.Holder); err != nil {
+			return err
+		}
+
+		return refuseStateOfPlan(ctx, q, wrow)
 	}
 
 	if wrow.LockHolder != "" && wrow.LockHolder != row.Holder {
@@ -1380,6 +1384,10 @@ func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.State
 		}
 	}
 
+	if err := refuseStateOfPlan(ctx, q, wrow); err != nil {
+		return err
+	}
+
 	// A forced write needs the override only into a unit that has state (ADR 44,
 	// decision 4).
 	if sv.Force && sv.RestoredFrom == "" && wrow.CurrentStateVersionID != "" {
@@ -1399,6 +1407,7 @@ func checkUnlockedWrite(ctx context.Context, q *db.Queries, wrow db.Workspace) e
 
 	ref := workspace.Ref{Namespace: namespace.Name(wrow.Namespace), Name: workspace.Name(wrow.Name)}
 
+	// A job token cannot write with no lock, so no job is the holder here.
 	err := refuseUnderHold(ctx, q, changehold.Write{Job: "", NewClaim: false}, holdUnitOfWorkspace(ref, wrow.ID),
 		workspace.ErrLocked)
 	if err != nil {

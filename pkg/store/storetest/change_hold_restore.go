@@ -85,20 +85,73 @@ func RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (ChangeHoldRe
 		checkMergedHolds(t, dst)
 	})
 
-	t.Run("a damaged hold makes the backup corrupt", func(t *testing.T) {
+	t.Run("a hold of a stack gets the namespace of the restored stack", func(t *testing.T) {
 		t.Parallel()
 
 		src, dst := newPair(t)
-		unitID := seedRestoreUnit(t, src)
-		src.Exec(t, restoreHoldRow(unitID, "job-1", "3, 'no-such-code', NULL, '', '', ''"))
-
-		files, sum, descs := PortableFiles(t, src.Store)
-
-		_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
-		if !errors.Is(err, backup.ErrCorrupt) {
-			t.Fatalf("stage a damaged hold = %v, want backup.ErrCorrupt", err)
-		}
+		testHoldOfRestoredStack(t, src, dst)
 	})
+
+	for name, row := range map[string]func(unitID string) string{
+		"an unknown code": func(unitID string) string {
+			return restoreHoldRow(unitID, "job-1", "3, 'no-such-code', NULL, '', '', ''")
+		},
+		"a unit ID of an unknown form": func(string) string {
+			return restoreHoldRow("ws.1", "job-1", holdIsOpen)
+		},
+	} {
+		t.Run("a damaged hold makes the backup corrupt/"+name, func(t *testing.T) {
+			t.Parallel()
+
+			src, dst := newPair(t)
+			src.Exec(t, row(seedRestoreUnit(t, src)))
+
+			files, sum, descs := PortableFiles(t, src.Store)
+
+			_, err := dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+			if !errors.Is(err, backup.ErrCorrupt) {
+				t.Fatalf("stage a damaged hold = %v, want backup.ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// testHoldOfRestoredStack proves that a hold of the installation on a stack that
+// the backup has too gets the ID of the restored namespace.
+func testHoldOfRestoredStack(t *testing.T, src, dst ChangeHoldRestoreWorld) {
+	t.Helper()
+
+	fence, err := src.Domain.CreateNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	unit, err := src.Domain.CreateUnit(t.Context(), fence, "pulumi", "network/prod")
+	if err != nil {
+		t.Fatalf("create unit: %v", err)
+	}
+
+	files, sum, descs := PortableFiles(t, src.Store)
+	dst.Exec(t, restoreHoldRow(unit.UnitID(), "job-1", holdIsOpen))
+
+	_, err = dst.Store.StagePortable(t.Context(), PortableOpener(files), sum, descs, StageAs(t, dst.Store))
+	if err != nil {
+		t.Fatalf("stage the portable backup: %v", err)
+	}
+
+	if applyErr := dst.Store.ApplyStaging(t.Context()); applyErr != nil {
+		t.Fatalf("apply the staged backup: %v", applyErr)
+	}
+
+	ns, err := dst.Workspaces.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get the restored namespace: %v", err)
+	}
+
+	want := []StoredHold{{Job: "job-1", NamespaceID: ns.ID.String(), OpenCode: "lease-ended", EndKind: ""}}
+	if got := dst.Holds(t); !slices.Equal(got, want) {
+		t.Fatalf("holds after the restore = %+v, want %+v", got, want)
+	}
 }
 
 // seedRestoreUnit makes the namespace and the workspace of the suite in w, and
@@ -189,7 +242,7 @@ func checkMergedHolds(t *testing.T, dst ChangeHoldRestoreWorld) {
 	}
 
 	w := ChangeHoldWorld{
-		Workspaces: dst.Workspaces, Updates: nil, Claims: nil, Exec: dst.Exec, CountHolds: nil,
+		Workspaces: dst.Workspaces, Updates: nil, Claims: nil, Exec: dst.Exec, EmptyBytes: "", CountHolds: nil,
 	}
 	if err := saveWithLock(t, w, ns, ws, "lock-new"); !errors.Is(err, changehold.ErrHeld) {
 		t.Fatalf("lock after the restore = %v, want changehold.ErrHeld", err)

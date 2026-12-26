@@ -586,9 +586,20 @@ DELETE FROM change_holds WHERE unit_id = ?;
 -- the write paths ask this first and read the clock and the rows only for a hold.
 SELECT EXISTS (SELECT 1 FROM change_holds WHERE unit_id = ? AND ended_at_ms IS NULL);
 
--- name: InsertChangeHold :exec
+-- name: HoldRefusesStateOfPlan :one
+-- Reports whether a hold of another job stands on a unit while the job of the
+-- request is in a phase that changes nothing. Such a job can hold the state lock
+-- for its plan, and it writes no state under that lock.
+SELECT EXISTS (
+    SELECT 1 FROM change_holds AS h
+    JOIN jobs AS j ON j.id = sqlc.arg(job_id) AND j.unit_id = h.unit_id AND j.id <> h.job_id
+    WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL AND j.current_changes = 0
+);
+
+-- name: InsertChangeHold :execrows
 -- Stores the hold of one phase. The first row stays: a second step of the phase
--- adds nothing, and a later claim cannot replace the claim that began it.
+-- under the same claim keeps it. A row that ended, that opened or that is of
+-- another claim gives no row, so the step cannot begin without a hold.
 INSERT INTO change_holds (
     unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms
 )
@@ -597,7 +608,17 @@ VALUES (
     (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)),
     sqlc.arg(tool), sqlc.arg(operation_id), sqlc.arg(claim_token), sqlc.arg(started_at_ms)
 )
-ON CONFLICT (unit_id, cause, job_id, phase) DO NOTHING;
+ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET claim_token = excluded.claim_token
+WHERE change_holds.claim_token = excluded.claim_token AND change_holds.operation_id = excluded.operation_id
+  AND change_holds.opened_at_ms IS NULL AND change_holds.ended_at_ms IS NULL;
+
+-- name: JobPlansUnit :one
+-- Reports whether a job of a unit does not end yet and is in a phase that
+-- changes nothing.
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = sqlc.arg(job_id) AND unit_id = sqlc.arg(unit_id) AND current_changes = 0 AND state = 'running'
+);
 
 -- name: ListStandingChangeHolds :many
 -- The holds of one unit that did not end, with the live claim that the

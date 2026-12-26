@@ -89,8 +89,18 @@ The server SHALL refuse each new state lock, each new apply claim, each state wr
 
 #### Scenario: Read and plan
 
-- **WHEN** a caller reads the state or runs a plan or a preview on a held unit
+- **WHEN** a caller reads the state, a job runs a plan or a preview, or a person runs `pulumi preview` or `tofu plan -lock=false` on a held unit
 - **THEN** the call works as before
+
+#### Scenario: State lock of a plan job
+
+- **WHEN** a job in a phase that changes nothing asks for the state lock of its held workspace
+- **THEN** the job gets the lock, and the server refuses each state write under that lock
+
+#### Scenario: State lock of a person's plan
+
+- **WHEN** a person runs `tofu plan` with the state lock on a held workspace
+- **THEN** the server refuses the lock with the text of the hold
 
 #### Scenario: Renamed unit
 

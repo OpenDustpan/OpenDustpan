@@ -14460,6 +14460,29 @@ func (q *Queries) HighestUpdateVersion(ctx context.Context, stackID string) (int
 	return column_1, err
 }
 
+const holdRefusesStateOfPlan = `-- name: HoldRefusesStateOfPlan :one
+SELECT EXISTS (
+    SELECT 1 FROM change_holds AS h
+    JOIN jobs AS j ON j.id = ?1 AND j.unit_id = h.unit_id AND j.id <> h.job_id
+    WHERE h.unit_id = ?2 AND h.ended_at_ms IS NULL AND j.current_changes = 0
+)
+`
+
+type HoldRefusesStateOfPlanParams struct {
+	JobID  string
+	UnitID string
+}
+
+// Reports whether a hold of another job stands on a unit while the job of the
+// request is in a phase that changes nothing. Such a job can hold the state lock
+// for its plan, and it writes no state under that lock.
+func (q *Queries) HoldRefusesStateOfPlan(ctx context.Context, arg HoldRefusesStateOfPlanParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, holdRefusesStateOfPlan, arg.JobID, arg.UnitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertAgentEgressAllowlistHost = `-- name: InsertAgentEgressAllowlistHost :exec
 INSERT INTO agent_egress_allowlist_hosts (id, host)
 VALUES (?, ?)
@@ -14764,7 +14787,7 @@ func (q *Queries) InsertBreakGlassReview(ctx context.Context, arg InsertBreakGla
 	return result.RowsAffected()
 }
 
-const insertChangeHold = `-- name: InsertChangeHold :exec
+const insertChangeHold = `-- name: InsertChangeHold :execrows
 INSERT INTO change_holds (
     unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms
 )
@@ -14773,7 +14796,9 @@ VALUES (
     (SELECT n.id FROM namespaces AS n WHERE n.name = ?5),
     ?6, ?7, ?8, ?9
 )
-ON CONFLICT (unit_id, cause, job_id, phase) DO NOTHING
+ON CONFLICT (unit_id, cause, job_id, phase) DO UPDATE SET claim_token = excluded.claim_token
+WHERE change_holds.claim_token = excluded.claim_token AND change_holds.operation_id = excluded.operation_id
+  AND change_holds.opened_at_ms IS NULL AND change_holds.ended_at_ms IS NULL
 `
 
 type InsertChangeHoldParams struct {
@@ -14789,9 +14814,10 @@ type InsertChangeHoldParams struct {
 }
 
 // Stores the hold of one phase. The first row stays: a second step of the phase
-// adds nothing, and a later claim cannot replace the claim that began it.
-func (q *Queries) InsertChangeHold(ctx context.Context, arg InsertChangeHoldParams) error {
-	_, err := q.db.ExecContext(ctx, insertChangeHold,
+// under the same claim keeps it. A row that ended, that opened or that is of
+// another claim gives no row, so the step cannot begin without a hold.
+func (q *Queries) InsertChangeHold(ctx context.Context, arg InsertChangeHoldParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertChangeHold,
 		arg.UnitID,
 		arg.Cause,
 		arg.JobID,
@@ -14802,7 +14828,10 @@ func (q *Queries) InsertChangeHold(ctx context.Context, arg InsertChangeHoldPara
 		arg.ClaimToken,
 		arg.StartedAtMs,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertChangeOrder = `-- name: InsertChangeOrder :exec
@@ -17861,6 +17890,27 @@ type IsSourceSnapshotInUseParams struct {
 // before the row of the job exists, so the time of the link counts too.
 func (q *Queries) IsSourceSnapshotInUse(ctx context.Context, arg IsSourceSnapshotInUseParams) (bool, error) {
 	row := q.db.QueryRowContext(ctx, isSourceSnapshotInUse, arg.SnapshotID, arg.BeforeMs)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const jobPlansUnit = `-- name: JobPlansUnit :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs
+    WHERE id = ?1 AND unit_id = ?2 AND current_changes = 0 AND state = 'running'
+)
+`
+
+type JobPlansUnitParams struct {
+	JobID  string
+	UnitID string
+}
+
+// Reports whether a job of a unit does not end yet and is in a phase that
+// changes nothing.
+func (q *Queries) JobPlansUnit(ctx context.Context, arg JobPlansUnitParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, jobPlansUnit, arg.JobID, arg.UnitID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

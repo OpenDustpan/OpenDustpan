@@ -20,6 +20,8 @@
 ## 2. Release and report
 
 - [ ] 2.0 SECURITY. Write a version with a new lineage at a release when no state lock exists, and refuse the release while another holder has a lock or a live claim. Check: both cases on both stores, an old state file after the release, and an old state lock of another holder, which the force-unlock with a reason removes while the hold stays.
+- [ ] 2.0a SECURITY. Let the release end the hold of a deleted unit, and a row that the server cannot decode. Check: hold, delete, release and undelete on both stores, and the release of a row with an unknown code.
+- [ ] 2.0b Show the held units of a restore in its report and in its API answer, as for the changed runners. Check: a restore with a held unit lists it.
 - [ ] 2.1 SECURITY. Add the release route, the service and the CLI command. Check: a hostile table for each layer, and a denied audit entry for each refusal.
 - [ ] 2.2 SECURITY. Refuse the force-unlock without a reason and the cancel of a Pulumi update on a held unit. Check: the real CLIs show the command of the release.
 - [ ] 2.3 Add the fields of the job document and the unit document, the wait reason and the notification. Check: each opening gives one event and one audit entry.

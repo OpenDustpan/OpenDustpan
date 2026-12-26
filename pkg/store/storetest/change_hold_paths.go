@@ -23,6 +23,8 @@ type ChangeHoldWorld struct {
 	// Exec runs one SQL statement with no arguments, with no check of a port.
 	// The statements are the same on every dialect.
 	Exec func(t *testing.T, statement string)
+	// EmptyBytes is the SQL literal of an empty byte string.
+	EmptyBytes string
 	// CountHolds returns the number of stored holds, the ended ones included.
 	CountHolds func(t *testing.T) int
 }
@@ -51,6 +53,8 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 		testPurgeRemovesHolds(t, newWorld(t))
 	})
 
+	testHoldOfJobs(t, newWorld)
+
 	for _, p := range append(workspaceHoldPaths(), stackHoldPaths()...) {
 		for _, h := range holdStates() {
 			t.Run(p.name+"/"+h.name, func(t *testing.T) {
@@ -58,7 +62,7 @@ func RunChangeHoldPaths(t *testing.T, newWorld ChangeHoldFactory) {
 
 				w := newWorld(t)
 				unitID, write := p.prepare(t, w)
-				w.Exec(t, fmt.Sprintf(h.row, unitID))
+				w.Exec(t, fmt.Sprintf(h.row, unitID, lostJob))
 
 				want := h.want
 				if p.goesOn {
@@ -92,7 +96,16 @@ func holdStates() []holdState {
 // OpenHoldStatement returns the statement that stores an open hold of another job
 // on the unit unitID. The ID comes from a test and never from a request.
 func OpenHoldStatement(unitID string) string {
-	return fmt.Sprintf(holdRow("1", "'lease-ended'", "NULL", "'', '', ''"), unitID)
+	return OpenHoldOfJobStatement(unitID, lostJob)
+}
+
+// lostJob is the job of the holds of the suite.
+const lostJob = "job-lost"
+
+// OpenHoldOfJobStatement returns the statement that stores an open hold of the
+// first phase of the job jobID on the unit unitID.
+func OpenHoldOfJobStatement(unitID, jobID string) string {
+	return fmt.Sprintf(holdRow("1", "'lease-ended'", "NULL", "'', '', ''"), unitID, jobID)
 }
 
 // testPurgeRemovesHolds proves that a purge removes the holds of its own unit
@@ -117,11 +130,12 @@ func testPurgeRemovesHolds(t *testing.T, w ChangeHoldWorld) {
 	}
 }
 
-// holdRow returns the statement that stores a hold, with one verb for the unit.
+// holdRow returns the statement that stores a hold, with one verb for the unit
+// and one for the job.
 func holdRow(openedAt, openCode, endedAt, end string) string {
 	return "INSERT INTO change_holds (unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, " +
 		"started_at_ms, opened_at_ms, open_code, ended_at_ms, end_kind, ended_by, end_reason) VALUES " +
-		"('%s', 'end-not-confirmed', 'job-lost', 1, 'ns-1', 'tool', 'op-lost', 1, 1, " +
+		"('%s', 'end-not-confirmed', '%s', 0, 'ns-1', 'tool', 'op-lost', 1, 1, " +
 		openedAt + ", " + openCode + ", " + endedAt + ", " + end + ")"
 }
 

@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -24,12 +25,18 @@ func (t *jobTx) InsertHold(ctx context.Context, ns namespace.Name, tool string, 
 		return err
 	}
 
-	err := t.q.InsertChangeHold(ctx, db.InsertChangeHoldParams{
+	n, err := t.q.InsertChangeHold(ctx, db.InsertChangeHoldParams{
 		UnitID: h.UnitID, Cause: string(h.Cause), JobID: h.Job, Phase: int64(h.Phase), Namespace: ns.String(),
 		Tool: tool, OperationID: h.Operation, ClaimToken: h.Token, StartedAtMs: codec.Millis(h.StartedAt),
 	})
 	if err != nil {
 		return fmt.Errorf("insert change hold: %w", err)
+	}
+
+	// Defense in depth: the fence of the claim refuses a phase that ended. This
+	// check does not rely on it: no change starts when its hold does not stand.
+	if n != 1 {
+		return fmt.Errorf("%w: the hold of the phase opened or ended", job.ErrConflict)
 	}
 
 	return nil
@@ -185,6 +192,15 @@ func refuseNewLockUnderHold(ctx context.Context, q *db.Queries, w workspace.Work
 		return nil
 	}
 
+	plans, err := planLockUnderHold(ctx, q, w)
+	if err != nil {
+		return err
+	}
+
+	if plans {
+		return nil
+	}
+
 	held := refuseUnderHold(ctx, q, changehold.Write{Job: w.Lock.JobID, NewClaim: false},
 		holdUnitOfWorkspace(w.Ref, w.ID.String()), workspace.ErrLocked)
 	if held == nil {
@@ -202,6 +218,49 @@ func refuseNewLockUnderHold(ctx context.Context, q *db.Queries, w workspace.Work
 	}
 
 	return held
+}
+
+// planLockUnderHold reports whether the lock of w is of a job that plans now. A
+// plan takes the state lock and changes nothing, so it goes on while a hold
+// stands. The phase comes from the stored job and never from the request.
+func planLockUnderHold(ctx context.Context, q *db.Queries, w workspace.Workspace) (bool, error) {
+	if w.Lock.JobID == "" {
+		return false, nil
+	}
+
+	plans, err := q.JobPlansUnit(ctx, db.JobPlansUnitParams{JobID: w.Lock.JobID, UnitID: w.ID.String()})
+	if err != nil {
+		return false, fmt.Errorf("read the phase of the job of the lock: %w", err)
+	}
+
+	return plans, nil
+}
+
+// refuseStateOfPlan refuses a state write under the lock of a job that plans,
+// while a hold of another job stands on the workspace wrow.
+//
+// Defense in depth: the service refuses each state write of a phase that did not
+// pass the apply decision. This check does not rely on it, because a hold lets
+// the lock of a plan through.
+func refuseStateOfPlan(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
+	if wrow.LockJobID == "" {
+		return nil
+	}
+
+	refuses, err := q.HoldRefusesStateOfPlan(ctx, db.HoldRefusesStateOfPlanParams{
+		JobID: wrow.LockJobID, UnitID: wrow.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("read the phase of the job of the lock: %w", err)
+	}
+
+	if !refuses {
+		return nil
+	}
+
+	ref := workspace.Ref{Namespace: namespace.Name(wrow.Namespace), Name: workspace.Name(wrow.Name)}
+
+	return refuseAnyUnderHold(ctx, q, holdUnitOfWorkspace(ref, wrow.ID), workspace.ErrLocked)
 }
 
 // refuseAnyUnderHold is refuseUnderHold for a write that no job makes: a delete,

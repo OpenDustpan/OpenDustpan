@@ -15,6 +15,7 @@ package changehold
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -119,6 +120,8 @@ func (h *Hold) Validate() error {
 	switch {
 	case h.UnitID == "" || h.Job == "" || h.Operation == "":
 		return fmt.Errorf("%w: the unit, the job or the operation is missing", ErrInvalid)
+	case !KnownUnitID(h.UnitID):
+		return fmt.Errorf("%w: the unit ID has an unknown form", ErrInvalid)
 	case h.Cause != CauseEndNotConfirmed:
 		return fmt.Errorf("%w: unknown cause", ErrInvalid)
 	case h.Phase < 0 || h.Token < 1 || h.StartedAt.IsZero():
@@ -128,6 +131,20 @@ func (h *Hold) Validate() error {
 	default:
 		return h.validateEnd()
 	}
+}
+
+// maxUnitIDBytes bounds the stable ID of a held unit.
+const maxUnitIDBytes = 128
+
+// KnownUnitID reports whether id has the form of the stable ID of a unit: not
+// empty, at most 128 bytes, and only ASCII letters, digits, "-" and "_".
+func KnownUnitID(id string) bool {
+	return id != "" && len(id) <= maxUnitIDBytes && !strings.ContainsFunc(id, notInUnitID)
+}
+
+// notInUnitID reports whether r is outside of the characters of a stable ID.
+func notInUnitID(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
 }
 
 // Lease is the claim that the durable operation of a hold has now. The zero
