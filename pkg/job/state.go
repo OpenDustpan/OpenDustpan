@@ -122,6 +122,8 @@ func (h WaitHold) Validate() error {
 	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitApprovalDefaults:
 	case WaitNone:
 		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
+	case WaitGitHostBudget:
+		return fmt.Errorf("%w: only a dispatched job waits for the calls to the Git host", ErrInvalid)
 	default:
 		return fmt.Errorf("%w: unknown wait reason", ErrInvalid)
 	}
