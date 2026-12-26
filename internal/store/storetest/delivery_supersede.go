@@ -38,7 +38,8 @@ const (
 
 func previousDeliveries() [][]any {
 	// The first row has a live claim and an outage. The second keeps
-	// malformed trigger fields and a later wall time after a clock rollback.
+	// malformed trigger fields, a starter that no pending row can have and a
+	// later wall time after a clock rollback.
 	return [][]any{
 		{
 			supersedeNamespace, "a", supersedeSource, priorVersion, priorTarget, priorActor,
@@ -46,7 +47,7 @@ func previousDeliveries() [][]any {
 		},
 		{
 			supersedeNamespace, "", supersedeSource, priorVersion, "", "bad actor",
-			deliveryPending, "", "", 0, "", "", "", 600, 0, 0, 600, "", 0, 0,
+			deliveryPending, "", "", 0, "", "worker", "", 600, 0, 0, 600, "", 0, 0,
 		},
 	}
 }

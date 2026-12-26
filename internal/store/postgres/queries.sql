@@ -6354,7 +6354,11 @@ ON CONFLICT (unit_id) DO UPDATE SET version_id = excluded.version_id,
     final_at_ms = CASE WHEN sqlc.arg(final)::boolean THEN excluded.final_at_ms ELSE unit_state.final_at_ms END;
 
 -- name: SupersedeFollowsDeliveries :execrows
--- Run after the final workspace write in the same fenced transaction.
+-- Run right after the write of the final version to unit_state, in the same
+-- fenced transaction, and before the statements that close waiting jobs. So the
+-- delivery rows are locked before the job rows. ended_at_ms is the final_at_ms
+-- that unit_state holds now. Zero rows can also mean that the publication does
+-- not match.
 -- Defense in depth: match that publication, not just the caller's source ID.
 -- Version IDs establish identity, even when the clock moved backwards.
 -- Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
