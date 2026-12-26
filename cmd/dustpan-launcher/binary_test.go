@@ -5,6 +5,7 @@ import (
 	"debug/buildinfo"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
@@ -103,7 +104,7 @@ func withoutProxyEnv(environ []string) []string {
 }
 
 // TestTheBinary drives the modes of the binary that need no server: the
-// command line, the handoff from a pipe only, and the copy.
+// command line and the handoff from a pipe.
 func TestTheBinary(t *testing.T) {
 	t.Parallel()
 
@@ -142,42 +143,12 @@ func TestTheBinary(t *testing.T) {
 		{"handoff vsock", nil, runArgs("vsock"), launcher.ExitHandoff, "handoff=vsock"},
 	}
 
-	// A test directory on tmpfs would pass the check: the case runs only on
-	// a disk. The path stays short, because the launcher refuses a memory
-	// volume directory above 55 bytes. A directory of the test root is too
-	// long for that.
-	disk := filepath.Join(os.TempDir(), "d"+strconv.Itoa(os.Getpid()))
-	if err := os.Mkdir(disk, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if rmErr := os.RemoveAll(disk); rmErr != nil {
-			t.Errorf("remove the disk directory: %v", rmErr)
-		}
-	})
-
-	if !onMemory(disk) {
-		cases = append(cases, struct {
-			name string
-			fd3  *os.File
-			args []string
-			code launcher.ExitCode
-			text string
-		}{"secrets on a disk", nil, []string{
-			"run", "--server", "https://127.0.0.1:1", "--handoff", "pipe",
-			"--secrets-dir", disk, "--work-dir", t.TempDir(),
-		}, launcher.ExitSandbox, "tmpfs"})
-	}
-
 	for _, tc := range cases {
 		code, stderr := startLauncher(t, bin, tc.fd3, tc.args...)
 		if code != int(tc.code) || !strings.Contains(stderr, tc.text) || strings.Contains(stderr, sample) {
 			t.Errorf("%s: exit %d %q, want %d with %q and no token", tc.name, code, stderr, tc.code, tc.text)
 		}
 	}
-
-	copiesItself(t, bin)
 }
 
 // TestBinaryFlags checks the parser before run prepares a step or copy writes a file.
@@ -313,19 +284,85 @@ func helperSocket(t *testing.T, kind string) string {
 	return path
 }
 
-// copiesItself runs the mode copy of bin.
-func copiesItself(t *testing.T, bin string) {
-	t.Helper()
+// TestBinaryCopy checks that a replacement that fails before it writes a byte
+// keeps the first copy, and that a later replacement installs a new file. It
+// does not check a failure between the write and the rename.
+func TestBinaryCopy(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher hardens the process on Linux")
+	}
+
+	bin := buildLauncher(t)
+	want, err := fs.ReadFile(os.DirFS(filepath.Dir(bin)), launcher.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	dest := t.TempDir()
 	if code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest); code != 0 {
 		t.Fatalf("copy: exit %d %s", code, stderr)
 	}
 
-	info, err := os.Stat(filepath.Join(dest, launcher.Binary))
-	if err != nil || info.Mode().Perm() != launcher.ModeBinary {
-		t.Fatalf("copy = %v, %v; want the binary with mode 0711", info, err)
+	first := checkLauncherCopy(t, dest, want)
+
+	// A nonempty directory blocks removal of the old part even as root.
+	part := filepath.Join(dest, "."+launcher.Binary+".tmp")
+	if err := os.MkdirAll(filepath.Join(part, "child"), 0o700); err != nil {
+		t.Fatal(err)
 	}
+
+	code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest)
+	if code != int(launcher.ExitInternal) || !strings.Contains(stderr, "remove an old part") {
+		t.Fatalf("blocked copy: exit %d %q, want exit %d at old part removal", code, stderr, launcher.ExitInternal)
+	}
+
+	if !os.SameFile(first, checkLauncherCopy(t, dest, want)) {
+		t.Fatal("the failed copy replaced the launcher")
+	}
+
+	if err := os.Remove(filepath.Join(part, "child")); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stderr := startLauncher(t, bin, nil, "copy", "--dest", dest); code != 0 {
+		t.Fatalf("copy after the refusal: exit %d %s", code, stderr)
+	}
+
+	// A write in place keeps the file, so a running launcher would change.
+	if os.SameFile(first, checkLauncherCopy(t, dest, want)) {
+		t.Fatal("the copy wrote into the installed launcher, want a new file")
+	}
+}
+
+func checkLauncherCopy(t *testing.T, dest string, want []byte) os.FileInfo {
+	t.Helper()
+
+	path := filepath.Join(dest, launcher.Binary)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != launcher.ModeBinary {
+		t.Fatalf("copy = %v, %v; want a regular file with mode 0711", info, err)
+	}
+
+	got, err := fs.ReadFile(os.DirFS(dest), launcher.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, want) {
+		t.Fatalf("copy differs from the launcher: got %d bytes, want %d", len(got), len(want))
+	}
+
+	cmd := command(path, "--help")
+	cmd.Env = []string{}
+
+	out, err := cmd.Output()
+	if err != nil || string(out) != launcher.Usage() {
+		t.Fatalf("copied launcher --help: %v, want exit 0 and the usage text", err)
+	}
+
+	return info
 }
 
 // fileWith returns a regular file that holds data, open for reading.

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -331,5 +332,34 @@ func TestNamespaceBodyTooLarge(t *testing.T) {
 
 	if got.ErrorCode != "request.body-too-large" || got.ErrorArgs["maxBytes"] != float64(limit) {
 		t.Fatalf("answer = %+v, want request.body-too-large with maxBytes %d", got, limit)
+	}
+}
+
+// TestNamespaceCreateRefusesIDForm proves that the resolver of the create route
+// refuses a name with the form of a namespace ID, before the handler and the
+// services, and that the answer gives the rule.
+func TestNamespaceCreateRefusesIDForm(t *testing.T) {
+	t.Parallel()
+
+	const body = `{"name":"ns-abcdefghij234567klmn"}`
+
+	handler := newNamespaceHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+
+	route, ok := findNamespaceRoute(t, handler)
+	if !ok {
+		t.Fatal("no create route")
+	}
+
+	req := httptest.NewRequestWithContext(
+		t.Context(), http.MethodPost, "/api/server/namespaces", strings.NewReader(body),
+	)
+	if _, err := route.Resolve(httptest.NewRecorder(), req); !errors.Is(err, namespace.ErrInvalidName) {
+		t.Errorf("resolve = %v, want ErrInvalidName", err)
+	}
+
+	status, resp := serveNamespace(t, handler, body)
+	if doc := decodeError(t, resp); status != http.StatusBadRequest ||
+		!strings.Contains(doc.Message, "has the form of a namespace ID") {
+		t.Errorf("create = %d %s, want 400 with the rule", status, resp)
 	}
 }

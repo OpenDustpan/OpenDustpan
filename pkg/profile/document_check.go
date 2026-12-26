@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,59 @@ func checkKeys(n *yaml.Node) error {
 	}
 
 	return nil
+}
+
+// decodeValue reads n, the value of a leaf, into out. The maps in it have typed keys, so
+// 1 and 0x1 are one key, and the last value replaces the other one. decodeValue refuses
+// a text whose value holds fewer keys than the text. A map outside a leaf keeps the text
+// of each key, so 1.1 and 1.10 are two keys there.
+func decodeValue(n *yaml.Node, out *any) error {
+	if err := n.Decode(out); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	if keysOfNode(n) != keysOfValue(*out) {
+		return fmt.Errorf("%w: line %d: a map in this value has two forms of one key, such as 1 and 0x1: "+
+			"write the keys in quotes", ErrInvalid, n.Line)
+	}
+
+	return nil
+}
+
+// keysOfNode counts the keys of all the maps at and under n.
+func keysOfNode(n *yaml.Node) int {
+	total := 0
+	if n.Kind == yaml.MappingNode {
+		total = len(n.Content) / pairSize
+	}
+
+	for _, c := range n.Content {
+		total += keysOfNode(c)
+	}
+
+	return total
+}
+
+// keysOfValue counts the keys of all the maps at and under v, which the decoder of YAML
+// made.
+func keysOfValue(v any) int {
+	items := reflect.ValueOf(v)
+	isMap := items.Kind() == reflect.Map
+
+	if !isMap && items.Kind() != reflect.Slice {
+		return 0
+	}
+
+	total := 0
+	if isMap {
+		total = items.Len()
+	}
+
+	for _, item := range items.Seq2() {
+		total += keysOfValue(item.Interface())
+	}
+
+	return total
 }
 
 // checkPlain refuses an alias, a binary value and a duplicate key, at any depth.
@@ -146,7 +200,7 @@ func checkBlocks(n *yaml.Node, key string, limit int) error {
 	for i := 0; i < len(n.Content); i += pairSize {
 		block := n.Content[i+1]
 
-		if use := useOf(block); use == nil || use.Kind != yaml.ScalarNode {
+		if use := useOf(block); use == nil || use.Kind != yaml.ScalarNode || use.ShortTag() == tagNull {
 			return fmt.Errorf("%w: %s.%s must be a map with a \"use\" key", ErrInvalid, key, n.Content[i].Value)
 		}
 	}
@@ -220,8 +274,8 @@ func walkValues(n *yaml.Node, path string, depth int, count *int, visit func(Ent
 	}
 
 	e := newEntry(path)
-	if err := n.Decode(&e.Value); err != nil {
-		return fmt.Errorf("%w: value at %s: %w", ErrInvalid, path, err)
+	if err := decodeValue(n, &e.Value); err != nil {
+		return fmt.Errorf("value at %s: %w", path, err)
 	}
 
 	return leaf(e, n, count, visit)
@@ -237,6 +291,10 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 		}
 
 		child := joinPath(path, n.Content[i].Value)
+		if len(child) > MaxPathBytes {
+			return fmt.Errorf("%w: line %d: the path of a value that starts with %.40q is longer than %d bytes",
+				ErrLimit, n.Content[i].Line, child, MaxPathBytes)
+		}
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
 		if err != nil {
@@ -267,6 +325,10 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 
 	for i := 0; i < len(n.Content); i += pairSize {
 		form, err := e.setField(n.Content[i].Value, n.Content[i+1])
+		if err == nil {
+			err = checkSecretComment(n.Content[i], n.Content[i+1])
+		}
+
 		if err != nil {
 			return Entry{}, fmt.Errorf("%s: %w", path, err)
 		}
@@ -286,7 +348,41 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 			ErrInvalid, path, keyNeverStore, keySecret, keyValue)
 	}
 
+	if e.Access != "" && !e.Secret {
+		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because each job gets a %s",
+			ErrInvalid, path, keyEntryAccess, keySecret, keyValue)
+	}
+
+	if err := e.checkFlags(); err != nil {
+		return Entry{}, err
+	}
+
 	return e, nil
+}
+
+// checkSecretComment refuses a secret with no quotes and a comment on its line. In
+// "$secret: a #b", YAML reads the secret a and the comment "#b". The end of a password
+// would be lost, and the server would store it as a comment in plain text. The error
+// does not quote the text. An empty secret needs quotes too: in a flow map, the parser
+// gives the comment after "$secret:" to another node.
+func checkSecretComment(key, val *yaml.Node) error {
+	const quoted = yaml.DoubleQuotedStyle | yaml.SingleQuotedStyle | yaml.LiteralStyle | yaml.FoldedStyle
+
+	if key.Value != keySecret || val.Style&quoted != 0 {
+		return nil
+	}
+
+	if val.Value == "" {
+		return fmt.Errorf("%w: line %d: %s is empty: write the secret in double quotes, also an empty one",
+			ErrInvalid, key.Line, keySecret)
+	}
+
+	if key.LineComment == "" && val.LineComment == "" {
+		return nil
+	}
+
+	return fmt.Errorf("%w: line %d: %s has no quotes and a comment on its line: write the secret in double "+
+		"quotes, or write the comment on the line above", ErrInvalid, key.Line, keySecret)
 }
 
 // setField reads one key of an entry map into e. It reports whether the key
@@ -298,8 +394,8 @@ func (e *Entry) setField(key string, val *yaml.Node) (bool, error) {
 			return false, err
 		}
 
-		if err := val.Decode(&e.Value); err != nil {
-			return false, fmt.Errorf("%w: %w", ErrInvalid, err)
+		if err := decodeValue(val, &e.Value); err != nil {
+			return false, err
 		}
 
 		return true, nil
@@ -308,6 +404,12 @@ func (e *Entry) setField(key string, val *yaml.Node) (bool, error) {
 
 		if val.Kind != yaml.ScalarNode || val.Value == "" && key == keySealed {
 			return false, fmt.Errorf("%w: %s must be text", ErrInvalid, key)
+		}
+
+		if key == keySealed {
+			if _, err := decodeSealed(val); err != nil {
+				return false, err
+			}
 		}
 
 		return true, nil
@@ -323,12 +425,29 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 		return setFlag(&e.Final, key, val)
 	case keyNeverStore:
 		return setFlag(&e.NeverStore, key, val)
+	case keyID:
+		id, err := parseEntryID(val)
+		e.ID = id
+
+		return err
+	case keyEntryAccess:
+		access, err := parseAccess(val)
+		e.Access = access
+
+		return err
+	case keyPreviews:
+		return setTrue(&e.AllowUntrustedPreviews, key, val)
+	case keyApplies:
+		return setTrue(&e.AllowReviewUnitApplies, key, val)
 	case keyDescription:
 		if val.Kind != yaml.ScalarNode {
 			return fmt.Errorf("%w: %s must be text", ErrInvalid, key)
 		}
 
-		e.Description = val.Value
+		// YAML has more than one text for a null, and a save can write another one.
+		if val.ShortTag() != tagNull {
+			e.Description = val.Value
+		}
 
 		return nil
 	case keyType:
