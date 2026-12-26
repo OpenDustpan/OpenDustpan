@@ -302,6 +302,21 @@ The server escapes each control character in a log value as visible text, for ex
 Thus a value cannot start a new log line.
 The server also escapes invisible format characters, for example U+200D, as `\u` escapes, such as `\u200d`.
 
+### Find who fills the memory of large requests
+
+Many answers of `503` on the state and update routes can mean that a few accounts hold the memory budget of large request bodies.
+Two accounts that send slowly together can hold it for up to 5 minutes at a time.
+[Large request bodies](../reference/code-rules.md#large-request-bodies) gives the limits.
+
+1. In the request log, look for requests with a `duration_ms` of more than 60000 on the routes that answer `503` to others.
+   The server writes the line of a request at its end, so a request that still runs has no line yet.
+2. Read `subject` and `client_ip` of these lines.
+   A request with the token of an update or with an upload URL has no `subject`.
+   Then compare its `client_ip` with the lines that have a `subject`.
+3. If the requests are not honest, [disable the principal](principals-and-groups.md#disable-and-enable).
+   It then cannot sign in or use its tokens.
+   A request that already runs can continue until its limit of 5 minutes.
+
 ## Send the application log to other targets
 
 The server writes its log to stderr by default.
