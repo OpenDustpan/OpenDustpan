@@ -43,7 +43,8 @@ var errArtInjected = errors.New("injected redaction failure")
 type artStore struct {
 	jobs     job.Job
 	plan     *job.PlanRef
-	rows     map[string][]job.LogVersionChunk
+	rows     map[string][]job.ChunkRow
+	stored   map[string][]blob.Digest
 	reserved map[string]secret.ItemKey
 	sealer   *secrettest.MemorySealer
 	unit     identity.Object
@@ -239,7 +240,7 @@ func (a artRedactions) CommitLogVersion(_ context.Context, c job.LogVersionCommi
 		}
 	}
 
-	s.rows[c.Next.ID] = slices.Clone(c.Chunks)
+	s.rows[c.Next.ID], s.stored[c.Next.ID] = slices.Clone(c.Chunks), slices.Clone(c.Stored)
 
 	st := s.step()
 	st.Earlier = append(st.Earlier, *st.Log)
@@ -417,8 +418,9 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 	var empty job.Job
 
 	store := &artStore{
-		jobs: empty, plan: nil, rows: map[string][]job.LogVersionChunk{}, reserved: map[string]secret.ItemKey{},
-		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, logAnswer: nil,
+		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, stored: map[string][]blob.Digest{},
+		reserved: map[string]secret.ItemKey{},
+		sealer:   sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, logAnswer: nil,
 		otherUnit: false, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
 	}
 
@@ -472,9 +474,7 @@ func (r *artRig) seedLog(t *testing.T, text string, object identity.Object) {
 
 	chunk := job.LogChunkRef{Namespace: r.ns.ID, Job: artJob, Version: artOld, Seq: 0, BlobKey: blobKey.String()}
 
-	measured := blob.NewDigestReader(sealed)
-
-	if putErr := r.ab.PutLogChunk(t.Context(), chunk, measured); putErr != nil {
+	if putErr := r.ab.PutLogChunk(t.Context(), chunk, sealed); putErr != nil {
 		t.Fatalf("put chunk: %v", putErr)
 	}
 
@@ -489,8 +489,8 @@ func (r *artRig) seedLog(t *testing.T, text string, object identity.Object) {
 		Matches: 0, Replaces: "",
 	}
 
-	r.store.rows[artOld] = []job.LogVersionChunk{{
-		SHA256: old.SHA256, Size: old.Size, Stored: measured.Digest(), BlobKey: blobKey.String(),
+	r.store.rows[artOld] = []job.ChunkRow{{
+		SHA256: old.SHA256, Size: old.Size, Confirmed: true, BlobKey: blobKey.String(),
 	}}
 
 	var step job.StepRecord
@@ -595,13 +595,18 @@ func assertSealedChunks(t *testing.T, r *artRig, id string) {
 	}
 
 	for i, row := range r.store.rows[id] {
-		if row.Size > job.MaxLogChunk {
-			t.Errorf("chunk %d = %+v, want a chunk of at most %d bytes", i, row, job.MaxLogChunk)
+		if row.Size > job.MaxLogChunk || !row.Confirmed {
+			t.Errorf("chunk %d = %+v, want a confirmed chunk of at most %d bytes", i, row, job.MaxLogChunk)
 		}
+	}
 
-		if want := storedDigest(t, r, row.BlobKey); row.Stored != want {
-			t.Errorf("chunk %d records the stored bytes %+v, want %+v of the blob", i, row.Stored, want)
-		}
+	stored := make([]blob.Digest, 0, len(r.store.rows[id]))
+	for _, row := range r.store.rows[id] {
+		stored = append(stored, storedDigest(t, r, row.BlobKey))
+	}
+
+	if !slices.Equal(r.store.stored[id], stored) {
+		t.Errorf("the commit records the stored bytes %+v, want %+v of the blobs", r.store.stored[id], stored)
 	}
 
 	// The blobs are under the namespace ID that the namespace reader gave.

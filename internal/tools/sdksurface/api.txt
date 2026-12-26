@@ -3016,8 +3016,6 @@ func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec,
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
-func (*pkg/job/jobtest.ReplacedLog).Replace(t *testing.T, text string)
-func (*pkg/job/jobtest.ReplacedLog).Version() string
 func (*pkg/jobtoken.Service).Authenticate(ctx context.Context, secret string) (pkg/identity.Principal, pkg/identity.Object, error)
 func (*pkg/jobtoken.Service).AuthenticateToken(ctx context.Context, raw string) (pkg/identity.Principal, error)
 func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueRequest) (pkg/jobtoken.Secret, error)
@@ -5014,7 +5012,7 @@ func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.Record
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
 func pkg/job/jobtest.SeedArtifacts(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.ArtifactSeed
-func pkg/job/jobtest.SeedReplacedLog(t *testing.T, h pkg/job/jobtest.RecorderHarness, redactions pkg/job.RedactionStore, text string) *pkg/job/jobtest.ReplacedLog
+func pkg/job/jobtest.SeedReplacedLog(t *testing.T, h pkg/job/jobtest.RecorderHarness, redactions pkg/job.RedactionStore, text string) (string, func(t *testing.T, text string) string)
 func pkg/jobproxy.CanonicalPath(p string) (#rv1 string, #rv2 bool)
 func pkg/jobproxy.Join(sets ...pkg/jobproxy.RuleSet) (pkg/jobproxy.RuleSet, error)
 func pkg/jobproxy.Match(r pkg/jobproxy.Rendered, req pkg/jobproxy.Request) pkg/jobproxy.Decision
@@ -6831,8 +6829,7 @@ type pkg/job.LogClose struct{Version string; Chunks int; SHA256 string; Size int
 type pkg/job.LogExpectation struct{Chunks int; SHA256 string}
 type pkg/job.LogRef struct{ID string; ItemKey pkg/secret.ItemKeyID; Version int; Chunks int; SHA256 string; Size int64; CreatedAt time.Time; ClosedAt time.Time; ExpiresAt time.Time; RedactedAt time.Time; ReplacedBy string; Matches int; Replaces string}
 type pkg/job.LogReplacement struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; From string; Body io.Reader; By string}
-type pkg/job.LogVersionChunk struct{SHA256 string; Size int64; Stored pkg/blob.Digest; BlobKey string}
-type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.LogVersionChunk}
+type pkg/job.LogVersionCommit struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; Next pkg/job.LogRef; Chunks []pkg/job.ChunkRow; Stored []pkg/blob.Digest}
 type pkg/job.LogVersionReserve struct{Namespace pkg/namespace.Name; Fence pkg/namespace.Fence; Job pkg/job.ID; From string; ID string; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.Lookup interface{Get(ctx context.Context, id pkg/job.ID) (pkg/job.Job, error); JobOfKey(ctx context.Context, ns pkg/namespace.Name, key string) (pkg/job.Job, bool, error)}
 type pkg/job.NamespaceReader interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
@@ -6918,7 +6915,6 @@ type pkg/job/jobtest.RecorderHarness struct{pkg/job/jobtest.Harness; Recorder pk
 type pkg/job/jobtest.RecorderParts struct{Harness pkg/job/jobtest.Harness; Records pkg/job.RecordStore; ItemKeys pkg/secret.ItemKeyIndex; Blobs pkg/blob.Store; Wrapper pkg/secret.Wrapper}
 type pkg/job/jobtest.RedactionStoreFactory func(t *testing.T) pkg/job/jobtest.RedactionStoreFixture
 type pkg/job/jobtest.RedactionStoreFixture interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); Job(t *testing.T, id pkg/job.ID) pkg/job.Job; PlanRecord(t *testing.T, ns pkg/namespace.Name, id string) pkg/job.PlanRef; SeedJob(t *testing.T, ns pkg/namespace.Name, id pkg/job.ID, versions []pkg/job.LogRef); SeedPlan(t *testing.T, ns pkg/namespace.Name, id pkg/job.ID, state pkg/job.State, plan pkg/job.PlanRef); pkg/job.RedactionStore; pkg/namespace.Store; pkg/secret.ItemKeyIndex}
-type pkg/job/jobtest.ReplacedLog struct{}
 type pkg/job/jobtest.StateWriter func(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, final bool) (string, error)
 type pkg/job/jobtest.UnitReadFailure struct{Harness pkg/job/jobtest.Harness; Denials pkg/job.DenialAuditor; FailUnitRead func(t *testing.T) string; IsDriverError func(err error) bool}
 type pkg/jobproxy.Decision struct{Allowed bool; RuleID string; Reason pkg/jobproxy.Reason}

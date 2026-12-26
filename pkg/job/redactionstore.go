@@ -42,22 +42,14 @@ type LogVersionCommit struct {
 	// Next is the reserved version, closed and not redacted. Next.ItemKey is the
 	// key that ReserveLogVersion returned.
 	Next LogRef
-	// Chunks holds one entry for each chunk of Next, in order. The blob of each
-	// chunk is stored. Each blob key must name a log blob of Job.
-	Chunks []LogVersionChunk
-}
-
-// LogVersionChunk is one stored chunk of a log version that a commit names. The
-// store records it as confirmed.
-type LogVersionChunk struct {
-	// SHA256 and Size are those of the plaintext of the chunk.
-	SHA256 string
-	Size   int64
-	// Stored is the size and the MD5 of the sealed bytes that the blob store
-	// holds under BlobKey. A backup compares the blob with it.
-	Stored blob.Digest
-	// BlobKey is the key of the blob, as LogChunkAttemptKey makes it.
-	BlobKey string
+	// Chunks holds one row for each chunk of Next, in order. Each row is
+	// confirmed and names the blob key of its winning attempt. Each blob key
+	// must name a log blob of Job.
+	Chunks []ChunkRow
+	// Stored holds one entry for each row of Chunks, in the same order: the size
+	// and the MD5 of the sealed bytes that the blob store holds under the blob
+	// key of the row. A backup compares the blob with them.
+	Stored []blob.Digest
 }
 
 // RedactionStore is the transactional side of the job store for the artifacts

@@ -476,7 +476,6 @@ pkg/job/jobtest: RecorderHarness is not reachable
 pkg/job/jobtest: RecorderParts is not reachable
 pkg/job/jobtest: RedactionStoreFactory is not reachable
 pkg/job/jobtest: RedactionStoreFixture is not reachable
-pkg/job/jobtest: ReplacedLog is not reachable
 pkg/job/jobtest: StateWriter is not reachable
 pkg/job/jobtest: UnitReadFailure is not reachable
 pkg/job: Actor is not reachable
@@ -522,7 +521,6 @@ pkg/job: LogCap is not reachable
 pkg/job: LogChunkRef is not reachable
 pkg/job: LogClose is not reachable
 pkg/job: LogReplacement is not reachable
-pkg/job: LogVersionChunk is not reachable
 pkg/job: LogVersionCommit is not reachable
 pkg/job: LogVersionReserve is not reachable
 pkg/job: NamespaceReader is not reachable

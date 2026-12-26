@@ -233,14 +233,8 @@ func reserveRequest(
 func commitRequest(f namespace.Fence, id job.ID, from string, next job.LogRef) job.LogVersionCommit {
 	return job.LogVersionCommit{
 		Namespace: f.Namespace, Fence: f, Job: id, From: from, Next: next,
-		Chunks: []job.LogVersionChunk{
-			{
-				SHA256:  "a1",
-				Size:    1,
-				Stored:  blob.Digest{Size: 1, MD5: [16]byte{1}},
-				BlobKey: "job/" + string(id) + "/log/x",
-			},
-		},
+		Chunks: []job.ChunkRow{{SHA256: "a1", Size: 1, Confirmed: true, BlobKey: "job/" + string(id) + "/log/x"}},
+		Stored: []blob.Digest{{Size: 1, MD5: [16]byte{1}}},
 	}
 }
 
@@ -694,9 +688,9 @@ func testCommitChunkCount(t *testing.T, f RedactionStoreFixture) {
 	assertNotNamed(t, f, versionTwo)
 }
 
-// testCommitNoDigest checks that a chunk that does not name the size and the MD5
-// of its stored bytes is ErrInvalid, and nothing is committed. A backup finds
-// such a chunk damaged.
+// testCommitNoDigest checks that a commit that does not name the size and the
+// MD5 of the stored bytes of each chunk is ErrInvalid, and nothing is committed.
+// A backup finds such a chunk damaged.
 func testCommitNoDigest(t *testing.T, f RedactionStoreFixture) {
 	t.Helper()
 
@@ -706,15 +700,17 @@ func testCommitNoDigest(t *testing.T, f RedactionStoreFixture) {
 	next, _ := nextVersion(t, versionTwo, versionOne)
 	reserve(t, f, fence, versionOne, next)
 
-	for name, stored := range map[string]blob.Digest{
-		"no size": {Size: 0, MD5: [16]byte{1}},
-		"no MD5":  {Size: 1, MD5: [16]byte{}},
+	for name, stored := range map[string][]blob.Digest{
+		"no entry":    nil,
+		"two entries": {{Size: 1, MD5: [16]byte{1}}, {Size: 1, MD5: [16]byte{1}}},
+		"no size":     {{Size: 0, MD5: [16]byte{1}}},
+		"no MD5":      {{Size: 1, MD5: [16]byte{}}},
 	} {
 		req := commitRequest(fence, redactionStoreJob, versionOne, next)
-		req.Chunks[0].Stored = stored
+		req.Stored = stored
 
 		if _, err := f.CommitLogVersion(t.Context(), req); !errors.Is(err, job.ErrInvalid) {
-			t.Errorf("CommitLogVersion with %s of the stored bytes = %v, want ErrInvalid", name, err)
+			t.Errorf("CommitLogVersion with %s for the stored bytes = %v, want ErrInvalid", name, err)
 		}
 	}
 

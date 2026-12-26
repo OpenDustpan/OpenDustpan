@@ -42,19 +42,14 @@ func SeedArtifacts(t *testing.T, h RecorderHarness) ArtifactSeed {
 	return ArtifactSeed{Namespace: f.fence.Namespace, Plan: plan, Chunks: len(chunks)}
 }
 
-// ReplacedLog is a log of an ended step whose versions a test replaces and
-// redacts through the artifact store, as the redaction of a log does.
-type ReplacedLog struct {
-	artifacts *job.ArtifactStores
-	fence     namespace.Fence
-	unit      history.Unit
-	current   job.LogRef
-}
-
 // SeedReplacedLog stores a closed log of two chunks through the recorder of h,
-// replaces it with a version that holds text and redacts the first version.
-// redactions is the redaction store of the same database.
-func SeedReplacedLog(t *testing.T, h RecorderHarness, redactions job.RedactionStore, text string) *ReplacedLog {
+// replaces it with a version that holds text and redacts the first version, as
+// the redaction of a log does. redactions is the redaction store of the same
+// database. It returns the ID of the new version, and a function that replaces
+// and redacts the current version again and returns the ID of the next one.
+func SeedReplacedLog(
+	t *testing.T, h RecorderHarness, redactions job.RedactionStore, text string,
+) (string, func(t *testing.T, text string) string) {
 	t.Helper()
 
 	f := setUp(t, h.Harness)
@@ -79,19 +74,26 @@ func SeedReplacedLog(t *testing.T, h RecorderHarness, redactions job.RedactionSt
 	}
 
 	unit := jobOf(t, h.Harness, a.Claim.Job).Spec.Unit
-	l := &ReplacedLog{
+	l := &replacedLog{
 		artifacts: artifacts, fence: f.fence,
 		unit:    history.Unit{Namespace: unit.Namespace(), Tool: unit.Tool(), ID: unit.UnitID()},
 		current: *stepsOf(t, h, a)[0].Log,
 	}
-	l.Replace(t, text)
 
-	return l
+	return l.replace(t, text), l.replace
 }
 
-// Replace writes a new version of the log that holds text, and redacts the
-// version that it replaces.
-func (l *ReplacedLog) Replace(t *testing.T, text string) {
+// replacedLog is the log of an ended step that SeedReplacedLog made.
+type replacedLog struct {
+	artifacts *job.ArtifactStores
+	fence     namespace.Fence
+	unit      history.Unit
+	current   job.LogRef
+}
+
+// replace writes a new version of the log that holds text, redacts the version
+// that it replaces and returns the ID of the new version.
+func (l *replacedLog) replace(t *testing.T, text string) string {
 	t.Helper()
 
 	old := l.current
@@ -117,10 +119,9 @@ func (l *ReplacedLog) Replace(t *testing.T, text string) {
 	}
 
 	l.current = next
-}
 
-// Version returns the ID of the current version of the log.
-func (l *ReplacedLog) Version() string { return l.current.ID }
+	return next.ID
+}
 
 // LogText returns the content of the log version of the namespace ns through
 // the reader of h.

@@ -523,27 +523,44 @@ func checkLogVersionCommit(c *job.LogVersionCommit) error {
 			c.Next.Chunks, len(c.Chunks))
 	}
 
-	return checkCommitChunks(c.Chunks)
+	if err := checkCommitChunks(c.Chunks); err != nil {
+		return err
+	}
+
+	return checkStoredChunks(len(c.Chunks), c.Stored)
 }
 
-// checkCommitChunks refuses a chunk with a negative size, with no size or no MD5
-// of its stored bytes, or with a text that is not a blob key.
+// checkStoredChunks refuses a list that does not hold one entry for each of the
+// chunks of a commit, and an entry with no size or no MD5.
 //
-// Defense in depth: the artifact store measures the bytes that it writes. The
-// check of the stored bytes stays so that a new caller of the port cannot
-// record a chunk that each later backup finds damaged.
-func checkCommitChunks(chunks []job.LogVersionChunk) error {
+// Defense in depth: the artifact store measures the bytes that it writes. This
+// check stays so that a new caller of the port cannot record a chunk that each
+// later backup finds damaged.
+func checkStoredChunks(chunks int, stored []blob.Digest) error {
+	if len(stored) != chunks {
+		return fmt.Errorf("%w: the request has %d chunk rows and %d entries for their stored bytes", job.ErrInvalid,
+			chunks, len(stored))
+	}
+
 	var none blob.Digest
 
+	for i := range stored {
+		if stored[i].Size <= 0 || stored[i].MD5 == none.MD5 {
+			return fmt.Errorf("%w: chunk %d has no size or no MD5 of its stored bytes", job.ErrInvalid, i)
+		}
+	}
+
+	return nil
+}
+
+// checkCommitChunks refuses a chunk row that is not confirmed, has a negative
+// size or does not hold a blob key.
+func checkCommitChunks(chunks []job.ChunkRow) error {
 	for i := range chunks {
 		row := &chunks[i]
 
-		if row.Size < 0 {
-			return fmt.Errorf("%w: chunk %d has a negative size", job.ErrInvalid, i)
-		}
-
-		if row.Stored.Size <= 0 || row.Stored.MD5 == none.MD5 {
-			return fmt.Errorf("%w: chunk %d has no size or no MD5 of its stored bytes", job.ErrInvalid, i)
+		if !row.Confirmed || row.Size < 0 {
+			return fmt.Errorf("%w: chunk %d is not a confirmed chunk", job.ErrInvalid, i)
 		}
 
 		if _, err := blob.ParseKey(row.BlobKey); err != nil {
@@ -557,7 +574,7 @@ func checkCommitChunks(chunks []job.LogVersionChunk) error {
 // checkChunkBlobKeys refuses a chunk row whose blob is not a log blob of job id.
 // The transaction runs it after it found the job, so an unknown job stays
 // job.ErrNotFound.
-func checkChunkBlobKeys(id job.ID, chunks []job.LogVersionChunk) error {
+func checkChunkBlobKeys(id job.ID, chunks []job.ChunkRow) error {
 	prefix := "job/" + string(id) + "/log/"
 
 	for i := range chunks {
@@ -684,7 +701,7 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 	}
 
 	next := c.Next
-	if chunkErr := insertConfirmedChunks(ctx, tx, c.Namespace, &next, c.Chunks); chunkErr != nil {
+	if chunkErr := insertConfirmedChunks(ctx, tx, c); chunkErr != nil {
 		return job.LogRef{}, chunkErr
 	}
 
@@ -750,19 +767,16 @@ func checkReplaceable(v *job.LogRef) error {
 	}
 }
 
-// insertConfirmedChunks stores one confirmed chunk row of the log version next
-// for each row of chunks.
-func insertConfirmedChunks(
-	ctx context.Context, tx Tx, ns namespace.Name, next *job.LogRef, chunks []job.LogVersionChunk,
-) error {
-	for i, c := range chunks {
-		row := job.ChunkRow{SHA256: c.SHA256, Size: c.Size, Confirmed: false, BlobKey: ""}
-		if err := tx.InsertChunk(ctx, ns, next.ID, i, row); err != nil {
+// insertConfirmedChunks stores one confirmed chunk row of the log version of c
+// for each of its chunks, with the size and the MD5 of the stored bytes.
+func insertConfirmedChunks(ctx context.Context, tx Tx, c *job.LogVersionCommit) error {
+	for i, row := range c.Chunks {
+		if err := tx.InsertChunk(ctx, c.Namespace, c.Next.ID, i, row); err != nil {
 			return err
 		}
 
-		stored := StoredChunk{Digest: c.Stored, BlobKey: c.BlobKey}
-		if err := tx.ConfirmChunk(ctx, ns, next.ID, i, stored); err != nil {
+		stored := StoredChunk{Digest: c.Stored[i], BlobKey: row.BlobKey}
+		if err := tx.ConfirmChunk(ctx, c.Namespace, c.Next.ID, i, stored); err != nil {
 			return err
 		}
 	}

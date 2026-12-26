@@ -172,11 +172,11 @@ func testReplacedLogBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 
 	in := newStoredBlobInput(t)
 	source := newRig(t, in)
-	log := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
+	version, _ := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
 	ns := seedNamespace(t, source, in.Key)
 
 	backupID := makeStoredBlobBackup(t, source)
-	checkLogBlobsCopied(t, in, source, backupID, log.Version())
+	checkLogBlobsCopied(t, in, source, backupID, version)
 
 	dest := newRig(t, in)
 	restoreID := backup.RestoreID(ident.NewID("rst-"))
@@ -187,7 +187,7 @@ func testReplacedLogBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 
 	waitItemKeyRestore(t, dest.Restores, restoreID)
 
-	if got := jobtest.LogText(t, dest.Recorder, ns.Name, log.Version()); got != text {
+	if got := jobtest.LogText(t, dest.Recorder, ns.Name, version); got != text {
 		t.Errorf("log after the restore = %q, want %q", got, text)
 	}
 }
@@ -202,7 +202,7 @@ func testReplacedLogRepair(t *testing.T, newRig StoredBlobBackupFactory) {
 	in := newStoredBlobInput(t)
 	source := newRig(t, in)
 	text := "token=" + job.RedactMarker + "\n"
-	log := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
+	version, replace := jobtest.SeedReplacedLog(t, source.Recorder, source.Redactions, text)
 	ns := seedNamespace(t, source, in.Key)
 
 	if err := source.Eraser.SetPlainLogChunkDigests(t.Context()); err != nil {
@@ -210,14 +210,14 @@ func testReplacedLogRepair(t *testing.T, newRig StoredBlobBackupFactory) {
 	}
 
 	_, err := source.Backups.Run(t.Context(), backup.ID(ident.NewID("bkp-")))
-	if !errors.Is(err, backup.ErrFailed) || !strings.Contains(err.Error(), log.Version()) {
-		t.Fatalf("backup with the wrong record = %v, want ErrFailed that names %s", err, log.Version())
+	if !errors.Is(err, backup.ErrFailed) || !strings.Contains(err.Error(), version) {
+		t.Fatalf("backup with the wrong record = %v, want ErrFailed that names %s", err, version)
 	}
 
-	log.Replace(t, text)
-	checkLogBlobsCopied(t, in, source, makeStoredBlobBackup(t, source), log.Version())
+	version = replace(t, text)
+	checkLogBlobsCopied(t, in, source, makeStoredBlobBackup(t, source), version)
 
-	if got := jobtest.LogText(t, source.Recorder, ns.Name, log.Version()); got != text {
+	if got := jobtest.LogText(t, source.Recorder, ns.Name, version); got != text {
 		t.Errorf("log after the repair = %q, want the same text %q", got, text)
 	}
 }

@@ -211,9 +211,9 @@ func validCommit() job.LogVersionCommit {
 	c.Namespace, c.Fence, c.Job, c.From = "acme", fenceOf("acme"), "job-1", "jlv-old"
 	c.Next.ID, c.Next.Replaces, c.Next.ClosedAt, c.Next.Chunks = "jlv-new", "jlv-old", time.Unix(1, 0), 1
 
-	var row job.LogVersionChunk
-	row.Stored, row.Size, row.BlobKey = blob.Digest{Size: 2, MD5: [16]byte{1}}, 1, "job/job-1/log/a"
-	c.Chunks = []job.LogVersionChunk{row}
+	var row job.ChunkRow
+	row.Confirmed, row.Size, row.BlobKey = true, 1, "job/job-1/log/a"
+	c.Chunks, c.Stored = []job.ChunkRow{row}, []blob.Digest{{Size: 2, MD5: [16]byte{1}}}
 
 	return c
 }
@@ -242,6 +242,7 @@ func TestCheckLogVersionCommitRefusesHostileRequests(t *testing.T) {
 		{"next is open", func(c *job.LogVersionCommit) { c.Next.ClosedAt = time.Time{} }, job.ErrInvalid},
 		{"next is redacted", func(c *job.LogVersionCommit) { c.Next.RedactedAt = time.Unix(2, 0) }, job.ErrInvalid},
 		{"fewer rows than chunks", func(c *job.LogVersionCommit) { c.Chunks = nil }, job.ErrInvalid},
+		{"no stored bytes", func(c *job.LogVersionCommit) { c.Stored = nil }, job.ErrInvalid},
 	}
 
 	for _, tt := range tests {
@@ -259,53 +260,30 @@ func TestCheckLogVersionCommitRefusesHostileRequests(t *testing.T) {
 	}
 }
 
-// TestCheckCommitChunksRefusesHostileRows sends chunks with a negative
-// size, with no size or no MD5 of the stored bytes, or with a key that is not a
-// blob key.
+// TestCheckCommitChunksRefusesHostileRows sends chunk rows that are not
+// confirmed, have a negative size or hold a key that is not a blob key.
 func TestCheckCommitChunksRefusesHostileRows(t *testing.T) {
 	t.Parallel()
 
-	sealed := blob.Digest{Size: 2, MD5: [16]byte{1}}
-	row := func(stored blob.Digest, size int64, key string) job.LogVersionChunk {
-		var r job.LogVersionChunk
-		r.Stored, r.Size, r.BlobKey = stored, size, key
+	row := func(confirmed bool, size int64, key string) job.ChunkRow {
+		var r job.ChunkRow
+		r.Confirmed, r.Size, r.BlobKey = confirmed, size, key
 
 		return r
 	}
 
 	tests := []struct {
 		name   string
-		chunks []job.LogVersionChunk
+		chunks []job.ChunkRow
 		ok     bool
 	}{
 		{"no rows", nil, true},
-		{"valid rows", []job.LogVersionChunk{row(sealed, 0, "job/j/log/a"), row(sealed, 5, "job/j/log/b")}, true},
-		{
-			"no stored bytes",
-			[]job.LogVersionChunk{row(blob.Digest{Size: 0, MD5: [16]byte{1}}, 1, "job/j/log/a")},
-			false,
-		},
-		{
-			"negative stored size",
-			[]job.LogVersionChunk{row(blob.Digest{Size: -1, MD5: [16]byte{1}}, 1, "job/j/log/a")},
-			false,
-		},
-		{
-			"no MD5 of the stored bytes",
-			[]job.LogVersionChunk{row(blob.Digest{Size: 2, MD5: [16]byte{}}, 1, "job/j/log/a")},
-			false,
-		},
-		{"negative size", []job.LogVersionChunk{row(sealed, -1, "job/j/log/a")}, false},
-		{"empty key", []job.LogVersionChunk{row(sealed, 1, "")}, false},
-		{"parent segment", []job.LogVersionChunk{row(sealed, 1, "job/../a")}, false},
-		{
-			"second row is bad",
-			[]job.LogVersionChunk{
-				row(sealed, 1, "job/j/log/a"),
-				row(blob.Digest{Size: 0, MD5: [16]byte{}}, 1, "job/j/log/b"),
-			},
-			false,
-		},
+		{"valid rows", []job.ChunkRow{row(true, 0, "job/j/log/a"), row(true, 5, "job/j/log/b")}, true},
+		{"not confirmed", []job.ChunkRow{row(false, 1, "job/j/log/a")}, false},
+		{"negative size", []job.ChunkRow{row(true, -1, "job/j/log/a")}, false},
+		{"empty key", []job.ChunkRow{row(true, 1, "")}, false},
+		{"parent segment", []job.ChunkRow{row(true, 1, "job/../a")}, false},
+		{"second row is bad", []job.ChunkRow{row(true, 1, "job/j/log/a"), row(false, 1, "job/j/log/b")}, false},
 	}
 
 	for _, tt := range tests {
@@ -320,13 +298,46 @@ func TestCheckCommitChunksRefusesHostileRows(t *testing.T) {
 	}
 }
 
+// TestCheckStoredChunksRefusesHostileEntries sends lists for two chunks with a
+// wrong count of entries, or with an entry that has no size or no MD5.
+func TestCheckStoredChunksRefusesHostileEntries(t *testing.T) {
+	t.Parallel()
+
+	good := blob.Digest{Size: 2, MD5: [16]byte{1}}
+
+	tests := []struct {
+		name   string
+		stored []blob.Digest
+		ok     bool
+	}{
+		{"one entry for each chunk", []blob.Digest{good, good}, true},
+		{"no entries", nil, false},
+		{"fewer entries than chunks", []blob.Digest{good}, false},
+		{"more entries than chunks", []blob.Digest{good, good, good}, false},
+		{"no size", []blob.Digest{good, {Size: 0, MD5: [16]byte{1}}}, false},
+		{"negative size", []blob.Digest{good, {Size: -1, MD5: [16]byte{1}}}, false},
+		{"no MD5", []blob.Digest{good, {Size: 2, MD5: [16]byte{}}}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkStoredChunks(2, tt.stored)
+			if tt.ok && err != nil || !tt.ok && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("checkStoredChunks = %v, want ok = %t", err, tt.ok)
+			}
+		})
+	}
+}
+
 // TestCheckChunkBlobKeysRefusesBlobsOfOtherJobs sends keys that are not log
 // blobs of the job.
 func TestCheckChunkBlobKeysRefusesBlobsOfOtherJobs(t *testing.T) {
 	t.Parallel()
 
-	row := func(key string) job.LogVersionChunk {
-		var r job.LogVersionChunk
+	row := func(key string) job.ChunkRow {
+		var r job.ChunkRow
 		r.BlobKey = key
 
 		return r
@@ -334,15 +345,15 @@ func TestCheckChunkBlobKeysRefusesBlobsOfOtherJobs(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		chunks []job.LogVersionChunk
+		chunks []job.ChunkRow
 		ok     bool
 	}{
-		{"own log blobs", []job.LogVersionChunk{row("job/job-1/log/a"), row("job/job-1/log/b")}, true},
-		{"log blob of another job", []job.LogVersionChunk{row("job/job-2/log/a")}, false},
-		{"job with the ID as prefix", []job.LogVersionChunk{row("job/job-10/log/a")}, false},
-		{"plan blob of the job", []job.LogVersionChunk{row("job/job-1/plan/a")}, false},
-		{"empty key", []job.LogVersionChunk{row("")}, false},
-		{"second row is bad", []job.LogVersionChunk{row("job/job-1/log/a"), row("job/job-2/log/b")}, false},
+		{"own log blobs", []job.ChunkRow{row("job/job-1/log/a"), row("job/job-1/log/b")}, true},
+		{"log blob of another job", []job.ChunkRow{row("job/job-2/log/a")}, false},
+		{"job with the ID as prefix", []job.ChunkRow{row("job/job-10/log/a")}, false},
+		{"plan blob of the job", []job.ChunkRow{row("job/job-1/plan/a")}, false},
+		{"empty key", []job.ChunkRow{row("")}, false},
+		{"second row is bad", []job.ChunkRow{row("job/job-1/log/a"), row("job/job-2/log/b")}, false},
 	}
 
 	for _, tt := range tests {

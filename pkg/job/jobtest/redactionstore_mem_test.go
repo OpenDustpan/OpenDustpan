@@ -338,9 +338,12 @@ func checkCommitShape(c *job.LogVersionCommit) error {
 
 	prefix := "job/" + string(c.Job) + "/log/"
 	for i := range c.Chunks {
-		stored := &c.Chunks[i].Stored
-		if stored.Size <= 0 || stored.MD5 == [16]byte{} || !strings.HasPrefix(c.Chunks[i].BlobKey, prefix) {
+		if !c.Chunks[i].Confirmed || !strings.HasPrefix(c.Chunks[i].BlobKey, prefix) {
 			return fmt.Errorf("%w: chunk %d", job.ErrInvalid, i)
+		}
+
+		if len(c.Stored) != len(c.Chunks) || c.Stored[i].Size <= 0 || c.Stored[i].MD5 == [16]byte{} {
+			return fmt.Errorf("%w: stored bytes of chunk %d", job.ErrInvalid, i)
 		}
 	}
 
