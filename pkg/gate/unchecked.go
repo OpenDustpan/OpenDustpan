@@ -43,7 +43,7 @@ func uncheckedNote(groups []Group) string {
 		return ""
 	}
 
-	return "The gate did not check " + subjectsOf(groups) + ", because the server does not know it."
+	return "The gate did not check " + subjectsOf(groups) + ", because the server does not know these facts."
 }
 
 // GateWarnings returns what the author of the gate g must know before it is stored:

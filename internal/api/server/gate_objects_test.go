@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -189,6 +190,36 @@ func TestGatePutWarnsAboutFactsThatTheGateNeeds(t *testing.T) {
 	_, h := newGateHandler(t, adminGates())
 	doc := `{"decisionPoint":"change.planned","condition":"true","outcome":"deny","message":"No","warnings":["x"]}`
 	wantStatus(t, serveGate(t, h, gateCall{http.MethodPut, gateBase + "acme/gates/g", doc, ""}), http.StatusBadRequest)
+}
+
+var errWarnings = errors.New("secret cause")
+
+// noWarnings is a gate port whose check for needed facts fails.
+type noWarnings struct{ apiserver.GateConfig }
+
+func (noWarnings) GateWarnings(context.Context, gate.Gate) ([]string, error) {
+	return nil, errWarnings
+}
+
+// TestGatePutSaysThatItCouldNotCheck proves that a failed check for needed facts does
+// not hide: the gate is stored, and the answer says that the check failed.
+func TestGatePutSaysThatItCouldNotCheck(t *testing.T) {
+	t.Parallel()
+
+	h := newGateEnvWrapped(t, adminGates(), false, func(g apiserver.GateConfig) apiserver.GateConfig {
+		return noWarnings{GateConfig: g}
+	})
+	rec := serveGate(t, h, gateCall{http.MethodPut, gateBase + "acme/gates/freeze", freezeGateDoc, ""})
+	wantStatus(t, rec, http.StatusOK)
+
+	var got gateObjectDoc
+
+	decodeGateJSON(t, rec, &got)
+
+	if got.Version != 1 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "could not find out") ||
+		strings.Contains(got.Warnings[0], "secret cause") {
+		t.Fatalf("answer = %+v, want version 1 and one warning with no cause", got)
+	}
 }
 
 // TestGateRoutesRefusals proves that a request that is not valid answers its

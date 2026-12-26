@@ -40,12 +40,24 @@ func TestNeededGroups(t *testing.T) {
 		"unless if": {
 			"", `if context.source.kind == "schedule" then !context.plan.available else !context.plan.available`, planOnly,
 		},
-		"plan and another fact":          {plan + ` && context.source.kind == "schedule"`, "", planOnly},
-		"another fact and plan":          {`context.source.kind == "schedule" && ` + plan, "", planOnly},
-		"plan and cost":                  {plan + " && " + cost, "", []gate.Group{gate.GroupCost, gate.GroupPlan}},
-		"plan or cost":                   {plan + " || " + cost, "", nil},
-		"both branches need the plan":    {`if context.source.kind == "schedule" then ` + plan + " else " + plan, "", planOnly},
-		"one branch needs the plan":      {`if context.source.kind == "schedule" then ` + plan + " else true", "", nil},
+		"plan and another fact":       {plan + ` && context.source.kind == "schedule"`, "", planOnly},
+		"another fact and plan":       {`context.source.kind == "schedule" && ` + plan, "", planOnly},
+		"plan and cost":               {plan + " && " + cost, "", []gate.Group{gate.GroupCost, gate.GroupPlan}},
+		"plan or cost":                {plan + " || " + cost, "", nil},
+		"both branches need the plan": {`if context.source.kind == "schedule" then ` + plan + " else " + plan, "", planOnly},
+		"one branch needs the plan":   {`if context.source.kind == "schedule" then ` + plan + " else true", "", nil},
+		"if that needs the plan": {
+			"if context.source.protected && context.plan.available then context.plan.destroy == 0 else false", "", planOnly,
+		},
+		"else that needs the plan": {
+			"if context.source.protected || !context.plan.available then false else context.plan.destroy == 0", "", planOnly,
+		},
+		"unless with one branch of the plan": {
+			"", `if context.source.kind == "schedule" then !context.plan.available else false`, nil,
+		},
+		"unless with the other branch of the plan": {
+			"", `if context.source.kind == "schedule" then false else !context.plan.available`, nil,
+		},
 		"unless holds an unknown plan":   {"", "!context.plan.available || context.plan.destroy == 0", planOnly},
 		"unless or another fact":         {"", `context.source.kind == "schedule" || !context.plan.available`, planOnly},
 		"unless and another fact":        {"", `context.source.kind == "schedule" && !context.plan.available`, nil},

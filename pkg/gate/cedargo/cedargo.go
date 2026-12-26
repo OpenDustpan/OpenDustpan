@@ -183,9 +183,8 @@ func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []ga
 // compiledSet is the Cedar policy set of a gate.PolicySet.
 type compiledSet struct {
 	stateIndependent []gate.PolicyID
-	// unknowable holds the groups that each gate reads or needs, and whose facts can
-	// be unknown.
-	unknowable map[gate.PolicyID][]gate.Group
+	// unknowable holds each gate that reads facts which the server may not know.
+	unknowable map[gate.PolicyID]*compiled
 	policies   *cedar.PolicySet
 	byID       map[cedar.PolicyID]gate.PolicyID
 	// refused holds the policies that the engine refuses. They are a
@@ -220,7 +219,7 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 		)
 	}
 
-	answer.Unchecked = cs.uncheckedOf(&answer, creq.Context)
+	answer.Unchecked = cs.uncheckedOf(&answer, &creq, entities)
 
 	sortAnswer(&answer)
 
@@ -233,7 +232,7 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, error) {
 	cs := &compiledSet{
 		stateIndependent: nil,
-		unknowable:       map[gate.PolicyID][]gate.Group{},
+		unknowable:       map[gate.PolicyID]*compiled{},
 		policies:         cedar.NewPolicySet(),
 		byID:             make(map[cedar.PolicyID]gate.PolicyID, len(set.Policies)),
 		refused:          nil,
@@ -263,9 +262,8 @@ func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, 
 			cs.stateIndependent = append(cs.stateIndependent, p.ID)
 		}
 
-		if groups := slices.Concat(c.unknowable.read, c.unknowable.needed); len(groups) > 0 {
-			slices.Sort(groups)
-			cs.unknowable[p.ID] = slices.Compact(groups)
+		if len(c.unknowable) > 0 {
+			cs.unknowable[p.ID] = c
 		}
 
 		cs.policies.Add(id, c.policy)

@@ -102,10 +102,9 @@ type Answer struct {
 	// Diagnostics holds each policy that gave an error. A policy with a
 	// diagnostic is not in Matched.
 	Diagnostics []Diagnostic
-	// Unchecked holds the groups of facts that a gate could not check, for each gate that did not match and that reads
-	// or needs facts
-	// whose flag available is false in the request. It decides nothing. An adapter
-	// that cannot tell leaves it empty.
+	// Unchecked holds, for each gate that did not match, the groups that it reads and
+	// whose flag available is false in the request, when other values of them could
+	// make it match. It decides nothing. An adapter that cannot tell leaves it empty.
 	Unchecked map[PolicyID][]Group
 }
 

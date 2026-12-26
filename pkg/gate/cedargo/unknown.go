@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	cedar "github.com/cedar-policy/cedar-go"
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
 	"github.com/cedar-policy/cedar-go/x/exp/eval"
@@ -14,14 +15,6 @@ import (
 
 // flagAvailable is the name of the flag of a group whose facts can be unknown.
 const flagAvailable = "available"
-
-// flagRead says whether a read of the flag of a group counts as a read of the group.
-type flagRead int
-
-const (
-	flagIgnored flagRead = iota
-	flagCounts
-)
 
 // NeededGroups implements gate.Engine.
 func (e *Engine) NeededGroups(ctx context.Context, schema gate.Schema, p gate.Policy) ([]gate.Group, error) {
@@ -39,37 +32,17 @@ func (e *Engine) NeededGroups(ctx context.Context, schema gate.Schema, p gate.Po
 		return nil, fmt.Errorf("%w: %w", gate.ErrInvalid, err)
 	}
 
-	return slices.Clone(c.unknowable.needed), nil
+	return groupsNeeded(p.Point, c)
 }
 
-// unknowableGroups holds the groups of facts that a server may not know, for one gate.
-type unknowableGroups struct {
-	// read holds the groups of which the gate reads a fact other than the flag, and
-	// needed the groups without which it cannot match.
-	read, needed []gate.Group
-}
-
-// unknowableGroupsOf returns the groups of p. xp is the parsed form of p. An access
-// limit has none.
-func unknowableGroupsOf(p *gate.Policy, xp *xast.Policy) (unknowableGroups, error) {
-	if p.Kind != gate.PolicyGate {
-		return unknowableGroups{read: nil, needed: nil}, nil
-	}
-
-	needed, err := groupsNeeded(p.Point, xp)
-
-	return unknowableGroups{read: groupsRead(xp, flagIgnored), needed: needed}, err
-}
-
-// groupsRead returns the groups with a flag of which p reads a fact. It counts a read
-// of the flag itself only when withFlag is true.
-func groupsRead(p *xast.Policy, withFlag flagRead) []gate.Group {
+// groupsRead returns the groups with a flag of which p reads the flag or another fact.
+func groupsRead(p *xast.Policy) []gate.Group {
 	var out []gate.Group
 
 	for _, c := range p.Conditions {
 		xast.Inspect(xast.NewNode(c.Body), func(n xast.IsNode) bool {
 			acc, ok := n.(xast.NodeTypeAccess)
-			if !ok || (acc.Value == flagAvailable && withFlag == flagIgnored) {
+			if !ok {
 				return true
 			}
 
@@ -88,7 +61,7 @@ func groupsRead(p *xast.Policy, withFlag flagRead) []gate.Group {
 
 // groupsNeeded returns the groups with a flag without which the gate p cannot match:
 // no value of the other facts makes it match while the flag of the group is false.
-func groupsNeeded(point gate.DecisionPoint, p *xast.Policy) ([]gate.Group, error) {
+func groupsNeeded(point gate.DecisionPoint, c *compiled) ([]gate.Group, error) {
 	// The zero facts have false in each flag and an empty value in each other fact, as
 	// the service gives them for an unknown group.
 	var zero gate.Facts
@@ -102,7 +75,7 @@ func groupsNeeded(point gate.DecisionPoint, p *xast.Policy) ([]gate.Group, error
 
 	var out []gate.Group
 
-	for _, unknown := range groupsRead(p, flagCounts) {
+	for _, unknown := range c.unknowable {
 		known := types.RecordMap{}
 		for _, g := range gate.GroupsOf(point) {
 			known[types.String(g)] = eval.Variable(types.String(g))
@@ -112,17 +85,24 @@ func groupsNeeded(point gate.DecisionPoint, p *xast.Policy) ([]gate.Group, error
 			known[types.String(unknown)] = v
 		}
 
-		rest, keep := eval.PartialPolicy(eval.Env{
+		if !canMatch(c.parsed, eval.Env{
 			Entities:  types.EntityMap{},
 			Principal: eval.Variable("principal"), Action: types.NewEntityUID(typeAction, types.String(point)),
 			Resource: eval.Variable("resource"), Context: types.NewRecord(known),
-		}, p)
-		if !keep || cannotMatch(rest) {
+		}) {
 			out = append(out, unknown)
 		}
 	}
 
 	return out, nil
+}
+
+// canMatch reports whether p can match in env, in which some values are variables. It
+// answers true when it cannot tell.
+func canMatch(p *xast.Policy, env eval.Env) bool {
+	rest, keep := eval.PartialPolicy(env, p)
+
+	return keep && !cannotMatch(rest)
 }
 
 // cannotMatch reports whether a clause of p stops each match. p is partly evaluated.
@@ -150,7 +130,7 @@ func neverTrue(n xast.IsNode) bool {
 	case xast.NodeTypeOr:
 		return neverTrue(v.Left) && neverTrue(v.Right)
 	case xast.NodeTypeIfThenElse:
-		return neverTrue(v.Then) && neverTrue(v.Else)
+		return (neverTrue(v.If) || neverTrue(v.Then)) && (neverFalse(v.If) || neverTrue(v.Else))
 	default:
 		return false
 	}
@@ -168,24 +148,41 @@ func neverFalse(n xast.IsNode) bool {
 	case xast.NodeTypeOr:
 		return neverFalse(v.Left) || neverFalse(v.Right)
 	case xast.NodeTypeIfThenElse:
-		return neverFalse(v.Then) && neverFalse(v.Else)
+		return (neverTrue(v.If) || neverFalse(v.Then)) && (neverFalse(v.If) || neverFalse(v.Else))
 	default:
 		return false
 	}
 }
 
-// uncheckedOf returns the groups of each policy of cs that did not check them for the
-// context ctx: the policy did not match, and the flag of the group is false.
-func (cs *compiledSet) uncheckedOf(answer *gate.Answer, ctx types.Record) map[gate.PolicyID][]gate.Group {
+// uncheckedOf returns the unknown groups of each policy of cs that did not match, and
+// that can match when these groups have other values. A policy that another fact stops
+// is not in the result.
+func (cs *compiledSet) uncheckedOf(
+	answer *gate.Answer, creq *cedar.Request, entities types.EntityMap,
+) map[gate.PolicyID][]gate.Group {
 	out := map[gate.PolicyID][]gate.Group{}
 
-	for id, groups := range cs.unknowable {
+	for id, c := range cs.unknowable {
 		if slices.Contains(answer.Matched, id) {
 			continue
 		}
 
-		unknown := slices.DeleteFunc(slices.Clone(groups), func(g gate.Group) bool { return available(ctx, g) })
-		if len(unknown) > 0 {
+		unknown := slices.DeleteFunc(slices.Clone(c.unknowable), func(g gate.Group) bool {
+			return available(creq.Context, g)
+		})
+		if len(unknown) == 0 {
+			continue
+		}
+
+		open := creq.Context.Map()
+		for _, g := range unknown {
+			open[types.String(g)] = eval.Variable(types.String(g))
+		}
+
+		if canMatch(c.parsed, eval.Env{
+			Entities: entities, Principal: creq.Principal, Action: creq.Action, Resource: creq.Resource,
+			Context: types.NewRecord(open),
+		}) {
 			out[id] = unknown
 		}
 	}

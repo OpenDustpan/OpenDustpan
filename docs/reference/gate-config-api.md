@@ -153,7 +153,7 @@ A condition such as `context.plan.available && context.plan.destroy > 0` does no
 a plan that the server cannot read. Use it only when such a plan may go on. The
 answer of the save warns about it. When such a gate then lets an unknown plan go on,
 the decision record has a `note` at the gate: `The gate did not check the plan,
-because the server does not know it.` The job shows the same text under `unchecked`.
+because the server does not know these facts.` The job shows the same text under `unchecked`.
 
 The plan is unknown when the runner stored no readable part (`plan-display`), when a
 person redacted the plan, when the plan is larger than 64 MiB, or when it holds

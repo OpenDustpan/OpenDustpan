@@ -13,11 +13,11 @@ const (
 	onlyKnownDestroy   = "context.plan.available && context.plan.destroy > 0"
 	onlyUnknown        = "!context.plan.available"
 	unknownOrDestroy   = "!context.plan.available || context.plan.destroy > 0"
-	notePlanNotChecked = "The gate did not check the plan, because the server does not know it."
+	notePlanNotChecked = "The gate did not check the plan, because the server does not know these facts."
 )
 
 // TestChangePlannedNamesTheGateThatCouldNotCheck proves for the three forms of a count
-// gate that the record and the decision name the gate which did not check an unknown
+// gate that the record names the gate which did not check an unknown
 // plan, and that a known plan gives no such note.
 func TestChangePlannedNamesTheGateThatCouldNotCheck(t *testing.T) {
 	t.Parallel()
@@ -41,6 +41,17 @@ func TestChangePlannedNamesTheGateThatCouldNotCheck(t *testing.T) {
 		"only unknown, unknown plan": {onlyUnknown, []gate.Producer{changeProducer()}, gate.ResultDeny, ""},
 		"unknown or, unknown plan":   {unknownOrDestroy, []gate.Producer{changeProducer()}, gate.ResultDeny, ""},
 		"other facts, unknown plan":  {`context.source.kind == "schedule"`, []gate.Producer{changeProducer()}, gate.ResultAllow, ""},
+		"stopped by another fact": {
+			`context.source.kind == "schedule" && (` + unknownOrDestroy + ")",
+			[]gate.Producer{changeProducer()},
+			gate.ResultAllow, "",
+		},
+		"plan and an unknown cost": {
+			onlyKnownDestroy + " && context.cost.available",
+			[]gate.Producer{changeProducer()},
+			gate.ResultAllow,
+			"The gate did not check the cost and the plan, because the server does not know these facts.",
+		},
 		"known plan without a match": {"context.plan.available && context.plan.destroy > 1", []gate.Producer{changeProducer(), known}, gate.ResultAllow, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,6 +117,49 @@ func newWarningService(t *testing.T, engine gate.Engine) *gate.ConfigService {
 	}
 
 	return svc
+}
+
+// TestAnswerOfAnEngineCannotNoteADecidedGate has an engine that names a gate which
+// matched, and one that failed. The record notes only a gate that did not match.
+func TestAnswerOfAnEngineCannotNoteADecidedGate(t *testing.T) {
+	t.Parallel()
+
+	id := gate.PolicyID{Scope: swUnitScope(t, "web"), ID: "g"}
+
+	for name, tc := range map[string]struct {
+		matched []gate.PolicyID
+		failed  []gate.Diagnostic
+		want    gate.Result
+	}{
+		"matched": {[]gate.PolicyID{id}, nil, gate.ResultDeny},
+		"failed":  {nil, []gate.Diagnostic{{Policy: id, Message: "x"}}, gate.ResultError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			answer := gate.Answer{
+				RequestID: swUnit(
+					t,
+					"web",
+				).String(),
+				Matched:          tc.matched,
+				Diagnostics:      tc.failed,
+				StateIndependent: nil,
+				Unchecked:        map[gate.PolicyID][]gate.Group{id: {gate.GroupPlan}},
+			}
+
+			e := newPlannedEnv(t, answersError{answers: []gate.Answer{answer}}, changeProducer())
+			e.putPlannedGate(t, newSWGate(atUnit, "g", onlyKnownDestroy, gate.OutcomeDeny, ""))
+
+			d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			rec := e.onlyRecord(t)
+			checkPlannedOutcome(t, d, err, rec, tc.want)
+
+			if got := rec.Units[0].Gates[0].Note; got != "" {
+				t.Errorf("note = %q, want none", got)
+			}
+		})
+	}
 }
 
 func TestGateWarnings(t *testing.T) {
