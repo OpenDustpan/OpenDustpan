@@ -696,6 +696,21 @@ comes, the answer is `source-failed`, and `message` has the reason. A job that
 waited during a restore gets it too, because a backup has no code: start the job
 again. A job that names no commit, and a sweep, get `not-found`.
 
+The launcher does not get this code from the Git host. The server gets it, with
+these rules:
+
+- The server checks the resolved address of each connection. It refuses an
+  address that is not public, unless `--git-host-allowed-ranges` allows its
+  range. See [Connect GitHub](../guides/connect-github.md).
+- The server sends the credential of the connection only to the Git host of that
+  connection. It does not follow a redirect.
+
+After a redirect, the answer is `source-failed`. After a refused
+resolved address, the server tries again, because the name can get another
+address. After the last try, the answer is `source-failed`. For each refusal,
+the server writes an audit entry with the action `source:fetch`, the outcome
+`denied` and the reason `redirect` or `address-refused`.
+
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
 the session, never from the request, so a launcher cannot read the plan of
