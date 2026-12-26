@@ -192,8 +192,10 @@ func hostEntry(action string) audit.Entry {
 type hostFlags struct {
 	common
 
-	reason string
-	mode   string
+	// nameSource adds the source of the value to a refusal. setUpStore sets it.
+	nameSource func(error) error
+	reason     string
+	mode       string
 	// resetLimit asks for a reset of the stored session limit, with no person.
 	resetLimit bool
 	// allowTLS12 and tls12Destinations build the TLS version policy of the
@@ -264,7 +266,7 @@ func parseHostFlags(args []string, in hostIO, stderr io.Writer) (*hostFlags, []s
 		return nil, nil, fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return nil, nil, fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -272,7 +274,7 @@ func parseHostFlags(args []string, in hostIO, stderr io.Writer) (*hostFlags, []s
 		return nil, nil, err
 	}
 
-	if err := f.setUpStore(); err != nil {
+	if err := f.setUpStore(fs); err != nil {
 		return nil, nil, err
 	}
 
@@ -330,18 +332,26 @@ func hostCreateTempAdminWithIO(
 // passes the rule of serve, and builds the options of the open of
 // the store from the TLS flags, with the same rules as serve. It opens no
 // store.
-func (f *hostFlags) setUpStore() error {
+func (f *hostFlags) setUpStore(fs *flag.FlagSet) error {
+	f.nameSource = func(err error) error {
+		return cli.NameSource(err, func(s *cli.Setting) cli.Source { return s.SourceIn(fs) })
+	}
+
 	if strings.TrimSpace(f.database) == "" {
 		return errNoDatabase
 	}
 
+	if err := checkSQLitePath(f.database); err != nil {
+		return fmt.Errorf("host create-temp-admin: %w", f.nameSource(err))
+	}
+
 	if err := checkDatabaseTransport(f.database, f.allowInsecureDatabase); err != nil {
-		return fmt.Errorf("host create-temp-admin: %w", err)
+		return fmt.Errorf("host create-temp-admin: %w", f.nameSource(err))
 	}
 
 	policy, err := buildTLSPolicy(f.allowTLS12, f.tls12Destinations)
 	if err != nil {
-		return fmt.Errorf("host create-temp-admin: %w", err)
+		return fmt.Errorf("host create-temp-admin: %w", f.nameSource(err))
 	}
 
 	f.storeOptions = []dustpan.StoreOption{dustpan.WithStoreTLSPolicy(policy)}
@@ -431,7 +441,7 @@ func hostResetSessionLimit(ctx context.Context, r hostReset, stdout, stderr io.W
 
 	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "", f.storeOptions...)
 	if err != nil {
-		return hostOpenError(err, f.database)
+		return f.openError(err)
 	}
 
 	defer st.close()
@@ -452,21 +462,27 @@ func hostResetSessionLimit(ctx context.Context, r hostReset, stdout, stderr io.W
 	return nil
 }
 
+// openError answers the error of the open of the database for a person: with no
+// path, and with the step that helps.
+func (f *hostFlags) openError(err error) error {
+	return hostOpenError(f.nameSource(databaseOpenError(f.database, err)))
+}
+
 // hostOpenError says what a person does after the open of the database
-// with no migration failed with err.
-func hostOpenError(err error, database string) error {
+// with no migration failed with err. It does not show the database URL, which can
+// hold a password.
+func hostOpenError(err error) error {
 	if errors.Is(err, dustpan.ErrStoreMigrationsPending) {
 		return fmt.Errorf(
-			"%w: database %s has pending migrations: back up the database, "+
-				"start opendustpan serve --database %s with this binary to apply them, then run the command again: %w",
-			errHostMigrationsPending, database, database, err,
+			"%w: the database has pending migrations: back up the database, start opendustpan serve with the same "+
+				"--database (DUSTPAN_DATABASE) and this binary to apply them, then run the command again: %w",
+			errHostMigrationsPending, err,
 		)
 	}
 
 	if errors.Is(err, dustpan.ErrStoreInUse) {
 		return fmt.Errorf(
-			"host create-temp-admin: database %s is in use: stop the server that uses this file, then run the command again: %w",
-			database,
+			"host create-temp-admin: the database is in use: stop the server that uses this file, then run the command again: %w",
 			err,
 		)
 	}
@@ -479,7 +495,7 @@ func hostOpenError(err error, database string) error {
 func runHostCreate(ctx context.Context, f *hostFlags, in hostInput, stderr io.Writer) (hostMade, error) {
 	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "", f.storeOptions...)
 	if err != nil {
-		return hostMade{}, hostOpenError(err, f.database)
+		return hostMade{}, f.openError(err)
 	}
 
 	defer st.close()

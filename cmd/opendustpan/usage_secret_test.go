@@ -114,6 +114,49 @@ func TestEachCommandWithFlagsPrintsThem(t *testing.T) {
 	}
 }
 
+// TestEachCommandPrintsTheDeclaredDefaults proves that each command sets the
+// usage function that prints the declared defaults. The flag package has a
+// usage function of its own, which prints the default of the registration, so
+// a command that sets none still prints its flags. A bool flag always
+// registers false. The test declares another default, which only PrintUsage
+// and PrintDefaults show.
+//
+// The test changes the declarations, so it does not run in parallel.
+func TestEachCommandPrintsTheDeclaredDefaults(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, command := range commandTable() {
+		for _, s := range command.Settings {
+			if s.Kind == cli.KindBool {
+				declared := s.Default
+				s.Default = "1"
+
+				t.Cleanup(func() { s.Default = declared })
+			}
+		}
+	}
+
+	// These commands have no bool flag, so this test cannot see their usage
+	// function.
+	noBool := []string{"health", "key generate"}
+
+	for _, command := range commandTable() {
+		path := strings.Join(command.Path, " ")
+		hasFlag := slices.ContainsFunc(command.Settings, func(s *cli.Setting) bool { return s.Flag != "" })
+		hasBool := slices.ContainsFunc(command.Settings, func(s *cli.Setting) bool {
+			return s.Flag != "" && s.Kind == cli.KindBool
+		})
+
+		if hasFlag && hasBool == slices.Contains(noBool, path) {
+			t.Errorf("%s has a bool flag = %v, but the list of this test says otherwise", path, hasBool)
+		}
+
+		if hasBool && !strings.Contains(outputOf(t, slices.Concat(command.Path, []string{"-h"})), "(default 1)") {
+			t.Errorf("%s -h does not print the declared defaults", path)
+		}
+	}
+}
+
 // TestEachUsageFunctionHidesAValue gives each usage function a flag that
 // another registration gave the value of its variable as its default.
 func TestEachUsageFunctionHidesAValue(t *testing.T) {

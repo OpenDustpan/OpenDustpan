@@ -88,7 +88,7 @@ func TestListFlagThroughResolve(t *testing.T) {
 				t.Errorf("items: got %q, want %q", items, tc.want)
 			}
 
-			if got := resolved[0].Value; got != "set" {
+			if got := resolved[0].Shown(); got != "set" {
 				t.Errorf("log value: got %q, want set", got)
 			}
 		})

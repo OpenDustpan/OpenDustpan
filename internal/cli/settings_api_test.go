@@ -105,6 +105,8 @@ func TestAllowPlainConnectionsIsDeclaredAndLockedByTheStaticLayer(t *testing.T) 
 		t.Fatalf("Resolve: %v", err)
 	}
 
+	markAll(resolved)
+
 	layer := cli.NewStaticLayer(resolved)
 	checkStatic(t, layer, plainconn.SettingAllowPlainConnections,
 		staticWant{setting.SourceEnv, "false", "DUSTPAN_ALLOW_PLAIN_CONNECTIONS"})
@@ -137,6 +139,8 @@ func TestTLSVersionKeysAreStaticAndShowTheirSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
+
+	markAll(resolved)
 
 	layer := cli.NewStaticLayer(resolved)
 	checkStatic(t, layer, "tls.allowTLS12",
@@ -171,6 +175,8 @@ func TestPasswordHashBudgetIsStaticAndShowsItsValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
+
+	markAll(resolved)
 
 	checkStatic(t, cli.NewStaticLayer(resolved), key,
 		staticWant{setting.SourceEnv, "131072", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB"})
@@ -308,6 +314,8 @@ func TestStaticLayerGivesSourceAndHidesSecrets(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 
+	markAll(resolved)
+
 	layer := cli.NewStaticLayer(resolved)
 
 	checkStatic(t, layer, "log-level", staticWant{setting.SourceFlag, "debug", "--log-level"})
@@ -354,6 +362,8 @@ func TestStaticLayerReplace(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 
+	markAll(first)
+
 	layer := cli.NewStaticLayer(first)
 
 	if v, ok := layer.Lookup("log-level"); !ok || v.Value != "warn" {
@@ -365,6 +375,7 @@ func TestStaticLayerReplace(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 
+	markAll(second)
 	layer.Replace(second)
 
 	if _, ok := layer.Lookup("log-level"); ok {
@@ -396,6 +407,8 @@ func TestRetentionSettingsShowTheirSource(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 
+	markAll(resolved)
+
 	layer := cli.NewStaticLayer(resolved)
 
 	checkStatic(t, layer, "plan-retention", staticWant{setting.SourceFlag, "72h", "--plan-retention"})
@@ -407,6 +420,8 @@ func TestRetentionSettingsShowTheirSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
+
+	markAll(envResolved)
 
 	checkStatic(t, cli.NewStaticLayer(envResolved), "job-log-retention",
 		staticWant{setting.SourceEnv, "48h", "DUSTPAN_JOB_LOG_RETENTION"})

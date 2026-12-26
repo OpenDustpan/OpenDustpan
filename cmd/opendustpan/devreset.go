@@ -99,9 +99,10 @@ func devReset(ctx context.Context, args []string, stderr io.Writer, proc devProc
 
 	flags := flag.NewFlagSet("dev reset", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() { cli.PrintUsage(flags, cli.DevFlags()) }
 	cli.DevByFlag("data-dir").String(flags, &dataDir)
 
-	if err := flags.Parse(args); err != nil {
+	if err := cli.Parse(flags, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -189,7 +190,7 @@ func checkDevReset(dir string, proc devProcess) (string, error) {
 
 	db := filepath.Join(dir, devDBName)
 
-	if err := checkDevResetDatabase(dir, db); err != nil {
+	if err := checkDevResetDatabase(db); err != nil {
 		return "", err
 	}
 
@@ -216,11 +217,11 @@ func checkDevResetDirWithLstat(dir string, proc devProcess, lstat func(string) (
 	// missing directory passes on to the checks below.
 	info, err := lstat(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s: %w", dir, err)
+		return devDirError("read", err)
 	}
 
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s: %w", dir, errDevResetLinkedDir)
+		return fmt.Errorf("%s: %w", devDirName, errDevResetLinkedDir)
 	}
 
 	claimed, err := inspectDevDir(dir)
@@ -229,11 +230,11 @@ func checkDevResetDirWithLstat(dir string, proc devProcess, lstat func(string) (
 	}
 
 	if !claimed {
-		return fmt.Errorf("%s: %w", dir, errDevResetNoDir)
+		return fmt.Errorf("%s: %w", devDirName, errDevResetNoDir)
 	}
 
 	if addr, ok := readDevAddr(dir); ok && devAddrLive(addr, proc.processStart) {
-		return fmt.Errorf("%s: %w", dir, errDevResetLive)
+		return fmt.Errorf("%s: %w", devDirName, errDevResetLive)
 	}
 
 	return nil
@@ -241,28 +242,28 @@ func checkDevResetDirWithLstat(dir string, proc devProcess, lstat func(string) (
 
 // checkDevResetDatabase refuses a database at db that does not exist, that is
 // not a regular file, that has a second name, or that others can write.
-func checkDevResetDatabase(dir, db string) error {
+func checkDevResetDatabase(db string) error {
 	info, err := os.Lstat(db)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s: %w", dir, errDevResetNoDatabase)
+		return fmt.Errorf("%s: %w", devDirName, errDevResetNoDatabase)
 	}
 
 	if err != nil {
-		return fmt.Errorf("read %s: %w", db, err)
+		return fmt.Errorf("read %s: %w", devFileName(db), pathCause(err))
 	}
 
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s: %w", db, errDevResetNotFile)
+		return fmt.Errorf("%s: %w", devFileName(db), errDevResetNotFile)
 	}
 
 	// Defense in depth: a hard link passes the regular-file check above. This
 	// check refuses a second name of the file on its own, and the kind check
 	// does not rely on it.
 	if !devOneLink(info) {
-		return fmt.Errorf("%s: %w", db, errDevResetHardLink)
+		return fmt.Errorf("%s: %w", devFileName(db), errDevResetHardLink)
 	}
 
-	return checkDevPath(db, info, plainFile)
+	return checkDevPath(devFileName(db), info, plainFile)
 }
 
 // moveDevDatabase moves the data of dir aside as moveDevData does. It refuses a
@@ -292,9 +293,9 @@ func moveDevDatabase(
 		// The error also has a failed release of the lock.
 		return moved, err
 	case errors.Is(err, dustpan.ErrStoreInUse):
-		return nil, fmt.Errorf("%s: %w: %w", db, errDevResetInUse, err)
+		return nil, fmt.Errorf("%s: %w", devFileName(db), errDevResetInUse)
 	default:
-		return nil, fmt.Errorf("%s: %w: %w", db, errDevResetUnknownKind, err)
+		return nil, fmt.Errorf("%s: %w: %w", devFileName(db), errDevResetUnknownKind, pathCause(err))
 	}
 }
 
@@ -306,7 +307,12 @@ func moveDataOfKind(
 	// kind, and this check refuses every kind but dev, also a kind that a later
 	// change adds. The checks of the paths do not decide it.
 	if kind != installation.KindDev {
-		return nil, fmt.Errorf("%s: opendustpan %s made this database: %w", db, commandOfKind(kind), errDevResetKind)
+		return nil, fmt.Errorf(
+			"%s: opendustpan %s made this database: %w",
+			devFileName(db),
+			commandOfKind(kind),
+			errDevResetKind,
+		)
 	}
 
 	if err := checkDevResetOldCopies(dir); err != nil {
@@ -326,14 +332,14 @@ func checkDevResetBlobs(path string) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
+		return fmt.Errorf("read %s: %w", devFileName(path), pathCause(err))
 	}
 
 	if !info.IsDir() {
-		return fmt.Errorf("%s: %w", path, errDevResetBlobs)
+		return fmt.Errorf("%s: %w", devFileName(path), errDevResetBlobs)
 	}
 
-	if checkErr := checkDevPath(path, info, privateDir); checkErr != nil {
+	if checkErr := checkDevPath(devFileName(path), info, privateDir); checkErr != nil {
 		return fmt.Errorf("%w: %w", errDevResetBlobs, checkErr)
 	}
 

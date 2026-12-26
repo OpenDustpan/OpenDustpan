@@ -240,5 +240,5 @@ func TestPlacementAddNamesTheFlagAndTheValidValues(t *testing.T) {
 	srv := serveCollectionCommands(t, nil)
 	args := append([]string{"--server", srv.URL}, placementArgs("--tool", "tofu")...)
 	got := runCommand(t, "placement add", args, "variable")
-	checkCollectionResult(t, got, "", `--tool "tofu" is not valid: invalid placement tool: use pulumi or opentofu`)
+	checkCollectionResult(t, got, "", `invalid --tool, set by the flag: use pulumi or opentofu`)
 }

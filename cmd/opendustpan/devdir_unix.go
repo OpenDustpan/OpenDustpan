@@ -15,21 +15,21 @@ var errDevOwner = errors.New("the path belongs to another user")
 // errDevOwnerUnknown names a path whose owner the platform does not tell.
 var errDevOwnerUnknown = errors.New("the owner of the path cannot be read")
 
-// checkDevOwner refuses a path that another user owns. The error names the
-// path, its owner and the one command that helps. It also refuses a path
+// checkDevOwner refuses a path that another user owns. The error holds name, the
+// owner and the one command that helps. It also refuses a path
 // whose owner it cannot read.
-func checkDevOwner(path string, info os.FileInfo) error {
+func checkDevOwner(name string, info os.FileInfo) error {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		// Defense in depth: the callers do not rely on this check to refuse an
 		// unknown owner. The other checks of devdir.go stay.
-		return fmt.Errorf("%s: %w", path, errDevOwnerUnknown)
+		return fmt.Errorf("%s: %w", name, errDevOwnerUnknown)
 	}
 
 	current := os.Getuid()
 	if int(stat.Uid) != current {
 		return fmt.Errorf(
-			"%s: %w (user ID %d, not %d): run chown %d %s", path, errDevOwner, stat.Uid, current, current, path,
+			"%s: %w (user ID %d, not %d): run chown %d on %s", name, errDevOwner, stat.Uid, current, current, name,
 		)
 	}
 

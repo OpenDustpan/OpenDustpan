@@ -163,9 +163,18 @@ func (s *Signer) URL(key string) (*url.URL, error) {
 		return &url.URL{Scheme: "https", Host: host, Path: "/" + key}, nil
 	}
 
+	// The error of url.Parse shows the endpoint, so it is not wrapped.
 	endpoint, err := url.Parse(s.Endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("s3: object URL: invalid endpoint: %w", err)
+		return nil, fmt.Errorf("s3: object URL: the endpoint is not a URL: %w", ErrInvalidEndpoint)
+	}
+
+	// Defense in depth: serve refuses such an endpoint at its flag. This check
+	// stays so that another caller cannot put a credential in an endpoint, which
+	// the errors of the store name.
+	if endpoint.User != nil || strings.ContainsAny(s.Endpoint, "?#") {
+		return nil, fmt.Errorf("s3: object URL: the endpoint has user information, a query or a fragment: %w",
+			ErrInvalidEndpoint)
 	}
 
 	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {

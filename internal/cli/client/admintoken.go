@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/servertext"
 )
 
@@ -61,27 +62,27 @@ func readAdminTokens(lookup func(key string) (string, bool)) ([]string, error) {
 	)
 }
 
+// refuseTokenFile answers the refusal of the token file. The path can be a
+// token that was put in the wrong variable, so it is not shown.
+func refuseTokenFile(reason cli.ReasonError, cause error) error {
+	return cli.ByEnv(AdminTokenFileEnvVar).Refuse(cli.SourceDefault, reason, cause)
+}
+
 // ReadAdminTokenFile reads the tokens in the file at path. Like the key-encryption key
 // file, it refuses a file that group or other users can access.
 func ReadAdminTokenFile(path string) ([]string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: stat file: %w", AdminTokenFileEnvVar, err)
+		return nil, refuseTokenFile(cli.ErrFileRead, err)
 	}
 
 	if perm := info.Mode().Perm(); perm&tokenFilePrivateBits != 0 {
-		return nil, fmt.Errorf(
-			"%s: %w %q (mode %04o): run chmod 600 on the file",
-			AdminTokenFileEnvVar,
-			ErrAdminTokenFilePermissions,
-			path,
-			perm,
-		)
+		return nil, refuseTokenFile(cli.ErrFileMode, ErrAdminTokenFilePermissions)
 	}
 
 	raw, err := os.ReadFile(path) //nolint:gosec // The operator names the token file through the environment.
 	if err != nil {
-		return nil, fmt.Errorf("%s: read file: %w", AdminTokenFileEnvVar, err)
+		return nil, refuseTokenFile(cli.ErrFileRead, err)
 	}
 
 	var tokens []string
@@ -95,7 +96,7 @@ func ReadAdminTokenFile(path string) ([]string, error) {
 	}
 
 	if len(tokens) == 0 {
-		return nil, fmt.Errorf("%s: %w: the file %q holds no token", AdminTokenFileEnvVar, ErrAdminTokenMissing, path)
+		return nil, refuseTokenFile(cli.ErrFileNoToken, ErrAdminTokenMissing)
 	}
 
 	return tokens, nil

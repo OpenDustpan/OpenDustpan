@@ -605,8 +605,9 @@ func TestHostRefusesWhenSQLiteFileIsInUse(t *testing.T) {
 		t.Fatalf("host run while the server holds the file = %v, want ErrInUse", err)
 	}
 
-	if !strings.Contains(err.Error(), strings.TrimPrefix(db, "sqlite:")) {
-		t.Fatalf("refusal = %v, want it to name the database file", err)
+	if strings.Contains(err.Error(), strings.TrimPrefix(db, "sqlite:")) ||
+		!strings.Contains(err.Error(), "--database") {
+		t.Fatalf("refusal = %v, want it to name the setting and not the path", err)
 	}
 
 	if !strings.Contains(err.Error(), "stop the server that uses this file") ||
@@ -1052,7 +1053,9 @@ func TestHostRefusesPendingMigrations(t *testing.T) {
 		t.Fatalf("host run on an empty database = %v, want errHostMigrationsPending", err)
 	}
 
-	if !strings.Contains(err.Error(), "opendustpan serve --database "+db) {
+	// The error does not hold the database URL: it can hold a password.
+	if !strings.Contains(err.Error(), "opendustpan serve with the same --database (DUSTPAN_DATABASE)") ||
+		strings.Contains(err.Error(), db) {
 		t.Fatalf("refusal = %v, want the serve command that applies the migrations", err)
 	}
 

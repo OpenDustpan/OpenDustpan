@@ -291,6 +291,19 @@ var (
 	_ stack.Store     = (*Store)(nil)
 )
 
+// ContentError is an error of Open about the content of the database, for example
+// its schema, after the file opened. Its text is the text of the cause and does
+// not hold the path of the file. Every other error of Open can hold the path.
+type ContentError struct {
+	cause error
+}
+
+// Error answers the text of the cause.
+func (e *ContentError) Error() string { return e.cause.Error() }
+
+// Unwrap answers the cause.
+func (e *ContentError) Unwrap() error { return e.cause }
+
 // ErrInUse reports that another store holds the database file open. One
 // SQLite file serves one server process only.
 var ErrInUse = errors.New("another process holds the SQLite database file")
@@ -398,11 +411,11 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	s.warnWideFiles(ctx, wide)
 
 	if err := s.migrate(ctx); err != nil {
-		return nil, errors.Join(err, conn.Close(), guard.release())
+		return nil, errors.Join(&ContentError{cause: err}, conn.Close(), guard.release())
 	}
 
 	if err := s.installHousekeepingGrants(ctx); err != nil {
-		return nil, errors.Join(err, conn.Close(), guard.release())
+		return nil, errors.Join(&ContentError{cause: err}, conn.Close(), guard.release())
 	}
 
 	guardCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))

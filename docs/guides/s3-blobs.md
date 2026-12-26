@@ -30,6 +30,8 @@ An empty prefix holds objects at the top of the bucket.
 
 `--s3-endpoint` (`DUSTPAN_S3_ENDPOINT`) names an S3-compatible server.
 Empty means AWS.
+The endpoint is an `http` or `https` URL with a host. The server refuses an
+endpoint with a user name, a password, a query or a fragment.
 `--s3-region` (`DUSTPAN_S3_REGION`) names the signing region.
 Empty means `us-east-1`.
 With an endpoint, the adapter uses path-style addresses.

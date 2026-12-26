@@ -97,13 +97,14 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 
 	fs := flag.NewFlagSet("audit-chain status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.AuditChainStatusCommand(nil).Settings) }
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
 	if err := cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12); err != nil {
 		return none, fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return none, fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -119,7 +120,7 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 			ErrAuditChainNeedsServer, BackupServerEnvVar, rerun)
 	}
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(cli.ByFlag("server").SourceIn(fs), server); err != nil {
 		return none, err
 	}
 

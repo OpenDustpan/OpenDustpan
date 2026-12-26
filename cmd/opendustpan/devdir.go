@@ -30,8 +30,31 @@ const (
 	lostAndFoundName = "lost+found"
 )
 
-// Errors of the data directory of dev. Each text names the path, and the one
-// command that helps.
+// devDirName names the data directory in an error. The path comes from
+// --data-dir or DUSTPAN_DATA_DIR, and it can be a secret in the wrong place, so
+// no error shows it.
+const devDirName = "the data directory"
+
+// devDirError answers the failure of the step op on the data directory.
+func devDirError(op string, err error) error {
+	return fmt.Errorf("%s %s: %w: set --data-dir to a directory that you can write to", op, devDirName, pathCause(err))
+}
+
+// devFileName names a file of the data directory in an error, without the path of
+// the directory.
+func devFileName(path string) string { return filepath.Base(path) + " in " + devDirName }
+
+// pathCause answers err without the path that the os package adds to it.
+func pathCause(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err
+	}
+
+	return err
+}
+
+// Errors of the data directory of dev. Each text names the one command that
+// helps.
 var (
 	errDevHome = errors.New(
 		"dev cannot find the home directory of the current user: set --data-dir or DUSTPAN_DATA_DIR",
@@ -167,14 +190,14 @@ func claimDevDir(dir string) (bool, error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if mkErr := os.MkdirAll(dir, devDirPerm); mkErr != nil {
-			return false, fmt.Errorf("make the data directory %s: %w", dir, mkErr)
+			return false, devDirError("make", mkErr)
 		}
 
 		return true, protectDevDir(dir)
 	case err != nil:
-		return false, fmt.Errorf("read the data directory %s: %w", dir, err)
+		return false, devDirError("read", err)
 	case !info.IsDir():
-		return false, fmt.Errorf("%s: %w", dir, errDevNotDir)
+		return false, errDevNotDir
 	}
 
 	names, err := devDirNames(dir)
@@ -187,12 +210,12 @@ func claimDevDir(dir string) (bool, error) {
 		return true, protectDevDir(dir)
 	case !slices.Contains(names, devKeyName):
 		return false, &refusalError{
-			text:  fmt.Sprintf("%s: %s: dev refuses it. Set a new --data-dir.", dir, errDevForeign),
+			text:  errDevForeign.Error() + ": dev refuses it. Set a new --data-dir.",
 			cause: errDevForeign,
 		}
 	}
 
-	return false, checkDevPath(dir, info, privateDir)
+	return false, checkDevPath(devDirName, info, privateDir)
 }
 
 // inspectDevDir is claimDevDir without a write. It answers true for a data
@@ -207,9 +230,9 @@ func inspectDevDir(dir string) (bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
 	case err != nil:
-		return false, fmt.Errorf("read the data directory %s: %w", dir, err)
+		return false, devDirError("read", err)
 	case !info.IsDir():
-		return false, fmt.Errorf("%s: %w", dir, errDevNotDir)
+		return false, errDevNotDir
 	}
 
 	names, err := devDirNames(dir)
@@ -221,7 +244,7 @@ func inspectDevDir(dir string) (bool, error) {
 		return false, nil
 	}
 
-	if checkErr := checkDevPath(dir, info, privateDir); checkErr != nil {
+	if checkErr := checkDevPath(devDirName, info, privateDir); checkErr != nil {
 		return false, checkErr
 	}
 
@@ -232,7 +255,7 @@ func inspectDevDir(dir string) (bool, error) {
 func devDirNames(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read the data directory %s: %w", dir, err)
+		return nil, devDirError("read", err)
 	}
 
 	names := make([]string, 0, len(entries))
@@ -251,15 +274,15 @@ func devDirNames(dir string) ([]string, error) {
 func protectDevDir(dir string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
-		return fmt.Errorf("read the data directory %s: %w", dir, err)
+		return devDirError("read", err)
 	}
 
-	if ownerErr := checkDevOwner(dir, info); ownerErr != nil {
+	if ownerErr := checkDevOwner(devDirName, info); ownerErr != nil {
 		return ownerErr
 	}
 
 	if chmodErr := os.Chmod(dir, devDirPerm); chmodErr != nil {
-		return fmt.Errorf("protect the data directory %s: %w", dir, chmodErr)
+		return devDirError("protect", chmodErr)
 	}
 
 	return nil
@@ -281,9 +304,10 @@ const (
 // checkDevPath refuses a path that the current user does not own, and a path
 // that the group or others can access: any access for the data directory and
 // for a file that holds a secret, write access for any other file. The error
-// names the path, its mode or owner, and the one command that helps.
-func checkDevPath(path string, info os.FileInfo, class pathClass) error {
-	if err := checkDevOwner(path, info); err != nil {
+// holds name, which names the path without the data directory, its mode or owner,
+// and the one command that helps.
+func checkDevPath(name string, info os.FileInfo, class pathClass) error {
+	if err := checkDevOwner(name, info); err != nil {
 		return err
 	}
 
@@ -298,15 +322,15 @@ func checkDevPath(path string, info os.FileInfo, class pathClass) error {
 	switch class {
 	case privateDir:
 		if perm&devGroupOther != 0 {
-			return fmt.Errorf("%s: %w (mode %04o): run chmod 700 %s", path, errDevPrivate, perm, path)
+			return fmt.Errorf("%s: %w (mode %04o): run chmod 700 on %s", name, errDevPrivate, perm, name)
 		}
 	case privateSecret:
 		if perm&devGroupOther != 0 {
-			return fmt.Errorf("%s: %w (mode %04o): run chmod 600 %s", path, errDevPrivate, perm, path)
+			return fmt.Errorf("%s: %w (mode %04o): run chmod 600 on %s", name, errDevPrivate, perm, name)
 		}
 	case plainFile:
 		if perm&devGroupOtherW != 0 {
-			return fmt.Errorf("%s: %w (mode %04o): run chmod 600 %s", path, errDevPrivate, perm, path)
+			return fmt.Errorf("%s: %w (mode %04o): run chmod 600 on %s", name, errDevPrivate, perm, name)
 		}
 	default:
 	}
@@ -323,8 +347,8 @@ func checkDevFile(path string, class pathClass) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
+		return fmt.Errorf("read %s: %w", devFileName(path), pathCause(err))
 	}
 
-	return checkDevPath(path, info, class)
+	return checkDevPath(devFileName(path), info, class)
 }

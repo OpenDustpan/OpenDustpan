@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
@@ -77,7 +78,7 @@ func (f *serveFlags) checkpointOptions() ([]dustpan.Option, error) {
 func addVerifyKeys(signer *audit.Signer, path string) error {
 	raw, err := os.ReadFile(path) //nolint:gosec // The operator names the file through a setting.
 	if err != nil {
-		return fmt.Errorf("%s: read file: %w", verifyKeysEnvVar, err)
+		return refuse(verifyKeysEnvVar, cli.ErrFileRead, err)
 	}
 
 	for n, line := range strings.Split(string(raw), "\n") {
@@ -88,11 +89,11 @@ func addVerifyKeys(signer *audit.Signer, path string) error {
 
 		pub, err := audit.ParseVerifyKey(line)
 		if err != nil {
-			return fmt.Errorf("%s: line %d: %w", verifyKeysEnvVar, n+1, err)
+			return fmt.Errorf("line %d: %w", n+1, refuse(verifyKeysEnvVar, errKeyFileLine, err))
 		}
 
 		if err := signer.AddVerifyKey(pub); err != nil {
-			return fmt.Errorf("%s: line %d: %w", verifyKeysEnvVar, n+1, err)
+			return fmt.Errorf("line %d: %w", n+1, refuse(verifyKeysEnvVar, errKeyFileLine, err))
 		}
 	}
 
@@ -105,32 +106,26 @@ func addVerifyKeys(signer *audit.Signer, path string) error {
 func readSigningKeyFile(path string) (*audit.Signer, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: stat file: %w", signingKeyEnvVar, err)
+		return nil, refuse(signingKeyEnvVar, cli.ErrFileRead, err)
 	}
 
 	if perm := info.Mode().Perm(); perm&keyFilePrivateBits != 0 {
-		return nil, fmt.Errorf(
-			"%s: %w %q (mode %04o): run chmod 600 on the file",
-			signingKeyEnvVar,
-			errKeyFilePermissions,
-			path,
-			perm,
-		)
+		return nil, refuse(signingKeyEnvVar, cli.ErrFileMode, errKeyFilePermissions)
 	}
 
 	raw, err := os.ReadFile(path) //nolint:gosec // The operator names the key file through a setting.
 	if err != nil {
-		return nil, fmt.Errorf("%s: read file: %w", signingKeyEnvVar, err)
+		return nil, refuse(signingKeyEnvVar, cli.ErrFileRead, err)
 	}
 
 	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
 	if err != nil {
-		return nil, fmt.Errorf("%s: not valid base64: %w", signingKeyEnvVar, err)
+		return nil, refuse(signingKeyEnvVar, errKeyBase64, err)
 	}
 
 	signer, err := audit.NewSigner(seed)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", signingKeyEnvVar, err)
+		return nil, refuse(signingKeyEnvVar, errKeyInvalid, err)
 	}
 
 	return signer, nil

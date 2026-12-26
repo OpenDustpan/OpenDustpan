@@ -116,7 +116,8 @@ type failoverPlan struct {
 // and checks each against its allowlist. A setting that the URL does not name
 // gets its default. It never changes a value to make it valid: a value outside
 // the allowlist is an error that wraps ErrFailoverSetting and names the
-// setting, the value and the allowed values.
+// setting and the allowed values. It does not hold the value, which can be a
+// part of a password that is not encoded.
 func readFailoverSettings(raw string) (failoverPlan, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -204,8 +205,8 @@ func readTargetSessionAttrs(query url.Values, plan *failoverPlan) error {
 
 		return nil
 	default:
-		return fmt.Errorf("%w: %s=%q: allowed values are read-write and primary",
-			ErrFailoverSetting, settingTargetSessionAttrs, value)
+		return fmt.Errorf("%w: %s: allowed values are read-write and primary",
+			ErrFailoverSetting, settingTargetSessionAttrs)
 	}
 }
 
@@ -226,8 +227,8 @@ func readConnectTimeout(query url.Values, plan *failoverPlan) error {
 
 	timeout := time.Duration(seconds) * time.Second
 	if parseErr != nil || timeout < minConnectTimeout || timeout > maxConnectTimeout {
-		return fmt.Errorf("%w: %s=%q: allowed values are whole seconds from %d to %d",
-			ErrFailoverSetting, settingConnectTimeout, value,
+		return fmt.Errorf("%w: %s: allowed values are whole seconds from %d to %d",
+			ErrFailoverSetting, settingConnectTimeout,
 			int(minConnectTimeout/time.Second), int(maxConnectTimeout/time.Second))
 	}
 
@@ -261,8 +262,8 @@ func readDuration(query url.Values, plan *failoverPlan, rule durationRule) (time
 
 	d, parseErr := time.ParseDuration(value)
 	if parseErr != nil || d < low || d > high {
-		return 0, fmt.Errorf("%w: %s=%q: allowed values are durations from %s to %s",
-			ErrFailoverSetting, name, value, low, high)
+		return 0, fmt.Errorf("%w: %s: allowed values are durations from %s to %s",
+			ErrFailoverSetting, name, low, high)
 	}
 
 	plan.add(name, value, SourceURL)

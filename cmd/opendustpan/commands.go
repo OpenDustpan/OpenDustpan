@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/cli/client"
@@ -145,5 +146,18 @@ func unknownCommand(table cli.Table, args []string) error {
 		}
 	}
 
-	return &commandError{text: fmt.Sprintf("unknown command %q", args[0]) + help}
+	// The word can be a secret in the wrong place, for example a URL, so no
+	// text shows it. The hint names a command only.
+	if strings.HasPrefix(args[0], "-") {
+		return &commandError{text: "the command comes first, before each flag" + help}
+	}
+
+	words := make([]string, 0, len(table))
+	for _, cand := range table {
+		if len(cand.Path) > 0 {
+			words = append(words, cand.Path[0])
+		}
+	}
+
+	return &commandError{text: "the first word is not a command" + cli.DidYouMean(args[0], "", words) + help}
 }

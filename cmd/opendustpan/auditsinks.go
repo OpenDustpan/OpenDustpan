@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -93,6 +94,17 @@ type sinkConfig struct {
 	facility       int
 	rules          egress.Rules
 	options        egresshttp.Options
+}
+
+// refuse answers the refusal of a sink of the setting of c. The spec of a sink
+// can hold a token in its URL, so no part of it is shown.
+func (c *sinkConfig) refuse(reason cli.ReasonError, cause error) error {
+	name := "audit-sink"
+	if errors.Is(c.setting, errLogSink) {
+		name = "log-sink"
+	}
+
+	return refuse(name, reason, errors.Join(c.setting, cause))
 }
 
 // sinkRules answers the egress rules of a sink: the ranges that the operator
@@ -198,11 +210,11 @@ func sinkKind(spec string) string {
 //
 //nolint:ireturn // The adapter is chosen at runtime, so the result must be an interface.
 func openSink(spec string, cfg sinkConfig) (logsink.Sink, time.Duration, error) {
-	switch kind := sinkKind(spec); kind {
+	switch sinkKind(spec) {
 	case sinkKindFile:
 		s, err := file.Open(strings.TrimPrefix(spec, sinkKindFile+":"))
 		if err != nil {
-			return nil, 0, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
+			return nil, 0, cfg.refuse(errSinkFile, err)
 		}
 
 		return s, 0, nil
@@ -221,8 +233,7 @@ func openSink(spec string, cfg sinkConfig) (logsink.Sink, time.Duration, error) 
 	case sinkKindBlob:
 		return openBlobSink(spec, cfg)
 	default:
-		return nil, 0, fmt.Errorf("%w %q: unknown sink kind %q: want file, syslog, webhook, otlp or blob",
-			cfg.setting, spec, kind)
+		return nil, 0, cfg.refuse(errSinkKind, nil)
 	}
 }
 
@@ -231,7 +242,7 @@ func openSink(spec string, cfg sinkConfig) (logsink.Sink, time.Duration, error) 
 //nolint:ireturn // The adapter is chosen at runtime, so the result must be an interface.
 func openBlobSink(spec string, cfg sinkConfig) (logsink.Sink, time.Duration, error) {
 	if cfg.blobs == nil {
-		return nil, 0, fmt.Errorf("%w %s: %w", cfg.setting, spec, errNoBlobSink)
+		return nil, 0, cfg.refuse(errSinkNoBlob, errNoBlobSink)
 	}
 
 	prefix := strings.TrimPrefix(spec, sinkKindBlob+":")
@@ -241,12 +252,12 @@ func openBlobSink(spec string, cfg sinkConfig) (logsink.Sink, time.Duration, err
 	// an object there can fail the check.
 	first, _, _ := strings.Cut(prefix, "/")
 	if first == "namespaces" || first == "pulumi" || first == audit.CheckpointPrefix {
-		return nil, 0, fmt.Errorf("%w %s: %w", cfg.setting, spec, errReservedPrefix)
+		return nil, 0, cfg.refuse(errSinkPrefix, errReservedPrefix)
 	}
 
 	s, err := objectstore.New(cfg.blobs, prefix, objectstore.WithPartition(audit.RecordScope))
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
+		return nil, 0, cfg.refuse(errSinkPrefix, err)
 	}
 
 	return s, blobSinkInterval, nil
@@ -260,7 +271,7 @@ func openBlobSink(spec string, cfg sinkConfig) (logsink.Sink, time.Duration, err
 func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 	u, err := url.Parse(spec)
 	if err != nil {
-		return nil, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
+		return nil, cfg.refuse(errSinkSyslog, err)
 	}
 
 	network := syslog.Network(strings.TrimPrefix(u.Scheme, sinkKindSyslog+"+"))
@@ -269,7 +280,7 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 	if raw := u.Query().Get("facility"); raw != "" {
 		facility, err = strconv.Atoi(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%w %s: facility: %w", cfg.setting, spec, err)
+			return nil, cfg.refuse(errSinkSyslog, err)
 		}
 	}
 
@@ -277,7 +288,7 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 	if raw := u.Query().Get("max-size"); raw != "" {
 		maxBytes, err = strconv.Atoi(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%w %s: max-size: %w", cfg.setting, spec, err)
+			return nil, cfg.refuse(errSinkSyslog, err)
 		}
 	}
 
@@ -296,13 +307,13 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 	if network == syslog.TLS {
 		conf.TLSConfig, err = syslogTLSConfig(u, cfg.options.TLS)
 		if err != nil {
-			return nil, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
+			return nil, cfg.refuse(errSinkCAFile, err)
 		}
 	}
 
 	s, err := syslog.New(conf)
 	if err != nil {
-		return nil, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
+		return nil, cfg.refuse(errSinkSyslog, err)
 	}
 
 	return s, nil
@@ -331,7 +342,7 @@ func syslogTLSConfig(u *url.URL, p tlspolicy.Policy) (*tls.Config, error) {
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("ca-file %s: %w", caFile, errNoCertificates)
+		return nil, errNoCertificates
 	}
 
 	cfg.RootCAs = pool
@@ -376,7 +387,7 @@ func openWebhookSink(rawURL string, cfg sinkConfig) (*webhook.Sink, error) {
 	// dial guard checks each resolved address; this check stays so that a
 	// blocked URL stops the start.
 	if err := cfg.rules.CheckURL(rawURL, egress.HTTPSOnly); err != nil {
-		return nil, fmt.Errorf("%w webhook: %w", cfg.setting, err)
+		return nil, cfg.refuse(errSinkURL, err)
 	}
 
 	secret, err := webhookSecretFrom(cfg.lookup, cfg.secretEnv, cfg.secretFileEnv)
@@ -388,7 +399,7 @@ func openWebhookSink(rawURL string, cfg sinkConfig) (*webhook.Sink, error) {
 		Client: sinkClient(cfg), URL: rawURL, Secret: secret, Timeout: 0,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w webhook: %w", cfg.setting, err)
+		return nil, cfg.refuse(errSinkURL, err)
 	}
 
 	return s, nil
@@ -403,7 +414,7 @@ func openOTLPSink(rawURL string, cfg sinkConfig) (*otlp.Sink, error) {
 	// dial guard checks each resolved address; this check stays so that a
 	// blocked URL stops the start.
 	if err := cfg.rules.CheckURL(rawURL, egress.HTTPSOnly); err != nil {
-		return nil, fmt.Errorf("%w otlp: %w", cfg.setting, err)
+		return nil, cfg.refuse(errSinkURL, err)
 	}
 
 	headers, err := otlpHeadersFrom(cfg.lookup, cfg.headersEnv, cfg.headersFileEnv)
@@ -415,7 +426,7 @@ func openOTLPSink(rawURL string, cfg sinkConfig) (*otlp.Sink, error) {
 		Client: sinkClient(cfg), Headers: headers, URL: rawURL, ServiceName: "", Timeout: 0,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w otlp: %w", cfg.setting, err)
+		return nil, cfg.refuse(errSinkURL, err)
 	}
 
 	return s, nil
@@ -469,18 +480,20 @@ func otlpHeadersFrom(lookup func(string) (string, bool), env, fileEnv string) (m
 
 		decoded, decodeErr := url.PathUnescape(strings.TrimSpace(value))
 		if decodeErr != nil {
-			// The error of PathUnescape repeats a part of the value.
-			return nil, fmt.Errorf("item %d (%s): %w", i+1, name, errOTLPHeaderItem)
+			// The error of PathUnescape repeats a part of the value. No error
+			// here repeats the name: a token with no name can end with =, and
+			// then the token is the name.
+			return nil, fmt.Errorf("item %d: %w", i+1, errOTLPHeaderItem)
 		}
 
 		// Defense in depth: otlp.New refuses a control character too; this
 		// check stays so that a new caller of the headers cannot skip it.
 		if hasHiddenText([]byte(decoded)) {
-			return nil, fmt.Errorf("item %d (%s): %w", i+1, name, errSecretControlChar)
+			return nil, fmt.Errorf("item %d: %w", i+1, errSecretControlChar)
 		}
 
 		if _, dup := headers[strings.ToLower(name)]; dup {
-			return nil, fmt.Errorf("item %d (%s): %w", i+1, name, errOTLPHeaderTwice)
+			return nil, fmt.Errorf("item %d: %w", i+1, errOTLPHeaderTwice)
 		}
 
 		headers[strings.ToLower(name)] = decoded
@@ -580,17 +593,17 @@ const maxSecretFileBytes = 64 << 10
 func readSecretFile(path, fileEnv string) ([]byte, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, fmt.Errorf("%s: open the directory of the file: %w", fileEnv, unwrapPathError(err))
+		return nil, refuse(fileEnv, cli.ErrFileRead, err)
 	}
 
 	// O_NONBLOCK: the open of a named pipe returns at once, and the mode
 	// check below refuses it. It changes nothing for a regular file.
 	f, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("%s: open file: %w", fileEnv, unwrapPathError(err)), root.Close())
+		return nil, errors.Join(refuse(fileEnv, cli.ErrFileRead, err), root.Close())
 	}
 
-	raw, err := readOpenSecretFile(f, path, fileEnv)
+	raw, err := readOpenSecretFile(f, fileEnv)
 	closeErr := errors.Join(f.Close(), root.Close())
 
 	if err != nil {
@@ -605,32 +618,30 @@ func readSecretFile(path, fileEnv string) ([]byte, error) {
 }
 
 // readOpenSecretFile reads the opened secret file f for readSecretFile.
-func readOpenSecretFile(f *os.File, path, fileEnv string) ([]byte, error) {
+func readOpenSecretFile(f *os.File, fileEnv string) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("%s: stat file: %w", fileEnv, err)
 	}
 
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: %w %q", fileEnv, errSecretFileNotRegular, path)
+		return nil, refuse(fileEnv, errFileNotRegular, errSecretFileNotRegular)
 	}
 
 	if perm := info.Mode().Perm(); perm&keyFilePrivateBits != 0 {
-		return nil, fmt.Errorf("%s: %w %q (mode %04o): run chmod 600 on the file",
-			fileEnv, errSecretFilePermissions, path, perm)
+		return nil, refuse(fileEnv, cli.ErrFileMode, errSecretFilePermissions)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s: read file: %w", fileEnv, err)
+		return nil, refuse(fileEnv, cli.ErrFileRead, err)
 	}
 
 	// Defense in depth: the limit reader stops the read; this check stays so
 	// that a file over the limit is refused and never cut to a shorter
 	// secret.
 	if len(raw) > maxSecretFileBytes {
-		return nil, fmt.Errorf("%s: %w: %q holds more than %d bytes", fileEnv, errSecretFileTooLarge, path,
-			maxSecretFileBytes)
+		return nil, refuse(fileEnv, errFileTooLarge, errSecretFileTooLarge)
 	}
 
 	return raw, nil

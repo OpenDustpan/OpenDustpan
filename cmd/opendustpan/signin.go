@@ -32,7 +32,7 @@ var (
 func (f *serveFlags) signInOptions(lookup func(string) (string, bool)) ([]dustpan.Option, error) {
 	set, err := dustpan.ParseComponents(f.components)
 	if err != nil {
-		return nil, fmt.Errorf("--components: %w", err)
+		return nil, refuse("components", errComponents, err)
 	}
 
 	// Only the api component serves the console sign-in. A process without it
@@ -90,7 +90,7 @@ func (f *serveFlags) oidcProviderOption(lookup func(string) (string, bool)) (dus
 	// too. This check stays so that the start stops at the flag. It does not
 	// rely on those checks.
 	if issuerErr := session.CheckIssuer(f.oidcIssuer); issuerErr != nil {
-		return none, false, fmt.Errorf("--oidc-issuer: %w", issuerErr)
+		return none, false, refuse("oidc-issuer", errOIDCIssuer, issuerErr)
 	}
 
 	secret, err := secretFrom(lookup, oidcSecretEnvVar, oidcSecretFileEnvVar, errNoOIDCSecret)

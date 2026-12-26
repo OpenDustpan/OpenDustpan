@@ -85,7 +85,7 @@ func TestServeDecisions(t *testing.T) {
 				return []string{"serve", "--database", database, "--key-encryption-key-file", keyFile, "--listen", ":0"}
 			},
 			env: nil,
-			want: `opendustpan: --listen ":0" (DUSTPAN_LISTEN) is not a loopback address and has no TLS: ` +
+			want: `opendustpan: invalid --listen (DUSTPAN_LISTEN), set by the flag: the address is not a loopback address and has no TLS: ` +
 				"set --tls-cert and --tls-key (DUSTPAN_TLS_CERT, DUSTPAN_TLS_KEY), " +
 				"or set --public-url (DUSTPAN_PUBLIC_URL) to the https URL of the proxy that ends TLS, " +
 				"or set --allow-plain-http (DUSTPAN_ALLOW_PLAIN_HTTP) to serve plain HTTP",
@@ -99,7 +99,7 @@ func TestServeDecisions(t *testing.T) {
 				}
 			},
 			env:  nil,
-			want: `opendustpan: --listen ":0" (DUSTPAN_LISTEN) is not a loopback address and has no TLS`,
+			want: `opendustpan: invalid --listen (DUSTPAN_LISTEN), set by the flag: the address is not a loopback address and has no TLS`,
 		},
 		{
 			name: "plain HTTP with a hostile opt-in variable",
@@ -107,7 +107,7 @@ func TestServeDecisions(t *testing.T) {
 				return []string{"serve", "--database", database, "--key-encryption-key-file", keyFile, "--listen", ":0"}
 			},
 			env:  []string{"DUSTPAN_ALLOW_PLAIN_HTTP=yes"},
-			want: `not a bool value: DUSTPAN_ALLOW_PLAIN_HTTP: set true, false, 1 or 0`,
+			want: `invalid --allow-plain-http (DUSTPAN_ALLOW_PLAIN_HTTP), set by the variable: `,
 		},
 	}
 
@@ -161,7 +161,11 @@ func TestKeyGenerate(t *testing.T) {
 	checkKeyFile(t, path, out)
 
 	out, err = runBinary(t, bin, "key", "generate", "--out", path)
-	if err == nil || !strings.Contains(out, "key file exists: "+path+": set --out to a new path") {
+	if err == nil ||
+		!strings.Contains(
+			out,
+			"invalid --out, set by the flag: a file exists at this path. Set the path of a new file",
+		) {
 		t.Fatalf("key generate over the file: err = %v, output:\n%s", err, out)
 	}
 
@@ -277,7 +281,7 @@ func TestDoctor(t *testing.T) {
 			args: []string{"doctor", "--database", database, "--key-encryption-key-file", looseKey},
 			env:  nil,
 			exit: 1,
-			want: "fail  key: the key file " + looseKey + " has mode 0660",
+			want: "fail  key: the key file has mode 0660: run chmod 600 on the file",
 		},
 		{
 			name: "a key file that serve cannot read",
@@ -296,8 +300,9 @@ func TestDoctor(t *testing.T) {
 		{
 			name: "plain HTTP on a public address",
 			args: []string{"doctor", "--database", database, "--key-encryption-key-file", keyFile, "--listen", ":8080"},
-			env:  nil, exit: 1,
-			want: `fail  listen address: --listen ":8080" (DUSTPAN_LISTEN) is not a loopback address and has no TLS`,
+			env:  nil,
+			exit: 1,
+			want: `fail  listen address: invalid --listen (DUSTPAN_LISTEN), set by the flag: the address is not a loopback address and has no TLS`,
 		},
 		{
 			name: "plain HTTP on a public address with the opt-in",

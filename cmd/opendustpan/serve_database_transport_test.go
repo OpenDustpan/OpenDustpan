@@ -143,8 +143,9 @@ func checkDoctorAgrees(t *testing.T, s cli.DatabaseSettings) {
 
 	switch {
 	case serveErr != nil:
-		inner := strings.TrimPrefix(serveErr.Error(), "check --database: ")
-		if !strings.HasPrefix(line, "fail") || !strings.Contains(line, inner) {
+		// checkDatabaseFlag does not know the source: serve adds it later.
+		text := strings.Replace(line, ", set by the flag", "", 1)
+		if !strings.HasPrefix(line, "fail") || !strings.Contains(text, serveErr.Error()) {
 			t.Fatalf("%s, allow %v: serve = %v, doctor line = %q", url, allow, serveErr, line)
 		}
 	case allow && !strings.Contains(url, "verify-full"):

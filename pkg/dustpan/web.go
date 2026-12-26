@@ -21,6 +21,18 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 )
 
+// withoutPath answers err without the path that the os package adds to it.
+// Defense in depth: the caller can check the directory first and name the
+// setting. This error hides the path too, and does not rely on that check: the
+// path can be a secret in the wrong place.
+func withoutPath(err error) error {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err
+	}
+
+	return err
+}
+
 // consoleHandler serves a built single-page app from dir, for GET and HEAD
 // only. Paths without a file extension that do not exist fall back to
 // index.html, so client-side routes survive a page reload.
@@ -30,12 +42,12 @@ import (
 func consoleHandler(dir string, headers []consoleHeader) (http.Handler, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open console directory: %w", err)
+		return nil, fmt.Errorf("open console directory: %w", withoutPath(err))
 	}
 
 	fsys := root.FS()
 	if _, err := fs.Stat(fsys, "index.html"); err != nil {
-		return nil, fmt.Errorf("console directory has no index.html: %w", err)
+		return nil, fmt.Errorf("console directory has no index.html: %w", withoutPath(err))
 	}
 
 	files := http.FileServerFS(fsys)

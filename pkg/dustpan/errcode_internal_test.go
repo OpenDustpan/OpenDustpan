@@ -2,11 +2,14 @@ package dustpan
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -158,5 +161,26 @@ func checkSDKAnswer(t *testing.T, rec *httptest.ResponseRecorder, status int, co
 
 	if _, ok := errcode.Lookup(got.ErrorCode); !ok {
 		t.Errorf("errorCode %q is not in the catalog", got.ErrorCode)
+	}
+}
+
+// TestConsoleHandlerHidesThePath proves that the error of a console directory
+// that does not open shows the reason and not the path, which can be a secret in
+// the wrong place.
+func TestConsoleHandlerHidesThePath(t *testing.T) {
+	t.Parallel()
+
+	const canary = "canary-7f3a"
+
+	empty := filepath.Join(t.TempDir(), canary)
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	for _, dir := range []string{empty, empty + "-2"} {
+		_, err := consoleHandler(dir, nil)
+		if !errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), canary) {
+			t.Errorf("consoleHandler = %v, want ErrNotExist and no path", err)
+		}
 	}
 }

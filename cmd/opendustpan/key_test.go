@@ -257,7 +257,7 @@ func TestNoSettings(t *testing.T) {
 	t.Parallel()
 
 	setting := func(env string, source cli.Source) cli.Resolved {
-		return cli.Resolved{Setting: cli.ByEnv(env), Source: source, Value: "", Layers: nil}
+		return cli.Resolved{Setting: cli.ByEnv(env), Source: source, Layers: nil}
 	}
 
 	cases := []struct {
@@ -310,7 +310,7 @@ func TestServeRefusesTheRemovedKeyFlag(t *testing.T) {
 	var logs lockedBuffer
 
 	err := serveWithIO(t.Context(), []string{"--generate-key-encryption-key"}, &logs, false)
-	if err == nil || !strings.Contains(logs.String(), "flag provided but not defined: -generate-key-encryption-key") {
+	if err == nil || !strings.Contains(err.Error(), "has a flag that the command does not have") {
 		t.Fatalf("serve with the removed flag: err = %v, output:\n%s", err, logs.String())
 	}
 }

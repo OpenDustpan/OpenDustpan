@@ -81,6 +81,12 @@ func SettingDeclarations() []setting.Declaration {
 	return append(out, held...)
 }
 
+// ValidBrandingPreset reports whether value is empty or has the form of the
+// name of a preset.
+func ValidBrandingPreset(value string) bool {
+	return value == "" || brandingPresetPattern.MatchString(value)
+}
+
 // brandingPresetDeclaration returns the declaration of the branding preset,
 // which the database layer holds.
 func brandingPresetDeclaration() setting.Declaration {
@@ -88,7 +94,7 @@ func brandingPresetDeclaration() setting.Declaration {
 		Key: brandingPresetKey, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "",
 		Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive, ReducesSecurity: nil,
 		Check: func(value string) error {
-			if value != "" && !brandingPresetPattern.MatchString(value) {
+			if !ValidBrandingPreset(value) {
 				return brandingPresetError{}
 			}
 
@@ -155,14 +161,22 @@ func docOf(s *Setting) string {
 // serve settings of this process. Replace swaps in the settings of a reload.
 // It is safe for concurrent use.
 type StaticLayer struct {
-	values atomic.Pointer[map[string]setting.StaticValue]
+	values atomic.Pointer[staticValues]
+}
+
+// staticValues are the values of a StaticLayer. shown is what the resource can
+// show. digest is what the digest of the resource reads: it holds the values
+// that no check marked too, so that two processes with the same configuration
+// have the same digest. It holds no sensitive value.
+type staticValues struct {
+	shown, digest map[string]setting.StaticValue
 }
 
 var _ setting.Static = (*StaticLayer)(nil)
 
 // NewStaticLayer returns a layer for resolved.
 func NewStaticLayer(resolved []Resolved) *StaticLayer {
-	layer := &StaticLayer{values: atomic.Pointer[map[string]setting.StaticValue]{}}
+	layer := &StaticLayer{values: atomic.Pointer[staticValues]{}}
 	layer.Replace(resolved)
 
 	return layer
@@ -170,7 +184,11 @@ func NewStaticLayer(resolved []Resolved) *StaticLayer {
 
 // Replace swaps in the layer for resolved.
 func (l *StaticLayer) Replace(resolved []Resolved) {
-	values := make(map[string]setting.StaticValue, len(resolved))
+	live := liveDeclarations()
+	values := &staticValues{
+		shown:  make(map[string]setting.StaticValue, len(resolved)),
+		digest: make(map[string]setting.StaticValue, len(resolved)),
+	}
 
 	for i := range resolved {
 		r := &resolved[i]
@@ -178,17 +196,30 @@ func (l *StaticLayer) Replace(resolved []Resolved) {
 			continue
 		}
 
-		value := r.Value
+		shown, digest := r.Shown(), ""
 		if r.Setting.Sensitive {
-			// Resolve already replaced the value with set or not set. The
-			// layer never holds the text of a sensitive value.
-			value = ""
+			// The layer never holds the text of a sensitive value.
+			shown = ""
 		}
 
-		values[r.Setting.File] = setting.StaticValue{Source: sourceOf(r.Source), Value: value, By: byOf(r)}
+		if r.value != nil {
+			digest = *r.value
+		}
+
+		// The server reads a live setting from this layer, so it needs the
+		// value. The check of the declaration, which each change through the API
+		// passes too, decides whether the layer can hold it.
+		if d, ok := live[r.Setting.File]; ok && r.value != nil && d.CheckValue(digest) == nil {
+			shown = digest
+		}
+
+		value := setting.StaticValue{Source: sourceOf(r.Source), Value: shown, By: byOf(r)}
+		values.shown[r.Setting.File] = value
+		value.Value = digest
+		values.digest[r.Setting.File] = value
 	}
 
-	l.values.Store(&values)
+	l.values.Store(values)
 }
 
 // Lookup implements setting.Static.
@@ -198,9 +229,45 @@ func (l *StaticLayer) Lookup(key string) (setting.StaticValue, bool) {
 		return setting.StaticValue{Source: "", Value: "", By: ""}, false
 	}
 
-	value, ok := (*values)[key]
+	value, ok := values.shown[key]
 
 	return value, ok
+}
+
+// Digest answers the digest of the layer for registry. Only the hash of a value
+// that no check marked leaves this function.
+func (l *StaticLayer) Digest(registry *setting.Registry) string {
+	return registry.Digest(digestLayer{layer: l})
+}
+
+// digestLayer is the static layer with the values for the digest.
+type digestLayer struct{ layer *StaticLayer }
+
+// Lookup implements setting.Static.
+func (d digestLayer) Lookup(key string) (setting.StaticValue, bool) {
+	values := d.layer.values.Load()
+	if values == nil {
+		return setting.StaticValue{Source: "", Value: "", By: ""}, false
+	}
+
+	value, ok := values.digest[key]
+
+	return value, ok
+}
+
+// liveDeclarations answers the declarations of the installation that apply at
+// once, by key: the server reads the static layer at each use of them.
+func liveDeclarations() map[string]setting.Declaration {
+	declared := SettingDeclarations()
+	live := make(map[string]setting.Declaration, len(declared))
+
+	for i := range declared {
+		if declared[i].Level == setting.LevelInstallation && declared[i].Apply == setting.ApplyLive {
+			live[declared[i].Key] = declared[i]
+		}
+	}
+
+	return live
 }
 
 // sourceOf converts the layer of a resolved setting to a source.
@@ -244,20 +311,12 @@ const TakesEffectNextStart = "next start"
 // declares as live applies at once, because the server reads the static layer
 // at each use: its text is empty, as in the entry of a change through the API.
 func takesEffect() map[string]string {
-	declared := SettingDeclarations()
-	live := make(map[string]bool, len(declared))
-
-	for i := range declared {
-		if declared[i].Level == setting.LevelInstallation && declared[i].Apply == setting.ApplyLive {
-			live[declared[i].Key] = true
-		}
-	}
-
-	out := make(map[string]string, len(declared))
+	live := liveDeclarations()
+	out := make(map[string]string, len(live))
 
 	for _, s := range ServeSettings() {
 		out[s.Name()] = TakesEffectNextStart
-		if s.File != "" && live[s.File] {
+		if _, ok := live[s.File]; ok && s.File != "" {
 			out[s.Name()] = ""
 		}
 	}

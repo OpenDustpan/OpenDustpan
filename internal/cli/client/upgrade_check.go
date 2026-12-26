@@ -69,12 +69,13 @@ func UpgradeCheck(
 
 	fs := flag.NewFlagSet("upgrade check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.UpgradeCheckCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -91,7 +92,7 @@ func UpgradeCheck(
 		)
 	}
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(cli.ByFlag("server").SourceIn(fs), server); err != nil {
 		return err
 	}
 

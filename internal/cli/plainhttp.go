@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"errors"
-	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -15,8 +15,8 @@ const AllowPlainHTTPFlag = "allow-plain-http"
 // ErrPlainHTTP reports a listen address that is not loopback, with no TLS,
 // no https public URL and no opt-in. Serve refuses to start with it, and
 // doctor fails its check with the same text. The text names the three fixes.
-var ErrPlainHTTP = errors.New(
-	"is not a loopback address and has no TLS: set --tls-cert and --tls-key (DUSTPAN_TLS_CERT, DUSTPAN_TLS_KEY), " +
+const ErrPlainHTTP = ReasonError(
+	"the address is not a loopback address and has no TLS: set --tls-cert and --tls-key (DUSTPAN_TLS_CERT, DUSTPAN_TLS_KEY), " +
 		"or set --public-url (DUSTPAN_PUBLIC_URL) to the https URL of the proxy that ends TLS, " +
 		"or set --" + AllowPlainHTTPFlag + " (DUSTPAN_ALLOW_PLAIN_HTTP) to serve plain HTTP",
 )
@@ -49,6 +49,41 @@ type ListenSettings struct {
 	AllowPlainHTTP bool
 }
 
+// CheckListenForm refuses a listen address that ListenFault refuses. It
+// rejects the value and never changes it.
+func CheckListenForm(source Source, listen string) error {
+	if reason := ListenFault(listen); reason != "" {
+		return ByFlag("listen").Refuse(source, reason, nil)
+	}
+
+	return nil
+}
+
+// ListenFault answers why listen is not a listen address, or an empty text. The
+// host is empty, an IP address or a host name. The port is a number from 0 to
+// 65535, or the name of a service that this computer knows, for example http.
+// Without these rules, the error of the operating system would show the text.
+func ListenFault(listen string) ReasonError {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		return ErrListenForm
+	}
+
+	if _, addrErr := netip.ParseAddr(host); addrErr != nil && host != "" && !listenHostPattern.MatchString(host) {
+		return ErrListenForm
+	}
+
+	// An address with no host needs no lookup in the network.
+	if _, portErr := net.ResolveTCPAddr("tcp", ":"+port); portErr != nil {
+		return ErrListenPort
+	}
+
+	return ""
+}
+
+// listenHostPattern is the form of a host name.
+var listenHostPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$`)
+
 // CheckListen answers why serve may listen on s.Address, or an error that
 // wraps ErrPlainHTTP. Serve checks the configured address with it before it
 // opens the database, and checks the bound address with it again. Doctor
@@ -66,7 +101,7 @@ func CheckListen(s ListenSettings) (ListenReason, error) {
 	case s.AllowPlainHTTP:
 		return ListenPlainHTTPAllowed, nil
 	default:
-		return ListenRefused, fmt.Errorf("--listen %q (DUSTPAN_LISTEN) %w", s.Address, ErrPlainHTTP)
+		return ListenRefused, ByFlag("listen").Refuse(SourceDefault, ErrPlainHTTP, nil)
 	}
 }
 

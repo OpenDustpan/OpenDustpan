@@ -9,7 +9,7 @@ import (
 
 // resolvedFrom returns a resolved setting of the flag from source.
 func resolvedFrom(flag string, source cli.Source) cli.Resolved {
-	return cli.Resolved{Setting: cli.ByFlag(flag), Source: source, Value: "", Layers: nil}
+	return cli.Resolved{Setting: cli.ByFlag(flag), Source: source, Layers: nil}
 }
 
 // unreadCase is one case of TestUnreadFlags.

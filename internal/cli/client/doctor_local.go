@@ -60,7 +60,7 @@ func keyChecks(d doctorSettings) []checkResult {
 		}}
 	}
 
-	key := checkKeyFile(path)
+	key := checkKeyFile(d.source("key-encryption-key-file"), path)
 	if key.status == statusFail {
 		return []checkResult{key}
 	}
@@ -78,43 +78,52 @@ func keyChecks(d doctorSettings) []checkResult {
 	return []checkResult{key, place}
 }
 
+// errKeyNotRegular is a key file that is a directory or a device.
+const errKeyNotRegular = cli.ReasonError("the key file is not a regular file")
+
+// refuseKeyFile answers the refusal of the key file. The path can be the key
+// itself, put in the wrong setting, so it is not shown.
+func refuseKeyFile(source cli.Source, reason cli.ReasonError, cause error) error {
+	return cli.ByFlag("key-encryption-key-file").Refuse(source, reason, cause)
+}
+
 // checkKeyFile checks the mode and the size of the key file at path. The check
 // uses stat and never reads the key.
-func checkKeyFile(path string) checkResult {
+func checkKeyFile(source cli.Source, path string) checkResult {
 	info, err := os.Stat(path)
 	if err != nil {
 		return checkResult{
 			statusFail,
 			nameKey,
-			fmt.Sprintf("the key file %s cannot be read: %v", path, errors.Unwrap(err)),
+			"the key file cannot be read: " + refuseKeyFile(source, cli.ErrFileRead, err).Error(),
 		}
 	}
 
 	switch {
 	case !info.Mode().IsRegular():
-		return checkResult{statusFail, nameKey, fmt.Sprintf("the key file %s is not a regular file", path)}
+		return checkResult{statusFail, nameKey, refuseKeyFile(source, errKeyNotRegular, nil).Error()}
 	case info.Mode().Perm()&keyFileLooseBits != 0:
 		return checkResult{
 			statusFail, nameKey,
-			fmt.Sprintf("the key file %s has mode %04o: run chmod 600 on the file", path, info.Mode().Perm()),
+			fmt.Sprintf("the key file has mode %04o: run chmod 600 on the file", info.Mode().Perm()),
 		}
 	case info.Mode().Perm()&keyFileOwnerRead == 0:
 		return checkResult{
 			statusFail, nameKey,
-			fmt.Sprintf("the key file %s has mode %04o and the owner cannot read it, so serve cannot read it: "+
-				"run chmod 600 on the file", path, info.Mode().Perm()),
+			fmt.Sprintf("the key file has mode %04o and the owner cannot read it, so serve cannot read it: "+
+				"run chmod 600 on the file", info.Mode().Perm()),
 		}
 	case info.Size() < keyFileMinBytes || info.Size() > keyFileMaxBytes:
 		return checkResult{
 			statusFail, nameKey,
-			fmt.Sprintf("the key file %s has %d bytes, but a base64 key of 32 bytes has 44 characters: "+
-				"make a new file with: opendustpan key generate --out <path>", path, info.Size()),
+			fmt.Sprintf("the key file has %d bytes, but a base64 key of 32 bytes has 44 characters: "+
+				"make a new file with: opendustpan key generate --out <path>", info.Size()),
 		}
 	default:
 		return checkResult{
 			statusPass,
 			nameKey,
-			fmt.Sprintf("the key file %s has mode %04o and the size of a key", path, info.Mode().Perm()),
+			fmt.Sprintf("the key file has mode %04o and the size of a key", info.Mode().Perm()),
 		}
 	}
 }
@@ -146,7 +155,7 @@ func databaseTransportCheck(d doctorSettings) checkResult {
 		URL: database, AllowInsecure: d.value(cli.AllowInsecureDatabaseFlag) == settingTrue,
 	})
 	if err != nil {
-		return checkResult{statusFail, nameDatabase, err.Error()}
+		return checkResult{statusFail, nameDatabase, d.nameSource(err).Error()}
 	}
 
 	if !transport.Verified() {
@@ -229,6 +238,11 @@ func backupTargetCheck(d doctorSettings) checkResult {
 func listenCheck(d doctorSettings) checkResult {
 	listen := d.value("listen")
 
+	// The details below show the address, so its form is checked first.
+	if err := cli.CheckListenForm(d.source("listen"), listen); err != nil {
+		return checkResult{statusFail, nameListen, err.Error()}
+	}
+
 	reason, err := cli.CheckListen(cli.ListenSettings{
 		Address:        listen,
 		TLSCert:        d.value("tls-cert"),
@@ -237,7 +251,7 @@ func listenCheck(d doctorSettings) checkResult {
 		AllowPlainHTTP: d.value(cli.AllowPlainHTTPFlag) == settingTrue,
 	})
 	if err != nil {
-		return checkResult{statusFail, nameListen, err.Error()}
+		return checkResult{statusFail, nameListen, d.nameSource(err).Error()}
 	}
 
 	switch reason {

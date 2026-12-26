@@ -36,29 +36,116 @@ const (
 	valueNotSet = "not set"
 )
 
-// warnFixedAttrs is the number of attributes of a WARN line before the one
-// attribute for each layer: the key, the layer that wins and the layers
-// that lost.
-const warnFixedAttrs = 3
-
 // LookupFunc answers the value of an environment variable, as os.LookupEnv.
 type LookupFunc func(key string) (string, bool)
 
 // Resolved is the effective value of one setting after the precedence, with
-// the layers that hold a value, highest first. For a sensitive setting,
-// Value is only set or not set, and the value of each layer is only set:
-// no text of a sensitive value leaves Resolve (ADR 63 decision 6).
+// the layers that hold a value, highest first. It gives its value only through
+// Shown, which hides a value that no check of this process marked. A setting
+// that is new and has no check is thus hidden, not shown. For a sensitive
+// setting, no text of the value leaves Resolve.
 //
 // The fingerprint is an HMAC of the effective value under a random key of
 // this process. It lets Changes see that a sensitive value changed without
 // keeping the value. It never leaves the process: no log line and no audit
 // entry holds it, and %v and %+v print no part of it.
 type Resolved struct {
-	Setting     *Setting
-	Source      Source
-	Value       string
-	Layers      []Layer
+	Setting *Setting
+	Source  Source
+	// Layers are the sources that hold a value, highest first.
+	Layers []Source
+	// layersEqual reports that each layer holds the same value.
+	layersEqual bool
+	// value is the effective value, or nil for a sensitive setting. It is a
+	// pointer, so fmt prints an address and not the text. empty reports that
+	// the effective value has no text.
+	value *string
+	empty bool
+	// checked reports that this process checked the value. Only MarkChecked,
+	// MarkDeclared and KeepChecks set it.
+	checked     bool
 	fingerprint *fingerprintValue
+}
+
+// Shown answers the value for a log line, an audit entry and the settings API.
+// It is the only way out of Resolved. A sensitive setting is set or not set. Any
+// other value shows only after a check of this process marked it, and is set
+// before that: it can be a secret in the wrong place. A default is a text of
+// the declaration, so it always shows.
+func (r *Resolved) Shown() string {
+	switch {
+	case r.Setting.Sensitive && r.empty:
+		return valueNotSet
+	case r.empty:
+		return ""
+	case r.Setting.Sensitive, r.value == nil:
+		return valueSet
+	case r.checked, r.Source == SourceDefault:
+		return *r.value
+	default:
+		return valueSet
+	}
+}
+
+// Checked reports whether a check of this process marked the value.
+func (r *Resolved) Checked() bool { return r.checked }
+
+// MarkChecked marks the settings names in resolved as checked. A name is a flag,
+// or the variable of a setting with no flag. A caller calls
+// it after the check of the value, never before. components are the components
+// that this process runs: a setting that none of them reads stays unmarked,
+// because this process does not use it.
+func MarkChecked(resolved []Resolved, components []string, names ...string) {
+	for i := range resolved {
+		r := &resolved[i]
+		if namedBy(r.Setting, names) && readBy(r.Setting, components) {
+			r.checked = true
+		}
+	}
+}
+
+// MarkDeclared marks each setting whose declaration is its check: a bool and a
+// number, because Resolve holds only a value of that kind, and a free text. As
+// for MarkChecked, a setting that no component reads stays unmarked.
+func MarkDeclared(resolved []Resolved, components []string) {
+	for i := range resolved {
+		r := &resolved[i]
+		if (r.Setting.Kind != KindString || r.Setting.FreeText != "") && readBy(r.Setting, components) {
+			r.checked = true
+		}
+	}
+}
+
+// KeepChecks marks each setting in current whose value is the one that old holds
+// with a mark: this process checked that value before.
+func KeepChecks(old, current []Resolved) {
+	for i := range current {
+		r := &current[i]
+
+		for j := range old {
+			o := &old[j]
+			if o.Setting == r.Setting && o.checked && sameFingerprint(o.fingerprint, r.fingerprint) {
+				r.checked = true
+			}
+		}
+	}
+}
+
+// namedBy reports whether names holds the flag of s, or its variable when it
+// has no flag.
+func namedBy(s *Setting, names []string) bool {
+	if s.Flag == "" {
+		return slices.Contains(names, s.Env)
+	}
+
+	return slices.Contains(names, s.Flag)
+}
+
+// readBy reports whether one of components reads s.
+func readBy(s *Setting, components []string) bool {
+	only, limited := componentOnly[s.Flag]
+
+	return !limited || slices.Contains(components, only)
 }
 
 // fingerprintValue is an HMAC of a setting value under fingerprintKey. Its
@@ -120,7 +207,7 @@ func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file Conf
 			winner = layers[0]
 		}
 
-		if err := setting.CheckURL(winner.Value); err != nil {
+		if err := setting.CheckURL(winner.Source, winner.Value); err != nil {
 			return nil, err
 		}
 
@@ -130,17 +217,36 @@ func Resolve(fs *flag.FlagSet, settings []*Setting, lookup LookupFunc, file Conf
 
 		out = append(
 			out,
-			redact(Resolved{
-				Setting:     setting,
-				Source:      winner.Source,
-				Value:       winner.Value,
-				Layers:      layers,
-				fingerprint: fingerprint(winner.Value),
-			}),
+			newResolved(setting, winner, layers),
 		)
 	}
 
 	return out, nil
+}
+
+// newResolved answers the result for setting. It keeps no text of a sensitive
+// value and of a layer that lost.
+func newResolved(setting *Setting, winner Layer, layers []Layer) Resolved {
+	out := Resolved{
+		Setting: setting, Source: winner.Source, Layers: make([]Source, 0, len(layers)), layersEqual: true,
+		value: nil, empty: winner.Value == "", checked: false, fingerprint: fingerprint(winner.Value),
+	}
+
+	for _, layer := range layers {
+		out.Layers = append(out.Layers, layer.Source)
+
+		// The comparison uses the fingerprints: at a reload, a sensitive
+		// variable is a token and not its value.
+		if !sameFingerprint(out.fingerprint, fingerprint(layer.Value)) {
+			out.layersEqual = false
+		}
+	}
+
+	if !setting.Sensitive {
+		out.value = &winner.Value
+	}
+
+	return out
 }
 
 // applyWinner sets the flag of setting in fs to the value of winner, when
@@ -164,7 +270,7 @@ func applyWinner(fs *flag.FlagSet, setting *Setting, winner Layer) error {
 	}
 
 	if err := fs.Set(setting.Flag, winner.Value); err != nil {
-		return fmt.Errorf("setting %s from %s: %w", setting.Name(), winner.Source, err)
+		return setting.Refuse(winner.Source, valueReason(f.Value), err)
 	}
 
 	return nil
@@ -240,16 +346,18 @@ func fingerprint(value string) *fingerprintValue {
 // or not set, also when its value changed from one secret to another. A
 // setting that only one of the two lists holds is not a change.
 func Changes(old, current []Resolved) []audit.Change {
-	before := make(map[string]Resolved, len(old))
-	for _, r := range old {
-		before[r.Setting.Name()] = r
+	before := make(map[string]*Resolved, len(old))
+	for i := range old {
+		before[old[i].Setting.Name()] = &old[i]
 	}
 
 	var out []audit.Change
 
 	effect := takesEffect()
 
-	for _, r := range current {
+	for i := range current {
+		r := &current[i]
+
 		prev, ok := before[r.Setting.Name()]
 		if !ok || sameFingerprint(prev.fingerprint, r.fingerprint) {
 			continue
@@ -261,9 +369,9 @@ func Changes(old, current []Resolved) []audit.Change {
 			when = TakesEffectNextStart
 		}
 
-		oldValue := prev.Value
+		oldValue := prev.Shown()
 		out = append(out, audit.Change{
-			Key: r.Setting.Name(), Old: &oldValue, New: r.Value, Layer: string(r.Source),
+			Key: r.Setting.Name(), Old: &oldValue, New: r.Shown(), Layer: string(r.Source),
 			TakesEffect: when,
 		})
 	}
@@ -296,26 +404,6 @@ func LogChanges(ctx context.Context, logger *slog.Logger, changes []audit.Change
 			slog.String("takes_effect", when),
 		)
 	}
-}
-
-// redact answers r with the values of a sensitive setting replaced: the
-// effective value by set or not set, the value of each layer by set.
-func redact(r Resolved) Resolved {
-	if !r.Setting.Sensitive {
-		return r
-	}
-
-	if r.Value == "" {
-		r.Value = valueNotSet
-	} else {
-		r.Value = valueSet
-	}
-
-	for i := range r.Layers {
-		r.Layers[i].Value = valueSet
-	}
-
-	return r
 }
 
 // checkEnvBool refuses a value of a bool variable that strconv.ParseBool does
@@ -395,43 +483,50 @@ func LogResolved(ctx context.Context, logger *slog.Logger, resolved []Resolved) 
 }
 
 // LogSettings writes one INFO line for each setting with its key, its
-// effective value and its layer (ADR 63 decision 7). A sensitive setting
-// shows only set or not set (decision 6): Resolve already removed its value.
+// effective value and its layer. Shown hides a sensitive value and a value that
+// this process did not check.
 func LogSettings(ctx context.Context, logger *slog.Logger, resolved []Resolved) {
-	for _, r := range resolved {
+	for i := range resolved {
+		r := &resolved[i]
 		logger.LogAttrs(ctx, slog.LevelInfo, "setting",
 			slog.String("key", r.Setting.Name()),
-			slog.String("value", r.Value),
+			slog.String("value", r.Shown()),
 			slog.String("layer", string(r.Source)),
 		)
 	}
 }
 
 // LogOverrides writes one WARN line for each setting that more than one
-// layer sets, also when the values are equal (ADR 63 decision 8). The
-// default is not a layer for this rule.
+// layer sets, also when the values are equal. The default is not a layer for
+// this rule. The line names each layer and says whether the values are equal.
+// The start checks only the value that applies, so a value that loses always
+// shows as set: it can be a secret in the wrong place.
 func LogOverrides(ctx context.Context, logger *slog.Logger, resolved []Resolved) {
-	for _, r := range resolved {
+	for i := range resolved {
+		r := &resolved[i]
 		if len(r.Layers) <= 1 {
 			continue
 		}
 
-		overridden := make([]string, 0, len(r.Layers)-1)
-
-		for _, layer := range r.Layers[1:] {
-			overridden = append(overridden, string(layer.Source))
+		values := "different"
+		if r.layersEqual {
+			values = "equal"
 		}
 
-		attrs := make([]slog.Attr, 0, len(r.Layers)+warnFixedAttrs)
-		attrs = append(attrs,
+		overridden := make([]string, 0, len(r.Layers)-1)
+		shown := []slog.Attr{slog.String(string(r.Source), r.Shown())}
+
+		for _, layer := range r.Layers[1:] {
+			overridden = append(overridden, string(layer))
+			shown = append(shown, slog.String(string(layer), valueSet))
+		}
+
+		attrs := append([]slog.Attr{
 			slog.String("key", r.Setting.Name()),
 			slog.String("layer", string(r.Source)),
 			slog.String("overridden", strings.Join(overridden, ",")),
-		)
-
-		for _, layer := range r.Layers {
-			attrs = append(attrs, slog.String(string(layer.Source), layer.Value))
-		}
+			slog.String("values", values),
+		}, shown...)
 
 		logger.LogAttrs(ctx, slog.LevelWarn, "setting has a value in more than one layer", attrs...)
 	}

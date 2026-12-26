@@ -50,6 +50,7 @@ type registryFlags struct {
 func (f *registryFlags) parse(command string, op *apidesc.Operation, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, RegistryCommand("", "", "").Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
@@ -74,7 +75,7 @@ func (f *registryFlags) parse(command string, op *apidesc.Operation, args []stri
 	if op.Method == http.MethodPost {
 		fs.StringVar(&f.reason, "reason", "", "Reason for this change")
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 	if fs.NArg() != 0 {
@@ -86,16 +87,19 @@ func (f *registryFlags) parse(command string, op *apidesc.Operation, args []stri
 func (f *registryFlags) requestPath(op *apidesc.Operation) (string, error) {
 	ns, err := namespace.ParseName(f.ns)
 	if err != nil {
-		return "", fmt.Errorf("%w: --namespace: %w", ErrInventoryArguments, err)
+		return "", fmt.Errorf("%w: %w", ErrInventoryArguments,
+			flagSetting("namespace").Refuse(SourceFlag, errNamespace, err))
 	}
 	path := strings.ReplaceAll(op.Path, "{namespace}", url.PathEscape(ns.String()))
 	if strings.Contains(path, "{version}") {
 		addr := registry.Address{Namespace: ns, Kind: registry.Kind(f.kind), Name: f.name, System: f.system}
 		if err = addr.Validate(); err != nil {
-			return "", fmt.Errorf("%w: check --kind, --name and --system: %w", ErrInventoryArguments, err)
+			return "", fmt.Errorf("%w: check --kind, --name and --system: %w", ErrInventoryArguments,
+				flagSetting("name").Refuse(SourceFlag, errRelease, err))
 		}
 		if err = registry.ValidateVersion(f.version); err != nil {
-			return "", fmt.Errorf("%w: --version: %w", ErrInventoryArguments, err)
+			return "", fmt.Errorf("%w: %w", ErrInventoryArguments,
+				flagSetting("version").Refuse(SourceFlag, errVersion, err))
 		}
 		path = strings.NewReplacer("{name}", url.PathEscape(f.name), "{kind}", f.kind, "{version}", url.PathEscape(f.version)).
 			Replace(path)

@@ -173,7 +173,7 @@ func checkReport(t *testing.T, report FailoverSettings, want map[string]string) 
 
 // TestPoolConfigRefusesFailoverSetting proves that each value outside the
 // allowlist fails the open with ErrFailoverSetting, and that the error names
-// the setting and holds no part of the URL besides the value.
+// the setting and holds no other part of the URL.
 func TestPoolConfigRefusesFailoverSetting(t *testing.T) {
 	t.Parallel()
 
@@ -346,7 +346,7 @@ func TestPoolConfigGivesOneSearchPathForEachSchema(t *testing.T) {
 }
 
 // TestPoolConfigRefusesALongSchemaName proves that a name that PostgreSQL would
-// cut fails the open.
+// cut fails the open, and that the error does not show the name.
 func TestPoolConfigRefusesALongSchemaName(t *testing.T) {
 	t.Parallel()
 
@@ -359,5 +359,9 @@ func TestPoolConfigRefusesALongSchemaName(t *testing.T) {
 	_, _, err := poolConfig("postgres://db.example/dustpan?search_path=" + name + "s")
 	if !errors.Is(err, errSchemaNameLong) {
 		t.Fatalf("poolConfig with %d bytes: %v, want errSchemaNameLong", len(name)+1, err)
+	}
+
+	if strings.Contains(err.Error(), name) {
+		t.Errorf("error = %q, want no value of the database URL", err)
 	}
 }

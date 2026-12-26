@@ -95,6 +95,9 @@ func argumentError(command, need, usage string) error {
 // serverFlags holds the --server and --ca-file settings of the inventory
 // commands.
 type serverFlags struct {
+	// fs is the flag set of the command. A refusal reads the source of a value
+	// from it.
+	fs         *flag.FlagSet
 	server     string
 	caFile     string
 	allowTLS12 bool
@@ -104,6 +107,7 @@ type serverFlags struct {
 // variable of --allow-tls12 when it holds a value that is not a bool, so the
 // command stops before it sends a request.
 func (f *serverFlags) register(fs *flag.FlagSet) error {
+	f.fs = fs
 	ByFlag("server").String(fs, &f.server)
 	ByFlag("ca-file").String(fs, &f.caFile)
 
@@ -124,17 +128,17 @@ func (f *serverFlags) checkServer(command string) (string, error) {
 		)
 	}
 
-	if err := ByFlag("server").CheckURL(server); err != nil {
-		return "", err
-	}
-
-	parsed, err := url.Parse(server)
-	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" ||
-		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", argumentError(command, "an HTTP or HTTPS server URL without a query or fragment", "--help")
+	if err := CheckServer(ByFlag("server").SourceIn(f.fs), server); err != nil {
+		return "", fmt.Errorf("%w. Then run opendustpan %s again", err, command)
 	}
 
 	return server, nil
+}
+
+// tokenFileRefusal answers the refusal of the file of the admin tokens. The
+// path can be a token that was put in the wrong variable, so it is not shown.
+func tokenFileRefusal(reason ReasonError, cause error) error {
+	return ByEnv("DUSTPAN_ADMIN_TOKEN_FILE").Refuse(SourceDefault, reason, cause)
 }
 
 // readAdminTokenFile reads the tokens in the file at path. Like the
@@ -146,7 +150,7 @@ func readAdminTokenFile(path string) ([]string, error) {
 	// refuses a file that group or other users can access.
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return nil, fmt.Errorf("%s: open file: %w", "DUSTPAN_ADMIN_TOKEN_FILE", err)
+		return nil, tokenFileRefusal(ErrFileRead, err)
 	}
 
 	defer func() {
@@ -157,22 +161,16 @@ func readAdminTokenFile(path string) ([]string, error) {
 
 	info, err := root.Stat(filepath.Base(path))
 	if err != nil {
-		return nil, fmt.Errorf("%s: stat file: %w", "DUSTPAN_ADMIN_TOKEN_FILE", err)
+		return nil, tokenFileRefusal(ErrFileRead, err)
 	}
 
 	if perm := info.Mode().Perm(); perm&inventoryTokenFilePrivateBits != 0 {
-		return nil, fmt.Errorf(
-			"%s: %w: %q (mode %04o): run chmod 600 on the file",
-			"DUSTPAN_ADMIN_TOKEN_FILE",
-			errInventoryTokenFilePermissions,
-			path,
-			perm,
-		)
+		return nil, tokenFileRefusal(ErrFileMode, errInventoryTokenFilePermissions)
 	}
 
 	raw, err := root.ReadFile(filepath.Base(path))
 	if err != nil {
-		return nil, fmt.Errorf("%s: read file: %w", "DUSTPAN_ADMIN_TOKEN_FILE", err)
+		return nil, tokenFileRefusal(ErrFileRead, err)
 	}
 
 	var tokens []string
@@ -186,12 +184,7 @@ func readAdminTokenFile(path string) ([]string, error) {
 	}
 
 	if len(tokens) == 0 {
-		return nil, fmt.Errorf(
-			"%s: %w: the file %q holds no token",
-			"DUSTPAN_ADMIN_TOKEN_FILE",
-			ErrInventoryNoToken,
-			path,
-		)
+		return nil, tokenFileRefusal(ErrFileNoToken, ErrInventoryNoToken)
 	}
 
 	return tokens, nil
@@ -307,12 +300,7 @@ func NewClientTransport(caFile, rerun string, allowTLS12 bool, noCA, badTranspor
 	if strings.TrimSpace(caFile) != "" {
 		pemData, err := os.ReadFile(strings.TrimSpace(caFile))
 		if err != nil {
-			return nil, fmt.Errorf(
-				"read CA file %q: %w: check --ca-file and %s",
-				caFile,
-				err,
-				rerun,
-			)
+			return nil, fmt.Errorf("%w: %s", ByFlag("ca-file").Refuse(SourceFlag, ErrFileRead, err), rerun)
 		}
 
 		pool, err = x509.SystemCertPool()
@@ -321,12 +309,7 @@ func NewClientTransport(caFile, rerun string, allowTLS12 bool, noCA, badTranspor
 		}
 
 		if !pool.AppendCertsFromPEM(pemData) {
-			return nil, fmt.Errorf(
-				"read CA file %q: %w: check --ca-file and %s",
-				caFile,
-				noCA,
-				rerun,
-			)
+			return nil, fmt.Errorf("%w: %s", ByFlag("ca-file").Refuse(SourceFlag, errCAFileEmpty, noCA), rerun)
 		}
 	}
 
@@ -695,12 +678,13 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, CollectionCreateCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -760,12 +744,13 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { PrintUsage(fs, CollectionListCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 

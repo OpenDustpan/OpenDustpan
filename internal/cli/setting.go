@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"net/url"
@@ -68,19 +67,20 @@ type Setting struct {
 	// file and in the flag: a flag shows in a process list, so a secret
 	// comes from a variable or a *_FILE key only.
 	NoPasswordInFile bool
+	// FreeText says why the setting accepts every text, for example a name for
+	// people. No check can refuse a value of it, so the declaration is the
+	// decision that the log can show it. Empty means that the setting needs a
+	// check: without one, the log shows only that it is set.
+	FreeText string
+	// UnknownForm says why the start accepts a value that it cannot recognize.
+	// The log shows such a value as set. A check can still mark a value of a
+	// known form. Empty means that the start refuses each value that it does not
+	// recognize.
+	UnknownForm string
 	// ReducesSecurity marks a bool setting whose value true weakens a
 	// default guard. The settings resource shows it with mayReduceSecurity.
 	ReducesSecurity bool
 }
-
-// The errors of a URL setting. Each error names the setting, never the
-// value, because a refused value can hold a credential.
-var (
-	// ErrURLUserInfo is a URL setting whose value has user information.
-	ErrURLUserInfo = errors.New("the URL has user information")
-	// ErrURLInvalid is a URL setting whose value is not a URL.
-	ErrURLInvalid = errors.New("the value is not a URL")
-)
 
 // ByFlag answers the declaration of the flag name. It panics when the flag
 // has no declaration: every flag in the table must come from here, and the
@@ -131,22 +131,63 @@ func (s *Setting) WithURL() *Setting {
 	return s
 }
 
-// CheckURL answers an error when s is a URL setting and value is not a URL
-// or has user information (ADR 63 decision 6). The error names the setting,
-// never the value. An empty value and a setting that is not a URL setting
-// pass.
-func (s *Setting) CheckURL(value string) error {
+// WithFreeText declares that a setting accepts every text, with the reason, and
+// answers it.
+func (s *Setting) WithFreeText(reason string) *Setting {
+	s.FreeText = reason
+
+	return s
+}
+
+// WithUnknownForm declares that the start accepts a value that it cannot
+// recognize and shows it as set, with the reason, and answers the setting.
+func (s *Setting) WithUnknownForm(reason string) *Setting {
+	s.UnknownForm = reason
+
+	return s
+}
+
+// CheckServer refuses a server URL that a client command cannot use: a value
+// that CheckURL refuses, another scheme than http and https, and a URL with no
+// host. The commands show an accepted server URL in later errors, so the check
+// comes before the first request.
+func CheckServer(source Source, server string) error {
+	setting := ByFlag("server")
+
+	if err := setting.CheckURL(source, server); err != nil {
+		return err
+	}
+
+	parsed, err := url.Parse(server)
+	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return setting.Refuse(source, ErrServerURL, nil)
+	}
+
+	return nil
+}
+
+// CheckURL answers an error when s is a URL setting and the value from source
+// is not a URL, has user information, or has a query or a fragment. Each of
+// these parts can hold a credential, and a value that passes goes in log
+// lines. The error is a Refusal. An empty value and a setting that is not a
+// URL setting pass.
+func (s *Setting) CheckURL(source Source, value string) error {
 	if !s.URL || strings.TrimSpace(value) == "" {
 		return nil
 	}
 
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil {
-		return fmt.Errorf("%s: %w", s.Name(), ErrURLInvalid)
+		return s.Refuse(source, ErrURLInvalid, nil)
 	}
 
 	if parsed.User != nil {
-		return fmt.Errorf("%s: %w. Remove the user name and the password from the URL", s.Name(), ErrURLUserInfo)
+		return s.Refuse(source, ErrURLUserInfo, nil)
+	}
+
+	// A dir:<path> value has no host. A ? or a # is part of the path there.
+	if parsed.Host != "" && strings.ContainsAny(value, "?#") {
+		return s.Refuse(source, ErrURLQuery, nil)
 	}
 
 	return nil
@@ -358,7 +399,7 @@ func (s *Setting) envBool(lookup LookupFunc) (bool, error) {
 
 	value, err := parseEnvBool(raw)
 	if err != nil {
-		return false, fmt.Errorf("%w: %s: set true, false, 1 or 0", err, s.Env)
+		return false, s.Refuse(SourceEnv, ErrBadBool, err)
 	}
 
 	return value, nil

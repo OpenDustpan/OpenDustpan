@@ -117,8 +117,14 @@ func (f *devFlags) check() error {
 		return errPluginSpools
 	}
 
-	if _, _, err := net.SplitHostPort(f.listen); err != nil {
-		return fmt.Errorf("%w: %q", errDevListen, f.listen)
+	if reason := cli.ListenFault(f.listen); reason != "" {
+		return cli.DevByFlag("listen").Refuse(cli.SourceFlag, reason, nil)
+	}
+
+	if f.consoleDir != "" {
+		if err := openConsoleDir(f.consoleDir); err != nil {
+			return cli.DevByFlag("console-dir").Refuse(cli.SourceFlag, errConsoleDir, err)
+		}
 	}
 
 	return nil
@@ -183,7 +189,7 @@ func devWithProcess(ctx context.Context, args []string, stderr io.Writer, proc d
 		return fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -524,7 +530,7 @@ func (r *devRun) certificate() (devCert, error) {
 
 	host, _, err := net.SplitHostPort(r.flags.listen)
 	if err != nil {
-		return devCert{}, fmt.Errorf("%w: %q", errDevListen, r.flags.listen)
+		return devCert{}, errDevListen
 	}
 
 	hostName, err := r.proc.hostname()

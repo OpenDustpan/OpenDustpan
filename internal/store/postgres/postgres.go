@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
+	"opendustpan.org/opendustpan/internal/store/pgtransport"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/startsignal"
@@ -240,7 +241,10 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
 	}
 
-	cfg, err := pgxpool.ParseConfig(url)
+	// Defense in depth: each command checks the form of the URL before it opens
+	// the store. ParseConfig checks it again, because the store does not rely
+	// on its caller, and its error holds no part of the URL.
+	cfg, err := pgtransport.ParseConfig(url)
 	if err != nil {
 		return nil, FailoverSettings{}, fmt.Errorf("open postgres pool: %w", err)
 	}
@@ -253,8 +257,7 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	// name that this check misses still cannot end the quoted identifier.
 	if identErr := checkIdent(live); identErr != nil {
 		return nil, FailoverSettings{}, fmt.Errorf(
-			"open postgres store: schema %q of the search path: %w",
-			live,
+			"open postgres store: the schema of the search path in the database URL: %w",
 			identErr,
 		)
 	}
@@ -263,7 +266,7 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	// two texts, and their locks would not have the same key.
 	if len(live) > maxSchemaName {
 		return nil, FailoverSettings{}, fmt.Errorf(
-			"open postgres store: schema %q of the search path: %w", live, errSchemaNameLong,
+			"open postgres store: the schema of the search path in the database URL: %w", errSchemaNameLong,
 		)
 	}
 

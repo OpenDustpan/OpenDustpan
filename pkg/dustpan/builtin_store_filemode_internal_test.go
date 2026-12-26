@@ -68,7 +68,7 @@ func makeFiles(t *testing.T, db, suffix string, mode os.FileMode) {
 }
 
 // The startup layer with the operator opt-out: a wide database file starts the
-// store and logs a warning with the file and its mode, and the mode stays.
+// store and logs a warning with its mode and no path, and the mode stays.
 func TestOpenSQLiteStoreAllowWideFileModeStarts(t *testing.T) {
 	t.Parallel()
 
@@ -91,8 +91,8 @@ func TestOpenSQLiteStoreAllowWideFileModeStarts(t *testing.T) {
 		t.Fatalf("close: %v", closeErr)
 	}
 
-	if text := logs.String(); !strings.Contains(text, db) || !strings.Contains(text, "mode=0644") {
-		t.Fatalf("log = %q, want a warning with the file and mode 0644", text)
+	if text := logs.String(); strings.Contains(text, db) || !strings.Contains(text, `file="database file" mode=0644`) {
+		t.Fatalf("log = %q, want a warning with mode 0644 and no path", text)
 	}
 
 	info, statErr := os.Lstat(db)

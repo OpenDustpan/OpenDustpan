@@ -296,12 +296,13 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { cli.PrintUsage(fs, cli.RestoreCommand(nil).Settings) }
 
 	if err := f.register(fs); err != nil {
 		return restoreRun{}, fmt.Errorf("read settings: %w", err)
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if err := cli.Parse(fs, args); err != nil {
 		return restoreRun{}, fmt.Errorf("parse flags: %w", err)
 	}
 
@@ -318,7 +319,7 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 		)
 	}
 
-	if err := cli.ByFlag("server").CheckURL(server); err != nil {
+	if err := cli.CheckServer(cli.ByFlag("server").SourceIn(fs), server); err != nil {
 		return restoreRun{}, err
 	}
 
@@ -329,6 +330,10 @@ func parseRestoreArgs(args []string, stderr io.Writer) (restoreRun, error) {
 			ErrRestoreNeedsBackup,
 			server,
 		)
+	}
+
+	if _, err := backup.ParseID(id); err != nil {
+		return restoreRun{}, cli.ByFlag("backup").Refuse(cli.SourceFlag, errBackupIDForm, err)
 	}
 
 	return restoreRun{flags: f, server: server, backupID: id}, nil

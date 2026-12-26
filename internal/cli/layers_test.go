@@ -65,7 +65,18 @@ func resolvedFor(t *testing.T, resolved []cli.Resolved, key string) cli.Resolved
 
 	t.Fatalf("no resolved setting %s", key)
 
-	return cli.Resolved{Setting: nil, Source: "", Value: "", Layers: nil}
+	return cli.Resolved{Setting: nil, Source: "", Layers: nil}
+}
+
+// markAll marks each setting in resolved, as a process does that checked each.
+func markAll(resolved []cli.Resolved) {
+	names := make([]string, 0, len(resolved))
+
+	for _, r := range resolved {
+		names = append(names, r.Setting.Flag, r.Setting.Env)
+	}
+
+	cli.MarkChecked(resolved, []string{cli.ComponentAPI, cli.ComponentWorker}, names...)
 }
 
 // TestResolvePrecedence proves flag > env > file > default for each kind,
@@ -178,11 +189,13 @@ func TestResolvePrecedence(t *testing.T) {
 				t.Fatalf("Resolve: %v", err)
 			}
 
+			markAll(resolved)
+
 			got := resolvedFor(t, resolved, tc.key)
 
-			if got.Value != tc.wantValue || got.Source != tc.wantSource || len(got.Layers) != tc.wantLayers {
+			if got.Shown() != tc.wantValue || got.Source != tc.wantSource || len(got.Layers) != tc.wantLayers {
 				t.Errorf("got %q from %s with %d layers, want %q from %s with %d layers",
-					got.Value, got.Source, len(got.Layers), tc.wantValue, tc.wantSource, tc.wantLayers)
+					got.Shown(), got.Source, len(got.Layers), tc.wantValue, tc.wantSource, tc.wantLayers)
 			}
 
 			if f := fs.Lookup(tc.key); f != nil && f.Value.String() != tc.wantValue {
@@ -246,6 +259,8 @@ func TestLogResolved(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 
+	markAll(resolved)
+
 	var buf bytes.Buffer
 
 	cli.LogResolved(t.Context(), slog.New(slog.NewJSONHandler(&buf, nil)), resolved)
@@ -270,8 +285,10 @@ func TestLogResolved(t *testing.T) {
 	}
 
 	wantWarn := map[string]logLine{
-		"installation": {"layer": "flag", "overridden": "env,file", "flag": "same", "env": "same", "file": "same"},
-		"log-level":    {"layer": "env", "overridden": "file", "env": "debug", "file": "warn"},
+		"installation": {
+			"layer": "flag", "overridden": "env,file", "values": "equal", "flag": "same", "env": "set", "file": "set",
+		},
+		"log-level": {"layer": "env", "overridden": "file", "values": "different", "env": "debug", "file": "set"},
 	}
 
 	warns := linesByLevel(t, &buf, "WARN")
@@ -549,6 +566,8 @@ func TestChanges(t *testing.T) {
 			t.Fatalf("Resolve: %v", err)
 		}
 
+		markAll(resolved)
+
 		return resolved
 	}
 
@@ -696,7 +715,8 @@ func TestResolveRefusesBadBoolEnv(t *testing.T) {
 				t.Errorf("error does not name the variable, or holds a raw line break: %q", err)
 			}
 
-			if tc.bad && strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
+			// One letter is in each text, so it proves nothing.
+			if tc.bad && len(tc.value) > 1 && strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
 				t.Errorf("error holds the value of the variable: %q", err)
 			}
 		})

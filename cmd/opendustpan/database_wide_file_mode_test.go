@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +67,11 @@ func TestServeRefusesWideDatabaseFileAndNamesTheFix(t *testing.T) {
 		t.Fatal("serve started on a database file with mode 0644, want a refusal")
 	}
 
-	requireHolds(t, err.Error(), path, "0644", "run chmod 600 "+strconv.Quote(path), "mount permissions")
+	requireHolds(t, err.Error(), "--database", "run chmod 600", "mount permissions")
+
+	if strings.Contains(err.Error(), path) {
+		t.Errorf("the refusal shows the path, which can be a secret: %v", err)
+	}
 }
 
 func TestServeAllowsWideDatabaseFileWithTheFlag(t *testing.T) {
@@ -85,7 +88,12 @@ func TestServeAllowsWideDatabaseFileWithTheFlag(t *testing.T) {
 	}
 
 	// The warning names the file and the mode. The start log shows the setting.
-	requireHolds(t, logs, "allows group or other access", path, `"mode":"0644"`, "database-allow-wide-file-mode")
+	requireHolds(t, logs, "allows group or other access", `"file":"database file"`, `"mode":"0644"`,
+		"database-allow-wide-file-mode")
+
+	if strings.Contains(logs, path) {
+		t.Errorf("the log shows the path of the database file:\n%s", logs)
+	}
 
 	info, statErr := os.Lstat(path)
 	if statErr != nil || info.Mode().Perm() != wideDatabaseMode {
@@ -127,7 +135,7 @@ func TestServeWithTheFlagStillRefusesASidecarFileThatIsNotRegular(t *testing.T) 
 		},
 		io.Discard,
 	)
-	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+	if err == nil || !strings.Contains(err.Error(), "must be regular files") {
 		t.Fatalf("serve = %v, want the not-regular-file refusal", err)
 	}
 }

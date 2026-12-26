@@ -42,6 +42,8 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 		File:                 "",
 		Kind:                 KindString,
 		Sensitive:            false,
+		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -65,6 +67,8 @@ func boolSetting(flag, env, help, reference string) *Setting {
 		File:                 "",
 		Kind:                 KindBool,
 		Sensitive:            false,
+		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -87,6 +91,8 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 		File:                 "",
 		Kind:                 KindInt,
 		Sensitive:            false,
+		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -110,6 +116,8 @@ func envSetting(env, doc string) *Setting {
 		File:                 "",
 		Kind:                 KindString,
 		Sensitive:            false,
+		FreeText:             "",
+		UnknownForm:          "",
 		URL:                  false,
 		StaticCredentialHost: false,
 		StepInput:            false,
@@ -233,28 +241,32 @@ var Settings = []*Setting{
 		"",
 		"X-Content-Type-Options header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_CONTENT_TYPE_OPTIONS)",
 		"(none: the server sends `nosniff`). A value is sent as given. `off` (in any case) sends no header. It applies to the console files only.",
-	).WithFile("console-content-type-options"),
+	).WithFile("console-content-type-options").
+		WithUnknownForm("the server sends the text as given, also a value that it does not know"),
 	stringSetting(
 		"console-frame-options",
 		"DUSTPAN_CONSOLE_FRAME_OPTIONS",
 		"",
 		"X-Frame-Options header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_FRAME_OPTIONS)",
 		"(none: the server sends `DENY`). A value is sent as given. `off` (in any case) sends no header. It applies to the console files only.",
-	).WithFile("console-frame-options"),
+	).WithFile("console-frame-options").
+		WithUnknownForm("the server sends the text as given, also a value that it does not know"),
 	stringSetting(
 		"console-csp",
 		"DUSTPAN_CONSOLE_CSP",
 		"",
 		"Content-Security-Policy header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_CSP)",
 		"(none: the server sends `default-src 'self'; connect-src 'self' <each allowed origin>; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`). `connect-src` follows `--allowed-origins`: a console that calls another API origin needs that origin listed there. A value is sent as given. `off` (in any case) sends no header. It applies to the console files only.",
-	).WithFile("console-csp"),
+	).WithFile("console-csp").
+		WithFreeText("a policy is a text with many forms, and each answer of the console sends it to the browser"),
 	stringSetting(
 		"console-hsts",
 		"DUSTPAN_CONSOLE_HSTS",
 		"",
 		"Strict-Transport-Security header of the console files: a value, or off (see the reference) (DUSTPAN_CONSOLE_HSTS)",
 		"(none: the server sends `max-age=31536000` when it serves TLS, and nothing without TLS). A value is sent as given. `off` (in any case) sends no header. The server never sends it without `--tls-cert`. It applies to the console files only.",
-	).WithFile("console-hsts"),
+	).WithFile("console-hsts").
+		WithUnknownForm("the server sends the text as given, also a value that it does not know"),
 	stringSetting(
 		"tls-cert", "DUSTPAN_TLS_CERT", "",
 		"certificate file for HTTPS, with --tls-key; the health probe uses HTTPS when it is set "+
@@ -410,7 +422,8 @@ var Settings = []*Setting{
 		"blob-dir", "DUSTPAN_BLOB_DIR", "",
 		"directory for state content (DUSTPAN_BLOB_DIR, default blobs next to the database)",
 		"`blobs` next to the SQLite file, or `./blobs` for PostgreSQL",
-	).WithFile("blob-dir"),
+	).WithFile("blob-dir").
+		WithFreeText("a path of this host can hold any text, and the server makes the directory when it starts"),
 	stringSetting(
 		"blob-store", "DUSTPAN_BLOB_STORE", "fs",
 		"blob store fs with --blob-dir, or s3://<bucket>[/<prefix>] (DUSTPAN_BLOB_STORE)",
@@ -431,7 +444,8 @@ var Settings = []*Setting{
 		"s3-region", "DUSTPAN_S3_REGION", "",
 		"S3 region, empty means us-east-1 (DUSTPAN_S3_REGION)",
 		"`us-east-1`",
-	).WithFile("s3-region"),
+	).WithFile("s3-region").
+		WithUnknownForm("the S3 service defines the region names, so the server has no list of them"),
 	stringSetting(
 		"backup-target", "DUSTPAN_BACKUP_TARGET", "",
 		"backup target dir:/path or s3://<bucket>[/<prefix>], empty means no backups (DUSTPAN_BACKUP_TARGET)",
@@ -619,17 +633,20 @@ var Settings = []*Setting{
 		"oidc-display-name", "DUSTPAN_OIDC_DISPLAY_NAME", "",
 		"name of the OpenID Connect provider that the console shows (DUSTPAN_OIDC_DISPLAY_NAME)",
 		"(the provider ID)",
-	).WithFile("oidc-display-name"),
+	).WithFile("oidc-display-name").
+		WithFreeText("a name for people"),
 	stringSetting(
 		"oidc-client-id", "DUSTPAN_OIDC_CLIENT_ID", "",
 		"client ID of the server at the OpenID Connect provider (DUSTPAN_OIDC_CLIENT_ID)",
 		referenceNone,
-	).WithFile("oidc-client-id"),
+	).WithFile("oidc-client-id").
+		WithUnknownForm("the OpenID Connect provider makes the client ID, and a client secret in its place looks the same"),
 	stringSetting(
 		"oidc-scopes", "DUSTPAN_OIDC_SCOPES", "profile,email",
 		"comma-separated scopes to ask in addition to openid (DUSTPAN_OIDC_SCOPES)",
 		"`profile,email`",
-	).WithFile("oidc-scopes"),
+	).WithFile("oidc-scopes").
+		WithFreeText("the OpenID Connect provider defines the scope names"),
 	boolSetting(
 		"oidc-no-auto-create", "DUSTPAN_OIDC_NO_AUTO_CREATE",
 		"refuse the sign-in of a person who has no principal yet, instead of making one with no grant "+
@@ -654,7 +671,8 @@ var Settings = []*Setting{
 		"ldap-display-name", "DUSTPAN_LDAP_DISPLAY_NAME", "",
 		"name of the LDAP provider that the console shows (DUSTPAN_LDAP_DISPLAY_NAME)",
 		"(the provider ID)",
-	).WithFile("ldap.displayName"),
+	).WithFile("ldap.displayName").
+		WithFreeText("a name for people"),
 	boolSetting(
 		"ldap-start-tls", "DUSTPAN_LDAP_START_TLS",
 		"start TLS on an ldap:// URL before the first bind; not allowed with ldaps:// (DUSTPAN_LDAP_START_TLS)",
@@ -744,7 +762,8 @@ var Settings = []*Setting{
 		"",
 		"comma-separated values of the disabled attribute that mark a disabled person, for example true for nsAccountLock (DUSTPAN_LDAP_DISABLED_VALUES)",
 		"(none)",
-	).WithFile("ldap.disabledValues"),
+	).WithFile("ldap.disabledValues").
+		WithFreeText("the directory defines the values of its attributes"),
 	stringSetting(
 		"ldap-groups",
 		"DUSTPAN_LDAP_GROUPS",
