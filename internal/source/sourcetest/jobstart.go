@@ -475,7 +475,7 @@ func testJobOfKey(t *testing.T, w *startWorld) {
 	t.Helper()
 
 	find := func(ns namespace.Name, key string) (job.Job, bool) {
-		j, found, err := w.h.Starts.JobOfKey(t.Context(), ns, key)
+		j, found, err := w.h.Jobs.Jobs.JobOfKey(t.Context(), ns, key)
 		if err != nil {
 			t.Fatalf("JobOfKey(%s, %q): %v", ns, key, err)
 		}

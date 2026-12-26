@@ -217,6 +217,45 @@ func (s *Store) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	return out, err
 }
 
+// JobOfKey implements job.Store.
+func (s *Store) JobOfKey(ctx context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	if key == "" {
+		return noJob(), false, nil
+	}
+
+	var (
+		out   job.Job
+		found bool
+	)
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		row, ok, err := tx.JobByKey(ctx, ns, key)
+		if err != nil || !ok {
+			return err
+		}
+
+		out, err = jobOf(&row)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		expired, err := s.keep.Expired(out.CreatedAt, now)
+		found = !expired
+
+		return err
+	})
+	if err != nil || !found {
+		return noJob(), false, err
+	}
+
+	return out, true, nil
+}
+
 // List implements job.Store.
 func (s *Store) List(ctx context.Context, f job.Filter) (job.Page, error) {
 	limit := f.Limit
@@ -684,7 +723,7 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	// in this transaction, so that no queued job with a closed gate is ever
 	// visible to the code that dispatches queued jobs.
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -831,6 +870,12 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 
 	if expired {
 		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
+	}
+
+	// The server resolves the base commit and the delivery of a job with edits
+	// at each start, so its spec can differ in a retry.
+	if job.SameEditStart(&first, j) {
+		return first, true, nil
 	}
 
 	same, err := sameSpec(&first.Spec, &j.Spec)
@@ -1129,6 +1174,7 @@ func jobOf(r *Row) (job.Job, error) {
 		Spec:           emptySpec(),
 		State:          r.State,
 		Wait:           r.Wait,
+		WaitsFor:       "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        r.Phase,
@@ -1241,11 +1287,11 @@ func emptySpec() job.Spec {
 // noJob returns the job that a lookup answers when it finds none.
 func noJob() job.Job {
 	return job.Job{
-		ID:             "",
-		NamespaceID:    "",
-		Spec:           emptySpec(),
-		State:          "",
-		Wait:           "",
+		ID:          "",
+		NamespaceID: "",
+		Spec:        emptySpec(),
+		State:       "",
+		Wait:        "", WaitsFor: "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        0,

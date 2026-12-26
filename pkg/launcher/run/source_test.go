@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,8 +36,8 @@ const codeAtTop = "the code at the top"
 
 // codePack returns a pack with one commit and the ID of the commit. The commit has a
 // file main.tf at its top, in infra and in infra/net, each with other content: infra
-// has content. The link live leads to infra, and mod is a submodule. With no content, the
-// commit has no files.
+// has content. The link live leads to infra, the link nowhere to a file that does
+// not exist, and mod is a submodule. With no content, the commit has no files.
 func codePack(tb testing.TB, content string) (string, []byte) {
 	tb.Helper()
 
@@ -85,7 +86,8 @@ func codePack(tb testing.TB, content string) (string, []byte) {
 	root := entry("40000", "infra", infra) +
 		entry("120000", "live", add(gitpack.Blob, "infra")) +
 		entry("100644", "main.tf", add(gitpack.Blob, codeAtTop)) +
-		entry("160000", "mod", sum("a commit of another repository"))
+		entry("160000", "mod", sum("a commit of another repository")) +
+		entry("120000", "nowhere", add(gitpack.Blob, "missing"))
 
 	if content == "" {
 		root = ""
@@ -126,17 +128,44 @@ func newCodeServer(tb testing.TB) *codeServer {
 	tb.Helper()
 
 	show := step("show", "cat", "main.tf")
-	commit, pack := codePack(tb, "the code of the job")
 	f := newFake(show)
+	giveCode(tb, f)
+
+	return &codeServer{
+		fakeServer: f, commit: f.assignment.Source.Commit, pack: f.code, hash: sum(string(f.code)), answers: nil,
+		during: nil, mu: sync.Mutex{}, calls: 0,
+	}
+}
+
+// giveCode gives the job of f the commit of codePack, with a code location in infra.
+func giveCode(tb testing.TB, f *fakeServer) {
+	tb.Helper()
+
+	commit, pack := codePack(tb, "the code of the job")
+	f.code = pack
 	f.assignment.Source = &protocol.Source{
 		Commit: commit, ObjectFormat: "sha256", PackSHA256: sum(string(pack)), PackSize: int64(len(pack)),
 		Directory: "infra", Submodules: nil, LargeFiles: nil,
 	}
+}
 
-	return &codeServer{
-		fakeServer: f, commit: commit, pack: pack, hash: sum(string(pack)), answers: nil, during: nil,
-		mu: sync.Mutex{}, calls: 0,
+// Download implements session.Downloader: it streams the code of the job.
+func (f *fakeServer) Download(
+	_ context.Context, _ *session.Request, w io.Writer, limit int64,
+) (*session.Download, error) {
+	written, err := io.Copy(w, io.LimitReader(bytes.NewReader(f.code), limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("write: %w", err)
 	}
+
+	head := map[string]string{
+		protocol.HeaderCommit: f.assignment.Source.Commit, protocol.HeaderPackSHA256: sum(string(f.code)),
+	}
+
+	return &session.Download{
+		Response: session.Response{Status: 200, Body: nil, RetryAfter: 0},
+		Header:   func(name string) string { return head[name] }, Written: written,
+	}, nil
 }
 
 // Download implements session.Downloader.
@@ -598,6 +627,7 @@ func TestSourceNeedsADownloader(t *testing.T) {
 
 	c := newCodeServer(t)
 	rc := config(t, c.fakeServer)
+	rc.Client.Transport = struct{ session.Transport }{c.fakeServer}
 
 	wantExit(t, rc, launcher.ExitSource)
 	checkNoSource(t, c, rc)
@@ -614,6 +644,107 @@ func untilEnd(ctx context.Context) error {
 	return fmt.Errorf("stream: %w", ctx.Err())
 }
 
+// noAnswer makes the download of c send nothing. The function that it returns fails the
+// test when the download ended at its time limit, and not at once with the claim.
+func noAnswer(t *testing.T, c *codeServer) func() {
+	t.Helper()
+
+	ended := make(chan error, 1)
+	c.during = func(ctx context.Context) error {
+		err := untilEnd(ctx)
+		ended <- err
+
+		return err
+	}
+
+	return func() {
+		t.Helper()
+
+		if err := <-ended; errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the download ended with %v, want its end with the claim", err)
+		}
+	}
+}
+
+// TestCodeAtTheOutputPath proves that no file of the commit becomes the plan of the phase:
+// the launcher refuses code with an entry at the path of an output, before a step starts.
+func TestCodeAtTheOutputPath(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ location, kind, path, entry string }{
+		{"infra", planKind, "main.tf", "infra/main.tf"},
+		{"infra", "plan-display", "net/main.tf", "infra/net/main.tf"},
+		{"", planKind, "infra", "infra"},
+		{"", planKind, "main.tf/plan", "main.tf"},
+		// A link of the commit chooses the file that becomes the plan. An earlier step
+		// can write that file later.
+		{"", planKind, "nowhere", "nowhere"},
+		{"", planKind, "nowhere/plan", "nowhere"},
+		{"", planKind, "live/main.tf", "live"},
+		{"", planKind, "live/plan", "live"},
+		{"live", planKind, "main.tf", "live/main.tf"},
+	} {
+		for name, user := range eachUser() {
+			t.Run(tc.location+":"+tc.path+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				c := newCodeServer(t)
+				s := planStep("plan", "exit 1", output(tc.kind, tc.path))
+				s.AllowFailure = true
+				c.assignment.Source.Directory = tc.location
+				c.assignment.Steps = []protocol.Step{step("before", "sh", "-c", "echo made > missing"), s}
+
+				rc := sourceRun(t, c, user)
+				wantExit(t, rc, launcher.ExitSource)
+				checkNoSource(t, c, rc)
+
+				wantFailed(t, c.fakeServer, "the code has an entry at the path of an output of the plan")
+				wantFailed(t, c.fakeServer, `: delete or rename "`+tc.entry+`" in the repository`)
+
+				if len(c.planParts) != 0 || len(c.commits) != 0 {
+					t.Errorf("the server got the parts %q", c.planParts)
+				}
+			})
+		}
+	}
+}
+
+// TestALostClaimFromTheSourceRoute proves that the launcher reports nothing after the
+// server says at the download that the claim is lost.
+func TestALostClaimFromTheSourceRoute(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	c.answers = []any{refusal(409, protocol.ErrorClaimLost)}
+	rc := sourceRun(t, c, asLauncher)
+	wantExit(t, rc, launcher.ExitClaimLost)
+	checkNoSource(t, c, rc)
+
+	if c.finish != nil || c.finishes != 0 {
+		t.Errorf("finish = %+v after a lost claim, want none", c.finish)
+	}
+}
+
+// renewDuringTheDownload makes c answer each renewal with resp after the start of the
+// download. The launcher needs one good renewal before it asks for the source.
+func renewDuringTheDownload(c *codeServer, resp func() *session.Response) {
+	var started atomic.Bool
+
+	wait := c.during
+	c.during = func(ctx context.Context) error {
+		started.Store(true)
+
+		return wait(ctx)
+	}
+	c.renew = func(int) *session.Response {
+		if started.Load() {
+			return resp()
+		}
+
+		return nil
+	}
+}
+
 // TestSourceStops proves that a cancel, a lost claim, a stop of the launcher and the time
 // limit end a download that sends nothing, and that no step starts.
 func TestSourceStops(t *testing.T) {
@@ -626,12 +757,14 @@ func TestSourceStops(t *testing.T) {
 		reason string
 	}{
 		{"cancel", func(c *codeServer, _ runConfig) {
-			c.renew = func(int) *session.Response {
-				return answer(200, &protocol.RenewResponse{ExpiresAt: credentialExpiry(), Canceled: true, SessionOpen: false})
-			}
+			renewDuringTheDownload(c, func() *session.Response {
+				return answer(200, &protocol.RenewResponse{
+					ExpiresAt: credentialExpiry(), Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
+				})
+			})
 		}, launcher.ExitSource, "the job was canceled"},
 		{"lost claim", func(c *codeServer, _ runConfig) {
-			c.renew = func(int) *session.Response { return refusal(409, protocol.ErrorClaimLost) }
+			renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
 		}, launcher.ExitClaimLost, ""},
 		{
 			"stop", func(c *codeServer, rc runConfig) {
@@ -685,6 +818,80 @@ func TestSourceStops(t *testing.T) {
 
 			if c.finish == nil || !strings.Contains(c.finish.Message, tc.reason) {
 				t.Errorf("finish = %+v, want %q", c.finish, tc.reason)
+			}
+		})
+	}
+}
+
+// TestALostClaimDuringTheDownloadReadsNoPlan proves that an apply phase whose claim ends
+// while its code is on the way reads no plan, starts no step and reports nothing.
+func TestALostClaimDuringTheDownloadReadsNoPlan(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCodeServer(t)
+			givePlan(c.fakeServer)
+
+			endedWithTheClaim := noAnswer(t, c)
+			renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
+
+			rc := sourceRun(t, c, user)
+			run.SetSourceLimit(rc.Config, 20*time.Second)
+			wantExit(t, rc, launcher.ExitClaimLost)
+			checkNoSource(t, c, rc)
+			endedWithTheClaim()
+
+			if c.streams != 0 || c.finish != nil {
+				t.Errorf("the launcher read %d plans and sent finish = %+v, want none", c.streams, c.finish)
+			}
+		})
+	}
+}
+
+// TestTheEndOfTheLeaseEndsTheDownload proves that the launcher ends a download when its
+// own clock says that the lease ended, with a server that renews no claim any more. No
+// step starts and the launcher reports nothing: another runner can have the job.
+func TestTheEndOfTheLeaseEndsTheDownload(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				down atomic.Bool
+				now  atomic.Int64
+			)
+
+			c := newCodeServer(t)
+			endedWithTheClaim := noAnswer(t, c)
+			wait := c.during
+			c.during = func(ctx context.Context) error {
+				down.Store(true)
+				now.Store(int64(time.Hour))
+
+				return wait(ctx)
+			}
+			c.renew = func(int) *session.Response {
+				if down.Load() {
+					return refusal(503, protocol.ErrorUnavailable)
+				}
+
+				return nil
+			}
+
+			rc := sourceRun(t, c, user)
+			rc.Clock = func() (time.Duration, error) { return time.Duration(now.Load()), nil }
+			run.SetSourceLimit(rc.Config, 20*time.Second)
+			wantExit(t, rc, launcher.ExitClaimLost)
+			checkNoSource(t, c, rc)
+			endedWithTheClaim()
+
+			if c.finish != nil {
+				t.Errorf("finish = %+v after the end of the lease, want none", c.finish)
 			}
 		})
 	}

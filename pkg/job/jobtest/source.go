@@ -15,41 +15,14 @@ const (
 	commitB = "89abcdef0123456789abcdef0123456789abcdef"
 )
 
-// sourceCases returns the cases of a job whose code the server fetches, and of
-// the lookup of a job by its key. The harness does not give the source snapshots,
+// sourceCases returns the cases of a job whose code the server fetches. The harness does not give the source snapshots,
 // so the cases read the job alone.
 func sourceCases() []suiteCase {
 	return []suiteCase{
-		{"a key names its job in its namespace alone", testJobOfKey},
 		{"create with a source keeps the commit and how the server got it", testCreateWithSource},
 		{"a retry with a source gives the first commit of the ref", testSourceRetry},
 		{"another named commit under a key conflicts", testSourceNamedCommitConflict},
 		{"create with a source refuses a location with no fetch", testSourceLocation},
-	}
-}
-
-func testJobOfKey(t *testing.T, h Harness) {
-	t.Helper()
-
-	f := setUp(t, h)
-	stored := create(t, h, f, newJob(f.unit, job.OperationPlan, "start-1"), nil)
-	ns := f.unit.Namespace()
-
-	got, found, err := h.Jobs.JobOfKey(t.Context(), ns, "start-1")
-	if err != nil || !found || got.ID != stored.ID {
-		t.Fatalf("JobOfKey = %s, %v, %v; want the job %s", got.ID, found, err, stored.ID)
-	}
-
-	if _, found, err := h.Jobs.JobOfKey(t.Context(), ns, "start-2"); err != nil || found {
-		t.Errorf("JobOfKey of an unknown key = %v, %v; want no job", found, err)
-	}
-
-	if _, found, err := h.Jobs.JobOfKey(t.Context(), ns, ""); err != nil || found {
-		t.Errorf("JobOfKey of no key = %v, %v; want no job", found, err)
-	}
-
-	if _, found, err := h.Jobs.JobOfKey(t.Context(), ns+"-other", "start-1"); err != nil || found {
-		t.Errorf("JobOfKey in another namespace = %v, %v; want no job", found, err)
 	}
 }
 

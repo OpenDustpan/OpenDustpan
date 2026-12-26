@@ -1,7 +1,10 @@
 job.already-approved
+job.base-commit-gone
 job.conflict
 job.damaged
 job.finished
+job.git-host-refused
+job.git-host-unavailable
 job.log-not-available
 job.no-requirement
 job.not-awaiting-approval
@@ -17,4 +20,5 @@ job.self-approval
 job.source-filter-unavailable
 job.source-limit
 job.source-unavailable
+job.too-many-edits
 job.wrong-state

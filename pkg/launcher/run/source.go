@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
@@ -63,11 +65,15 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 // getSource downloads the pack of src and writes the files of its commit to the
 // checkout. After an error, no step may start.
 func (r *phaseRun) getSource(ctx context.Context, src *protocol.Source) error {
-	work, stop := r.untilStopped(ctx)
+	work, stop := r.interruptible(ctx)
 
 	err := r.sourceFiles(work, src)
 
 	stop()
+
+	if errors.Is(err, session.ErrClaimLost) {
+		r.markLost()
+	}
 
 	return r.endSource(ctx, err)
 }
@@ -78,7 +84,7 @@ func (r *phaseRun) endSource(ctx context.Context, err error) error {
 	// The cause says more than the call that it ended: a cancel, a lost claim or a
 	// stop. This check also refuses a stop that came after the last read of the
 	// context.
-	if why := r.stopReason(); why != "" {
+	if why := r.endReason(); why != "" {
 		if err == nil {
 			// The stop came after the last file of the checkout.
 			r.removeCheckout(ctx, errSourceStopped)
@@ -98,51 +104,6 @@ func stuckOnly(err error) error {
 	}
 
 	return nil
-}
-
-// stopReason returns why the launcher starts no more work, or "".
-func (r *phaseRun) stopReason() string {
-	switch {
-	case r.isLost():
-		return claimLostReason
-	case r.isCanceled():
-		return canceledReason
-	}
-
-	select {
-	case <-r.cfg.Stop:
-		return stopSignalReason
-	default:
-		return ""
-	}
-}
-
-// untilStopped returns a context that ends when the claim is lost, when the job is
-// canceled or when the platform stops the launcher. The caller calls the function
-// that it returns when the work ended. After it, the changes of the state go to the
-// steps again.
-func (r *phaseRun) untilStopped(ctx context.Context) (context.Context, func()) {
-	work, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-		defer cancel()
-
-		for r.stopReason() == "" {
-			select {
-			case <-work.Done():
-				return
-			case <-r.cfg.Stop:
-			case <-r.events:
-			}
-		}
-	}()
-
-	return work, func() {
-		cancel()
-		<-done
-	}
 }
 
 // removeCheckout removes the files that a failed checkout left. No step starts after
@@ -236,7 +197,7 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: stepchild.DefaultCheckoutLimits(), Millis: 0, Directory: r.checkout,
-		Code: src.Directory,
+		Code: src.Directory, Outputs: planPaths(&r.sess.Assignment),
 	}, pack.read, spool.write)
 	if err == nil {
 		err = r.enterCode(src.Directory)
@@ -282,6 +243,28 @@ func (r *phaseRun) enterCode(dir string) error {
 	}
 
 	return nil
+}
+
+// planPaths returns the paths of the outputs of a plan phase. The checkout refuses code
+// that has an entry there: the launcher stores the file at such a path as the plan of the
+// phase, so the commit could choose a plan that no step made. A path that is not valid
+// stays for checkOutputs, which refuses its step.
+func planPaths(a *protocol.Assignment) []string {
+	if a.Phase != string(job.PhasePlan) {
+		return nil
+	}
+
+	var paths []string
+
+	for i := range a.Steps {
+		for _, o := range a.Steps[i].Outputs {
+			if job.ValidOutputPath(o.Path) && !slices.Contains(paths, o.Path) {
+				paths = append(paths, o.Path)
+			}
+		}
+	}
+
+	return paths
 }
 
 // workFile is a file of the launcher that has no name: no step and no other process

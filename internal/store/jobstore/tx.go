@@ -227,6 +227,14 @@ type Tx interface {
 	// so that a job, its link and the fetch commit together. The isolation of a
 	// PostgreSQL transaction must be READ COMMITTED.
 	BeginSource(ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence) (source.Snapshot, bool, error)
+	// RestartOperation makes the succeeded operation id pending again, for the
+	// next run of its phase. The claim token stays, so the next claim gets a
+	// larger one and no earlier claim is live again. It removes the recorded
+	// steps of the operation, so that the next run skips none. It changes
+	// nothing for an operation that is pending or runs. It returns
+	// durable.ErrFinished for a failed or canceled operation, and
+	// durable.ErrNotFound for an unknown one.
+	RestartOperation(ctx context.Context, id durable.ID) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the

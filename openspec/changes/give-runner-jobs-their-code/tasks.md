@@ -50,6 +50,7 @@ The parts land in this order, each in its own pull request: the spec, 1, 2, 3, 4
 - [x] 5.5 The claim stays renewed during the download and the checkout. Test: `TestSourceRenewal`: a download that is longer than the claim keeps it, and a lost claim, a cancel, a stop and the time limit end it (`TestSourceStops`).
 - [x] 5.6 SECURITY. The limits of the download. Test: `TestHostileDownload`: more bytes than the size, fewer bytes, another hash, another commit, a size above the limit. Removal test: remove a compare, and its row fails. Denial entry: none, as 1.2.
 - [ ] 5.7 A job that names a commit and has no snapshot starts no step. Test: `TestSourceAfterRestore`: a restore with a job that waits for a runner, and the phase ends with the reason.
+- [x] 5.8 SECURITY. The commit does not choose the plan of a phase. Tests: `TestCodeAtTheOutputPath`, with and without a step user, `TestPlanPaths`, and the rows for an output in `TestCheckoutInput`. Removal test: follow the links in `outputFree`, and the rows with a link fail. Denial entry: none, as 1.2.
 
 ## 6. The job start and the proof
 

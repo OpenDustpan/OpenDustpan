@@ -65,14 +65,14 @@ request with 400. A body cannot set the unit or the last saver.
 | `kind` | Required. `review-request-push`, `schedule` or `follows` |
 | `frequency` | `schedule` only: `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron` |
 | `source` | `follows` only: `{"id": "<unit ID>"}`, a unit of the same namespace |
-| `runAsPrincipal` | For `follows` only. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
+| `runAsPrincipal` | For `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
 | `enabled` | Optional, default `true` |
 
 If you omit `runAsPrincipal` on creation, the trigger has no automatic identity.
 Supply the ID on each replacement of a trigger that has one. The server
 checks your authority again. A missing or unavailable selection on a bound
-trigger returns 403. The server does not start automatic follows plans yet,
-even with a selection. A manual fire still uses the caller.
+trigger returns 403. The server does not start automatic follows or schedule
+plans yet, even with a selection. A manual fire still uses the caller.
 
 A replace keeps the unit and the kind of the trigger. A body for another unit
 or another kind fails with 400 and the code `trigger.invalid`.
@@ -110,6 +110,7 @@ last unit of a loop are the same unit.
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header of a fire is not one valid key, or it starts with `drift-` |
 | 403 | `trigger.saver-denied` | The person who saves or fires has no principal record that holds the actions of a start, or the last saver lost access. A new principal that has the subject of the last saver does not count as the last saver |
 | 401 | `auth.unauthenticated` | The request has no valid credential |
+| 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 429 | `auth.rate-limited` | Too many sign-ins from the address of the request failed |
 | 403 | `access.denied` | The caller lacks an action, or the stack or workspace to change does not exist |
 | 403 | `access.ip-not-allowed`, `session.csrf`, `session.other-site`, `gate.limited`, `gate.rule-failed` | Another cause of a 403, for example an address outside the IP allowlist of the namespace |

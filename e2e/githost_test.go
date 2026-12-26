@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -120,6 +121,7 @@ func runGitHostSteps(t *testing.T, store e2e.Store) {
 
 	s.check(t, conn.ID)
 	s.operatorMoves(t, conn.ID)
+	s.refuseDeleteInUse(t, conn.ID)
 	s.cleanUp(t, conn.ID)
 
 	for _, a := range s.answers {
@@ -218,6 +220,43 @@ func (s *hostScenario) operatorMoves(t *testing.T, id string) {
 	s.do(t, http.MethodPost, s.conns+"/"+id+"/check", "", http.StatusConflict)
 	s.do(t, http.MethodPut, s.assign, `{"namespace":"`+e2e.Namespace+`"}`, http.StatusCreated)
 	s.do(t, http.MethodPost, s.conns+"/"+id+"/check", "", http.StatusOK)
+}
+
+// refuseDeleteInUse names the connection in the settings of a workspace. The
+// delete is then a conflict, until the settings name no connection.
+func (s *hostScenario) refuseDeleteInUse(t *testing.T, id string) {
+	t.Helper()
+
+	const agent = "opendustpan-e2e-git-host-in-use"
+
+	type data struct {
+		ID string `json:"id"`
+	}
+
+	var workspace struct {
+		Data data `json:"data"`
+	}
+
+	s.env.APIStep(t.Context(), t, s.env.AdminToken(), e2e.APIStepSpec{
+		UserAgent: agent, Name: "create a workspace for the connection", Method: http.MethodPost,
+		Path: "/api/v2/organizations/" + e2e.Namespace + "/workspaces",
+		Body: `{"data":{"type":"workspaces","attributes":{"name":"connected"}}}`, Want: http.StatusCreated, Scheme: "",
+		Check: func(body string) error { return json.Unmarshal([]byte(body), &workspace) },
+	})
+
+	settings := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/units/" + workspace.Data.ID + "/settings"
+
+	for version, connection := range []string{id, ""} {
+		s.env.APIStepWithHeadersAs(t.Context(), t, s.env.AdminToken(), e2e.APIStepSpec{
+			UserAgent: agent, Name: fmt.Sprintf("write the settings at version %d", version), Method: http.MethodPut,
+			Path: settings, Body: `{"codeLocation":{"connection":"` + connection + `","repository":"acme/infra"}}`,
+			Want: http.StatusOK, Scheme: "token", Check: nil,
+		}, map[string]string{"If-Match": fmt.Sprintf(`"%d"`, version)})
+
+		if connection != "" {
+			s.do(t, http.MethodDelete, s.conns+"/"+id, "", http.StatusConflict)
+		}
+	}
 }
 
 // cleanUp deletes the connection. The registration stays while an installation

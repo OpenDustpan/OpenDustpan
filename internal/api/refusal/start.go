@@ -37,27 +37,31 @@ const (
 // valid, a failure of the server and a replay conflict have no entry. A server
 // that cannot read a rule fails closed, and that refusal has one.
 //
+// start is the action that the route needs for this start. other is the reason of
+// a refusal that only the route knows, or empty. Each reason of this package
+// comes before it.
+//
 // Each route that starts a job uses it, so that one refusal gives one entry
 // whatever the route.
-func Start(err error, unit identity.Object) (Denial, bool) {
-	action, object := StartTarget(err, unit)
+func Start(err error, start identity.Action, unit identity.Object, other string) (Denial, bool) {
+	action, object := StartTarget(err, start, unit)
+
 	reason := startReason(err)
+	if reason == "" {
+		reason = other
+	}
+
 	_, recorded := errors.AsType[*job.DenialRecordedError](err)
 
 	return Denial{Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0},
 		reason != "" && !recorded
 }
 
-// RecordStart writes the entry of the refusal err of a start of p on unit, when
-// Start gives one. A refusal by the Git host or by the limit of such starts has a
-// limiter key of its own: a caller who repeats one of them gets one entry and a
-// count, and it hides no other refusal of the same window.
-func (r *Recorder) RecordStart(req *http.Request, p identity.Principal, unit identity.Object, err error) {
-	denial, ok := Start(err, unit)
-	if !ok {
-		return
-	}
-
+// RecordStart writes denial, the entry that Start gave for a refused start of p.
+// A refusal by the Git host or by the limit of such starts has a limiter key of
+// its own: a caller who repeats one of them gets one entry and a count, and it
+// hides no other refusal of the same window.
+func (r *Recorder) RecordStart(req *http.Request, p identity.Principal, denial Denial) {
 	r.RecordKeyed(req.Context(), req, p, denial, KeyHint{Code: startCode(denial.Reason), ByClient: false})
 }
 
@@ -148,11 +152,12 @@ func startReason(err error) string {
 // StartTarget returns the action and the object of the entry of err: the action
 // and the object that the authorizer refused, for a *job.DeniedError, the start
 // action of the planned job on its unit, for a *job.StartRefusalError, and else
-// the start of a plan on unit.
-func StartTarget(err error, unit identity.Object) (identity.Action, identity.Object) {
+// start on unit. start is the action that the route needs for this start, for
+// example the start of a plan.
+func StartTarget(err error, start identity.Action, unit identity.Object) (identity.Action, identity.Object) {
 	action, object := startRefused(err)
 	if action == "" {
-		return identity.ActionUnitRunPlan, unit
+		return start, unit
 	}
 
 	// Defense in depth: the service checks the actions on the unit of the
@@ -160,7 +165,7 @@ func StartTarget(err error, unit identity.Object) (identity.Action, identity.Obj
 	// check stays so that a refusal that names an object of another namespace
 	// never writes its entry into the audit log of that namespace.
 	if object.Namespace() != unit.Namespace() {
-		return identity.ActionUnitRunPlan, unit
+		return start, unit
 	}
 
 	return action, object

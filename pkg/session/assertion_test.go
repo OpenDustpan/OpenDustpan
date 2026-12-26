@@ -122,6 +122,7 @@ func TestCheckAssertionRefusesHostileInput(t *testing.T) {
 			a.ProviderID = session.LocalProviderID
 		}, oidcAssertion},
 		{"provider dev", func(a *session.Assertion) { a.ProviderID = session.DevProviderID }, oidcAssertion},
+		{"provider of the housekeeping", func(a *session.Assertion) { a.ProviderID = "housekeeping" }, oidcAssertion},
 		{"provider with a colon", func(a *session.Assertion) { a.ProviderID = "corp:x" }, oidcAssertion},
 		{"principal from a method port", func(a *session.Assertion) { a.PrincipalID = "prn-1" }, oidcAssertion},
 		{"local with no principal", func(a *session.Assertion) { a.PrincipalID = "" }, localAssertion},
