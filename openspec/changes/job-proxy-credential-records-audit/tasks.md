@@ -1,31 +1,30 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file and line on the current main. The differences to the earlier version of this change are in its proposal: injection, header strip, response scan and the operation check are on main; no credential source exists; ADR 330 decides records, scan and redirects in another way than the earlier text.
 
-## 1. Failing tests first
+## 1. The proxy log in the job (one pull request)
 
-- [ ] 1.1 Add failing tests in NEW file pkg/jobproxy/proxy_test.go for injection without values, fail closed, redirect strip, redaction, records, finish-phase audit, list-records and plan-phase block. Check: TestProxyInjectionHoldsNoValue fails on main.
-- [ ] 1.2 Add a failing e2e step in NEW file e2e/jobproxy_test.go against the real runner pool and the real Pulumi CLI. The step reads the records through `GET /api/audit/entries` with an access token. Check: e2e step fails on main and the job log lacks blocked by the job proxy.
+- [ ] 1.1 SECURITY. Add `ProxyRecord`, `ProxyBatch` and `NewProxyBatch` in NEW pkg/job/proxyrecord.go, with one table of hostile records in NEW pkg/job/proxyrecord_test.go. Check: `go test -race ./pkg/job/ -run TestNewProxyBatch -count=1` passes, and a row fails when the check of its field is removed.
+- [ ] 1.2 Add `Phase.ProxyLogs` and the NEW port `ProxyRecorder` in NEW pkg/job/proxylog.go. Add its cases to the conformance suite in NEW pkg/job/jobtest/proxylog.go first: open two times, another session, append, repeat, other content, a wrong number, a lost claim, another namespace. Check: `go test ./internal/store/sqlite -run TestJobs -timeout 60m` fails before task 1.3.
+- [ ] 1.3 Implement the port in pkg/job/recorder.go and internal/store/jobstore, for both dialects. Check: the cases of task 1.2 pass on SQLite and PostgreSQL.
+- [ ] 1.4 Write the audit entry in the transaction that ends the phase, for each way a phase ends (success, failure, cancel, lost claim). A phase with no proxy log writes no entry. Check: the cases in pkg/job/jobtest/proxylog.go pass, and they fail when one way writes no entry.
+- [ ] 1.5 Cover the proxy log in the artifact sweep, the retention and the backup. Check: a test for each one keeps the chunks of a live proxy log and removes those of an expired one.
 
-## 2. Implementation
+## 2. The path from the job proxy to the server (one pull request)
 
-- [ ] 2.1 Implement credential hold and injection with fail closed in NEW file pkg/jobproxy/vault.go (NEW proxyCredentialVault and NEW newProxyCredentialVault). The task adds the NEW top-level test `TestProxyInjection` in a `_test.go` file of `pkg/jobproxy`, so that the Check runs it. Check: `go test ./pkg/jobproxy/... -run TestProxyInjection -count=1` passes.
-- [ ] 2.2 Implement response scan and redaction with over-limit refuse in NEW file pkg/jobproxy/scan.go. The task adds the NEW top-level test `TestProxyResponseScan` in a `_test.go` file of `pkg/jobproxy`, so that the Check runs it. Check: `go test ./pkg/jobproxy/... -run TestProxyResponseScan -count=1` passes.
-- [ ] 2.3 Add the per-request records route (list-records) with authorization actions. Declare it in NEW file internal/api/route/proxyrecords.go and write its adapter in NEW file internal/api/proxyrecords.go. Check: Route test passes and the route declares actions.
-- [ ] 2.4 Write phase aggregation and the idempotent audit entry (finish-phase) in NEW file pkg/audit/proxyphase.go. The task adds the NEW top-level test `TestProxyPhaseAudit` in a `_test.go` file of `pkg/audit`, so that the Check runs it. Check: `go test ./pkg/audit/... -run TestProxyPhaseAudit -count=1` passes.
-- [ ] 2.5 Enforce the plan-phase block with method-based write check in NEW file pkg/jobproxy/planblock.go (NEW planEffectiveRules and NEW newPlanEffectiveRules). The task adds the NEW top-level test `TestPlanPhaseWriteBlock` in a `_test.go` file of `pkg/jobproxy`, so that the Check runs it. Check: `go test ./pkg/jobproxy/... -run TestPlanPhaseWriteBlock -count=1` passes.
+- [ ] 2.1 SECURITY. Add the route `POST /runner/v1/proxy/session/records/{seq}` in internal/api/runnerapi/proxyroutes.go with the hostile table of the handler. The open of a proxy session opens the proxy log. Check: `go test -race ./internal/api/runnerapi/ -run TestProxyRecords -count=1` passes.
+- [ ] 2.2 Write the record of an allowed request at its start and at its end in pkg/launcher/proxy. The start is in the buffer before the dial. Check: `go test -race ./pkg/launcher/proxy/ -run TestRecordBeforeDial -count=1` passes, and fails when the start comes after the dial.
+- [ ] 2.3 Add the sink that sends batches in internal/runnerproxysvc. A CONNECT to the server starts a send and does not wait for it. Check: `go test -race ./internal/runnerproxysvc/ -run TestRecordSender -count=1` passes with a server that does not answer, answers 400, and answers the second try, and a test shows that a CONNECT to the server passes while a send has no answer.
+- [ ] 2.4 Close the idle connections of the launcher before it ends a phase, in pkg/launcher/session. Check: a test with a proxy that counts the CONNECT requests sees a new one before the end of the phase.
 
-- [ ] 2.6 SECURITY. Build the header strip and the per-redirect host check in NEW file pkg/jobproxy/requestcheck.go. The proxy removes job credential headers and checks each redirect host against the effective rule set. Check: `go test ./pkg/jobproxy/... -run TestRequestCheckHostile -count=1` passes.
-- [ ] 2.7 SECURITY. Add a hostile test in NEW file pkg/jobproxy/requestcheck_test.go, test name TestRequestCheckHostile. The test sends a forged Authorization header and a redirect to an unlisted host straight to the request check. Check: `go test ./pkg/jobproxy/... -run TestRequestCheckHostile -count=1` passes and the test fails when the strip or the redirect check is removed.
+## 3. The read route (one pull request)
 
-## 3. Side effects (computed from main)
-
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [ ] 3.1 SECURITY. Add `GET .../jobs/{job_id}/proxy-records` in NEW internal/api/jobs/proxyrecords.go with `job:read` and `job:read-logs`. Check: `go test -race ./internal/api/jobs/ -run TestProxyRecords -count=1` passes with the denial table.
+- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and the clients (`make clients-generate`). Check: `make clients-check` passes.
+- [ ] 3.3 Add the e2e step in NEW e2e/job_proxy_records_test.go with the real launcher binary: an allowed request, a refused host, a request just before the end of the phase, the read route and the audit entry. Check: `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` passes.
+- [ ] 3.4 Write NEW docs/guides/job-proxy-records.md, with a test that runs its commands. Check: `make docs-lint` passes.
 
 ## 4. Definition of done
 
-- [ ] 4.1 Wire the routes with authorization actions. Check: Route test passes.
-- [ ] 4.2 Add the e2e step against the real runner in e2e/jobproxy_test.go (the file of task 1.2). The step reads the records through `GET /api/audit/entries` with an access token. Check: e2e job log contains blocked by the job proxy.
-- [ ] 4.3 Write the docs page in the same pull request in NEW file docs/guides/job-proxy-records-audit.md. Check: Docs page shows records and the plan-phase block. `make docs-lint` passes on each edited guide.
-- [ ] 4.4 Agent pre-run (human run-through in person-steps (job-proxy-credential-records-audit 4.4)): Run the usability check. Check: Persona completes the path from the docs page alone. Record the transcript in the pull request body.
-- [ ] 4.5 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [ ] 4.1 Agent pre-run: a fresh agent completes the user path from the docs page alone. Record the result in the pull request body.
+- [ ] 4.2 Run `make check`. Confirmed by: CI.
