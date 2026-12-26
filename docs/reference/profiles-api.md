@@ -473,9 +473,9 @@ value.
 
 `POST /profiles/{profile}/rollback` saves the document of an earlier revision
 as a new revision. It is a save: it needs `If-Match` with the newest revision,
-`profile:write`, and `profile:open` for a routing change against the newest
-revision. The reads of the document must still resolve. The body names the
-revision, and can hold a reason:
+`profile:write`, `profile:open` for a routing change against the newest
+revision, and `profile:manage` for a change of a flag. The reads of the document
+must still resolve. The body names the revision, and can hold a reason:
 
 ```json
 {"revision": 2, "reason": "Back to the region of last week."}
@@ -492,10 +492,11 @@ workspaces as the old one, also when another one has the name now.
 
 | Answer | When |
 | --- | --- |
-| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses. For such a document, fix it and save it as a new revision. The message names no part of it |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
-| 400 `profile.invalid` | A block with `use: outputs/opendustpan` that a save refuses, or that has no stored stack or workspace. Save the text as a new revision |
+| 400 `profile.invalid` | A block with `use: outputs/opendustpan` that has no stored stack or workspace. Save the text as a new revision |
 | 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document. The audit entry has the outcome `denied` |
+| 403 `profile.flag-change-needs-manage` | A change of a flag, and the caller lacks `profile:manage`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
 
