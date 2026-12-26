@@ -2,6 +2,7 @@ package clientgen_test
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -496,6 +497,37 @@ func TestParsePublishedDescription(t *testing.T) {
 		if !c.check(byID[c.id]) {
 			t.Errorf("%s: it should have a property: %s: %+v", c.id, c.what, byID[c.id])
 		}
+	}
+}
+
+// TestParseCreateOnlyFlag checks that only an operation that refers to the shared
+// parameter of If-None-Match takes it.
+func TestParseCreateOnlyFlag(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(descriptionPath)
+	if err != nil {
+		t.Fatalf("read the description: %v", err)
+	}
+
+	api, err := clientgen.NewParser("setGate", "deleteGate").Parse(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	got := make(map[string]bool)
+
+	for i := range api.Operations {
+		op := &api.Operations[i]
+		got[op.ID] = op.CreateOnly
+
+		if op.IfMatch != model.IfMatchOptional {
+			t.Errorf("%s: IfMatch = %v, want optional", op.ID, op.IfMatch)
+		}
+	}
+
+	if want := map[string]bool{"setGate": true, "deleteGate": false}; !maps.Equal(got, want) {
+		t.Errorf("CreateOnly = %v, want %v", got, want)
 	}
 }
 

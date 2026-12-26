@@ -213,8 +213,8 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// A manual fire uses the caller. A schedule has no principal and starts
-// nothing. A follows trigger uses its run-as principal.
+// A manual fire uses the caller. A schedule trigger can name a run-as
+// principal, but it starts nothing. A follows trigger uses its run-as principal.
 // A resolver can identify the selected service for a refusal audit. Even
 // with a resolver, automatic follows plans stay closed until the job and
 // output paths can enforce the binding.
@@ -242,6 +242,11 @@ type Dispatcher interface {
 	// in ID order. It returns ErrInvalid for a malformed event and
 	// ErrVersionMismatch for a stale or intermediate version. A failed
 	// recheck stops the remaining followers and preserves earlier outcomes.
+	// A denial stays in its outcome. If its audit fails, the returned error
+	// also includes the denial and audit failure, even after a later stop.
+	// So check for ErrVersionMismatch before ErrRunAs. The text holds trigger
+	// IDs and can hold driver text: write it to the server log only, never to
+	// an answer. A replay of the event audits each denial again.
 	// Automatic starts return ErrRunAs even with a valid service until the
 	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)

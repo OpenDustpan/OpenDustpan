@@ -269,8 +269,8 @@ func TestRestoreSwapWaitsForARevocationInFlight(t *testing.T) {
 	}
 
 	got, getErr := s.GetSession(ctx, id)
-	if getErr != nil || got.EndedAt.IsZero() {
-		t.Fatalf("restored session = %+v, %v, want it ended by the replay", got, getErr)
+	if getErr != nil || got.EndedAt.IsZero() || got.EndReason != session.ReasonEnded {
+		t.Fatalf("restored session = %+v, %v, want it ended by the replay for %q", got, getErr, session.ReasonEnded)
 	}
 
 	var replayed int64

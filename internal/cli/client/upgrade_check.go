@@ -95,7 +95,7 @@ func UpgradeCheck(
 		return err
 	}
 
-	token, err := backupTokenFor("run opendustpan upgrade check again")
+	token, err := backupTokenFor(ctx, "run opendustpan upgrade check again")
 	if err != nil {
 		return err
 	}

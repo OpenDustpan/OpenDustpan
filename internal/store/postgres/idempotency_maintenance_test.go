@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -38,6 +39,8 @@ func TestReducingBeginWritesInMaintenanceMode(t *testing.T) {
 	if _, err := records.Begin(ctx, ordinary, []byte("body"), at); !errors.Is(err, maintenance.ErrInMaintenance) {
 		t.Fatalf("ordinary begin in maintenance mode = %v, want maintenance.ErrInMaintenance", err)
 	}
+
+	storefixture.CheckStreamInMaintenance(t, records)
 
 	reducing := idempotency.Ref{
 		Principal: "alice", Method: "DELETE", Path: "/api/dustpan/v1/me/tokens/t1", Key: "revoke",

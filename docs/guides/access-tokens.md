@@ -82,6 +82,10 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens?status=ended"
 ```
 
+`$TOKEN` is a token of yours that still works, because the server refuses an ended
+token. If you have none, open the access tokens page in the console. The `status` of each token in the
+answer says how it ended: `expired`, `revoked` or `disabled`.
+
 The list always shows the tokens of the person that sends the request. No query
 value shows the tokens of another person.
 
@@ -291,6 +295,9 @@ The answer does not name the reason, so an expired, revoked, disabled or
 replaced token look the same to the client, and the same as a value that no
 token has. The server writes the reason in the audit log: see
 [Refused access token entries](audit-log.md#refused-access-token-entries).
+Only a person with the action `server:read-audit` can read it. If you do not
+have this action, send the ID of the token and the time of the `401` to an
+administrator.
 
 ## Expiry warnings
 

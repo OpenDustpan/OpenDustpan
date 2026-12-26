@@ -145,6 +145,27 @@ Each step writes an audit entry in the scope `@server` with the action
 `server:manage-temporary-administrators`: the create, each sign-in, and
 the expiry.
 
+The expiry also ends the last site administrator. The server does not extend
+the time. Before the expiry, make another person a site administrator.
+
+From 30 minutes before the expiry, the server looks each 5 minutes for another
+site administrator. Each time that it finds none, it writes one warning to its
+log and one audit entry in the scope `@server` with the action
+`temp-admin:expiry-warning`. A site administrator can read the entry in the
+audit log. The first time, the server also records one notification
+`site-administrator.last-expiring` in its outbox. The server does not send it:
+an installation has no notification destinations yet.
+
+A temporary administrator that ends at the same time or earlier does not count,
+and neither does a person whose grant ends by then. The check looks only at the
+time of the expiry, so a grant that ends a minute later still counts.
+A session limit below 5 minutes can end before the first check. The check can
+start later than 5 minutes after the last one when the instance runs a long job.
+A check that fails is not tried again before the next one. During maintenance the
+check writes the log line and the audit entry, but no notification.
+
+If no site administrator is left, run the host command again.
+
 No break-glass review opens for this temporary administrator yet: review
 its audit entries by hand after the expiry. The server writes one warning
 to its log when it ends a record with no review. Read the audit entries of
