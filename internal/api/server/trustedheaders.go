@@ -205,7 +205,7 @@ func (h *Handler) headerRules(r *http.Request) ([]headerauth.Rule, bool) {
 	// The request gave the right to read back, so a slow audit log holds this
 	// request only.
 	if damage {
-		h.reportDamaged(r, next.broken)
+		h.reportDamaged(r.Context(), next.broken)
 	}
 
 	return next.rules, true
@@ -351,29 +351,38 @@ func damagedText(providers []session.ProviderConfig) string {
 	return strings.Join(out, "; ")
 }
 
+// wayInText names the way in for the operator when nobody else can sign in:
+// damage does not turn the password sign-in on.
+const wayInText = "If nobody can sign in, run " + damagedCommand + " on the server host"
+
+// damagedReason returns the audit reason for the damaged providers in text,
+// inside limit bytes. A long text gets shorter, and the command stays.
+func damagedReason(text string, limit int) string {
+	const start, end = "a stored sign-in provider is damaged and signs nobody in: ", ". " + wayInText
+
+	return start + denials.Clean(text, max(0, limit-len(start)-len(end))) + end
+}
+
 // reportDamaged writes one ERROR line and one audit entry for the damaged
 // providers in text. The caller calls it when the text changes, not for each
-// request. The request r only started the read. Both name the way in for the
-// operator when nobody else can sign in: damage does not turn the password
-// sign-in on.
-func (h *Handler) reportDamaged(r *http.Request, text string) {
-	// The report is not about this request, so the end of the request does not
-	// stop it.
-	ctx := context.WithoutCancel(r.Context())
+// request. The entry holds no fact of the request that started the read: the
+// report is not about that request, and a client chose its path.
+func (h *Handler) reportDamaged(ctx context.Context, text string) {
+	// The end of the request that started the read does not stop the report.
+	ctx = context.WithoutCancel(ctx)
 
 	h.logger.ErrorContext(ctx, "a stored sign-in provider is damaged; it signs nobody in: repair or delete it. "+
-		"If no administrator can sign in, run "+damagedCommand+" on the server host",
-		slog.String("providers", text))
+		wayInText, slog.String("providers", text))
 
 	var p identity.Principal
 
 	p.Subject = "sign-in:header"
 
-	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
+	h.guard.RecordKeyed(ctx, nil, p, denials.Denial{
 		Action:       identity.Action(session.ActionSignIn),
 		Object:       identity.ServerObject(),
-		Reason:       "a stored sign-in provider is damaged and signs nobody in (no way in: " + damagedCommand + "): " + text,
-		ReasonWithin: nil,
+		Reason:       "",
+		ReasonWithin: func(limit int) string { return damagedReason(text, limit) },
 		Window:       0,
 	}, denials.KeyHint{Code: "damaged-provider", ByClient: false})
 }

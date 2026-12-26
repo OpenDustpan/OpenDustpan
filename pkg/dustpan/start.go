@@ -70,6 +70,7 @@ func (s *Server) startSteps(ctx context.Context) error {
 		s.startUpAuditChain,
 		s.recordStateWriteGates,
 		s.recordIPAllowlistLock,
+		s.warnFreshAuthLockedOff,
 		s.refuseSignInLockout,
 		s.bindSignInProviders,
 	}

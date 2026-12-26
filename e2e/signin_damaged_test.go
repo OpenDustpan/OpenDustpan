@@ -95,7 +95,8 @@ func runDamagedProviderOnStore(t *testing.T, env *e2e.Env) {
 	}
 
 	if !e2e.UseBinaryServer() {
-		// The host command and the option need a stop of the server.
+		t.Log("the host command needs a stop of the server: set E2E_SERVER=binary to run that step")
+
 		return
 	}
 
