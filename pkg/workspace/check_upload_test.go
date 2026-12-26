@@ -146,7 +146,9 @@ func TestCheckUpload(t *testing.T) {
 	runCapabilityChecks(t, func(
 		svc *workspace.Service, id workspace.StateVersionID, tok token.Token,
 	) (namespace.Name, error) {
-		return svc.CheckUpload(t.Context(), id, tok)
+		owner, err := svc.CheckUpload(t.Context(), id, tok)
+
+		return owner.Namespace, err
 	}, nil)
 }
 
@@ -158,6 +160,8 @@ func TestCheckJSONRenderingUpload(t *testing.T) {
 	runCapabilityChecks(t, func(
 		svc *workspace.Service, id workspace.StateVersionID, tok token.Token,
 	) (namespace.Name, error) {
-		return svc.CheckJSONRenderingUpload(t.Context(), id, tok)
+		owner, err := svc.CheckJSONRenderingUpload(t.Context(), id, tok)
+
+		return owner.Namespace, err
 	}, workspace.ErrUploadDenied)
 }

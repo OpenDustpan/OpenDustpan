@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// deadlineRecorder is a connection that records the deadline of the read.
+// deadlineRecorder is a connection that records the last deadline of the read. The
+// server also removes a deadline, which is no deadline.
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
 
@@ -18,7 +19,9 @@ type deadlineRecorder struct {
 }
 
 func (d *deadlineRecorder) SetReadDeadline(at time.Time) error {
-	d.deadline = at
+	if !at.IsZero() {
+		d.deadline = at
+	}
 
 	return d.err
 }
