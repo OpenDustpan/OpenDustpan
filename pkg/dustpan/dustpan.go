@@ -194,6 +194,11 @@ type settings struct {
 	// limiter: its one key is the fault of the installation, and its entries
 	// have their own label.
 	breakGlassLimitLimiter *denylimit.Limiter
+	// tokenRefusals is the queue of the audit entries of refused access tokens,
+	// with its limiter. It is not the shared limiter: a caller without a valid credential
+	// makes these refusals, so they must not fill the table of the denials of
+	// signed-in principals, and its entries have their own label.
+	tokenRefusals *refusalQueue
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -869,6 +874,7 @@ func defaultSettings() *settings {
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		breakGlassLimitLimiter:  defaultDenialLimiter(),
+		tokenRefusals:           newRefusalQueue(defaultDenialLimiter()),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
 		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
@@ -2541,7 +2547,9 @@ func newSessionPolicyService(cfg *settings) (*session.Policies, error) {
 // succeeded, every route answers 503 in the error shape of its adapter,
 // except GET /health/live, which answers 204. GET /health/ready answers 503
 // in this time. A forgotten Start so fails at the first request, and not
-// open. A backup that a request starts waits for a worker. An SDK user who
+// open. A response writer that wraps the one of the server needs an Unwrap
+// method: an unlocked state write that meets the gates is refused when the
+// handler cannot set a read deadline. A backup that a request starts waits for a worker. An SDK user who
 // serves Handler without Run must call Work on the service that Backups
 // returns, or no instance runs the backup. Only Run ends the waiting polls of
 // the runners at a stop: http.Server.Shutdown of your own server can wait up to
@@ -2754,10 +2762,16 @@ func denialFlusher(
 		onAuditFailure: func() { observed.IncAuditAppendFailure() },
 	}
 
+	tokens := tokenRefusalAudit{
+		next: nil, store: serverAudit, queue: cfg.tokenRefusals, logger: cfg.logger, now: cfg.now,
+		onFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
 		breakGlass.flush(ctx)
+		tokens.flush(ctx)
 	}, nil
 }
 
@@ -3275,7 +3289,7 @@ func newPulumiHandler(
 		lookup = regSvc
 	}
 
-	handler, err := pulumi.NewHandler(pulumi.Config{
+	handler, err := pulumi.NewHandlerWithDependents(pulumi.Config{
 		Stacks:        svc.stacks,
 		Updates:       svc.updates,
 		Secrets:       svc.secrets,
@@ -3303,7 +3317,7 @@ func newPulumiHandler(
 		StateGuard:              svc.stateWrite.guard,
 		Placer:                  newStackPlacer(svc),
 		Registry:                lookup,
-	})
+	}, dependentSources(cfg, svc.collections))
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
 	}

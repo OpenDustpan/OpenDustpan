@@ -40,6 +40,8 @@ type proxyEnv struct {
 	*sessionEnv
 
 	audit *testAudit
+	// path is the database file of the server.
+	path string
 }
 
 // unitJobs gives the job of the tests the stable unit ID proxyUnitID.
@@ -82,12 +84,14 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		raw *sqlite.Store
 		svc *proxysessionsvc.Service
 		log *testAudit
+		// path is the database file.
+		path = filepath.Join(t.TempDir(), "dustpan.db")
 	)
 
 	open := func(t *testing.T) stores {
 		t.Helper()
 
-		s, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		s, err := sqlite.Open(t.Context(), path)
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}
@@ -136,7 +140,7 @@ func newProxyEnv(t *testing.T) *proxyEnv {
 		t.Fatalf("save proxy settings: %v", err)
 	}
 
-	return &proxyEnv{sessionEnv: s, audit: log}
+	return &proxyEnv{sessionEnv: s, audit: log, path: path}
 }
 
 // newProxyService builds the proxy session service over the raw store and the
@@ -159,7 +163,7 @@ func newProxyService(t *testing.T, raw *sqlite.Store, cfg *runnerapi.Config) *pr
 	svc, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: raw.Runners(), Rules: raw.ProxyRules(), Secrets: secrets, Namespaces: cfg.Namespaces,
 		Operations: raw.DurableOperations(), Claims: raw.Runners(), Jobs: unitJobs{inner: cfg.Jobs},
-		Units: proxyUnits{}, Audit: cfg.Audit, Logger: cfg.Logger, Now: cfg.Now,
+		Runners: raw.Runners(), Units: proxyUnits{}, Audit: cfg.Audit, Logger: cfg.Logger, Now: cfg.Now,
 	})
 	if err != nil {
 		t.Fatalf("proxy session service: %v", err)
@@ -262,13 +266,14 @@ func TestProxyPathsFlow(t *testing.T) {
 	t.Parallel()
 
 	p := newProxyEnv(t)
+	p.saveProxyRule()
 	proxy, resp := p.openProxy()
 
 	a := resp.Assignment
 	if a.Namespace != "acme" || a.Operation != "plan" || a.ServerHost != "dustpan.test" ||
 		!slices.Equal(a.AllowedRanges, []string{"10.20.0.0/16"}) || a.UpstreamURL != proxyUpstreamURL ||
-		!strings.HasPrefix(a.RulesDigest, "sha256:") || a.Rules == nil {
-		t.Errorf("proxy assignment = %+v, want the settings of the pool and no rule", a)
+		!strings.HasPrefix(a.RulesDigest, "sha256:") || len(a.Rules) != 1 {
+		t.Errorf("proxy assignment = %+v, want the settings of the pool and one rule", a)
 	}
 
 	status, body := proxy.do(proxy.post(protocol.PathProxyUpstreamCredential, nil))
@@ -395,6 +400,7 @@ func TestUpstreamCredentialNoStore(t *testing.T) {
 			t.Parallel()
 
 			p := newProxyEnv(t)
+			p.saveProxyRule()
 			status, body := tc.run(p)
 
 			if status != tc.status {

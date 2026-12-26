@@ -150,7 +150,9 @@ none. The answer has an `ETag` header with the version.
 
 A `PUT` with no `If-Match` header replaces the stored default, or creates it. A
 `PUT` with `If-Match: "<version>"` replaces that version only. If another
-request changed the default, the server answers 409 and changes nothing.
+request changed the default, the server answers 409 and changes nothing. A `PUT`
+with `If-None-Match: *` only creates the default. If one exists, the server
+answers 412 with the code `gate.object-exists` and changes nothing.
 
 `DELETE` on the same path removes the default and answers 204. It answers 204
 also when the namespace sets no default. After that, the namespace needs no
@@ -215,7 +217,7 @@ percent-encoding: the stack `web/prod` is `web%2Fprod`. The default and the
 rules of a unit stay with the unit, also after a rename. A new unit that has the
 name of a removed unit starts with none.
 
-The routes need the same actions, the same body, the same `If-Match` rules and
+The routes need the same actions, the same body, the same `If-Match` and `If-None-Match` rules and
 the same sign-in as the routes of the namespace. The installation has approval
 rules and no approval default. Its routes need `installation:read-gates` and
 `installation:manage-gates` (see [Roles and actions](#roles-and-actions)).
@@ -503,11 +505,13 @@ log. A read works with an access token.
 | --- | --- |
 | 400 | The body is not one JSON object, holds an unknown field, or is larger than 64 KiB. The error code is `request.body-invalid`. |
 | 400 | The `If-Match` value is not one version in quotes, for example `abc` or `"0"`. The error code is `request.if-match-invalid`. |
+| 400 | The `If-None-Match` value is not `*`, or the request has `If-Match` too. The error code is `request.if-none-match-invalid`. |
 | 401 | The request has no valid credential. |
 | 403 | The caller lacks the action on this namespace or on the installation. |
 | 403 | `freshAuthEnabled` is on, and a change came with an access token or an old sign-in. |
 | 404 | The namespace, the default or the rule does not exist. |
 | 409 | The stored version changed, or (rule PUT) a wider scope holds a rule with this ID. |
+| 412 | The `PUT` has `If-None-Match: *` and the default or the rule exists. The error code is `gate.object-exists`. |
 | 422 | A field is outside its bounds, the ID is not valid, or a stored gate names the rule. The approvers cannot be met, for example a group that does not exist or a count above the people who can approve. |
 
 ## The audit log

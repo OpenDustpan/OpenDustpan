@@ -122,8 +122,8 @@ func settingsService(
 
 	svc, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: s.Runners(), Rules: s.ProxyRules(), Secrets: secrets, Namespaces: namespaces,
-		Operations: s.DurableOperations(), Claims: s.Runners(), Jobs: s.Jobs(), Units: s, Audit: log,
-		Logger: slog.New(slog.DiscardHandler), Now: nil,
+		Operations: s.DurableOperations(), Claims: s.Runners(), Jobs: s.Jobs(), Runners: s.Runners(),
+		Units: s, Audit: log, Logger: slog.New(slog.DiscardHandler), Now: nil,
 	})
 	if err != nil {
 		t.Fatalf("proxy session service: %v", err)

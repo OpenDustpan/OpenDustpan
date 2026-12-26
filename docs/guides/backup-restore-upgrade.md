@@ -337,6 +337,10 @@ with `backup check`.
 
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID.
 
+A restore that keeps the current access tables compares each namespace that they name with the backup. It checks current grants, principals (also deleted ones), trust rules, trust bundles and GitHub installations. If the backup does not hold the namespace, or holds it with another ID, the restore stops before it changes anything. The check-only run gives the same refusal. It names each namespace with its live ID and its ID in the backup, also a namespace on which the reader has no grant. So server:restore can show the names of all namespaces.
+
+To continue, ask a site administrator, who holds server:restore-access, to restore the same backup. That restore replaces the access tables too.
+
 While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
@@ -423,8 +427,9 @@ in `limit` and the reason of the last wait in `lastWait`. The audit log gets
 one entry at the first wait and one entry at the tenth. At the tenth wait the
 restore ends `failed` with the error `restore cleanup stopped after 10 waits
 for a lock on the old data`. The swap stays: the restored data is live. The
-old data stays in the schema `restore_prev_<id>` until the cleanup of a later
-restore drops it.
+old data stays in the schema `restore_prev_<id>`, where `<id>` is the restore
+ID without `rst-`. The error names the command that drops it. The schema uses
+disk space, and it does not stop a later restore or an upgrade.
 
 To find the session that holds the lock, run this query on the database as a
 role that can read `pg_stat_activity`:
@@ -440,7 +445,15 @@ WHERE n.nspname LIKE 'restore\_prev\_%' AND l.granted;
 
 End the transaction in that client, or end the session with
 `SELECT pg_terminate_backend(<pid>);`. Before the tenth wait, the next try
-of the cleanup then drops the old data.
+of the cleanup then drops the old data. After the tenth wait, drop the schema
+as its owner, or let the cleanup of the next restore drop it:
+
+```sql
+DROP SCHEMA "restore_prev_<id>" CASCADE;
+```
+
+This command deletes the data from before the restore. Make sure that you do not
+need it, and that the restore ended.
 
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end

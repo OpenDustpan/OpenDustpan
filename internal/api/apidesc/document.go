@@ -41,6 +41,7 @@ const (
 	keyErrorCode    = "errorCode"
 	keyErrorArgs    = "errorArgs"
 	ifMatchName     = "IfMatch"
+	ifNoneMatchName = "IfNoneMatch"
 	ifMatchReqName  = "IfMatchRequired"
 	etagName        = "ETag"
 	actionsKey      = "x-dustpan-actions"
@@ -262,6 +263,13 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 				object{keyType: typeString},
 				true,
 			),
+			ifNoneMatchName: headerParameter(
+				"If-None-Match",
+				"The value * makes the object only when it does not exist. When it exists, the answer is 412 and "+
+					"nothing changes. A request with If-Match and If-None-Match answers 400.",
+				object{keyType: typeString},
+				false,
+			),
 		},
 		"headers": object{
 			etagName: object{
@@ -391,6 +399,10 @@ func operationObject(op Operation, failure string) object {
 
 	if op.IfMatchRequired {
 		params = append(params, object{keyRef: refParameters + ifMatchReqName})
+	}
+
+	if op.CreateOnly {
+		params = append(params, object{keyRef: refParameters + ifNoneMatchName})
 	}
 
 	success := object{keyDescription: "The request succeeded."}

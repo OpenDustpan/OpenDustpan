@@ -699,6 +699,14 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		return
 	}
 
+	if kind == runner.SessionKindProxy {
+		if err = h.checkProxyHandoff(r, c, claim); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+	}
+
 	secret, err := newSecret(runner.HandoffTokenPrefix)
 	if err != nil {
 		h.writeError(ctx, w, err)

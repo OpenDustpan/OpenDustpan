@@ -887,7 +887,10 @@ func (c *DurableClaimer) claimOnce(
 
 	if ev == EventPhaseFailed {
 		pe := phaseEnd{
-			event: ev, reason: why, delivery: nil, entries: nil,
+			event: ev, reason: why, delivery: nil,
+			// The claim is refused, because its run would repeat a change. The
+			// entry commits with the end of the phase.
+			entries: []audit.Entry{c.claimEntry(op, &j, audit.OutcomeDenied, why)},
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
@@ -1038,7 +1041,14 @@ func (c *DurableClaimer) endUnrunnable(ctx context.Context, op *durable.Operatio
 		return none, false, c.giveBackOrEnd(ctx, j, op.Claim, err)
 	}
 
-	return none, false, c.endPhase(ctx, op.Claim, j, fence, releaseEnd(j, j.Current, op.Claim))
+	pe := releaseEnd(j, j.Current, op.Claim)
+	if pe.event == EventPhaseFailed {
+		// A change began, so the claim is refused as in claimOnce. A release by
+		// the holder uses releaseEnd too, and it refuses no claim.
+		pe.entries = []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, pe.reason)}
+	}
+
+	return none, false, c.endPhase(ctx, op.Claim, j, fence, pe)
 }
 
 // applyClaim applies the event of the claim of op to j, bound to that claim.

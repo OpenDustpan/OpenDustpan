@@ -223,6 +223,12 @@ func liveSchemaName(searchPath string) string {
 	return "public"
 }
 
+// maxSchemaName is the largest number of bytes of a name in PostgreSQL.
+const maxSchemaName = 63
+
+// errSchemaNameLong reports a live schema with a name that PostgreSQL would cut.
+var errSchemaNameLong = fmt.Errorf("the name is longer than %d bytes", maxSchemaName)
+
 // poolConfig parses the database URL into the pool configuration. It checks
 // the failover settings of the URL against their allowlist and sets the
 // default of each setting that the URL does not name (see
@@ -253,9 +259,21 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 		)
 	}
 
+	// PostgreSQL cuts a longer name. Two servers could then name one schema with
+	// two texts, and their locks would not have the same key.
+	if len(live) > maxSchemaName {
+		return nil, FailoverSettings{}, fmt.Errorf(
+			"open postgres store: schema %q of the search path: %w", live, errSchemaNameLong,
+		)
+	}
+
 	// The search path and the server timeouts are start-up parameters, not
 	// a SET after the connect: RESET ALL then goes back to them, so the reset
 	// of a released long-path connection keeps them.
+	//
+	// The key of the server audit lock is a hash of this text (see the query
+	// LockServerAuditScope). Another text for the same schema is another key, so
+	// servers with the two texts do not wait for each other.
 	ctl := live + "_control"
 	cfg.ConnConfig.RuntimeParams["search_path"] = pgIdent(live) + ", " + pgIdent(ctl)
 	maps.Copy(cfg.ConnConfig.RuntimeParams, serverTimeoutParams())
