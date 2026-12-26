@@ -387,11 +387,12 @@ func (w *jobTokenWorld) takeover(t *testing.T, id job.ID) time.Time {
 }
 
 // setJobState sets the state of the job id.
-func (w *jobTokenWorld) setJobState(t *testing.T, id job.ID, state job.State) {
+func (w *jobTokenWorld) setJobState(t *testing.T, id job.ID, state job.State, at time.Time) {
 	t.Helper()
 
 	_, err := w.raw.ExecContext(
-		t.Context(), "UPDATE jobs SET state = ? WHERE id = ?", string(state), string(id),
+		t.Context(), "UPDATE jobs SET state = ?, state_changed_at_ms = ? WHERE id = ?",
+		string(state), at.UnixMilli(), string(id),
 	)
 	if err != nil {
 		t.Fatalf("set job state: %v", err)
