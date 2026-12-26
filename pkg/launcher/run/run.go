@@ -175,7 +175,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		logStateStopped: false,
 		signalErr:       nil,
 		renewSent:       time.Time{}, endWork: nil, events: make(chan struct{}, 1),
-		checkout: "", home: "", tmp: "", codeDir: "", codeNotes: nil,
+		checkout:        "",
+		home:            "",
+		tmp:             "",
+		codeDir:         "",
+		codeNotes:       nil,
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -199,16 +203,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		startLimitValue: 0,
 	}
 
-	if code := r.setupIdentity(ctx); code != launcher.ExitOK {
-		return code
-	}
-
-	code := r.runAfterSetup(ctx)
-	if rootCode := r.closeStepRoot(ctx); code == launcher.ExitOK {
-		code = rootCode
-	}
-
-	return code
+	return r.runWithIdentity(ctx)
 }
 
 // maskHandoff adds the handoff token to mask. It refuses a token that the log
@@ -464,6 +459,20 @@ type phaseRun struct {
 	// sandboxErr is the first failure that ends the launcher with
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
+}
+
+// runWithIdentity checks the step user, runs the phase and removes the step root.
+func (r *phaseRun) runWithIdentity(ctx context.Context) launcher.ExitCode {
+	if code := r.setupIdentity(ctx); code != launcher.ExitOK {
+		return code
+	}
+
+	code := r.runAfterSetup(ctx)
+	if rootCode := r.closeStepRoot(ctx); code == launcher.ExitOK {
+		code = rootCode
+	}
+
+	return code
 }
 
 // runAfterSetup is the rest of Run, after the check of the step user and the
