@@ -42,7 +42,7 @@ If an event or a delivery names a version older than the last final version of t
 
 ### Requirement: Delivery stored with the state version
 
-The server SHALL store a final state version and one pending delivery for each enabled follower within the publication byte budget in one transaction. Both stores SHALL apply the same combined key bound in design.md, “Publication byte budget”, before insertion. For keys over that bound the server SHALL store one skip record of the source, atomically with the version and other deliveries, and SHALL report it with one audit entry.
+The server SHALL store a final state version and one pending delivery for each enabled follower within the publication byte budget in one transaction. Both stores SHALL apply the same combined key bound in design.md, “Publication byte budget”, before insertion. For keys over that bound the server SHALL store one skip record of the source, atomically with the version and other deliveries, and SHALL report it in the audit log through the shared denial limiter.
 
 #### Scenario: Write without a lock
 - **WHEN** a client writes a final version with no lock on the unit
@@ -76,16 +76,20 @@ The server SHALL store a final state version and one pending delivery for each e
 - **AND** repeating the publication changes neither the count nor the deliveries.
 
 #### Scenario: Skips of several versions before a report
-- **WHEN** two versions of one source skip a follower before the worker reports the first
-- **THEN** one audit entry names the last version, its count and 2 publications.
+- **WHEN** two versions of one source skip a follower before the worker reports the first, or within one window of the limiter after a report
+- **THEN** the next audit entry names the last version, its count and the number of publications since the last entry.
 
 #### Scenario: Report of a skip fails
 - **WHEN** the store cannot append the audit entry
 - **THEN** the record stays unreported and the next round reports it once.
 
 #### Scenario: Skip record in a backup
-- **WHEN** a backup of an installation with a skip record is restored
-- **THEN** the restored installation has no skip record and starts no follower for the restored version.
+- **WHEN** a backup with an unreported skip record is restored
+- **THEN** the worker reports that record and starts no follower for the restored version.
+
+#### Scenario: Source goes before the report
+- **WHEN** a person deletes or moves a source with an unreported skip record
+- **THEN** the same transaction appends the audit entry and deletes the record.
 
 #### Scenario: Skip record fails
 - **WHEN** the store cannot record a skip
