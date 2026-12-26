@@ -63,12 +63,7 @@ func (b *bodyBudget) Write(p []byte) (int, error) {
 func (b *bodyBudget) spend(n int64) error {
 	b.spent += n
 
-	short := b.spent - b.lease.Held()
-	if short <= 0 {
-		return nil
-	}
-
-	err := b.lease.Charge(short)
+	err := b.lease.Cover(b.spent)
 	if err == nil {
 		return nil
 	}

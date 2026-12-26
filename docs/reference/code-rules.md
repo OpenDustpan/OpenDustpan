@@ -456,18 +456,20 @@ records `unit:write` with outcome `denied` in the audit log.
 ## Large request bodies
 
 - Large request bodies of the Pulumi CLI and of OpenTofu share one memory budget,
-  `--max-body-bytes-in-flight`. A body reserves its declared size before the
-  server reads it, and more when it grows above that, for example after the
-  decompression. A stream reserves at most 8 MiB at the start.
+  `--max-body-bytes-in-flight`. A body starts only when its declared size
+  fits into the free budget. Then it reserves the bytes that arrived, and more when
+  it grows above its declared size, for example after the decompression. A
+  compressed body reserves 8 times the bytes that arrived. A stream reserves at most
+  8 MiB. So a request that declares a large body and sends nothing takes nothing from
+  other people.
 - One person gets at most one half of the budget. A service account counts as a
   person. A job counts for the person or the service account that started it, an
   update for the one that started it, and an upload URL for the one that declared
   the state version. The only running request of a person can use more than one
   half, so that a large state still fits.
-- A body has its declared size only for a short time. When the server waited 1
-  second for the body, the reservation becomes the bytes that arrived, and it grows
-  again with the next bytes. For a compressed body it is 8 times the bytes that
-  arrived. A slow body can then meet a full budget before its end.
+- Many bodies can arrive at the same time. A body can then meet a full budget before
+  its end. The server ends that request and frees its memory, and the other bodies
+  continue.
 - A body must keep arriving. The server ends the request when it waited 3 seconds
   for the next 64 KiB of the body, or 5 minutes for the body in all. Only the time
   that the server waits for the client counts.

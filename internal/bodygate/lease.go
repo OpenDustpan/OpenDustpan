@@ -21,10 +21,6 @@ const (
 	// BodyTime is the longest time that the server waits for one body in all, and
 	// for the client to take one answer in all.
 	BodyTime = 5 * time.Minute
-	// DeclaredTime is how long the server waits for a body before the reservation
-	// follows the bytes that arrived, and not the size that the request declares. So
-	// a client that sends slowly holds only what it sent.
-	DeclaredTime = time.Second
 	// discardTime is how long the server reads the rest of a refused body.
 	discardTime = 10 * time.Second
 )
@@ -40,21 +36,28 @@ type Lease struct {
 	body *body
 }
 
-// Open reserves n bytes for the body of r, for the caller with this subject. It
-// returns ErrFull or ErrOwnerFull when they do not fit. All callers with no subject
-// together get the part of one caller.
+// Open starts the reservation of the body of r, for the caller with this subject. n
+// is the most that the body reserves. Open returns ErrFull or ErrOwnerFull when n
+// bytes do not fit now. All callers with no subject together get the part of one
+// caller.
+//
+// The reservation has only the bytes that arrived, and it grows with each read. So a
+// request that declares a large body and sends nothing takes nothing from others. A
+// read that does not fit returns ErrFull or ErrOwnerFull.
 //
 // It is the only way to get a reservation, and it replaces the body of r with one
-// that must arrive in time. A read of a late body returns ErrSlow. After
-// DeclaredTime the reservation of the body is only what arrived, and it grows again
-// with each read. A read that does not fit then returns ErrFull or ErrOwnerFull.
+// that must arrive in time. A read of a late body returns ErrSlow.
 func (g *Gate) Open(w http.ResponseWriter, r *http.Request, subject string, n int64) (*Lease, error) {
 	owner := share.Person(subject)
 	if subject == "" {
 		owner = share.Server("unknown caller")
 	}
 
-	hold, err := g.share.Take(owner, n)
+	if err := g.share.Room(owner, n); err != nil {
+		return nil, refusal(err)
+	}
+
+	hold, err := g.share.Take(owner, 0)
 	if err != nil {
 		return nil, refusal(err)
 	}
@@ -79,6 +82,20 @@ func refusal(err error) error {
 // and changes nothing.
 func (l *Lease) Charge(n int64) error {
 	if err := l.hold.Grow(n); err != nil {
+		return refusal(err)
+	}
+
+	return nil
+}
+
+// Cover makes the reservation of the body at least n bytes, for a server that uses
+// more memory for the body than its size. It adds nothing to a body whose arrived bytes
+// already reserve n. It returns ErrFull or ErrOwnerFull and changes nothing when the
+// bytes do not fit. Only the goroutine that reads the body calls it.
+func (l *Lease) Cover(n int64) error {
+	l.body.used = max(l.body.used, n)
+
+	if err := l.body.fit(); err != nil {
 		return refusal(err)
 	}
 

@@ -22,7 +22,7 @@ func (h *Handler) hold(w http.ResponseWriter, r *http.Request, owner string, n i
 }
 
 // refuseLate answers 503 for a body that arrived too slowly, or that found no memory
-// after it lost its reservation, and reports whether it answered. A caller asks it
+// for its next bytes, and reports whether it answered. A caller asks it
 // before it answers with the error of the service.
 func (h *Handler) refuseLate(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) bool {
 	err := lease.Refusal()

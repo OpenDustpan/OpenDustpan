@@ -1,11 +1,13 @@
 package bodygate_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,9 +219,9 @@ func openBody(t *testing.T, g *bodygate.Gate, c *client, encoding string, n int6
 	return lease, r.Body
 }
 
-// TestSlowBodyHoldsWhatArrived proves that a body has its declared size for a short
-// time only, and then the bytes that arrived, up to its declared size.
-func TestSlowBodyHoldsWhatArrived(t *testing.T) {
+// TestBodyHoldsWhatArrived proves that a body has only the bytes that arrived, up to
+// its declared size.
+func TestBodyHoldsWhatArrived(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
@@ -229,10 +231,10 @@ func TestSlowBodyHoldsWhatArrived(t *testing.T) {
 		extra int64
 		want  []int64
 	}{
-		"plain":           {"", 2500, 0, []int64{2500, 1000 * 2, 2500, 2500}},
-		"far below":       {"", 1 << 30, 0, []int64{1 << 30, 2000, 3000, 4000}},
-		"compressed":      {"GZIP", 1 << 30, 0, []int64{1 << 30, 16000, 24000, 32000}},
-		"with other cost": {"", 1 << 30, 7, []int64{1<<30 + 7, 2007, 3007, 4007}},
+		"plain":           {"", 2500, 0, []int64{0, 1000, 2000, 2500, 2500}},
+		"far below":       {"", 1 << 30, 0, []int64{0, 1000, 2000, 3000, 4000}},
+		"compressed":      {"GZIP", 1 << 30, 0, []int64{0, 8000, 16000, 24000, 32000}},
+		"with other cost": {"", 1 << 30, 7, []int64{7, 1007, 2007, 3007, 4007}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -245,20 +247,24 @@ func TestSlowBodyHoldsWhatArrived(t *testing.T) {
 			}
 
 			for i, want := range tc.want {
-				if _, err := body.Read(make([]byte, 1000)); err != nil || lease.Held() != want {
-					t.Errorf("after read %d: %d bytes, %v, want %d", i, lease.Held(), err, want)
+				if lease.Held() != want {
+					t.Errorf("after %d reads: %d bytes, want %d", i, lease.Held(), want)
+				}
+
+				if _, err := body.Read(make([]byte, 1000)); err != nil {
+					t.Fatal(err)
 				}
 			}
 		})
 	}
 }
 
-// TestSlowBodyWithNoRoom proves that a body that lost its declared size stops when
-// its next bytes do not fit, and that its rest is still readable for a refusal.
-func TestSlowBodyWithNoRoom(t *testing.T) {
+// TestBodyWithNoRoom proves that a body stops when its next bytes do not fit, and that its rest is still readable for a
+// refusal.
+func TestBodyWithNoRoom(t *testing.T) {
 	t.Parallel()
 
-	// The slow body has 2,000 of the 10,000 bytes when the other request comes.
+	// The body has 2,000 of the 10,000 bytes when the other request comes.
 	for name, tc := range map[string]struct {
 		other string
 		n     int64
@@ -270,12 +276,12 @@ func TestSlowBodyWithNoRoom(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			slowBodyWithNoRoom(t, tc.other, tc.n, tc.want)
+			bodyWithNoRoom(t, tc.other, tc.n, tc.want)
 		})
 	}
 }
 
-func slowBodyWithNoRoom(t *testing.T, other string, n int64, want error) {
+func bodyWithNoRoom(t *testing.T, other string, n int64, want error) {
 	t.Helper()
 
 	c := slow(1000, 5)
@@ -379,5 +385,28 @@ func TestReadAfterRelease(t *testing.T) {
 
 	if !c.deadline.Equal(next) || c.count != 8 {
 		t.Errorf("deadline %v, %d chunks left, want no change after the release", c.deadline, c.count)
+	}
+}
+
+// TestWriterThatHidesTheDeadline proves that a request of a real server fails when a
+// layer hides the deadlines of the connection. Else the time limits would end nothing.
+func TestWriterThatHidesTheDeadline(t *testing.T) {
+	t.Parallel()
+
+	hidden := struct{ http.ResponseWriter }{httptest.NewRecorder()}
+	ctx := context.WithValue(t.Context(), http.ServerContextKey, new(http.Server))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader("body"))
+
+	lease, err := bodygate.New(0).Open(hidden, r, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := r.Body.Read(make([]byte, 4)); n != 0 || !errors.Is(err, http.ErrNotSupported) {
+		t.Errorf("read = %d, %v, want no byte and ErrNotSupported", n, err)
+	}
+
+	if n, err := lease.Paced(hidden).Write([]byte("answer")); n != 0 || !errors.Is(err, http.ErrNotSupported) {
+		t.Errorf("write = %d, %v, want no byte and ErrNotSupported", n, err)
 	}
 }

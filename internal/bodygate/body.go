@@ -22,11 +22,11 @@ type body struct {
 	src io.ReadCloser
 	now func() time.Time
 
-	// hold has part bytes for the body, at first most bytes, and after DeclaredTime
-	// cost bytes for each byte that arrived.
+	// hold has part bytes for the body: cost bytes for each byte that arrived, at most
+	// the bytes that the request asked for, or the used bytes when they are more.
 	hold             *share.Hold
 	part, most, cost int64
-	arrived          int64
+	arrived, used    int64
 
 	// waited is the time in Read since the last ProgressBytes, and fresh is the
 	// bytes since then.
@@ -43,6 +43,8 @@ type body struct {
 	// goroutine when the handler ends.
 	mu   sync.Mutex
 	conn *http.ResponseController
+	// served says that a real server has the connection.
+	served bool
 	// armed says that the connection has a deadline of this body.
 	armed bool
 	// closed says that the handler ended, so the connection is not ours.
@@ -57,9 +59,24 @@ func newBody(w http.ResponseWriter, r *http.Request, hold *share.Hold, n int64) 
 	}
 
 	return &body{
-		src: r.Body, now: time.Now, hold: hold, part: n, most: n, cost: cost, arrived: 0,
-		waited: 0, fresh: 0, total: 0, finish: time.Time{}, err: nil,
-		mu: sync.Mutex{}, conn: http.NewResponseController(w), armed: false, closed: false, refusal: nil,
+		src:     r.Body,
+		now:     time.Now,
+		hold:    hold,
+		part:    0,
+		most:    n,
+		cost:    cost,
+		arrived: 0, used: 0,
+		waited:  0,
+		fresh:   0,
+		total:   0,
+		finish:  time.Time{},
+		err:     nil,
+		mu:      sync.Mutex{},
+		conn:    http.NewResponseController(w),
+		served:  served(r),
+		armed:   false,
+		closed:  false,
+		refusal: nil,
 	}
 }
 
@@ -94,8 +111,9 @@ func (b *body) Read(p []byte) (int, error) {
 		return n, b.fail(clearErr)
 	}
 
-	if chargeErr := b.follow(); chargeErr != nil {
-		return 0, b.fail(chargeErr)
+	// The rest of a refused body goes away at once and needs no memory.
+	if fitErr := b.fit(); fitErr != nil && !errors.Is(fitErr, share.ErrReleased) {
+		return 0, b.fail(refusal(fitErr))
 	}
 
 	if err != nil {
@@ -136,32 +154,21 @@ func (b *body) count(n int, d time.Duration) {
 	}
 }
 
-// follow makes the hold of a body that takes longer than DeclaredTime the bytes
-// that arrived. The body never holds more than it got at the start.
-func (b *body) follow() error {
-	if b.total < DeclaredTime {
-		return nil
-	}
-
+// fit makes the hold of the body the larger of two sizes: what arrived, at most what
+// the request asked for at the start, and what the server uses for it.
+func (b *body) fit() error {
 	want := b.most
 	if b.arrived < b.most/b.cost {
 		want = b.arrived * b.cost
 	}
 
-	var err error
-	if want < b.part {
-		err = b.hold.Shrink(b.part - want)
-	} else {
-		err = b.hold.Grow(want - b.part)
-	}
-
-	if errors.Is(err, share.ErrReleased) {
-		// The rest of a refused body goes away at once and needs no memory.
+	want = max(want, b.used)
+	if want <= b.part {
 		return nil
 	}
 
-	if err != nil {
-		return refusal(err)
+	if err := b.hold.Grow(want - b.part); err != nil {
+		return fmt.Errorf("reserve memory for the body: %w", err)
 	}
 
 	b.part = want
@@ -169,8 +176,15 @@ func (b *body) follow() error {
 	return nil
 }
 
-// arm sets the read deadline of the connection. A writer with no deadline still
-// gets the check of the time between two reads.
+// served reports whether a real server handles r. A test can call a handler with no
+// connection.
+func served(r *http.Request) bool {
+	_, ok := r.Context().Value(http.ServerContextKey).(*http.Server)
+
+	return ok
+}
+
+// arm sets the read deadline of the connection.
 func (b *body) arm(t time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -207,9 +221,10 @@ func (b *body) expire() {
 	b.armed = false
 }
 
-// deadline needs the lock.
+// deadline needs the lock. A writer of a real server that hides the deadline is an
+// error: without it a client that stops would hold the request open for ever.
 func (b *body) deadline(t time.Time) error {
-	if err := b.conn.SetReadDeadline(t); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := b.conn.SetReadDeadline(t); err != nil && (b.served || !errors.Is(err, http.ErrNotSupported)) {
 		return fmt.Errorf("set the deadline of the read: %w", err)
 	}
 

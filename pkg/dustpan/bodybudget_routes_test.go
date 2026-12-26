@@ -3,6 +3,7 @@ package dustpan_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,9 +13,21 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
+
+// people signs in each token as an administrator of the same name.
+type people struct{}
+
+func (people) AuthenticateToken(_ context.Context, credential string) (identity.Principal, error) {
+	var p identity.Principal
+
+	p.Subject, p.Admin = credential, true
+
+	return p, nil
+}
 
 // budgetRoute is one request of alice that passes every check before its body.
 type budgetRoute struct {
@@ -141,6 +154,10 @@ func (r budgetRoute) serve(t *testing.T, f fixture, body io.Reader, encoding str
 		req.Header.Set("Authorization", r.auth)
 	}
 
+	if sized, ok := body.(interface{ Len() int }); ok {
+		req.ContentLength = int64(sized.Len())
+	}
+
 	rec := httptest.NewRecorder()
 	f.server.Config.Handler.ServeHTTP(rec, req)
 
@@ -169,10 +186,22 @@ func TestSlowBodyIsBusyOnEachRoute(t *testing.T) {
 	}
 }
 
-// blockedBody is a body that tells when the server reads it, and then waits.
-type blockedBody struct{ reads, end chan struct{} }
+// blockedBody is a body that sends left spaces, tells that they arrived, and waits.
+type blockedBody struct {
+	left       int
+	reads, end chan struct{}
+}
 
-func (b blockedBody) Read([]byte) (int, error) {
+func (b *blockedBody) Len() int { return b.left }
+
+func (b *blockedBody) Read(p []byte) (int, error) {
+	if b.left > 0 {
+		n := copy(p[:min(len(p), b.left)], bytes.Repeat([]byte(" "), len(p)))
+		b.left -= n
+
+		return n, nil
+	}
+
 	select {
 	case b.reads <- struct{}{}:
 	case <-b.end:
@@ -189,20 +218,19 @@ func TestPartOfOnePersonOnEachRoute(t *testing.T) {
 	t.Parallel()
 
 	f, routes := budgetRoutes(t, 0)
-	blocked := blockedBody{reads: make(chan struct{}), end: make(chan struct{})}
-	done := make(chan struct{})
+	reads, end, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 	full := budgetRoute{routeCase{"", http.MethodPost, "/api/stacks/acme/proj/stk/import"}, "token alice"}
 
 	for range 2 {
 		go func() {
-			full.serve(t, f, blocked, "")
+			full.serve(t, f, &blockedBody{left: 32 << 20, reads: reads, end: end}, "")
 			done <- struct{}{}
 		}()
 
 		// Two bodies of 32 MiB are the part of alice.
 		select {
-		case <-blocked.reads:
+		case <-reads:
 		case <-done:
 			t.Fatal("the server did not read a body that fits")
 		}
@@ -222,9 +250,72 @@ func TestPartOfOnePersonOnEachRoute(t *testing.T) {
 		t.Errorf("another person: status %d: %s", rec.Code, rec.Body)
 	}
 
-	close(blocked.end)
+	close(end)
 	<-done
 	<-done
+}
+
+// crowdedBody is a body of left spaces in chunks of 512 bytes. Another request takes the budget at its start.
+type crowdedBody struct {
+	left  int
+	crowd func()
+}
+
+func (b *crowdedBody) Len() int { return b.left }
+
+func (b *crowdedBody) Read(p []byte) (int, error) {
+	if b.crowd != nil {
+		b.crowd()
+		b.crowd = nil
+	}
+
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+
+	n := copy(p[:min(len(p), b.left, 512)], bytes.Repeat([]byte(" "), len(p)))
+	b.left -= n
+
+	return n, nil
+}
+
+// TestBudgetFullInTheMiddleOnEachRoute proves that a body that finds no room in its
+// middle gets 503, after the server read its rest. Else the client can get a reset
+// connection and no answer.
+func TestBudgetFullInTheMiddleOnEachRoute(t *testing.T) {
+	t.Parallel()
+
+	const budget = 1 << 20
+
+	f, routes := budgetRoutes(t, budget)
+	other := budgetRoute{routeCase{"", http.MethodPost, "/api/stacks/acme/proj/stk/batch-encrypt"}, "token bob"}
+
+	for _, r := range routes {
+		reads, end, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+
+		body := &crowdedBody{left: 4096, crowd: func() {
+			go func() {
+				defer close(done)
+
+				other.serve(t, f, &blockedBody{left: budget - 100, reads: reads, end: end}, "")
+			}()
+
+			select {
+			case <-reads:
+			case <-done:
+				t.Errorf("%s: the body of the other person ended", r.name)
+			}
+		}}
+
+		rec := r.serve(t, f, body, "")
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" ||
+			!strings.Contains(rec.Body.String(), bodygate.ErrFull.Error()) || body.left != 0 {
+			t.Errorf("%s: status %d, %d bytes not read: %s", r.name, rec.Code, body.left, rec.Body)
+		}
+
+		close(end)
+		<-done
+	}
 }
 
 // TestCompressedBodyIsChargedOnEachRoute proves that a small compressed body

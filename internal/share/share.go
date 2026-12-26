@@ -112,6 +112,24 @@ func (g *Gate) Take(owner Owner, n int64) (*Hold, error) {
 	return &Hold{gate: g, owner: owner, part: p, units: n, ended: false}, nil
 }
 
+// Room returns the error that Take gives for n units now, and takes nothing. Another
+// caller can take the units before the next call.
+func (g *Gate) Room(owner Owner, n int64) error {
+	if owner.name == "" {
+		return ErrNoOwner
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	p := g.owners[owner]
+	if p == nil {
+		p = &part{units: 0, holds: 0}
+	}
+
+	return g.fits(p, n, p.holds == 0)
+}
+
 // fits checks n more units for p. alone says that p has no hold other than the one
 // that asks. The caller has the lock.
 func (g *Gate) fits(p *part, n int64, alone bool) error {
@@ -153,26 +171,6 @@ func (h *Hold) Grow(n int64) error {
 	}
 
 	h.add(n)
-
-	return nil
-}
-
-// Shrink gives n units of the hold back. It changes nothing when it returns an
-// error: ErrAmount for a number that is negative or above the size of the hold, or
-// ErrReleased.
-func (h *Hold) Shrink(n int64) error {
-	h.gate.mu.Lock()
-	defer h.gate.mu.Unlock()
-
-	if h.ended {
-		return ErrReleased
-	}
-
-	if n < 0 || n > h.units {
-		return ErrAmount
-	}
-
-	h.add(-n)
 
 	return nil
 }

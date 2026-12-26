@@ -16,6 +16,8 @@ type answer struct {
 
 	conn *http.ResponseController
 	now  func() time.Time
+	// served says that a real server has the connection.
+	served bool
 	// total is the time in Write since the start.
 	total time.Duration
 	err   error
@@ -26,7 +28,14 @@ type answer struct {
 // answer in BodyTime. A write to a client that is too slow returns an error, and the
 // connection ends. So no client keeps a reservation while it reads nothing.
 func (l *Lease) Paced(w http.ResponseWriter) http.ResponseWriter {
-	return &answer{ResponseWriter: w, conn: http.NewResponseController(w), now: l.body.now, total: 0, err: nil}
+	return &answer{
+		ResponseWriter: w,
+		conn:           http.NewResponseController(w),
+		now:            l.body.now,
+		served:         l.body.served,
+		total:          0,
+		err:            nil,
+	}
 }
 
 // Unwrap lets http.ResponseController find the connection.
@@ -74,7 +83,7 @@ func (a *answer) send(p []byte) (int, error) {
 }
 
 func (a *answer) deadline(t time.Time) error {
-	if err := a.conn.SetWriteDeadline(t); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := a.conn.SetWriteDeadline(t); err != nil && (a.served || !errors.Is(err, http.ErrNotSupported)) {
 		return fmt.Errorf("set the deadline of the answer: %w", err)
 	}
 

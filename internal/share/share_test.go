@@ -124,29 +124,27 @@ func TestHostileAmounts(t *testing.T) {
 	refused(t, g, "a", math.MaxInt64, share.ErrOwnerFull)
 }
 
-func TestShrink(t *testing.T) {
+func TestRoom(t *testing.T) {
 	t.Parallel()
 
 	g := share.New(10, 5)
-	h := take(t, g, "a", 5)
-
-	for n, want := range map[int64]error{-1: share.ErrAmount, math.MinInt64: share.ErrAmount, 6: share.ErrAmount} {
-		if err := h.Shrink(n); !errors.Is(err, want) || g.Used() != 5 {
-			t.Errorf("Shrink(%d) = %v, used %d, want %v and 5", n, err, g.Used(), want)
-		}
-	}
-
-	if err := h.Shrink(3); err != nil || h.Size() != 2 || g.Used() != 2 {
-		t.Errorf("Shrink(3) = %v, size %d, used %d, want 2 and 2", err, h.Size(), g.Used())
-	}
-
-	// The part of the owner is free again too.
 	take(t, g, "a", 3)
-	refused(t, g, "a", 1, share.ErrOwnerFull)
-	h.Release()
 
-	if err := h.Shrink(0); !errors.Is(err, share.ErrReleased) || g.Used() != 3 {
-		t.Errorf("shrink after the release = %v, used %d, want ErrReleased and 3", err, g.Used())
+	for _, tc := range []struct {
+		owner share.Owner
+		n     int64
+		want  error
+	}{
+		{share.Person("a"), 2, nil},
+		{share.Person("a"), 3, share.ErrOwnerFull},
+		{share.Person("b"), 7, nil},
+		{share.Person("b"), 8, share.ErrFull},
+		{share.Person("b"), -1, share.ErrAmount},
+		{share.Person(""), 1, share.ErrNoOwner},
+	} {
+		if err := g.Room(tc.owner, tc.n); !errors.Is(err, tc.want) || g.Used() != 3 {
+			t.Errorf("Room(%v, %d) = %v, used %d, want %v and 3", tc.owner, tc.n, err, g.Used(), tc.want)
+		}
 	}
 }
 

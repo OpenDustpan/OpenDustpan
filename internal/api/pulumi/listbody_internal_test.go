@@ -349,6 +349,10 @@ func reserve(t *testing.T, g *bodygate.Gate, n int64) *bodygate.Lease {
 		t.Fatalf("reserve %d bytes: %v", n, err)
 	}
 
+	if err := lease.Charge(n); err != nil {
+		t.Fatalf("reserve %d bytes: %v", n, err)
+	}
+
 	return lease
 }
 

@@ -25,6 +25,10 @@ func TestGrowthAboveThePartOfOnePerson(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := first.Charge(31 << 20); err != nil {
+		t.Fatal(err)
+	}
+
 	defer first.Release()
 
 	serveBody(h, w, bodyRequest(t, strings.NewReader(emptyValues(20_000))), valuesRoute(noValues(t)))

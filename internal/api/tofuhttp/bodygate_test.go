@@ -76,7 +76,7 @@ func postState(h http.Handler, body string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// waitForStreamCost waits until gate holds StreamCost, failing the test when
+// waitForStreamCost waits until gate holds at least StreamCost, failing the test when
 // the deadline passes first.
 func waitForStreamCost(t *testing.T, gate *bodygate.Gate) {
 	t.Helper()
@@ -88,13 +88,13 @@ func waitForStreamCost(t *testing.T, gate *bodygate.Gate) {
 	defer timer.Stop()
 
 	for {
-		if gate.InFlight() == bodygate.StreamCost {
+		if gate.InFlight() >= bodygate.StreamCost {
 			return
 		}
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("InFlight() = %d, want %d", gate.InFlight(), bodygate.StreamCost)
+			t.Fatalf("InFlight() = %d, want at least %d", gate.InFlight(), bodygate.StreamCost)
 		case <-timer.C:
 			timer.Reset(time.Millisecond)
 		}
@@ -186,7 +186,7 @@ func (s *signalUnits) WriteState(
 }
 
 // TestGateHoldsStreamCostWhilePostRuns proves a running POST holds StreamCost
-// while its body stays open, and releases it when the body ends. The service
+// after that many bytes, while its body stays open, and releases it when the body ends. The service
 // still runs once the body ends.
 func TestGateHoldsStreamCostWhilePostRuns(t *testing.T) {
 	t.Parallel()
@@ -195,7 +195,8 @@ func TestGateHoldsStreamCostWhilePostRuns(t *testing.T) {
 	units := &signalUnits{fakeUnits: newFakeUnits(true), started: make(chan struct{}), once: sync.Once{}}
 	h := newGateHandler(t, units, gate)
 
-	reader, writer := io.Pipe()
+	pipe, writer := io.Pipe()
+	reader := io.MultiReader(strings.NewReader(strings.Repeat(" ", bodygate.StreamCost)), pipe)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, unitPath, reader)
 	req.ContentLength = -1

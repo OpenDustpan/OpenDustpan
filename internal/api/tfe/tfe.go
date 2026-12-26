@@ -524,6 +524,10 @@ type notFoundWriter struct {
 	registry bool
 }
 
+// Unwrap lets http.ResponseController find the connection, so that the time limit of
+// a large body works.
+func (c *notFoundWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
 // WriteHeader swallows a 404 without the JSON:API or the JSON media type and
 // records it. Every other status passes through.
 func (c *notFoundWriter) WriteHeader(status int) {

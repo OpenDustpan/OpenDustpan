@@ -188,15 +188,17 @@ func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
 
 			bodies := bodygate.New(tc.capacity)
 
-			if tc.held > 0 {
-				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 
-				other, err := bodies.Open(httptest.NewRecorder(), r, "another person", tc.held)
-				if err != nil {
-					t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
-				}
+			other, err := bodies.Open(httptest.NewRecorder(), r, "another person", tc.held)
+			if err != nil {
+				t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
+			}
 
-				t.Cleanup(other.Release)
+			t.Cleanup(other.Release)
+
+			if err := other.Charge(tc.held); err != nil {
+				t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
 			}
 
 			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)

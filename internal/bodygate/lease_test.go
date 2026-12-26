@@ -13,7 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 )
 
-// open reserves n bytes for a request of owner with an empty body.
+// open reserves n bytes for a request of owner with an empty body, as if they arrived.
 func open(t *testing.T, g *bodygate.Gate, owner string, n int64) (*bodygate.Lease, error) {
 	t.Helper()
 
@@ -22,6 +22,10 @@ func open(t *testing.T, g *bodygate.Gate, owner string, n int64) (*bodygate.Leas
 	lease, err := g.Open(httptest.NewRecorder(), r, owner, n)
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
+	}
+
+	if err := lease.Charge(n); err != nil {
+		return nil, fmt.Errorf("charge: %w", err)
 	}
 
 	return lease, nil
