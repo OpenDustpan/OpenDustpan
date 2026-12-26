@@ -24,6 +24,10 @@ The server SHALL end with one file set for a configuration version that gets the
 - **WHEN** the server stops after it stored the file set and before the version is `uploaded`, and the CLI sends the same archive again
 - **THEN** the version becomes `uploaded`, and one file set exists for it
 
+#### Scenario: a fault of the server
+- **WHEN** the blob store fails during an upload of a good archive
+- **THEN** the configuration version stays `pending`, and the same archive gets `200` when the CLI sends it again before the token ends
+
 #### Scenario: two requests at the same time
 - **WHEN** two requests send the same archive to one upload URL at the same time
 - **THEN** both get `200`, and one file set exists for the version

@@ -5039,15 +5039,3 @@ decisions:
   accepted_artifact: "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"
   evidence:
   - "docs/adr/0470-a-data-role-on-the-installation-protects-its-group.md"
-- id: "adr-0476"
-  title: "ADR 476: The digest of an uploaded file set confirms no guess"
-  decision: "1. **The manifest of an upload holds a value that the upload token gives.** The value is an HMAC-SHA256. Its key is the upload token. Its message is a label for this use and the ID of the configuration version. The token has 256 random bits, and the server stores only its hash. So the digest of an upload confirms no guess to a person who has only the database.\n2. **No token, no file set.** The server makes the file set of an upload only in a request with a live upload token. It never stores an upload with a digest that has no such value.\n3. **The value is only in the sealed manifest.** It is in no log, audit entry, error or column, and in no answer of the API. The one exception is the manifest that the server gives to the launcher of the job.\n4. **The producer decides whether the value must be there.** The format has a list of the producers. A producer of uploads needs the value. A producer of the server must not have it. The writer and the launcher each refuse a file set that breaks this rule, and a producer that is not on the list."
-  reason: "The digest of a file set is the SHA-256 of its manifest (ADR 199 decision 2). The manifest holds the path, the mode, the size and the SHA-256 of each file. The server seals the manifest, but the digest stays in plain text in the database and in each backup."
-  scope:
-  - "docs/adr/0476-the-digest-of-an-uploaded-file-set-confirms-no-guess.md"
-  currency: "active"
-  source: "adr"
-  accepted_at: "2026-12-26"
-  accepted_artifact: "docs/adr/0476-the-digest-of-an-uploaded-file-set-confirms-no-guess.md"
-  evidence:
-  - "docs/adr/0476-the-digest-of-an-uploaded-file-set-confirms-no-guess.md"

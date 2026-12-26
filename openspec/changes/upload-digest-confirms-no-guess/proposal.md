@@ -12,6 +12,7 @@ The user path does not change: no command, API field, message or docs step is ne
 
 - The manifest of an upload holds an HMAC-SHA256 with the upload token as the key. The server stores only the hash of the token.
 - The format has a list of its producers. The producer decides whether the value must be there. The writer and the reader refuse the other case, and a producer that is not on the list.
+- The server checks the token, its end and the bytes of an earlier upload before it converts an archive. Only a refusal of the archive ends the version. A fault of the server does not.
 - The text forms of a file set and of its producer show no byte of the manifest.
 
 It is part of #4117. The code comes with, or right before, part 5 of `cli-driven-remote-execution`, which adds the upload route. The route does not go live before this change.
@@ -38,10 +39,10 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## ADR check
 
-- **ADR 476** (proposed). This change is its option A.
-- **ADR 199: File sets.** Its decisions have no owner tag of their own, but the owner accepted option A of RFC 74 as a whole. So this change treats ADR 199 as owner-tagged, as `cli-driven-remote-execution` does, and asks the owner. Chain: ADR 286, ADR 310, ADR 476.
+- **RFC 151** (discussing). This change is its option A. After a yes of the owner, an ADR records it.
+- **ADR 199: File sets.** Its decisions have no owner tag of their own, but the owner accepted option A of RFC 74 as a whole. So this change treats ADR 199 as owner-tagged, as `cli-driven-remote-execution` does, and asks the owner. Chain: ADR 286, ADR 310.
   - Decision 2: "The digest of a file set is `sha256:` and the SHA-256 of the manifest bytes." It stays.
-  - Decision 3: "The same content gives the same bytes." ADR 476 limits it.
+  - Decision 3: "The same content gives the same bytes." Option A limits it to one upload and to a file set that the server renders.
   - Decision 5: "Two writes of one key give one record." It stays, and a repeated upload uses it.
   - Decision 9: "It keeps the manifest." It stays.
 - **RFC 74**, accepted by the owner. Constraint 1: "Two writes of the same content give the same digest." Constraint 3: "The same revision, blueprint version and renderer version give the same bytes and so the same digest". Section 7 on the plain digest: "We propose to keep the plaintext digest." For uploads, this change reverses section 7.
@@ -51,7 +52,7 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## Open questions
 
-1. Does the owner accept option A of ADR 476? The owner decides. No task starts on main before the answer.
+1. Does the owner accept option A of RFC 151? The owner decides. No task starts on main before the answer.
 
 Considered and answered:
 
