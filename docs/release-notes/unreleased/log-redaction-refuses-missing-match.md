@@ -3,6 +3,7 @@
 - `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions`
   answers 400 with the code `job.log-match-not-found` when one of the matches is
   not in the log. The error names its position, and the log does not change.
+  A caller with no `job:read-logs` gets the code `job.invalid` and no position.
   Before, the server replaced the other matches and answered 200.
 - After an error in the second step of a redaction, the same request again
   finishes it. A request with other matches answers 409 with the code

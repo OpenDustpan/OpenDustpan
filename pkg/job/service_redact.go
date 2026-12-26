@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 const (
@@ -99,7 +100,7 @@ func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactReque
 
 	out, matches, err := substitute(ctx, text, req.Substitutions)
 	if err != nil {
-		return LogRef{}, err
+		return LogRef{}, s.withoutLogFacts(ctx, a, &j, err)
 	}
 
 	// Defense in depth: substitute refuses a match that is not in the text, and
@@ -216,6 +217,33 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 	}
 
 	return out, matches, nil
+}
+
+// withoutLogFacts returns err for a caller that may read the log of j. For
+// every other caller it takes the positions and the counts out of an
+// UnmatchedError. They tell which texts of the request the log holds, and a
+// request with one text that is surely not in the log changes nothing, so a
+// caller with unit:redact alone could test guesses again and again. The answer
+// without them is the same for each guess. An authorization that fails returns
+// its own error.
+func (s *service) withoutLogFacts(ctx context.Context, a Actor, j *Job, err error) error {
+	if _, ok := errors.AsType[*UnmatchedError](err); !ok {
+		return err
+	}
+
+	denied := s.authorizer.Authorize(ctx, a.Principal, ActionJobReadLogs, j.Spec.Unit)
+
+	switch {
+	case denied == nil:
+		return err
+	case errors.Is(denied, identity.ErrDenied):
+		return fmt.Errorf(
+			"%w: one or more substitutions match nothing in the log, and the log did not change; "+
+				"only a caller with %s gets their positions", ErrInvalid, ActionJobReadLogs,
+		)
+	default:
+		return fmt.Errorf("authorize %s: %w", ActionJobReadLogs, denied)
+	}
 }
 
 // checkFound returns an UnmatchedError when a match is not in the text. found has
