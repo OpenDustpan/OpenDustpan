@@ -19,14 +19,14 @@ Each piece starts with its failing tests. Each guard has a test that fails when 
 - [ ] 1.6 Record the merge and the close of the review request, in three parts. Check: `go test ./internal/writebacksvc/ -run TestReview -count=1`
   - [x] 1.6.1 Read the review request one time after the delivery (`job.review-watch`), and before a cancel and an expiry. Rows: a merge before a cancel, a merge before an expiry, a cancel and an expiry after a merge into a different branch, a cancel while the read fails, a merge into a different branch, a merge with no edit in it, a squash merge, a merge before the record of the delivery, and a read that fails.
   - [x] 1.6.2 Read it after a verified event of the Git host (`git-host.review-ended`), and one time at the start of the server. Rows: an event for an open review request, an event of a different review request, a repository with a new name, a changed installation map, a different Git host, and a lost event. Check: `go test ./internal/githostevent/ ./internal/writebacksvc/ -count=1`
-  - [ ] 1.6.3 Add the handler of `job.verify`.
+  - [x] 1.6.3 Add the handler of `job.verify`, with one case for each rule of ADR 472. Rows: a squash, a commit of the state that nobody pushed, a state version with no commit, two commits that the Git host cannot compare, and a Git host that gives no answer. Check: `go test ./internal/writebacksvc/ -run TestVerify -count=1`
 
 - [ ] 1.7 Add the route that returns the edits of one job with the old and the new value. Rows: a principal who may approve, one who may start, one who may only read (403), a principal of another namespace, a job with no edits, an old value that is `secure`, and an audit entry with no value. Add the conformance case that no event changes the edits. Check: `go test ./internal/api/jobs/ -run TestEdits -count=1`
 - [ ] 1.8 Give the deliveries of one connection a share of the calls, and let a delivery wait in the queue with no attempt used: `Claimer.Postpone`, `Phase.Waits` and the wait reason `git-host-budget`. Rows: above the share, a different connection, an empty budget of the app before each call, a cancel and an expiry during the wait, a claim that is not live, a stale fence. Check: `go test ./internal/writebacksvc/ ./pkg/job/... -count=1`
 
 ## 2. Side effects (computed from main)
 
-- [x] 2.1 Not applicable: this change adds no ADR, so `docs/adr/INDEX.md` does not change.
+- [x] 2.1 Add ADR 472 and its reverse item in ADR 100, and write `docs/adr/INDEX.md` again with `make adr-index`.
 
 ## 3. Definition of done
 

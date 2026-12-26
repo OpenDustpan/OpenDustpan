@@ -1206,6 +1206,9 @@ const pkg/job.ReleaseWorkRefused pkg/job.ReleaseReason = "work-refused"
 const pkg/job.ReservedEnvPrefix untyped string = "DUSTPAN_"
 const pkg/job.RoleHook pkg/job.StepRole = "hook"
 const pkg/job.RoleTool pkg/job.StepRole = "tool"
+const pkg/job.RuleContent pkg/job.VerificationRule = "content"
+const pkg/job.RuleDeliveredCommit pkg/job.VerificationRule = "delivered-commit"
+const pkg/job.RuleMergeCommit pkg/job.VerificationRule = "merge-commit"
 const pkg/job.SourceAPI pkg/job.SourceKind = "api"
 const pkg/job.SourceAgent pkg/job.SourceKind = "agent"
 const pkg/job.SourceForge pkg/job.SourceKind = "forge"
@@ -1236,6 +1239,7 @@ const pkg/job.VerdictApprove pkg/job.Verdict = "approve"
 const pkg/job.VerdictReject pkg/job.Verdict = "reject"
 const pkg/job.VerificationNone pkg/job.Verification = ""
 const pkg/job.VerificationPending pkg/job.Verification = "pending"
+const pkg/job.VerificationUnknown pkg/job.Verification = "unknown"
 const pkg/job.VerificationUnverified pkg/job.Verification = "unverified"
 const pkg/job.VerificationVerified pkg/job.Verification = "verified"
 const pkg/job.WaitApprovalDefaults pkg/job.WaitReason = "approval-defaults"
@@ -3967,6 +3971,7 @@ func (pkg/job.SourceKind).Valid() bool
 func (pkg/job.State).HoldsUnit() bool
 func (pkg/job.State).Terminal() bool
 func (pkg/job.Verification).Valid() bool
+func (pkg/job.VerificationResult).Validate() error
 func (pkg/job.WaitHold).Validate() error
 func (pkg/job/jobtest.AllowAll).Authorize(context.Context, pkg/identity.Principal, pkg/identity.Action, pkg/identity.Object) error
 func (pkg/job/jobtest.AllowAll).ListObjects(context.Context, pkg/identity.Principal, pkg/identity.Action) (pkg/identity.Scope, error)
@@ -4986,6 +4991,7 @@ func pkg/job.ReviewRejected(j *pkg/job.Job, reason string) pkg/job.Change
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
 func pkg/job.SameEditStart(first *pkg/job.Job, next *pkg/job.Job) bool
 func pkg/job.SetCleanupRecord(j *pkg/job.Job, c pkg/job.Cleanup, now time.Time) (bool, error)
+func pkg/job.SetVerificationRecord(j *pkg/job.Job, r pkg/job.VerificationResult) (bool, error)
 func pkg/job.SourceKinds() []pkg/job.SourceKind
 func pkg/job.StartRequirements(spec pkg/job.Spec, bg *pkg/job.BreakGlass) ([]pkg/job.Requirement, error)
 func pkg/job.States() []pkg/job.State
@@ -5002,6 +5008,7 @@ func pkg/job.ValidateStepArgs(args []string) error
 func pkg/job.ValidateStepName(name string) error
 func pkg/job.ValidateStepSet(steps []pkg/job.Step) error
 func pkg/job.ValidateSteps(steps []pkg/job.Step) error
+func pkg/job.VerifiedJob(key string) (pkg/job.ID, bool)
 func pkg/job.WatchedJob(key string) (pkg/job.ID, bool)
 func pkg/job.WithApplyDenialAudit(auditor pkg/job.DenialAuditor) pkg/job.ClaimerOption
 func pkg/job.WithClaimObserver(observer pkg/job.ClaimObserver) pkg/job.ClaimerOption
@@ -6827,7 +6834,7 @@ type pkg/job.GateType string
 type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (string, error)}
 type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)}
 type pkg/job.ID string
-type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
+type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; VerificationNote *pkg/job.VerificationNote; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
 type pkg/job.Location struct{Connection string; Repository string; Ref string; Directory string; Revision string}
 type pkg/job.LocationSource string
 type pkg/job.LogCap string
@@ -6879,7 +6886,7 @@ type pkg/job.RedactionStore interface{CommitLogVersion(ctx context.Context, c pk
 type pkg/job.RefProtected interface{RefProtected(ctx context.Context, ns pkg/namespace.Name, ref string) (bool, error)}
 type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
-type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, v pkg/job.Verification, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, r pkg/job.VerificationResult, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
 type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; Reviews func(ctx context.Context, j *pkg/job.Job) (pkg/job.Change, bool, error); MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
@@ -6907,6 +6914,9 @@ type pkg/job.UnitOwnerReader interface{UnitOwners(ctx context.Context, unit pkg/
 type pkg/job.UnitResolver interface{Unit(ctx context.Context, ref pkg/identity.Object) (pkg/identity.Object, error); UnitByID(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/identity.Object, error)}
 type pkg/job.Verdict string
 type pkg/job.Verification string
+type pkg/job.VerificationNote struct{Rule pkg/job.VerificationRule; Reason string}
+type pkg/job.VerificationResult struct{State pkg/job.Verification; Note pkg/job.VerificationNote}
+type pkg/job.VerificationRule string
 type pkg/job.WaitHold struct{Reason pkg/job.WaitReason; For string}
 type pkg/job.WaitReason string
 type pkg/job/jobtest.AllowAll struct{}

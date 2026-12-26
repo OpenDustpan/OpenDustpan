@@ -105,7 +105,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - ADR 439 changes decisions 7, 9 and 14 for an apply or a destroy that holds a state lock. A write-back holds no state lock, so ADR 439 does not apply to it. When nobody knows the result of a direct push, the reason of the job says so and never says that nothing was pushed. The next claim searches the branch before it commits.
 - Conflict: none. The change adds cases and removes none.
 
-- Decision 15 compares the state commit with the delivered commit. After a squash or a rebase the delivered commit is not in the history, so the check uses the merge commit that the host gives.
+- ADR 472 changes decision 15. After a squash or a rebase the delivered commit is not in the history. The check asks for the delivered commit, then for the merge commit that the host gives, and then for the edited values in the files. It records the rule that answered.
 
 **ADR 336: The GitHub App is the author of a write-back commit** (owner-tagged, 2026-11-07).
 

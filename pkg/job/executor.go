@@ -26,7 +26,7 @@ const (
 	// AbandonKey in the transaction of the end.
 	KindAbandon durable.Kind = "job.abandon"
 	// KindVerify asks the forge whether the commit of the closing state
-	// version contains the delivered commit, and records the
+	// version holds the change of the job, and records the
 	// Verification. The store starts it in the transaction of the close.
 	KindVerify durable.Kind = "job.verify"
 	// KindReviewWatch is the polling fallback of the review watcher: it

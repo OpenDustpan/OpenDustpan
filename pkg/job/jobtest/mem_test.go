@@ -773,7 +773,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 }
 
 // SetVerification implements job.Store.
-func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification, fence namespace.Fence,
+func (m *memDB) SetVerification(_ context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence,
 	e []audit.Entry,
 ) error {
 	m.mu.Lock()
@@ -788,16 +788,17 @@ func (m *memDB) SetVerification(_ context.Context, id job.ID, v job.Verification
 		return job.ErrNotFound
 	}
 
-	if j.Closed == nil || (v != job.VerificationVerified && v != job.VerificationUnverified) {
-		return fmt.Errorf("%w: verification %q of job %s", job.ErrInvalid, v, id)
+	next := copyJob(j)
+
+	changed, err := job.SetVerificationRecord(&next, r)
+	if err != nil {
+		return fmt.Errorf("set verification: %w", err)
 	}
 
-	if j.Verification == v {
+	if !changed {
 		return nil
 	}
 
-	next := copyJob(j)
-	next.Verification = v
 	next.Version++
 	m.jobs[id] = &next
 	m.audit[next.Spec.Unit.Namespace()] = append(m.audit[next.Spec.Unit.Namespace()], e...)

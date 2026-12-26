@@ -78,30 +78,31 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
-		WaitsFor:       "",
-		Reason:         "",
-		Phases:         []job.Phase{testPhase(job.PhaseApply, "")},
-		Current:        0,
-		StartedBy:      "ada",
-		Source:         job.SourceAPI,
-		Agent:          "",
-		AgentMode:      "",
-		BreakGlass:     nil,
-		Trigger:        nil,
-		Delivery:       nil,
-		Closed:         nil,
-		Intent:         nil,
-		Cleanup:        nil,
-		Verification:   job.VerificationNone,
-		IdempotencyKey: "",
-		RequestHash:    "",
-		Version:        1,
-		CreatedAt:      updatedAt.Add(-time.Hour),
-		UpdatedAt:      updatedAt,
-		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		State:            job.StateQueued,
+		Wait:             job.WaitNone,
+		WaitsFor:         "",
+		Reason:           "",
+		Phases:           []job.Phase{testPhase(job.PhaseApply, "")},
+		Current:          0,
+		StartedBy:        "ada",
+		Source:           job.SourceAPI,
+		Agent:            "",
+		AgentMode:        "",
+		BreakGlass:       nil,
+		Trigger:          nil,
+		Delivery:         nil,
+		Closed:           nil,
+		Intent:           nil,
+		Cleanup:          nil,
+		Verification:     job.VerificationNone,
+		VerificationNote: nil,
+		IdempotencyKey:   "",
+		RequestHash:      "",
+		Version:          1,
+		CreatedAt:        updatedAt.Add(-time.Hour),
+		UpdatedAt:        updatedAt,
+		StateChangedAt:   time.Time{},
+		StartedByID:      "",
 	}
 }
 
@@ -218,13 +219,17 @@ func writeVerification(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 
 	cur := readJob(t, s, id)
 
-	v := job.VerificationVerified
-	if cur.Verification == v {
-		v = job.VerificationUnverified
+	v := job.VerificationResult{
+		State: job.VerificationVerified, Note: job.VerificationNote{Rule: job.RuleContent, Reason: ""},
+	}
+	if cur.Verification == v.State {
+		v = job.VerificationResult{
+			State: job.VerificationUnverified, Note: job.VerificationNote{Rule: "", Reason: "no commit"},
+		}
 	}
 
 	if err := s.SetVerification(t.Context(), id, v, testFence(), nil); err != nil {
-		t.Fatalf("set verification %s: %v", v, err)
+		t.Fatalf("set verification %+v: %v", v, err)
 	}
 }
 

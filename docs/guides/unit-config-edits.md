@@ -141,6 +141,10 @@ tofu apply
 For a stack, use `pulumi preview` and `pulumi up`. The plan shows the new value. The job ends
 `succeeded` when the server gets the new state version.
 
+The field `verification` of the job says if this state version came from a commit with your
+edit. The OpenTofu CLI does not report its commit, so a job of a workspace is `unverified`.
+See [the rules](../reference/jobs-api.md#the-verification-of-a-write-back).
+
 ## What the commit holds
 
 The message names the unit, the files and the keys. It holds no value and no `reason`. The

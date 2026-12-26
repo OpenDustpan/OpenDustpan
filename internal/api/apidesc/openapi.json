@@ -4997,6 +4997,12 @@
           "verification": {
             "type": "string"
           },
+          "verificationReason": {
+            "type": "string"
+          },
+          "verifiedBy": {
+            "type": "string"
+          },
           "version": {
             "format": "int64",
             "type": "integer"

@@ -225,23 +225,68 @@ func testMergeAndVerify(t *testing.T, h Harness) {
 	verify(t, h, f, j.ID)
 }
 
+// verifiedBy is the result of a verified job.
+func verifiedBy(rule job.VerificationRule) job.VerificationResult {
+	return job.VerificationResult{
+		State: job.VerificationVerified, Note: job.VerificationNote{Rule: rule, Reason: ""},
+	}
+}
+
+// notVerified is a result with no rule.
+func notVerified(state job.Verification, reason string) job.VerificationResult {
+	return job.VerificationResult{State: state, Note: job.VerificationNote{Rule: "", Reason: reason}}
+}
+
 // verify sets the verification of the closed job id, and checks that only
 // a result is accepted.
 func verify(t *testing.T, h Harness, f fixture, id job.ID) {
 	t.Helper()
 
-	err := h.Jobs.SetVerification(t.Context(), id, job.VerificationPending, f.fence, nil)
-	if !errors.Is(err, job.ErrInvalid) {
-		t.Fatalf("SetVerification(pending) = %v, want ErrInvalid", err)
+	for _, r := range []job.VerificationResult{
+		notVerified(job.VerificationPending, ""),
+		notVerified(job.VerificationNone, ""),
+		verifiedBy(""),
+		verifiedBy("guess"),
+		notVerified(job.VerificationUnverified, ""),
+	} {
+		if err := h.Jobs.SetVerification(t.Context(), id, r, f.fence, nil); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("SetVerification(%+v) = %v, want ErrInvalid", r, err)
+		}
 	}
 
-	if err = h.Jobs.SetVerification(t.Context(), id, job.VerificationVerified, f.fence, nil); err != nil {
-		t.Fatalf("SetVerification = %v", err)
+	for _, r := range []job.VerificationResult{
+		notVerified(job.VerificationUnknown, "the Git host did not answer"),
+		notVerified(job.VerificationUnverified, "the state names no commit"),
+		verifiedBy(job.RuleDeliveredCommit),
+		verifiedBy(job.RuleMergeCommit),
+		verifiedBy(job.RuleContent),
+	} {
+		wantVerification(t, h, f, id, r)
 	}
+}
 
-	got, err := h.Jobs.Get(t.Context(), id)
-	if err != nil || got.Verification != job.VerificationVerified {
-		t.Fatalf("Get = %q, %v; want verified", got.Verification, err)
+// wantVerification sets r two times. The second call changes nothing.
+func wantVerification(t *testing.T, h Harness, f fixture, id job.ID, r job.VerificationResult) {
+	t.Helper()
+
+	var version int64
+
+	for i := range 2 {
+		if err := h.Jobs.SetVerification(t.Context(), id, r, f.fence, nil); err != nil {
+			t.Fatalf("SetVerification(%+v) = %v", r, err)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), id)
+		if err != nil || got.Verification != r.State || got.VerificationNote == nil ||
+			*got.VerificationNote != r.Note {
+			t.Fatalf("Get = %q, %+v, %v; want %+v", got.Verification, got.VerificationNote, err, r)
+		}
+
+		if i == 1 && got.Version != version {
+			t.Fatalf("the second write of %+v changed the job from version %d to %d", r, version, got.Version)
+		}
+
+		version = got.Version
 	}
 }
 

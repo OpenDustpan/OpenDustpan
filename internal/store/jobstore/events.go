@@ -371,6 +371,7 @@ func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion
 
 	closing := v
 	next.State, next.Closed, next.Verification = to, &closing, job.VerificationPending
+	next.VerificationNote = nil
 
 	return nil
 }

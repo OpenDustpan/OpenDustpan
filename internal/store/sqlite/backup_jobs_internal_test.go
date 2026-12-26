@@ -74,7 +74,7 @@ func seedJobRow(t *testing.T, s *Store) job.ID {
 		Intent: nil, Cleanup: nil,
 		ID: stagedJobID, State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "", Current: 0,
 		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
+		Delivery: nil, Closed: nil, Verification: job.VerificationNone, VerificationNote: nil, IdempotencyKey: "", RequestHash: "",
 		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,

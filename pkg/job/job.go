@@ -523,6 +523,9 @@ type Job struct {
 	// delivered commit. A durable operation of KindVerify sets it after the
 	// state write, through the forge.
 	Verification Verification
+	// VerificationNote says how the server came to Verification. It is nil before the
+	// result.
+	VerificationNote *VerificationNote
 	// IdempotencyKey is the key of the start. Two starts with one key give
 	// one job.
 	IdempotencyKey string
@@ -739,20 +742,22 @@ const (
 	// VerificationPending: the job closed, and the verify operation has not
 	// asked the forge yet.
 	VerificationPending Verification = "pending"
-	// VerificationVerified: the commit of the state version contains the
-	// delivered commit.
+	// VerificationVerified: the commit of the state version holds the change of the job.
+	// VerificationNote names the rule that showed it.
 	VerificationVerified Verification = "verified"
 	// VerificationUnverified: the state version reported no commit, or a
-	// commit that does not contain the delivered commit. The console shows
+	// commit that does not hold the change of the job. The console shows
 	// it.
 	VerificationUnverified Verification = "unverified"
+	// VerificationUnknown: the Git host gave no answer, so the server does not know.
+	VerificationUnknown Verification = "unknown"
 )
 
 // Valid reports whether v is one of the verification results of this
 // package. VerificationNone, the empty result, is one of them.
 func (v Verification) Valid() bool {
 	switch v {
-	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified:
+	case VerificationNone, VerificationPending, VerificationVerified, VerificationUnverified, VerificationUnknown:
 		return true
 	default:
 		return false

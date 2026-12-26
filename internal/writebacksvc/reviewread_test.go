@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +36,9 @@ type watched struct {
 	listed   []job.Filter
 	applied  []job.Change
 	written  []audit.Entry
+	verdicts []job.VerificationResult
+	// contained are the commits that the commit of the state contains.
+	contained []string
 }
 
 func newWatched(t *testing.T) *watched {
@@ -52,18 +56,20 @@ func newWatched(t *testing.T) *watched {
 	d.open(jobBranch, mainRef)
 
 	return &watched{
-		sleep:    nil,
-		delivery: d,
-		authz:    nil,
-		opened:   false,
-		openErr:  nil,
-		storeErr: nil,
-		auditErr: nil,
-		listErr:  nil,
-		others:   nil,
-		listed:   nil,
-		applied:  nil,
-		written:  nil,
+		sleep:     nil,
+		delivery:  d,
+		authz:     nil,
+		opened:    false,
+		openErr:   nil,
+		storeErr:  nil,
+		auditErr:  nil,
+		listErr:   nil,
+		others:    nil,
+		listed:    nil,
+		applied:   nil,
+		written:   nil,
+		verdicts:  nil,
+		contained: nil,
 	}
 }
 
@@ -105,6 +111,18 @@ func (s watchedStore) Apply(
 	s.w.applied, s.w.written = append(s.w.applied, c), append(s.w.written, e...)
 
 	return s.w.job, nil
+}
+
+func (s watchedStore) SetVerification(
+	_ context.Context, id job.ID, r job.VerificationResult, _ namespace.Fence, e []audit.Entry,
+) error {
+	if id != s.w.job.ID || r.Validate() != nil {
+		s.w.t.Errorf("SetVerification got %s, %+v: %v", id, r, r.Validate())
+	}
+
+	s.w.verdicts, s.w.written = append(s.w.verdicts, r), append(s.w.written, e...)
+
+	return s.w.call("SetVerification")
 }
 
 func (s watchedStore) GetNamespace(_ context.Context, ns namespace.Name) (namespace.Namespace, error) {
@@ -154,13 +172,32 @@ func (w *watched) reviewsConfig() writebacksvc.ReviewsConfig {
 				w.t.Errorf("OpenHost got %s, %q, %+v", ns, id, e)
 			}
 
-			return host{w.delivery}, w.openErr
+			return reviewHost{host: host{w.delivery}, w: w}, w.openErr
 		},
 		Ready:  func(context.Context) error { return w.readyErr },
 		Sleep:  w.sleep,
 		Now:    func() time.Time { return w.now },
 		Logger: slog.New(slog.DiscardHandler),
 	}
+}
+
+// reviewHost is the fake Git host with the compare call.
+type reviewHost struct {
+	host
+
+	w *watched
+}
+
+func (h reviewHost) Compare(_ context.Context, r, base, head string, limit int64) (forge.Comparison, error) {
+	if r != repo || head != h.w.job.Closed.Commit || limit < 1 {
+		h.w.t.Errorf("Compare got %q, %s, %s, %d", r, base, head, limit)
+	}
+
+	var got forge.Comparison
+
+	got.BaseIsAncestor = slices.Contains(h.w.contained, base)
+
+	return got, h.w.call("Compare")
 }
 
 // watch runs the operation job.review-watch.
