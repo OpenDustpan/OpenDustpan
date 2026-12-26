@@ -4403,6 +4403,9 @@
           "requestedBy": {
             "type": "string"
           },
+          "runners": {
+            "$ref": "#/components/schemas/RestoredRunners"
+          },
           "startedAt": {
             "type": "string"
           },
@@ -9672,6 +9675,43 @@
         "required": [
           "code",
           "text"
+        ],
+        "type": "object"
+      },
+      "RestoredRunners": {
+        "properties": {
+          "activeRunners": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "drainingRunners": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "endedJoinTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "keptRunnerKeys": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "openJoinTokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retiredRunners": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activeRunners",
+          "drainingRunners",
+          "endedJoinTokens",
+          "keptRunnerKeys",
+          "openJoinTokens",
+          "retiredRunners"
         ],
         "type": "object"
       },

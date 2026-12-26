@@ -147,6 +147,21 @@ suffix" for each reason that gets this text.
   lowers the count of working break-glass accounts and leaves fewer than two
   ([Other paths](../guides/break-glass-accounts.md#other-paths)).
 
+## Runners after a restore
+
+- A restore gives no access back to a runner or a join token that ended after
+  the backup. The server compares the backup with the data before the restore,
+  by ID. A retired runner stays retired, a used or revoked join token stays
+  ended, a replaced runner key stays replaced, and a drained runner stays
+  drained. A runner or a join token
+  that the data before the restore does not hold comes back retired or revoked.
+  The server writes one audit entry for each, in the scope `@server`.
+- One restore is an exception: a restore into an installation that holds no
+  namespace and that no earlier restore filled. It keeps the runners and the
+  join tokens as the backup holds them, and it answers with the warning
+  `restored-runners-active` and one audit entry
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
+
 ## Site administrators
 
 <!-- code-rule: access.ErrLastSiteAdministrator -->

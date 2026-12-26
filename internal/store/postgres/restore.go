@@ -395,15 +395,15 @@ type swapNames struct {
 	drop       bool
 }
 
-// finishSwap ends the swap of each kind of restore in tx, with srv the locked server audit
-// transaction of tx: it keeps the audit chain state of this
+// finishSwap ends the swap of each kind of restore in tx, with srv the locked
+// server audit transaction of tx: it keeps the audit chain state of this
 // installation, keeps the durable control tables of the live installation,
-// applies the journaled revocations again, drops the schema previous when
-// names.drop says so and the control schema of the staging area, and fences
-// the restored schema live (see fenceRestored). It sets
-// kept.ExpiredUpdateLeases. The installation, backups, restores and
-// revocation journal tables live in the control schema, which the swap never
-// renames, so they stay across the swap with no copy.
+// takes away the access that ended before the swap (see settleRestoredAccess),
+// drops the schema previous when names.drop says so and the control schema of
+// the staging area, and fences the restored schema live (see fenceRestored).
+// It sets kept.ExpiredUpdateLeases and kept.Runners. The installation,
+// backups, restores and revocation journal tables live in the control schema,
+// which the swap never renames, so they stay across the swap with no copy.
 //
 // The check of the step fence under the lock of the row of the operation
 // comes after all of this, at the end of the swap transaction. So a renewal
@@ -425,9 +425,12 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := s.settleRestoredAccess(ctx, tx, srv, names); err != nil {
+	changes, err := s.settleRestoredAccess(ctx, tx, srv, names)
+	if err != nil {
 		return err
 	}
+
+	kept.Runners = changes
 
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
@@ -488,19 +491,24 @@ func (s *Store) keepControlTablesWithFactors(
 // installation before the swap are in the schema names.previous, and the
 // restored rows are in names.live. A step that carries a reduction of access
 // from the one to the other belongs here: the drop of names.previous comes
-// later.
+// later. It returns what it did with the runners and the join tokens.
 func (s *Store) settleRestoredAccess(
 	ctx context.Context, tx pgx.Tx, srv serverAuditTx, names swapNames,
-) error {
+) (backup.RunnerChanges, error) {
 	// Apply again the revocations that ran in this stay in maintenance mode, so
 	// the swap does not bring back what an operator ended. A swap that keeps the
 	// access tables needs it too: the runners and their join tokens come from
 	// the backup.
 	if err := s.replayRevocations(ctx, srv, tx, names.live, names.restore); err != nil {
-		return err
+		return backup.RunnerChanges{}, err
 	}
 
-	return endRestoredSessions(ctx, srv, tx, names.live, names.restore)
+	changes, err := carryRunnerChanges(ctx, tx, srv, names)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, endRestoredSessions(ctx, srv, tx, names.live, names.restore)
 }
 
 // deriveClaimTouches records, in tx, one touch of every address for each

@@ -12,13 +12,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
-// TestIsReducingRunnerRoute sends hostile requests straight to the check of
+// TestIsMaintenanceRunnerRoute sends hostile requests straight to the check of
 // the gate, as if the router before it had failed: only the two reducing
-// routes with a canonical path pass.
-func TestIsReducingRunnerRoute(t *testing.T) {
+// routes and the three lists pass, with a canonical path.
+func TestIsMaintenanceRunnerRoute(t *testing.T) {
 	t.Parallel()
 
-	routes := newReducingRunnerRoutes()
+	routes := newMaintenanceRunnerRoutes()
 
 	tests := []struct {
 		name   string
@@ -35,6 +35,34 @@ func TestIsReducingRunnerRoute(t *testing.T) {
 		},
 		{"retire with GET", http.MethodGet, "/api/dustpan/v1/namespaces/acme/runners/rn-1/retire", false},
 		{"drain", http.MethodPost, "/api/dustpan/v1/namespaces/acme/runners/rn-1/drain", false},
+		{"list the pools", http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools", true},
+		{"list the runners", http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/pool-1/runners", true},
+		{
+			"list the join tokens",
+			http.MethodGet,
+			"/api/dustpan/v1/namespaces/acme/runner-pools/pool-1/join-tokens",
+			true,
+		},
+		{"one pool", http.MethodGet, "/api/dustpan/v1/namespaces/acme/runner-pools/pool-1", false},
+		{
+			"the proxy settings",
+			http.MethodGet,
+			"/api/dustpan/v1/namespaces/acme/runner-pools/pool-1/proxy-settings",
+			false,
+		},
+		{
+			"create a join token",
+			http.MethodPost,
+			"/api/dustpan/v1/namespaces/acme/runner-pools/pool-1/join-tokens",
+			false,
+		},
+		{"delete a pool", http.MethodDelete, "/api/dustpan/v1/namespaces/acme/runner-pools/pool-1", false},
+		{
+			"list the runners with dot segments",
+			http.MethodGet,
+			"/api/dustpan/v1/namespaces/acme/runner-pools/x/../pool-1/runners",
+			false,
+		},
 		{"pools", http.MethodPost, "/api/dustpan/v1/namespaces/acme/runner-pools", false},
 		{
 			"retire with dot segments",
@@ -65,8 +93,8 @@ func TestIsReducingRunnerRoute(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), tc.method, "/", nil)
 			req.URL.Path = tc.path
 
-			if got := isReducingRunnerRoute(routes, req); got != tc.want {
-				t.Fatalf("isReducingRunnerRoute(%s %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+			if got := isMaintenanceRunnerRoute(routes, req); got != tc.want {
+				t.Fatalf("isMaintenanceRunnerRoute(%s %s) = %v, want %v", tc.method, tc.path, got, tc.want)
 			}
 		})
 	}
@@ -78,7 +106,7 @@ func TestIsReducingRunnerRoute(t *testing.T) {
 func TestReducingRunnerRoutesFollowTheList(t *testing.T) {
 	t.Parallel()
 
-	routes := newReducingRunnerRoutes()
+	routes := newMaintenanceRunnerRoutes()
 	fill := strings.NewReplacer("{namespace}", "acme", "{runner}", "rn-1", "{pool}", "pool-1", "{id}", "rjt-1",
 		"{principal}", "p-1", "{collection}", "c-1")
 
@@ -91,7 +119,7 @@ func TestReducingRunnerRoutesFollowTheList(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), entry.Method, "/", nil)
 			req.URL.Path = fill.Replace(entry.Pattern)
 
-			if got := isReducingRunnerRoute(routes, req); got != want {
+			if got := isMaintenanceRunnerRoute(routes, req); got != want {
 				t.Fatalf("gate passes %s %s = %v, want %v", entry.Method, req.URL.Path, got, want)
 			}
 		})

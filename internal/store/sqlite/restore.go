@@ -222,19 +222,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
-	var after func(context.Context, *sql.Tx, int64) error
-
-	if plan.after != nil {
-		after = func(ctx context.Context, tx *sql.Tx, expired int64) error {
-			return plan.after(
-				ctx,
-				tx,
-				backup.KeepAccessResult{ExpiredUpdateLeases: expired},
-			)
-		}
-	}
-
-	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, after)
+	kept, err := s.fenceStagedFile(ctx, work, s.path, keep, plan.after)
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
@@ -250,7 +238,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		removeSnapshot(plan.staged)
 	}
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
+	return kept, nil
 }
 
 // dropSwappedGuard removes the guard file of the staged file work after the
@@ -450,18 +438,19 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 // of the live database into it, in one transaction. The caller holds the
 // store write lock, so the copy has the last committed control rows. It
 // opens the file in rollback-journal mode, so no write-ahead-log sidecar
-// survives the fence to leak beside the renamed database. It returns the
-// count of the update leases that the fence expired.
+// survives the fence to leak beside the renamed database. It returns what the
+// fence changed.
 func (s *Store) fenceStagedFile(
-	ctx context.Context, path, live string, keep bookkeeping, after func(context.Context, *sql.Tx, int64) error,
-) (int64, error) {
+	ctx context.Context, path, live string, keep bookkeeping,
+	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
+) (backup.KeepAccessResult, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
 	conn, err := openFencedStaged(path)
 	if err != nil {
-		return 0, err
+		return backup.KeepAccessResult{}, err
 	}
 
 	defer func() {
@@ -471,7 +460,7 @@ func (s *Store) fenceStagedFile(
 	}()
 
 	if attachErr := attachLiveDatabase(ctx, conn, live); attachErr != nil {
-		return 0, attachErr
+		return backup.KeepAccessResult{}, attachErr
 	}
 
 	return applyStagedFence(ctx, conn, s.logger, keep, after)
@@ -546,74 +535,84 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 }
 
 // applyStagedFence fences the staged namespaces, writes the bookkeeping row,
-// resets the runtime rows, copies the control tables and applies the journaled
-// revocations again, in one transaction. It returns the count of the update
-// leases that it expired.
+// resets the runtime rows, copies the control tables and takes away the access
+// that ended before the swap, in one transaction. It returns what it changed.
 func applyStagedFence(
 	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
-	after func(context.Context, *sql.Tx, int64) error,
-) (int64, error) {
+	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
+) (backup.KeepAccessResult, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
 	const fence = `UPDATE main.namespaces SET failover_version = failover_version + 1`
 
 	if _, execErr := statementOf(fence).exec(ctx, tx); execErr != nil {
-		return 0, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
+		return backup.KeepAccessResult{}, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
 	}
 
 	expired, err := releaseStagedLeases(ctx, tx)
 	if err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
-	if err := writeStagedBookkeeping(ctx, tx, keep); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+	if bookErr := writeStagedBookkeeping(ctx, tx, keep); bookErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(bookErr, tx.Rollback())
 	}
 
-	if err := resetStagedRuntimeRows(ctx, tx); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+	if resetErr := resetStagedRuntimeRows(ctx, tx); resetErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(resetErr, tx.Rollback())
 	}
 
-	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+	if copyErr := copyControlTablesWithFactors(ctx, tx, keep); copyErr != nil {
+		return backup.KeepAccessResult{}, errors.Join(copyErr, tx.Rollback())
 	}
 
-	if err := settleStagedAccess(ctx, tx, keep.restore); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
+
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: expired, Runners: changes}
 
 	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
-		return 0, errors.Join(err, tx.Rollback())
+		return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 	}
 
 	if after != nil {
-		if err := after(ctx, tx, expired); err != nil {
-			return 0, errors.Join(err, tx.Rollback())
+		if err := after(ctx, tx, kept); err != nil {
+			return backup.KeepAccessResult{}, errors.Join(err, tx.Rollback())
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("fence staged namespaces: %w", err)
+		return backup.KeepAccessResult{}, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	return expired, nil
+	return kept, nil
 }
 
 // settleStagedAccess takes away the access that the staged access tables must
-// not give after the swap, in tx.
-func settleStagedAccess(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
+// not give after the swap, in tx. It returns what it did with the runners and
+// the join tokens.
+func settleStagedAccess(
+	ctx context.Context, tx *sql.Tx, restore backup.RestoreID,
+) (backup.RunnerChanges, error) {
 	// The staged access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended. The swap must
 	// not lower the working break-glass count below the floor.
 	if err := replayStagedRevocations(ctx, tx, restore); err != nil {
-		return err
+		return backup.RunnerChanges{}, err
 	}
 
-	return endStagedSessions(ctx, tx, restore)
+	changes, err := carryRunnerChanges(ctx, tx, restore)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, endStagedSessions(ctx, tx, restore)
 }
 
 // endStagedSessions ends every console session of the staged file, in tx, and

@@ -152,6 +152,21 @@ func (e *Env) JoinFakeRunnerAs(ctx context.Context, tb testing.TB, j RunnerJoin)
 // JoinWithToken signs a join with a token from a guide command.
 func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, token string) *FakeRunner {
 	tb.Helper()
+
+	joined, resp := e.TryJoin(ctx, tb, j, token)
+	if joined == nil {
+		tb.Fatalf("join = %d %s, want 200", resp.Status, resp.Body)
+	}
+
+	return joined
+}
+
+// TryJoin signs a join with a token and returns the runner and the answer. The
+// runner is nil when the server refuses the join.
+func (e *Env) TryJoin(
+	ctx context.Context, tb testing.TB, j RunnerJoin, token string,
+) (*FakeRunner, *session.Response) {
+	tb.Helper()
 	poolID, name := j.Pool, j.Name
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -178,8 +193,12 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 	resp, err := e.protocolClient().Send(ctx, &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
 	})
-	if err != nil || resp.Status != http.StatusOK {
-		tb.Fatalf("join = %+v, %v; want 200", resp, err)
+	if err != nil {
+		tb.Fatalf("join: %v", err)
+	}
+
+	if resp.Status != http.StatusOK {
+		return nil, resp
 	}
 
 	var joined protocol.JoinResponse
@@ -187,7 +206,7 @@ func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, to
 		tb.Fatalf("decode the join answer: %v", err)
 	}
 
-	return &FakeRunner{env: e, pool: poolID, id: joined.Runner, priv: priv, lease: joined.Lease.Std()}
+	return &FakeRunner{env: e, pool: poolID, id: joined.Runner, priv: priv, lease: joined.Lease.Std()}, resp
 }
 
 // apiCreated sends an authenticated request as the administrator, wants the
@@ -274,6 +293,28 @@ func (r *FakeRunner) HandoffStatus(ctx context.Context, tb testing.TB, operation
 	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
 
 	return r.call(ctx, tb, path, nil)
+}
+
+// Rotate replaces the key of the runner, as the runner does on its own, and
+// returns the runner with the new key. The receiver keeps the old key.
+func (r *FakeRunner) Rotate(ctx context.Context, tb testing.TB) *FakeRunner {
+	tb.Helper()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		tb.Fatalf("generate the next key of the runner: %v", err)
+	}
+
+	challenge := runner.RotateChallenge(r.id, runner.Key{Public: pub, CreatedAt: time.Time{}})
+
+	status, body := r.call(ctx, tb, protocol.PathRotate, protocol.RotateRequest{
+		PublicKey: pub, NextProof: ed25519.Sign(priv, challenge),
+	})
+	if status != http.StatusNoContent {
+		tb.Fatalf("rotate the key of the runner = %d %s, want 204", status, body)
+	}
+
+	return &FakeRunner{env: r.env, pool: r.pool, id: r.id, priv: priv, lease: r.lease}
 }
 
 // PollResponse returns the full answer to an immediate poll, including a refusal.
