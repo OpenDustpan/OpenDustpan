@@ -93,6 +93,26 @@ func TestPathsMatchIsBounded(t *testing.T) {
 	}
 }
 
+// TestMatchHasALimit gives one name that needs more work than the limit. The answer
+// is a match, because the file was not compared.
+func TestMatchHasALimit(t *testing.T) {
+	t.Parallel()
+
+	patterns := make([]string, trigger.MaxPaths)
+	for i := range patterns {
+		patterns[i] = fmt.Sprintf("*%s%02d", strings.Repeat("a", 250), i)
+	}
+
+	p, err := trigger.NewPaths(patterns)
+	if err != nil {
+		t.Fatalf("NewPaths: %v", err)
+	}
+
+	if !p.Match(strings.Repeat("a", 8000)) {
+		t.Error("a name above the limit of the work does not match")
+	}
+}
+
 // TestWatchesHasALimit gives a trigger names and patterns whose compare takes
 // minutes with no limit. The answer is that the change matters, and that the names
 // were not compared. A usual change of 1,000 files is below the limit.
@@ -117,6 +137,7 @@ func TestWatchesHasALimit(t *testing.T) {
 		{"long names", strings.Repeat("a", 4000), 1000, stars[:], trigger.WatchedUnknown},
 		{"deep names", strings.Repeat("a/", 2000) + "b", 1000, deep[:], trigger.WatchedUnknown},
 		{"many wildcards", strings.Repeat("a/", 2000) + "b", 300, wild[:], trigger.WatchedUnknown},
+		{"many bytes", strings.Repeat("a", 4000), 13000, []string{"z"}, trigger.WatchedUnknown},
 		{"usual names", "modules/network/subnets/variables.tf", 1000, usual[:], trigger.WatchedNo},
 	} {
 		p, err := trigger.NewPaths(tt.patterns)
@@ -295,6 +316,7 @@ func TestWatches(t *testing.T) {
 		{none, "n*t", []string{"net/a.tf"}, trigger.WatchedNo},
 		{none, "n*t", []string{"n*t/a.tf"}, trigger.WatchedYes},
 		{none, ".", []string{"a.tf"}, trigger.WatchedYes},
+		{none, "", []string{"a.tf"}, trigger.WatchedYes},
 		{none, "net", nil, trigger.WatchedNo},
 		{none, "a/net", []string{"a"}, trigger.WatchedYes},
 		{none, "a/net", []string{"a.tf", "b"}, trigger.WatchedNo},

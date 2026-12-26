@@ -139,6 +139,9 @@ func TestMatchPush(t *testing.T) {
 		{"a file that left the directory", func(_ *testing.T, c *pushCase) {
 			c.push.Files = []forge.ChangedFile{{Path: "a.tf", OldPath: "net/a.tf", Status: forge.FileRenamed}}
 		}, triggersvc.PushMatches},
+		{"a rename with no old name", func(_ *testing.T, c *pushCase) {
+			c.push.Files = []forge.ChangedFile{{Path: "a.tf", OldPath: "", Status: forge.FileRenamed}}
+		}, triggersvc.PushPathsUnknown},
 		{"a submodule above the directory", func(_ *testing.T, c *pushCase) {
 			c.settings.CodeLocation.Directory, c.push.Files = "modules/net", changed("modules")
 		}, triggersvc.PushMatches},

@@ -203,7 +203,8 @@ func (p *Push) matchFiles(t *trigger.Trigger, directory string) PushMatch {
 
 	for _, file := range p.Files {
 		names = append(names, file.Path)
-		if file.OldPath != "" {
+		// A rename with no old path gives an empty name, which cannot be compared.
+		if file.OldPath != "" || file.Status == forge.FileRenamed {
 			names = append(names, file.OldPath)
 		}
 	}

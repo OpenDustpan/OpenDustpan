@@ -230,9 +230,21 @@ func (m *pathMatcher) match(file string) bool {
 	segments := pathSegments(file)
 
 	return slices.ContainsFunc(m.patterns, func(pattern [][]rune) bool {
-		return m.left >= 0 && (string(pattern[0]) == allPaths || literalParent(pattern, segments) ||
+		return m.left >= 0 && (isAllPaths(pattern) || literalParent(pattern, segments) ||
 			m.matchSegments(pattern, segments))
 	})
+}
+
+// isAllPaths reports whether pattern is allPaths. It compares runes, because a text
+// for each file and pattern is work that the limit does not count.
+func isAllPaths(pattern [][]rune) bool {
+	return len(pattern[0]) == 1 && pattern[0][0] == '.'
+}
+
+// isAnySegments reports whether segment is anySegments. Only that segment has two
+// "*" next to each other.
+func isAnySegments(segment []rune) bool {
+	return len(segment) == 2 && segment[0] == '*' && segment[1] == '*'
 }
 
 // literalParent reports whether file is a directory above the files of pattern,
@@ -267,7 +279,7 @@ func (m *pathMatcher) matchSegments(pattern, file [][]rune) bool {
 
 		next := make([]bool, len(file)+1)
 
-		if string(segment) == anySegments {
+		if isAnySegments(segment) {
 			open := false
 			for i := range reached {
 				open = open || reached[i]
@@ -336,7 +348,7 @@ const (
 // Watches reports whether a change of files matters to t. files are names that Git
 // gives, from the root of the repository. directory is the working directory of
 // the unit, which t watches when it has no paths of its own. It is a literal name
-// and not a pattern.
+// and not a pattern. An empty directory is the root, as in the stored settings.
 //
 // The result is WatchedUnknown when no name matches and one cannot be compared, or
 // when the work reaches its limit. Git allows names that no pattern can name, for example
@@ -346,18 +358,20 @@ func (t Trigger) Watches(files []string, directory string) Watched {
 	m, odd := newPathMatcher(t.Paths), false
 
 	for _, file := range files {
-		switch {
-		case !cleanRelative(file):
+		if !cleanRelative(file) {
 			odd = true
-		case t.Paths.IsZero():
-			if inDirectory(file, directory) {
-				return WatchedYes
-			}
-		case m.match(file) && m.left >= 0:
-			return WatchedYes
-		case m.left < 0:
+
+			continue
+		}
+
+		matches := t.Paths.IsZero() && inDirectory(file, directory) || m.match(file)
+
+		if m.left < 0 {
 			return WatchedUnknown
-		default:
+		}
+
+		if matches {
+			return WatchedYes
 		}
 	}
 
@@ -371,6 +385,6 @@ func (t Trigger) Watches(files []string, directory string) Watched {
 // inDirectory reports whether file is directory, or below it, or above it. Git
 // gives the name of a directory above it for a submodule or a symbolic link.
 func inDirectory(file, directory string) bool {
-	return directory == allPaths || file == directory || strings.HasPrefix(file, directory+"/") ||
+	return directory == "" || directory == allPaths || file == directory || strings.HasPrefix(file, directory+"/") ||
 		strings.HasPrefix(directory, file+"/")
 }
