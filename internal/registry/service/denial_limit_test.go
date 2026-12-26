@@ -174,7 +174,7 @@ func checkNamespaceFlush(t *testing.T) {
 
 	key := denylimit.Key{
 		Principal: "other", Action: string(identity.ActionRegistryRead), Kind: "http:plugin", Scope: "acme",
-	}
+	}.ForJob("job-1")
 	for range 3 {
 		limiter.Allow(key)
 	}
@@ -197,7 +197,12 @@ func checkNamespaceFlush(t *testing.T) {
 
 	flush := inNS[0]
 	if flush.Subject != "other" || flush.Reason != flushReason || flush.Namespace != acme ||
-		flush.Object != "http:plugin" {
-		t.Fatalf("flush entry = %+v, want the count of other in %s with the reason %q", flush, acme, flushReason)
+		flush.Object != "http:plugin" || flush.JobID != "job-1" {
+		t.Fatalf(
+			"flush entry = %+v, want the count of job-1 of other in %s with the reason %q",
+			flush,
+			acme,
+			flushReason,
+		)
 	}
 }
