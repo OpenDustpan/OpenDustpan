@@ -976,13 +976,13 @@ func (full fullForwarder) take(t *testing.T) time.Duration {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 	defer cancel()
 
-	begin := time.Now()
+	begin := full.stalled.now()
 
 	if !full.f.slot(ctx, full.slots, full.stalled) {
 		t.Fatal("a new connection got no slot in one hour")
 	}
 
-	return time.Since(begin)
+	return full.stalled.now().Sub(begin)
 }
 
 // writeInParts writes to the step of c until ctx ends. The step takes a part of its answer

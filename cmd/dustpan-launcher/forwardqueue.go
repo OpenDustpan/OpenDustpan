@@ -70,6 +70,8 @@ type stalledConns struct {
 	added chan struct{}
 	// stall is the time that a slot waits before it closes a connection that writes.
 	stall time.Duration
+	// now is the clock of the wait.
+	now func() time.Time
 
 	mu sync.Mutex
 	// ended holds the connections that the job proxy ended and whose whole answer the
@@ -84,7 +86,7 @@ type stalledConns struct {
 
 func newStalledConns(stall time.Duration) *stalledConns {
 	return &stalledConns{
-		added: make(chan struct{}, 1), stall: stall, mu: sync.Mutex{},
+		added: make(chan struct{}, 1), stall: stall, now: time.Now, mu: sync.Mutex{},
 		ended: newConnList(), writing: newConnList(), crowded: time.Time{}, seen: time.Time{},
 	}
 }
@@ -182,7 +184,7 @@ func (s *stalledConns) patience() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	now := time.Now()
+	now := s.now()
 	if now.Sub(s.seen) > forwardCalm {
 		s.crowded = now
 	}
