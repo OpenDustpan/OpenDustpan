@@ -899,13 +899,12 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 	return s.signIn(ctx, e, in, Principal.Validate)
 }
 
-// CreateLocalPerson makes the person of the local user userID, with the
-// subject LocalSubjectPrefix and userID, and the entry e. An empty display
-// name takes the subject. It is the only path that makes a principal with a
-// subject that starts with LocalSubjectPrefix. It returns ErrReservedSubject
-// for a subject that is not the one of userID, ErrInvalid for a value that
-// is not valid, and the errors of RecordStore.CreatePrincipal.
-func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, displayName string) (Principal, error) {
+// NewLocalPerson returns the person of a new local user userID, with a new ID
+// and the subject LocalSubjectPrefix and userID. An empty display name takes
+// the subject. It stores nothing: localuser.Store.CreateUser stores the
+// person and the local user in one transaction, so that a refused local user
+// leaves no person. It returns ErrInvalid for a value that is not valid.
+func (s *Service) NewLocalPerson(userID, displayName string) (Principal, error) {
 	subject := LocalSubjectPrefix + userID
 	if displayName == "" {
 		displayName = subject
@@ -924,12 +923,8 @@ func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, 
 		Namespace:   "", GroupCount: 0, BreakGlass: false,
 	}
 
-	if err := p.validateLocalPerson(userID); err != nil {
+	if err := p.ValidateLocalPerson(userID); err != nil {
 		return Principal{}, err
-	}
-
-	if err := s.store.CreatePrincipal(ctx, p, change(e, at, Ref(p.ID))); err != nil {
-		return Principal{}, fmt.Errorf("create principal %q: %w", subject, err)
 	}
 
 	return p, nil

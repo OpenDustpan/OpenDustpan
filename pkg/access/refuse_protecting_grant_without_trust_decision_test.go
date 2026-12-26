@@ -149,6 +149,16 @@ func TestProtectingGrantNeedsATrustDecision(t *testing.T) {
 			},
 		},
 		{
+			// The role manages the access of each namespace, so it protects the
+			// group, and the same role in one namespace does not.
+			name: "a namespace administration role on the installation", role: access.RoleNamespaceAdmin,
+			obj: identity.ServerObject(), want: access.ErrNoTrustDecision,
+			setup: func(t *testing.T, f *fixture, g access.Subject) {
+				t.Helper()
+				f.providerMember(t, g, principal.MembershipStateActive)
+			},
+		},
+		{
 			name: "a suspended member of the identity provider", role: operator, obj: identity.ServerObject(),
 			want: access.ErrNoTrustDecision,
 			setup: func(t *testing.T, f *fixture, g access.Subject) {

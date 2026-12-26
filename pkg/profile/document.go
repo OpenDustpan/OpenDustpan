@@ -40,6 +40,7 @@ const (
 // YAML tags of the nodes that this package makes.
 const (
 	tagStr  = "!!str"
+	tagNull = "!!null"
 	tagMap  = "!!map"
 	tagBool = "!!bool"
 )
@@ -75,9 +76,13 @@ type Secret struct {
 
 // Document is a parsed and checked document.
 type Document struct {
+	// head is the node above root. It holds the first and the last comment.
+	head   *yaml.Node
 	root   *yaml.Node
 	text   []byte
 	leaves []leafNode
+	// index finds a path under values.
+	index nodeIndex
 }
 
 // leafNode is one leaf of values and the node that holds it.
@@ -99,21 +104,23 @@ func ParseDocument(text []byte) (*Document, error) {
 		return nil, fmt.Errorf("%w: document is not valid UTF-8", ErrInvalid)
 	}
 
-	root, err := decodeRoot(text)
+	head, err := decodeHead(text)
 	if err != nil {
 		return nil, err
 	}
 
-	d := &Document{root: root, text: slices.Clone(text), leaves: nil}
+	d := &Document{head: head, root: head.Content[0], text: slices.Clone(text), leaves: nil, index: nodeIndex{}}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
 
+	d.index.add(mapGet(d.root, topValues))
+
 	return d, nil
 }
 
-// decodeRoot reads the one YAML document of text and returns its map.
-func decodeRoot(text []byte) (*yaml.Node, error) {
+// decodeHead reads the one YAML document of text. Its content is one map.
+func decodeHead(text []byte) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(text))
 
 	var doc yaml.Node
@@ -135,7 +142,7 @@ func decodeRoot(text []byte) (*yaml.Node, error) {
 		return nil, fmt.Errorf("%w: document must be a map", ErrInvalid)
 	}
 
-	return doc.Content[0], nil
+	return &doc, nil
 }
 
 // Text returns the document text as parsed.
@@ -234,7 +241,9 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 		for j := 0; j < len(n.Content); j += pairSize {
 			if n.Content[j].Value == keySecret {
 				n.Content[j].Value = keySealed
-				n.Content[j+1] = newNode(yaml.ScalarNode, tagStr, base64.StdEncoding.EncodeToString(sealed[i]))
+				old := n.Content[j+1]
+				old.Kind, old.Style, old.Tag = yaml.ScalarNode, 0, tagStr
+				old.Value = base64.StdEncoding.EncodeToString(sealed[i])
 			}
 		}
 	}
@@ -248,49 +257,123 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 // syntax of the two documents. It errs on the side of reporting too much: a
 // computed index counts as a read of the whole subtree. A nil before is an
 // empty document. Each item names the block, the import or the path.
-func RoutingChanges(before, after *Document) []string {
+//
+// The function reads is the method Reads of the Evaluator that computes the
+// expressions of an open. An expression that it refuses counts as a read of all
+// values.
+func RoutingChanges(before, after *Document, reads func(source string) ([][]string, error)) []string {
 	b, a := before.orEmpty(), after.orEmpty()
+	reads = readOnce(reads)
+	sums := nodeDigests{}
 
 	var out []string
 
 	for _, key := range []string{topImports, topExports} {
-		if nodeText(mapGet(b.root, key)) != nodeText(mapGet(a.root, key)) {
+		if sums.of(mapGet(b.root, key)) != sums.of(mapGet(a.root, key)) {
 			out = append(out, key)
 		}
 	}
 
-	tainted := map[string][]string{}
-
 	for _, group := range []string{topProviders, topRotators} {
-		changed, reads := blockChanges(b, a, group)
-		out = append(out, changed...)
-
-		maps.Copy(tainted, reads)
+		out = append(out, blockChanges(b, a, group, sums)...)
 	}
+
+	tainted := map[string][]string{}
 
 	// A value that an export reads goes to the job proxy, to a file, to an
 	// environment variable or to the configuration of a tool. A change of
 	// such a value changes where a secret goes.
 	for _, doc := range []*Document{b, a} {
-		for _, n := range routedExports(doc) {
-			maps.Copy(tainted, doc.taint(n))
+		readers := append(routedExports(doc), mapGet(doc.root, topProviders), mapGet(doc.root, topRotators))
+		maps.Copy(tainted, doc.taint(reads, readers...))
+	}
+
+	return append(out, changedReads(b, a, tainted, sums)...)
+}
+
+// changedReads returns the paths of reads whose value differs between the two
+// documents, and the expressions among them that have another order. The open
+// computes the expressions in document order: an expression that reads a later one
+// gets the value of an import, so the order is a part of the value.
+func changedReads(b, a *Document, reads map[string][]string, sums nodeDigests) []string {
+	var out []string
+
+	for _, k := range slices.Sorted(maps.Keys(reads)) {
+		p := reads[k]
+		// The same text at another depth is another value: "db: x" and
+		// "db: { host: x }" give one node for the path db.host.
+		was, wasDepth := b.resolve(p)
+		is, isDepth := a.resolve(p)
+
+		if wasDepth != isDepth || sums.of(was) != sums.of(is) {
+			out = append(out, topValues+joinSegments(p))
 		}
 	}
 
-	for _, k := range slices.Sorted(maps.Keys(tainted)) {
-		p := tainted[k]
-		if nodeText(b.nodeAt(p)) != nodeText(a.nodeAt(p)) {
-			out = append(out, topValues+joinSegments(p))
+	before, after := b.expressionOrder(reads), a.expressionOrder(reads)
+	inBoth := func(list, other []string) []string {
+		held := make(map[string]bool, len(other))
+		for _, at := range other {
+			held[at] = true
+		}
+
+		return slices.DeleteFunc(slices.Clone(list), func(at string) bool { return !held[at] })
+	}
+
+	reported := make(map[string]bool, len(out))
+	for _, at := range out {
+		reported[at] = true
+	}
+
+	old := inBoth(before, after)
+	for i, at := range inBoth(after, before) {
+		if at != old[i] && !reported[at] {
+			out = append(out, at)
 		}
 	}
 
 	return out
 }
 
-// blockChanges compares the blocks of one group in two documents. It returns
-// the names of the blocks that differ, and the paths that the blocks of
-// either document read.
-func blockChanges(b, a *Document, group string) ([]string, map[string][]string) {
+// expressionOrder returns the path of each expression that reads touches, in
+// document order.
+func (d *Document) expressionOrder(reads map[string][]string) []string {
+	// above holds each path at or above a read. No path of a leaf is deeper than
+	// MaxDepth.
+	above := map[string]bool{}
+
+	for _, p := range reads {
+		for i := range min(len(p), MaxDepth) + 1 {
+			above[joinSegments(p[:i])] = true
+		}
+	}
+
+	var out []string
+
+	for _, l := range d.leaves {
+		text, ok := l.entry.Value.(string)
+		if !ok || !strings.Contains(text, "${") {
+			continue
+		}
+
+		at := splitJoined(l.entry.Path)
+		touched := above[joinSegments(at)]
+
+		for i := 0; i <= len(at) && !touched; i++ {
+			_, touched = reads[joinSegments(at[:i])]
+		}
+
+		if touched {
+			out = append(out, topValues+joinSegments(at))
+		}
+	}
+
+	return out
+}
+
+// blockChanges returns the names of the blocks of one group that differ between
+// the two documents.
+func blockChanges(b, a *Document, group string, sums nodeDigests) []string {
 	names := map[string]bool{}
 
 	for _, doc := range []*Document{b, a} {
@@ -303,25 +386,13 @@ func blockChanges(b, a *Document, group string) ([]string, map[string][]string) 
 
 	var changed []string
 
-	reads := map[string][]string{}
-
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		bn, an := blockOf(b, group, name), blockOf(a, group, name)
-		if nodeText(bn) != nodeText(an) {
+		if sums.of(blockOf(b, group, name)) != sums.of(blockOf(a, group, name)) {
 			changed = append(changed, group+"."+name)
-		}
-
-		for _, side := range []struct {
-			doc  *Document
-			node *yaml.Node
-		}{{b, bn}, {a, an}} {
-			if side.node != nil {
-				maps.Copy(reads, side.doc.taint(side.node))
-			}
 		}
 	}
 
-	return changed, reads
+	return changed
 }
 
 func (d *Document) check() error {
@@ -414,13 +485,18 @@ func noEntryKeysInMap(n *yaml.Node, path string) error {
 	return nil
 }
 
+// encode writes the document from its tree. It refuses a text that does not read
+// as the same document: a save never changes a value without a word.
 func (d *Document) encode() ([]byte, error) {
 	var buf bytes.Buffer
+
+	want := nodeDigests{}.of(d.root)
+	prepare(d.root)
 
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(pairSize)
 
-	if err := enc.Encode(d.root); err != nil {
+	if err := enc.Encode(d.head); err != nil {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
@@ -428,7 +504,49 @@ func (d *Document) encode() ([]byte, error) {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
+	// Defense in depth: prepare avoids each form that the encoder is known to
+	// change. This check finds a form that nobody knows yet.
+	if err := checkWritten(buf.Bytes(), want); err != nil {
+		return nil, err
+	}
+
 	return buf.Bytes(), nil
+}
+
+// checkWritten refuses a text whose digest is not want.
+func checkWritten(text []byte, want digest) error {
+	head, err := decodeHead(text)
+	if err != nil || (nodeDigests{}).of(head.Content[0]) != want {
+		return fmt.Errorf("%w: the server cannot write this document again with the same values: "+
+			"write each text of more than one line, and each empty key, in double quotes", ErrInvalid)
+	}
+
+	return nil
+}
+
+// prepare gives each scalar under n a form that the encoder writes with the same
+// value.
+func prepare(n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == tagNull && n.Value == "" {
+		// In a flow map, the encoder writes an empty null as an empty text.
+		n.Value = "null"
+	}
+
+	if n.Style&yaml.FoldedStyle != 0 {
+		// The encoder adds a line end before a deeper line of a folded text.
+		n.Style = yaml.LiteralStyle
+	}
+
+	// The encoder writes no indent for a literal text that starts with a gap, so
+	// the gap is lost or the text is not valid.
+	if first := strings.TrimLeft(n.Value, "\n"); n.Style&yaml.LiteralStyle != 0 &&
+		(strings.HasPrefix(first, " ") || strings.HasPrefix(first, "\t")) {
+		n.Style = yaml.DoubleQuotedStyle
+	}
+
+	for _, c := range n.Content {
+		prepare(c)
+	}
 }
 
 func (d *Document) orEmpty() *Document {
@@ -436,7 +554,7 @@ func (d *Document) orEmpty() *Document {
 		return d
 	}
 
-	return &Document{root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil}
+	return &Document{head: nil, root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, index: nil}
 }
 
 type secretNode struct {
@@ -460,35 +578,50 @@ func (d *Document) secretNodes() []secretNode {
 // nodeAt returns the node at path under the values of d, or the nearest
 // node on the way when the path ends inside an entry or a plain value.
 func (d *Document) nodeAt(path []string) *yaml.Node {
+	n, _ := d.resolve(path)
+
+	return n
+}
+
+// resolve returns the node of nodeAt, and how many segments of path lead to it or,
+// with no node, to the last map on the way.
+func (d *Document) resolve(path []string) (*yaml.Node, int) {
 	cur := mapGet(d.root, topValues)
 
-	for _, seg := range path {
-		if cur == nil || cur.Kind != yaml.MappingNode || isEntryMap(cur) {
-			return cur
+	for depth, seg := range path {
+		next, ok := d.index.child(cur, seg)
+		if !ok {
+			return cur, depth
 		}
 
-		next := mapGet(cur, seg)
 		if next == nil {
-			return nil
+			return nil, depth
 		}
 
 		cur = next
 	}
 
-	return cur
+	return cur, len(path)
 }
 
-// taint returns the paths under values that feed the block n, directly or
-// through other expressions, keyed by their joined form.
-func (d *Document) taint(n *yaml.Node) map[string][]string {
+// taint returns the paths under values that feed the nodes of readers, directly or
+// through other expressions. A reader can be nil. The key escapes each segment, so
+// two paths never have one key.
+func (d *Document) taint(reads readsOf, readers ...*yaml.Node) map[string][]string {
 	out := map[string][]string{}
-	queue := refsIn(n)
+	seen := map[*yaml.Node]bool{nil: true}
+
+	var queue [][]string
+
+	for _, n := range readers {
+		queue = append(queue, refsIn(n, reads, seen)...)
+	}
 
 	for len(queue) > 0 {
 		p := queue[0]
 		queue = queue[1:]
 
-		key := strings.Join(p, "\x00")
+		key := joinSegments(p)
 		if _, ok := out[key]; ok {
 			continue
 		}
@@ -496,7 +629,7 @@ func (d *Document) taint(n *yaml.Node) map[string][]string {
 		out[key] = p
 
 		if target := d.nodeAt(p); target != nil {
-			queue = append(queue, refsIn(target)...)
+			queue = append(queue, refsIn(target, reads, seen)...)
 		}
 	}
 
@@ -597,17 +730,4 @@ func joinSegments(p []string) string {
 	}
 
 	return sb.String()
-}
-
-func nodeText(n *yaml.Node) string {
-	if n == nil {
-		return ""
-	}
-
-	b, err := yaml.Marshal(n)
-	if err != nil {
-		return "\x00error"
-	}
-
-	return string(b)
 }

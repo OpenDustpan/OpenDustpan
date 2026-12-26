@@ -59,8 +59,9 @@ When a claim write carries a stale fence, the server SHALL deny the write and ke
 
 ### Requirement: Record the reason of a claim release
 
-A claim release with a reason that is not `step-user-refused` or
-`launcher-exit` SHALL release the claim as a give-back and then write the audit
+A claim release with a reason that is not one of the refusal reasons
+`step-user-refused`, `launcher-exit`, `operation-pod-refused`,
+`image-pull-failed`, `sandbox-start-failed` and `work-refused` SHALL release the claim as a give-back and then write the audit
 entry `claim-released` with the action `runner:claim`, the outcome `success`,
 the runner as subject, and the changes `event`, `operation` and `reason`. The
 reason SHALL be at most 256 bytes of UTF-8 text with only printable characters.

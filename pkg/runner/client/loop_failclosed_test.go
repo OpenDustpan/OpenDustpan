@@ -110,7 +110,7 @@ func TestLoopStopsTheWorkOnARenewalCanceled(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {
-			ok(protocol.RenewResponse{ExpiresAt: testNow().Add(lease), Canceled: true, SessionOpen: false}),
+			ok(protocol.RenewResponse{ExpiresAt: testNow().Add(lease), Lease: 0, Canceled: true, SessionOpen: false}),
 		},
 	})
 	l, _ := loggedLoop(t, srv, ticks)
@@ -127,7 +127,7 @@ func TestLoopStopsTheWorkOnARenewalWithNoExpiry(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {ok(protocol.RenewResponse{
-			ExpiresAt: time.Time{}, Canceled: false, SessionOpen: false,
+			ExpiresAt: time.Time{}, Lease: 0, Canceled: false, SessionOpen: false,
 		})},
 	})
 	l, logs := loggedLoop(t, srv, ticks)
@@ -400,7 +400,7 @@ func TestLoopRecordsTheEndOfRenewalsOnAnOpenSession(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {ok(protocol.RenewResponse{
-			ExpiresAt: testNow().Add(lease), Canceled: false, SessionOpen: true,
+			ExpiresAt: testNow().Add(lease), Lease: 0, Canceled: false, SessionOpen: true,
 		})},
 	})
 	l, logs := loggedLoop(t, srv, ticks)

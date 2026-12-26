@@ -50,8 +50,8 @@ func fullJob(t *testing.T) job.Job {
 			Delivery:     job.DeliveryReviewRequest,
 			RefProtected: false,
 		},
-		State:  job.StateAwaitingState,
-		Wait:   job.WaitFrozen,
+		State: job.StateAwaitingState,
+		Wait:  job.WaitFrozen, WaitsFor: "",
 		Reason: "because",
 		Phases: []job.Phase{{
 			Kind: job.PhaseDeliver, Operation: "dop-1", Claims: 2, Executor: "runner-1",
@@ -127,6 +127,8 @@ func fullJob(t *testing.T) job.Job {
 			Delivery: job.DeliveryReviewRequest, Commit: "c0ffee", Branch: "b", ReviewRequest: "https://x/1",
 			MergedAt: at, DeliveredAt: at,
 		},
+		Intent:  &job.DeliveryIntent{Branch: "dustpan/job-1", Changes: "sha256:aa"},
+		Cleanup: &job.Cleanup{State: job.CleanupKept, Reason: "a person pushed", At: at},
 		Closed: &job.StateVersion{
 			Unit: unit, VersionID: "sv-2", Commit: "c0ffee", Job: "job-1", At: at, Final: true,
 		},
@@ -333,6 +335,7 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},
+		{"waitsFor", `"startedByID":"prn-alice"`, `"waitsFor":"<b>"`, "<b>"},
 	}
 
 	for _, tt := range tests {
@@ -460,6 +463,7 @@ func TestEncodeBodyRefusesUnknownEnumValues(t *testing.T) {
 		{"agent mode", "bogus"},
 		{"verification", "bogus"},
 		{"source", ""},
+		{"waitsFor", "<b>"},
 	}
 
 	for _, tt := range tests {
@@ -475,6 +479,8 @@ func TestEncodeBodyRefusesUnknownEnumValues(t *testing.T) {
 				j.AgentMode = job.AgentMode(tt.value)
 			case "verification":
 				j.Verification = job.Verification(tt.value)
+			case "waitsFor":
+				j.WaitsFor = tt.value
 			default:
 				t.Fatalf("unknown field %q", tt.field)
 			}
@@ -483,6 +489,30 @@ func TestEncodeBodyRefusesUnknownEnumValues(t *testing.T) {
 				t.Fatalf("EncodeJobBody of a %s %q = %v, want job.ErrInvalid", tt.field, tt.value, err)
 			}
 		})
+	}
+}
+
+// TestBodyHidesTheHolderOfAJobThatDoesNotWait proves that a job with no wait shows
+// no holder, also when its body kept one: the cancel of a job that a server cannot
+// read changes the row and not the body.
+func TestBodyHidesTheHolderOfAJobThatDoesNotWait(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+	j.WaitsFor = "job-2"
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatalf("EncodeJobBody = %v", err)
+	}
+
+	for wait, want := range map[job.WaitReason]string{job.WaitNone: "", job.WaitUnitBusy: "job-2"} {
+		var got job.Job
+
+		got.Wait = wait
+		if err := jobstore.DecodeJobBody(body, &got); err != nil || got.WaitsFor != want {
+			t.Fatalf("job that waits at %q = waits for %q, %v; want %q", wait, got.WaitsFor, err, want)
+		}
 	}
 }
 
@@ -548,6 +578,18 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 		"a trigger reference that is not valid": {
 			`{"spec":{` + unit + `},"source":"api","trigger":{"id":"","saver":""}}`,
 			"the body holds a trigger reference that is not valid",
+		},
+		"an intent with no digest": {
+			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `","changes":""}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"an intent with a line break": {
+			`{"spec":{` + unit + `},"source":"api","intent":{"branch":"` + stored + `\n","changes":"x"}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
+		},
+		"a cleanup state that this version does not know": {
+			`{"spec":{` + unit + `},"source":"api","cleanup":{"state":"` + stored + `"}}`,
+			"the body holds a delivery intent or a cleanup that is not valid",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

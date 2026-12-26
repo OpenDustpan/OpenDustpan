@@ -116,16 +116,12 @@ func devReset(ctx context.Context, args []string, stderr io.Writer, proc devProc
 		return err
 	}
 
-	db, err := checkDevReset(ctx, dir, proc)
+	db, err := checkDevReset(dir, proc)
 	if err != nil {
 		return err
 	}
 
-	if oldErr := checkDevResetOldCopies(dir); oldErr != nil {
-		return oldErr
-	}
-
-	moved, err := moveDevData(dir, os.Rename)
+	moved, err := moveDevDatabase(ctx, dir, db, os.Rename)
 	if err != nil {
 		return err
 	}
@@ -184,9 +180,9 @@ func finishDevReset(ctx context.Context, f devFinish, remake devRemake) error {
 // checkDevReset answers the database of the data directory dir when dev reset
 // can move it aside, and the refusal otherwise. Each check refuses alone:
 // the directory must be a real directory with the key file of dev and no
-// live dev server, the database must be a regular file with one name, the
-// blob directory must be private, and the stored kind must be dev.
-func checkDevReset(ctx context.Context, dir string, proc devProcess) (string, error) {
+// live dev server, the database must be a regular file with one name, and the
+// blob directory must be private. moveDevDatabase checks the stored kind.
+func checkDevReset(dir string, proc devProcess) (string, error) {
 	if err := checkDevResetDir(dir, proc); err != nil {
 		return "", err
 	}
@@ -198,10 +194,6 @@ func checkDevReset(ctx context.Context, dir string, proc devProcess) (string, er
 	}
 
 	if err := checkDevResetBlobs(filepath.Join(dir, devBlobsName)); err != nil {
-		return "", err
-	}
-
-	if err := checkDevResetKind(ctx, db); err != nil {
 		return "", err
 	}
 
@@ -273,26 +265,55 @@ func checkDevResetDatabase(dir, db string) error {
 	return checkDevPath(db, info, plainFile)
 }
 
-// checkDevResetKind refuses a database whose stored kind is not dev, also a
-// database that another process holds or whose kind cannot be read.
-func checkDevResetKind(ctx context.Context, db string) error {
-	// Defense in depth: StoredKind refuses a value that is not a known kind,
-	// and this check refuses every kind but dev, also a kind that a later
+// moveDevDatabase moves the data of dir aside as moveDevData does. It refuses a
+// database db whose stored kind is not dev, also a database that another process
+// holds or whose kind cannot be read. It keeps the lock of the database from the
+// read of the kind to the end of the move: a dev server that starts in this time
+// would write to the copy.
+func moveDevDatabase(
+	ctx context.Context, dir, db string, rename func(from, to string) error,
+) ([]string, error) {
+	var moved []string
+
+	called := false
+
+	err := dustpan.WithStoredInstallationKind(ctx, db, func(kind installation.Kind) error {
+		called = true
+
+		var moveErr error
+
+		moved, moveErr = moveDataOfKind(dir, db, kind, rename)
+
+		return moveErr
+	})
+
+	switch {
+	case called:
+		// The error also has a failed release of the lock.
+		return moved, err
+	case errors.Is(err, dustpan.ErrStoreInUse):
+		return nil, fmt.Errorf("%s: %w: %w", db, errDevResetInUse, err)
+	default:
+		return nil, fmt.Errorf("%s: %w: %w", db, errDevResetUnknownKind, err)
+	}
+}
+
+// moveDataOfKind is the part of moveDevDatabase that holds the lock.
+func moveDataOfKind(
+	dir, db string, kind installation.Kind, rename func(from, to string) error,
+) ([]string, error) {
+	// Defense in depth: the read of the kind refuses a value that is not a known
+	// kind, and this check refuses every kind but dev, also a kind that a later
 	// change adds. The checks of the paths do not decide it.
-	kind, err := dustpan.StoredInstallationKind(ctx, db)
-	if errors.Is(err, dustpan.ErrStoreInUse) {
-		return fmt.Errorf("%s: %w: %w", db, errDevResetInUse, err)
-	}
-
-	if err != nil {
-		return fmt.Errorf("%s: %w: %w", db, errDevResetUnknownKind, err)
-	}
-
 	if kind != installation.KindDev {
-		return fmt.Errorf("%s: opendustpan %s made this database: %w", db, commandOfKind(kind), errDevResetKind)
+		return nil, fmt.Errorf("%s: opendustpan %s made this database: %w", db, commandOfKind(kind), errDevResetKind)
 	}
 
-	return nil
+	if err := checkDevResetOldCopies(dir); err != nil {
+		return nil, err
+	}
+
+	return moveDevData(dir, rename)
 }
 
 // checkDevResetBlobs refuses the blob directory at path unless it is a real
@@ -467,7 +488,7 @@ func remakeDevDatabase(ctx context.Context, db string, logger *slog.Logger, proc
 
 	changes := []audit.Change{
 		kindChange(installation.KindDev),
-		{Key: "dev-reset-kept", Old: nil, New: strings.Join(moved, ", "), Layer: "default", TakesEffect: ""},
+		{Key: "dev-reset-kept", Old: nil, New: strings.Join(moved, ", "), Layer: "", TakesEffect: ""},
 	}
 
 	entry := cli.SettingsEntry(audit.ChannelStartup, devResetSubject, proc.now(), changes)

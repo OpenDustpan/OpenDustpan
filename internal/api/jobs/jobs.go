@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -58,9 +59,19 @@ type Config struct {
 	// Artifacts opens the logs of jobs. Nil serves no log route: a server
 	// that lacks a port of the artifact reader has no log to read.
 	Artifacts job.ArtifactReader
+	// PlanReaders make the masked summary of a stored plan, one reader for
+	// each tool. Without one, or without Artifacts, the handler serves no plan
+	// route.
+	PlanReaders []plansummary.PlanReader
+	// PlanRevealers make the summary with the plain values, one revealer for
+	// each tool. Without one, the handler serves no reveal of a plan.
+	PlanRevealers []plansummary.PlanRevealer
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
+	// Edits shows the values of the edits of a write-back job. Nil serves no
+	// route for them: the server then starts no write-back job.
+	Edits EditViewer
 	// Principals checks the stable ID of the requester on each confirmation verdict.
 	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
@@ -109,8 +120,8 @@ type Config struct {
 	// service, so that a freeze starts at the time that the start check reads.
 	// Nil takes the system clock.
 	Now func() time.Time
-	// FreshPolicy says if the approval of a destroy needs a fresh
-	// authentication. Nil requires the step (fail closed).
+	// FreshPolicy says if the approval of a destroy and the reveal of a plan
+	// need a fresh authentication. Nil requires the step (fail closed).
 	FreshPolicy freshstep.Policy
 }
 
@@ -121,21 +132,35 @@ type Handler struct {
 	jobs       job.Store
 	units      coreinventory.Reader
 	artifacts  job.ArtifactReader
-	authz      identity.Authorizer
-	logs       LogOptions
-	streams    *streamLimiter
-	cursors    secret.Wrapper
-	approvers  gate.ApproverPolicy
-	starter    job.Starter
-	principals job.PrincipalIDs
-	freezes    job.FreezeStore
-	workers    admit.Source
-	pools      runner.PoolReader
-	runners    runner.MemberLister
-	authn      identity.Authenticator
-	sessions   *sessionauth.Checker
-	guard      *refusal.Recorder
-	logger     *slog.Logger
+	// planReaders holds the reader of each tool.
+	planReaders map[string]plansummary.PlanReader
+	// planRevealers holds the revealer of each tool. Only the reveal route
+	// uses it.
+	planRevealers map[string]plansummary.PlanRevealer
+	// audit keeps the entry of each reveal of a plan, and onAuditFailure counts
+	// an entry that the store did not keep.
+	audit          audit.Store
+	onAuditFailure func()
+	// planReads limits the plan reads that run at one time.
+	planReads *streamLimiter
+	// planAnswers limits the plan requests that are open at one time.
+	planAnswers *streamLimiter
+	authz       identity.Authorizer
+	logs        LogOptions
+	streams     *streamLimiter
+	cursors     secret.Wrapper
+	approvers   gate.ApproverPolicy
+	starter     job.Starter
+	edits       EditViewer
+	principals  job.PrincipalIDs
+	freezes     job.FreezeStore
+	workers     admit.Source
+	pools       runner.PoolReader
+	runners     runner.MemberLister
+	authn       identity.Authenticator
+	sessions    *sessionauth.Checker
+	guard       *refusal.Recorder
+	logger      *slog.Logger
 	// freshGuard says if the approval of a destroy needs a fresh
 	// authentication. A nil Config.FreshPolicy gives a guard that always
 	// requires the step (fail closed).
@@ -169,16 +194,20 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
-		namespaces: cfg.Namespaces,
-		jobs:       cfg.Jobs,
-		units:      cfg.Units,
-		artifacts:  cfg.Artifacts,
-		authz:      cfg.Authorizer,
-		logs:       logLimits(cfg.Logs),
-		streams:    nil,
-		cursors:    cfg.Cursors,
-		approvers:  cfg.Approvers,
-		starter:    cfg.Starter, principals: cfg.Principals,
+		namespaces:    cfg.Namespaces,
+		jobs:          cfg.Jobs,
+		units:         cfg.Units,
+		artifacts:     cfg.Artifacts,
+		planReaders:   map[string]plansummary.PlanReader{},
+		planRevealers: map[string]plansummary.PlanRevealer{},
+		audit:         cfg.Audit, onAuditFailure: cfg.OnAuditFailure,
+		planReads:   newStreamLimiter(planReadsPerPrincipal, planReadsTotal),
+		planAnswers: newStreamLimiter(planAnswersPerPrincipal, planAnswersTotal),
+		authz:       cfg.Authorizer,
+		logs:        logLimits(cfg.Logs),
+		streams:     nil, cursors: cfg.Cursors,
+		approvers: cfg.Approvers,
+		edits:     cfg.Edits, starter: cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
@@ -196,6 +225,14 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	if h.clock == nil {
 		h.clock = time.Now
+	}
+
+	for _, reader := range cfg.PlanReaders {
+		h.planReaders[reader.Tool()] = reader
+	}
+
+	for _, revealer := range cfg.PlanRevealers {
+		h.planRevealers[revealer.Tool()] = revealer
 	}
 
 	h.streams = newStreamLimiter(h.logs.PerPrincipal, h.logs.Total)
@@ -220,7 +257,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // header never uses the cookie.
 func (h *Handler) authenticate(r *http.Request, path string) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
-	if verdictPath(path) {
+	if provenPath(path) {
 		headers := apidesc.HeaderValues(r, "Authorization")
 		if len(headers) > 1 || (len(headers) == 1 && header == "") {
 			return identity.Principal{}, nil, identity.ErrUnauthenticated
@@ -317,7 +354,7 @@ func classify(err error) (problem.Problem, bool) {
 	case errors.Is(err, errInvalidQuery):
 		return problem.New(http.StatusBadRequest, errcode.RequestInvalidQuery, err.Error()), true
 	default:
-		return classifyStart(err)
+		return classifyPlan(err)
 	}
 }
 
@@ -327,6 +364,9 @@ func classifyStart(err error) (problem.Problem, bool) {
 	case errors.Is(err, errRefProtectedField):
 		return problem.RefusedText("Unknown field refProtected. The server sets this fact.",
 			http.StatusBadRequest, errcode.JobInvalid), true
+	case errors.Is(err, errDeliveryField):
+		return problem.RefusedText("Unknown field delivery. The settings of the unit give the delivery "+
+			"(writeBack.delivery).", http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, errBody):
 		return problem.Refused(err, http.StatusBadRequest, errcode.RequestBodyInvalid), true
 	case errors.Is(err, idempotency.ErrInvalidKey):
@@ -355,7 +395,7 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
 		return problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
-			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "job-start")), true
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", poolFeature(err))), true
 	case errors.Is(err, job.ErrUnsupported):
 		return problem.RefusedText(problem.Detail(err, job.ErrUnsupported),
 			http.StatusUnprocessableEntity, errcode.JobUnsupported), true
@@ -384,7 +424,7 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze and a limit that hold a job back. An error
+// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
 // that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
 	switch {
@@ -392,6 +432,10 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
 	case errors.Is(err, job.ErrLimit):
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
+	}
+
+	if p, ok := classifyGitHost(err); ok {
+		return p, true
 	}
 
 	return classifyApproval(err)

@@ -216,7 +216,8 @@ func (s *Service) noteLimitRefusal(
 		ID: NewRecordID(), Point: "", Change: ChangeRef{Kind: ChangeAccess, ID: ""},
 		Namespace: lc.call.Object.Namespace(), At: at, Subject: lc.subject.ID, Schema: accessSchema(), PathSets: nil,
 		Units: []UnitResult{{
-			Unit: UnitRef{Object: lc.call.Object}, Facts: empty, Digest: digest, Gates: v.results, Result: result,
+			Unit: UnitRef{Object: lc.call.Object}, Facts: empty, Digest: digest, Gates: v.results, Cause: "",
+			Result: result,
 		}},
 		Requirements: nil, Warnings: nil, AutoApply: false, Controls: nil, BreakGlass: "", Result: result,
 		Action: string(lc.call.Action), Count: 1, LastAt: at,

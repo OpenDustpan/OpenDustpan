@@ -56,6 +56,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 	webhookRoutes := coverageGitHostWebhookRoutes(tb)
 	sinkRoutes := coverageSinkRoutes(tb)
 	jobRoutes := coverageJobRoutes(tb, namespaces)
+	runnerRoutes := coverageRunnerRoutes(tb, namespaces)
 	driftRoutes := coverageDriftRoutes(tb, namespaces)
 	changeOrderRoutes := coverageChangeOrderRoutes(tb, namespaces)
 	triggerRoutes := coverageTriggerRoutes(tb, namespaces)
@@ -78,6 +79,7 @@ func ServedRoutes(tb testing.TB) []RouteRef {
 		webhookRoutes,
 		sinkRoutes,
 		jobRoutes,
+		runnerRoutes,
 		driftRoutes,
 		changeOrderRoutes,
 		triggerRoutes,
@@ -253,6 +255,7 @@ func CoverageAllowlist() []AllowEntry {
 		manualLockAllowEntries(),
 		manualLockBulkAllowEntries(),
 		jobAllowEntries(),
+		runnerAllowEntries(),
 		driftAllowEntries(),
 		changeOrderAllowEntries(),
 		triggerAllowEntries(),
@@ -352,16 +355,6 @@ func matchPattern(pattern, path string) bool {
 	}
 
 	return true
-}
-
-// SetOverrides is not used by this fake.
-func (coverageNamespaceStore) SetOverrides(
-	context.Context,
-	namespace.Name,
-	namespace.Overrides,
-	namespace.Fence,
-) error {
-	return nil
 }
 
 // allowRoutes builds the allow entries of routes that one test covers for one

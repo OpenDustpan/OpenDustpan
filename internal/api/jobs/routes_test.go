@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -65,10 +66,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 		FailoverVersion:     1,
 		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}, nil
-}
-
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
 
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
@@ -121,6 +118,15 @@ func (f *fakeJobs) Create(context.Context, job.Job, *durable.StartRequest, names
 	return job.Job{}, false, errUnexpected
 }
 
+// JobOfKey finds no job: the routes never call it.
+func (f *fakeJobs) JobOfKey(context.Context, namespace.Name, string) (job.Job, bool, error) {
+	f.note("JobOfKey")
+
+	var none job.Job
+
+	return none, false, nil
+}
+
 func (f *fakeJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	f.note("Get")
 
@@ -163,6 +169,12 @@ func (f *fakeJobs) Apply(context.Context, job.Change, namespace.Fence, []audit.E
 func (f *fakeJobs) SetVerification(context.Context, job.ID, job.Verification, namespace.Fence, []audit.Entry,
 ) error {
 	f.note("SetVerification")
+
+	return errUnexpected
+}
+
+func (f *fakeJobs) SetCleanup(context.Context, job.ID, job.Cleanup, namespace.Fence, []audit.Entry) error {
+	f.note("SetCleanup")
 
 	return errUnexpected
 }
@@ -322,7 +334,14 @@ func newStartHandler(
 		t,
 		authz,
 		handlerDeps{
-			jobs: jobs, units: nil, starter: starter, entries: entries, artifacts: nil, logs: nil, cursors: nil,
+			jobs:        jobs,
+			units:       nil,
+			starter:     starter,
+			entries:     entries,
+			artifacts:   nil,
+			planReaders: nil,
+			logs:        nil,
+			cursors:     nil,
 		},
 		nil,
 	)
@@ -330,13 +349,14 @@ func newStartHandler(
 
 // handlerDeps are the stores and services behind a test handler.
 type handlerDeps struct {
-	jobs      job.Store
-	units     coreinventory.Reader
-	starter   job.Starter
-	entries   audit.Store
-	artifacts job.ArtifactReader
-	logs      *jobsapi.LogOptions
-	cursors   secret.Wrapper
+	jobs        job.Store
+	units       coreinventory.Reader
+	starter     job.Starter
+	entries     audit.Store
+	artifacts   job.ArtifactReader
+	planReaders []plansummary.PlanReader
+	logs        *jobsapi.LogOptions
+	cursors     secret.Wrapper
 }
 
 // newWorkerHandler is newStartHandler with the worker check of the start.
@@ -353,6 +373,16 @@ func newLoggedWorkerHandler(
 ) testHandler {
 	t.Helper()
 
+	cfg := handlerConfig(t, authz, deps)
+	cfg.Workers, cfg.Logger = workers, logger
+
+	return serveConfig(t, cfg)
+}
+
+// handlerConfig returns the configuration of a handler over deps. It logs nothing.
+func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jobsapi.Config {
+	t.Helper()
+
 	// The handler needs an audit store; a test that reads the entries passes its own.
 	entries := deps.entries
 	if entries == nil {
@@ -366,19 +396,21 @@ func newLoggedWorkerHandler(
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
+	return jobsapi.Config{
 		AddressGate:    nil,
+		Edits:          nil,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
 		Units:          deps.units,
 		Artifacts:      deps.artifacts,
+		PlanReaders:    deps.planReaders,
 		Logs:           deps.logs,
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
 		Freezes:        nil,
-		Workers:        workers,
+		Workers:        nil,
 		Pools:          nil,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
@@ -387,10 +419,17 @@ func newLoggedWorkerHandler(
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
-		Logger:         logger,
+		Logger:         slog.New(slog.DiscardHandler),
 		Now:            nil,
 		FreshPolicy:    nil,
-	})
+		PlanRevealers:  nil,
+	}
+}
+
+func serveConfig(t *testing.T, cfg jobsapi.Config) testHandler {
+	t.Helper()
+
+	handler, err := jobsapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
@@ -457,8 +496,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State:          job.StateRunning,
-		Wait:           job.WaitNone,
+		State: job.StateRunning,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Current:        1,
 		StartedBy:      "ada",
@@ -469,6 +508,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: "key-1",
 		RequestHash:    "",
@@ -836,6 +877,26 @@ func TestJobDocument(t *testing.T) {
 	}
 }
 
+// TestJobDocumentShowsTheHolder proves that the document of a waiting job names
+// what holds it, and that the member is absent for a job that waits for nothing.
+func TestJobDocumentShowsTheHolder(t *testing.T) {
+	t.Parallel()
+
+	waiting := runningJob(t, testJob)
+	waiting.State, waiting.Wait, waiting.WaitsFor = job.StateQueued, job.WaitUnitBusy, "job-9"
+
+	for want, j := range map[string]job.Job{`"waitsFor":"job-9"`: waiting, "": runningJob(t, testJob)} {
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) ||
+			want == "" && strings.Contains(body, "waitsFor") {
+			t.Errorf("answer = %d %s, want %q", rec.Code, body, want)
+		}
+	}
+}
+
 // TestJobDocumentShowsTheDefaultedValues proves that a job document names the
 // values that the request did not give, and leaves the member out when the
 // request gave all of them.
@@ -927,12 +988,13 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate:    nil,
-		Principals:     requesterIDs{},
-		Namespaces:     nil,
-		Jobs:           nil,
-		Units:          nil,
-		Artifacts:      nil,
+		Edits:       nil,
+		AddressGate: nil,
+		Principals:  requesterIDs{},
+		Namespaces:  nil,
+		Jobs:        nil,
+		Units:       nil,
+		Artifacts:   nil, PlanReaders: nil, PlanRevealers: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
@@ -1198,6 +1260,51 @@ func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
 	}
 
 	return rec.Body.String()
+}
+
+// TestJobDocumentNamesTheCleanup checks the result of the cleanup of a write-back
+// job: it names the branch, and it is not there before the first result.
+func TestJobDocumentNamesTheCleanup(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		cleanup *job.Cleanup
+		want    string
+	}{
+		"no result": {nil, ""},
+		"deleted": {
+			&job.Cleanup{State: job.CleanupDeleted, Reason: "", At: at},
+			`"cleanup":{"state":"deleted","branch":"dustpan/job-1","at":"2026-10-20T09:00:00Z"}`,
+		},
+		"kept": {
+			&job.Cleanup{State: job.CleanupKept, Reason: "a person pushed", At: at},
+			`"cleanup":{"state":"kept","branch":"dustpan/job-1","reason":"a person pushed","at":"2026-10-20T09:00:00Z"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.Intent, j.Cleanup = &job.DeliveryIntent{
+				Branch:  "dustpan/job-1",
+				Changes: "digest-of-the-changes",
+			}, tt.cleanup
+
+			handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+			rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+			doc := rec.Body.String()
+
+			if rec.Code != http.StatusOK || !strings.Contains(doc, tt.want) || strings.Contains(doc, "digest-of") {
+				t.Fatalf("status = %d %s, want %s and no digest", rec.Code, doc, tt.want)
+			}
+
+			if tt.want == "" && strings.Contains(doc, `"cleanup"`) {
+				t.Fatalf("job document = %s, want no cleanup", doc)
+			}
+		})
+	}
 }
 
 type requesterIDs struct{}

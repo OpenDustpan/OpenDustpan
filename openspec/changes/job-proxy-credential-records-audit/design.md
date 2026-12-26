@@ -1,129 +1,74 @@
 ## Context
 
-Rule sets and the runtime guard come from earlier parts. This part adds credential injection, records, audit, response scan and the plan-phase block.
+The job proxy makes a record for each request and gives it to `proxy.Records`. In the coordinator the sink is the blocked log of the job, which writes a line only for a refused request. This change adds a sink that sends each record to the server.
 
 ## Decisions
 
-1. **Proxy-side injection.** Credentials bind to proxy rules by stable credential ID and stay sealed. The assignment carries references only. The job proxy adds the credential at request time.
-2. **Records and audit.** Each proxied request writes one record before send and updates it after response. The phase record aggregates counts. The audit log stores one idempotent entry per finished phase.
+1. **The proxy log is a part of the phase, not a step.** `job.Phase` gets `ProxyLogs []ProxyLog`, one for each claim that opened a proxy session. A step record is not used: the rule for a lost claim (`job.AfterLostClaim`) reads the step records to decide if a phase can run again, and a proxy log must not change that.
+2. **The bytes use the store of the job logs.** A proxy log has a `job.LogRef`. Its chunks go through the same reserve, seal and confirm as a chunk of a step log, with a row in `job_logs`. So the retention, the artifact sweep, the backup and the item keys work with no second path. The `step` of the row is empty, which no step name can be.
+3. **The server writes the stored bytes.** The body of a batch is a JSON list of records. The handler decodes it strictly, checks each field, and stores its own encoding, one JSON object on each line. The bytes of the job proxy are never stored.
+4. **One record for each request, in at most two writes.** A record has an `id` that counts up in one job proxy. The job proxy writes the record of an allowed request two times: the start, before it connects to the host, and the end. A refused request has one write. The field `part` of a write is `start`, `end` or `refused`. The API and the job log show one record for each request, never a write. A record that got no end shows this: its field `end` is `not-recorded`.
+5. **No wait before the server.** The only stop is a full buffer of 10,000 records, as ADR 330 says. A CONNECT to the host of the server starts a send of the waiting records at once, and the CONNECT does not wait for the answer. So a server that is slow to take records does not hold back the state or the end of a phase. The launcher closes its idle connections before it ends a phase, so the end of a phase starts such a send too. The server can still miss a record that the job proxy made just before the end of the phase. The record is then lost, and the job proxy writes the number of lost records to the log of the coordinator.
+6. **One audit entry in the transaction that ends the phase.** A phase ends one time, so the entry exists one time. It has the counts of all proxy logs of the phase. No sweep and no later write is needed.
+
+## Contract
+
+- `job.ProxyLog{Token int64, Session string, RulesDigest string, OpenedAt time.Time, Allowed, Refused int64, Log *LogRef}`. `Allowed` counts the parts `start`, and `Refused` the parts `refused`.
+- `job.ProxyRecorder`, a NEW port that `*job.DurableRecorder` implements:
+  - `OpenProxyLog(ctx, c PhaseClaim, session, rulesDigest string) error`. A second call with the same values changes nothing. Another session under the same token is `job.ErrConflict`.
+  - `AppendProxyRecords(ctx, c PhaseClaim, session string, seq int, b ProxyBatch) error`. The same `seq` with the same content changes nothing. Other content is `job.ErrConflict`. A `seq` that is not the next one is `job.ErrInvalid`.
+  - Both return `durable.ErrClaimLost` when the claim is not live.
+- `job.ProxyBatch` has unexported fields. `job.NewProxyBatch(records []ProxyRecord) (ProxyBatch, error)` checks each record and returns `job.ErrInvalid` with the index and the field, never the value.
+- `POST /runner/v1/proxy/session/records/{seq}` with `{"records": [...]}`, 1 to 1000 records and at most `job.MaxLogChunk` bytes. The answer is 204. A launcher session gets 403 `wrong-session-kind`.
+- `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records?phase=plan&after=<cursor>&limit=<1 to 1000>`. The default limit is 100. The answer is `{"proxied": bool, "rulesDigest": "...", "allowed": n, "refused": n, "records": [...], "next": "<cursor>"}`. It has one record for each request, with `id`, `time`, `mode`, `method`, `host`, `path`, `rule`, `allowed`, `reason`, `status`, `bytes` and `end`. `end` is `recorded` or `not-recorded`. For `not-recorded`, `status` and `bytes` are absent.
+- Audit entry: action `runner:claim`, kind `change`, the reason `proxy-phase-ended`, the object of the unit, the job, and the changes `phase`, `allowed`, `refused`, `rulesDigest` and `sessions`.
 
 ## Structure
 
-Unexported proxyCredentialVault, built only by newProxyCredentialVault, which checks rule binding and sealed storage. Unexported planEffectiveRules, built only by newPlanEffectiveRules, which keeps apply-only rules out.
+`job.ProxyRecord` and `job.ProxyBatch` have unexported fields and one constructor, so a store or a handler cannot get a record that no check saw. The recorder accepts only a `ProxyBatch`.
 
 ## Risks
 
-- Credential value leaks through assignment, logs or records.
-- Unrecorded proxy access breaks audit.
-- Plan phase performs a write reserved for apply.
+- A record shows a path to a person who must not see it. The route needs the action of the job log.
+- A step sends many requests to fill the store. The limits of a step log apply.
+- The write of each batch changes the row of the job, as a chunk of a step log does. The job proxy sends at most one batch each second, or when 1000 records wait.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| credential hold | Assignment holds references only. | Dump the assignment and job environment and find no credential value. |
-| request check | Proxy strips job credential headers and re-checks each redirect host. | Send a forged Authorization header and a redirect to an unlisted host and expect refusal. |
-| response scan | Proxy redacts plain credential values and refuses unscannable bodies over the scan limit. | Return a body with a credential value and expect redaction. |
-| plan-phase block | Plan phase uses plan-effective rules only. | Run a plan-phase write that only an apply rule allows and expect refusal before network contact. |
-
-## Diagrams
-
-After this change:
-
-```mermaid
-sequenceDiagram
- participant J as Job
- participant P as Proxy
- participant S as Server
- participant U as Upstream
- J->>P: request
- P->>S: resolve credential reference and write record
- P->>U: filtered request
- P->>S: update record and phase counts
-```
-
-States and transitions after this change:
-
-```mermaid
-stateDiagram-v2
- [*] --> PhaseOpen_NEW
- PhaseOpen_NEW --> PhaseFinished_NEW
- PhaseFinished_NEW --> AuditEntryWritten_NEW
- AuditEntryWritten_NEW --> [*]
-```
+| job proxy | A request reserves two places in the buffer before any work. | Stop the sink and fill the buffer. The next request gets 503 and reaches no host. |
+| protocol | Only a proxy session can use the route. The claim comes from the session, never from the body. | A launcher session, a runner key and a proxy session of another claim. Each one is refused. |
+| handler | Strict decode, size limit, record limit. | Unknown field, duplicate key, 1001 records, a body over the limit, bytes that are not UTF-8. |
+| `NewProxyBatch` | An allowlist for each field. | A line break in the host, a query in the path, an unknown reason, an unknown part, a negative count, a time from another day. |
+| recorder | Checks the session and the token of the proxy log. | A batch with the session of an earlier claim. |
+| store | The fence, the live claim and the chunk number, in one transaction. | A batch after the end of the claim, a batch in another namespace, a chunk number again with other content. |
+| storage | Seals each chunk with the item key of the log. | Read the blob: it holds no host and no path. |
+| read route | `job:read` and `job:read-logs` on the unit at each call. The job must be of the namespace of the path. | A caller with only `job:read` gets 403. A caller with neither gets 404. A job of another namespace gets 404. |
 
 ## Quality attributes
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
-| Proxy added latency | 20 | ms at p95 | one proxied request without upstream time |
-| Response scan size limit | 1 | MiB per response | one proxied response |
+| Time to send a record | 1 | s at most, when the server answers | each record |
+| Wait for the records before a connection to the server | 0 | s | each CONNECT to the server |
 
 ## Threat model
 
-Data flow and trust boundaries:
-
-```mermaid
-flowchart LR
- subgraph Job[Job sandbox]
- J[Job process]
- end
- subgraph Proxy[Job proxy]
- P[Proxy and vault]
- end
- subgraph Server[Server]
- S[Sealed store and audit log]
- end
- subgraph Net[Outside network]
- U[Upstream host]
- end
- J --> P
- P --> S
- P --> U
-```
-
-| Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
-| --- | --- | --- | --- | --- | --- |
-| Job sandbox to job proxy | S | The job forges a credential header. | boundary check | Proxy strips job credential headers and rejects unlisted hosts. | Send a forged Authorization header and expect it removed. |
-| Job sandbox to job proxy | S | The job forges a credential header. | encode or contain | Proxy never copies job headers into upstream auth headers. | Inject CRLF in a header and expect no split write. |
-| Job sandbox to job proxy | S | The job forges a credential header. | limit | Proxy caps header count and size per request. | Send an oversize header set and expect refusal. |
-| Job sandbox to job proxy | S | The job forges a credential header. | authorize at point of use | Proxy checks the effective rule set at the point of use. | Send a request past a revoked rule and expect refusal. |
-| Job sandbox to job proxy | S | The job forges a credential header. | fail closed | Proxy denies on unknown header or rule state. | Send an unknown auth scheme and expect denial with no send. |
-| Job proxy to server | I | A credential value leaks through the assignment or a record. | boundary check | Assignment and record APIs accept references only and reject values. | Post a record with a credential value and expect rejection. |
-| Job proxy to server | I | A credential value leaks through the assignment or a record. | encode or contain | Assignment and records hold references only with redacted logs. | Dump the assignment and records and find no value. |
-| Job proxy to server | I | A credential value leaks through the assignment or a record. | limit | Record APIs cap page size and body size. | Request a huge page and expect a capped page. |
-| Job proxy to server | I | A credential value leaks through the assignment or a record. | authorize at point of use | Records list checks unit read grant at the point of use. | List records without a grant and expect 403. |
-| Job proxy to server | I | A credential value leaks through the assignment or a record. | fail closed | Proxy fails closed when sealed storage is unreachable. | Break the vault link and expect refusal with no send. |
-| Job proxy to outside network | E | A plan phase makes an apply-only write. | boundary check | Proxy validates method and host against plan-effective rules. | Send an apply-only write from a plan phase and expect refusal. |
-| Job proxy to outside network | E | A plan phase makes an apply-only write. | encode or contain | Proxy builds the upstream request from the rule, not from job bytes. | Send a method-override header and expect it ignored. |
-| Job proxy to outside network | E | A plan phase makes an apply-only write. | limit | Proxy caps request bytes per plan phase write attempt. | Send an oversize plan write and expect refusal. |
-| Job proxy to outside network | E | A plan phase makes an apply-only write. | authorize at point of use | Proxy authorizes each request against the phase rule revision. | Replay an apply rule ID in a plan phase and expect refusal. |
-| Job proxy to outside network | E | A plan phase makes an apply-only write. | fail closed | Proxy denies unknown methods in a plan phase. | Send an unknown method in a plan phase and expect denial. |
-| Job proxy to server | R | A request goes out with no record. | boundary check | Proxy validates the record shape before send. | Send a malformed record field and expect refusal. |
-| Job proxy to server | R | A request goes out with no record. | encode or contain | Proxy stores host plus path with placeholders only. | Send SQL metacharacters in a path and expect safe storage. |
-| Job proxy to server | R | A request goes out with no record. | limit | Proxy bounds record queue depth per phase. | Flood requests and expect back-pressure, not loss. |
-| Job proxy to server | R | A request goes out with no record. | authorize at point of use | Proxy checks phase ownership before it writes a record. | Write a record for another phase and expect denial. |
-| Job proxy to server | R | A request goes out with no record. | fail closed | Proxy sends nothing when the record write fails. | Fail the record write and expect no upstream contact. |
-| Outside network to job proxy | T | A response echoes a credential value. | boundary check | Proxy checks content type and length before scan. | Send an unknown content type and expect refusal. |
-| Outside network to job proxy | T | A response echoes a credential value. | encode or contain | Proxy decodes as bytes and redacts matches without execution. | Send an HTML script with a value and expect inert redaction. |
-| Outside network to job proxy | T | A response echoes a credential value. | limit | Proxy scans at most 1 MiB per response. | Send a 2 MiB echo and expect refusal. |
-| Outside network to job proxy | T | A response echoes a credential value. | authorize at point of use | Proxy applies the scan policy of the matched rule. | Send an echo outside the rule scope and expect refusal. |
-| Outside network to job proxy | T | A response echoes a credential value. | fail closed | Proxy refuses unscannable or over-limit bodies. | Send a compressed body the proxy cannot scan and expect refusal. |
-
-## Contracts
-
-**proxy phase record**
-
-- Invariant: One audit entry per phase ID.
-- Invariant: Records reference rule set revision and stable credential ID.
-- `finish-phase`: pre: Phase ran with a job proxy.. Post: Phase record holds counts and one audit entry exists..
-- `list-records`: pre: Caller holds unit read grant on the unit.. Post: Caller receives page of records without query strings or credential values..
+| Boundary | STRIDE | Threat | Control | Test |
+| --- | --- | --- | --- | --- |
+| Step to job proxy | R | A step hides a request by a fast end of the phase. | The start is in the buffer before the request leaves, and the end of the phase starts a send. A small rest risk stays: decision 5. | End the phase at once after a request. With a server that answers, the record is stored. |
+| Step to job proxy | D | A step fills the buffer so that its next requests have no record. | The job proxy refuses a request with no place for its record. | Fill the buffer. |
+| Job proxy to server | T | A changed job proxy sends records for another job. | The server takes the claim from the session. | A session of another claim. |
+| Job proxy to server | I | A record carries a secret in a field. | The allowlist of each field. No free text. | A header value in the reason. |
+| Reader to server | I | A person reads the paths of a job with no right to its logs. | `job:read-logs` on the unit. | A caller with only `job:read`. |
 
 ## Failure modes
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Resolve the credential reference | The sealed credential is missing or revoked. | The job retries after an administrator binds a valid credential. | No upstream contact and a refused record exists. |
-| Write the request record | The record write fails. | The client retries the request. | The request is refused and the phase counts the failure. |
-| Write the phase audit entry | The server stops before the audit entry is written. | The phase finish runs again with the same phase ID and writes one entry. | One audit entry exists after the finish with no duplicate. |
-| Update the record after response | The proxy stops between record write and response update. | Phase finish marks the record as unknown outcome. | The record shows sent without response and the phase counts it. |
+| Open the proxy log | The store does not answer. | The open of the proxy session fails, and the claim ends as for a proxy that did not start. | No step ran. |
+| Send a batch | The server does not answer. | The job proxy sends the same batch again with the same number. | The buffer keeps the records. |
+| Send a batch | The server refuses the batch (400 or the limit of the log). | No retry of that batch. | The job proxy refuses each new request with `records-unavailable`. |
+| End of the phase | The job proxy stopped before it sent its records. | None. | The stored records and the audit entry have what the server got. The phase failed with `proxy-lost`. |
+| End of the phase | The server did not take the last records before the claim ended. | None. | The stored records and the audit entry have what the server got. The log of the coordinator has the number of lost records. |

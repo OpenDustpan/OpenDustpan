@@ -458,7 +458,12 @@ func TestItemKeyTransactionTimeoutEndsALateTransaction(t *testing.T) {
 // TestInItemKeyTxEndsALateWrite proves that InItemKeyTx arms the deadline of
 // the database: a write through the transaction after the deadline fails, so
 // fn never returns nil and the check before the commit is not what stops it.
-// The write uses a context with no deadline.
+//
+// The clock of the store stands still, 200 ms before the deadline of the
+// context. So the database gets 200 ms from the moment that it sets the
+// timeout, however slow the start of the transaction is, and no check of the
+// server sees the end: only the database can stop the write. The real deadline
+// of the context is a minute away, and the write uses a context with none.
 func TestInItemKeyTxEndsALateWrite(t *testing.T) {
 	t.Parallel()
 
@@ -467,18 +472,31 @@ func TestInItemKeyTxEndsALateWrite(t *testing.T) {
 	late := lateItemKey(t, ref)
 	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
-	var writeErr error
+	deadline, _ := ctx.Deadline()
+
+	SetNowForTest(s, func() time.Time { return deadline.Add(-200 * time.Millisecond) })
+
+	var (
+		began    bool
+		writeErr error
+	)
 
 	err := s.InItemKeyTx(ctx, fence, func(tx secret.ItemKeyTx) error {
+		began = true
+
 		waitPast(600 * time.Millisecond)
 
 		_, writeErr = tx.CreateItemKey(context.WithoutCancel(ctx), late)
 
 		return writeErr
 	})
+	if !began {
+		t.Fatalf("the transaction did not start, so no late write ran: %v", err)
+	}
+
 	if writeErr == nil || !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
 		t.Fatalf("a write after the deadline = %v, transaction = %v, want both to fail, the transaction "+
 			"with ErrItemKeyAttemptExpired", writeErr, err)

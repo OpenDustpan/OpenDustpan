@@ -2,6 +2,9 @@ package runnerproxysvc
 
 import (
 	"io"
+	"io/fs"
+	"net"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
@@ -34,4 +37,25 @@ func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {
 	var pc proxy.Config
 
 	return newProxyServer(g, &pc, b, nil)
+}
+
+// MaxSessionConnsForTest is the limit that Serve uses.
+const MaxSessionConnsForTest = maxSessionConns
+
+// NewSessionListenerForTest returns the listener that Serve puts on l, with
+// limit slots and no idle limit that a test reaches.
+func NewSessionListenerForTest(l net.Listener, limit int) net.Listener {
+	return newSessionListener(l, nil, nil, limit, time.Hour)
+}
+
+// NewIdleListenerForTest returns the listener that Serve puts on l, with one
+// slot, the credential and the idle limit idle.
+func NewIdleListenerForTest(l net.Listener, credential string, idle time.Duration) net.Listener {
+	return newSessionListener(l, sessionValue(credential), nil, 1, idle)
+}
+
+// ParentProblemForTest is the check of the mode and the owner of a parent of
+// the socket directory.
+func ParentProblemForTest(mode fs.FileMode, uid, self int) string {
+	return parentProblem(mode, uid, self)
 }

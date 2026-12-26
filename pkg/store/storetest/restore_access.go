@@ -714,15 +714,15 @@ func checkKeptSessionEnded(t *testing.T, sessions session.Store) {
 	}
 }
 
-// checkKeptLiveRequest proves the live-only sign-in request survived the
-// keep restore by taking it.
+// checkKeptLiveRequest proves the keep restore deleted the live-only sign-in
+// request: a sign-in that started before a restore cannot finish after it.
 func checkKeptLiveRequest(t *testing.T, sessions session.Store) {
 	t.Helper()
 
 	takeAt := now().Add(3*time.Hour + 5*time.Minute)
 
-	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(3), takeAt); err != nil {
-		t.Fatalf("take live sign-in request after a keep restore: %v", err)
+	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(3), takeAt); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("take live sign-in request after a keep restore = %v, want %v", err, session.ErrNotFound)
 	}
 }
 
@@ -863,8 +863,8 @@ func checkReplacedPrincipal(t *testing.T, principals principal.Store) {
 	}
 }
 
-// checkReplacedSession proves ses-keep is active again after the replacing
-// restore.
+// checkReplacedSession proves the replacing restore brought the row of
+// ses-keep back from the backup, where it was live, and ended it.
 func checkReplacedSession(t *testing.T, sessions session.Store) {
 	t.Helper()
 
@@ -873,18 +873,20 @@ func checkReplacedSession(t *testing.T, sessions session.Store) {
 		t.Fatalf("get replaced session: %v", err)
 	}
 
-	if !got.EndedAt.IsZero() {
-		t.Fatal("session ses-keep is ended after a restore that replaces the access tables, want active")
+	if got.EndedAt.IsZero() || got.EndReason != session.ReasonRestore {
+		t.Fatalf("session ses-keep after a replacing restore = ended %v for %q, want ended for %q",
+			got.EndedAt, got.EndReason, session.ReasonRestore)
 	}
 }
 
-// checkReplacedRequest proves the backup sign-in request is back after the
-// replacing restore by taking it.
+// checkReplacedRequest proves the replacing restore does not bring back the
+// sign-in request of the backup: it could be used already.
 func checkReplacedRequest(t *testing.T, sessions session.Store) {
 	t.Helper()
 
-	if _, err := sessions.TakeRequest(t.Context(), keepSessionDigest(2), now().Add(time.Minute)); err != nil {
-		t.Fatalf("take backup sign-in request after a replacing restore: %v", err)
+	_, err := sessions.TakeRequest(t.Context(), keepSessionDigest(2), now().Add(time.Minute))
+	if !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("take backup sign-in request after a replacing restore = %v, want %v", err, session.ErrNotFound)
 	}
 }
 
