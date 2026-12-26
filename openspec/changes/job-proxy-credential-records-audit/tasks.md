@@ -19,10 +19,10 @@
 
 ## 3. The read route (one pull request)
 
-- [ ] 3.1 SECURITY. Add `GET .../jobs/{job_id}/proxy-records` in NEW internal/api/jobs/proxyrecords.go with `job:read` and `job:read-logs`. Check: `go test -race ./internal/api/jobs/ -run TestProxyRecords -count=1` passes with the denial table.
-- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and the clients (`make clients-generate`). Check: `make clients-check` passes.
-- [ ] 3.3 Add the e2e step in NEW e2e/job_proxy_records_test.go with the real launcher binary: an allowed request, a refused host, a request just before the end of the phase, the read route and the audit entry. Check: `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` passes.
-- [ ] 3.4 Write NEW docs/guides/job-proxy-records.md, with a test that runs its commands. Check: `make docs-lint` passes.
+- [x] 3.1 SECURITY. Add `GET .../jobs/{job_id}/proxy-records` in NEW internal/api/jobs/proxyrecords.go with `job:read` and `job:read-logs`. Check: `go test -race ./internal/api/jobs/ -run TestProxyRecords -count=1` passes with the denial table.
+- [x] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and the clients (`make clients-generate`). Check: `make clients-check` passes.
+- [x] 3.3 Add the e2e step in NEW e2e/job_proxy_records_test.go with the real server binary and the sender of the launcher: an allowed request, a refused host, a request just before the end of the phase, the read route and the audit entry. The proxy mode of the launcher binary cannot reach the test server, because the job proxy refuses each loopback address. The tests of internal/runnerproxysvc cover the way from a request to the sender. Check: `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` passes.
+- [x] 3.4 Write NEW docs/guides/job-proxy-records.md, with a test that runs its commands. Check: `make docs-lint` passes.
 
 ## 4. Definition of done
 

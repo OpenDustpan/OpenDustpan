@@ -104,6 +104,12 @@ func (e *Env) OpenProxySession(ctx context.Context, tb testing.TB, handoff strin
 	return &FakeProxy{client: client, key: priv, ID: sr.Session, Assignment: sr.Assignment}, resp.Status, resp.Body
 }
 
+// Records returns the sender of the records of the job proxy, with the key of its
+// session.
+func (p *FakeProxy) Records() *runnerproxysvc.SessionSender {
+	return runnerproxysvc.NewSessionSender(p.client, p.ID, p.key)
+}
+
 // UpstreamCredential asks the upstream credential path with the proof of the
 // proxy session key and returns the status and the body of the answer.
 func (p *FakeProxy) UpstreamCredential(ctx context.Context, tb testing.TB) (int, []byte) {
