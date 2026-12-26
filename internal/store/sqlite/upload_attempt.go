@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -27,7 +28,7 @@ func (s *Store) CreateUploadAttempt(ctx context.Context, fence namespace.Fence, 
 			CreatedAtMs: a.CreatedAtMs,
 		})
 		if err != nil {
-			return namespace.ErrUnavailable
+			return fmt.Errorf("insert plan upload attempt: %w", err)
 		}
 		if count != 1 {
 			return jobstore.ErrUploadTaken
@@ -53,7 +54,7 @@ func (s *Store) GetUploadAttempt(
 			return jobstore.ErrUploadMissing
 		}
 		if err != nil {
-			return namespace.ErrUnavailable
+			return fmt.Errorf("select plan upload attempt: %w", err)
 		}
 		result = jobstore.UploadAttempt{
 			Owner: jobstore.UploadOwner{
@@ -65,6 +66,8 @@ func (s *Store) GetUploadAttempt(
 			ApplyKey:    blob.Key(row.ApplyKey),
 			CreatedAtMs: row.CreatedAtMs,
 		}
+		// Defense in depth: the insert checks the keys too. This check does not
+		// rely on it, because another version or a manual change can write the row.
 		if !result.Valid() {
 			return jobstore.ErrInvalidUpload
 		}
@@ -84,6 +87,8 @@ func (s *Store) withUploadOwner(
 	owner jobstore.UploadOwner,
 	fn func(*db.Queries) error,
 ) error {
+	// Defense in depth: the query below compares the IDs too. This check does
+	// not rely on it and refuses a malformed ID before any statement.
 	if !owner.Valid() {
 		return jobstore.ErrInvalidUpload
 	}
@@ -99,7 +104,7 @@ func (s *Store) withUploadOwner(
 			return workspace.ErrNotFound
 		}
 		if err != nil {
-			return namespace.ErrUnavailable
+			return fmt.Errorf("select workspace of plan upload: %w", err)
 		}
 		return fn(q)
 	})

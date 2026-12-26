@@ -128,7 +128,7 @@ func CheckUploadAttempts(t *testing.T, f UploadFixture) {
 	f.write(t, right, attempt(b.Owner.NamespaceID, b.Owner.WorkspaceID, a.Owner.AttemptID), jobstore.ErrUploadTaken)
 	f.RunSQL(f.FailInsert)
 	c := attempt(a.Owner.NamespaceID, a.Owner.WorkspaceID, "upload-cccccccccccccccccccc")
-	f.write(t, left, c, namespace.ErrUnavailable)
+	f.write(t, left, c, jobstore.ErrUploadStore)
 	f.read(t, left, c.Owner, empty, jobstore.ErrUploadMissing)
 	f.read(t, left, a.Owner, a, nil)
 	f.read(t, right, b.Owner, b, nil)
@@ -147,7 +147,7 @@ func (f UploadFixture) denyBeforeLookup(t *testing.T, fence namespace.Fence, a, 
 	t.Helper()
 	f.RunSQL("ALTER TABLE plan_upload_attempts RENAME TO inaccessible_attempts")
 	var empty jobstore.UploadAttempt
-	f.read(t, fence, a.Owner, empty, namespace.ErrUnavailable)
+	f.read(t, fence, a.Owner, empty, jobstore.ErrUploadStore)
 	stale := fence
 	stale.FailoverVersion++
 	f.read(t, stale, a.Owner, empty, namespace.ErrFenced)

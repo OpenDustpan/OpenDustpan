@@ -1,11 +1,15 @@
 package jobstore
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"regexp"
 
+	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -17,6 +21,12 @@ var (
 	ErrUploadTaken = errors.New("plan upload attempt already reserved")
 	// ErrUploadMissing covers both absent and out-of-scope attempts.
 	ErrUploadMissing = errors.New("plan upload attempt not found")
+	// ErrUploadStore reports a statement that failed for another reason than a
+	// database that does not answer. It hides the text of the driver.
+	ErrUploadStore = errors.New("cannot use the plan upload attempt store")
+
+	// errUploadUnreachable wraps ErrUnavailable too, as the error of the store does.
+	errUploadUnreachable = fmt.Errorf("%w: %w", namespace.ErrUnavailable, namespace.ErrUnreachable)
 
 	uploadID = regexp.MustCompile("^upload-[a-z2-7]{20}$")
 )
@@ -51,18 +61,41 @@ func (a UploadAttempt) Valid() bool {
 		a.ApplyKey.String() == prefix+string(job.OutputPlanApply)
 }
 
-// UploadError keeps transaction and driver details out of reconciliation results.
+// UploadError returns an error that holds no driver text. It keeps each refusal
+// that a caller must tell apart: the fence, the scope, maintenance mode, a
+// binary below the minimum version, a canceled request and a database that does
+// not answer. Each other error becomes ErrUploadStore, so that a fault of the
+// store does not look like a database that is down.
 func UploadError(err error) error {
 	if err == nil {
 		return nil
 	}
+
 	for _, known := range []error{
 		namespace.ErrFenced, namespace.ErrNotFound, workspace.ErrNotFound,
 		ErrInvalidUpload, ErrUploadMissing, ErrUploadTaken,
+		maintenance.ErrInMaintenance, maintenance.ErrUnavailable,
 	} {
 		if errors.Is(err, known) {
 			return known
 		}
 	}
-	return namespace.ErrUnavailable
+
+	if minimum, ok := errors.AsType[*schema.MinimumError](err); ok {
+		return minimum
+	}
+
+	// ErrUnreachable comes before ErrUnavailable, because background work waits
+	// for a database that it cannot reach and counts each other failure.
+	if errors.Is(err, namespace.ErrUnreachable) {
+		return errUploadUnreachable
+	}
+
+	for _, known := range []error{namespace.ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+
+	return ErrUploadStore
 }
