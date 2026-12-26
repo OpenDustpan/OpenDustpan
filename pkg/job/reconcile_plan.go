@@ -43,6 +43,10 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 		err = CheckPlanDecision(j)
 	}
 
+	if err == nil {
+		err = checkPlanStart(j, run.r.cfg.Approvers)
+	}
+
 	switch {
 	case err == nil:
 		return j.State == StateQueued, nil

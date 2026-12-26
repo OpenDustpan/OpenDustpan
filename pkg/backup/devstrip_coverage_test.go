@@ -452,6 +452,14 @@ var devJobFieldDecisions = map[string]devDecision{
 	"Approval.Agent":  {strip: false, reason: "name of an agent, not of a person; an agent verdict never counts"},
 	"Approval.Auth":   {strip: false, reason: "kind of fresh authentication, not a subject"},
 	"Approval.AuthAt": {strip: false, reason: "time of a fresh authentication, not a subject"},
+	"PlanStart.Subject": {
+		strip:  false,
+		reason: "history text of who started the apply after a warn; the reconcile counts no start that CountsAsSignature refuses",
+	},
+	"PlanStart.PrincipalID": {
+		strip:  false,
+		reason: "ID of that person; the reconcile counts no start that CountsAsSignature refuses",
+	},
 	"TriggerRef.Saver": {
 		strip:  false,
 		reason: "subject of the last saver of the trigger at the start; history text, as triggers.last_saver_subject",

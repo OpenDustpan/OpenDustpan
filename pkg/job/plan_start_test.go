@@ -53,7 +53,7 @@ func warnRig(t *testing.T, ids *fakePrincipalIDs, mod func(*job.Job)) (*rig, *pl
 	store := &planStartStore{svcStore: nil, starts: nil, entries: nil, err: nil}
 	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
 		store.svcStore = r.store
-		cfg.Store, cfg.Principals = store, ids
+		cfg.Store, cfg.Principals, cfg.Approvers = store, ids, openPolicy()
 
 		for _, action := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
@@ -61,10 +61,7 @@ func warnRig(t *testing.T, ids *fakePrincipalIDs, mod func(*job.Job)) (*rig, *pl
 	})
 
 	r.seed(func(j *job.Job) {
-		j.State, j.Wait = job.StateQueued, job.WaitPlanGates
-		j.Phases[1].Decision = &job.PlanDecision{
-			Record: warnRecord, Result: gate.ResultWarn, Plan: j.Phases[0].Plan.Binding(), At: r.now, Start: nil,
-		}
+		waitAfterWarn(r, j)
 
 		if mod != nil {
 			mod(j)
@@ -72,6 +69,14 @@ func warnRig(t *testing.T, ids *fakePrincipalIDs, mod func(*job.Job)) (*rig, *pl
 	})
 
 	return r, store
+}
+
+// waitAfterWarn makes j a queued job whose stored plan got a warn.
+func waitAfterWarn(r *rig, j *job.Job) {
+	j.State, j.Wait = job.StateQueued, job.WaitPlanGates
+	j.Phases[1].Decision = &job.PlanDecision{
+		Record: warnRecord, Result: gate.ResultWarn, Plan: j.Phases[0].Plan.Binding(), At: r.now, Start: nil,
+	}
 }
 
 func personID() *fakePrincipalIDs { return &fakePrincipalIDs{id: "prn-carol", err: nil, asked: nil} }
@@ -187,6 +192,32 @@ func TestStartAfterWarnChecksTheActions(t *testing.T) {
 		_, err := r.svc.StartAfterWarn(t.Context(), actorOf("carol"), approveID, warnRecord)
 		if !errors.Is(err, want) || len(store.starts) != 0 {
 			t.Errorf("without %s: %v with %d starts, want %v", action, err, len(store.starts), want)
+		}
+	}
+}
+
+// TestStartAfterWarnDevSubject proves that a dev subject starts nothing on a
+// production installation, and that a server with no policy counts nobody.
+func TestStartAfterWarnDevSubject(t *testing.T) {
+	t.Parallel()
+
+	for name, policy := range map[string]*gate.ApproverPolicy{
+		"production": {Production: true, IsDev: func(s string) bool { return s == "carol" }}, "no policy": nil,
+	} {
+		store := &planStartStore{svcStore: nil, starts: nil, entries: nil, err: nil}
+		r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+			store.svcStore = r.store
+			cfg.Store, cfg.Principals, cfg.Approvers = store, personID(), policy
+
+			for _, action := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
+				r.authz.allow[string(action)+" "+r.unit.String()] = true
+			}
+		})
+		r.seed(func(j *job.Job) { waitAfterWarn(r, j) })
+
+		_, err := r.svc.StartAfterWarn(t.Context(), actorOf("carol"), approveID, warnRecord)
+		if !errors.Is(err, job.ErrPersonNeeded) || len(store.starts) != 0 {
+			t.Errorf("%s: StartAfterWarn = %v with %d starts, want ErrPersonNeeded", name, err, len(store.starts))
 		}
 	}
 }

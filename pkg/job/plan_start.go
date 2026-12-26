@@ -34,6 +34,23 @@ func (s *PlanStart) answers(d *PlanDecision) bool {
 	return s != nil && d.Result == gate.ResultWarn && s.Decision == d.Record && s.Subject != "" && !s.At.IsZero()
 }
 
+// checkPlanStart returns ErrPlanHeld when the start of a person lets the plan of
+// the current phase of j go on, and policy does not count that person: on a
+// production installation a dev subject starts nothing, as it approves nothing.
+//
+// Defense in depth: the service refuses such a start. This check stays so that a
+// start in a restored backup of a dev installation has no effect. It does not
+// rely on the service.
+func checkPlanStart(j *Job, policy gate.ApproverPolicy) error {
+	d := j.Phases[j.Current].Decision
+	if d == nil || d.Start == nil || policy.CountsAsSignature(d.Start.Subject) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: the person who started the apply after decision record %s does not count here",
+		ErrPlanHeld, d.Record)
+}
+
 // QueuedPlanStart checks that a person can start the apply of the queued job j
 // after the decision record. It returns ErrFinished for a job that ended,
 // ErrTransition for a job that does not wait for such a start, and
@@ -78,6 +95,12 @@ func (s *service) StartAfterWarn(ctx context.Context, a Actor, id ID, record gat
 
 	if !startsAsPerson(a) {
 		return Job{}, ErrPersonNeeded
+	}
+
+	// Defense in depth: the reconcile does not count such a start either. This
+	// check stays so that a start with no effect is refused, not recorded.
+	if !s.approvers.CountsAsSignature(a.Principal.Subject) {
+		return Job{}, fmt.Errorf("%w: this subject cannot start it", ErrPersonNeeded)
 	}
 
 	if err := QueuedPlanStart(&j, record); err != nil {

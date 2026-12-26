@@ -50,6 +50,7 @@ func planDecisionCases() []suiteCase {
 		{"a person starts the apply after a warn, and a new plan drops the start", testStartPlan},
 		{"the store refuses a start that does not answer the warn", testStartPlanInvalid},
 		{"a start after a warn of a unit that is gone", testStartPlanUnitGone},
+		{"a start by a dev subject starts nothing on a production installation", testStartPlanDevSubject},
 		{"the reconcile records the refusal when it cannot show the wait", testReconcileHoldFails},
 	}
 }
@@ -744,6 +745,49 @@ func testStartPlanInvalid(t *testing.T, h Harness) {
 
 	if err := x.store.DecidePlan(t.Context(), &fresh, d, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("decision with a start = %v, want ErrInvalid", err)
+	}
+}
+
+// testStartPlanDevSubject proves that the start of a restored backup of a dev
+// installation has no effect on production. The same start counts on a dev one.
+func testStartPlanDevSubject(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	start := warned(t, h, &x)
+
+	if err := x.store.StartPlan(t.Context(), &x.q, start, x.f.fence, x.e); err != nil {
+		t.Fatalf("StartPlan = %v", err)
+	}
+
+	for _, tc := range []struct {
+		policy gate.ApproverPolicy
+		state  job.State
+		wait   job.WaitReason
+	}{
+		{gate.ApproverPolicy{Production: true, IsDev: nil}, job.StateQueued, job.WaitPlanGates},
+		{
+			gate.ApproverPolicy{Production: true, IsDev: func(s string) bool { return s == start.Subject }},
+			job.StateQueued, job.WaitPlanGates,
+		},
+		{gate.ApproverPolicy{Production: false, IsDev: nil}, job.StateDispatched, job.WaitNone},
+	} {
+		cfg := reconcilerConfig(t, h, h.Jobs)
+		cfg.Approvers = tc.policy
+
+		r, err := job.NewReconciler(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = r.Reconcile(t.Context()); err != nil {
+			t.Fatalf("Reconcile = %v", err)
+		}
+
+		if got := jobOf(t, h, x.q.ID); got.State != tc.state || got.Wait != tc.wait {
+			t.Fatalf("production %v: job = %s, wait %q; want %s, wait %q",
+				tc.policy.Production, got.State, got.Wait, tc.state, tc.wait)
+		}
 	}
 }
 

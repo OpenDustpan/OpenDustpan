@@ -414,7 +414,7 @@ decision record.
 | Status | Code | Reason |
 | --- | --- | --- |
 | 403 | `access.denied` | The caller lacks the start action on the unit |
-| 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them |
+| 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them. A user of the development sign-in gets this code on a production installation too |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.wrong-state` | The job does not wait for a person after a `warn`, or it ended |
 | 409 | `job.plan-changed` | The job has another decision now: read the job again |
