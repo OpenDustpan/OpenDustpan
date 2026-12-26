@@ -68,10 +68,12 @@ type writeCounter struct {
 
 	mu     sync.Mutex
 	writes int
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 }
 
 func newWriteCounter() *writeCounter {
-	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0}
+	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0, onForce: nil}
 }
 
 func (c *writeCounter) LockForJobInCollection(
@@ -88,6 +90,12 @@ func (c *writeCounter) ForceUnlockLock(
 	record func() error, e audit.Entry,
 ) (workspace.Workspace, bool, error) {
 	c.bump()
+
+	if c.onForce != nil {
+		if err := c.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
 
 	return c.stubWorkspaces.ForceUnlockLock(ctx, id, expect, by, allow, record, e)
 }
