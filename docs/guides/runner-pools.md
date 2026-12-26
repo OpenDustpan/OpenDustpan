@@ -12,9 +12,12 @@ a join token. The server serves these routes only when the installation has a
 public URL. The [runner API reference](../reference/runner-api.md) has the
 fields and the limits.
 
-The examples use a token in `$TOKEN`, the host `dustpan.example.com` and the
-namespace `acme`. The token needs the actions `namespace:read-runners` and
-`namespace:manage-runners` on the namespace.
+The examples use a personal token in `$TOKEN`, the host `dustpan.example.com` and
+the namespace `acme`. The token needs these actions on the namespace:
+
+- `namespace:read`
+- `namespace:read-runners`
+- `namespace:manage-runners`
 
 ## Make a pool
 
@@ -78,7 +81,8 @@ curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runn
 
 The answer is `201`. The field `token` holds the secret, and the field `command`
 holds the command for the runner. The server shows the secret one time. A token
-is good for one join and lives 1 hour by default.
+is good for one join and lives 1 hour by default. Replace `<name>` in the
+command with the runner name. Give the token to the runner on standard input.
 
 To list the tokens of a pool, use `GET` on the same path. The list has no
 secret. To revoke a token that no runner used, send `POST` to
@@ -97,12 +101,23 @@ labels that the runner sent when it joined, for example `{"gpu":"a100"}`.
 
 ## Drain a runner
 
+Set `runner` to the `id` from the runner list. Drain and retire each return
+`204` on success.
+
 A draining runner claims no new work. It keeps the work that it has.
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/{runner}/drain \
+curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/drain" \
   -H "Authorization: Bearer $TOKEN"
 ```
+
+To retry a drain or a retirement, send the same `Idempotency-Key` header
+on the first request and the retry. Use a new random key for each change.
+For 24 hours, the same principal can repeat the same request on the same
+path and get the first success response with `Idempotent-Replayed: true`.
+The server checks access again. A different body with the same key gives
+422. A second request while the first one runs gives 409, and a key that is
+not valid gives 400. Without the header, each request runs separately.
 
 ## Retire a runner
 
@@ -110,7 +125,7 @@ A retired runner authenticates nothing. The retire ends the claims of the
 runner in the same transaction.
 
 ```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/{runner}/retire \
+curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/$runner/retire" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
