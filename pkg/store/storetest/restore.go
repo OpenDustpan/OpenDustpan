@@ -117,6 +117,10 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 			test: testRestoreStagingRefusesHostileTagValues,
 		},
 		{
+			name: "staging refuses a namespace name that no person could write",
+			test: testRestoreStagingRefusesHostileNamespaceNames,
+		},
+		{
 			name: "staging refuses a grant whose ID is not a grant ID",
 			test: testRestoreStagingRefusesGrantIDsThatAreNotGrantIDs,
 		},
