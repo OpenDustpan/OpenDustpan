@@ -394,8 +394,11 @@ func TestOpenLimits(t *testing.T) {
 			mids = append(mids, mid)
 		}
 
-		createOpenProfile(t, fx, "root",
-			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n")
+		// The save refuses 65 revisions, so the test writes the imports of the
+		// root to the store.
+		createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  x: 1\n")
+		storeOpenRevision(t, fx, "root",
+			"schemaVersion: 1\nimports: ["+strings.Join(mids, ", ")+"]\nvalues:\n  x: 1\n", mids...)
 
 		_, err := openRoot(t, fx)
 		if !errors.Is(err, profile.ErrLimit) || !strings.Contains(err.Error(), "64") {
@@ -550,88 +553,149 @@ func TestOpenExpressionsFailure(t *testing.T) {
 	}
 }
 
-func TestOpenNeverStore(t *testing.T) {
+// neverStoreDoc has one plain value, one never-store secret and a value that an
+// expression computes from it.
+const neverStoreDoc = "schemaVersion: 1\nvalues:\n  region: eu-west-1\n" +
+	"  token: { $secret: " + openSecret + ", $neverStore: true }\n" +
+	"  derived: ${values.token}\n"
+
+// TestOpenRefusesANeverStorePath opens a profile with never-store values, with and
+// without a list of paths. The error must name each asked path and no value.
+func TestOpenRefusesANeverStorePath(t *testing.T) {
 	t.Parallel()
 
-	doc := "schemaVersion: 1\nvalues:\n  region: eu-west-1\n" +
-		"  token: { $secret: " + openSecret + ", $neverStore: true }\n" +
-		"  derived: ${values.token}\n"
+	for name, tc := range map[string]struct {
+		paths    []string
+		consumer profile.OpenConsumer
+		want     string
+	}{
+		"no list, api":     {nil, profile.OpenConsumerAPI, `["derived" "token"]`},
+		"no list, console": {nil, profile.OpenConsumerConsole, `["derived" "token"]`},
+		"no list, pulumi":  {nil, profile.OpenConsumerPulumi, `["derived" "token"]`},
+		"asked":            {[]string{"region", "token"}, profile.OpenConsumerAPI, `["token"]`},
+		"computed":         {[]string{"derived"}, profile.OpenConsumerAPI, `["derived"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("asked never-store path is refused", func(t *testing.T) {
-		t.Parallel()
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", neverStoreDoc)
 
-		fx := newOpenFixture(t)
+			_, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName("root"), paths: tc.paths, consumer: tc.consumer, duration: 0,
+			})
+			if !errors.Is(err, profile.ErrNeverStore) {
+				t.Fatalf("open error = %v, want ErrNeverStore", err)
+			}
 
-		createOpenProfile(t, fx, "root", doc)
+			if text := err.Error(); !strings.Contains(text, "never-store paths "+tc.want+": list the paths") ||
+				strings.Contains(text, openSecret) {
+				t.Errorf("open error = %q, want the paths %s, the next step and no value", text, tc.want)
+			}
 
-		_, err := openAs(
-			t,
-			fx,
-			"admin",
-			openSpec{
-				ref:      profile.RefByName("root"),
-				paths:    []string{"token"},
-				consumer: profile.OpenConsumerAPI,
-				duration: 0,
-			},
-		)
-		if !errors.Is(err, profile.ErrNeverStore) {
-			t.Fatalf("open error = %v, want ErrNeverStore", err)
-		}
+			if n := len(fx.m.sessions); n != 0 {
+				t.Errorf("sessions = %d, want 0", n)
+			}
 
-		if !strings.Contains(err.Error(), "token") {
-			t.Errorf("open error = %v, want the path", err)
-		}
+			entries := accessEntries(fx, fx.ns)
+			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeFailure {
+				t.Errorf("access entries = %+v, want one with the outcome failure", entries)
+			}
+		})
+	}
+}
 
-		if n := len(fx.m.sessions); n != 0 {
-			t.Errorf("sessions = %d, want 0", n)
-		}
+// TestOpenWithoutTheNeverStorePaths lists the other paths.
+func TestOpenWithoutTheNeverStorePaths(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", neverStoreDoc)
+
+	opened, err := openAs(t, fx, "admin", openSpec{
+		ref: profile.RefByName("root"), paths: []string{"region"}, consumer: profile.OpenConsumerAPI, duration: 0,
 	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
 
-	t.Run("computed never-store is refused", func(t *testing.T) {
-		t.Parallel()
+	data, err := fx.svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
 
-		fx := newOpenFixture(t)
+	if len(data.Values) != 1 || data.Values["region"] != "eu-west-1" {
+		t.Errorf("values = %v, want only region", data.Values)
+	}
+}
 
-		createOpenProfile(t, fx, "root", doc)
+// TestOpenRefusesANullFromANeverStoreValue computes a null from a never-store value
+// in an import. The caller must not learn that the result is null.
+func TestOpenRefusesANullFromANeverStoreValue(t *testing.T) {
+	t.Parallel()
 
-		_, err := openAs(
-			t,
-			fx,
-			"admin",
-			openSpec{
-				ref:      profile.RefByName("root"),
-				paths:    []string{"derived"},
-				consumer: profile.OpenConsumerAPI,
-				duration: 0,
-			},
-		)
-		if !errors.Is(err, profile.ErrNeverStore) {
-			t.Fatalf("open error = %v, want ErrNeverStore", err)
-		}
-	})
+	for name, paths := range map[string][]string{"no list": nil, "asked": {"e"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("left out never-store succeeds without it", func(t *testing.T) {
-		t.Parallel()
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n"+
+				"  token: { $secret: "+openSecret+", $neverStore: true }\n"+
+				"  e: '${values.token == \"zzz\" ? 1 : nil}'\n")
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\nvalues:\n  token: plain\n")
 
-		fx := newOpenFixture(t)
+			_, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName("root"), paths: paths, consumer: profile.OpenConsumerAPI, duration: 0,
+			})
+			if !errors.Is(err, profile.ErrNeverStore) || !strings.Contains(err.Error(), `["e"]`) {
+				t.Errorf("open error = %v, want ErrNeverStore that names only e", err)
+			}
+		})
+	}
+}
 
-		createOpenProfile(t, fx, "root", doc)
+// TestOpenOfARemovedNeverStoreValue removes a never-store value of an import with a
+// null in the document. The profile does not have the value, so the open succeeds.
+func TestOpenOfARemovedNeverStoreValue(t *testing.T) {
+	t.Parallel()
 
-		_, data := openRef(t, fx)
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "base",
+		"schemaVersion: 1\nvalues:\n  region: eu-west-1\n  token: { $secret: "+openSecret+", $neverStore: true }\n")
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\nvalues:\n  token: null\n")
 
-		if _, ok := data.Values["token"]; ok {
-			t.Error("session holds the never-store value")
-		}
+	_, data := openRef(t, fx)
+	if len(data.Values) != 1 || data.Values["region"] != "eu-west-1" {
+		t.Errorf("values = %v, want only region", data.Values)
+	}
+}
 
-		if _, ok := data.Values["derived"]; ok {
-			t.Error("session holds the computed never-store value")
-		}
+// TestOpenLimitsTheNamesOfNeverStorePaths opens a profile with thousands of
+// never-store values. The error names the first ones and counts the rest.
+func TestOpenLimitsTheNamesOfNeverStorePaths(t *testing.T) {
+	t.Parallel()
 
-		if data.Values["region"] != "eu-west-1" {
-			t.Errorf("values[region] = %v", data.Values["region"])
-		}
-	})
+	const values = 2000
+
+	var doc strings.Builder
+
+	doc.WriteString("schemaVersion: 1\nvalues:\n")
+
+	for n := range values {
+		fmt.Fprintf(&doc, "  k%04d: { $secret: x, $neverStore: true }\n", n)
+	}
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", doc.String())
+
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, profile.ErrNeverStore) {
+		t.Fatalf("open error = %v, want ErrNeverStore", err)
+	}
+
+	if text := err.Error(); !strings.Contains(text, `"k0019"] and 1980 more`) || strings.Contains(text, "k0020") {
+		t.Errorf("open error = %q, want 20 names and the count of the rest", text)
+	}
 }
 
 func TestOpenRefusalsProviderBlock(t *testing.T) {

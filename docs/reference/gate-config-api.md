@@ -370,8 +370,9 @@ the stacks and workspaces in its scope. When a lock is held, the save answers
 409 with the code `gate.held-locks` and stores nothing. The field `heldLocks` of
 the answer lists each lock: the unit (`unitID`, `tool`, `namespace`, `name`),
 the `holder` and the time `since`. Repeat the save with `"acceptHeldLocks": true`
-to save the gate. The audit entry of the save names each held lock. A manual
-lock does not count: it does not pass the gates.
+to save the gate. The audit entry of the save names each held lock. One
+save accepts at most 1000 held locks. With more, the save answers 422 with the
+code `gate.limit` and stores nothing. A manual lock does not count: it does not pass the gates.
 
 ```json
 {
@@ -396,6 +397,12 @@ no lock.
 An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
 an action that the server does not know also fails with 422.
+
+A policy can name one stack or workspace as the resource, for example
+`OpenDustpan::Object::"pulumi:acme/web/prod"`. The server compares the current
+name, also for a job that started before a rename. After a rename, the policy does
+not follow the stack to its new name. To keep a limit on a stack after a rename,
+save it at the scope of the stack.
 
 ## Audit entries
 
