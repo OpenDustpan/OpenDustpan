@@ -203,7 +203,7 @@ func TestFollowsRetryChecksAgain(t *testing.T) {
 // a failure that can hold text of the database, that only the log has the text, and that a refusal of the server keeps
 // its type.
 //
-// Guard under test: codeRefusal.
+// Guard under test: followsError.
 func TestFollowsHidesTheTextOfAFailure(t *testing.T) {
 	t.Parallel()
 

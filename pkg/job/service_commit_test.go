@@ -72,7 +72,7 @@ func (p *codePorts) JobOfKey(_ context.Context, _ namespace.Name, key string) (j
 
 	j, ok := p.keys[key]
 
-	return j, ok, nil
+	return j, ok, p.keyErr
 }
 
 func (p *codePorts) CreateWithSource(

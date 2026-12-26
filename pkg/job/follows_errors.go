@@ -1,0 +1,111 @@
+package job
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+)
+
+// followsClasses are the refusals that the caller of an automatic start can tell
+// apart from an outage: the server answered, and the answer is no. The first match
+// decides.
+func followsClasses() []error {
+	return []error{
+		ErrKeyConflict, ErrUnsupported, ErrFrozen, ErrFreezeDamaged, ErrTooManyFreezes, ErrLocked, ErrPolicyDenied,
+		ErrGateEnforced, ErrAgentDenied, ErrLimit, ErrUnitBusy, ErrUnitGone, ErrInvalid,
+	}
+}
+
+// followsError returns the error of a start for its caller. A start that a caller
+// made keeps err. An automatic start gets a new error with the class of err and a
+// text that the server makes, because err can hold text of a driver, of a policy or
+// of a Git host. Only the log gets that text. Each error of startPlan goes through
+// this function, so a new step of a start cannot skip it.
+//
+// The result keeps the action and the unit of a *StartRefusalError, and the mark of a
+// *DenialRecordedError, so that the caller writes exactly one denial entry.
+func (s *service) followsError(ctx context.Context, f *followsAdmission, err error) error {
+	if f == nil || err == nil {
+		return err
+	}
+
+	out := s.followsClass(ctx, f, err)
+
+	if e, ok := errors.AsType[*StartRefusalError](err); ok {
+		out = &StartRefusalError{Action: e.Action, Object: e.Object, Err: out}
+	}
+
+	if _, ok := errors.AsType[*DenialRecordedError](err); ok {
+		out = &DenialRecordedError{Err: out}
+	}
+
+	return out
+}
+
+// followsClass returns the class of err with a fixed text, and logs err when the
+// result has less than err has. An error with no class is an outage.
+func (s *service) followsClass(ctx context.Context, f *followsAdmission, err error) error {
+	switch {
+	case errors.Is(err, identity.ErrDenied), errors.Is(err, context.Canceled):
+		return s.followsRefusal(ctx, f, err)
+	case errors.Is(err, errFollowsUnavailable):
+		// The check that failed logged its cause.
+		return errFollowsUnavailable
+	}
+
+	if e := followsDetail(err); e != nil {
+		return e
+	}
+
+	if !errors.Is(err, ErrCheckUnavailable) {
+		for _, class := range followsClasses() {
+			if errors.Is(err, class) {
+				s.log.WarnContext(ctx, "refuse an automatic start", slog.String("trigger", f.Expected.Trigger.ID),
+					slog.String("error", err.Error()))
+
+				return class
+			}
+		}
+	}
+
+	s.log.ErrorContext(ctx, "start a job for a trigger", slog.String("trigger", f.Expected.Trigger.ID),
+		slog.String("error", err.Error()))
+
+	return errFollowsUnavailable
+}
+
+// followsDetail returns the part of err that has only fields of the server, for
+// example the wait of a limit or the ID of a freeze, and nil when err has none.
+func followsDetail(err error) error {
+	if e, ok := errors.AsType[*RefNotFoundError](err); ok {
+		return e
+	}
+
+	if e, ok := errors.AsType[*SourceUnavailableError](err); ok {
+		return e
+	}
+
+	if e, ok := errors.AsType[*SourceLimitError](err); ok {
+		return e
+	}
+
+	if e, ok := errors.AsType[*FrozenError](err); ok {
+		return e
+	}
+
+	if e, ok := errors.AsType[*BusyError](err); ok {
+		return e
+	}
+
+	if e, ok := errors.AsType[*GateError](err); ok {
+		return e
+	}
+
+	if e, ok := errors.AsType[gateReadError](err); ok {
+		return e
+	}
+
+	return nil
+}

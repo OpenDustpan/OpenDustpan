@@ -56,6 +56,10 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 - **WHEN** a client sends a start again with the same `Idempotency-Key`, and the caller does not hold each permission of the first job
 - **THEN** the answer is a refusal with no job, and an automatic start of a trigger that is off gets no job either
 
+#### Scenario: A failure in an automatic start
+- **WHEN** the store, the planner, the policy or the Git host fails during an automatic start
+- **THEN** the caller gets the class of the refusal, or an outage, with a fixed text, and only the log has the text of the failure
+
 #### Scenario: A permission that goes away during the start
 - **WHEN** a caller loses the permission for the start while the Git host answers
 - **THEN** the start makes no job, for a direct start, a fired trigger, a drift check and an agent

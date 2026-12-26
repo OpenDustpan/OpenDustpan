@@ -57,7 +57,7 @@ type codedStart struct {
 func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c *codedStart) (Job, bool, error) {
 	code, err := s.fixCommit(ctx, a, c)
 	if err != nil {
-		return Job{}, false, s.codeRefusal(ctx, origin.follows, err)
+		return Job{}, false, err
 	}
 
 	if code.replayed {

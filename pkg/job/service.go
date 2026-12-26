@@ -581,7 +581,7 @@ func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f
 	}
 	j, created, err := s.startPlan(ctx, a, &req, kind, f)
 	if err != nil {
-		return Job{}, false, err
+		return Job{}, false, s.followsError(ctx, f, err)
 	}
 	if f != nil && !created && !f.matches(&j) {
 		return Job{}, false, ErrKeyConflict
