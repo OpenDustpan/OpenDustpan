@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -53,5 +54,9 @@ var ErrBody = errBody
 // AuditReason returns the audit reason of err for a refused start, and false
 // for an error that writes no entry.
 func AuditReason(err error) (string, bool) {
-	return refusalReason(err)
+	var unit identity.Object
+
+	denial, ok := refusal.Start(err, identity.ActionUnitRunPlan, unit, "")
+
+	return denial.Reason, ok
 }

@@ -181,6 +181,9 @@ type settings struct {
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// sourceLimit is the one limit of the starts that asked the Git host and made
+	// no job. Every job service of the server gets it.
+	sourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
 	// giveBackCounter counts the claim give-backs on read errors of the
 	// built-in claimer. It is the one of the server, so the flush at shutdown
 	// writes the counts that no entry carries yet.
@@ -878,6 +881,7 @@ type services struct {
 func defaultSettings() *settings {
 	return &settings{
 		denialLimiter:           defaultDenialLimiter(),
+		sourceLimit:             job.NewSourceLimit(),
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		breakGlassLimitLimiter:  defaultDenialLimiter(),

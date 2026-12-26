@@ -89,8 +89,9 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
-		RefProtected: nil,
-		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		SourceLimit: cfg.sourceLimit, RefProtected: nil,
+		ResolveCommit: nil, SourceFilter: nil,
+		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
 		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
@@ -100,6 +101,8 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	setJobRefProtected(&svcCfg, cfg)
+
+	setJobSource(&svcCfg, svc, cfg)
 
 	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
 		return nil, err

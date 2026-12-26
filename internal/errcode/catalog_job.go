@@ -47,11 +47,20 @@ const (
 	JobPlanStale = "job.plan-stale"
 	// JobPolicyDenied means that the policy refuses the job.
 	JobPolicyDenied = "job.policy-denied"
+	// JobRefNotFound means that the connection to the Git host does not find the
+	// ref of the code location.
+	JobRefNotFound = "job.ref-not-found"
 	// JobSelfApproval means that the person who started the job cannot approve it.
 	JobSelfApproval = "job.self-approval"
 	// JobSourceFilterUnavailable means that the source filter of the namespace
 	// cannot be read, so the server refuses the start.
 	JobSourceFilterUnavailable = "job.source-filter-unavailable"
+	// JobSourceLimit means that too many starts of the caller or of the namespace
+	// asked the Git host and made no job. The header Retry-After has the wait.
+	JobSourceLimit = "job.source-limit"
+	// JobSourceUnavailable means that the server could not get the commit of the
+	// ref or record the fetch of the code. A later start can pass.
+	JobSourceUnavailable = "job.source-unavailable"
 	// JobUnsupported means that the server cannot run this kind of job.
 	JobUnsupported = "job.unsupported"
 	// JobWrongState means that the state of the job does not allow the request.
@@ -81,11 +90,14 @@ func jobSpecs() []Spec {
 		{JobPlanChanged, "the plan of the approval is not the stored plan"},
 		{JobPlanStale, "the stored plan is too old, or was redacted"},
 		{JobPolicyDenied, "the policy refuses the job"},
+		{JobRefNotFound, "the connection to the Git host does not find the ref of the code location"},
 		{JobSelfApproval, "the person who started the job cannot approve it"},
 		{
 			JobSourceFilterUnavailable,
 			"the source filter of the namespace cannot be read, so the server refuses the start",
 		},
+		{JobSourceLimit, "too many starts asked the Git host and made no job"},
+		{JobSourceUnavailable, "the server could not get the commit of the ref or start the fetch of the code"},
 		{JobUnsupported, "the server cannot run this kind of job"},
 		{JobWrongState, "the state of the job does not allow the request"},
 	}

@@ -76,6 +76,8 @@ type specBody struct {
 	// job whose request gave every value, and both decode to no list.
 	Defaulted    []string `json:"defaulted,omitempty"`
 	RefProtected bool     `json:"refProtected,omitempty"`
+	// RevisionSource is absent from a body of a job with no commit.
+	RevisionSource string `json:"revisionSource,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 }
@@ -286,6 +288,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
 		RefProtected:   s.RefProtected,
+		RevisionSource: string(s.RevisionSource()),
 		RequiredLabels: s.RequiredLabels(),
 	}
 
@@ -335,6 +338,14 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 	out, err = out.WithRequiredLabels(b.RequiredLabels)
 	if err != nil {
 		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
+	}
+
+	// Defense in depth: the service sets the source of the commit. This check
+	// stays so that a row that a restore or another version wrote cannot give a
+	// source to a commit that is not a full commit ID.
+	out, err = out.WithRevisionSource(job.RevisionSource(b.RevisionSource))
+	if err != nil {
+		return job.Spec{}, fmt.Errorf("%w: the source of the commit", errBodyValue)
 	}
 
 	for i := range b.Steps {

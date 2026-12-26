@@ -26,7 +26,47 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 
 #### Scenario: A ref that does not exist
 - **WHEN** a developer starts a job on a ref that the repository does not have
-- **THEN** the answer is 422 `job.ref-not-found`, it names the ref and the repository, and no job exists
+- **THEN** the answer is 422 `job.ref-not-found`, it names the ref and the repository, no job exists, and one denied audit entry has the refusal and no text of the request
+
+#### Scenario: A Git host that does not answer
+- **WHEN** a developer starts a job and the Git host does not give the commit
+- **THEN** the answer is 503 `job.source-unavailable` with `Retry-After`, no job exists, and one denied audit entry has the refusal
+
+#### Scenario: A ref that is not a branch or a tag
+- **WHEN** a developer starts a job on the ref `pull/7/head`
+- **THEN** the answer is 422 `job.ref-not-found`, also when the Git host has a commit for it
+
+#### Scenario: Too many starts with no job
+- **WHEN** 10 starts of one caller in one minute asked the Git host and made no job, and the caller starts another one
+- **THEN** the answer is 429 `job.source-limit` with `Retry-After`, the server does not ask the Git host, one denied audit entry has the limit and the later refusals are counted, and a start of another caller in another namespace makes its job
+
+#### Scenario: One limit for each way to start
+- **WHEN** 10 starts of one caller through the jobs API asked the Git host and made no job, and the caller fires a trigger
+- **THEN** the answer is 429 `job.source-limit`, also for the other order and for the 30 starts of a namespace
+
+#### Scenario: Retries at the same time
+- **WHEN** some starts with one `Idempotency-Key` ask the Git host at the same time
+- **THEN** they give one job, and each start but the one that made the job counts as a start with no job
+
+#### Scenario: A retry after the branch moved
+- **WHEN** a client sends a start again with the same `Idempotency-Key` after a push to the branch
+- **THEN** the answer is the first job with its commit, and no second fetch exists
+
+#### Scenario: A commit in the request
+- **WHEN** a request names a commit and a protected branch
+- **THEN** the job has that commit with the source `request`, `refProtected` is false, and a commit that the Git host does not find gives 422 `job.ref-not-found`
+
+#### Scenario: A commit that the server chose
+- **WHEN** the planner of the server sets the commit of a job, and the branch has another head
+- **THEN** the job keeps the commit of the planner with the source `server`
+
+#### Scenario: A commit that the server cannot get
+- **WHEN** a request for a runner job names a commit and no connection
+- **THEN** the answer is 422 `job.unsupported`, and no job exists
+
+#### Scenario: A push after the start
+- **WHEN** a developer starts a plan on a branch, and a push moves the branch before a runner claims the job
+- **THEN** the plan reads the code of the commit of the start, in the directory of the code location
 
 #### Scenario: A start that rolls back
 - **WHEN** the start of a job fails in its transaction

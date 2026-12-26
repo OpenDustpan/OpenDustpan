@@ -31,6 +31,9 @@ var (
 // svcStore is a job.Store that keeps what Create and Apply get. It fails the
 // first creates with the errors in createErrs, in order.
 type svcStore struct {
+	// StartStore is nil: codePorts has CreateWithSource, and svcStore has JobOfKey.
+	job.StartStore
+
 	mu      sync.Mutex
 	creates []createCall
 	applies []job.Change
@@ -129,6 +132,7 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
+		StartStore:       nil,
 		damaged:          nil,
 		damagedCancels:   nil,
 		getDamagedErr:    nil,
@@ -592,14 +596,16 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		SourceLimit:   job.NewSourceLimit(),
+		RefProtected:  r.refProtected,
+		ResolveCommit: nil, SourceFilter: nil,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1228,14 +1234,16 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		RefProtected: r.refProtected,
-		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:      r.decider,
-		Authorizer:   r.authz,
-		Gates:        r.gates,
-		Fences:       svcFences{err: nil},
-		Denials:      r.denials,
-		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
+		SourceLimit:   job.NewSourceLimit(),
+		RefProtected:  r.refProtected,
+		ResolveCommit: nil, SourceFilter: nil,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1949,22 +1957,24 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
-			Decider:      r.decider,
-			Authorizer:   r.authz,
-			Gates:        r.gates,
-			Fences:       svcFences{err: nil},
-			Denials:      r.denials,
-			Freezes:      nil,
-			Switches:     nil,
-			RefProtected: r.refProtected,
-			Now:          nil,
-			NewID:        nil,
-			Log:          slog.New(slog.DiscardHandler),
-			Approvers:    nil,
-			MaxPlanAge:   0,
-			Groups:       nil,
-			Principals:   nil,
-			Owners:       nil, GroupNames: nil,
+			Decider:       r.decider,
+			Authorizer:    r.authz,
+			Gates:         r.gates,
+			Fences:        svcFences{err: nil},
+			Denials:       r.denials,
+			Freezes:       nil,
+			Switches:      nil,
+			SourceLimit:   job.NewSourceLimit(),
+			RefProtected:  r.refProtected,
+			ResolveCommit: nil, SourceFilter: nil,
+			Now:        nil,
+			NewID:      nil,
+			Log:        slog.New(slog.DiscardHandler),
+			Approvers:  nil,
+			MaxPlanAge: 0,
+			Groups:     nil,
+			Principals: nil,
+			Owners:     nil, GroupNames: nil,
 			Artifacts:  nil,
 			FreshGuard: freshstep.Guard{},
 		}
@@ -1982,6 +1992,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		{name: "no gates", mutate: func(c *job.ServiceConfig) { c.Gates = nil }},
 		{name: "no fences", mutate: func(c *job.ServiceConfig) { c.Fences = nil }},
 		{name: "no denial auditor", mutate: func(c *job.ServiceConfig) { c.Denials = nil }},
+		{name: "no source limit", mutate: func(c *job.ServiceConfig) { c.SourceLimit = nil }},
 		{name: "no logger", mutate: func(c *job.ServiceConfig) { c.Log = nil }},
 		{name: "no executor", mutate: func(c *job.ServiceConfig) { c.Executors = nil }},
 		{name: "a nil executor", mutate: func(c *job.ServiceConfig) { c.Executors = []job.Executor{nil} }},

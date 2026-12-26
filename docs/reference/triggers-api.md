@@ -81,8 +81,17 @@ or another kind fails with 400 and the code `trigger.invalid`.
 
 The optional body has `reason` (at most 200 characters) and `location`
 (`repository`, `ref`, and optionally `connection`, `directory` and `revision`).
+With a `connection`, the server
+[fixes the commit](jobs-api.md#the-commit-of-a-job) at the start of the job.
 The answer is `{"job": {"id": "job-..."}}` and a `Location` header with the path
 of the job.
+
+The server writes a denied audit entry for each fire that a permission, a
+policy, a gate, a freeze, a limit or a missing runner pool refuses. It writes one also for a
+ref that does not exist, for a Git host that does not give the commit and for a
+`repository` that is not valid, such as a URL with credentials. The entry has the
+same reason as the entry of a refused [job start](jobs-api.md), and never the
+repository. Repeated refusals can share one entry.
 
 ## Errors
 
@@ -117,5 +126,9 @@ last unit of a loop are the same unit.
 | 409 | `runner.pool-required` | The namespace needs a runner pool with the purpose `jobs` to save or fire any trigger. For a schedule save, `errorArgs` gives `purpose=jobs` and `feature=schedule-triggers`. Other saves and manual fires give `purpose=jobs` and `feature=run-triggers`. The server saves no change. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409, 422, 429 | `job.frozen`, `job.unsupported`, `job.limit` | The refusal of the job service |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | The refusal of the job service |
+| 422 | `job.ref-not-found` | The connection of the location does not find the ref, the commit or the repository. The server makes no job. |
+| 503 | `job.source-unavailable` | The Git host did not give the commit of the location. The server makes no job. Start it again after the time in the header `Retry-After`. |
+| 503 | `job.source-filter-unavailable` | The server cannot read the source filter of the namespace. The server makes no job. Start it again later. |
+| 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](jobs-api.md#limit-of-the-starts-that-make-no-job). Start it again after the time in the header `Retry-After`. |
 
 An error text never holds the text of an internal failure.

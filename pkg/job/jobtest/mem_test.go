@@ -399,6 +399,27 @@ func (m *memDB) AuditEntries(_ context.Context, ns namespace.Name) ([]audit.Entr
 	return slices.Clone(m.audit[ns]), nil
 }
 
+// CreateWithSource stores the job alone: the fake has no source snapshots.
+func (m *memDB) CreateWithSource(ctx context.Context, w *job.SourceWrite) (job.Job, bool, error) {
+	loc := w.Job.Spec.Location
+	if loc.Connection == "" || loc.Repository == "" || len(loc.Revision) != 40 {
+		return job.Job{}, false, job.ErrInvalid
+	}
+
+	return m.Create(ctx, *w.Job, w.Dispatch, w.Fence, w.Entries)
+}
+
+// sameSpec compares two specs with no commit when the server got both from the
+// ref.
+func sameSpec(a, b *job.Spec) bool {
+	x := *a
+	if a.RevisionSource().Resolved() && b.RevisionSource().Resolved() {
+		x.Location.Revision = b.Location.Revision
+	}
+
+	return reflect.DeepEqual(&x, b)
+}
+
 // Create implements job.Store.
 //
 //nolint:gocritic // hugeParam: the signature of job.Store takes the job by value.
@@ -463,7 +484,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 
 // sameStart reports whether b can be a retry of the start of a.
 func sameStart(a, b *job.Job) bool {
-	return job.SameEditStart(a, b) || reflect.DeepEqual(a.Spec, b.Spec) && a.RequestHash == b.RequestHash
+	return job.SameEditStart(a, b) || sameSpec(&a.Spec, &b.Spec) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the

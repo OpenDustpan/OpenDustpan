@@ -148,7 +148,7 @@ func (p *followsPlan) Plan(_ context.Context, unit identity.Object, req *job.Sta
 		Repository: "acme/infra",
 		Ref:        "main",
 		Directory:  "network",
-		Revision:   "abc1234",
+		Revision:   "0123456789abcdef0123456789abcdef01234567",
 	}
 	var step job.Step
 	step.Name, step.Role, step.Phase, step.Args = "plan", job.RoleTool, job.PhasePlan, []string{"tofu", "plan"}
@@ -177,6 +177,7 @@ func (p *followsPlan) wire(t *testing.T, e *env, auth identity.Authorizer, mode 
 	cfg.Store, cfg.Units, cfg.Planner, cfg.Decider = e.store.jobs, p, p, decider
 	cfg.Executors, cfg.Authorizer, cfg.Gates = []job.Executor{executor}, auth, jobtest.NoGates{}
 	cfg.Fences, cfg.Denials, cfg.Principals = p, p.records, dustpan.NewJobApprovalReaders(p.records).Principals
+	cfg.SourceLimit = job.NewSourceLimit()
 	cfg.Now, cfg.Log = followsNow, slog.New(slog.DiscardHandler)
 	jobs, err := job.NewService(cfg)
 	if err != nil {

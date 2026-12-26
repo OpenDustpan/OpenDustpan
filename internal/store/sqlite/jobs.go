@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -608,6 +610,13 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 		t.starts = append(t.starts, req.Kind)
 	}
 	return string(op.ID), nil
+}
+
+// BeginSource implements jobstore.Tx.
+func (t *jobTx) BeginSource(
+	ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence,
+) (source.Snapshot, bool, error) {
+	return snapshotstore.Begin(ctx, sourceSnapshotTx{q: t.q}, r, string(id), fence)
 }
 
 // RestartOperation implements jobstore.Tx.

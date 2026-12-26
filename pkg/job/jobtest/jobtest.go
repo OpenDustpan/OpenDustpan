@@ -293,7 +293,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
 	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(), inventoryCases(), cancelCases(),
+		missingNamespaceCases(), inventoryCases(), cancelCases(), sourceCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)
@@ -405,6 +405,9 @@ type suiteCase struct {
 // mainRef is the ref of the code location that the cases share.
 const mainRef = "main"
 
+// fixtureCommit is the full ID of the commit of a job.
+const fixtureCommit = "0123456789abcdef0123456789abcdef01234567"
+
 // fixture is a namespace with one OpenTofu unit.
 type fixture struct {
 	fence namespace.Fence
@@ -479,7 +482,8 @@ func spec(unit identity.Object, op job.Operation) job.Spec {
 		Purpose:   "",
 		Executor:  job.ExecutorRunner,
 		Location: job.Location{
-			Connection: "github", Repository: "acme/infra", Ref: mainRef, Directory: "network", Revision: "abc123",
+			Connection: "github", Repository: "acme/infra", Ref: mainRef, Directory: "network",
+			Revision: fixtureCommit,
 		},
 		LocationSource: job.LocationSourceRequest,
 		Steps: []job.Step{{

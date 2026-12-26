@@ -1118,6 +1118,7 @@ const pkg/job.EventReplan pkg/job.Event = "replan"
 const pkg/job.EventStateObserved pkg/job.Event = "state-observed"
 const pkg/job.ExecutorRunner pkg/job.ExecutorKind = "runner"
 const pkg/job.ExecutorWriteBack pkg/job.ExecutorKind = "write-back"
+const pkg/job.FailedSourceStartWindow time.Duration = 60000000000
 const pkg/job.GateApproval pkg/job.GateType = "approval"
 const pkg/job.GateConfirmation pkg/job.GateType = "confirmation"
 const pkg/job.GateOpen pkg/job.GateStatus = "open"
@@ -1152,6 +1153,8 @@ const pkg/job.MaxEditKeys untyped int = 256
 const pkg/job.MaxEdits untyped int = 64
 const pkg/job.MaxEnv untyped int = 128
 const pkg/job.MaxExitCode untyped int = 255
+const pkg/job.MaxFailedSourceStartsPerNamespace untyped int = 30
+const pkg/job.MaxFailedSourceStartsPerPrincipal untyped int = 10
 const pkg/job.MaxFreezePage untyped int = 500
 const pkg/job.MaxIdempotencyKey untyped int = 255
 const pkg/job.MaxLabelKeyLength untyped int = 63
@@ -1203,6 +1206,11 @@ const pkg/job.ReleaseSandboxStartFailed pkg/job.ReleaseReason = "sandbox-start-f
 const pkg/job.ReleaseStepUserRefused pkg/job.ReleaseReason = "step-user-refused"
 const pkg/job.ReleaseWorkRefused pkg/job.ReleaseReason = "work-refused"
 const pkg/job.ReservedEnvPrefix untyped string = "DUSTPAN_"
+const pkg/job.RevisionBranch pkg/job.RevisionSource = "branch"
+const pkg/job.RevisionNone pkg/job.RevisionSource = ""
+const pkg/job.RevisionRef pkg/job.RevisionSource = "ref"
+const pkg/job.RevisionRequest pkg/job.RevisionSource = "request"
+const pkg/job.RevisionServer pkg/job.RevisionSource = "server"
 const pkg/job.RoleHook pkg/job.StepRole = "hook"
 const pkg/job.RoleTool pkg/job.StepRole = "tool"
 const pkg/job.SourceAPI pkg/job.SourceKind = "api"
@@ -3017,13 +3025,21 @@ func (*pkg/job.OperationEnd).Validate() error
 func (*pkg/job.PlanRef).Binding() pkg/job.PlanBinding
 func (*pkg/job.PlanRef).Part(k pkg/job.OutputKind) *pkg/job.PlanPart
 func (*pkg/job.Reconciler).Reconcile(ctx context.Context) (pkg/job.ReconcileResult, error)
+func (*pkg/job.RefNotFoundError).Error() string
+func (*pkg/job.RefNotFoundError).Unwrap() error
 func (*pkg/job.SourceFilterError).Error() string
 func (*pkg/job.SourceFilterError).Text() string
 func (*pkg/job.SourceFilterError).Unwrap() []error
+func (*pkg/job.SourceLimitError).Error() string
+func (*pkg/job.SourceLimitError).Unwrap() error
+func (*pkg/job.SourceUnavailableError).Error() string
+func (*pkg/job.SourceUnavailableError).Unwrap() error
 func (*pkg/job.Spec).Changes() bool
 func (*pkg/job.Spec).MissingLabels(runners []map[string]string) map[string]string
 func (*pkg/job.Spec).RequiredLabels() map[string]string
+func (*pkg/job.Spec).RevisionSource() pkg/job.RevisionSource
 func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec, error)
+func (*pkg/job.Spec).WithRevisionSource(r pkg/job.RevisionSource) (pkg/job.Spec, error)
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
@@ -3968,6 +3984,8 @@ func (pkg/job.PhaseKind).Changes() bool
 func (pkg/job.Purpose).Valid() bool
 func (pkg/job.ReleaseReason).Counts() bool
 func (pkg/job.ReleaseReason).Valid() bool
+func (pkg/job.RevisionSource).Resolved() bool
+func (pkg/job.RevisionSource).Valid() bool
 func (pkg/job.SourceKind).Valid() bool
 func (pkg/job.State).HoldsUnit() bool
 func (pkg/job.State).Terminal() bool
@@ -4970,6 +4988,7 @@ func pkg/job.NewFreshGuard(p pkg/freshstep.Policy) (pkg/freshstep.Guard, error)
 func pkg/job.NewReconciler(cfg pkg/job.ReconcilerConfig) (*pkg/job.Reconciler, error)
 func pkg/job.NewRecorder(cfg pkg/job.RecorderConfig) (*pkg/job.DurableRecorder, error)
 func pkg/job.NewService(cfg pkg/job.ServiceConfig) (pkg/job.Starter, error)
+func pkg/job.NewSourceLimit() func(principal string, ns pkg/namespace.Name, now time.Time) (giveBack func(), err error)
 func pkg/job.Next(from pkg/job.State, ev pkg/job.Event) (pkg/job.State, error)
 func pkg/job.ParseArtifactKey(id pkg/job.ID, rel string) (pkg/job.ArtifactKey, error)
 func pkg/job.ParseCleanupMode(s string) (pkg/job.CleanupMode, error)
@@ -6421,7 +6440,7 @@ type pkg/forge.Events interface{ParseEvent(ctx context.Context, r pkg/forge.Even
 type pkg/forge.File struct{Path string; Content []byte; BlobID string}
 type pkg/forge.FileChange struct{Path string; Content []byte; Delete bool}
 type pkg/forge.FileStatus string
-type pkg/forge.Files interface{Compare(ctx context.Context, repo string, base string, head string, limit int64) (pkg/forge.Comparison, error); Head(ctx context.Context, repo string, ref string) (pkg/forge.Commit, error); ReadFile(ctx context.Context, repo string, commit string, filePath string, limit int64) (pkg/forge.File, error); Tree(ctx context.Context, repo string, commit string, dir string, limit int) ([]pkg/forge.TreeEntry, error)}
+type pkg/forge.Files interface{BranchHead(ctx context.Context, repo string, branch string) (string, error); Compare(ctx context.Context, repo string, base string, head string, limit int64) (pkg/forge.Comparison, error); Head(ctx context.Context, repo string, ref string) (pkg/forge.Commit, error); ReadFile(ctx context.Context, repo string, commit string, filePath string, limit int64) (pkg/forge.File, error); TagCommit(ctx context.Context, repo string, tag string) (string, error); Tree(ctx context.Context, repo string, commit string, dir string, limit int) ([]pkg/forge.TreeEntry, error)}
 type pkg/forge.Forge interface{Capabilities() pkg/forge.Capabilities; Check(ctx context.Context) (pkg/forge.Account, error); pkg/forge.Files; pkg/forge.Commits; pkg/forge.Reviews; pkg/forge.Tokens; pkg/forge.Events; pkg/forge.Rotation}
 type pkg/forge.Kind string
 type pkg/forge.MergeState string
@@ -6884,19 +6903,25 @@ type pkg/job.Recorder interface{AppendLog(ctx context.Context, c pkg/job.PhaseCl
 type pkg/job.RecorderConfig struct{Store pkg/job.RecordStore; Jobs pkg/job.Store; Blobs *pkg/job.ArtifactBlobs; Sealer pkg/secret.ItemSealer; Namespaces pkg/job.NamespaceReader; Retention pkg/history.RetentionSettings; ApplyGate pkg/job.ApplyClaimGate; DenialAudit pkg/job.DenialAuditor; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RedactRequest struct{Version string; Substitutions []pkg/job.Substitution; Reason string}
 type pkg/job.RedactionStore interface{CommitLogVersion(ctx context.Context, c pkg/job.LogVersionCommit) (pkg/job.LogRef, error); RedactItem(ctx context.Context, r pkg/history.Redaction, targets []string, e pkg/audit.Entry, f pkg/namespace.Fence) (pkg/history.Redaction, error); ReserveLogVersion(ctx context.Context, p pkg/job.LogVersionReserve) (pkg/job.LogRef, error)}
+type pkg/job.RefNotFoundError struct{Repository string; Ref string}
 type pkg/job.RefProtected interface{RefProtected(ctx context.Context, ns pkg/namespace.Name, ref string) (bool, error)}
 type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, v pkg/job.Verification, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
+type pkg/job.RevisionSource string
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; SourceLimit func(principal string, ns pkg/namespace.Name, now time.Time) (giveBack func(), err error); RefProtected pkg/job.RefProtected; ResolveCommit func(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, loc pkg/job.Location) (id string, branch bool, err error); SourceFilter func(ctx context.Context, ns pkg/namespace.Name) (pkg/source.Filter, error); Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
+type pkg/job.SourceLimitError struct{After time.Duration}
+type pkg/job.SourceUnavailableError struct{After time.Duration}
+type pkg/job.SourceWrite struct{Job *pkg/job.Job; Dispatch *pkg/durable.StartRequest; Filter pkg/source.Filter; Fence pkg/namespace.Fence; Entries []pkg/audit.Entry}
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
 type pkg/job.StartDenier interface{DenyStart(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/job.StartRefusalError struct{Action pkg/identity.Action; Object pkg/identity.Object; Err error}
 type pkg/job.StartRequest struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; Pool string; RequiredLabels map[string]string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Source pkg/job.SourceKind; IdempotencyKey string; Reason string; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Channel pkg/audit.Channel; SourceIP string; UserAgent string; RequestID string}
+type pkg/job.StartStore interface{Create(ctx context.Context, j pkg/job.Job, dispatch *pkg/durable.StartRequest, fence pkg/namespace.Fence, e []pkg/audit.Entry) (stored pkg/job.Job, created bool, err error); CreateWithSource(ctx context.Context, w *pkg/job.SourceWrite) (stored pkg/job.Job, created bool, err error); pkg/job.Lookup}
 type pkg/job.Starter interface{StartOnce(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (j pkg/job.Job, created bool, err error); pkg/job.Service}
 type pkg/job.State string
 type pkg/job.StateVersion struct{Unit pkg/identity.Object; VersionID string; Commit string; Job pkg/job.ID; At time.Time; Final bool}
@@ -6906,7 +6931,7 @@ type pkg/job.StepKey struct{Phase int; Token int64; Name string}
 type pkg/job.StepPlanner interface{Editable(p string) bool; Steps(ctx context.Context, unit pkg/identity.Object, op pkg/job.Operation, loc pkg/job.Location) ([]pkg/job.Step, error); Tool() string}
 type pkg/job.StepRecord struct{Name string; Token int64; ExitCode int; StartedAt time.Time; FinishedAt time.Time; Log *pkg/job.LogRef; Earlier []pkg/job.LogRef; CleanupMode pkg/job.CleanupMode; RunAs *pkg/job.RunAs}
 type pkg/job.StepRole string
-type pkg/job.Store interface{Apply(ctx context.Context, c pkg/job.Change, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.Job, error); CancelDamaged(ctx context.Context, id pkg/job.ID, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.DamagedCancel, error); Create(ctx context.Context, j pkg/job.Job, dispatch *pkg/durable.StartRequest, fence pkg/namespace.Fence, e []pkg/audit.Entry) (stored pkg/job.Job, created bool, err error); GetDamaged(ctx context.Context, id pkg/job.ID) (pkg/job.DamagedRow, pkg/namespace.Name, error); List(ctx context.Context, f pkg/job.Filter) (pkg/job.Page, error); Orphans(ctx context.Context, limit int) ([]pkg/job.Orphan, []pkg/job.DamagedRow, error); pkg/job.ResultStore; pkg/job.Lookup}
+type pkg/job.Store interface{Apply(ctx context.Context, c pkg/job.Change, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.Job, error); CancelDamaged(ctx context.Context, id pkg/job.ID, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/job.DamagedCancel, error); Get(ctx context.Context, id pkg/job.ID) (pkg/job.Job, error); GetDamaged(ctx context.Context, id pkg/job.ID) (pkg/job.DamagedRow, pkg/namespace.Name, error); List(ctx context.Context, f pkg/job.Filter) (pkg/job.Page, error); Orphans(ctx context.Context, limit int) ([]pkg/job.Orphan, []pkg/job.DamagedRow, error); pkg/job.StartStore; pkg/job.ResultStore}
 type pkg/job.Substitution struct{Match []byte}
 type pkg/job.SweepFailure string
 type pkg/job.TriggerRef struct{ID string; Saver string}
@@ -8699,8 +8724,11 @@ var pkg/job.ErrNotRequester error
 var pkg/job.ErrPlanChanged error
 var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
+var pkg/job.ErrRefNotFound error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
+var pkg/job.ErrSourceLimit error
+var pkg/job.ErrSourceUnavailable error
 var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error
 var pkg/job.ErrUnitBusy error

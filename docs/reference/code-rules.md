@@ -436,6 +436,14 @@ records `unit:write` with outcome `denied` in the audit log.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
+- The server refuses a start on a Git host connection after 10 starts of one caller,
+  or 30 starts in one namespace, asked the Git host in 60 seconds and made no job.
+  A person sees 429 with the code `job.source-limit` and the wait in the header
+  `Retry-After`. The audit log has one denied entry with the reason `too many
+  starts asked the Git host and made no job`, with the route suffix
+  ([Limit of the starts that make no job](jobs-api.md#limit-of-the-starts-that-make-no-job)).
+  <!-- code-rule: job.ErrSourceLimit -->
+
 ## IP allowlists
 
 - At startup and when you create a namespace, the server compares the static

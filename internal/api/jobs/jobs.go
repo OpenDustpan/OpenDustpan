@@ -404,10 +404,6 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		// start fails closed, and the text names the requirement to change.
 		return problem.RefusedText(problem.Detail(err, gate.ErrUnavailable),
 			http.StatusServiceUnavailable, errcode.GateUnavailable), true
-	case errors.Is(err, job.ErrSourceFilterUnavailable):
-		// The text is fixed: the port error can hold driver text.
-		return problem.RefusedText(sourceFilterText(err),
-			http.StatusServiceUnavailable, errcode.JobSourceFilterUnavailable), true
 	case errors.Is(err, job.ErrPolicyDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
@@ -424,9 +420,13 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
-// that no case knows goes on to classifyApproval.
+// classifyJobHold maps a freeze, a limit and a Git host that hold a job back, and a
+// start with no code. An error that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
+	if p, ok := problem.JobCode(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
@@ -439,16 +439,6 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 	}
 
 	return classifyApproval(err)
-}
-
-// sourceFilterText returns the text of a start whose source filter the
-// service could not read. It names the namespace and never the port error.
-func sourceFilterText(err error) string {
-	if e, ok := errors.AsType[*job.SourceFilterError](err); ok {
-		return e.Text()
-	}
-
-	return "Source filter is not available. Retry the start."
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

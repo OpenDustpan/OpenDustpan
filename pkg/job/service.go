@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/source"
 )
 
 // PhaseVersion is the version of the durable kinds of the phases that the
@@ -191,11 +193,40 @@ type ServiceConfig struct {
 	Store   Store
 	Units   UnitResolver
 	Planner Planner
-	// RefProtected tells whether the ref of a start is protected. Nil keeps
-	// Spec.RefProtected false for every start.
+	// SourceLimit is the one limit of the server for the starts that asked the Git
+	// host and made no job: the result of one call of NewSourceLimit. It counts a
+	// start, and giveBack takes the start out of the count. It returns a
+	// *SourceLimitError, and counts nothing, at a limit. It is required, also for a
+	// service that asks no Git host, so that no service gets counts of its own by
+	// mistake.
+	SourceLimit func(principal string, ns namespace.Name, now time.Time) (giveBack func(), err error)
+	// RefProtected tells whether the ref of a start of a connection is protected. Nil
+	// keeps Spec.RefProtected false for every start.
 	RefProtected RefProtected
-	Executors    []Executor
-	Decider      Decider
+	// ResolveCommit reads the commit of loc.Ref in loc.Repository from the Git
+	// host, through the connection loc.Connection of ns. When loc.Revision is
+	// set, it reads the commit that the Git host finds for that ID instead. e is
+	// the entry of the caller, for the audit of a connection that the server
+	// refuses. branch is true only when the commit is the head of the branch with
+	// exactly the name of the ref.
+	//
+	// It returns ErrRefNotFound for a repository or a ref that the connection
+	// does not find, with no difference between the two, identity.ErrDenied for a
+	// connection that the namespace cannot use, and an error that wraps
+	// ErrSourceUnavailable, for example a *SourceUnavailableError, when the Git
+	// host gives no answer. No error holds a token or a text of the Git host.
+	//
+	// Nil keeps the location as planned.
+	ResolveCommit func(ctx context.Context, e audit.Entry, ns namespace.Name, loc Location) (
+		id string, branch bool, err error)
+	// SourceFilter returns the source filter of ns for the fetch of the code of a
+	// runner job. Nil means that this server fetches no code: the start still
+	// fixes the commit, and its audit entry says that the job has no source
+	// snapshot.
+	SourceFilter func(ctx context.Context, ns namespace.Name) (source.Filter, error)
+
+	Executors []Executor
+	Decider   Decider
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
@@ -277,6 +308,9 @@ type service struct {
 	units        UnitResolver
 	planner      Planner
 	refProtected RefProtected
+	commitOf     commitFunc
+	sourceFilter filterFunc
+	sourceLimit  limitFunc
 	executors    map[ExecutorKind]Executor
 	decider      Decider
 	authorizer   identity.Authorizer
@@ -327,6 +361,9 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		units:        cfg.Units,
 		planner:      cfg.Planner,
 		refProtected: cfg.RefProtected,
+		commitOf:     cfg.ResolveCommit,
+		sourceFilter: cfg.SourceFilter,
+		sourceLimit:  cfg.SourceLimit,
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
@@ -390,12 +427,12 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, fmt.Errorf("start job: %w", err)
 	}
 
-	source, err := checkRequest(a, &req)
+	kind, err := checkRequest(a, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
 
-	unit, err := s.unitOf(ctx, a, source, &req)
+	unit, err := s.unitOf(ctx, a, kind, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -410,7 +447,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	origin, err := s.startOrigin(ctx, a, source, unit, &req)
+	origin, err := s.startOrigin(ctx, a, kind, unit, &req)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -482,7 +519,8 @@ func fixServerFacts(
 // *SourceFilterError: an unreadable filter must not start a job as
 // unprotected. A location with a pinned revision is never protected: the ref
 // names a branch, but the runner checks out the commit, and nobody reviewed
-// that commit as part of the branch.
+// that commit as part of the branch. A location with no connection is never
+// protected: the server cannot ask a Git host what the ref names.
 func fixRefProtected(
 	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
 ) error {
@@ -497,7 +535,9 @@ func fixRefProtected(
 		return nil
 	}
 
-	if port == nil {
+	// Fail closed: with no connection, the ref and the repository are texts that
+	// nobody compared with a Git host.
+	if port == nil || spec.Location.Connection == "" {
 		return nil
 	}
 

@@ -425,7 +425,13 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
-	const want = "succeeded"
+	realRunWaitFor(t, env, id, "succeeded")
+}
+
+// realRunWaitFor waits until the job id has the final state want. It fails at once
+// on another final state.
+func realRunWaitFor(t *testing.T, env *e2e.Env, id, want string) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunLimit)
 	defer cancel()

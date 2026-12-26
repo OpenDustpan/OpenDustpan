@@ -1021,6 +1021,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 
 	if args.listener == nil {
 		startServing(ctx, tb, srv)
+		startGitHostWorker(ctx, tb, opts)
 	}
 
 	return serverBuild{

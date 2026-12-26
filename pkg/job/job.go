@@ -344,7 +344,8 @@ type Spec struct {
 	// a value nor this list.
 	Defaulted []string
 	// RefProtected tells whether the ref of Location was a protected branch
-	// of the namespace when the job started. The service sets it at start,
+	// of the namespace when the job started. It is false for a location with no
+	// connection. The service sets it at start,
 	// after the planner, and a planner or a request never sets it. It is
 	// fixed with the rest of the spec, so a later change of the protected
 	// branches does not change it. An absent field reads as false.
@@ -353,6 +354,9 @@ type Spec struct {
 	// of a runner job. WithRequiredLabels checks and sets them, and
 	// RequiredLabels reads them.
 	requiredLabels map[string]string
+	// revisionSource tells how the server got Location.Revision. The service
+	// sets it at the start, and WithRevisionSource checks it.
+	revisionSource RevisionSource
 }
 
 // The names that Spec.Defaulted holds.

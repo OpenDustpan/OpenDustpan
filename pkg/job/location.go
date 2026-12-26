@@ -121,9 +121,8 @@ func checkRepositoryURL(r string) error {
 	// documents call CheckRepository on input, and Location.Validate calls it
 	// again when a job starts. This check stays so that a stored location
 	// never names an IP address, a number or localhost, also for a new caller.
-	// It checks the name only. The server never connects to the repository:
-	// the runner fetches it, and the runner must check the resolved address of
-	// each connection itself.
+	// It checks the name only. The code that connects to the repository must
+	// check the resolved address of each connection itself.
 	case !source.AllowedHost(u.Hostname()):
 		return fmt.Errorf("%w: the host of the repository URL of the code location must be a DNS name, not an "+
 			"IP address, a number or localhost", ErrInvalid)

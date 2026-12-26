@@ -66,7 +66,7 @@ steps or the profile of a job. The server sets them.
 | `unit` | `tool` (`opentofu`) and `name`: the workspace to plan. The name has no control character. A start with the tool `pulumi` fails with 422 and the code `job.unsupported`. |
 | `operation` | Use `plan`. The server checks the action for `apply`, `destroy` or `refresh` before it refuses an unsupported operation with 422. An unknown operation gives 400 `job.invalid`. |
 | `pool` | Optional. The name of a runner pool of the namespace. The pool runs jobs, not sweeps. With no pool, the server uses the only pool of the namespace that runs jobs. With no such pool, the start fails with 409 `runner.pool-required`. With more than one and no selection, it fails with 422 `job.unsupported`. A request that names a pool also needs `namespace:manage-runners` on the namespace. |
-| `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a commit ID. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. |
+| `location` | Where the program and the config are in git. Give `repository` and `ref`. The fields `connection`, `directory` and `revision` are optional. The directory is relative and stays in the repository. The revision is a full commit ID of 40 or 64 lowercase hex digits. The `repository` is a path such as `acme/infra`, or an `https://` URL with no user name, password, query or fragment. The host of the URL is a DNS name. An IP address such as `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, and `localhost` are refused. Any other form fails with 400 and the code `job.invalid`. The error does not repeat the value. Other forms include `ssh://`, `file://`, `git@host:r.git`, and an `https://` URL with a user name or a password. The credential helper of the runner pool gives the credentials for the code. A request with no code location takes the code location of the settings of the unit. A unit with no code location in its settings fails with 422 and the code `job.unsupported`. A request that names a location, also one with only `revision`, needs `unit:define-steps` on the workspace. A request that names a `connection` also needs `namespace:use-git-host-connection`. A caller without a permission gets 403 before the location check. A request with only `revision` then fails the location check with 400 and the code `job.invalid`, because it has no repository. A `connection` must belong to the namespace. A request that names another one gets the same 403 as a refused workspace. The server checks `namespace:use-git-host-connection` on the namespace, not on one connection. With a `connection`, the server [fixes the commit of the job](#the-commit-of-a-job) at the start. |
 | `requiredLabels` | Optional. An object of label keys and string values, for example `{"gpu": "a100"}`. A runner of the pool claims the job only when the runner has each label with the same value. The runner can have more labels. The server sets no default label: a request without the field requires no label. A key has 1 to 63 characters: lowercase letters, digits, `.`, `_` and `-`. A key starts and ends with a letter or a digit. A value has 1 to 63 characters: letters, digits, `.`, `_` and `-`. A request has at most 32 labels. A field that is `null` or is not an object fails with 400 and the code `job.invalid`. So does a value that is not a string. So does a key or a value that breaks these rules. The error does not repeat the value. The audit entry of the start has the change `required-labels` with the pairs in key order, for example `gpu=a100,zone=b`. |
 | `edits` | Optional. A list of changes of the config files of the stack or workspace. With this field, the job is a write-back: the server commits the changes to git. See [Edit config values](#edit-config-values). |
 | `reason` | Optional text for the audit entry. It has at most 500 characters and no control character. |
@@ -114,15 +114,21 @@ reason. Each refusal of a start by a caller who may read the namespace writes
 an entry of the refusal: a refused action, the policy, the agent mode, a
 change freeze, the limit of open jobs, an enforced gate, a start that the
 server cannot do, a start with edits that the Git host refuses or that is above
-the limit of edits in one minute, and a code location whose repository the server refuses. The
+the limit of edits in one minute, a code location whose repository the server
+refuses, a source filter that the server cannot read, a ref that does not exist,
+a Git host that does not give the commit and the [limit of the starts that make
+no job](#limit-of-the-starts-that-make-no-job). The
 entry of a refused location has the action `unit:run-plan`, the stack or
 workspace and the reason "the repository of the code location is not valid".
 It does not hold the repository. Another request that is not valid writes no
 entry of a refusal.
-A start that fails because the Git host does not answer (503) writes no entry
-of a refusal.
+A start with `edits` that fails because the Git host does not answer (503) writes
+no entry of a refusal.
 For one caller, one action and one namespace, the server writes the first
-entry of each window and counts the others.
+entry of each window and counts the others. A ref that does not exist, a Git host
+that does not give the commit and the limit of the starts that make no job have an
+entry of their own in each window. These entries do not hold the repository, the
+ref or the commit of the request.
 
 The job starts with the source kind `api`. The source kind `schedule` and the
 other kinds are for features of the server that start jobs. No request of the
@@ -133,6 +139,76 @@ workspace, the plan steps are `tofu init -input=false` and
 `tofu plan -input=false -out=tfplan`. They change no resource. For a Pulumi
 stack, the server starts only a job with `edits` in this version. A job starts with
 no profile, so a runner gives it no secrets of a profile.
+
+### The commit of a job
+
+A ref can point to another commit after the start of a job. When the location
+names a `connection`, the server asks the Git host for the commit before it
+makes the job, and keeps the commit in `location.revision` of the job. The plan
+and the apply of the job then use one commit.
+
+The server asks the Git host only after each other check of the start passed. It
+waits at most 10 seconds. A start with `edits` is different: the server reads the
+branch when it plans the job, and that commit is the commit of the job.
+
+The field `location.revisionSource` of the job says how the server got the
+commit:
+
+| Value | Meaning |
+| --- | --- |
+| `branch` | The commit is the head of the branch with exactly the name in `ref`. |
+| `ref` | The `ref` is the name of a tag, and no branch has that name. |
+| `request` | The request named the commit in `revision`. The Git host has the commit. The server does not check that a branch of the repository holds it. |
+| `server` | The server chose the commit for the job, for example as the base commit of edits. |
+
+A location with no `connection` keeps the `ref`, and the server asks no Git
+host. Such a location cannot name a `revision` for a job on a runner, because the
+server gets the code of a commit only through a connection. The answer is 422 with
+the code `job.unsupported`. A server that does not get code from a Git host gives
+the same answer to a location with a `connection`.
+
+The server finds a `ref` only by the exact name of a branch or a tag. It does not
+find the ref of a pull request, such as `pull/7/head`.
+
+A `ref` cannot be a commit ID or a part of one. Give the commit in `revision`.
+A `ref` with the name of a protected branch must be a branch. In both cases,
+the answer is 422 with the code `job.ref-not-found`.
+
+The audit entry of the start names the `commit` and the `commit-source`. The
+value `source-snapshot` is `linked` when the server gets the code of the job
+from the Git host. If not, it is `none: the server does not get the code of
+this job`. Only a job that does not run on a runner has this value.
+
+### Limit of the starts that make no job
+
+Each call to a Git host uses a budget that all namespaces share. So the server
+limits the starts that asked the Git host and made no job:
+
+| Count | Limit in 60 seconds |
+| --- | --- |
+| Starts of one caller, in all namespaces | 10 |
+| Starts of all callers in one namespace | 30 |
+
+A start that makes a job does not stay in the count. It counts only while it runs,
+so one caller can have at most 10 starts at the same time that ask the Git host. A
+start with no `connection` never counts. A start that the server refuses after the
+question to the Git host stays in the count, for example a start that the limit
+`job.limit` refuses. A retry that gets the job of its `Idempotency-Key` after the
+question stays in the count too, because it made no job. A start with `edits`
+never counts here: it has the limit of the code `job.too-many-edits`.
+
+The jobs API, the drift checks and the triggers share the two counts:
+
+- A caller at its limit gets 429 in every namespace.
+- A namespace at its limit gives 429 to each of its callers, also to one who made no
+  failed start. Three callers together can cause this. Starts in the other
+  namespaces continue.
+- A block ends at most 60 seconds after the starts that caused it. New failed
+  starts can cause it again.
+
+At a limit, the server does not ask the Git host. The answer is 429 with the code
+`job.source-limit`, and the header `Retry-After` has the time to wait. No setting
+changes the limits. Each server process has its own counts, and a restart sets them to zero.
 
 ### Edit config values
 
@@ -247,7 +323,8 @@ same key with another request fails
 with 422 and the code `request.idempotency-key-reused`. A key belongs to its
 caller: the same string from another caller makes another job. A key names its
 job for 24 hours from the start of the job. After that, the same key starts a
-new job. [Job-start idempotency](job-start-idempotency.md) has the retention
+new job. A retry gives the same job with the same commit, also after the branch
+moved. [Job-start idempotency](job-start-idempotency.md) has the retention
 and the retry steps.
 
 ### Answers
@@ -272,8 +349,11 @@ The `errorCode` is a stable code for a program.
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
+| 422 | `job.ref-not-found` | The connection does not find the ref, the commit or the repository of the location. The server makes no job. Check the names and the access of the connection |
+| 503 | `job.source-unavailable` | The Git host did not give the commit. The server makes no job. Start the job again after the time in the header `Retry-After` |
+| 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](#limit-of-the-starts-that-make-no-job). Start the job again after the time in the header `Retry-After` |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
-| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
+| 503 | `git-host.app-budget-spent` | Only for a start with `edits`: the GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
@@ -623,7 +703,7 @@ schedule.
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
-| `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
+| `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `revisionSource` says [how the server got the commit](#the-commit-of-a-job). The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |
 | `profile` | The name of the profile that gives the secrets to a runner job. The field is not there when the job has no profile. |

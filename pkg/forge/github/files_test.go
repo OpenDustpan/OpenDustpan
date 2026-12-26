@@ -665,3 +665,87 @@ func errorWithAny(errs []error, secrets []string) error {
 
 	return nil
 }
+
+// TestExactRefRefusesAnswer proves that an answer of GitHub for another ref, or with
+// no commit ID, gives no commit for a branch or for a tag, and that a tag of a tree
+// or of too many tags is no commit.
+func TestExactRefRefusesAnswer(t *testing.T) {
+	t.Parallel()
+
+	object := func(kind, id string) string { return `"object":{"type":"` + kind + `","sha":"` + id + `"}` }
+
+	for _, tt := range []struct {
+		name string
+		// ref is the answer for the ref, and tag the answer for a tag object.
+		ref, tag string
+		branch   error
+		tagged   error
+	}{
+		{
+			"another ref", `{"ref":"refs/heads/main2",` + object("commit", rawCommit) + `}`, "",
+			forge.ErrUnavailable, forge.ErrUnavailable,
+		},
+		{"no ref", `{` + object("commit", rawCommit) + `}`, "", forge.ErrUnavailable, forge.ErrUnavailable},
+		{"a branch", `{"ref":"refs/heads/main",` + object("commit", rawCommit) + `}`, "", nil, forge.ErrUnavailable},
+		{"a tag", `{"ref":"refs/tags/main",` + object("commit", rawCommit) + `}`, "", forge.ErrUnavailable, nil},
+		{
+			"a tag with no commit ID", `{"ref":"refs/tags/main",` + object("commit", "main") + `}`, "",
+			forge.ErrUnavailable, forge.ErrUnavailable,
+		},
+		{
+			"a tag object that leaves the path", `{"ref":"refs/tags/main",` + object("tag", "../../../user") + `}`, "",
+			forge.ErrUnavailable, forge.ErrUnavailable,
+		},
+		{
+			"a tag of a tree", `{"ref":"refs/tags/main",` + object("tree", rawCommit) + `}`, "",
+			forge.ErrUnavailable, forge.ErrNotFound,
+		},
+		{
+			"an annotated tag", `{"ref":"refs/tags/main",` + object("tag", rawBase) + `}`,
+			`{` + object("commit", rawCommit) + `}`, forge.ErrUnavailable, nil,
+		},
+		{
+			"a tag with no end", `{"ref":"refs/tags/main",` + object("tag", rawBase) + `}`,
+			`{` + object("tag", rawBase) + `}`, forge.ErrUnavailable, forge.ErrNotFound,
+		},
+	} {
+		c := rawForge(t, "", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/git/tags/"+rawBase) {
+				answer(w, http.StatusOK, tt.tag)
+
+				return
+			}
+
+			answer(w, http.StatusOK, tt.ref)
+		})
+
+		for _, call := range []struct {
+			name string
+			do   func(ctx context.Context, repo, name string) (string, error)
+			want error
+		}{{"BranchHead", c.BranchHead, tt.branch}, {"TagCommit", c.TagCommit, tt.tagged}} {
+			id, err := call.do(t.Context(), conformanceRepo, "main")
+			if !errors.Is(err, call.want) || (call.want == nil && id != rawCommit) || (call.want != nil && id != "") {
+				t.Errorf("%s: %s = %q, %v; want %v", tt.name, call.name, id, err, call.want)
+			}
+		}
+	}
+}
+
+// TestBranchHeadRefusesAnswer proves that a head that is not a full commit ID never
+// leaves the adapter.
+func TestBranchHeadRefusesAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{"", "main", strings.Repeat("a", 39), strings.Repeat("A", 40), strings.Repeat("a", 5000)} {
+		o := openHost(t, forge.AuthToken)
+		if err := o.host.PushID(conformanceRepo, "main", id); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := o.fg.BranchHead(t.Context(), conformanceRepo, "main"); got != "" ||
+			!errors.Is(err, forge.ErrUnavailable) {
+			t.Errorf("BranchHead with the answer %.50q = %.50q, %v; want ErrUnavailable", id, got, err)
+		}
+	}
+}

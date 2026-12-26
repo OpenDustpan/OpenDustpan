@@ -335,7 +335,7 @@ func classifyJob(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusNotFound, errcode.TriggerNotFound), true
 	}
 
-	return problem.Pass()
+	return problem.JobCode(err)
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

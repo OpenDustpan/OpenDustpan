@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -608,6 +610,13 @@ func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (
 		t.starts = append(t.starts, req.Kind)
 	}
 	return string(op.ID), nil
+}
+
+// BeginSource implements jobstore.Tx.
+func (t *jobTx) BeginSource(
+	ctx context.Context, r *source.Request, id job.ID, fence namespace.Fence,
+) (source.Snapshot, bool, error) {
+	return snapshotstore.Begin(ctx, sourceSnapshotTx{q: t.q}, r, string(id), fence)
 }
 
 // RestartOperation implements jobstore.Tx.

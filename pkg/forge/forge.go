@@ -260,6 +260,18 @@ type Files interface {
 	// Head returns the commit at the head of the branch or tag ref. It
 	// returns ErrNotFound for a repository or a ref that does not exist.
 	Head(ctx context.Context, repo, ref string) (Commit, error)
+	// BranchHead returns the full commit ID at the head of the branch with
+	// exactly the name branch. It returns ErrNotFound for a repository that
+	// does not exist and for a name that is not a branch, also when a tag or a
+	// commit has the name. A caller that must know that a commit is the head
+	// of a branch uses it, because Head does not tell a branch from a tag.
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
+	// TagCommit returns the full commit ID that the tag with exactly the name
+	// tag points to, also through an annotated tag. It returns ErrNotFound for a
+	// repository that does not exist, for a name that is not a tag, also when a
+	// branch, a commit or a revision expression has it, and for a tag of an
+	// object that is not a commit.
+	TagCommit(ctx context.Context, repo, tag string) (string, error)
 	// ReadFile returns the file at filePath in commit, which is a full
 	// commit ID. It returns ErrNotFound for a missing repository, commit or
 	// file, and ErrTooLarge for a file above limit bytes.
@@ -1419,7 +1431,7 @@ type Capability string
 
 // The capabilities. Each one names the methods that it covers.
 const (
-	// CapFiles covers Head and ReadFile.
+	// CapFiles covers Head, BranchHead, TagCommit and ReadFile.
 	CapFiles Capability = "files"
 	// CapCompare covers Compare.
 	CapCompare Capability = "compare"

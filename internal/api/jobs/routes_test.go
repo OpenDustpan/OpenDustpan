@@ -75,6 +75,9 @@ func (fakeNamespaces) Ping(context.Context) error { return nil }
 // fakeJobs is a job.Store that reads from a map and counts the other calls.
 // Every method but Get fails the test of a route that calls it.
 type fakeJobs struct {
+	// StartStore is nil: no route of the tests calls CreateWithSource.
+	job.StartStore
+
 	jobs   map[job.ID]job.Job
 	getErr error
 	// getDamagedErr is the answer of GetDamaged when it is set.
@@ -94,6 +97,7 @@ type fakeDamaged struct {
 
 func newFakeJobs(jobs ...job.Job) *fakeJobs {
 	f := &fakeJobs{
+		StartStore:    nil,
 		jobs:          map[job.ID]job.Job{},
 		getErr:        nil,
 		getDamagedErr: nil,

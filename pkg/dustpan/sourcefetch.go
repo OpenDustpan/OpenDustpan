@@ -50,7 +50,7 @@ func newSourceFetchRunners(
 	entries, hasAudit := cfg.namespaceStore.(audit.Store)
 	modes, hasModes := cfg.namespaceStore.(maintenance.Store)
 
-	if !hasAudit || !hasModes || !hasSourcePorts(cfg, svc) {
+	if !hasAudit || !hasModes || !fetchesSource(cfg, svc) {
 		cfg.logger.Warn("this server does not get the code of the jobs: a store that the fetch needs is not set")
 
 		return nil, nil
@@ -104,10 +104,14 @@ func sourceRunnerConfig(cfg *settings, kind durable.KindSpec) durable.RunnerConf
 	}
 }
 
-// hasSourcePorts reports whether the server has each store that a fetch needs.
-func hasSourcePorts(cfg *settings, svc services) bool {
-	return svc.forgeSvc != nil && cfg.issuerStore != nil && cfg.jobStore != nil &&
-		cfg.durableStore != nil && cfg.blobStore != nil && svc.secrets != nil
+// fetchesSource reports whether the server has each store that a fetch needs. The
+// start of a job asks it too, so that no job waits for a fetch that no worker runs.
+func fetchesSource(cfg *settings, svc services) bool {
+	_, hasAudit := cfg.namespaceStore.(audit.Store)
+	_, hasModes := cfg.namespaceStore.(maintenance.Store)
+
+	return hasAudit && hasModes && cfg.sourceSnapshots.store != nil && svc.forgeSvc != nil &&
+		cfg.issuerStore != nil && cfg.jobStore != nil && cfg.durableStore != nil && cfg.blobStore != nil && svc.secrets != nil
 }
 
 // newSourceFetch returns the operation source.fetch. Its connections have the address

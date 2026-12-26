@@ -241,8 +241,8 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
 	}
 
-	// Not a refusal of a start: package problem answers the error.
-	return problem.Pass()
+	// Any other error is not a refusal of a start: package problem answers it.
+	return problem.JobCode(err)
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

@@ -725,7 +725,7 @@ func (f *gitHub) removeBranch(ctx context.Context, r repoName, bearer string, b 
 // requireHead returns forge.ErrConflict when the head of the branch is another
 // commit, and forge.ErrNotFound when the branch does not exist.
 func (f *gitHub) requireHead(ctx context.Context, r repoName, bearer string, b branchAt) error {
-	head, err := f.branchHead(ctx, r, bearer, b.name)
+	head, err := f.headOfBranch(ctx, r, bearer, b.name, f.commitStatus)
 	if err != nil {
 		return err
 	}

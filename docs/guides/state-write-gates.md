@@ -552,8 +552,8 @@ a gate in error, and 503 when the engine does not answer.
 ## Facts that the server fixes when a job starts
 
 The server fixes some facts of a job at the start and keeps them in the job
-record. One fact is `refProtected`. It is `true` when the ref of the code
-location of the job is an exact entry of `protectedBranches` in the source
+record. One fact is `refProtected`. It is `true` when the code location of the job
+has a Git host connection and its ref is an exact entry of `protectedBranches` in the source
 filter of the namespace. The ref can come from the start body or from the
 settings of the unit.
 
@@ -565,10 +565,17 @@ settings of the unit.
 - A branch name is exact. The entry `release/1` does not match `release/10` or
   `release/1/x`, and a glob such as `release/*` is not a valid entry. The
   match is case-sensitive.
+- A location with no `connection` never counts as protected, also when the `ref` has
+  the name of a protected branch. The server has no Git host to ask what the `ref`
+  names, so the `ref` is only a text of the caller.
 - A pinned revision never counts as protected. A start that names a `revision`
   in the location gets `"refProtected":false`, also when the `ref` is a
   protected branch, because the runner checks out the commit and not the
   branch.
+- A commit that the server got from a protected branch keeps
+  `"refProtected":true`. The server checks that the `ref` is the name of a
+  branch. A tag with the name of a protected branch refuses the start with `422`
+  and the code `job.ref-not-found`.
 - If the server cannot read the filter, it refuses the start with `503`, the
   code `job.source-filter-unavailable` and the text `Source filter of
   <namespace> is not available. Retry the start.` It does not start a job as
@@ -576,8 +583,9 @@ settings of the unit.
 - The job answer always shows the field: `"refProtected":true` for a job from
   a protected ref, and `"refProtected":false` for every other job.
 
-To try it, you need the workspace `net` and the runner pool `ci` in the
-namespace. If one is missing, the start is refused with its own error. Set one
+To try it, you need the workspace `net`, the runner pool `ci` and a Git host
+connection in the namespace. `$CONNECTION` is the ID of the connection. The
+repository `acme/infra` has the branches `main` and `feature/x`. If one is missing, the start is refused with its own error. Set one
 protected branch, start two jobs and read the answer of each:
 
 ```sh
@@ -585,7 +593,7 @@ curl -X PUT -H "Authorization: token $TOKEN" -H "Content-Type: application/json"
   -d '{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/source-filter
 curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
-  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
+  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"connection":"'"$CONNECTION"'","repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
   http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/jobs
 ```
 

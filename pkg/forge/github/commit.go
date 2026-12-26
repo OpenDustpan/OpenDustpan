@@ -146,7 +146,7 @@ func (f *gitHub) commitAfterMove(
 	conflict := fmt.Errorf("%w: the branch moved after the base commit", forge.ErrConflict)
 
 	for range maxMoves {
-		head, err := f.branchHead(ctx, r, bearer, req.Branch)
+		head, err := f.headOfBranch(ctx, r, bearer, req.Branch, f.commitStatus)
 		if err != nil {
 			return forge.Commit{}, err
 		}
@@ -748,13 +748,15 @@ type refRequest struct {
 	SHA string `json:"sha"`
 }
 
-// refAnswer is the part of the answer for a branch that the adapter reads.
+// refAnswer is the part of the answer for a branch or a tag that the adapter reads.
 type refAnswer struct {
+	Ref    string    `json:"ref"`
 	Object refObject `json:"object"`
 }
 
 type refObject struct {
-	SHA string `json:"sha"`
+	SHA  string `json:"sha"`
+	Type string `json:"type"`
 }
 
 // refStatus maps the status of the call that makes a branch. GitHub answers
@@ -795,7 +797,7 @@ func (f *gitHub) startBranch(ctx context.Context, r repoName, bearer string, req
 		return err
 	}
 
-	head, err := f.branchHead(ctx, r, bearer, req.Branch)
+	head, err := f.headOfBranch(ctx, r, bearer, req.Branch, f.commitStatus)
 	if err != nil {
 		return err
 	}
@@ -807,11 +809,14 @@ func (f *gitHub) startBranch(ctx context.Context, r repoName, bearer string, req
 	return nil
 }
 
-// branchHead returns the commit at the head of the branch.
-func (f *gitHub) branchHead(ctx context.Context, r repoName, bearer, branch string) (string, error) {
+// headOfBranch returns the commit at the head of the branch. status maps the
+// status of the answer.
+func (f *gitHub) headOfBranch(
+	ctx context.Context, r repoName, bearer, branch string, status func(response) error,
+) (string, error) {
 	resp, err := f.send(ctx, call{
 		method: http.MethodGet, path: r.path() + "/git/ref/heads/" + escapePath(branch), bearer: bearer, body: nil,
-		status: f.commitStatus, oversize: nil, target: "",
+		status: status, oversize: nil, target: "",
 	})
 	if err != nil {
 		return "", err
@@ -820,6 +825,12 @@ func (f *gitHub) branchHead(ctx context.Context, r repoName, bearer, branch stri
 	var head refAnswer
 	if decodeErr := decode(resp.body, &head); decodeErr != nil {
 		return "", decodeErr
+	}
+
+	// The answer must be the one for this branch: a caller trusts the commit
+	// because the branch holds it.
+	if head.Ref != "refs/heads/"+branch {
+		return "", forge.Unavailable(0, "GitHub gave an answer for another ref")
 	}
 
 	if forge.ValidateCommitID(head.Object.SHA) != nil {
