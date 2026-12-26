@@ -75,7 +75,7 @@ func TestAStartGivesTheStoreThePhaseOfItsJob(t *testing.T) {
 			store := &passRecordingUpdates{UpdateStore: f.store, passes: nil}
 			svc := withUpdateStore(t, f, tc.locks(), store)
 
-			u, err := svc.Create(t.Context(), f.ref, tc.plan)
+			u, err := svc.Create(stack.WithJob(t.Context(), tc.jobID), f.ref, tc.plan)
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}

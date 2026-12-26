@@ -268,6 +268,13 @@ func TestOpenAndCalls(t *testing.T) {
 	}
 
 	checkCalls(t, f.calls, want)
+
+	// Only the end of the phase needs a new connection.
+	for _, c := range f.calls {
+		if c.NewConn != (c.Path == protocol.PathSessionFinish) {
+			t.Errorf("%s with a new connection = %t", c.Path, c.NewConn)
+		}
+	}
 }
 
 // TestClaimKey proves that the key of a claim is its job and its phase, and
@@ -431,6 +438,10 @@ func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 		"code": {
 			refused(&protocol.Error{Code: handoff, Message: "", Supported: ""}),
 			session.ErrRefused, "open the job session: the server answered 400 unknown",
+		},
+		"code of a late record": {
+			refused(&protocol.Error{Code: protocol.ErrorRequestAfterEnd, Message: handoff, Supported: ""}),
+			session.ErrRefused, "open the job session: the server answered 400 request-after-end",
 		},
 		"supported": {
 			refused(&protocol.Error{Code: "version-unsupported", Message: "", Supported: handoff}),
