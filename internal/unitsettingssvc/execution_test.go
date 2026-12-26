@@ -474,7 +474,7 @@ func TestUnknownProfileOfTheSource(t *testing.T) {
 	}
 }
 
-// TestUsable checks the revision of a job: only a live revision passes.
+// TestExecutionPorts runs the conformance suite of the ports for the execution settings.
 func TestExecutionPorts(t *testing.T) {
 	t.Parallel()
 
@@ -532,6 +532,7 @@ func TestStaleVersionIsAConflict(t *testing.T) {
 	}
 }
 
+// TestUsable checks the revision of a job: only a live revision passes.
 func TestUsable(t *testing.T) {
 	t.Parallel()
 

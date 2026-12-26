@@ -31,8 +31,8 @@ func (h *rtHarness) sendIfMatch(method, path, etag, body string, want int) {
 
 // TestExecutionSettingsReachTheClaim starts two jobs of a workspace that takes its commands
 // from a profile, through the wired server. The first job has the steps and the limit of
-// the block. The revision of the second one is retracted before its claim, so the job fails
-// and the runner gets no work.
+// the block. The revision of the second one is retracted before its claim, and the profile of
+// the third one is deleted. These jobs fail and the runner gets no work.
 func TestExecutionSettingsReachTheClaim(t *testing.T) {
 	t.Parallel()
 
@@ -77,18 +77,32 @@ func TestExecutionSettingsReachTheClaim(t *testing.T) {
 		t.Errorf("work = %+v, want the job %s", work, first)
 	}
 
-	second := queuePlanJob(h, "main")
+	for _, end := range []func(path string){h.retractFirstRevision, h.deleteProfile} {
+		id := queuePlanJob(h, "main")
 
-	h.retractFirstRevision(profiles + "/" + prf.ID)
+		end(profiles + "/" + prf.ID)
 
-	if resp = pollOnce(h, client, rn); resp.Status != http.StatusNoContent {
-		t.Errorf("poll after the retraction = %d %s, want 204", resp.Status, resp.Body)
+		if resp = pollOnce(h, client, rn); resp.Status != http.StatusNoContent {
+			t.Errorf("poll without the revision = %d %s, want 204", resp.Status, resp.Body)
+		}
+
+		ended, err := h.cluster.Store(t, 0).Jobs().Get(t.Context(), job.ID(id))
+		if err != nil || ended.State != job.StateFailed || ended.Reason != job.ReasonPlanRevision {
+			t.Errorf("job %s = %s %q, %v; want failed with the reason", id, ended.State, ended.Reason, err)
+		}
+	}
+}
+
+// deleteProfile deletes the profile at path.
+func (h *rtHarness) deleteProfile(path string) {
+	h.t.Helper()
+
+	var prf struct {
+		ETag string `json:"etag"`
 	}
 
-	ended, err := h.cluster.Store(t, 0).Jobs().Get(t.Context(), job.ID(second))
-	if err != nil || ended.State != job.StateFailed || ended.Reason != job.ReasonPlanRevision {
-		t.Errorf("second job = %s %q, %v; want failed with the reason", ended.State, ended.Reason, err)
-	}
+	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &prf)
+	h.sendIfMatch(http.MethodDelete, path, prf.ETag, "", http.StatusNoContent)
 }
 
 // retractFirstRevision saves a second revision of the profile at path, and retracts the
