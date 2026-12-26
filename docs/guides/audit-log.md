@@ -697,6 +697,10 @@ The CLI cannot give a fresh authentication.
 `opendustpan audit-chain approve` sends no request.
 It prints where to approve and ends with an error.
 
+The approval answers 409 with the error code `audit.chain-changed` when another server process changed the state of the chain first.
+The approval then changes nothing.
+Read the state again before you repeat the approval.
+
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.
 

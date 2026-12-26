@@ -65,7 +65,6 @@ classifyMaintenance: audit.ErrChainMigrationsStopped
 classifyMaintenance: audit.ErrChainNeedsPerson
 classifyMaintenance: audit.ErrChainStepRequired
 classifyMaintenance: audit.ErrNoChainChange
-classifyMaintenance: default
 classifyNamespace: default
 classifyNamespace: namespace.ErrNoPaging
 classifyProviders: default

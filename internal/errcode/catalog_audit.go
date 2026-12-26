@@ -3,6 +3,9 @@ package errcode
 // The codes of the audit log. A code is never removed and never changes its
 // meaning.
 const (
+	// AuditChainChanged is a write of the state of the audit chain that another
+	// change of the state came before.
+	AuditChainChanged = "audit.chain-changed"
 	// AuditEntryNotFound is a sequence at which the scope holds no audit
 	// entry.
 	AuditEntryNotFound = "audit.entry-not-found"
@@ -23,6 +26,7 @@ const (
 // auditSpecs are the codes of the audit log.
 func auditSpecs() []Spec {
 	return []Spec{
+		{Code: AuditChainChanged, Meaning: "another instance changed the state of the audit chain first", Args: nil},
 		{Code: AuditEntryNotFound, Meaning: "the scope holds no audit entry at the sequence", Args: nil},
 		{
 			Code:    AuditEntryReadUnavailable,

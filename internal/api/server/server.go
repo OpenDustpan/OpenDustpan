@@ -957,7 +957,7 @@ func classifyMaintenance(err error) (failure, bool) {
 	case errors.Is(err, maintenance.ErrHeld):
 		return failCoded(http.StatusConflict, maintenance.ErrHeld.Error(), errcode.MaintenanceHeld), true
 	case errors.Is(err, audit.ErrNoChainChange), errors.Is(err, audit.ErrChainMigrating),
-		errors.Is(err, audit.ErrChainChangeWaits), errors.Is(err, audit.ErrChainRecordChanged):
+		errors.Is(err, audit.ErrChainChangeWaits):
 		return fail(http.StatusConflict, err.Error()), true
 	case errors.Is(err, audit.ErrChainMigrationsStopped):
 		return fail(http.StatusServiceUnavailable, audit.ErrChainMigrationsStopped.Error()), true
@@ -975,8 +975,18 @@ func classifyMaintenance(err error) (failure, bool) {
 		return failCoded(http.StatusInternalServerError, maintenance.ErrUnavailable.Error(),
 			errcode.MaintenanceUnavailable), true
 	default:
-		return fail(0, ""), false
+		return classifyChainChanged(err)
 	}
+}
+
+// classifyChainChanged returns the failure of a change of the audit chain that
+// another change came before.
+func classifyChainChanged(err error) (failure, bool) {
+	if errors.Is(err, audit.ErrChainRecordChanged) {
+		return failCoded(http.StatusConflict, err.Error(), errcode.AuditChainChanged), true
+	}
+
+	return fail(0, ""), false
 }
 
 // belowMinimumText returns the text of the answer to a write that this binary
