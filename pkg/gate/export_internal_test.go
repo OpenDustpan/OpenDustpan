@@ -34,3 +34,29 @@ func (s *ConfigService) PrepareApprovalDefaultForTest(
 ) (namespace.Fence, audit.Entry, error) {
 	return s.prepare(ctx, scope, e, scope.Key()+"/approval-default", writeSetApprovalDefault)
 }
+
+// ChangedPaths exposes the paths of a change to black-box tests.
+type ChangedPaths = changedPaths
+
+// PathList exposes the list that a source gives to black-box tests.
+type PathList = pathList
+
+// The limits of a list of changed paths, for black-box tests.
+const (
+	MaxChangedPaths      = maxChangedPaths
+	MaxChangedPathsBytes = maxChangedPathsBytes
+	MaxChangedPathBytes  = maxChangedPathBytes
+)
+
+// NewChangedPathsForTest exposes the check of a list of changed paths.
+func NewChangedPathsForTest(list PathList) (ChangedPaths, error) { return newChangedPaths(list) }
+
+// ComputePathFactsForTest exposes the path facts of a change.
+func ComputePathFactsForTest(ctx context.Context, changed ChangedPaths, sets []PathSet) (PathFacts, error) {
+	return computePathFacts(ctx, changed, sets)
+}
+
+// MatchRunsForTest exposes the matcher of patterns with stars.
+func MatchRunsForTest(m, n int, star func(i int) bool, one func(i, j int) bool) bool {
+	return matchRuns(m, n, star, one)
+}

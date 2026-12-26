@@ -718,7 +718,7 @@ still in the audit log. Retry the write after the server recovers.
 
 - The [gate configuration API](../reference/gate-config-api.md) stores gates and
   access limits for a namespace, a collection and a unit. It has no route for
-  ownership rules yet. It stores path sets, but a gate cannot read one yet.
+  ownership rules yet. It stores path sets, and a gate at `state.write` cannot read one.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.

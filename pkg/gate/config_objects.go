@@ -308,15 +308,16 @@ func (s *ConfigService) deleteObject(ctx context.Context, ref ObjectRef, e audit
 func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
 	version := SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
 
-	if err := s.checkPolicy(ctx, Schema{Version: version, PathSets: nil}, gatePolicy(&g)); err != nil {
+	reads, err := s.checkGateReads(ctx, version, gatePolicy(&g))
+	if err != nil {
 		return Gate{}, err
 	}
 
 	g.CheckedWith = CheckedWith{Engine: s.engine.Version(), Schema: version}
-	// The caller never sets these two. The state is computed at load, and no
-	// path set can be read until the path sets have a route.
+	// The caller never sets these two. The state is computed at load, and the
+	// reads come from the policy.
 	g.State = ""
-	g.Reads = nil
+	g.Reads = reads
 
 	return g, nil
 }

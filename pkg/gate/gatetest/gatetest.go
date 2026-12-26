@@ -627,6 +627,26 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Want:     gate.ErrFinal,
 			Checks:   "A final gate of acme and a gate of web/prod with the same ID, saved at the same time, never both commit.",
 		},
+		{
+			Name:     "concurrent-path-set-shadow",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.PathSet].Put,
+			Kinds:    []Kind{KindPathSet},
+			Scopes:   []gate.Scope{fx.acme, fx.webProd},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "A path set of acme and a path set of web/prod with the same ID, saved at the same time, never both commit.",
+		},
+		{
+			Name:     "concurrent-path-set-read-delete",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.PathSet].Delete,
+			Kinds:    []Kind{KindPathSet},
+			Scopes:   []gate.Scope{fx.acme, fx.webProd},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "The save of a gate that reads a path set and the delete of that path set, at the same time, never both commit.",
+		},
 	}
 }
 
