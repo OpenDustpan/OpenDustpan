@@ -35,6 +35,7 @@ func TestEndedByTime(t *testing.T) {
 				Status:  session.StatusIdle,
 			},
 			match: aliceMatch(),
+			entry: noEntry(), signOut: false,
 			calls: 0,
 		}
 

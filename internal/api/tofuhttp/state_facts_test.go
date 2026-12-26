@@ -2,7 +2,9 @@ package tofuhttp_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -187,13 +189,17 @@ func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
 
 			bodies := bodygate.New(tc.capacity)
 
-			if tc.held > 0 {
-				other, ok := bodygate.NewLease(bodies, tc.held)
-				if !ok {
-					t.Fatalf("reserve %d bytes of %d", tc.held, tc.capacity)
-				}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 
-				t.Cleanup(other.Release)
+			other, err := bodies.Open(httptest.NewRecorder(), r, "another person", tc.held)
+			if err != nil {
+				t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
+			}
+
+			t.Cleanup(other.Release)
+
+			if err := other.Charge(tc.held); err != nil {
+				t.Fatalf("reserve %d bytes of %d: %v", tc.held, tc.capacity, err)
 			}
 
 			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
@@ -205,6 +211,30 @@ func TestUnlockedWriteChargesTheBodyBudget(t *testing.T) {
 
 			if g.units.reached() != 0 || len(g.units.expects) != 0 || len(g.guard.checks()) != 0 {
 				t.Fatalf("store writes %d, guard checks %d, want none", g.units.reached(), len(g.guard.checks()))
+			}
+		})
+	}
+}
+
+// TestStateThatNeverFits proves that an unlocked write gets 413 with the name of the
+// setting when its state can never fit, also when the body arrives in many reads. A 503
+// would tell the client to try again.
+func TestStateThatNeverFits(t *testing.T) {
+	t.Parallel()
+
+	state := strings.Replace(unlockedState, `"L"`, `"`+strings.Repeat("L", 1<<20)+`"`, 1)
+
+	for percent := int64(105); percent < 200; percent += 10 {
+		t.Run(strconv.FormatInt(percent, 10), func(t *testing.T) {
+			t.Parallel()
+
+			bodies := bodygate.New(int64(len(state)) * percent / 100)
+			g := newGuardedHandlerGate(t, newFakeGuard(gate.ResultAllow, nil), bodies)
+
+			rec := do(g.h, http.MethodPost, unitPath, state, bearer(adminToken))
+			if rec.Code != http.StatusRequestEntityTooLarge ||
+				!strings.Contains(rec.Body.String(), "max-body-bytes-in-flight") {
+				t.Errorf("status %d, want 413 with the name of the setting: %s", rec.Code, rec.Body.String())
 			}
 		})
 	}

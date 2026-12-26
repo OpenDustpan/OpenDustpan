@@ -159,9 +159,9 @@ func databaseAddress(host string, port uint16) string {
 	return net.JoinHostPort(strings.ToLower(host), strconv.Itoa(int(port)))
 }
 
-// WithLogger sets the logger that records the warning for a stored preference
-// that fails its check. The default is a discard logger, so the store stays
-// silent unless the caller passes a logger.
+// WithLogger sets the logger of the store. It records warnings and the causes of
+// failures that an error of the store hides. The default is a discard logger, so
+// the store stays silent unless the caller passes a logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(s *Store) {
 		if logger != nil {

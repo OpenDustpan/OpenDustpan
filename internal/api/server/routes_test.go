@@ -71,8 +71,8 @@ func wantPublicStatus(route apiserver.Route) int {
 		return http.StatusForbidden
 	case "/api/dustpan/v1/sign-in/password":
 		// The request has no JSON media type, so the check against login
-		// CSRF refuses it with the answer of a failed sign-in.
-		return http.StatusUnauthorized
+		// CSRF refuses it.
+		return http.StatusUnsupportedMediaType
 	case "/api/dustpan/v1/capabilities", "/api/dustpan/v1/openapi.json":
 		return http.StatusOK
 	}
@@ -1184,6 +1184,13 @@ func checkRouteScope(t *testing.T, route apiserver.Route, public map[string]bool
 	case apiserver.ScopePublic:
 		checkPublicRoute(t, route, public)
 	case apiserver.ScopeAuthorized:
+		checkAuthorizedRoute(t, route, public)
+	case apiserver.ScopeSignOut:
+		// A break-glass session passes this scope with no entry of the request.
+		if pattern != "POST /api/server/sign-out" {
+			t.Fatalf("route %q has the scope of the sign-out", pattern)
+		}
+
 		checkAuthorizedRoute(t, route, public)
 	default:
 		t.Fatalf("route %q declares no scope", pattern)

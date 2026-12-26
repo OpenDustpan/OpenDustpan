@@ -288,6 +288,7 @@ func (x triggerTx) Upsert(ctx context.Context, r triggerstore.Row) error {
 		SourceNamespace:  r.SourceNamespace,
 		SourceTool:       r.SourceTool,
 		SourceUnitID:     r.SourceUnitID,
+		Paths:            r.Paths,
 		Enabled:          r.Enabled,
 		LastSaverSubject: r.LastSaverSubject,
 		LastSaverID:      r.LastSaverID,

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -97,11 +98,11 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
+		// The reconcile: setJobParts sets it.
+		DispatchQueued: nil,
 	}
 
-	setJobRefProtected(&svcCfg, cfg)
-
-	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+	if err := setJobParts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
 	}
 
@@ -111,6 +112,41 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobParts sets the ports of c that the server can lack: the source filters,
+// the dispatch at an approval and the store of the job logs.
+func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	setJobRefProtected(c, cfg)
+
+	reconciler, err := newJobReconciler(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if reconciler != nil {
+		c.DispatchQueued = approvalDispatch{dispatch: reconciler.DispatchQueued}.run
+	}
+
+	return setJobArtifacts(c, svc, cfg)
+}
+
+// approvalDispatchTimeout bounds the dispatch that follows an approval, because the
+// answer of the approval waits for it.
+const approvalDispatchTimeout = 10 * time.Second
+
+// approvalDispatch dispatches a job after the approval that opened its last gate.
+type approvalDispatch struct {
+	dispatch func(context.Context, job.ID) error
+}
+
+// run dispatches the job id with a new context of the server, with a time limit. The
+// dispatch acts as a principal of the server, so it gets no value of a request.
+func (a approvalDispatch) run(id job.ID) error {
+	ctx, cancel := context.WithTimeout(context.Background(), approvalDispatchTimeout)
+	defer cancel()
+
+	return a.dispatch(ctx, id)
 }
 
 // newJobExecutors builds the executors of jobs, and the planner that picks one.
@@ -324,9 +360,11 @@ func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (co
 		return "", fmt.Errorf("%w: %w", job.ErrUnitGone, err)
 	}
 	// Defense in depth: do not rely on the inventory lookup to check the
-	// namespace, stable ID or the name used to select the unit default.
-	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() ||
-		e.Name != u.UnitName() {
+	// namespace, the tool or the stable ID. This is the only check that stops the
+	// collection of another entry. The gate store does not rely on it for the
+	// unit default, which it finds by the stable ID of the job. The name is not
+	// compared: it is a label, and a rename must not stop a queued job.
+	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() {
 		return "", job.ErrNotFound
 	}
 	if e.Collection == "" {
@@ -1061,7 +1099,7 @@ func applySteps(unit identity.Object) ([]job.Step, error) {
 		preview := pulumiPreviewStep(stack, pulumiPreview)
 		preview.Args = append(preview.Args, "--save-plan="+pulumiPlanFile)
 		preview.Env[pulumiExperimental] = envTrue
-		preview.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: pulumiPlanFile}}
+		preview.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: pulumiPlanFile, Args: nil}}
 
 		update := pulumiApplyStep(pulumiUp, pulumiProgram, pulumiUp, pulumiNonInteractive, stack,
 			"--plan="+pulumiPlanFile, pulumiYes, pulumiSkipPreview)
@@ -1112,7 +1150,12 @@ func tofuPlanSteps(flags ...string) []job.Step {
 	args = append(args, tofuNoInput, "-out="+tofuPlanFile)
 
 	planStep := tofuStep(tofuPlan, args...)
-	planStep.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: tofuPlanFile}}
+	// The readable plan holds secret values in plain text. The launcher runs the
+	// program and keeps its output out of the log of the step.
+	planStep.Outputs = []job.Output{
+		{Kind: job.OutputPlanApply, Path: tofuPlanFile, Args: nil},
+		{Kind: job.OutputPlanDisplay, Path: "", Args: []string{tofuProgram, "show", "-json", tofuPlanFile}},
+	}
 
 	return []job.Step{initStep, planStep}
 }
