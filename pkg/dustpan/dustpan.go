@@ -1430,7 +1430,7 @@ func assembleWorkers(
 
 	out := assembleWorkersOut{
 		cleaner:       cleaner,
-		reviews:    reviews,
+		reviews:       reviews,
 		executor:      executor,
 		purger:        purger,
 		warnings:      nil,
