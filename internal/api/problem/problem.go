@@ -393,21 +393,23 @@ func (wr Writer) denied(err error) Problem {
 		}
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	message := "forbidden"
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		message += ": " + text
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
 }
 
 // denialText returns the reason of a denial for the caller. The person who
 // started a job can hold the action that its job token does not have, so the
 // text for a job token does not ask for a grant.
 func denialText(err error, denial *identity.DeniedError) string {
-	switch {
-	case errors.Is(err, identity.ErrJobTokenPhase):
-		return identity.JobTokenPhaseText
-	case errors.Is(err, identity.ErrJobTokenOtherUnit):
-		return identity.JobTokenOtherUnitText
-	default:
-		return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		return text
 	}
+
+	return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the

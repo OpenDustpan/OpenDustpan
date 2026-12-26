@@ -998,9 +998,12 @@ const pkg/identity.CredentialServer pkg/identity.Credential = "server"
 const pkg/identity.CredentialSession pkg/identity.Credential = "session"
 const pkg/identity.CredentialTrustToken pkg/identity.Credential = "trust-token"
 const pkg/identity.HeaderJobLimitItem untyped string = "X-Dustpan-Token-Limit-Item"
+const pkg/identity.JobTokenApplyOnlyText untyped string = "before the apply phase of the job. A job does this only in its apply phase."
+const pkg/identity.JobTokenCancelingText untyped string = "job token may not do this: the job is canceling. It can only save the state under its own lock and release this lock."
 const pkg/identity.JobTokenEndedText untyped string = "job token ended. Read the job state."
 const pkg/identity.JobTokenOtherUnitText untyped string = "job token is for one unit only. Read the job to see its unit."
-const pkg/identity.JobTokenPhaseText untyped string = "job token may not do this in the current phase of the job. Read the job to see its phase."
+const pkg/identity.JobTokenPhaseText untyped string = "in the current phase of the job. It has a short list of actions, not the rights of the person who started the job. Do this outside the job with your own access token."
+const pkg/identity.JobTokenWriteText untyped string = "job token may not write this. A job writes state only in its apply phase, and only what it started itself. Do this outside the job with your own access token."
 const pkg/identity.KindAgent pkg/identity.Kind = "agent"
 const pkg/identity.KindPerson pkg/identity.Kind = "person"
 const pkg/identity.KindService pkg/identity.Kind = "service"
@@ -4882,6 +4885,7 @@ func pkg/identity.IsNamespaceServiceSubject(subject string) bool
 func pkg/identity.JobTokenApplyActions() []pkg/identity.Action
 func pkg/identity.JobTokenNeverActions() []pkg/identity.Action
 func pkg/identity.JobTokenPlanActions() []pkg/identity.Action
+func pkg/identity.JobTokenRefusalText(err error) string
 func pkg/identity.JobTokenStartupReads() []string
 func pkg/identity.Kinds() []pkg/identity.Kind
 func pkg/identity.NamespaceObject(ns pkg/namespace.Name) pkg/identity.Object
@@ -8661,6 +8665,7 @@ var pkg/identity.ErrJobNotFound error
 var pkg/identity.ErrJobTokenEnded error
 var pkg/identity.ErrJobTokenOtherUnit error
 var pkg/identity.ErrJobTokenPhase error
+var pkg/identity.ErrJobTokenWrite error
 var pkg/identity.ErrRateLimited error
 var pkg/identity.ErrUnauthenticated error
 var pkg/identity.ErrWeakToken error

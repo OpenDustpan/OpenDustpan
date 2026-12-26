@@ -174,6 +174,11 @@ A job acts only on what it started itself, in each phase:
 For an update or a restore, the server answers `403` with the code `access.denied`
 and writes a denied `unit:write` entry to the audit log.
 
+The text of a `403` for a job token says that the job token is the reason. It
+names the action when an action is missing. The job token has a short list of
+actions, and not the rights of the person who started the job. Do such a step
+outside the job, with your own access token.
+
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
 lock that this job took. An `UNLOCK` of the lock of that person, or of another

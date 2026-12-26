@@ -50,8 +50,10 @@ func TestJobWriteAuditsTheRefusalOfTheStackService(t *testing.T) {
 				}
 
 				status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod"+path, tc.body))
-				if status != http.StatusForbidden || deniedCount(f) != 1 {
-					t.Fatalf("answer = %d with %d denied entries, want 403 and 1: %s", status, deniedCount(f), body)
+				if status != http.StatusForbidden || deniedCount(f) != 1 ||
+					!strings.Contains(body, identity.JobTokenWriteText) {
+					t.Fatalf("answer = %d with %d denied entries, want 403, 1 and the text for a job token: %s",
+						status, deniedCount(f), body)
 				}
 			})
 		}
