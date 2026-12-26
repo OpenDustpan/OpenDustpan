@@ -765,12 +765,50 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 	// The rule names no secret output, so the job does not get even the name.
 	want.secrets = nil
 	checkNeutralOutputs(t, got, want)
+	checkJobReadHidesSecret(t, env, token, unit+"/outputs")
 
 	prefix := sharingAPI + e2e.Namespace2 + "/units/"
 	checkHiddenProducer(ctx, t, env, token, []hiddenPair{
 		{prefix + hidden + "/outputs", prefix + "stk-nosuchstack0000/outputs"},
 	})
 	checkOutputDenialAudit(t, env, refusal.Header.Get("X-Request-ID"))
+}
+
+// checkJobReadHidesSecret reads path with the job token. The headers of the
+// answer and the audit entry of the read name no secret output, and the job
+// cannot read the audit log.
+func checkJobReadHidesSecret(t *testing.T, env *e2e.Env, token, path string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	answer, err := env.ServerAPIHeadersAs(ctx, token, path)
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("read the outputs as the job: status %d, %v", answer.Status, err)
+	}
+
+	if headers := fmt.Sprint(answer.Header); strings.Contains(headers, "secret") {
+		t.Errorf("the headers name the secret output: %s", headers)
+	}
+
+	entries := readAuditEntries(ctx, t, env, e2e.Namespace)
+
+	i := slices.IndexFunc(entries, func(e auditListItem) bool {
+		return e.RequestID != "" && e.RequestID == answer.Header.Get("X-Request-ID")
+	})
+	if i < 0 {
+		t.Fatal("the read of the job has no audit entry")
+	}
+
+	entry := fmt.Sprintf("%+v", entries[i])
+	if entries[i].Outcome != "success" || !strings.Contains(entry, "greeting") || strings.Contains(entry, "secret") {
+		t.Errorf("audit entry = %s, want a success that names the plain output only", entry)
+	}
+
+	audit, err := env.ServerAPIHeadersAs(ctx, token, "/api/audit/entries?organization="+e2e.Namespace)
+	if err != nil || audit.Status != http.StatusForbidden {
+		t.Errorf("audit log as the job: status %d, %v, want 403", audit.Status, err)
+	}
 }
 
 // checkOutputDenialAudit reads the audit API through a console session.
@@ -2012,6 +2050,12 @@ func checkNeutralOutputs(t *testing.T, body string, want neutralWant) {
 
 	if strings.Contains(body, shareSecret) {
 		t.Fatalf("the outputs answer holds a secret value: %s", body)
+	}
+
+	// Without the mark of the plain outputs, the text has no trace of the output
+	// with the name "secret".
+	if len(want.secrets) == 0 && strings.Contains(strings.ReplaceAll(body, `"secret":false`, ""), "secret") {
+		t.Fatalf("the outputs answer names the secret output: %s", body)
 	}
 
 	// The checkpoint of the Pulumi CLI holds a secret as a ciphertext, and

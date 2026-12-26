@@ -28,13 +28,13 @@ func manualTriggerOutputs(t *testing.T, db e2e.Store) {
 	plannerUnitSettings(t, env, pool)
 	consumer := env.WorkspaceIDByName(ctx, t, loopUnit)
 	producer := seedSharedStack(t, env)
+	// The rule names no secret output, so the job does not get even the name.
+	producer.secrets = nil
 	sharingRule(ctx, t, env, ruleTarget{e2e.Namespace, producer.unitID, "opentofu:" + e2e.Namespace + "/" + loopUnit})
 
 	job := fireOutputTrigger(t, env, consumer, saver, caller)
 	token := manualOutputToken(t, env, pool, job)
 	path := sharingAPI + e2e.Namespace + "/units/" + producer.unitID + "/outputs"
-	// The rule names no secret output, so the job does not get even the name.
-	producer.secrets = nil
 	read := func() {
 		t.Helper()
 		got := shareAPI(
