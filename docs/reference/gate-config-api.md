@@ -110,7 +110,7 @@ At `change.planned`, `context.source.kind` says how the job started:
 | Value | The job started from |
 | --- | --- |
 | `api` | A call of the API |
-| `cli` | A command-line client |
+| `cli` | A command-line client. No runner job has this value. |
 | `forge` | A push to a Git host |
 | `self-service` | A self-service order |
 | `agent` | An agent |
