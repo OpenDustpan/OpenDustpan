@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -107,6 +109,29 @@ func TestReadProxyRecordsBeforeTheConversion(t *testing.T) {
 
 	if _, refused := readProxyRecords("0", body); refused == nil || refused.message != want {
 		t.Errorf("refusal = %v, want %q", refused, want)
+	}
+}
+
+// TestReadProxyRecordsTakesTheProtocolType checks that the server takes what the job proxy
+// encodes, also when each optional value is empty, and that it knows each field of a request.
+func TestReadProxyRecordsTakesTheProtocolType(t *testing.T) {
+	t.Parallel()
+
+	body, err := json.Marshal(protocol.ProxyRecordsRequest{Records: []protocol.ProxyRecord{{
+		ID: 1, Part: "end", Time: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC), Operation: "plan",
+		Mode: "", Method: "", Host: "", Path: "", Rule: "", Reason: "", Status: 0, Bytes: 0,
+	}}, Last: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if in, refused := readProxyRecords("0", body); refused != nil || in.ignored != 0 {
+		t.Errorf("batch = %+v, %v, want no refusal and no unknown field", in, refused)
+	}
+
+	server, wire := reflect.TypeFor[recordsBody](), reflect.TypeFor[protocol.ProxyRecordsRequest]()
+	if server.NumField() != wire.NumField() {
+		t.Errorf("the server reads %d fields of a request, and the protocol has %d", server.NumField(), wire.NumField())
 	}
 }
 

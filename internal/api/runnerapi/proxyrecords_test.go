@@ -2,8 +2,11 @@ package runnerapi_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,7 +107,7 @@ func TestProxyRecords(t *testing.T) {
 // batch is refused with 400, no batch is stored, the refusal has one audit
 // entry, and the hostile text is in neither the answer nor the entry.
 //
-// Guards under test: the number, the size, the strict decode, the number of
+// Guards under test: the number, the size, the decode, the number of
 // records and the check of each field.
 func TestProxyRecordsHostileBatches(t *testing.T) {
 	t.Parallel()
@@ -133,8 +136,7 @@ func TestProxyRecordsHostileBatches(t *testing.T) {
 		"empty body":            {"0", nil, "body-decode"},
 		"not JSON":              {"0", []byte(marker), "body-decode"},
 		"a second value":        {"0", append(batchOf(goodRecord), batchOf(goodRecord)...), "body-decode"},
-		"unknown field":         {"0", field(`"id":1`, `"id":1,"header":"`+marker+`"`), "body-decode"},
-		"claim in the body":     {"0", []byte(`{"claim":"` + marker + `","records":[` + goodRecord + `]}`), "body-decode"},
+		"other letter case":     {"0", field(`"host"`, `"Host"`), "body-decode"},
 		"the same key twice":    {"0", field(`"id":1`, `"id":1,"id":2`), "body-decode"},
 		"bytes that no text is": {"0", field(`api.example.com`, "\xff\xfe"), "body-decode"},
 		"no records":            {"0", batchOf(), "record-invalid"},
@@ -161,6 +163,110 @@ func TestProxyRecordsHostileBatches(t *testing.T) {
 
 			checkRefusedBatch(t, p, string(body), tt.reason)
 		})
+	}
+}
+
+// TestProxyRecordsDropUnknownFields checks a field of a later release: the server stores
+// the batch of the session without the field, and no log or audit entry has its value.
+//
+// Guards under test: the decode into the known fields, and the claim of the session.
+func TestProxyRecordsDropUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	for name, body := range map[string][]byte{
+		"in a record": batchOf(strings.Replace(goodRecord, `"id":1`, `"id":1,"`+marker+`":"`+marker+`"`, 1)),
+		"a claim":     []byte(`{"claim":"` + marker + `","records":[` + goodRecord + `]}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newRecordsEnv(t)
+			proxy, _ := p.openProxy()
+
+			if status, answer := proxy.do(recordsCall(proxy, "0", body)); status != http.StatusNoContent {
+				t.Fatalf("answer = %d %s, want 204", status, answer)
+			}
+
+			if got := p.jobs.proxyBatches(); len(got) != 1 || got[0] != goodRecord+"\n" {
+				t.Errorf("stored = %v, want only the known fields", got)
+			}
+
+			if entries := p.audit.entriesOf(recordsRefusedAction); len(entries) != 0 {
+				t.Errorf("entries = %+v, want no refusal", entries)
+			}
+
+			checkUnknownFieldLog(t, p)
+		})
+	}
+}
+
+// TestProxyRecordsNeedEachField renames each field of a record, and sends it with null. The
+// server refuses the batch: it must not store an absent field as empty or as 0.
+//
+// Guard under test: complete in recordsOf.
+func TestProxyRecordsNeedEachField(t *testing.T) {
+	t.Parallel()
+
+	// The end of an allowed request can have no rule, no mode and no reason, so only the guard
+	// refuses it.
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(goodRecord), &fields); err != nil {
+		t.Fatal(err)
+	}
+
+	fields["part"], fields["reason"] = "end", ""
+
+	if len(fields) != reflect.TypeFor[protocol.ProxyRecord]().NumField() {
+		t.Fatalf("the record of the test has %d fields, want each field of the protocol", len(fields))
+	}
+
+	for name := range fields {
+		renamed, null := maps.Clone(fields), maps.Clone(fields)
+		renamed[name+"x"], null[name] = renamed[name], nil
+		delete(renamed, name)
+
+		for kind, record := range map[string]map[string]any{"renamed": renamed, "null": null} {
+			t.Run(name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+
+				raw, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				p := newProxyEnv(t)
+				proxy, _ := p.openProxy()
+
+				status, body := proxy.do(recordsCall(proxy, "0", batchOf(string(raw))))
+				if status != http.StatusBadRequest || codeOf(t, body) != protocol.ErrorInvalid {
+					t.Errorf("answer = %d %s, want 400 invalid", status, body)
+				}
+
+				checkRefusedBatch(t, p, string(body), "record-invalid")
+			})
+		}
+	}
+}
+
+// checkUnknownFieldLog checks that the log has the number of the unknown fields, and that
+// no log line and no audit entry holds the marker.
+func checkUnknownFieldLog(t *testing.T, p *proxyEnv) {
+	t.Helper()
+
+	logs := p.logs.String()
+	if !strings.Contains(logs, "the server ignored fields of a runner protocol request") {
+		t.Error("no log line has the number of the unknown fields")
+	}
+
+	p.audit.mu.Lock()
+	defer p.audit.mu.Unlock()
+
+	if len(p.audit.entries) == 0 {
+		t.Error("the audit log is empty, so the check below shows nothing")
+	}
+
+	if strings.Contains(logs, marker) || strings.Contains(fmt.Sprintf("%+v", p.audit.entries), marker) {
+		t.Error("a log line or an audit entry has the name or the value of the unknown field")
 	}
 }
 

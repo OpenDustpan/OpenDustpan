@@ -231,6 +231,21 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 	return counts, nil
 }
 
+// DumpTable returns the rows of table as JSON text, in the order of the text.
+func DumpTable(ctx context.Context, s *Store, table string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, "SELECT row_to_json(t)::text FROM "+pgIdent(table)+" AS t ORDER BY 1")
+	if err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	return out, nil
+}
+
 // SetItemKeyAttemptDeadline makes the attempt deadline of each item key
 // transaction that starts after the call d after its start, for the late
 // commit cases of the conformance suite.
