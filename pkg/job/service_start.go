@@ -55,7 +55,7 @@ func checkRequest(a Actor, req *StartRequest, f *followsAdmission) (SourceKind, 
 	// would let any step widen what it runs, and loop. Defense in depth: the
 	// grants of a job token hold no start action. This check stays so that a
 	// role with too many actions never lets a job token start a job.
-	if a.Principal.Credential == identity.CredentialJobToken {
+	if a.Principal.ClaimsJob() {
 		// The refusal is not a missing permission, so it is a policy refusal
 		// of the job and not a denial.
 		return "", fmt.Errorf("%w: a job token cannot start a job", ErrPolicyDenied)
@@ -1103,8 +1103,30 @@ func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e au
 // valid with refusal, when the denial entry of the refusal was not written. The
 // error wraps the sentinels of refusal, so that the caller refuses the start as
 // before, and has a fixed text: it holds no text of refusal or of the append,
-// because those can hold driver text.
+// because those can hold driver text. An outage often fails the check and the
+// append, so the error also keeps ErrCheckUnavailable: a caller that retries
+// must not take the outage for a final refusal.
 func unrecordedRefusal(refusal error) error {
+	err := unrecordedError(refusal)
+	if errors.Is(refusal, ErrCheckUnavailable) {
+		return unavailableRefusalError{refusal: err}
+	}
+
+	return err
+}
+
+// unavailableRefusalError adds the match of ErrCheckUnavailable to refusal and keeps
+// its text.
+type unavailableRefusalError struct{ refusal error }
+
+func (e unavailableRefusalError) Error() string { return e.refusal.Error() }
+
+func (e unavailableRefusalError) Unwrap() error { return e.refusal }
+
+func (unavailableRefusalError) Is(target error) bool { return target == ErrCheckUnavailable }
+
+// unrecordedError returns the fixed text and the sentinels of refusal.
+func unrecordedError(refusal error) error {
 	if errors.Is(refusal, ErrUnitOutsideFence) {
 		return fmt.Errorf("create job: %w: %w: the denial entry of the refused start was not written",
 			ErrInvalid, ErrUnitOutsideFence)

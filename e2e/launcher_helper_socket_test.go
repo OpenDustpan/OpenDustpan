@@ -22,8 +22,7 @@ import (
 // helperShim asks the credentials helper of OpenTofu for the host of the
 // server and for another host, and prints each answer after its label. It uses
 // the configuration and the link that the launcher made.
-const helperShim = `#!/bin/sh
-host="${DUSTPAN_SERVER_URL#*://}"
+const helperShim = "#!/bin/sh\n" + answerShow + `host="${DUSTPAN_SERVER_URL#*://}"
 helper="$HOME/.terraform.d/plugins/terraform-credentials-dustpan"
 grep -q 'credentials_helper "dustpan"' "$TF_CLI_CONFIG_FILE" || exit 1
 echo "own:"
@@ -68,6 +67,8 @@ func TestLauncherHelperSocket(t *testing.T) {
 			if code != int(launcher.ExitOK) {
 				t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 			}
+
+			readsThePhase(t, env, c.job)
 
 			if env.InProcess() {
 				// The stored log is read from the binary server.
@@ -130,8 +131,7 @@ const otherUserID = 4000
 // stepUserOnlyShim runs as the step user. It tells the test the path of the
 // socket, copies the capability lines of its parent (the launcher), asks the
 // helper for the token, and then waits for the test to end the step.
-const stepUserOnlyShim = `#!/bin/sh
-sync=%[1]s
+const stepUserOnlyShim = "#!/bin/sh\n" + answerShow + `sync=%[1]s
 host="${DUSTPAN_SERVER_URL#*://}"
 grep -E '^(CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$PPID/status > "$sync/status"
 "$HOME/.terraform.d/plugins/terraform-credentials-dustpan" get "$host" > "$sync/own"
