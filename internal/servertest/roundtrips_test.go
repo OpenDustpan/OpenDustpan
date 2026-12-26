@@ -2321,6 +2321,9 @@ const attemptClaimTrips = 23
 // rows reads the job rows of the staging schema in one statement, once for
 // each restore.
 //
+// The fixed part also holds stagedJobArtifactCheckTrips: the staged check of the
+// plans and the log versions of jobs, for a backup with no job log.
+//
 // The fixed part also holds removalAlertTrips for member_removal_alerts, a
 // table of Tables that the dev strip never counts either.
 //
@@ -2398,7 +2401,7 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips - planUploadAttemptsTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
-			stagedAuditChainTrips + changeOrderTablesTrips +
+			stagedAuditChainTrips + stagedJobArtifactCheckTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
@@ -2534,6 +2537,13 @@ const stagedAgentRecordCheckTrips = 4
 // stagedProbeUsageCheckTrips is the one query of the staged check of the probe
 // ledger (checkStagedProbeUsage). It does not grow with the units.
 const stagedProbeUsageCheckTrips = 1
+
+// stagedJobArtifactCheckTrips is the number of round trips of the staged check of the
+// plans and the log versions of jobs (checkStagedJobArtifacts) that compares each row
+// with its job: the namespaces of the log versions, the namespaces of the plans, a log
+// version with no job ID, and the first job with a log version. It does not grow with
+// the units. Each job with a log version adds three more, and this test has none.
+const stagedJobArtifactCheckTrips = 4
 
 // stagedAgentKeyCheckTrips is the one query of the staged check of the agent
 // HMAC key (checkStagedAgentKey). It does not grow with the units.
