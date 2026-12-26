@@ -114,8 +114,12 @@ func (s watchedStore) Apply(
 }
 
 func (s watchedStore) SetVerification(
-	_ context.Context, id job.ID, r job.VerificationResult, _ namespace.Fence, e []audit.Entry,
+	_ context.Context, id job.ID, r job.VerificationResult, fence namespace.Fence, e []audit.Entry,
 ) error {
+	if fence.Namespace != "acme" || fence.FailoverVersion != failover {
+		s.w.t.Errorf("SetVerification got the fence %+v", fence)
+	}
+
 	if id != s.w.job.ID || r.Validate() != nil {
 		s.w.t.Errorf("SetVerification got %s, %+v: %v", id, r, r.Validate())
 	}
@@ -125,10 +129,13 @@ func (s watchedStore) SetVerification(
 	return s.w.call("SetVerification")
 }
 
+// failover is the version in the fence of the namespace of the job.
+const failover = 7
+
 func (s watchedStore) GetNamespace(_ context.Context, ns namespace.Name) (namespace.Namespace, error) {
 	var got namespace.Namespace
 
-	got.Name = ns
+	got.Name, got.FailoverVersion = ns, failover
 
 	return got, nil
 }

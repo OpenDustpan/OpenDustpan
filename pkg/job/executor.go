@@ -55,7 +55,8 @@ func PhaseKey(id ID, phase int) string {
 }
 
 // FollowUpKey returns the durable start key of the follow-up operation of
-// kind k of the job id: one for each job and kind. KindAbandon has AbandonKey.
+// kind k of the job id: one for each job and kind. KindAbandon has
+// AbandonKey, and KindVerify has VerifyKey.
 func FollowUpKey(id ID, k durable.Kind) string {
 	return string(id) + "/" + string(k)
 }

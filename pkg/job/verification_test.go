@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -46,13 +47,20 @@ func TestVerifiedJob(t *testing.T) {
 	t.Parallel()
 
 	for key, want := range map[string]job.ID{
-		job.FollowUpKey("job-1", job.KindVerify):      "job-1",
-		job.FollowUpKey("job-1", job.KindReviewWatch): "",
-		"/job.verify": "",
-		"job-1":       "",
+		job.VerifyKey("job-1", time.UnixMilli(7)):  "job-1",
+		job.AbandonKey("job-1", time.UnixMilli(7)): "",
+		job.FollowUpKey("job-1", job.KindVerify):   "",
+		"job-1/job.verify/x":                       "",
+		"/job.verify/7":                            "",
+		"job-1":                                    "",
 	} {
 		if got, ok := job.VerifiedJob(key); ok != (want != "") || ok && got != want {
 			t.Errorf("VerifiedJob(%q) = %q, %t; want %q", key, got, ok, want)
 		}
+	}
+
+	// A restore can bring back a job that is not closed, so each close has a key.
+	if job.VerifyKey("job-1", time.UnixMilli(7)) == job.VerifyKey("job-1", time.UnixMilli(8)) {
+		t.Error("two closes of one job have the same key")
 	}
 }

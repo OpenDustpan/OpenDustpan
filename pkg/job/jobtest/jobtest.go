@@ -364,6 +364,8 @@ func stateVersionCases() []suiteCase {
 		{"a stale fence on a state version closes nothing", testObserveStaleFence},
 		{"only a final state version closes the delivered jobs of its unit", testFinalStateVersionCloses},
 		{"a review request closes after its merge, and then verifies", testMergeAndVerify},
+		{"a verification has one result and one audit entry", testSetVerification},
+		{"a verification with no audit entry is not stored", testSetVerificationNoAudit},
 		{"a lost webhook: a merge that a later poll sees closes on the earlier state version", testLostWebhook},
 		{"a merge after the last final state version waits", testMergeBeforeOldVersion},
 		{"a late trailer: a commit that a takeover finds closes on the earlier state version", testLateTrailer},

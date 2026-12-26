@@ -1361,8 +1361,13 @@ func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.Start
 // followUp starts the follow-up operation of kind k of the job j.
 func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error {
 	key := job.FollowUpKey(j.ID, k)
-	if k == job.KindAbandon {
+
+	switch k {
+	case job.KindAbandon:
 		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(j.ID, j.StateChangedAt)
+	default:
 	}
 
 	_, err := m.startOp(ctx, &durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil})

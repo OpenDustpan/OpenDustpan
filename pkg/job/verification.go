@@ -2,7 +2,7 @@ package job
 
 import (
 	"fmt"
-	"strings"
+	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -77,10 +77,13 @@ func validReason(s string) bool {
 // VerifiedJob returns the job of the operation of KindVerify with the start key key, and
 // false for a key of another operation.
 func VerifiedJob(key string) (ID, bool) {
-	id, ok := strings.CutSuffix(key, "/"+string(KindVerify))
-
-	return ID(id), ok && id != ""
+	return jobOfTimedKey(key, KindVerify)
 }
+
+// VerifyKey returns the durable start key of the operation of KindVerify of the job id
+// that a state version closed at the time closed. The time is part of the key for the
+// reason that AbandonKey gives.
+func VerifyKey(id ID, closed time.Time) string { return timedKey(id, KindVerify, closed) }
 
 // SetVerificationRecord records r as the verification of j, and reports whether j changed.
 // The rules are the ones of Store.SetVerification.
@@ -95,6 +98,11 @@ func SetVerificationRecord(j *Job, r VerificationResult) (bool, error) {
 
 	if j.Verification == r.State && j.VerificationNote != nil && *j.VerificationNote == r.Note {
 		return false, nil
+	}
+
+	// A worker that lost its claim can be late. Its result does not replace a stored one.
+	if j.Verification != VerificationPending {
+		return false, fmt.Errorf("%w: the job %s has the verification %q", ErrConflict, j.ID, j.Verification)
 	}
 
 	note := r.Note

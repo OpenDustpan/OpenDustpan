@@ -45,7 +45,7 @@ func testLostWebhook(t *testing.T, h Harness) {
 		t.Fatalf("the late close started no %s operation", job.KindVerify)
 	}
 
-	verify(t, h, f, j.ID)
+	refuseResults(t, h, f, j.ID)
 }
 
 func testMergeBeforeOldVersion(t *testing.T, h Harness) {

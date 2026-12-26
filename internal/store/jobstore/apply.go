@@ -105,7 +105,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := closeLate(ctx, tx, &next, c.Event); err != nil {
+	if err := closeLate(ctx, tx, &next, c.Event, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -420,7 +420,7 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	from := j.State
 
-	if err := closeJob(ctx, c.tx, &j, closing); err != nil {
+	if err := closeJob(ctx, c.tx, &j, closing, now); err != nil {
 		return none, false, err
 	}
 
@@ -428,8 +428,8 @@ func (c closeRun) closeRow(ctx context.Context, r *Row, v closeVersion, now time
 
 	prev := j.Version
 	j.Version++
-	// The update time moves; the state change stays on the clock.
-	j.UpdatedAt, j.StateChangedAt = at, now
+	// The update time moves. closeJob set the state change to the time of the clock.
+	j.UpdatedAt = at
 
 	if err := updateAndNotify(ctx, c.tx, transition{from: from, next: &j, at: now, by: ""}, prev); err != nil {
 		return none, false, err

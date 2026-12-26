@@ -5009,6 +5009,7 @@ func pkg/job.ValidateStepName(name string) error
 func pkg/job.ValidateStepSet(steps []pkg/job.Step) error
 func pkg/job.ValidateSteps(steps []pkg/job.Step) error
 func pkg/job.VerifiedJob(key string) (pkg/job.ID, bool)
+func pkg/job.VerifyKey(id pkg/job.ID, closed time.Time) string
 func pkg/job.WatchedJob(key string) (pkg/job.ID, bool)
 func pkg/job.WithApplyDenialAudit(auditor pkg/job.DenialAuditor) pkg/job.ClaimerOption
 func pkg/job.WithClaimObserver(observer pkg/job.ClaimObserver) pkg/job.ClaimerOption

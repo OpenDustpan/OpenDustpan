@@ -23,6 +23,9 @@ const (
 	reasonNoEdits       = "the commit that the state version names does not have the edits"
 	reasonUndecided     = "the Git host cannot compare the commits, and the files do not have the edits"
 	reasonNoVerdict     = "the server got no answer from the Git host: "
+	reasonNoConnection  = "the server cannot open the Git host connection of the job: "
+	reasonBadJob        = "the server cannot read the edits of the job"
+	reasonNoFiles       = "the server cannot read the files at the commit of the state"
 )
 
 // VerifyKind returns the durable kind that records whether the state version that closed
@@ -90,7 +93,7 @@ func (s *Reviews) closedJob(ctx context.Context, op *durable.Operation) (job.Job
 	}
 
 	// Defense in depth: the store starts the operation only for a closed job, and
-	// Store.SetVerification refuses a different one. This check stays so that an
+	// Store.SetVerification refuses a job with a result. This check stays so that an
 	// operation of a wrong job never calls the Git host.
 	return j, j.Verification == job.VerificationPending && j.Closed != nil && j.Delivery != nil && j.Intent != nil, nil
 }
@@ -111,8 +114,21 @@ func (s *Reviews) lastVerdict(ctx context.Context, j *job.Job, failures int) (jo
 		return r, err
 	}
 
-	return notVerified(job.VerificationUnknown, reasonNoVerdict+errorClass(err)), nil
+	reason := reasonNoVerdict
+	if _, ok := errors.AsType[*openError](err); ok {
+		reason = reasonNoConnection
+	}
+
+	return notVerified(job.VerificationUnknown, reason+errorClass(err)), nil
 }
+
+// openError is a connection that the server could not open, so it made no call to the
+// Git host.
+type openError struct{ cause error }
+
+func (e *openError) Error() string { return "open the Git host connection: " + e.cause.Error() }
+
+func (e *openError) Unwrap() error { return e.cause }
 
 func auditReason(r job.VerificationResult) string {
 	if r.State == job.VerificationVerified {
@@ -149,15 +165,16 @@ func (s *Reviews) verdict(ctx context.Context, j *job.Job) (job.VerificationResu
 
 	var none job.VerificationResult
 
+	// Another try reads the same job, so it cannot help.
 	e, err := newEdits(&j.Spec)
 	if err != nil {
-		return none, err
+		return notVerified(job.VerificationUnknown, reasonBadJob), nil
 	}
 
 	host, err := s.cfg.OpenHost(ctx, s.entry(j, "the server cannot open the connection"), j.Spec.Unit.Namespace(),
 		j.Spec.Location.Connection)
 	if err != nil {
-		return none, fmt.Errorf("open the Git host connection: %w", err)
+		return none, &openError{cause: err}
 	}
 
 	v := &verification{s: s, host: host, e: e, job: j, undecided: false}
@@ -255,7 +272,7 @@ func (v *verification) content(ctx context.Context) (job.VerificationResult, err
 	case errors.Is(err, forge.ErrNotFound):
 		return v.missing(ctx)
 	case errors.Is(err, job.ErrInvalid), errors.Is(err, forge.ErrTooLarge):
-		return notVerified(job.VerificationUnknown, "the server cannot read the files at the commit of the state"), nil
+		return notVerified(job.VerificationUnknown, reasonNoFiles), nil
 	case err != nil:
 		return none, err
 	case held:

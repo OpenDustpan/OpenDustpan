@@ -1,6 +1,7 @@
 package writebacksvc_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	verifyKey = jobID + "/job.verify"
+	verifyKey = jobID + "/job.verify/7"
 	// applied is the commit of the state version.
 	applied = "5555555555555555555555555555555555555555"
 )
@@ -42,6 +43,12 @@ func newClosed(t *testing.T) *watched {
 func (w *watched) verify(key string, failures int) error {
 	w.t.Helper()
 
+	return w.verifyWith(w.t.Context(), key, failures)
+}
+
+func (w *watched) verifyWith(ctx context.Context, key string, failures int) error {
+	w.t.Helper()
+
 	r, err := writebacksvc.NewReviews(w.reviewsConfig())
 	if err != nil {
 		w.t.Fatal(err)
@@ -51,7 +58,7 @@ func (w *watched) verify(key string, failures int) error {
 
 	sc.Operation.Key, sc.Operation.Failures = key, failures
 
-	_, err = r.VerifyKind().Steps[0].Run(w.t.Context(), sc)
+	_, err = r.VerifyKind().Steps[0].Run(ctx, sc)
 
 	return err
 }
@@ -248,7 +255,10 @@ func TestVerifyWithNoAnswer(t *testing.T) {
 		change func(w *watched)
 		class  string
 	}{
-		"the connection":     {func(w *watched) { w.openErr = forge.ErrConnectionNotFound }, "githost_connection_not_found"},
+		"the connection": {
+			func(w *watched) { w.openErr = forge.ErrConnectionNotFound },
+			"cannot open the Git host connection of the job: githost_connection_not_found",
+		},
 		"the first compare":  {func(w *watched) { w.fail["Compare"] = []error{gone} }, "githost_unavailable"},
 		"the second compare": {func(w *watched) { w.fail["Compare"] = []error{nil, gone} }, "githost_unavailable"},
 		"the review request": {func(w *watched) { w.fail["FindReview"] = []error{gone} }, "githost_unavailable"},
@@ -300,7 +310,7 @@ func TestVerifyGuards(t *testing.T) {
 		entries int
 	}{
 		"a key of a different operation": {watchKey, func(*watched) {}, job.ErrInvalid, 0},
-		"a key with no job":              {"/job.verify", func(*watched) {}, job.ErrInvalid, 0},
+		"a key with no job":              {"/job.verify/7", func(*watched) {}, job.ErrInvalid, 0},
 		"maintenance": {verifyKey, func(w *watched) {
 			w.readyErr = maintenance.ErrInMaintenance
 		}, maintenance.ErrInMaintenance, 0},
@@ -332,6 +342,56 @@ func TestVerifyGuards(t *testing.T) {
 			if tt.entries == 1 && w.written[0].Outcome != audit.OutcomeDenied {
 				t.Errorf("entry = %+v, want a denial", w.written[0])
 			}
+		})
+	}
+}
+
+// TestVerifyStopsWithTheServer proves that a server that stops on the last try records no
+// result.
+func TestVerifyStopsWithTheServer(t *testing.T) {
+	t.Parallel()
+
+	w := newClosed(t)
+	w.fail["Compare"] = []error{context.Canceled}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := w.verifyWith(ctx, verifyKey, writebacksvc.CleanupAttempts-1); err == nil || len(w.verdicts) != 0 {
+		t.Errorf("verify = %v with %+v, want an error and no result", err, w.verdicts)
+	}
+}
+
+// TestVerifyAnswersAtOnce has the cases that another try cannot change.
+func TestVerifyAnswersAtOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		change func(w *watched)
+		reason string
+		opens  bool
+	}{
+		"a job with no base commit": {func(w *watched) {
+			w.job.Spec.Location.Revision = "main"
+		}, "cannot read the edits of the job", false},
+		"a file that is now a link": {func(w *watched) {
+			w.fail["ReadFile"] = []error{job.ErrInvalid}
+		}, "cannot read the files at the commit", true},
+		"a file that is too large": {func(w *watched) {
+			w.fail["ReadFile"] = []error{forge.ErrTooLarge}
+		}, "cannot read the files at the commit", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newClosed(t)
+			tt.change(w)
+
+			if err := w.verify(verifyKey, 0); err != nil || w.opened != tt.opens {
+				t.Fatalf("verify = %v, opened %t; want a result, opened %t", err, w.opened, tt.opens)
+			}
+
+			w.wantVerdict(job.VerificationUnknown, "", tt.reason)
 		})
 	}
 }

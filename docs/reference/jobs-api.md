@@ -697,8 +697,17 @@ uses these rules in order, and the first rule that answers gives `verified`:
 | `merge-commit` | The commit of the state version contains the commit that the Git host made at the merge. This covers a squash and a rebase. |
 | `content` | The files at the commit of the state version have the values of the edits. Other lines can differ. |
 
-When no rule answers, the job is `unverified`. When the Git host gives no answer, the
-server tries again for more than one hour. The job then is `unknown`.
+When no rule answers, the job is `unverified`. The job is `unknown` when the server
+cannot find out:
+
+- The Git host gives no answer, or the server cannot open the connection. The server
+  tries again for more than one hour before it writes this result.
+- The Git host cannot compare the commits, and the files do not have the edits.
+- The server cannot read the files, for example because a file is too large or is now a
+  link.
+- The server cannot read the edits of the job.
+
+`verificationReason` has the cause.
 
 The tool reports the commit of the state version, so a person can make it wrong. Do not
 use the verification as an access control. The Pulumi CLI reports the commit of its Git
@@ -707,7 +716,12 @@ with the reason `the state version names no commit`.
 
 The server does this as the principal `housekeeping:job-reconcile`, with the action
 `job:reconcile`. Without this permission the job stays `pending`, and the audit log has
-the denial. Each result has an audit entry with the rule or the reason.
+the denial. A later permission does not start the check again. Each result has an audit
+entry with the rule or the reason.
+
+A job can also stay `pending` after a restore of a backup from the time between the close
+and the result, or when the store of the server fails at the last try. The change itself
+is not at risk: `state` stays `succeeded`.
 
 ### Phases
 

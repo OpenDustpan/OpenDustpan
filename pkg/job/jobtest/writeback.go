@@ -2,9 +2,11 @@ package jobtest
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -76,8 +78,13 @@ func followUp(t *testing.T, h Harness, id job.ID, k durable.Kind) bool {
 	t.Helper()
 
 	key := job.FollowUpKey(id, k)
-	if k == job.KindAbandon {
+
+	switch k {
+	case job.KindAbandon:
 		key = job.AbandonKey(id, jobOf(t, h, id).StateChangedAt)
+	case job.KindVerify:
+		key = job.VerifyKey(id, jobOf(t, h, id).StateChangedAt)
+	default:
 	}
 
 	_, created, err := h.Durable.Start(t.Context(), durable.StartRequest{
@@ -226,7 +233,59 @@ func testMergeAndVerify(t *testing.T, h Harness) {
 		t.Fatalf("merged job = %s, %+v; want succeeded, closed by %s", j.State, j.Closed, closedBy)
 	}
 
-	verify(t, h, f, j.ID)
+	refuseResults(t, h, f, j.ID)
+}
+
+// testSetVerification stores each kind of result, each for a job of its own.
+func testSetVerification(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, r := range []job.VerificationResult{
+		notVerified(job.VerificationUnknown, "the Git host did not answer"),
+		notVerified(job.VerificationUnverified, "the state names no commit"),
+		verifiedBy(job.RuleDeliveredCommit),
+		verifiedBy(job.RuleMergeCommit),
+		verifiedBy(job.RuleContent),
+	} {
+		unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", "verify-"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatalf("CreateUnit = %v", err)
+		}
+
+		j := deliver(t, h, f, unit, job.DeliveryDirectPush)
+		writeStateOf(t, h, f.fence, unit, true)
+		wantVerification(t, h, f, j.ID, r)
+
+		// A worker that is late cannot replace the result.
+		late := notVerified(job.VerificationUnknown, "a late worker")
+		err = h.Jobs.SetVerification(t.Context(), j.ID, late, f.fence, nil)
+		wantError(t, "SetVerification of a job with a result", err, job.ErrConflict)
+	}
+}
+
+// testSetVerificationNoAudit proves that a result with no audit entry is not stored.
+func testSetVerificationNoAudit(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.FailAudit == nil {
+		t.Skip("the harness cannot make the audit append fail")
+	}
+
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
+	writeState(t, h, f, true)
+	h.FailAudit(t)
+
+	e := []audit.Entry{entry(f.unit, job.ActionJobRead)}
+	if err := h.Jobs.SetVerification(t.Context(), j.ID, verifiedBy(job.RuleContent), f.fence, e); err == nil {
+		t.Fatal("SetVerification with no audit log = nil, want an error")
+	}
+
+	if got := jobOf(t, h, j.ID); got.Verification != job.VerificationPending || got.VerificationNote != nil {
+		t.Fatalf("verification = %q, %+v; want pending", got.Verification, got.VerificationNote)
+	}
 }
 
 // verifiedBy is the result of a verified job.
@@ -241,9 +300,8 @@ func notVerified(state job.Verification, reason string) job.VerificationResult {
 	return job.VerificationResult{State: state, Note: job.VerificationNote{Rule: "", Reason: reason}}
 }
 
-// verify sets the verification of the closed job id, and checks that only
-// a result is accepted.
-func verify(t *testing.T, h Harness, f fixture, id job.ID) {
+// refuseResults checks that the closed job id takes no result that is not possible.
+func refuseResults(t *testing.T, h Harness, f fixture, id job.ID) {
 	t.Helper()
 
 	for _, r := range []job.VerificationResult{
@@ -257,26 +315,20 @@ func verify(t *testing.T, h Harness, f fixture, id job.ID) {
 			t.Fatalf("SetVerification(%+v) = %v, want ErrInvalid", r, err)
 		}
 	}
-
-	for _, r := range []job.VerificationResult{
-		notVerified(job.VerificationUnknown, "the Git host did not answer"),
-		notVerified(job.VerificationUnverified, "the state names no commit"),
-		verifiedBy(job.RuleDeliveredCommit),
-		verifiedBy(job.RuleMergeCommit),
-		verifiedBy(job.RuleContent),
-	} {
-		wantVerification(t, h, f, id, r)
-	}
 }
 
-// wantVerification sets r two times. The second call changes nothing.
+// wantVerification sets r two times. The second call changes nothing and adds no audit
+// entry.
 func wantVerification(t *testing.T, h Harness, f fixture, id job.ID, r job.VerificationResult) {
 	t.Helper()
 
 	var version int64
 
+	before := auditCount(t, h, f)
+
 	for i := range 2 {
-		if err := h.Jobs.SetVerification(t.Context(), id, r, f.fence, nil); err != nil {
+		e := []audit.Entry{entry(jobOf(t, h, id).Spec.Unit, job.ActionJobRead)}
+		if err := h.Jobs.SetVerification(t.Context(), id, r, f.fence, e); err != nil {
 			t.Fatalf("SetVerification(%+v) = %v", r, err)
 		}
 
@@ -288,6 +340,10 @@ func wantVerification(t *testing.T, h Harness, f fixture, id job.ID, r job.Verif
 
 		if i == 1 && got.Version != version {
 			t.Fatalf("the second write of %+v changed the job from version %d to %d", r, version, got.Version)
+		}
+
+		if added := auditCount(t, h, f) - before; added != 1 {
+			t.Fatalf("%d audit entries after write %d of %+v, want 1", added, i+1, r)
 		}
 
 		version = got.Version

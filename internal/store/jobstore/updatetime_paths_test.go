@@ -213,19 +213,12 @@ func writeAwait(t *testing.T, tx jobstore.CloseTx, id job.ID, unit identity.Obje
 }
 
 // writeVerification performs one write of the job id through the
-// setVerificationIn path, with the other verdict on the second write.
+// setVerificationIn path.
 func writeVerification(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 	t.Helper()
 
-	cur := readJob(t, s, id)
-
 	v := job.VerificationResult{
 		State: job.VerificationVerified, Note: job.VerificationNote{Rule: job.RuleContent, Reason: ""},
-	}
-	if cur.Verification == v.State {
-		v = job.VerificationResult{
-			State: job.VerificationUnverified, Note: job.VerificationNote{Rule: "", Reason: "no commit"},
-		}
 	}
 
 	if err := s.SetVerification(t.Context(), id, v, testFence(), nil); err != nil {
@@ -659,8 +652,14 @@ func TestUpdateTimeMovesOnEachWritePath(t *testing.T) {
 			first: func() job.Job {
 				return closedJob(unit, clock)
 			},
-			write:  writeVerification,
-			second: nil,
+			// A job has one result, so the second write is for a second job.
+			write: writeVerification,
+			second: func(first job.Job) job.Job {
+				next := closedJob(unit, first.UpdatedAt)
+				next.ID = "job-verify-2"
+
+				return next
+			},
 		},
 		"AppendStepRecord": {
 			first: func() job.Job {

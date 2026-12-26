@@ -5027,3 +5027,15 @@ decisions:
   accepted_artifact: "docs/adr/0452-the-remote-apply-of-opentofu.md"
   evidence:
   - "docs/adr/0452-the-remote-apply-of-opentofu.md"
+- id: "adr-0472"
+  title: "ADR 472: The rules that verify a write-back"
+  decision: "1. **Three rules, in this order.** The first rule that answers gives the result `verified`. 1. The commit of the state version contains the delivered commit. 2. A person merged the review request, the Git host names the commit of the merge, and the commit of the state version contains it. GitHub names this commit also for a squash and a rebase. This answer is exact, so the rule comes before a comparison of files. 3. The files at the commit of the state version have the values of the edits.\n2. **No rule answers.** The result is `unverified`. This includes a state version that names no commit, and a commit that the repository does not have.\n3. **The Git host gives no answer.** The result is `unknown`, with the reason. It is never `unverified`. The operation tries again before it records this result. An answer that the Git host cannot compare two commits gives `unknown` too, when no other rule answers. So do files that the server cannot read.\n4. **The record names the rule or the reason.** The job and the API have the rule (`delivered-commit`, `merge-commit` or `content`) for a verified job, and the reason for each other result.\n5. **Only the edited values count.** The third rule does not compare whole files, because a later commit can change other lines. The same function decides if a merge has the edits.\n6. **The server reads the merge commit itself.** It never takes the merge commit from the body of a webhook.\n\nLater changes, from the status line of ADR 472: Decided by the lead session."
+  reason: "ADR 100 decision 15 says that a final state version closes a write-back job. The operation `job.verify` then asks the Git host if the commit of the state version contains the delivered commit. It records `verified` or `unverified`."
+  scope:
+  - "docs/adr/0472-the-rules-that-verify-a-write-back.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-26"
+  accepted_artifact: "docs/adr/0472-the-rules-that-verify-a-write-back.md"
+  evidence:
+  - "docs/adr/0472-the-rules-that-verify-a-write-back.md"

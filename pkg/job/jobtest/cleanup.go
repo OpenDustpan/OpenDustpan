@@ -360,12 +360,7 @@ func testSetCleanup(t *testing.T, h RecorderHarness) {
 func countEntries(t *testing.T, h RecorderHarness, f fixture) int {
 	t.Helper()
 
-	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
-	if err != nil {
-		t.Fatalf("AuditEntries = %v", err)
-	}
-
-	return len(entries)
+	return auditCount(t, h.Harness, f)
 }
 
 func testSetCleanupInvalid(t *testing.T, h RecorderHarness) {

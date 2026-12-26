@@ -597,8 +597,8 @@ type ResultStore interface {
 	// SetVerification records the result of the verify operation of the
 	// closed job id, with e. It returns ErrNotFound for an unknown job,
 	// ErrInvalid for a job with no closing state version or for a result that
-	// VerificationResult.Validate refuses, and changes nothing when the job has r
-	// already.
+	// VerificationResult.Validate refuses, and ErrConflict for a job with a different
+	// result. It changes nothing when the job has r already.
 	SetVerification(ctx context.Context, id ID, r VerificationResult, fence namespace.Fence, e []audit.Entry) error
 	// SetCleanup records c as the result of the abandon operation of the job
 	// id, with e and the time of the store. It returns ErrNotFound for an

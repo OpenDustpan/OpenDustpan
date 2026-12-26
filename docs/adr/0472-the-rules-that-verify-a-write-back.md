@@ -37,7 +37,8 @@ used the change of the job.
 3. **The Git host gives no answer.** The result is `unknown`, with the reason. It
    is never `unverified`. The operation tries again before it records this
    result. An answer that the Git host cannot compare two commits gives
-   `unknown` too, when no other rule answers.
+   `unknown` too, when no other rule answers. So do files that the server cannot
+   read.
 4. **The record names the rule or the reason.** The job and the API have the
    rule (`delivered-commit`, `merge-commit` or `content`) for a verified job, and
    the reason for each other result.
