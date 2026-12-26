@@ -32,19 +32,13 @@ func (d *Dispatcher) deliverRound(ctx context.Context) error {
 		return fmt.Errorf("list due scopes: %w", err)
 	}
 
-	for _, scope := range scopes {
-		if err := d.deliverScope(ctx, scope); err != nil && !skipScope(err) {
-			return err
-		}
-	}
-
-	return nil
+	return eachScope(ctx, scopes, d.deliverScope)
 }
 
 func (d *Dispatcher) deliverScope(ctx context.Context, scope notify.Scope) error {
 	fence, err := d.cfg.Fencer.Fence(ctx, scope)
 	if err != nil {
-		return fmt.Errorf("fence %s: %w", scope, err)
+		return fmt.Errorf("read the fence: %w", err)
 	}
 
 	owner := ident.NewID("owner-")

@@ -126,13 +126,31 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce does one route round and one deliver round.
+// RunOnce does one route round and one deliver round. An error of the route
+// round does not stop the deliver round: the deliveries that wait are not part
+// of it. RunOnce returns the errors of both rounds.
 func (d *Dispatcher) RunOnce(ctx context.Context) error {
-	if err := d.routeRound(ctx); err != nil {
-		return err
+	return errors.Join(d.routeRound(ctx), d.deliverRound(ctx))
+}
+
+// eachScope calls do for each scope. An error of one scope ends the work of
+// that scope only, so a failure in one namespace never stops the notifications
+// of another one. eachScope returns the errors of all scopes, each with the
+// name of its scope. It starts no scope after ctx ends.
+func eachScope(ctx context.Context, scopes []notify.Scope, do func(context.Context, notify.Scope) error) error {
+	var errs []error
+
+	for _, scope := range scopes {
+		if ctx.Err() != nil {
+			break
+		}
+
+		if err := do(ctx, scope); err != nil && !skipScope(err) {
+			errs = append(errs, fmt.Errorf("scope %s: %w", scope, err))
+		}
 	}
 
-	return d.deliverRound(ctx)
+	return errors.Join(errs...)
 }
 
 // skipScope reports whether err only means that this installation does not

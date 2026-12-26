@@ -18,21 +18,13 @@ func (d *Dispatcher) routeRound(ctx context.Context) error {
 		return fmt.Errorf("list outbox scopes: %w", err)
 	}
 
-	for _, scope := range scopes {
-		// A scope of another installation is skipped in this round. Any other
-		// error, also a fence that moved, stops the round.
-		if err := d.routeScope(ctx, scope); err != nil && !skipScope(err) {
-			return err
-		}
-	}
-
-	return nil
+	return eachScope(ctx, scopes, d.routeScope)
 }
 
 func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 	fence, err := d.cfg.Fencer.Fence(ctx, scope)
 	if err != nil {
-		return fmt.Errorf("fence %s: %w", scope, err)
+		return fmt.Errorf("read the fence: %w", err)
 	}
 
 	cursor, err := d.cfg.Outbox.Cursor(ctx, CursorName, scope)
