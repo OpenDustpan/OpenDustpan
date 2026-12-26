@@ -8127,7 +8127,7 @@ type pkg/tempadmin.SettingLoader interface{Load(ctx context.Context, scope pkg/s
 type pkg/tempadmin.Store interface{CreateTempAdmin(ctx context.Context, r pkg/tempadmin.TempAdmin, e pkg/audit.Entry) error; ExpireTempAdmin(ctx context.Context, principalID string, e pkg/audit.Entry) error; GetTempAdmin(ctx context.Context, principalID string) (pkg/tempadmin.TempAdmin, error); GetTempAdminBySubject(ctx context.Context, subject string) (pkg/tempadmin.TempAdmin, error); ListTempAdmins(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error); ListTempAdminsAwaitingReview(ctx context.Context) ([]pkg/tempadmin.TempAdmin, error); MarkTempAdminReviewOpened(ctx context.Context, principalID string, at time.Time) error}
 type pkg/tempadmin.TempAdmin struct{CreatedAt time.Time; ExpiresAt time.Time; EndedAt time.Time; ReviewOpenedAt time.Time; PrincipalID string; Subject string; CreatedBy string; Reason string}
 type pkg/tempadmin/tempadmintest.Factory func(t *testing.T) pkg/tempadmin/tempadmintest.Store
-type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/tempadmin.LastAdministratorReader; pkg/principal.RecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/access.GrantStore; pkg/accesstoken.Store}
+type pkg/tempadmin/tempadmintest.Store interface{pkg/tempadmin.Store; pkg/tempadmin.LastAdministratorReader; pkg/principal.RecordStore; pkg/principal.GroupStore; pkg/principal.MemberStore; pkg/access.GrantStore; pkg/accesstoken.Store; pkg/session.ProviderConfigStore}
 type pkg/tlspolicy.Policy struct{}
 type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}

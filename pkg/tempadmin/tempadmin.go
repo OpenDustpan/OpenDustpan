@@ -256,7 +256,7 @@ type Store interface {
 }
 
 // LastAdministratorReader finds the temporary administrators whose expiry
-// leaves the installation with no site administrator.
+// leaves the installation with no site administrator who can sign in.
 type LastAdministratorReader interface {
 	// ListLastSiteAdministratorExpiries returns the records that did not end
 	// and whose expiry is after now and at or before until, when the person is
@@ -264,7 +264,9 @@ type LastAdministratorReader interface {
 	// orders them by expiry and then by principal ID. Another person does not
 	// count when the person is disabled or deleted, is itself a temporary
 	// administrator that ends by then, or holds the role by a grant that ends
-	// by then. The answer is one consistent read.
+	// by then or has a condition. Another person who is no temporary
+	// administrator does not count either when the person has no way to sign in.
+	// The answer is one consistent read.
 	ListLastSiteAdministratorExpiries(ctx context.Context, now, until time.Time) ([]TempAdmin, error)
 }
 

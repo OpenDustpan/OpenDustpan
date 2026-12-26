@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
@@ -83,7 +84,13 @@ func (s *Store) ListLastSiteAdministratorExpiries(
 	defer s.mu.RUnlock()
 
 	rows, err := s.queries.ListLastSiteAdministratorExpiries(ctx, db.ListLastSiteAdministratorExpiriesParams{
-		Role: access.RoleSiteAdministrator, NowMs: codec.Millis(now), UntilMs: codec.Millis(until),
+		NowMs:               codec.Millis(now),
+		UntilMs:             codec.Millis(until),
+		ConfiguredProviders: s.signInFacts.ConfiguredProviders(),
+		StaticPassword:      s.signInFacts.StaticPasswordSignIn(),
+		ServerScope:         serverScopeID,
+		PasswordSetting:     localuser.SettingEnabled,
+		Role:                access.RoleSiteAdministrator,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the last site administrators that expire: %w", err)
