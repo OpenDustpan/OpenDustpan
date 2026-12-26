@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -95,19 +96,10 @@ func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim,
 		return nil, fmt.Errorf("%w: job %q has no phase at index %d", identity.ErrDenied, id, j.Current)
 	}
 
-	// A phase passed change.apply when it is the apply phase or a phase after it.
-	// A job with no apply phase passes nothing, so it writes only its plan lock.
-	passedApply := false
-	for i := range j.Phases {
-		if j.Phases[i].Kind == job.PhaseApply && j.Current >= i {
-			passedApply = true
-		}
-	}
-
 	return &gate.JobClaim{
 		Job:          string(j.ID),
 		Phase:        string(j.Phases[j.Current].Kind),
-		PassedApply:  passedApply,
+		PassedApply:  j.PassedApply(),
 		Units:        []identity.Object{j.Spec.Unit},
 		Ref:          j.Spec.Location.Ref,
 		RefProtected: j.Spec.RefProtected,
@@ -124,16 +116,34 @@ type jobStateWrites struct {
 // CheckStateWrite implements the job port of the workspace service. It compares
 // the stable ID of the unit of the job, never its name.
 func (w jobStateWrites) CheckStateWrite(ctx context.Context, jobID string, id workspace.ID) error {
-	claim, err := w.claims.claim(ctx, jobID)
+	return w.claims.checkStateWrite(ctx, jobID, workspace.InventoryTool, id.String())
+}
+
+// jobStackWrites answers for the update service whether a job may write the
+// state of a stack. It reads the job record on each call.
+type jobStackWrites struct {
+	claims jobClaimSubjects
+}
+
+// CheckStateWrite implements the job port of the stack services. It compares the
+// stable ID of the unit of the job, never its name.
+func (w jobStackWrites) CheckStateWrite(ctx context.Context, jobID string, id stack.ID) error {
+	return w.claims.checkStateWrite(ctx, jobID, stack.InventoryTool, id.String())
+}
+
+// checkStateWrite returns nil when the job jobID holds the unit of tool with
+// the stable ID unitID and its current phase passed the apply decision.
+func (s jobClaimSubjects) checkStateWrite(ctx context.Context, jobID, tool, unitID string) error {
+	claim, err := s.claim(ctx, jobID)
 	if err != nil {
 		return err
 	}
 
-	holds := id != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
-		return u.Tool() == workspace.InventoryTool && u.UnitID() == id.String()
+	holds := unitID != "" && slices.ContainsFunc(claim.Units, func(u identity.Object) bool {
+		return u.Tool() == tool && u.UnitID() == unitID
 	})
 	if !holds {
-		return fmt.Errorf("%w: job %s does not hold the workspace %s", identity.ErrDenied, claim.Job, id)
+		return fmt.Errorf("%w: job %s does not hold the %s unit %s", identity.ErrDenied, claim.Job, tool, unitID)
 	}
 
 	if !claim.PassedApply {

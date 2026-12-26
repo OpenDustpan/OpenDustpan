@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -57,6 +59,18 @@ func invalidRecords(reason, message string) *recordsRefusalError {
 	return &recordsRefusalError{
 		reason: reason, status: http.StatusBadRequest, code: protocol.ErrorInvalid, message: message,
 	}
+}
+
+// openLogForRules opens the proxy log of a claim with a proxy rule. A claim with no proxy
+// rule starts no job proxy, so nothing would end its log.
+func (h *Handler) openLogForRules(
+	ctx context.Context, sp *sessionPhase, session string, assignment *proxysessionsvc.Assignment,
+) error {
+	if len(assignment.Rules) == 0 {
+		return nil
+	}
+
+	return h.openProxyLog(ctx, sp, session, assignment.RulesDigest)
 }
 
 // openProxyLog opens the proxy log of the proxy session in the phase of sp.
@@ -109,6 +123,8 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 
 		return
 	}
+
+	h.noteRunner(ctx, c.session.Runner, in.ignored)
 
 	if in.mark != nil {
 		err = h.recorder.MarkProxyLog(ctx, sp.claim, c.session.ID, *in.mark)
@@ -209,6 +225,8 @@ type proxyBatch struct {
 	seq   int
 	batch proxyrecord.RecordBatch
 	mark  *job.ProxyLogMark
+	// ignored is the number of the fields of the body that the server does not know.
+	ignored int
 }
 
 // readProxyRecords checks the number and the body of a batch.
@@ -227,22 +245,16 @@ func readProxyRecords(number string, body []byte) (proxyBatch, *recordsRefusalEr
 			fmt.Sprintf("a batch of proxy records has at most %d bytes", protocol.MaxProxyRecordsBody))
 	}
 
-	req := protocol.ProxyRecordsRequest{Records: nil, Last: nil}
-	if err = decodeBody(body, &req); err != nil {
+	req := recordsBody{Records: nil, Last: nil}
+	// A field that the server does not know is not in req, so no record and no log gets it.
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
 		// The text of a decode error can hold a part of the body.
 		return none, invalidRecords(recordsRefusedDecode, "the batch of proxy records is not valid JSON of its form")
 	}
 
 	if req.Last != nil {
-		if len(req.Records) != 0 {
-			return none, invalidRecords(recordsRefusedMark, "an end mark has no proxy records")
-		}
-
-		// The number of the mark is the number of the batches before it. The recorder
-		// checks the two numbers.
-		return proxyBatch{
-			seq: seq, batch: none.batch, mark: &job.ProxyLogMark{Batches: seq, Missing: req.Last.Missing},
-		}, nil
+		return readProxyMark(seq, &req, ignored)
 	}
 
 	// The end mark of a full log is the only request with this number.
@@ -258,30 +270,98 @@ func readProxyRecords(number string, body []byte) (proxyBatch, *recordsRefusalEr
 			fmt.Sprintf("a batch has 1 to %d proxy records", protocol.MaxProxyRecords))
 	}
 
-	batch, err := proxyrecord.NewRecordBatch(recordsOf(req.Records))
+	records, ok := recordsOf(req.Records)
+	if !ok {
+		return none, invalidRecords(recordsRefusedContent, "a proxy record needs each of its fields")
+	}
+
+	batch, err := proxyrecord.NewRecordBatch(records)
 	if err != nil {
 		// The text names the record and the field, and never the value.
 		return none, invalidRecords(recordsRefusedContent, err.Error())
 	}
 
-	return proxyBatch{seq: seq, batch: batch, mark: nil}, nil
+	return proxyBatch{seq: seq, batch: batch, mark: nil, ignored: ignored}, nil
 }
 
-// recordsOf returns the domain form of the records of a request. It checks
-// nothing: NewRecordBatch does.
-func recordsOf(in []protocol.ProxyRecord) []proxyrecord.Record {
+// readProxyMark checks the end mark of req, a request with the number seq.
+func readProxyMark(seq int, req *recordsBody, ignored int) (proxyBatch, *recordsRefusalError) {
+	var none proxyBatch
+
+	// An absent list can be a list under a misspelled name, so its records would be lost.
+	if req.Records == nil || len(req.Records) != 0 {
+		return none, invalidRecords(recordsRefusedMark, "an end mark needs an empty list of proxy records")
+	}
+
+	// A missing or misspelled number must not read as 0, which says that the records
+	// are complete.
+	if req.Last.Missing == nil {
+		return none, invalidRecords(recordsRefusedMark, "an end mark needs the number of the missing records")
+	}
+
+	// The number of the mark is the number of the batches before it. The recorder
+	// checks the two numbers.
+	return proxyBatch{
+		seq: seq, batch: none.batch, mark: &job.ProxyLogMark{Batches: seq, Missing: *req.Last.Missing},
+		ignored: ignored,
+	}, nil
+}
+
+// recordsBody is protocol.ProxyRecordsRequest as the server reads it.
+type recordsBody struct {
+	Records []recordBody               `json:"records"`
+	Last    *protocol.ProxyRecordsLast `json:"last"`
+}
+
+// recordBody is protocol.ProxyRecord as the server reads it. The server ignores a field that
+// it does not know, so a misspelled field must not read as empty or as 0: a record with no
+// reason says that the request had no failure. A nil field is an absent one.
+//
+// A field that a later release adds must be optional here: a job proxy of an earlier
+// release does not send it, and the refusal of a batch is final.
+type recordBody struct {
+	ID        *int64     `json:"id"`
+	Part      *string    `json:"part"`
+	Time      *time.Time `json:"time"`
+	Operation *string    `json:"operation"`
+	Mode      *string    `json:"mode"`
+	Method    *string    `json:"method"`
+	Host      *string    `json:"host"`
+	Path      *string    `json:"path"`
+	Rule      *string    `json:"rule"`
+	Reason    *string    `json:"reason"`
+	Status    *int       `json:"status"`
+	Bytes     *int64     `json:"bytes"`
+}
+
+// complete reports whether r has each field.
+func (r *recordBody) complete() bool {
+	return !slices.Contains([]bool{
+		r.ID != nil, r.Part != nil, r.Time != nil, r.Operation != nil, r.Mode != nil, r.Method != nil,
+		r.Host != nil, r.Path != nil, r.Rule != nil, r.Reason != nil, r.Status != nil, r.Bytes != nil,
+	}, false)
+}
+
+// recordsOf returns the domain form of the records of a request, or false when a record
+// does not have each field. It does not check the values: NewRecordBatch does.
+func recordsOf(in []recordBody) ([]proxyrecord.Record, bool) {
 	out := make([]proxyrecord.Record, len(in))
 
 	for i := range in {
 		r := &in[i]
+		if !r.complete() {
+			return nil, false
+		}
+
 		out[i] = proxyrecord.Record{
-			ID: r.ID, Part: proxyrecord.RecordPart(r.Part), Time: r.Time, Operation: proxyrecord.Operation(r.Operation),
-			Mode: proxyrecord.Mode(r.Mode), Method: r.Method, Host: r.Host, Path: r.Path, Rule: r.Rule,
-			Reason: proxyrecord.RecordReason(r.Reason), Status: r.Status, Bytes: r.Bytes,
+			ID: *r.ID, Part: proxyrecord.RecordPart(*r.Part), Time: *r.Time,
+			Operation: proxyrecord.Operation(*r.Operation), Mode: proxyrecord.Mode(*r.Mode),
+			Method: *r.Method, Host: *r.Host, Path: *r.Path, Rule: *r.Rule,
+			Reason: proxyrecord.RecordReason(*r.Reason), Status: *r.Status, Bytes: *r.Bytes,
 		}
 	}
 
-	return out
+	return out, true
 }
 
 // lateRefusalOf is recordsRefusalOf for a batch after the end of the phase. A lost claim
