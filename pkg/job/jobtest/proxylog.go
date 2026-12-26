@@ -265,6 +265,8 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 		t.Fatalf("read of the open log = %q, %v; want %q", got, err, want)
 	}
 
+	endSteps(t, h.Harness, a)
+
 	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
 	if err != nil {
 		t.Fatalf("Finish = %v", err)
@@ -462,6 +464,10 @@ func testProxyEntry(t *testing.T, h RecorderHarness) {
 
 	finish := func(ok bool) func(a *job.Assignment) error {
 		return func(a *job.Assignment) error {
+			if ok {
+				endSteps(t, h.Harness, a)
+			}
+
 			return h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: ok, Message: stopMessage})
 		}
 	}
@@ -564,6 +570,8 @@ func testProxyNoEntry(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, proxyUnit)
 
+	endSteps(t, h.Harness, a)
+
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
@@ -594,6 +602,8 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 		t.Fatalf("append by the new claim = %v", err)
 	}
 
+	endSteps(t, h.Harness, second)
+
 	if err = h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
@@ -615,6 +625,8 @@ func testProxyRedactionRule(t *testing.T, h RecorderHarness) {
 	if err := job.CheckLogRedaction(open, true, history.CauseRetention); !errors.Is(err, history.ErrInProgress) {
 		t.Fatalf("redaction of an open proxy log = %v; want ErrInProgress", err)
 	}
+
+	endSteps(t, h.Harness, a)
 
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)
