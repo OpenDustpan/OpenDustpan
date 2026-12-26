@@ -163,7 +163,7 @@ func TestCompareFilesAndPages(t *testing.T) {
 		t.Fatalf("patches = %q and %q", got.Files[0]["patch"], got.Files[2]["patch"])
 	}
 
-	// The pages cut the list of files.
+	// The first page has each file, whatever its size, and the next page has none.
 	page := func(n int) []file {
 		p := c.do(
 			http.MethodGet,
@@ -178,7 +178,7 @@ func TestCompareFilesAndPages(t *testing.T) {
 		}](t, p.body).Files
 	}
 
-	if first, second, third := page(1), page(2), page(3); len(first) != 2 || len(second) != 1 || len(third) != 0 {
-		t.Fatalf("pages of 2 files have %d, %d and %d files", len(first), len(second), len(third))
+	if first, second := page(1), page(2); len(first) != 3 || len(second) != 0 {
+		t.Fatalf("the pages have %d and %d files, want 3 and 0", len(first), len(second))
 	}
 }

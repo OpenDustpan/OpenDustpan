@@ -496,7 +496,7 @@ func (f *Fake) compare(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// changedBetween returns the page of the files that changed from the commit
+// changedBetween returns the files that the page of the answer lists, which changed from the commit
 // with the ID mergeBase to head. A merge base that the repository does not
 // have, for two lines of history that never meet, gives no file.
 func (r *repo) changedBetween(mergeBase string, head *commit, req *http.Request) []map[string]string {
@@ -505,7 +505,7 @@ func (r *repo) changedBetween(mergeBase string, head *commit, req *http.Request)
 		return []map[string]string{}
 	}
 
-	return pagedFiles(diffFiles(r, mb, head), req)
+	return firstFiles(diffFiles(r, mb, head), req)
 }
 
 // refPrefix starts the full name of a branch.

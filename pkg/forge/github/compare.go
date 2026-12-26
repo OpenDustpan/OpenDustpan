@@ -6,21 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/forge"
 )
 
-// Limits of the compare call.
-const (
-	// compareFilesPerPage is the number of files that the adapter asks for in
-	// one page. It is the most that GitHub gives.
-	compareFilesPerPage = 100
-	// maxCompareFiles is the most changed files that Compare lists. More files
-	// are forge.ErrTooLarge.
-	maxCompareFiles = 1000
-)
+// compareFileCap is the number of files at which GitHub cuts the answer. GitHub
+// gives the files on the first page only, says nothing about a cut, and has no
+// call for the rest. So an answer with this many files may be a part of the list,
+// and it is forge.ErrTooLarge.
+const compareFileCap = 300
 
 // The statuses of the answer of the compare call.
 const (
@@ -60,7 +55,8 @@ type comparedFile struct {
 //
 // It returns forge.ErrInvalid for a commit ID that fails the checks or a limit
 // that is not above zero, before any call, forge.ErrNotFound for a missing
-// repository or commit, and forge.ErrTooLarge for more than 1000 changed files.
+// repository or commit, and forge.ErrTooLarge for 300 changed files or more,
+// because GitHub cuts the list there.
 func (f *gitHub) Compare(ctx context.Context, repo, base, head string, limit int64) (forge.Comparison, error) {
 	if !f.Capabilities().Has(forge.CapCompare) {
 		return forge.Comparison{}, fmt.Errorf(
@@ -105,44 +101,41 @@ type compareRead struct {
 	limit  int64
 }
 
-// collectCompare reads the pages of the compare call until a page with fewer
-// files than the page size.
+// collectCompare reads the changes. It returns forge.ErrTooLarge when the list of
+// files can be a part of the changed files.
 func (f *gitHub) collectCompare(ctx context.Context, rd compareRead) (forge.Comparison, error) {
-	out := forge.Comparison{Files: nil, Patch: nil, Truncated: false, BaseIsAncestor: false}
+	got, err := f.readCompare(ctx, rd)
+	if err != nil {
+		return forge.Comparison{}, err
+	}
+
+	if len(got.files) >= compareFileCap {
+		return forge.Comparison{}, fmt.Errorf(
+			"%w: the changes have %d files or more, and GitHub does not list the rest", forge.ErrTooLarge,
+			compareFileCap,
+		)
+	}
+
+	out := forge.Comparison{
+		Files: nil, Patch: nil, Truncated: false,
+		// Defense in depth: the status says that the base is an ancestor.
+		// The merge base must be the base too, so that an answer for other
+		// commits never counts.
+		BaseIsAncestor: (got.status == compareIdentical || got.status == compareAhead) && got.mergeBase == rd.base,
+	}
 
 	var patch bytes.Buffer
 
-	for page := 1; page <= maxCompareFiles/compareFilesPerPage; page++ {
-		got, err := f.comparePage(ctx, rd, page)
-		if err != nil {
-			return forge.Comparison{}, err
-		}
-
-		if page == 1 {
-			// Defense in depth: the status says that the base is an ancestor.
-			// The merge base must be the base too, so that an answer for other
-			// commits never counts.
-			out.BaseIsAncestor = (got.status == compareIdentical || got.status == compareAhead) &&
-				got.mergeBase == rd.base
-		}
-
-		if err := addFiles(&out, &patch, got.files, rd.limit); err != nil {
-			return forge.Comparison{}, err
-		}
-
-		if len(got.files) < compareFilesPerPage {
-			out.Patch = patch.Bytes()
-
-			return out, nil
-		}
+	if err := addFiles(&out, &patch, got.files, rd.limit); err != nil {
+		return forge.Comparison{}, err
 	}
 
-	return forge.Comparison{}, fmt.Errorf(
-		"%w: the changes have more than %d files", forge.ErrTooLarge, maxCompareFiles,
-	)
+	out.Patch = patch.Bytes()
+
+	return out, nil
 }
 
-// addFiles adds the files of one page to out and their patches to patch.
+// addFiles adds the files of the answer to out and their patches to patch.
 func addFiles(out *forge.Comparison, patch *bytes.Buffer, files []comparedFile, limit int64) error {
 	for _, file := range files {
 		changed, keep, err := changedFileOf(file)
@@ -161,12 +154,12 @@ func addFiles(out *forge.Comparison, patch *bytes.Buffer, files []comparedFile, 
 	return nil
 }
 
-// comparePage reads one page of the compare call and checks the answer.
-func (f *gitHub) comparePage(ctx context.Context, rd compareRead, page int) (compareAnswer, error) {
+// readCompare makes the compare call and checks the answer. The pages of the call
+// are pages of commits, which the adapter does not use, so it asks for one.
+func (f *gitHub) readCompare(ctx context.Context, rd compareRead) (compareAnswer, error) {
 	resp, err := f.send(ctx, call{
 		method: http.MethodGet,
-		path: rd.repo.path() + "/compare/" + rd.base + "..." + rd.head + "?per_page=" +
-			strconv.Itoa(compareFilesPerPage) + "&page=" + strconv.Itoa(page),
+		path:   rd.repo.path() + "/compare/" + rd.base + "..." + rd.head + "?per_page=1&page=1",
 		bearer: rd.bearer, body: nil, status: f.notFound,
 		oversize: fmt.Errorf("%w: the answer for the changes is above the size limit", forge.ErrTooLarge), target: "",
 	})
@@ -195,9 +188,10 @@ func (f *gitHub) comparePage(ctx context.Context, rd compareRead, page int) (com
 	return got, nil
 }
 
-// parseCompare reads the fields of the answer that Compare uses. A field that
-// is missing or has another type is an empty text, and the checks that follow
-// refuse it.
+// parseCompare reads the fields of the answer that Compare uses. A text that
+// is missing or has another type is empty, and the checks that follow refuse
+// it. An answer with no list of files is an error: it must not look like a
+// compare with no change.
 func parseCompare(body []byte) (compareAnswer, error) {
 	var fields map[string]json.RawMessage
 	if err := decode(body, &fields); err != nil {
@@ -213,8 +207,8 @@ func parseCompare(body []byte) (compareAnswer, error) {
 		base = nil
 	}
 
-	if json.Unmarshal(fields[keyFiles], &raw) != nil {
-		raw = nil
+	if json.Unmarshal(fields[keyFiles], &raw) != nil || raw == nil {
+		return compareAnswer{}, forge.Unavailable(0, "GitHub gave a compare with no list of files")
 	}
 
 	got := compareAnswer{

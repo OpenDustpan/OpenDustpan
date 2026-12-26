@@ -270,8 +270,9 @@ type Files interface {
 	// with Truncated set, and Files still lists every changed file. It
 	// returns ErrInvalid for a commit ID that fails ValidateCommitID or a
 	// limit that is not above zero, before any call, ErrNotFound for a
-	// missing repository or commit, and ErrTooLarge when the changes have
-	// more files than the adapter lists.
+	// missing repository or commit, and ErrTooLarge when the Git host
+	// may not have listed each changed file. The changed files are then not
+	// known, and Files is never a part of the list with no error.
 	Compare(ctx context.Context, repo, base, head string, limit int64) (Comparison, error)
 	// Tree lists the direct children of the directory dir at commit, which
 	// is a full commit ID, sorted by name. dir is empty for the root of the

@@ -3,6 +3,7 @@ package forgetest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -60,6 +61,34 @@ func caseCompareFiles(t *testing.T, h Harness) {
 	same, err := h.Forge.Compare(ctx, h.Repo, head.ID, head.ID, 1<<20)
 	if err != nil || len(same.Files) != 0 || !same.BaseIsAncestor || len(same.Patch) != 0 {
 		t.Fatalf("Compare of one commit = %+v, %v; want no file and an ancestor", same, err)
+	}
+}
+
+// caseCompareLarge checks that a list of changed files is never a part of the
+// changes with no error.
+func caseCompareLarge(t *testing.T, h Harness) {
+	t.Helper()
+
+	base := push(t, h, map[string][]byte{"base.txt": []byte("base\n")})
+
+	for _, n := range []int{120, 350} {
+		files := make(map[string][]byte, n)
+		for i := range n {
+			files[fmt.Sprintf("n%d/%03d.txt", n, i)] = []byte("a\n")
+		}
+
+		head := push(t, h, files)
+		got, err := h.Forge.Compare(t.Context(), h.Repo, base.ID, head.ID, 1<<20)
+
+		if refused := n > 300 && errors.Is(err, forge.ErrTooLarge); err != nil && !refused {
+			t.Fatalf("Compare of %d files = %v", n, err)
+		}
+
+		if err == nil && len(got.Files) != n {
+			t.Fatalf("Compare of %d files lists %d with no error", n, len(got.Files))
+		}
+
+		base = head
 	}
 }
 
