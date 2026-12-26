@@ -128,7 +128,11 @@ func testDestroyResult(t *testing.T, h Harness) {
 		a := applyAtEnd(t, h, f, unitName(i), job.OperationDestroy)
 		c := countingClaimer(t, h, tc.count)
 
-		if err := c.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		if err := c.Finish(
+			t.Context(),
+			a.Claim,
+			job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+		); err != nil {
 			t.Fatalf("Finish, %s = %v", tc.name, err)
 		}
 
@@ -151,7 +155,7 @@ func testDestroyResultFault(t *testing.T, h Harness) {
 	a := applyAtEnd(t, h, f, unitName(0), job.OperationDestroy)
 	count := &fixedCount{n: 0, err: errCountStore, asked: nil}
 	c := countingClaimer(t, h, count)
-	success := job.Outcome{Succeeded: true, Message: ""}
+	success := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
 
 	if err := c.Finish(t.Context(), a.Claim, success); !errors.Is(err, errCountStore) {
 		t.Fatalf("Finish with a count that fails = %v; want %v", err, errCountStore)
@@ -181,7 +185,11 @@ func testDestroyResultOtherOperation(t *testing.T, h Harness) {
 		a := applyAtEnd(t, h, f, unitName(i), op)
 		count := &fixedCount{n: leftResources, err: nil, asked: nil}
 
-		err := countingClaimer(t, h, count).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+		err := countingClaimer(
+			t,
+			h,
+			count,
+		).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 		if err != nil {
 			t.Fatalf("Finish of %s = %v", op, err)
 		}
@@ -201,7 +209,7 @@ func testDestroyResultOtherOperation(t *testing.T, h Harness) {
 		t,
 		h,
 		count,
-	).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "the program stopped"})
+	).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "the program stopped", ResourcesLeft: nil})
 	if err != nil {
 		t.Fatalf("Finish of a failed destroy = %v", err)
 	}

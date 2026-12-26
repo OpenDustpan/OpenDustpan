@@ -55,7 +55,7 @@ func sweepPhase(t *testing.T, w *fakeWorld, steps ...string) (*phaseRun, *guardT
 	for _, name := range steps {
 		a.Steps = append(a.Steps, protocol.Step{
 			Name: name, Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-			AllowFailure: false, ChangesResources: false, Outputs: nil,
+			AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 		})
 	}
 
@@ -401,7 +401,7 @@ func TestSignalFailureStartsNoNextStep(t *testing.T) {
 	for _, name := range []string{"first", "second"} {
 		a.Steps = append(a.Steps, protocol.Step{
 			Name: name, Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
-			AllowFailure: false, ChangesResources: false, Outputs: nil,
+			AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 		})
 	}
 

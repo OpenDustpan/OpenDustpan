@@ -1005,11 +1005,14 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	}
 
 	started := time.Now()
-	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log, nil))
+	res = r.execStarted(ctx, step, cmd, log, nil)
 
-	// A program of an output is a part of this step, so it gets only the time
-	// that the step has left.
+	// A program that lists the resources or writes an output is a part of this step, so
+	// it gets only the time that the step has left. The list needs the credentials of
+	// the step, so it runs before the helper closes.
 	ended := *step
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+	res = r.closeToolHelper(ctx, step, tool, r.countAfter(ctx, &ended, cmd, log, res))
 	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
 
 	return r.storePlan(ctx, &ended, log, res)

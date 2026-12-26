@@ -898,7 +898,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
-			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
+			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
@@ -943,11 +943,30 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			Outputs: outputs,
+			CountResources: false, Outputs: outputs,
 		})
 	}
 
 	return out
+}
+
+// countAfterDestroy marks the step after which the launcher counts the resources that a
+// destroy left: the last tool step of the apply phase that changes resources, because the
+// tool has its credentials there. Each other operation and phase has no such step.
+func countAfterDestroy(steps []protocol.Step, op job.Operation, kind job.PhaseKind) []protocol.Step {
+	if op != job.OperationDestroy || kind != job.PhaseApply {
+		return steps
+	}
+
+	for i := len(steps) - 1; i >= 0; i-- {
+		if s := &steps[i]; s.ChangesResources && s.Role == string(job.RoleTool) {
+			s.CountResources = true
+
+			break
+		}
+	}
+
+	return steps
 }
 
 // outputNeeded reports whether a later phase of the job reads an output of
@@ -1810,7 +1829,7 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.Finish{Succeeded: false, Message: ""}
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
 	if err := decodeBody(c.body, &req); err != nil {
 		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
@@ -1863,7 +1882,11 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.finishPhase(ctx, &sp, job.Outcome{Succeeded: req.Succeeded, Message: req.Message}); err != nil {
+	if err = h.finishPhase(
+		ctx,
+		&sp,
+		job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: req.ResourcesLeft},
+	); err != nil {
 		if errors.Is(err, job.ErrUnprovenSuccess) {
 			h.recordUnprovenFinish(r, c, &sp)
 		}

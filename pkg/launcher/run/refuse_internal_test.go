@@ -85,6 +85,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
+				resourcesLeft:   nil,
 			}
 
 			if tt.lost {
@@ -258,5 +259,6 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		stepDirInfo:     nil,
 		procFS:          nil,
 		sandboxErr:      nil,
+		resourcesLeft:   nil,
 	}
 }

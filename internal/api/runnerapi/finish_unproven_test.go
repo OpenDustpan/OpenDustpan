@@ -71,8 +71,13 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 			s.jobs.recordToken = tc.token
 			s.jobs.mu.Unlock()
 
-			l.expect(t, "finish", l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
-				http.StatusBadRequest, protocol.ErrorInvalid)
+			l.expect(
+				t,
+				"finish",
+				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil}),
+				http.StatusBadRequest,
+				protocol.ErrorInvalid,
+			)
 
 			if n := s.claimer.finished.Load(); n != 0 {
 				t.Errorf("the refused finish reached the claimer %d times", n)
@@ -85,9 +90,16 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 			}
 
 			// A failure needs no step record.
-			l.expect(t, "failed finish",
-				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: "stopped"}),
-				http.StatusNoContent, "")
+			l.expect(
+				t,
+				"failed finish",
+				l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+				),
+				http.StatusNoContent,
+				"",
+			)
 		})
 	}
 }

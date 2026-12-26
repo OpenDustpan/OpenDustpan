@@ -484,7 +484,10 @@ type Step struct {
 	Timeout          Duration          `json:"timeout"`
 	AllowFailure     bool              `json:"allowFailure,omitempty"`
 	ChangesResources bool              `json:"changesResources,omitempty"`
-	Outputs          []Output          `json:"outputs,omitempty"`
+	// CountResources is true for the step after which the launcher counts the
+	// resources that a destroy left in the state. See Finish.ResourcesLeft.
+	CountResources bool     `json:"countResources,omitempty"`
+	Outputs        []Output `json:"outputs,omitempty"`
 }
 
 // Output is one file that a step leaves.
@@ -768,6 +771,10 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
+	// ResourcesLeft is the number of managed resources that the launcher counted in
+	// the state after a destroy. It is absent when the launcher did not count, which
+	// is different from 0.
+	ResourcesLeft *int64 `json:"resourcesLeft,omitempty"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of

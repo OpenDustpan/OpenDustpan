@@ -10,9 +10,9 @@ import (
 
 // RemainingResources returns the number of managed resource instances in the current
 // state of the workspace id. A workspace with no state has 0. Data sources do not
-// count. It returns ErrNotFound for a workspace that does not exist, ErrClientEncrypted for a state that the client
-// encrypted, and
-// ErrInvalidState for a state whose resources it cannot count, so a caller that needs a
+// count. It returns ErrNotFound for a workspace that does not exist, ErrClientEncrypted
+// for a state that the client encrypted, and ErrInvalidState for a state whose resources it cannot count, so a caller
+// that needs a
 // proof of an empty workspace never takes a damaged state for it.
 func (s *Service) RemainingResources(ctx context.Context, id ID) (int64, error) {
 	sv, err := s.states.CurrentStateVersion(ctx, id)

@@ -87,7 +87,11 @@ func testDeliveredFinish(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Delivered = %v", err)
 	}
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(
+		t.Context(),
+		a.Claim,
+		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+	); err != nil {
 		t.Fatalf("Finish after Delivered = %v", err)
 	}
 

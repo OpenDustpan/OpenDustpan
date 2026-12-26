@@ -105,13 +105,13 @@ func endCalls() []endCall {
 	return []endCall{
 		{
 			"finish", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: true, Message: ""})
+				return c.Finish(ctx, pc, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
 			},
 			job.StateSucceeded, durable.StateSucceeded,
 		},
 		{
 			"finish with a failure", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
-				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1"})
+				return c.Finish(ctx, pc, job.Outcome{Succeeded: false, Message: "exit code 1", ResourcesLeft: nil})
 			},
 			job.StateFailed, durable.StateFailed,
 		},
@@ -189,7 +189,11 @@ func endAfterTakeover(t *testing.T, h Harness, f fixture, tc *endCall, unit stri
 
 	endSteps(t, h, &b)
 
-	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(
+		t.Context(),
+		b.Claim,
+		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+	); err != nil {
 		t.Fatalf("Finish by the new holder after %s = %v", tc.name, err)
 	}
 
@@ -521,7 +525,11 @@ func testClaimAudit(t *testing.T, h Harness) {
 
 	endSteps(t, h, &p)
 
-	if err := h.Claimer.Finish(t.Context(), p.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(
+		t.Context(),
+		p.Claim,
+		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+	); err != nil {
 		t.Fatalf("Finish of the plan phase = %v", err)
 	}
 
@@ -569,7 +577,11 @@ func testClaimAudit(t *testing.T, h Harness) {
 
 	before = len(allEntries(t, h, f))
 
-	if err := h.Claimer.Finish(t.Context(), b.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+	if err := h.Claimer.Finish(
+		t.Context(),
+		b.Claim,
+		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+	); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 

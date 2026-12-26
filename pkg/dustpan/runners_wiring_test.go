@@ -157,7 +157,11 @@ func TestApplyJobLayerDenialAuditedThroughWiring(t *testing.T) {
 	pc.Claim.Operation, pc.Claim.Owner, pc.Claim.Token = "op-wiring-1", "builder-1", 1
 	pc.Claim.ExpiresAt = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-	if finishErr := claimer.Finish(t.Context(), pc, job.Outcome{Succeeded: true, Message: ""}); finishErr == nil {
+	if finishErr := claimer.Finish(
+		t.Context(),
+		pc,
+		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+	); finishErr == nil {
 		t.Fatal("finish of an apply phase with no claim = nil, want a denial")
 	}
 
