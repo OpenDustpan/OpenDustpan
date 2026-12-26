@@ -85,6 +85,7 @@ func areas() []func() []Spec {
 		backupSpecs,
 		breakGlassSpecs,
 		changeOrderSpecs,
+		uploadSpecs,
 		collectionSpecs,
 		contextSpecs,
 		driftSpecs,

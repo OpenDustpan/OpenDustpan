@@ -38,6 +38,10 @@ const (
 	// streamTimeout is the longest time of one upload or download of a plan
 	// part: 256 MiB at 300 KiB each second.
 	streamTimeout = 15 * time.Minute
+	// pingAfter and pingTimeout close an HTTP/2 connection that gives no answer.
+	// Together they are shorter than the limit of one renewal.
+	pingAfter   = 4 * time.Second
+	pingTimeout = 4 * time.Second
 )
 
 // httpTransport sends the requests of the session over HTTPS.
@@ -70,6 +74,17 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.DialTLSContext = policyDialTLS(tr, policy)
 	tr.GetProxyConnectHeader = noteConnect
 	tr.OnProxyConnectResponse = refuseProxyStatus
+
+	// Without the ping, the transport uses a dead HTTP/2 connection for each
+	// later call. Then no renewal arrives, and the launcher ends a step although
+	// the server is reachable on a new connection.
+	var http2 http.HTTP2Config
+	if tr.HTTP2 != nil {
+		http2 = *tr.HTTP2
+	}
+
+	http2.SendPingTimeout, http2.PingTimeout = pingAfter, pingTimeout
+	tr.HTTP2 = &http2
 
 	newClient := func(timeout time.Duration) *http.Client {
 		return &http.Client{

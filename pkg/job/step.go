@@ -56,9 +56,16 @@ const (
 
 // Output is one file that a step leaves. Path is relative to the directory
 // of the code location in the checkout.
+//
+// An output has a Path or Args, and never both. With Args, the launcher runs
+// the program Args[0] with the arguments Args[1:] after the step, as the user
+// of the steps and with no credentials. The standard output of the program is
+// the content of the output. It never reaches the log of the step, because it
+// can hold secret values in plain text.
 type Output struct {
 	Kind OutputKind
 	Path string
+	Args []string
 }
 
 // Step is one command of a runner job. The runner starts Args[0] with the
@@ -102,7 +109,8 @@ type StepRecord struct {
 	// takeover, the records of the earlier claims stay.
 	Token int64
 	// ExitCode is the exit code of the process, or -1 when the process
-	// ended on a signal or did not start.
+	// did not start or the launcher lost it. The launcher reports 128 plus the
+	// signal number for a process that a signal ended.
 	ExitCode   int
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -294,6 +302,12 @@ func ValidateStepSet(steps []Step) error {
 		for _, a := range s.Args {
 			total += len(a)
 		}
+
+		for _, o := range s.Outputs {
+			for _, a := range o.Args {
+				total += len(a)
+			}
+		}
 	}
 
 	if total > MaxArgsBytes {
@@ -397,12 +411,34 @@ func validateOutputs(outputs []Output) error {
 			return fmt.Errorf("%w: unknown output kind %q", ErrInvalid, o.Kind)
 		}
 
+		if len(o.Args) != 0 {
+			if err := validateOutputArgs(&o); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		if !ValidOutputPath(o.Path) {
 			return fmt.Errorf("%w: output path %q must stay in the code directory", ErrInvalid, o.Path)
 		}
 	}
 
 	return nil
+}
+
+// validateOutputArgs checks an output that a program writes. Only the readable
+// plan can come from a program: the apply phase needs the path of the plan that
+// it applies.
+func validateOutputArgs(o *Output) error {
+	switch {
+	case o.Kind != OutputPlanDisplay:
+		return fmt.Errorf("%w: output %q cannot come from a program", ErrInvalid, o.Kind)
+	case o.Path != "":
+		return fmt.Errorf("%w: output %q has a path and a program", ErrInvalid, o.Kind)
+	default:
+		return validateArgs(o.Args)
+	}
 }
 
 // ValidOutputPath reports whether p is the path of an output: relative, clean,

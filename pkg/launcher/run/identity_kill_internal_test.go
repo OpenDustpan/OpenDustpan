@@ -512,7 +512,9 @@ func idBDrive(t *testing.T, c *idBCase) (stepResult, *exec.Cmd) {
 
 	r.closeFile(pw)
 
-	return r.endStep(ctx, &step, cmd, log, pr), cmd
+	return r.endStep(ctx, &startedStep{step: &step, cmd: cmd, log: log, pr: pr, pw: pw}, func() error {
+		return pump(pr, log)
+	}), cmd
 }
 
 // idBGroupCalls returns the group calls of lines as "group <pgid> <signal>
@@ -564,6 +566,10 @@ func idBWantCalls(t *testing.T, c *idBCase, pid int) {
 	if len(other) != 0 {
 		t.Errorf("signals from %s = %q, want none", path, other)
 	}
+
+	// The launcher sends SIGKILL again until the process ends, so the number of
+	// these calls depends on the time of the end.
+	got = slices.Compact(got)
 
 	want := make([]string, 0, len(c.site.calls))
 	for _, call := range c.site.calls {

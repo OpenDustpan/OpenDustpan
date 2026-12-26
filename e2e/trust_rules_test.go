@@ -89,7 +89,7 @@ func trustRuleScenario(t *testing.T, env *e2e.Env) {
 		trustSessionStep(ctx, t, env, &trustStep{
 			name: name, want: want, check: check,
 			req: e2e.HeaderedSessionRequest{
-				Method: method, Path: path, Body: body, IfMatch: "", UserAgent: trustRuleAgent,
+				Method: method, Path: path, Body: body, IfMatch: "", IfNoneMatch: "", UserAgent: trustRuleAgent,
 			},
 		})
 	}
