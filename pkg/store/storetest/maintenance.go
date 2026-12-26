@@ -148,9 +148,10 @@ func mustChainNote(t *testing.T, s any, want bool) {
 // audit chain waits, as an instance does that read before the wait that nothing
 // holds the mode. The leave must read the wait in its transaction. The rollback
 // of an enter is no leave, and it works during a wait.
-func testLeaveWhileAChangeWaits(t *testing.T, s Store) {
+func testLeaveWhileAChangeWaits(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
+	s := newStore(t)
 	ctx := t.Context()
 
 	if err := s.LeaveMaintenance(ctx); !errors.Is(err, maintenance.ErrStateChanged) {
@@ -190,9 +191,10 @@ func testLeaveWhileAChangeWaits(t *testing.T, s Store) {
 
 // testLeaveClearsTheChainNote covers the note that the chain entered maintenance
 // mode: it ends with its stay, and an enter clears the note of an earlier stay.
-func testLeaveClearsTheChainNote(t *testing.T, s Store) {
+func testLeaveClearsTheChainNote(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
+	s := newStore(t)
 	ctx := t.Context()
 	note := func(rec *audit.ChainRecord) { rec.EnteredMaintenance = true }
 

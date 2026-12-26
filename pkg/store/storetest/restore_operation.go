@@ -37,6 +37,8 @@ func restoreOperationCases() []restoreCase {
 		{name: "a restore enters maintenance mode under its fence and confirms it", test: testRestoreOpEnter},
 		{name: "raced work moves back to normal and records no step", test: testRestoreOpEnterRaced},
 		{name: "a waiting chain change keeps the maintenance mode of a restore", test: testRestoreOpHeldLeave},
+		{name: "a leave while a chain change waits changes nothing", test: testLeaveWhileAChangeWaits},
+		{name: "a leave clears the maintenance note of the chain", test: testLeaveClearsTheChainNote},
 		{
 			name: "a restore confirms the maintenance mode of an operator as not entered",
 			test: testRestoreOpEnterOperator,
