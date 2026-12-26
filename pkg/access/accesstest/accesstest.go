@@ -452,6 +452,7 @@ func testGrantRoundTrip(t *testing.T, s access.Store) {
 		identity.ServerObject(),
 		identity.NamespaceObject("acme"),
 		identity.CollectionObject("acme", "payments").WithCollectionID("col-payments"),
+		identity.CollectionObject("acme", "Core Team").WithCollectionID("col-core-team"),
 		unit(t, "acme", "web/prod"),
 	}
 

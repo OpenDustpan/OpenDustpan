@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/internal/listentest"
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -237,8 +239,6 @@ type productionServer struct {
 func startProduction(t *testing.T, bin, dir, targetDir string, extra ...string) *productionServer {
 	t.Helper()
 
-	addr := freeLoopbackAddr(t)
-
 	keyFile := filepath.Join(dir, "serve.key")
 
 	if _, err := os.Stat(keyFile); os.IsNotExist(err) {
@@ -247,16 +247,39 @@ func startProduction(t *testing.T, bin, dir, targetDir string, extra ...string) 
 		t.Fatalf("check the key file: %v", err)
 	}
 
-	base := []string{
-		"serve", "--database", "sqlite:" + filepath.Join(dir, "serve.db"),
-		"--key-encryption-key-file", keyFile,
-		"--listen", addr, "--blob-dir", filepath.Join(dir, "blobs"), "--backup-target", "dir:" + targetDir,
-		// The public URL names this listener, so the server signs its module
-		// file URLs for an address that the test can reach.
-		"--public-url", "http://" + addr,
+	server := &productionServer{cmd: nil, out: nil, url: ""}
+
+	// The public URL needs the port before the start, so another process can
+	// take the port first. Each start then picks a new one.
+	server.cmd, server.out = listentest.Start(t.Context(), t, devReadyLimit, listentest.Listening,
+		func() (*exec.Cmd, *ptyBuffer, error) {
+			addr := listentest.FreeAddr(t.Context(), t)
+			server.url = "http://" + addr
+
+			return spawnProduction(t, bin, slices.Concat([]string{
+				"serve", "--database", "sqlite:" + filepath.Join(dir, "serve.db"),
+				"--key-encryption-key-file", keyFile,
+				"--listen", addr, "--blob-dir", filepath.Join(dir, "blobs"), "--backup-target", "dir:" + targetDir,
+				// The public URL names this listener, so the server signs its module
+				// file URLs for an address that the test can reach.
+				"--public-url", server.url,
+			}, extra))
+		})
+
+	waitReady(t, server.url, server.out)
+
+	if slices.Contains(extra, devBackupFlag) &&
+		!strings.Contains(server.out.String(), "restore a backup of a dev installation") {
+		t.Fatalf("the start with the flag writes no warning:\n%s", server.out.String())
 	}
 
-	args := slices.Concat(base, extra)
+	return server
+}
+
+// spawnProduction starts the binary with args and answers the process and its
+// output. It does not wait for the server to listen.
+func spawnProduction(t *testing.T, bin string, args []string) (*exec.Cmd, *ptyBuffer, error) {
+	t.Helper()
 
 	//nolint:gosec // The test runs the binary that it built, with arguments that it chose.
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), bin, args...)
@@ -268,19 +291,10 @@ func startProduction(t *testing.T, bin, dir, targetDir string, extra ...string) 
 	cmd.WaitDelay = devStopLimit
 
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start serve: %v", err)
+		return nil, nil, fmt.Errorf("start serve: %w", err)
 	}
 
-	server := &productionServer{cmd: cmd, out: out, url: "http://" + addr}
-
-	waitReady(t, server.url, out)
-
-	if slices.Contains(extra, devBackupFlag) &&
-		!strings.Contains(out.String(), "restore a backup of a dev installation") {
-		t.Fatalf("the start with the flag writes no warning:\n%s", out.String())
-	}
-
-	return server
+	return cmd, out, nil
 }
 
 // stop ends serve with SIGTERM and checks that it ends clean.

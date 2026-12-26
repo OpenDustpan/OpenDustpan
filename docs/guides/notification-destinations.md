@@ -235,6 +235,9 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions
 ```
 
+The receiver gets only the jobs of the workspaces and stacks on which you have
+`unit:read` and `job:read`.
+
 The receiver then gets one signed request when a job starts, when it waits for
 approval, and when it ends. To get only the notifications that ask a person to
 look, for example a wait for approval or a failed job, add
@@ -276,9 +279,8 @@ principal in `principal.subject`. To stop the warnings, rotate the token: see
 
 A subscription receives the warnings only while its creator has
 `namespace:manage-principal-tokens` on the namespace. If the creator loses this
-permission while a warning waits for delivery, the server suspends the whole
-subscription, and a person must resume it. To keep other notifications apart
-from this, use a separate subscription for the warnings. A warning about a personal
+permission while a warning waits for delivery, the server skips that delivery.
+The subscription stays active and sends its other notifications. A warning about a personal
 access token never goes to a destination of a namespace. A service principal of
 the installation belongs to no namespace, so its tokens give no warning.
 
