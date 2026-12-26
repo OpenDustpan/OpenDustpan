@@ -87,10 +87,10 @@ type executionResponse struct {
 // originResponse tells where a value of the execution settings came from.
 type originResponse struct {
 	Source string `json:"source"`
-	// ProfileID, Revision and Digest name the block of a profile.
-	ProfileID string `json:"profileId,omitempty"` //nolint:tagliatelle // The description of the API demands camelCase: profileId.
-	Revision  int    `json:"revision,omitempty"`
-	Digest    string `json:"digest,omitempty"`
+	// Profile is the ID of a profile. Revision and Digest name its block.
+	Profile  string `json:"profile,omitempty"`
+	Revision int    `json:"revision,omitempty"`
+	Digest   string `json:"digest,omitempty"`
 }
 
 type unitResponse struct {
@@ -448,7 +448,7 @@ func executionOf(s *job.Spec) *executionResponse {
 }
 
 func originOf(o job.Origin) originResponse {
-	return originResponse{Source: string(o.Source), ProfileID: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
+	return originResponse{Source: string(o.Source), Profile: o.ProfileID, Revision: o.Revision, Digest: o.Digest}
 }
 
 // unitOf maps a unit to its wire shape.
