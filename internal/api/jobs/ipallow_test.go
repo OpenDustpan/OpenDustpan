@@ -68,15 +68,31 @@ func newRefusalHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Edits:       nil,
 		AddressGate: nil,
 		Principals:  nil,
-		Namespaces:  namespaces, Jobs: newFakeJobs(runningJob(t, testJob)), Units: nil, Artifacts: nil,
-		Starter: nil, Freezes: nil, Workers: nil, Pools: nil, Runners: nil,
-		Authenticator: tokenAuthenticator{}, Authorizer: authz,
-		Audit: records, OnAuditFailure: nil, DenialLimiter: limiter,
-		Sessions: nil, Logger: slog.New(slog.DiscardHandler), Now: nil,
-		Logs: nil, Cursors: nil, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil},
-		FreshPolicy: nil,
+		Namespaces:  namespaces,
+		Jobs:        newFakeJobs(runningJob(t, testJob)),
+		Units:       nil,
+		Artifacts:   nil,
+		PlanReaders: nil, PlanRevealers: nil,
+		Starter:        nil,
+		Freezes:        nil,
+		Workers:        nil,
+		Pools:          nil,
+		Runners:        nil,
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     authz,
+		Audit:          records,
+		OnAuditFailure: nil,
+		DenialLimiter:  limiter,
+		Sessions:       nil,
+		Logger:         slog.New(slog.DiscardHandler),
+		Now:            nil,
+		Logs:           nil,
+		Cursors:        nil,
+		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
+		FreshPolicy:    nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -370,9 +386,10 @@ func TestAddressGateRefusesWithNoNamespaceRead(t *testing.T) {
 	store := newFakeJobs(runningJob(t, testJob))
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Edits:       nil,
 		Principals:  nil,
 		AddressGate: refusedAddresses{},
-		Namespaces:  namespaces, Jobs: store, Units: nil, Artifacts: nil,
+		Namespaces:  namespaces, Jobs: store, Units: nil, Artifacts: nil, PlanReaders: nil, PlanRevealers: nil,
 		Starter: nil, Freezes: nil, Workers: nil, Pools: nil, Runners: nil,
 		Authenticator: tokenAuthenticator{}, Authorizer: unitGrantOnly{},
 		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil,

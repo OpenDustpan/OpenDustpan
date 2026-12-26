@@ -55,6 +55,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 		workspaceCases(),
 		batchReadCases(),
 		releaseAuditCases(),
+		overrideAuditCases(),
 		lastReleaseCases(),
 		workspacePageCases(),
 		restoreAuditCases(),
@@ -4746,6 +4747,7 @@ func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 		svc, err := workspace.NewService(workspace.Config{
 			BlobSweep:          workspacetest.BlobSweep(t),
 			ManualLocks:        nil,
+			JobWrites:          nil,
 			BlobGuard:          blobguardtest.None{},
 			Workspaces:         s,
 			States:             s,
