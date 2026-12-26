@@ -23,6 +23,23 @@ type jobWrites interface {
 	CheckStateWrite(ctx context.Context, jobID string, id ID) error
 }
 
+// ErrJobNotOwn reports a job that starts or cancels an update that it did not
+// make itself, and a job that restores an older state. It wraps ErrJobWrite.
+// Code rule: docs/reference/code-rules.md lists it.
+var ErrJobNotOwn = fmt.Errorf("%w: a job acts only on its own update", ErrJobWrite)
+
+// refuseUpdateOfOther returns an error that matches ErrJobNotOwn when the job
+// jobID did not make the update u, and nil when jobID is empty. The person who
+// started the job and another job of this person are others too: a job token has
+// the subject of this person, so CreatedBy cannot tell them apart.
+func refuseUpdateOfOther(u *Update, jobID string) error {
+	if jobID == "" || u.JobID == jobID {
+		return nil
+	}
+
+	return fmt.Errorf("%w: update %s", ErrJobNotOwn, u.ID)
+}
+
 type jobKey struct{}
 
 // WithJob returns a context that names the job whose job token made the

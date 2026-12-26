@@ -420,7 +420,7 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	// A lock that is not bound is the lock of a person. A job writes only under the
 	// lock that it took.
 	if !l.Bound() {
-		return p.JobTokenID() != ""
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {
