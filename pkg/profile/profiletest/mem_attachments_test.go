@@ -45,6 +45,41 @@ type memAttachments struct{ m *mem }
 
 var _ profile.Attachments = memAttachments{m: nil}
 
+// addUnit stores a unit with no collection. The caller holds the lock.
+func (m *mem) addUnit(t *testing.T, tool string, ns namespace.Name, name string) *memUnit {
+	t.Helper()
+
+	o, err := identity.UnitObject(tool, ns, name)
+	if err != nil {
+		t.Fatalf("unit reference: %v", err)
+	}
+
+	u := &memUnit{object: o.WithUnitID(m.nextID("unt-")), collection: "", deleted: false}
+	m.units[u.object.UnitID()] = u
+
+	return u
+}
+
+func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.addUnit(t, tool, namespace.Name(ns), name).object
+}
+
+// purgeUnit removes the unit and its attachments.
+func (m *mem) purgeUnit(t *testing.T, unit identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.units, unit.UnitID())
+	m.dropAttachments(unit)
+}
+
 // withMemUnits sets in s the hooks that make units and collections in m.
 func withMemUnits(m *mem, s profiletest.Store) profiletest.Store {
 	place := func(ns namespace.Name, name string) identity.Object {
@@ -60,18 +95,13 @@ func withMemUnits(m *mem, s profiletest.Store) profiletest.Store {
 		return c
 	}
 
-	s.NewUnit = func(t *testing.T, ns namespace.Name, name, collection string) (identity.Object, identity.Object) {
+	s.NewUnit = m.newUnit
+	s.PlaceUnit = func(t *testing.T, ns namespace.Name, name, collection string) (identity.Object, identity.Object) {
 		t.Helper()
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
-		o, err := identity.UnitObject("opentofu", ns, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		u := &memUnit{object: o.WithUnitID(m.nextID("ws-")), collection: "", deleted: false}
-		m.units[u.object.UnitID()] = u
+		u := m.addUnit(t, "opentofu", ns, name)
 
 		var coll identity.Object
 		if collection != "" {
@@ -91,21 +121,14 @@ func withMemUnits(m *mem, s profiletest.Store) profiletest.Store {
 
 		return coll
 	}
-	s.RemoveUnit = func(t *testing.T, unit identity.Object) {
+	s.DeleteUnit = func(t *testing.T, unit identity.Object) {
 		t.Helper()
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
 		m.units[unit.UnitID()].deleted = true
 	}
-	s.PurgeUnit = func(t *testing.T, unit identity.Object) {
-		t.Helper()
-		m.mu.Lock()
-		defer m.mu.Unlock()
-
-		delete(m.units, unit.UnitID())
-		m.dropAttachments(unit)
-	}
+	s.PurgeUnit = m.purgeUnit
 	s.RemakeCollection = func(t *testing.T, ns namespace.Name, name string) identity.Object {
 		t.Helper()
 		m.mu.Lock()

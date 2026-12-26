@@ -183,7 +183,6 @@ var devColumnDecisions = map[string]devDecision{
 	"sign_in_providers.authorization_url": {strip: false, reason: "address of a provider"},
 	"sign_in_providers.display_name":      {strip: false, reason: "label of a provider"},
 	"sign_in_providers.email_claim":       {strip: false, reason: "name of a claim of a provider"},
-	"sign_in_providers.subject_claim":     {strip: false, reason: "name of a claim of a provider"},
 	"sign_in_providers.userinfo_url":      {strip: false, reason: "address of a provider"},
 	"sign_in_providers.username_claim":    {strip: false, reason: "name of a claim of a provider"},
 	"state_versions.fenced_by":            {strip: false, reason: "history text of who fenced the version"},
@@ -457,6 +456,10 @@ var devJobFieldDecisions = map[string]devDecision{
 	"Approval.Agent":  {strip: false, reason: "name of an agent, not of a person; an agent verdict never counts"},
 	"Approval.Auth":   {strip: false, reason: "kind of fresh authentication, not a subject"},
 	"Approval.AuthAt": {strip: false, reason: "time of a fresh authentication, not a subject"},
+	"ProxyLog.Owner": {
+		strip:  false,
+		reason: "history text of the runner that held the claim, not of a person; it gives no access",
+	},
 	"TriggerRef.Saver": {
 		strip:  false,
 		reason: "subject of the last saver of the trigger at the start; history text, as triggers.last_saver_subject",

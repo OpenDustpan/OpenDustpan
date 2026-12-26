@@ -916,8 +916,10 @@ func (s *Service) varsOf(ctx context.Context, claim *sessionClaim) (jobproxy.Var
 		return jobproxy.Vars{}, fmt.Errorf("find unit: %w", inventory.ErrUnitNotFound)
 	}
 
+	// The name comes from the inventory: the job keeps the name from its start, and
+	// after a rename another unit can have that name.
 	return jobproxy.Vars{
-		Tool: unit.Tool(), Namespace: unit.Namespace().String(), Name: unit.UnitName(), Labels: entry.Labels,
+		Tool: unit.Tool(), Namespace: unit.Namespace().String(), Name: entry.Name, Labels: entry.Labels,
 		Operation: claim.operation, Inputs: nil, Profiles: nil,
 	}, nil
 }

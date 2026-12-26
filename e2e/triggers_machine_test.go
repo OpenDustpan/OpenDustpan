@@ -37,7 +37,9 @@ func TestRunTriggersMachinePlan(t *testing.T) {
 
 			ctx := t.Context()
 			env := e2e.NewEnvWithRealTimeSignIn(ctx, t, cli, store)
+			runs := tofuRuns()
 			poolID := realRunSetup(t, env)
+			runs.prepare(t, env)
 			plannerUnitSettings(t, env, poolID)
 
 			person := scopeIssuePerson(ctx, t, env, "trigger-maintainer")
@@ -51,14 +53,14 @@ func TestRunTriggersMachinePlan(t *testing.T) {
 			saved := saveMachineTrigger(t, env, person)
 			jobID := fireMachineTrigger(t, env, person.token.Secret, saved)
 
-			modules := newHeldModule(t)
+			modules := newHeldFile(t, runs.held(t))
 			modules.release()
 
 			machine := env.StartMachineRunner(ctx, t, e2e.MachineRunnerConfig{
 				Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
 				CLI:        cli,
 				SecretsDir: memoryDir,
-				CodeDir:    realRunCode(t, modules.url()),
+				CodeDir:    realRunCode(t, runs, modules.server.URL),
 				Join: e2e.RunnerJoin{
 					Namespace: e2e.Namespace,
 					Pool:      poolID,

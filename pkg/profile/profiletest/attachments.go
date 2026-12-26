@@ -165,7 +165,7 @@ func testAttachRoundTrip(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, coll := s.NewUnit(t, ns.Name, "network", "payments")
+	unit, coll := s.PlaceUnit(t, ns.Name, "network", "payments")
 
 	objects := []identity.Object{identity.NamespaceObject(ns.Name), coll, unit}
 	for i := range objects {
@@ -185,7 +185,7 @@ func testAttachMergeOrder(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	a, b := create(t, s, ns, "a"), create(t, s, ns, "b")
-	unit, coll := s.NewUnit(t, ns.Name, "network", "payments")
+	unit, coll := s.PlaceUnit(t, ns.Name, "network", "payments")
 	whole := identity.NamespaceObject(ns.Name)
 
 	// The attach order is the reverse of the merge order.
@@ -204,7 +204,7 @@ func testAttachMove(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, from := s.NewUnit(t, ns.Name, "network", "payments")
+	unit, from := s.PlaceUnit(t, ns.Name, "network", "payments")
 	old := attach(t, s, ns, attachSpec{object: from, profile: p.ID, tag: "", position: 1})
 
 	wantAttachmentsFor(t, s, unit, old)
@@ -221,9 +221,9 @@ func testAttachOtherUnit(t *testing.T, s Store) {
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p := create(t, s, acme, "aws")
-	unit, coll := s.NewUnit(t, acme.Name, "network", "payments")
-	plain, _ := s.NewUnit(t, acme.Name, "dns", "")
-	foreign, _ := s.NewUnit(t, globex.Name, "network", "payments")
+	unit, coll := s.PlaceUnit(t, acme.Name, "network", "payments")
+	plain, _ := s.PlaceUnit(t, acme.Name, "dns", "")
+	foreign, _ := s.PlaceUnit(t, globex.Name, "network", "payments")
 
 	attach(t, s, acme, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	attach(t, s, acme, attachSpec{object: coll, profile: p.ID, tag: "", position: 1})
@@ -240,8 +240,8 @@ func testAttachmentsForHostile(t *testing.T, s Store) {
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p := create(t, s, acme, "aws")
-	unit, coll := s.NewUnit(t, acme.Name, "network", "payments")
-	foreign, _ := s.NewUnit(t, globex.Name, "network", "")
+	unit, coll := s.PlaceUnit(t, acme.Name, "network", "payments")
+	foreign, _ := s.PlaceUnit(t, globex.Name, "network", "")
 
 	attach(t, s, acme, attachSpec{
 		object: identity.NamespaceObject(acme.Name), profile: p.ID, tag: "", position: 1,
@@ -275,11 +275,11 @@ func testAttachUnknownObject(t *testing.T, s Store) {
 
 	acme, globex := newNamespace(t, s, "acme"), newNamespace(t, s, "globex")
 	p := create(t, s, acme, "aws")
-	unit, coll := s.NewUnit(t, acme.Name, "network", "payments")
-	other, _ := s.NewUnit(t, acme.Name, "dns", "")
-	foreign, foreignColl := s.NewUnit(t, globex.Name, "network", "payments")
-	gone, _ := s.NewUnit(t, acme.Name, "gone", "")
-	s.RemoveUnit(t, gone)
+	unit, coll := s.PlaceUnit(t, acme.Name, "network", "payments")
+	other, _ := s.PlaceUnit(t, acme.Name, "dns", "")
+	foreign, foreignColl := s.PlaceUnit(t, globex.Name, "network", "payments")
+	gone, _ := s.PlaceUnit(t, acme.Name, "gone", "")
+	s.DeleteUnit(t, gone)
 
 	tests := []struct {
 		name   string
@@ -341,7 +341,7 @@ func testAttachConflicts(t *testing.T, s Store) {
 	ns := newNamespace(t, s, "acme")
 	a, b := create(t, s, ns, "a"), create(t, s, ns, "b")
 	whole := identity.NamespaceObject(ns.Name)
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
 	first := attach(t, s, ns, attachSpec{object: whole, profile: a.ID, tag: "", position: 1})
 
 	wantErr(t, "the same profile", tryAttach(t, s, ns,
@@ -392,7 +392,7 @@ func testAttachLimit(t *testing.T, s Store) {
 	})
 	wantErr(t, "above the limit", tryAttach(t, s, ns, over), profile.ErrLimit)
 
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
 	attach(t, s, ns, attachSpec{object: unit, profile: last.ID, tag: "", position: 1})
 }
 
@@ -557,7 +557,7 @@ func testAttachList(t *testing.T, s Store) {
 	ns := newNamespace(t, s, "acme")
 	a, b := create(t, s, ns, "a"), create(t, s, ns, "b")
 	whole := identity.NamespaceObject(ns.Name)
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
 
 	onNamespace := attach(t, s, ns, attachSpec{object: whole, profile: a.ID, tag: "", position: 1})
 	onUnitA := attach(t, s, ns, attachSpec{object: unit, profile: a.ID, tag: "", position: 1})
@@ -691,7 +691,7 @@ func testAttachedProfileInUse(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
 	a := attach(t, s, ns, attachSpec{object: unit, profile: p.ID, tag: "", position: 1})
 	ctx := t.Context()
 
@@ -712,7 +712,7 @@ func testAttachedProfileInUse(t *testing.T, s Store) {
 
 	// A deleted unit still blocks the delete: a restore of the unit brings
 	// its attachment back.
-	s.RemoveUnit(t, unit)
+	s.DeleteUnit(t, unit)
 	wantErr(t, "delete while a deleted unit holds the profile", del(), profile.ErrInUse)
 
 	err = s.Attachments.Detach(ctx, at(ns.Name, a.ID(), 1), ns.Fence(), entries(ns.Name, attachAction))
@@ -752,12 +752,12 @@ func testAttachPurge(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	kept, _ := s.NewUnit(t, ns.Name, "kept", "")
-	gone, _ := s.NewUnit(t, ns.Name, "gone", "")
+	kept, _ := s.PlaceUnit(t, ns.Name, "kept", "")
+	gone, _ := s.PlaceUnit(t, ns.Name, "gone", "")
 	onKept := attach(t, s, ns, attachSpec{object: kept, profile: p.ID, tag: "", position: 1})
 	onGone := attach(t, s, ns, attachSpec{object: gone, profile: p.ID, tag: "", position: 1})
 
-	s.RemoveUnit(t, kept)
+	s.DeleteUnit(t, kept)
 	wantStoredAttachment(t, s, onKept)
 
 	_, err := s.Attachments.AttachmentsFor(t.Context(), kept)
@@ -777,7 +777,7 @@ func testAttachRemadeCollection(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, coll := s.NewUnit(t, ns.Name, "network", "payments")
+	unit, coll := s.PlaceUnit(t, ns.Name, "network", "payments")
 	a := attach(t, s, ns, attachSpec{object: coll, profile: p.ID, tag: "", position: 1})
 
 	billing := s.MoveUnit(t, unit, coll, "billing")
@@ -883,7 +883,7 @@ func testAttachBadRowFailsClosed(t *testing.T, s Store) {
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "aws")
-	unit, _ := s.NewUnit(t, ns.Name, "network", "")
+	unit, _ := s.PlaceUnit(t, ns.Name, "network", "")
 
 	r := validAttachmentRow(p.ID)
 	r.Authority = "a/b\n"

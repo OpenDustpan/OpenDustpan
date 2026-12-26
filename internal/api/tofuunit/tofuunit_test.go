@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -511,5 +512,28 @@ func TestAppend(t *testing.T) {
 	err = rules(newNamespaces(none, nil), allow, newStore(errAppend)).Append(t.Context(), entry)
 	if !errors.Is(err, errAppend) {
 		t.Fatalf("Append with a failed store: %v, want the store error", err)
+	}
+}
+
+// TestEntryOfASessionNamesTheConsole proves that the entry of a request that
+// the session cookie signed in has the channel console, although the client
+// declares another one.
+func TestEntryOfASessionNamesTheConsole(t *testing.T) {
+	t.Parallel()
+
+	_, obj, p := fixture(t)
+
+	r := httptest.NewRequestWithContext(
+		sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Unix(1, 0), Provider: "corp"}),
+		http.MethodPost, "/", http.NoBody,
+	)
+	r.Header.Set(tofuunit.ChannelHeader, "mcp")
+
+	e := tofuunit.Entry(r, p, obj, tofuunit.Detail{
+		At: time.Time{}, Action: identity.ActionUnitManage, Version: "", ValuePath: "", Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, Reason: "",
+	})
+	if e.Channel != audit.ChannelConsole {
+		t.Fatalf("channel = %q, want console", e.Channel)
 	}
 }

@@ -240,6 +240,17 @@ func (s *Store) inAuditedTx(ctx context.Context, e audit.Entry, fn func(q *db.Qu
 // with the locked transaction that fn can hand to a helper that appends more
 // than one entry of @server. It checks the entry again after fn.
 func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error) error {
+	return s.inAuditedTxThen(ctx, e, fn, noLastStep)
+}
+
+// noLastStep is the last step of a transaction that ends with its audit entry.
+func noLastStep(*db.Queries) error { return nil }
+
+// inAuditedTxThen is inAuditedTxOf with a last step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inAuditedTxThen(
+	ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error, last func(q *db.Queries) error,
+) error {
 	if err := validServerEntry(*e); err != nil {
 		return err
 	}
@@ -264,7 +275,7 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx se
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(tx.q)
 	})
 }
 
@@ -321,6 +332,15 @@ func (s *Store) inLockedFencedAuditedTx(
 func (s *Store) inLockedFencedAuditedTxOf(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
 ) error {
+	return s.inLockedFencedAuditedTxThen(ctx, fence, e, fn, noLastStep)
+}
+
+// inLockedFencedAuditedTxThen is inLockedFencedAuditedTxOf with a last
+// step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inLockedFencedAuditedTxThen(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn, last func(q *db.Queries) error,
+) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
@@ -338,7 +358,7 @@ func (s *Store) inLockedFencedAuditedTxOf(
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(tx.q)
 	})
 }
 

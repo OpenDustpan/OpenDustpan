@@ -33,7 +33,12 @@ func withAttachments(s *sqlite.Store, out profiletest.Store) profiletest.Store {
 	}
 
 	out.Attachments = s.ProfileAttachments()
-	out.NewUnit = func(
+	out.NewUnit = func(t *testing.T, ns, tool, name string) identity.Object {
+		t.Helper()
+
+		return h.Unit(t, tool, namespace.Name(ns), name, "").Unit
+	}
+	out.PlaceUnit = func(
 		t *testing.T, ns namespace.Name, name, collection string,
 	) (identity.Object, identity.Object) {
 		t.Helper()
@@ -47,7 +52,7 @@ func withAttachments(s *sqlite.Store, out profiletest.Store) profiletest.Store {
 
 		return h.MoveUnit(t, at(unit, from), to).Collection
 	}
-	out.RemoveUnit = func(t *testing.T, unit identity.Object) {
+	out.DeleteUnit = func(t *testing.T, unit identity.Object) {
 		t.Helper()
 		h.RemoveUnit(t, at(unit, identity.Object{}))
 	}

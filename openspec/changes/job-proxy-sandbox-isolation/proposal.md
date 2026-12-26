@@ -60,7 +60,7 @@ ADR 282 decision 4 (owner) puts the `dustpan-runner` binary and its coordinators
 | The removal of the route value and of `Capability` | this repository | shipped (task 6.1) |
 | The Unix socket listener of the proxy mode, and the coordinator that names the socket, not `hostAddr` | this repository | shipped (tasks 6.2 and 6.3) |
 | The forwarder mode of `dustpan-launcher` over a Unix socket | this repository | shipped (task 6.4) |
-| The vsock port of the forwarder | this repository | open (task 6.4a) |
+| The vsock port of the forwarder | this repository | done (task 6.4a) |
 | The export to `pkg/runner/runneronly/` | this repository | open (task 5.1) |
 | The `gvisor` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2) |
 | The `firecracker` adapter and the kernel build in CI | `dustpan-runner` | follow-up (tasks 5.2 and 5.4) |

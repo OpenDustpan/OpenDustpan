@@ -98,8 +98,10 @@ var errClaimUnitMismatch = errors.New("the job token names another unit")
 // answer names the bound instead of reporting an empty set.
 var errClaimTooLarge = errors.New("the claim address set is too large")
 
-// claimRegisterRequest is the body of a register call. Unknown fields are
-// refused, so a misspelled base or address set never passes quietly.
+// claimRegisterRequest is the body of a register call. The server ignores a field
+// that it does not know. A misspelled base or address set leaves the real field
+// empty, and the registry refuses that. A misspelled replace reads as false, as a
+// missing one does.
 type claimRegisterRequest struct {
 	// Base is the state version ID that the plan used.
 	Base string `json:"base"`
@@ -161,7 +163,8 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 	var req claimRegisterRequest
 
-	if decodeErr := decodeRegisterBody(c.body, &req); decodeErr != nil {
+	ignored, decodeErr := decodeRegisterBody(c.body, &req)
+	if decodeErr != nil {
 		h.refuseRegisterBody(r, &caller, decodeErr)
 		h.writeError(ctx, w, decodeErr)
 
@@ -188,6 +191,8 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 		return
 	}
+
+	h.noteIgnored(ctx, slog.String("workspace", string(wsID)), ignored)
 
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
@@ -290,24 +295,25 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim))
 }
 
-// decodeRegisterBody decodes a register body and bounds it: an unknown
-// field, an oversize set and an oversize address are refused before they
-// reach the registry, so a forged request cannot grow memory with one
-// call.
+// decodeRegisterBody decodes a register body and bounds it: an oversize set
+// and an oversize address are refused before they reach the registry, so a
+// forged request cannot grow memory with one call. It returns the number of
+// fields that the server ignored.
 //
 // Defense in depth: the registry and the stores check the same bounds. These
 // checks stay so that the handler refuses a hostile body with its own
 // message before it builds a request, and they do not rely on the other
 // layers.
-func decodeRegisterBody(raw []byte, req *claimRegisterRequest) error {
+func decodeRegisterBody(raw []byte, req *claimRegisterRequest) (int, error) {
 	// decodeBody refuses a duplicate member and a case alias, so a second
 	// member can never clear the replacement flag.
-	if err := decodeBody(raw, req); err != nil {
-		return err
+	ignored, err := decodeBody(raw, req)
+	if err != nil {
+		return 0, err
 	}
 
 	if len(req.Addresses) > maxClaimAddresses {
-		return fmt.Errorf(
+		return 0, fmt.Errorf(
 			"%w: the claim holds %d addresses, at most %d",
 			errClaimTooLarge,
 			len(req.Addresses),
@@ -317,11 +323,11 @@ func decodeRegisterBody(raw []byte, req *claimRegisterRequest) error {
 
 	for _, a := range req.Addresses {
 		if err := checkAddressText(a); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
-	return nil
+	return ignored, nil
 }
 
 // maxClaimAddressChars bounds one address of a register call, in characters.

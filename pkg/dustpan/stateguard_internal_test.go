@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -784,7 +785,7 @@ func TestInventoryFactsOfADeletedUnitGiveItsRealCollectionAndLabels(t *testing.T
 	f, _ := gateFacts(nil, byStableID)
 	f.deleted = fakeDeleted{
 		facts: map[string]inventory.DeletedFacts{
-			"ws-1": {Collection: "prod", Labels: map[string]string{"team": "core", "env": "prod"}},
+			"ws-1": {Name: "web", Collection: "prod", Labels: map[string]string{"team": "core", "env": "prod"}},
 		},
 		err: nil,
 	}
@@ -797,6 +798,29 @@ func TestInventoryFactsOfADeletedUnitGiveItsRealCollectionAndLabels(t *testing.T
 	labels, err := unitLabels(t.Context(), f, gateTestUnit(t, byStableID))
 	if err != nil || !slices.Equal(labels, []string{"env=prod", "team=core"}) {
 		t.Fatalf("Labels(deleted unit) = %v, %v, want the sorted labels", labels, err)
+	}
+}
+
+// A stored name that no unit can have must never read as the name of the caller, or as
+// an unknown unit: an access limit on the unit would not match.
+func TestInventoryFactsOfADeletedUnitWithADamagedNameFailClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"", "a:b", "/x", "x//y", "a\x00b", "a\u202eb", "\xff"} {
+		t.Run(strconv.Quote(name), func(t *testing.T) {
+			t.Parallel()
+
+			f, _ := gateFacts(nil, byStableID)
+			f.deleted = fakeDeleted{
+				facts: map[string]inventory.DeletedFacts{"ws-1": {Name: name, Collection: "prod", Labels: nil}},
+				err:   nil,
+			}
+
+			got, err := f.Unit(t.Context(), gateTestUnit(t, byStableID))
+			if err == nil || errors.Is(err, gate.ErrNotFound) {
+				t.Fatalf("Unit() = %+v, %v; want an error that is not gate.ErrNotFound", got, err)
+			}
+		})
 	}
 }
 
