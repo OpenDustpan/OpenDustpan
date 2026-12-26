@@ -360,7 +360,7 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 	j.Phases = []job.Phase{{
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: 0,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI

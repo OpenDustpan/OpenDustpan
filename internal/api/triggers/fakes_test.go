@@ -462,6 +462,8 @@ type rig struct {
 	// the manager, so that a test can turn off one layer.
 	limits        *fakeLimits
 	managerLimits *fakeLimits
+	// settings are the unit settings that the handler reads.
+	settings *fakeSettings
 	// parts are the other parts of the handler, so that a test can build
 	// the handler again with one part changed.
 	parts *rigParts
@@ -515,6 +517,7 @@ func newRigGuarded(
 		inv:           fakeInventory{probe: nil, gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
 		limits:        newLimits(),
 		managerLimits: newLimits(),
+		settings:      &fakeSettings{mu: sync.Mutex{}, record: nil, err: nil, reads: 0},
 		parts:         nil,
 	}
 
@@ -573,6 +576,7 @@ func rigConfig(r *rig, p *rigParts) triggers.Config {
 		Store:          r.store,
 		Manager:        p.manager,
 		Limits:         r.limits,
+		Settings:       r.settings,
 		Workers:        p.workers,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     p.authz,

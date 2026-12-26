@@ -3,7 +3,6 @@ package githubfake
 import (
 	"bytes"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,19 +171,12 @@ func signed(lines []string, sign string) string {
 	return b.String()
 }
 
-// pagedFiles returns the page of the files that the query asks for, with the
-// default of 30 files in a page and at most 100.
-func pagedFiles(files []changedFile, r *http.Request) []map[string]string {
-	const (
-		defaultFiles = 30
-		mostFiles    = 100
-	)
+// firstFiles returns the files that the answer lists: 300 at most, as on GitHub,
+// and nothing says that the list is cut.
+func firstFiles(files []changedFile) []map[string]string {
+	const mostFiles = 300
 
-	q := r.URL.Query()
-	perPage, page := min(pageOf(q.Get("per_page"), defaultFiles), mostFiles), pageOf(q.Get("page"), 1)
-
-	start := min((page-1)*perPage, len(files))
-	window := files[start:min(start+perPage, len(files))]
+	window := files[:min(mostFiles, len(files))]
 	listed := make([]map[string]string, 0, len(window))
 
 	for _, c := range window {

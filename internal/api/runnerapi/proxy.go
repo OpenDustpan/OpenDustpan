@@ -111,6 +111,8 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	sp, err := h.phaseOf(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)

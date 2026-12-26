@@ -72,7 +72,7 @@ func checkDeltaMaskedBodies(
 	return func(e2e.Result) error {
 		steps := []string{"up masked delta 1", "up masked delta 2"}
 
-		inRange, err := cliSavesThroughJournal(env.Install())
+		inRange, err := cliSavesThroughJournal(env.Install().Version)
 		if err != nil {
 			return err
 		}

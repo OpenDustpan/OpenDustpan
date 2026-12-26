@@ -182,15 +182,15 @@ func declareFollower(
 		t.Fatal(err)
 	}
 	tr := trigger.Trigger{
-		ID:          "private-trigger",
-		Kind:        trigger.KindFollows,
-		Unit:        graph.Unit{Namespace: "acme", Tool: "opentofu", ID: follower.ID.String()},
-		Source:      graph.Unit{Namespace: "acme", Tool: "opentofu", ID: ws.ID.String()},
-		Enabled:     true,
-		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
-		LastSaver:   "alice",
-		RunAsID:     "",
-		LastSaverID: "prn-alice",
+		ID:        "private-trigger",
+		Kind:      trigger.KindFollows,
+		Unit:      graph.Unit{Namespace: "acme", Tool: "opentofu", ID: follower.ID.String()},
+		Source:    graph.Unit{Namespace: "acme", Tool: "opentofu", ID: ws.ID.String()},
+		Enabled:   true,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		LastSaver: "alice",
+		RunAsID:   "",
+		Paths:     trigger.StoredPaths(""), LastSaverID: "prn-alice",
 	}
 	entry := placementtest.Entry(ns.Name)
 	entry.Action = "trigger:put"
