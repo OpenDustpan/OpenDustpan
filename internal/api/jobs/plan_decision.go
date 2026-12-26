@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -28,7 +29,7 @@ type decisionResponse struct {
 	// NextEvaluationAt is the first time at which the server asks the gates
 	// again. Only the result error has it.
 	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
-	// Gates names the gates that gave the result. Only a caller who may read
+	// Gates names each gate in enforce mode that matched or failed. Only a caller who may read
 	// the gates of the namespace gets it, and Cause.
 	Gates []decisionGateResponse `json:"gates,omitempty"`
 	// Cause says why no gate decided, for example because a fact has no source.
@@ -93,6 +94,11 @@ func (h *Handler) fillDecisions(ctx context.Context, p identity.Principal, j *jo
 		checked = true
 
 		rec, err := h.decisions.Get(ctx, ns, j.Phases[i].Decision.Record)
+		// The retention removes a record before its job.
+		if errors.Is(err, gate.ErrNotFound) {
+			continue
+		}
+
 		if err != nil {
 			h.logger.WarnContext(ctx, "the job answer names no gate of a plan decision",
 				slog.String("job", string(j.ID)), slog.String("error", err.Error()))
@@ -114,7 +120,8 @@ func (h *Handler) fillDecisions(ctx context.Context, p identity.Principal, j *jo
 	}
 }
 
-// fillDecision adds the gates of rec that gave its result, and its cause.
+// fillDecision adds each gate of rec in enforce mode that matched or failed, and
+// the cause of rec.
 func fillDecision(out *decisionResponse, rec *gate.Record) {
 	for i := range rec.Units {
 		u := &rec.Units[i]
