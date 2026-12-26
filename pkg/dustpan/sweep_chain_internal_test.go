@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -115,7 +116,7 @@ func clearChainWait(t *testing.T, chain *auditChain) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }

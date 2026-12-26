@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -414,7 +415,7 @@ func listScope(t *testing.T, st *sqlite.Store, scope namespace.Name) []audit.Ent
 func saveRecord(t *testing.T, st *sqlite.Store, rec audit.ChainRecord) {
 	t.Helper()
 
-	if err := st.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), st, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }

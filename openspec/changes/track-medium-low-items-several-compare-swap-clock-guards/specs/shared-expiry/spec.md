@@ -1,29 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: Database clock expiry
+### Requirement: The lease of a Pulumi update follows the database clock
 
-When the server reads a lease, session, or sign-in expiry through IsExpired, the server SHALL decide expiry through IsExpired against the database clock read in the same statement.
+The server SHALL decide whether the lease of a Pulumi update is live with the time of the database, read in the statement that reads the update. It SHALL count the end of a new or renewed lease from that time. The clock of the instance SHALL NOT change the decision or the end.
 
-#### Scenario: Skewed process clock through IsExpired
-- **WHEN** one instance with a process clock 60 s ahead calls IsExpired on a lease, session, or sign-in expiry
-- **THEN** both instances report the same live or expired answer from IsExpired
+#### Scenario: An instance with a fast clock
+- **WHEN** the clock of an instance is one hour ahead and a CLI renews a live lease through it
+- **THEN** the renewal succeeds, and the new end is the requested time after the time of the database
 
-### Requirement: Clock gap fails closed
-
-When the database clock read for IsExpired fails, the server SHALL answer 503 with Retry-After 5 in the shape of the API.
-
-#### Scenario: Gap during IsExpired read
-- **WHEN** the database clock read for IsExpired fails
-- **THEN** the server writes nothing and answers 503 with Retry-After 5
-
-### Requirement: Shared failure budget
-
-When a sign-in fails, the server SHALL record the failure once in the shared database windowed counter.
-
-#### Scenario: Failures from two instances
-- **WHEN** failed sign-in attempts arrive through different instances
-- **THEN** the budget counts each failure once and refuses sign-in past the stored window
-
-#### Scenario: Success writes nothing
-- **WHEN** a sign-in succeeds
-- **THEN** the budget row stays unchanged
+#### Scenario: An instance with a slow clock
+- **WHEN** the clock of an instance is one hour behind and a CLI writes with a lease that ended on the database clock
+- **THEN** the server refuses the write with the error of an expired lease and stores nothing

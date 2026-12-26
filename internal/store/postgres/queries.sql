@@ -3328,14 +3328,28 @@ GROUP BY u.principal_id;
 -- runs. No row means the chain is on.
 SELECT state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms FROM audit_chain_state WHERE id = 1;
 
--- name: SetAuditChainState :exec
--- Stores the audit chain state of this installation.
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, $1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, changed_at_ms = EXCLUDED.changed_at_ms,
-    changed_by = EXCLUDED.changed_by, pending = EXCLUDED.pending,
-    entered_maintenance = EXCLUDED.entered_maintenance, log_replaced = EXCLUDED.log_replaced,
-    migrating_at_ms = EXCLUDED.migrating_at_ms;
+-- name: LockAuditChainState :one
+-- Locks the row of the audit chain state until the end of the transaction.
+SELECT id FROM audit_chain_state WHERE id = 1 FOR UPDATE;
+
+-- name: SwapAuditChainState :execrows
+-- Stores the audit chain state of this installation when the stored state is
+-- still the old one. A row count of 0 is a state that another writer changed,
+-- or a missing row.
+UPDATE audit_chain_state SET state = sqlc.arg('state')::text,
+    changed_at_ms = sqlc.arg('changed_at_ms')::bigint,
+    changed_by = sqlc.arg('changed_by')::text,
+    pending = sqlc.arg('pending')::boolean,
+    entered_maintenance = sqlc.arg('entered_maintenance')::boolean,
+    log_replaced = sqlc.arg('log_replaced')::boolean,
+    migrating_at_ms = sqlc.arg('migrating_at_ms')::bigint
+WHERE id = 1 AND state = sqlc.arg('old_state')::text
+  AND changed_at_ms = sqlc.arg('old_changed_at_ms')::bigint
+  AND changed_by = sqlc.arg('old_changed_by')::text
+  AND pending = sqlc.arg('old_pending')::boolean
+  AND entered_maintenance = sqlc.arg('old_entered_maintenance')::boolean
+  AND log_replaced = sqlc.arg('old_log_replaced')::boolean
+  AND migrating_at_ms = sqlc.arg('old_migrating_at_ms')::bigint;
 
 -- name: LastAuditChainStartSequence :one
 -- The sequence of the last start entry of the audit chain of a namespace,

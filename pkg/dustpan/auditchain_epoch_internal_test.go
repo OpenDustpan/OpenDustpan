@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 )
@@ -84,7 +85,7 @@ func newEpochCycleChain(t *testing.T) (*auditChain, *epochScanBlobs, *audit.Chec
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -161,7 +162,7 @@ func TestCheckFailsClosedWhenTheEpochReadFails(t *testing.T) {
 
 	rec.Pending = true
 
-	if err = chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err = audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 

@@ -3021,14 +3021,24 @@ GROUP BY u.principal_id;
 -- runs. No row means the chain is on.
 SELECT state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms FROM audit_chain_state WHERE id = 1;
 
--- name: SetAuditChainState :exec
--- Stores the audit chain state of this installation.
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET state = excluded.state, changed_at_ms = excluded.changed_at_ms,
-    changed_by = excluded.changed_by, pending = excluded.pending,
-    entered_maintenance = excluded.entered_maintenance, log_replaced = excluded.log_replaced,
-    migrating_at_ms = excluded.migrating_at_ms;
+-- name: SwapAuditChainState :execrows
+-- Stores the audit chain state of this installation when the stored state is
+-- still the old one. A row count of 0 is a state that another writer changed,
+-- or a missing row.
+UPDATE audit_chain_state SET state = sqlc.arg('state'),
+    changed_at_ms = sqlc.arg('changed_at_ms'),
+    changed_by = sqlc.arg('changed_by'),
+    pending = sqlc.arg('pending'),
+    entered_maintenance = sqlc.arg('entered_maintenance'),
+    log_replaced = sqlc.arg('log_replaced'),
+    migrating_at_ms = sqlc.arg('migrating_at_ms')
+WHERE id = 1 AND state = sqlc.arg('old_state')
+  AND changed_at_ms = sqlc.arg('old_changed_at_ms')
+  AND changed_by = sqlc.arg('old_changed_by')
+  AND pending = sqlc.arg('old_pending')
+  AND entered_maintenance = sqlc.arg('old_entered_maintenance')
+  AND log_replaced = sqlc.arg('old_log_replaced')
+  AND migrating_at_ms = sqlc.arg('old_migrating_at_ms');
 
 -- name: LastAuditChainStartSequence :one
 -- The sequence of the last start entry of the audit chain of a namespace,

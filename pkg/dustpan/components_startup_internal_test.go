@@ -32,8 +32,8 @@ func TestApiOnlyStartLeavesTheMigrationPending(t *testing.T) {
 			chain, _, op := setupTakeoverChain(t)
 			chain.runsMigrations = tc.runs
 
-			if _, err := chain.startUpRecord(t.Context()); err != nil {
-				t.Fatalf("start-up record: %v", err)
+			if err := chain.drainAtStart(t.Context()); err != nil {
+				t.Fatalf("drain at start: %v", err)
 			}
 
 			got, err := chain.durableOps.Get(t.Context(), op.ID)

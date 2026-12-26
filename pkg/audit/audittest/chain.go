@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
@@ -32,13 +33,16 @@ type ChainStore interface {
 // transaction.
 type ChainApprover interface {
 	// ApproveChainChange appends e and starts fixed, or the operation of
-	// retryKey when fixed names an ended operation, in one transaction. It
-	// returns audit.ErrNoChainChange when no change waits,
-	// audit.ErrChainMigrating while a migration can run, and
+	// retryKey when fixed names an ended operation, in one transaction that
+	// also marks the wait as audit.ApproveWait decides. So a withdrawal of the
+	// wait and an approval have one winner. It returns
+	// audit.ErrNoChainChange when no change waits,
+	// audit.ErrChainRecordChanged when the record holds another change than
+	// started, audit.ErrChainMigrating while a migration can run, and
 	// durable.ErrKeyConflict when the fixed key names an operation of
 	// another kind.
 	ApproveChainChange(
-		ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+		ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 	) (durable.Operation, error)
 }
 
@@ -72,6 +76,44 @@ type ChainTestStore struct {
 
 // ChainFactory returns a fresh, empty store for one chain subtest.
 type ChainFactory func(t *testing.T) ChainTestStore
+
+// StoreRecord makes rec the chain record of s, whatever s holds. It is the
+// setup of a test: a server decides from the record that it read.
+func StoreRecord(ctx context.Context, s audit.ChainStore, rec audit.ChainRecord) error {
+	_, err := audit.UpdateChainRecord(ctx, s, func(audit.ChainRecord) (audit.ChainRecord, error) {
+		return rec, nil
+	})
+
+	return err
+}
+
+// ApproveRecord marks the record of s as an approval of change does: a change
+// waits, with the time of the approval. It writes no entry and starts no
+// operation.
+func ApproveRecord(ctx context.Context, s audit.ChainStore, change audit.ChainChange) error {
+	_, err := audit.UpdateChainRecord(ctx, s, func(rec audit.ChainRecord) (audit.ChainRecord, error) {
+		rec.Pending = true
+
+		return audit.ApproveWait(rec, audit.ChangeOf(rec), change.At)
+	})
+
+	return err
+}
+
+// Migrate runs the migration of change in s, after an approval of change on
+// the record that s holds.
+func Migrate(ctx context.Context, s audit.ChainStore, fences []namespace.Fence, change audit.ChainChange) error {
+	rec, err := s.ChainRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("read the chain record: %w", err)
+	}
+
+	if err := ApproveRecord(ctx, s, change); err != nil {
+		return err
+	}
+
+	return audit.MigrateChain(ctx, s, fences, change, audit.ChangeOf(rec))
+}
 
 // RunChain executes the conformance cases of audit.ChainStore and of the
 // chain check against stores produced by newStore: the chain from the first
@@ -119,6 +161,18 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 		{name: "a changed byte of the agent block is found", test: testAuditTamperedBlockFailsCheck},
 		{name: "a stale fence refuses a start entry", test: testChainStaleFence},
 		{name: "the chain record round-trips", test: testChainRecordRoundTrip},
+		{name: "a swap from a changed chain record changes nothing", test: testChainRecordSwapStale},
+		{name: "a swap compares each field of the chain record", test: testChainRecordSwapFields},
+		{name: "concurrent swaps of one chain record have one winner", test: testChainRecordSwapRace},
+		{name: "concurrent updates of the chain record lose no change", test: testChainRecordUpdates},
+		{name: "a withdrawal before an approval wins", test: testChainWithdrawThenApprove},
+		{name: "an approval before a withdrawal wins", test: testChainApproveThenWithdraw},
+		{name: "a concurrent approval and withdrawal have one winner", test: testChainApproveWithdrawRace},
+		{name: "an approval from an old decision starts nothing", test: testChainApproveOldDecision},
+		{name: "a migration with no time of its approval changes nothing", test: testChainMigrateWithoutApprovalTime},
+		{name: "a stopped worker never replaces a withdrawn change", test: testChainWithdrawnWhileStopped},
+		{name: "a stopped worker to off changes nothing after its change ended", test: testChainStoppedWorkerOff},
+		{name: "a stopped worker to on changes nothing after its change ended", test: testChainStoppedWorkerOn},
 		{name: "a check of each scope answers the result of check", test: testChainCheckEach},
 		{name: "concurrent appends keep the chain", test: testChainConcurrentAppends},
 		{
@@ -202,7 +256,7 @@ func (tl *timeline) migrate(state audit.ChainState) {
 	fences := []namespace.Fence{tl.ns.Fence(), audit.ServerFence()}
 	change := audit.ChainChange{At: tl.tick(), By: "alice", To: state}
 
-	if err := audit.MigrateChain(tl.t.Context(), tl.s, fences, change); err != nil {
+	if err := Migrate(tl.t.Context(), tl.s, fences, change); err != nil {
 		tl.t.Fatalf("migrate the chain %s: %v", state, err)
 	}
 }
@@ -263,6 +317,80 @@ func listScope(t *testing.T, s ChainStore, ns namespace.Name) []audit.Entry {
 	}
 
 	return out
+}
+
+func testChainStoppedWorkerOff(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	tl := newTimeline(t, ts.Store)
+	tl.append(1)
+	tl.stoppedWorker(audit.ChainStateOff, audit.ChainStateOn)
+}
+
+func testChainStoppedWorkerOn(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	tl := newTimeline(t, ts.Store)
+	tl.append(1)
+	tl.migrate(audit.ChainStateOff)
+	tl.stoppedWorker(audit.ChainStateOn, audit.ChainStateOff)
+}
+
+// stoppedWorker runs an approved change to state to, and then runs it again as a
+// worker that stopped before its first read. In the first repeat an instance waits
+// for another change, and in the second a later change to opposite ended. No repeat
+// may change the record or write an entry.
+func (tl *timeline) stoppedWorker(to, opposite audit.ChainState) {
+	tl.t.Helper()
+
+	started := audit.ChangeOf(tl.record())
+	change := audit.ChainChange{At: tl.tick(), By: "alice", To: to}
+	fences := []namespace.Fence{tl.ns.Fence(), audit.ServerFence()}
+
+	repeat := func(name string, want error) {
+		rec, entries := tl.record(), len(listScope(tl.t, tl.s, tl.ns.Name))
+
+		if err := audit.MigrateChain(tl.t.Context(), tl.s, fences, change, started); !errors.Is(err, want) {
+			tl.t.Errorf("%s: err = %v, want %v", name, err, want)
+		}
+
+		if got := tl.record(); got != rec {
+			tl.t.Errorf("%s: record = %+v, want %+v", name, got, rec)
+		}
+
+		if got := len(listScope(tl.t, tl.s, tl.ns.Name)); got != entries {
+			tl.t.Errorf("%s: %d entries, want %d", name, got, entries)
+		}
+	}
+
+	tl.approve(change)
+
+	if err := audit.MigrateChain(tl.t.Context(), tl.s, fences, change, started); err != nil {
+		tl.t.Fatalf("migrate the chain %s: %v", to, err)
+	}
+
+	waiting := tl.record()
+	waiting.Pending = true
+
+	if err := StoreRecord(tl.t.Context(), tl.s, waiting); err != nil {
+		tl.t.Fatalf("store the wait of another instance: %v", err)
+	}
+
+	repeat("repeat while an instance waits", nil)
+	tl.migrate(opposite)
+	repeat("repeat after a later change", audit.ErrChainRecordChanged)
+}
+
+// record returns the chain record of the store.
+func (tl *timeline) record() audit.ChainRecord {
+	tl.t.Helper()
+
+	rec, err := tl.s.ChainRecord(tl.t.Context())
+	if err != nil {
+		tl.t.Fatalf("read the chain record: %v", err)
+	}
+
+	return rec
 }
 
 func testChainStepChanges(t *testing.T, ts ChainTestStore) {
@@ -965,7 +1093,7 @@ func testChainEndedWhileOn(t *testing.T, ts ChainTestStore) {
 		MigratingAt:        time.Time{},
 		LogReplaced:        false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -988,7 +1116,7 @@ func testChainOpenWhileOff(t *testing.T, ts ChainTestStore) {
 		MigratingAt:        time.Time{},
 		LogReplaced:        false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1341,7 +1469,7 @@ func testChainRecordRoundTrip(t *testing.T, ts ChainTestStore) {
 			EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: true,
 		},
 	} {
-		if err := s.SaveChainRecord(t.Context(), want); err != nil {
+		if err := StoreRecord(t.Context(), s, want); err != nil {
 			t.Fatalf("save chain record %+v: %v", want, err)
 		}
 
@@ -1484,7 +1612,7 @@ func testChainAppendAfterEnd(t *testing.T, ts ChainTestStore, n int) {
 		ChangedAt: tl.tick(), ChangedBy: "alice", State: audit.ChainStateOff, Pending: false,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1502,7 +1630,7 @@ func testChainAppendAfterStateBeforeStart(t *testing.T, ts ChainTestStore) {
 		ChangedAt: tl.tick(), ChangedBy: "alice", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), turning); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, turning); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1526,7 +1654,7 @@ func testChainAppendAfterStateBeforeStart(t *testing.T, ts ChainTestStore) {
 		ChangedAt: tl.tick(), ChangedBy: "alice", State: audit.ChainStateOn, Pending: false,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), done); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, done); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1546,7 +1674,7 @@ func testChainAppendAfterFailedMigration(t *testing.T, ts ChainTestStore) {
 		ChangedAt: tl.tick(), ChangedBy: "alice", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), turning); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, turning); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1576,7 +1704,7 @@ func testChainAppendAfterFailedMigration(t *testing.T, ts ChainTestStore) {
 		ChangedAt: tl.tick(), ChangedBy: "alice", State: audit.ChainStateOn, Pending: false,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	}
-	if err := ts.Store.SaveChainRecord(t.Context(), done); err != nil {
+	if err := StoreRecord(t.Context(), ts.Store, done); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1661,12 +1789,17 @@ func approvalPorts(t *testing.T, s ChainStore) (ChainApprover, ChainBreaker, dur
 	return approver, breaker, holder.DurableOperationsPort()
 }
 
+// waitingChange returns the last change that the record of saveApprovalWait holds.
+func waitingChange() audit.ChainChange {
+	return audit.ChainChange{At: now(), By: "", To: audit.ChainStateOn}
+}
+
 // saveApprovalWait stores a waiting change to off.
 func saveApprovalWait(t *testing.T, s ChainStore) {
 	t.Helper()
 
-	err := s.SaveChainRecord(t.Context(), audit.ChainRecord{
-		ChangedAt: now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
+	err := StoreRecord(t.Context(), s, audit.ChainRecord{
+		ChangedAt: waitingChange().At, ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
 	if err != nil {
@@ -1747,7 +1880,7 @@ func testChainApproveOne(t *testing.T, ts ChainTestStore) {
 	entry := audit.ChainSetEntry(approvalCaller(), change)
 	fixed := approvalFixed(t, change)
 
-	_, err := approver.ApproveChainChange(t.Context(), entry, fixed, approvalRetryKey)
+	_, err := approver.ApproveChainChange(t.Context(), entry, waitingChange(), fixed, approvalRetryKey)
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
@@ -1780,7 +1913,7 @@ func testChainApproveConflictingKey(t *testing.T, ts ChainTestStore) {
 	entry := audit.ChainSetEntry(approvalCaller(), change)
 	fixed := approvalFixed(t, change)
 
-	_, err = approver.ApproveChainChange(t.Context(), entry, fixed, approvalRetryKey)
+	_, err = approver.ApproveChainChange(t.Context(), entry, waitingChange(), fixed, approvalRetryKey)
 	if !errors.Is(err, durable.ErrKeyConflict) {
 		t.Fatalf("approve with a conflicting start key: %v, want ErrKeyConflict", err)
 	}
@@ -1805,7 +1938,7 @@ func testChainApproveNoChange(t *testing.T, ts ChainTestStore) {
 	entry := audit.ChainSetEntry(approvalCaller(), change)
 	fixed := approvalFixed(t, change)
 
-	_, err := approver.ApproveChainChange(t.Context(), entry, fixed, approvalRetryKey)
+	_, err := approver.ApproveChainChange(t.Context(), entry, waitingChange(), fixed, approvalRetryKey)
 	if !errors.Is(err, audit.ErrNoChainChange) {
 		t.Fatalf("approve with nothing waiting: %v, want ErrNoChainChange", err)
 	}
@@ -1836,7 +1969,7 @@ func testChainApproveRollback(t *testing.T, ts ChainTestStore) {
 	entry := audit.ChainSetEntry(approvalCaller(), change)
 	fixed := approvalFixed(t, change)
 
-	_, err := approver.ApproveChainChange(t.Context(), entry, fixed, approvalRetryKey)
+	_, err := approver.ApproveChainChange(t.Context(), entry, waitingChange(), fixed, approvalRetryKey)
 	if err == nil {
 		t.Fatal("approve with a broken audit append succeeded, want an error")
 	}
