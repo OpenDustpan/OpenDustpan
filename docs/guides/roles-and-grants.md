@@ -39,14 +39,14 @@ server does not store them, and an operator cannot change them.
 
 | Role | What it holds |
 | --- | --- |
-| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Read jobs (`job:read`). Read change orders (`changeorder:read`). Manage its own saved views. |
+| `viewer` | Read the namespace, the collections, the units, the outputs (the action `unit:read-outputs`), the profiles and the gates. Read the runner pools, the runners and the source filter (`namespace:read-runners`). Read jobs (`job:read`). Read blueprints (`blueprint:read`). Read change orders (`changeorder:read`). Manage its own saved views. |
 | `auditor` | Everything in `viewer`, plus the audit log and the access of each object. |
 | `secret-viewer` | Everything in `viewer`, plus read the secrets of a unit. |
 | `planner` | Everything in `viewer`, plus start jobs that only plan (`unit:run-plan`), and read their masked plans (`job:read-plans`) and their logs (`job:read-logs`). Create and close change orders (`changeorder:author`). |
 | `writer` | Everything in `planner`, plus write, encrypt and decrypt state, read secrets and set the context of a unit. |
 | `maintainer` | Everything in `writer`, plus manage, move, restore and lock units. It also manages collections and their units. It reads and uses the git host connections and the placement rules. It manages runner pools and runners (`namespace:manage-runners`), and defines custom steps (`unit:define-steps`). |
-| `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). |
-| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`). |
+| `admin` | Every action of the data family. This includes the management of access on the namespace, and the start of jobs that apply, destroy or write back (`unit:run-apply`, `unit:run-destroy`, `unit:write-back`). It also includes the publish and the retire of blueprints (`blueprint:publish`, `blueprint:retire`). |
+| `installation-operator` | Every action of the operator family for the installation, except `namespace:break-freeze`. This includes the change of the audit checkpoints (`server:manage-audit`), and the model connection and its keys (`server:manage-agent`). |
 | `freeze-breaker` | The action `namespace:break-freeze`, granted on the installation. It lets the holder start a job through an active freeze with a `breakFreezeReason`. It holds no other action. Grant it with `POST /api/server/grants` and the body `{"subject":"principal:<id>","role":"freeze-breaker"}`. See the [freeze guide](freeze.md). |
 | `account-administrator` | The administration family, except the sign-in management and the access restore, plus the data family and the delegation family. It makes the tokens of each service principal whose reach is inside its own reach. |
 | `site-administrator` | The operator, administration, data and delegation families. It holds each action of these families, except the actions of the caller's own access and the housekeeping actions. No built-in role holds an action that no family lists. `runner:join` and `runner:claim` are in no family on purpose: only a join token, a runner key or a job session holds them. |
@@ -96,6 +96,13 @@ with a fresh sign-in.
 - A role that a grant holds on an object other than the installation can keep
   only the data actions. Otherwise the answer is `409` with the message
   `role in use`.
+
+A built-in role can get a new action in a new version of the server. A custom
+role does not change. The holder of a custom role gives and takes away a
+built-in role only while their grants together hold each action of it. So after an
+upgrade, a grant or a revoke of `viewer` can answer `403`. The answer names the
+first missing action, and the audit entry names all of them. Add
+each missing action to the custom role, for example `blueprint:read`.
 
 ## Delete a custom role
 
@@ -164,7 +171,8 @@ Some rules apply to a create:
   delegation roles.
 - A grant of a delegation role, such as `token-manager`, on a service principal
   needs a caller that holds the reach of that principal. Otherwise the answer is
-  `403`. See [Access tokens](access-tokens.md) for the reach.
+  `403`. The reach of a disabled service principal counts as if it were enabled.
+  See [Access tokens](access-tokens.md) for the reach.
 - The caller must hold every action of the role on that object. Otherwise the
   answer is `403`.
 - A current grant with the same subject, role and object gets `409`.

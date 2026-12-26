@@ -183,7 +183,7 @@ type Input struct {
 func (s *Service) Create(
 	ctx context.Context, caller identity.Principal, e audit.Entry, scope Scope, in Input,
 ) (Token, Secret, error) {
-	if err := s.requireFresh(ctx, e, createObject(in, e.Subject)); err != nil {
+	if err := s.requireFreshPerson(ctx, caller, e, createObject(in, e.Subject)); err != nil {
 		return Token{}, Secret{}, err
 	}
 
@@ -304,7 +304,7 @@ func (s *Service) CheckActive(ctx context.Context, id string) error {
 
 	owner, err := s.principals.GetPrincipal(ctx, t.PrincipalID)
 	if errors.Is(err, principal.ErrNotFound) {
-		return refuse(ReasonPrincipalDisabled, t.ID, nil)
+		return refuse(ReasonPrincipalDeleted, t.ID, nil)
 	}
 
 	if err != nil {
@@ -343,6 +343,10 @@ func (s *Service) List(ctx context.Context, req PageRequest) (Page, error) {
 // needs principal:manage-tokens on its principal. A revoke never raises
 // access, so it needs no escalation check.
 func (s *Service) Revoke(ctx context.Context, caller identity.Principal, e audit.Entry, scope Scope, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	t, err := s.store.GetToken(ctx, id)
 	if err != nil {
 		return fmt.Errorf("revoke access token %q: %w", id, s.ownerFirst(ctx, caller, scope, err))
@@ -463,6 +467,10 @@ type Rotation struct {
 func (s *Service) Rotate(
 	ctx context.Context, caller identity.Principal, e audit.Entry, in RotateInput,
 ) (Rotation, Secret, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Rotation{}, Secret{}, err
+	}
+
 	// The principal of the token is read after the check, so the denial names
 	// the token ID of the request.
 	if err := s.requireFresh(ctx, e, in.ID); err != nil {
@@ -594,6 +602,10 @@ type PolicyChange struct {
 // maximum lifetime applies to the tokens made after the change: it does not
 // end a token that exists.
 func (s *Service) SetPolicy(ctx context.Context, e audit.Entry, c PolicyChange) (Policy, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Policy{}, err
+	}
+
 	p, err := s.store.UpdatePolicy(ctx, func(old Policy) (Policy, audit.Entry, error) {
 		p := c.applyTo(old)
 		p.UpdatedAt = s.Now()
@@ -698,19 +710,13 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 
 	digest := digestOfRaw(raw)
 
-	m, err := s.store.GetTokenByDigest(ctx, digest)
-	if errors.Is(err, ErrNotFound) {
-		return identity.Principal{}, refuse(ReasonUnknown, "", nil)
-	}
+	m, lookupErr := s.store.GetTokenByDigest(ctx, digest)
 
-	// A stored token of a kind that this version does not know never
-	// authenticates: it is a row of another version.
-	if errors.Is(err, ErrUnknownKind) {
-		return identity.Principal{}, refuse(ReasonUnknownKind, "", err)
-	}
-
-	if err != nil {
-		return identity.Principal{}, fmt.Errorf("authenticate access token: %w", err)
+	// Two errors come with the match. The token never authenticates: the checks
+	// below run only to find the reason of the refusal.
+	badList := isListError(lookupErr)
+	if lookupErr != nil && !badList && !errors.Is(lookupErr, ErrOwnerDeleted) {
+		return identity.Principal{}, refuseLookup(lookupErr)
 	}
 
 	if !m.matchesCredential(digest) {
@@ -730,12 +736,8 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, refuse(reasonOfStatus(status), m.Token.ID, nil)
 	}
 
-	if !m.Owner.DisabledAt.IsZero() {
-		return identity.Principal{}, refuse(ReasonPrincipalDisabled, m.Token.ID, nil)
-	}
-
-	if err := refuseReservedTokenOwner(m); err != nil {
-		return identity.Principal{}, err
+	if ownerErr := refuseOwner(m, lookupErr); ownerErr != nil {
+		return identity.Principal{}, ownerErr
 	}
 
 	if err := s.checkPolicyActive(ctx, m, now); err != nil {
@@ -746,7 +748,52 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, err
 	}
 
+	if badList {
+		return identity.Principal{}, fmt.Errorf("authenticate access token: %w", lookupErr)
+	}
+
 	return s.admitToken(ctx, m, credential, now)
+}
+
+// isListError reports whether err is about a stored IP allowlist that does not
+// decode.
+func isListError(err error) bool {
+	_, ok := errors.AsType[*IPAllowlistError](err)
+
+	return ok
+}
+
+// refuseOwner returns the refusal of a token whose principal was deleted, is
+// disabled or is reserved. lookupErr is the error that came with the match m.
+func refuseOwner(m Match, lookupErr error) error {
+	switch {
+	case errors.Is(lookupErr, ErrOwnerDeleted):
+		return refuse(ReasonPrincipalDeleted, m.Token.ID, nil)
+	case !m.Owner.DisabledAt.IsZero():
+		return refuse(ReasonPrincipalDisabled, m.Token.ID, nil)
+	default:
+		return refuseReservedTokenOwner(m)
+	}
+}
+
+// refuseLookup answers the refusal of a lookup by digest that gave no match,
+// or err when the store failed.
+func refuseLookup(err error) error {
+	if errors.Is(err, ErrNotFound) {
+		return refuse(ReasonUnknown, "", nil)
+	}
+
+	// A stored token of a kind that this version does not know never
+	// authenticates: it is a row of another version.
+	if errors.Is(err, ErrUnknownKind) {
+		if unknown, ok := errors.AsType[*UnknownKindError](err); ok {
+			return refuse(ReasonUnknownKind, unknown.ID, err)
+		}
+
+		return refuse(ReasonUnknownKind, "", err)
+	}
+
+	return fmt.Errorf("authenticate access token: %w", err)
 }
 
 // credentialOf returns the credential of a token of the kind k: a token of a
@@ -923,6 +970,17 @@ func (s *Service) requireFresh(ctx context.Context, e audit.Entry, object string
 	return refusal
 }
 
+// requireFreshPerson refuses a job, and then does requireFresh.
+func (s *Service) requireFreshPerson(
+	ctx context.Context, caller identity.Principal, e audit.Entry, object string,
+) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
+	return s.requireFresh(ctx, e, object)
+}
+
 // change completes the entry of the caller for one change of the record
 // object at the time at.
 func change(e audit.Entry, at time.Time, object string) audit.Entry {
@@ -1090,7 +1148,7 @@ func (s *Service) newToken(ctx context.Context, spec tokenSpec) (issued, error) 
 	}
 
 	t := Token{
-		ipAllowlist: ipallow.List{},
+		ipAllowlist: ipallow.List{}, unreadableIPAllowlist: false,
 		CreatedAt:   spec.at,
 		ExpiresAt:   spec.expiresAt,
 		LastUsedAt:  time.Time{},

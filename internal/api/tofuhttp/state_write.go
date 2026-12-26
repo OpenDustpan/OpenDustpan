@@ -26,10 +26,11 @@ import (
 func (h *Handler) writeStateRoutes() []Route {
 	return []Route{
 		{
-			Method:  http.MethodPost,
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.postState,
+			Method:    http.MethodPost,
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.postState,
 		},
 	}
 }
@@ -199,25 +200,9 @@ const StateReadTimeout = 30 * time.Second
 func (h *Handler) readWriteState(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
-	limit := h.ws.MaxStateBytes()
-
-	// A server that cannot set the deadline of the read keeps its own read
-	// timeout; the size bound below holds either way. Any other error of the
-	// deadline refuses the write: fail closed.
-	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(StateReadTimeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return nil, nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
-	}
-
-	var plain []byte
-
-	plain, err = readCharged(io.LimitReader(r.Body, limit+1), lease)
+	plain, err := readInTime(w, r, stateRead{limit: h.ws.MaxStateBytes(), timeout: StateReadTimeout, lease: lease})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
-	}
-
-	if int64(len(plain)) > limit {
-		return nil, nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, limit)
+		return nil, nil, err
 	}
 
 	rc, err := h.ws.ReadWriteChange(ctx, id, plain)
@@ -244,6 +229,46 @@ func (h *Handler) readWriteState(
 	}, nil
 }
 
+// stateRead bounds the read of one body: its size, its time and the memory
+// budget that it charges.
+type stateRead struct {
+	lease   *bodygate.Lease
+	limit   int64
+	timeout time.Duration
+}
+
+// readInTime reads the body of a write that meets the gates, at most the size
+// limit and for at most the timeout of b.
+//
+// The server has no other timeout for a body, so a writer that cannot set the
+// deadline refuses the write: fail closed. After a whole read the function
+// removes the deadline, so that it covers only the read and never the store
+// write. The HTTP/1 server of the standard library removes it too when the body
+// ends; this step does not rely on that. After a failed read the deadline
+// stays, so that the server waits for the rest of the body no longer than that.
+func readInTime(w http.ResponseWriter, r *http.Request, b stateRead) ([]byte, error) {
+	ctl := http.NewResponseController(w)
+
+	if err := ctl.SetReadDeadline(time.Now().Add(b.timeout)); err != nil {
+		return nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
+	}
+
+	plain, err := readCharged(io.LimitReader(r.Body, b.limit+1), b.lease)
+	if err != nil {
+		return nil, fmt.Errorf("read the state of the write: %w", err)
+	}
+
+	if int64(len(plain)) > b.limit {
+		return nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, b.limit)
+	}
+
+	if err = ctl.SetReadDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("remove the deadline of the read of the state: %w", err)
+	}
+
+	return plain, nil
+}
+
 // holdsNamedLock reports whether lockID names the current lock of ws and
 // holder holds it. Only such a write skips the gates, because its lock met
 // them.
@@ -260,13 +285,19 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 // ws, the lock stores the token or the job that took it, and p is neither that
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
-// refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject and lock ID rules apply
-// to them.
+// refused too. A job is refused under a lock that stores no token and no job.
+// A free workspace, a lock of another subject and such a lock for a caller with
+// no job give false: the subject and lock ID rules apply to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {

@@ -44,6 +44,18 @@ func (allowAllAuthorizer) ListObjects(
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
 }
 
+// AuthorizeStartupRead implements jobcancel.JobAuthorizer.
+func (allowAllAuthorizer) AuthorizeStartupRead(
+	context.Context, identity.Principal, namespace.Name,
+) (string, error) {
+	return "", nil
+}
+
+// JobOrganization implements jobcancel.JobAuthorizer.
+func (allowAllAuthorizer) JobOrganization(context.Context, identity.Principal) (namespace.Name, string, error) {
+	return "acme", "", nil
+}
+
 // denyJobReadAuthorizer allows every action but job:read, for the refusal
 // read test: the caller may read the workspace and may not read its jobs.
 type denyJobReadAuthorizer struct{}
@@ -256,13 +268,14 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 	return jobtoken.Match{
 		Token: tok,
 		Claim: jobtoken.Claim{
-			OperationState: durable.StateRunning,
-			LeaseEndsAt:    now.Add(time.Hour),
-			JobID:          job.ID(jobID),
-			JobState:       job.StateRunning,
-			JobOperation:   "op-1",
-			JobUnitID:      unit.UnitID(),
-			JobStarterID:   "prn-ada",
+			OperationState:    durable.StateRunning,
+			LeaseEndsAt:       now.Add(time.Hour),
+			JobID:             job.ID(jobID),
+			JobState:          job.StateRunning,
+			JobStateChangedAt: now,
+			JobOperation:      "op-1",
+			JobUnitID:         unit.UnitID(),
+			JobStarterID:      "prn-ada",
 			Starter: identity.Principal{
 				Subject:                "ada",
 				DisplayName:            "ada",
@@ -280,6 +293,20 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 			StarterEnabled:      true,
 		},
 	}
+}
+
+// chainAuthenticator signs in the administrator, and then each live job token, as
+// the chain of the server does.
+type chainAuthenticator struct {
+	jobs *jobtoken.Service
+}
+
+func (c chainAuthenticator) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
+	if raw == adminToken {
+		return adminAuthenticator{}.AuthenticateToken(ctx, raw)
+	}
+
+	return c.jobs.AuthenticateToken(ctx, raw)
 }
 
 // newClaimWorld opens an environment with a claim registry over fakes for
@@ -382,6 +409,7 @@ func newClaimWorldWith(
 		opts.mutate = func(cfg *runnerapi.Config) {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
+			cfg.Authenticator = chainAuthenticator{jobs: tokenService}
 			cfg.Jobs = s.jobs
 			cfg.JobBlocker = wrap(job.NewClaimer(s.jobs, s.operations, s.namespaces, nil))
 

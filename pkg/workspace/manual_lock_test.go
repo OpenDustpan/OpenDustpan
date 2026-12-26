@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -126,7 +127,7 @@ func withManualLocks(t *testing.T, f fixture, locks workspace.ManualLocks) *work
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
-		JobWrites:          nil,
+		JobWrites:          jobwritestest.AnyJob[workspace.ID]{},
 		Workspaces:         f.store,
 		States:             f.store,
 		Blobs:              f.blobs,
@@ -520,11 +521,11 @@ func TestUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	ctx := t.Context()
 	allow := namespace.Overrides{Unlocked: true, Forced: false}
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, allow); err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow, switchEntry()); err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 
@@ -597,11 +598,11 @@ func TestStreamedUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	ctx := t.Context()
 	allow := namespace.Overrides{Unlocked: true, Forced: false}
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, allow); err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow, switchEntry()); err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 

@@ -160,7 +160,7 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -194,7 +194,7 @@ func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, ca
 	}
 
 	if err := h.updates.SaveCheckpointDelta(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -302,6 +302,17 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		}
 
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// A job writes the state that its own run made, so no job makes an older state
+	// current, in any phase.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.ClaimsJob() {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("restore %s: %w", ref, stack.ErrJobNotOwn))
 
 		return
 	}
@@ -561,7 +572,7 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 
 	u, err := h.updates.Renew(ctx, call.Ref, call.ID, call.Token, time.Duration(req.Duration)*time.Second)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseRenewal}, err)
 
 		return
 	}
@@ -589,7 +600,7 @@ func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call Leas
 			h.auditItemKeyRefusal(r, call)
 		}
 
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEvents}, err)
 
 		return
 	}
@@ -670,7 +681,7 @@ func (h *Handler) completeUpdate(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if _, err := h.updates.Complete(ctx, call.Ref, call.ID, call.Token, status); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEnd}, err)
 
 		return
 	}
@@ -693,6 +704,12 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 	ref, id, ok := h.updateTarget(w, r)
 	if !ok {
 		return
+	}
+
+	if p.ClaimsJob() {
+		if _, own := h.ownUpdate(w, r, p, obj); !own {
+			return
+		}
 	}
 
 	if !h.guardStateWrite(w, r, p, obj, checkCancel()) {
@@ -744,7 +761,7 @@ func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}

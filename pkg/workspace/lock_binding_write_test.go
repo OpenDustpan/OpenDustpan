@@ -61,6 +61,17 @@ func bindingCases() []bindingCase {
 		bindRow("a job token under an access token lock", tokA, jobA, "alice", mismatch),
 		// A lock with no stored token and no job keeps the subject rule.
 		bindRow("any token under a lock with no binding", [2]string{"", ""}, [2]string{"tok-b", ""}, "alice", nil),
+		// A job acts as the person who started it. The lock of that person is not its lock.
+		bindRow("a job under a lock with no binding", [2]string{"", ""}, jobA, "alice", mismatch),
+		unnamed(
+			bindRow(
+				"a job that names no token under a lock with no binding",
+				[2]string{"", ""},
+				jobA,
+				"alice",
+				mismatch,
+			),
+		),
 		bindRow("the token of a lock of another subject", tokA, tokA, "bob", workspace.ErrLockedByOther),
 	}
 }
@@ -179,7 +190,7 @@ func TestStreamedWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 // restore of a state version. The restore under the lock of its subject makes
 // a forced version, so only the token or the job that took the lock restores.
 // The service runs alone here. It fails when the restore stops comparing the
-// binding of the lock.
+// binding of the lock. A job restores nothing, also under its own lock.
 func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 	t.Parallel()
 
@@ -198,6 +209,14 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 			lockFor(t, f, tc)
 
 			_, err := f.svc.Restore(callerContext(t, tc), f.ws.ID, first.ID, "alice", restoreTemplate(f.ws))
+			if tc.job != "" {
+				if !errors.Is(err, workspace.ErrJobWrite) {
+					t.Fatalf("restore of a job = %v, want ErrJobWrite", err)
+				}
+
+				return
+			}
+
 			checkBindingErr(t, tc, err)
 		})
 	}

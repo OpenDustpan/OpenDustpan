@@ -46,7 +46,7 @@ func AuthorizeJobRead(h *Handler, r *http.Request, p identity.Principal, obj ide
 	t.ns.Name, t.obj = obj.Namespace(), obj
 	rt.Method, rt.Path, rt.Actions = http.MethodGet, jobPath, []identity.Action{identity.ActionJobRead}
 
-	return h.authorizeTarget(r.Context(), r, p, &t, &rt)
+	return h.authorizeRow(r, p, &t, &rt)
 }
 
 // WriteError answers err as a handler does, with a logger that discards
@@ -171,7 +171,7 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
+		t := target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
 
 		rt.Serve(w, r, p, &t)
 

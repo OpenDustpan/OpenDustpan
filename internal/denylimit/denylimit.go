@@ -9,7 +9,9 @@
 // returns. A Limiter tracks at most MaxKeys keys, and at most MaxKeysPerPrincipal
 // keys for each principal. A denial of a new key of a principal beyond its bound
 // goes into the aggregate key of that principal, so its entry still names the
-// principal and one principal cannot use the room of the others. A denial of a
+// principal and one principal cannot use the room of the others. The calls of a job
+// token have a bound for each job, and one more bound for all jobs of a principal.
+// So a job cannot use the room of its principal or of another job. A denial of a
 // new key beyond MaxKeys goes into one aggregate for all principals: one entry
 // for each window, with the count of the denials that it stands for.
 //
@@ -46,6 +48,10 @@ const (
 	// DefaultMaxKeysPerPrincipal is the number of keys that one principal may
 	// hold. The aggregate key of the principal is not in the count.
 	DefaultMaxKeysPerPrincipal = 64
+	// DefaultMaxJobKeysPerPrincipal is the number of keys that all jobs of one
+	// principal may hold in all, with the aggregate key of each job. One job may
+	// hold DefaultMaxKeysPerPrincipal of them.
+	DefaultMaxJobKeysPerPrincipal = DefaultMaxKeysPerPrincipal * jobShare
 	// DefaultMaxClientKeys is the number of keys that the clients that no
 	// credential verified may hold in all: one quarter of DefaultMaxKeys. Half of
 	// it is for the keys of single clients, and half for the aggregate keys of
@@ -55,6 +61,10 @@ const (
 
 // clientShare is the part of the table for client keys: one of clientShare.
 const clientShare = 4
+
+// jobShare is the number of jobs of one principal that can fill their bound at the
+// same time.
+const jobShare = 4
 
 // networkShare is the part of the client room for the aggregate keys of networks:
 // one of networkShare.
@@ -74,11 +84,28 @@ type Key struct {
 	Action    string
 	Kind      string
 	Scope     string
+	// job is the job of the job token that made the call. Only ForJob sets it.
+	// The refusals of two jobs of one person, and those of the person, then have
+	// separate entries, and each entry names its job.
+	job string
 	// room says which room of the table the key uses. Only AllowClient sets it,
 	// so a key that a caller makes is never equal to the key of a client or to
 	// the aggregate key of a network, whatever its text.
 	room slotKind
 }
+
+// ForJob returns the key k for a call of the job jobID. An empty jobID gives the
+// key of a call of no job. The keys of a job do not count in the bound of the
+// principal. They have a bound for the job and one for all jobs of the principal.
+func (k Key) ForJob(jobID string) Key {
+	k.job = jobID
+
+	return k
+}
+
+// Job returns the job that ForJob set. It is empty for a call of no job, and for
+// the aggregate key of a principal.
+func (k Key) Job() string { return k.job }
 
 // Pending is a count of denials that no entry carries yet, found after the
 // window of its key ended.
@@ -111,8 +138,8 @@ type Decision struct {
 	Network string
 	// First is the first client of that window.
 	First string
-	// slotKey is the key whose slot counted this denial, for Release. It is the
-	// zero Key when the key of the call counted it.
+	// slotKey is the key whose slot counted this denial, for Release: a client key or
+	// an aggregate key. It is the zero Key when the key of the call counted it.
 	slotKey Key
 	// Flush holds counts of earlier windows that the caller writes as entries of
 	// their own. It holds at most Config.MaxFlush items.
@@ -154,7 +181,9 @@ const (
 )
 
 // noKey returns the Key with no field set.
-func noKey() Key { return Key{Principal: "", Action: "", Kind: "", Scope: "", room: slotNormal} }
+func noKey() Key {
+	return Key{Principal: "", Action: "", Kind: "", Scope: "", job: "", room: slotNormal}
+}
 
 // networkKindPrefix starts the Kind of the aggregate key of a network, so that
 // it never equals the key of a principal.
@@ -167,6 +196,12 @@ func (s *slot) span(def time.Duration) time.Duration {
 	}
 
 	return def
+}
+
+// holder is who holds keys of the normal room: a principal, or one of its jobs.
+type holder struct {
+	principal string
+	job       string
 }
 
 // Limiter decides which denials write an entry. It is safe for concurrent use.
@@ -184,7 +219,8 @@ type Limiter struct {
 
 	mu        sync.Mutex
 	keys      map[Key]*slot
-	perCount  map[string]int
+	perCount  map[holder]int
+	jobCount  map[string]int
 	singles   int
 	nets      int
 	overflow  slot
@@ -206,7 +242,8 @@ func New(cfg Config) *Limiter {
 		now:       cfg.Now,
 		mu:        sync.Mutex{},
 		keys:      make(map[Key]*slot),
-		perCount:  make(map[string]int),
+		perCount:  make(map[holder]int),
+		jobCount:  make(map[string]int),
 		singles:   0,
 		nets:      0,
 		overflow:  slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""},
@@ -278,10 +315,10 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 		return l.touch(d, s, now)
 	}
 
-	// A principal at its bound counts a new key in its own aggregate key. The
-	// entry of the aggregate still names the principal.
-	if l.perCount[key.Principal] >= l.perPrin {
-		key = aggregateKey(key.Principal)
+	// A holder at its bound counts a new key in an aggregate key. The entry of the
+	// aggregate still names the principal.
+	if bounded := l.bounded(key); bounded != key {
+		key, d.slotKey = bounded, bounded
 
 		if s, ok := l.keys[key]; ok {
 			return l.touch(d, s, now)
@@ -291,9 +328,7 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 	if len(l.keys) < l.maxKeys {
 		l.keys[key] = &slot{start: now, suppressed: 0, window: max(window, 0), kind: slotNormal, first: ""}
 
-		if !isAggregate(key) {
-			l.perCount[key.Principal]++
-		}
+		l.count(key, 1)
 
 		d.Write = true
 
@@ -302,6 +337,13 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 
 	// The table is full: this denial joins the aggregate.
 	return l.overflowDecision(d, now)
+}
+
+// add adds n to the count of k in m, and removes a count that is zero.
+func add[K comparable](m map[K]int, k K, n int) {
+	if m[k] += n; m[k] <= 0 {
+		delete(m, k)
+	}
 }
 
 // newDecision returns the Decision of a denial that is not written yet.
@@ -363,6 +405,7 @@ func (l *Limiter) AllowClient(key Key, network string, window time.Duration) Dec
 		Action:    key.Action,
 		Kind:      networkKindPrefix + key.Kind,
 		Scope:     key.Scope,
+		job:       "",
 		room:      slotNet,
 	}
 
@@ -416,15 +459,18 @@ func (l *Limiter) Release(key Key, d Decision) {
 	s.suppressed += d.Suppressed + 1
 }
 
-// aggregateKey returns the key that holds the denials of a principal beyond its
-// bound of keys.
-func aggregateKey(principal string) Key {
-	return Key{Principal: principal, Action: AggregateMark, Kind: AggregateMark, Scope: AggregateMark, room: slotNormal}
+// aggregateKey returns the key that holds the denials beyond the bound of the job of
+// principal. An empty job gives the aggregate key of the principal.
+func aggregateKey(principal, job string) Key {
+	return Key{
+		Principal: principal, Action: AggregateMark, Kind: AggregateMark, Scope: AggregateMark,
+		job: job, room: slotNormal,
+	}
 }
 
-// isAggregate reports whether key is the aggregate key of its principal.
+// isAggregate reports whether key is the aggregate key of its principal or job.
 func isAggregate(key Key) bool {
-	return key == aggregateKey(key.Principal)
+	return key == aggregateKey(key.Principal, key.job)
 }
 
 // Hold gives back the counts of pending that the caller could not write, for
@@ -435,14 +481,16 @@ func (l *Limiter) Hold(pending []Pending) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	for _, p := range pending {
+	for i := range pending {
+		p := &pending[i]
+
 		switch {
 		case p.Suppressed <= 0:
 			continue
 		case p.Overflow, len(l.held) >= l.maxKeys:
 			l.heldOverflow += p.Suppressed
 		default:
-			l.held = append(l.held, p)
+			l.held = append(l.held, *p)
 		}
 	}
 }
@@ -472,7 +520,8 @@ func (l *Limiter) Drain() []Pending {
 	l.held, l.heldOverflow = nil, 0
 
 	l.keys = make(map[Key]*slot)
-	l.perCount = make(map[string]int)
+	l.perCount = make(map[holder]int)
+	l.jobCount = make(map[string]int)
 	l.singles, l.nets = 0, 0
 	l.overflow = slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
 
@@ -485,6 +534,38 @@ func (l *Limiter) Len() int {
 	defer l.mu.Unlock()
 
 	return len(l.keys)
+}
+
+// bounded returns the key that counts a denial of the new key: key itself, or an
+// aggregate key when the holder of key is at its bound. The caller holds l.mu.
+func (l *Limiter) bounded(key Key) Key {
+	if l.perCount[holder{principal: key.Principal, job: key.job}] >= l.perPrin {
+		key = aggregateKey(key.Principal, key.job)
+
+		if _, ok := l.keys[key]; ok {
+			return key
+		}
+	}
+
+	// All jobs of a principal have one more bound, so many jobs of one person
+	// cannot fill the table. The aggregate key of a job counts in it.
+	if key.job != "" && l.jobCount[key.Principal] >= l.perPrin*jobShare {
+		return aggregateKey(key.Principal, "")
+	}
+
+	return key
+}
+
+// count adds n to the counts of the holder of key. An aggregate key counts only in
+// the bound of all jobs. The caller holds l.mu.
+func (l *Limiter) count(key Key, n int) {
+	if key.job != "" {
+		add(l.jobCount, key.Principal, n)
+	}
+
+	if !isAggregate(key) {
+		add(l.perCount, holder{principal: key.Principal, job: key.job}, n)
+	}
 }
 
 // takeHeld removes up to room held counts and returns them. The overflow count
@@ -555,7 +636,7 @@ func (l *Limiter) slotOf(key Key, d Decision) *slot {
 		return nil
 	}
 
-	return l.keys[aggregateKey(key.Principal)]
+	return l.keys[aggregateKey(key.Principal, key.job)]
 }
 
 // sweep drops the keys whose window ended and returns their counts that no
@@ -657,15 +738,5 @@ func (l *Limiter) forget(key Key, s *slot) {
 		return
 	}
 
-	if isAggregate(key) {
-		return
-	}
-
-	if l.perCount[key.Principal] <= 1 {
-		delete(l.perCount, key.Principal)
-
-		return
-	}
-
-	l.perCount[key.Principal]--
+	l.count(key, -1)
 }

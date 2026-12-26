@@ -78,10 +78,21 @@ revoked.
 ### Runners
 
 An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
-`isolation`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
+`isolation`, `network`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
 `lastSeenAt` and `joinedAt`. The status is `online`, `offline`, `draining` or
 `must-rejoin`. A runner with the status `must-rejoin` also has
 `rejoinCommand`, with the URL, the pool and the name filled in.
+
+The field `network` names the network that a step uses. The server gets it
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
+
+- `host`: the network of the machine, for the isolation `process`. A step can
+  reach the services on localhost, the local network, and the metadata service
+  of a cloud machine.
+- `separate`: a network of the sandbox or the pod, for `kubernetes`,
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each
@@ -187,7 +198,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -257,6 +268,20 @@ the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets
 `key-expired`, and the runner must join again with a new join token.
 
+A runner replaces its key before that. After 25 days the heartbeat answer has
+`rotateKey`, and the runner sends a new key to `/rotate`. The runner loop in
+`pkg/runner/client` does this when the program gives it a key store:
+
+1. It stores the new key beside the old one, and only then sends it. If the
+   store fails, it sends nothing and tries again after a later heartbeat.
+2. It repeats the rotation with the same new key when it gets no answer. The
+   server takes the repeat from the old key for 5 minutes.
+3. It gives up the old key only after a heartbeat with the new key succeeds.
+
+After a restart in the middle of a rotation, the program gives both keys to the
+loop. The loop continues with the key that the server holds. Without a key
+store, the loop writes a warning, and the runner must join again after 30 days.
+
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
 runner reads, and the server never claims a phase or sweep above that version.
@@ -303,6 +328,15 @@ and the poll looks for other work of the pool. The refusal writes an audit
 entry with the action `runner:claim`, the outcome `denied`, the runner, the
 unit, the job ID and the reason.
 
+A poll never repeats a change. When the lease of a claim lapsed after a step
+that can change resources began, the next claim of that phase is refused. The
+phase and the job fail with a reason that names the step. The refusal writes
+the same audit entry: the action `runner:claim`, the outcome `denied`, the
+runner of the poll, the unit, the job ID and the reason. Read the state of the
+unit before you start a new job. The same applies to a job that a person canceled
+after the change began. When the namespace of the unit no longer exists, the server
+writes a log line and no audit entry.
+
 The launcher of a claim must open its job session within 30 minutes of the
 claim. After that time, a renewal of a claim with no job session gives the
 claim back through the job service, with the same rules as a release, and
@@ -320,6 +354,9 @@ The server checks the `reason` of a release with an allowlist:
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
 | `operation-pod-refused` | none | Releases the claim, then writes the audit entry `claim-refused` with the change `refusal`. |
+| `image-pull-failed` | none | The coordinator could not get the image. The server does the same as for `step-user-refused`. |
+| `sandbox-start-failed` | none | The sandbox did not start, so no launcher ran. The server does the same as for `step-user-refused`. |
+| `work-refused` | none | The coordinator does not accept the work. The server does the same as for `step-user-refused`. |
 | Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
 
 The reason `operation-pod-refused` is for the pod of an operation. No user can
@@ -329,9 +366,10 @@ start a job in that pod yet, so no coordinator sends this reason. The field
 with this reason and no `refusal`, an unknown code or an `exitCode` gets 400
 `invalid`. A `refusal` with another reason gets 400 `invalid`. The claim stays.
 
-A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
-and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
-of a sweep pool takes no refusal reason and gets 400 `invalid`.
+A release with `launcher-exit` and no `exitCode` or another value gets 400
+`invalid`. An `exitCode` with another refusal reason gets 400 `invalid`. The
+claim stays. A claim of a sweep pool takes no refusal reason and gets 400
+`invalid`.
 
 Another reason is at most 256 bytes of UTF-8 text with only printable
 characters: no CR, LF, tab, other control character or format character. A
@@ -352,10 +390,12 @@ The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `released`, `failed` or `phase-failed`. If the append fails, the answer is an
 error and the release stays.
 
-Each release with one of the three refusal reasons adds 1 to the count of refusals of the
-phase. The third one fails the phase with the reason
-`the runner refused this phase 3 times.`, and the change `release` is
-`phase-failed`.
+Each release with a refusal reason, all rows of the table except the last, adds 1
+to the count of refusals of the phase. The third one fails the phase, and the
+change `release` is `phase-failed`. The reason of the job names the last refusal,
+for example `the runner refused this phase 3 times. The last reason is
+image-pull-failed.` Another reason does not count. Use it when the runner itself
+stops, for example `runner-stopping`.
 
 ## The job session
 
@@ -366,7 +406,7 @@ runner key cannot call them.
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /session` | the handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the assignment |
-| `POST /session/renew` | none | the new expiry, `canceled` |
+| `POST /session/renew` | none | the new expiry, the `lease` that starts, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
@@ -375,6 +415,18 @@ runner key cannot call them.
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
 | `POST /session/finish` | `succeeded` and a reason | 204 |
+
+The server does not take the word of a runner for a success. `succeeded: true`
+needs an end record under the current claim for each step of the phase, with the
+exit code 0 or for a step that may fail. A phase with no step does not succeed,
+and an apply phase needs a step that can change resources and that did not end
+with the exit code -1. A step that did not start has the exit code -1, and a step
+that a signal ended has 128 plus the signal number. Otherwise the answer is 400
+`invalid`, and the audit log gets a `runner.finish.refused` entry with outcome
+`denied`. It keeps the first refusal of a runner in each window and counts the
+others in the next entry. The refusal does not end the phase and does not release
+the claim. If the claim then ends and a step that changes resources began, the job
+fails, and its reason tells the user to read the state of the unit first.
 
 The exchange has no proof of an existing key. The handoff token and the
 signature of the new key authenticate it. Its `Dustpan-Proof` subject is the
@@ -385,7 +437,12 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 and the git credential mode of the pool. It holds no secret. It has no source
 yet. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
-of each part. The plan comes from the job of the claim, never from the request.
+of each part. It also has `applyPath`, the path in the checkout where the steps of
+the apply phase read `plan-apply`. This is the path that the plan phase declared
+for its output `plan-apply`. The plan has no `applyPath` when the plan phase
+declared no such output, more than one, or a path outside the checkout. The
+launcher then starts no step.
+The plan comes from the job of the claim, never from the request.
 The assignment of a plan phase, and of an apply phase with no plan phase right
 before it, has no `plan`.
 
@@ -426,13 +483,20 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
 and the finish (2 minutes). After that, a renewal gets `claim-lost` and does not
 move the expiry. The claim then expires, and the job ends as canceled. A launcher
 that ignores a cancel cannot keep its claim longer than this.
+
+After a cancel of the job, the server refuses a new step with 409 `canceled`. It
+writes one denied entry with the action `runner.step.refused`, which names the
+claim, the job and the step. The step that runs can still end.
 
 A log chunk has a number from 0. If the launcher sends a chunk again with the same
 number and the same body, the server stores it once. A known number with another body
@@ -594,7 +658,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -604,7 +670,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -738,7 +804,24 @@ for the settings that the assignment carries.
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
+
+A runner with the isolation `process` cannot keep proxy rules. The server reads the
+stored isolation of the runner on the handoff path, on the session path and on the
+credential path. For a unit with proxy rules, each of them answers 403 with the code
+`isolation-refused` and writes a denied entry with the same reason. Such a runner gets
+no proxy handoff token, no session and no credential. The proxy rules of the namespace
+count too. The server does not check the isolation when a runner claims the job.
+
+The isolation is what the runner declares when it joins, and the allowlist of the pool
+bounds it. The server cannot measure it. A host that you do not trust can declare
+another kind. To keep such a declaration out, give the join token of a pool only to
+hosts that you trust, and leave `process` out of the `isolation` of the pool.
+
+Only a claim of a unit with proxy rules gets the upstream credential. For another
+claim, the credential path answers 404 with the code `no-upstream`, and the denied
+entry has the reason `no-proxy-rules`.
 
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one
@@ -760,11 +843,14 @@ Each answer with a status of 400 or more has the body
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
 | `wrong-session-kind` | 403 | The session is of another kind than the path needs. |
+| `isolation-refused` | 403 | The unit has proxy rules, and the isolation of the runner cannot keep them. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
 | `not-found` | 404 | The token, the pool or the claim is not known. |
+| `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
+| `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |

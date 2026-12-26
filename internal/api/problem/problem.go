@@ -69,6 +69,9 @@ type Problem struct {
 	// Reauthenticate is the path that starts a new sign-in, for the refusal
 	// of an old sign-in, or "".
 	Reauthenticate string
+	// NoSignIn says that no new sign-in helps, for the refusal of a missing
+	// fresh step. The writer then adds no path to Reauthenticate.
+	NoSignIn bool
 	// Units are the units that the answer names, in order, or nil. A refusal
 	// that lists the units of a loop sets them.
 	Units []Unit
@@ -252,6 +255,15 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		codeErr error
 	)
 
+	// Each refusal of a missing fresh step names the sign-in of the session
+	// here, so a route cannot forget it. A request with an access token has no
+	// sign-in, and a new sign-in does not help it.
+	if p.Code == errcode.MFAFreshStepRequired && p.Reauthenticate == "" && !p.NoSignIn {
+		if in, ok := sessionauth.SignInFrom(ctx); ok {
+			p.Reauthenticate = in.FreshPath(ctx)
+		}
+	}
+
 	made, codeErr = p.made()
 	if codeErr != nil {
 		// A code or a value that the catalog refuses is a bug of the adapter.
@@ -374,8 +386,7 @@ func (wr Writer) denied(err error) Problem {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			p := answer(http.StatusForbidden, errcode.AccessDenied,
-				"forbidden: you need the action "+string(denial.Action)+" on this "+denial.ObjectKind())
+			p := answer(http.StatusForbidden, errcode.AccessDenied, "forbidden: "+denialText(err, denial))
 			p.denialArgs = args
 
 			return p
@@ -383,6 +394,20 @@ func (wr Writer) denied(err error) Problem {
 	}
 
 	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+}
+
+// denialText returns the reason of a denial for the caller. The person who
+// started a job can hold the action that its job token does not have, so the
+// text for a job token does not ask for a grant.
+func denialText(err error, denial *identity.DeniedError) string {
+	switch {
+	case errors.Is(err, identity.ErrJobTokenPhase):
+		return identity.JobTokenPhaseText
+	case errors.Is(err, identity.ErrJobTokenOtherUnit):
+		return identity.JobTokenOtherUnitText
+	default:
+		return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
+	}
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the
@@ -472,7 +497,7 @@ func credential(err error) (Problem, bool) {
 		return answer(http.StatusTooManyRequests, errcode.AuthRateLimited,
 			"too many failed sign-ins from this address: try again later"), true
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return answer(http.StatusUnauthorized, errcode.AuthUnauthenticated, "unauthenticated"), true
+		return answer(http.StatusUnauthorized, errcode.Unauthenticated(err), "unauthenticated"), true
 	// The answer is the text of the sentinel that matched. The wrap text names
 	// the operation, and the log holds it.
 	case errors.Is(err, sessionauth.ErrCSRF):
@@ -559,7 +584,7 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 func answer(status int, code, message string) Problem {
 	return Problem{
 		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
+		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
 	}
 }
 

@@ -145,16 +145,34 @@ decision can take the lock of its plan, but it cannot write state under that
 lock. The server reads the job when the job token writes a state version or
 declares one, also under a lock, and answers `403` with the code `gate.denied`.
 No gate runs again. A phase that passed the apply decision writes under its
-lock, also while a cancel of the job runs. The TFE-compatible API gives an
-upload URL for a declared version. The upload does not read the job again.
+lock, also while a cancel of the job runs. A canceled job takes no new lock. See
+[What the job can still do](job-cancel.md#what-the-job-can-still-do). The
+TFE-compatible API gives an upload URL for a declared version. The server reads
+the job again when the body of the upload ends, and it refuses the upload of a
+job that ended. The answer is `403`, or `409` with the code `claim.ended` when
+the claim of the job ended first.
 
 The same rule holds for a Pulumi stack. A phase that did not pass the apply
 decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
-A job token never changes the tags of a stack or a manual lock, in any phase.
-The server answers `403` with the code `access.denied`.
+A job token never changes the tags of a stack or a manual lock, in any phase. It
+also never changes a grant, even when the person who started the job is an
+administrator. The server answers `403` with the code `access.denied`, and the
+audit entry of the refusal has the ID of the job.
+
+A job acts only on what it started itself, in each phase:
+
+- It starts and cancels only a Pulumi update that it created itself. The update of
+  the person who started the job is not its own. The update of another job of that
+  person is not its own.
+- It writes state only under a lock that it took itself. Under a lock of that
+  person, the write gets the answer of a locked workspace.
+- It never restores an older state version. A person does this.
+
+For an update or a restore, the server answers `403` with the code `access.denied`
+and writes a denied `unit:write` entry to the audit log.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
@@ -241,6 +259,25 @@ the start, with the operation kind `apply`, `refresh` or `destroy`. The server
 does not check the Pulumi update of a person yet, so the effective value still
 names `pulumi.update` as `unchecked`.
 
+The lease of a Pulumi update that a job token started ends with the phase of
+the job. The start stores the claim of that phase in the update. Each later
+request with the lease (a renewal, a checkpoint, a journal batch, events and
+the end) needs the same claim: the job is not ended, it is still in that
+phase, no other runner took the phase, and the claim did not expire. Else the
+server answers `401` and changes nothing. It writes the log line `lease refused:
+job of update ended` and a `denied` audit entry with the job, the update and the
+kind of the request: `renewal`, `checkpoint`, `journal`, `events` or `end`. The
+server counts equal refusals in a short time in one entry. This rule holds for a
+preview too. The start itself answers `401`, with a `denied` audit entry, when
+the job has no live claim. A restore of a backup ends the lease too, because it
+starts a new failover version of the namespace.
+
+An `apply` whose lease ended this way may have changed resources that the state
+does not hold. The update keeps the stack locked, and the server never ends it on
+its own. Compare the resources with the state first. Then run `pulumi cancel` with
+your own token to release the stack. The lease of an update that a person started
+does not change.
+
 A write with a job token that one of these two rules allows then meets the
 gates of `state.write`, as the write of a person does. The server writes a
 decision record for it, and a gate in `enforce` mode with the outcome `deny`
@@ -316,10 +353,10 @@ conflict. The read of the body has bounds: the size of one state version, a
 depth of 100, 100000 resource instances and 30 seconds. The settings
 `gates.stateFacts.maxBytes`, `gates.stateFacts.maxDepth`,
 `gates.stateFacts.maxInstances` and `gates.stateFacts.readTimeout` show them.
-A state over a bound is refused with the code `gate.limit`. A state that the
-server cannot read is refused with the code `gate.unavailable`. OpenTofu shows
-each refusal as `403`, and the text says that resources may exist that no
-stored state records.
+A state over the bound of size, depth or instances is refused with the code
+`gate.limit`. A state that the server cannot read, or cannot read in 30 seconds,
+is refused with the code `gate.unavailable`. OpenTofu shows each refusal as
+`403`, and the text says that resources may exist that no stored state records.
 The body and the current state that the server reads count against the
 memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
 body of any other write does. When that limit is full, the server answers

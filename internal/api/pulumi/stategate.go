@@ -2,6 +2,7 @@ package pulumi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -106,21 +107,45 @@ func (h *Handler) guardJobStart(
 		return true
 	}
 
-	ref, id, ok := h.updateTarget(w, r)
+	u, ok := h.ownUpdate(w, r, p, obj)
 	if !ok {
-		return false
-	}
-
-	u, err := h.updates.Get(r.Context(), ref, id)
-	if err != nil {
-		h.writeStateError(w, r, p, obj, err)
-
 		return false
 	}
 
 	return h.guardUpdate(w, r, p, obj, stack.Plan{
 		Kind: u.Kind, DryRun: u.DryRun, CreatedBy: u.CreatedBy, RestoredFrom: u.RestoredFrom, GitHead: u.GitHead,
 	})
+}
+
+// ownUpdate reads the update of the path for a job. It returns true when this job
+// made the update. When it returns false, the answer and the denied entry are
+// written. The person who started the job, and another job of this person, have the
+// subject of p too, so the check compares the job and never the subject.
+//
+// Defense in depth: the stack service compares the job too. This check does not
+// rely on it, on the state guard or on the rule of job tokens.
+func (h *Handler) ownUpdate(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) (stack.Update, bool) {
+	var none stack.Update
+
+	ref, id, ok := h.updateTarget(w, r)
+	if !ok {
+		return none, false
+	}
+
+	u, err := h.updates.Get(r.Context(), ref, id)
+	if err == nil && (p.JobTokenID() == "" || u.JobID != p.JobTokenID()) {
+		err = fmt.Errorf("%w: update %s", stack.ErrJobNotOwn, id)
+	}
+
+	if err != nil {
+		h.writeStateError(w, r, p, obj, err)
+
+		return none, false
+	}
+
+	return u, true
 }
 
 // guardUpdate asks the state guard about the update of plan, before its

@@ -106,8 +106,9 @@ func jobTokenStackWrites(t *testing.T, env *e2e.Env) {
 	issued := launcher.JobToken(ctx, t, launcher.Assignment.Steps[0].Name)
 	prefix := "/api/stacks/" + e2e.Namespace + "/" + exportProject + "/" + exportOwn
 
-	// The guard runs before the restore reads the version, so the stack needs
-	// no version 1 for the refusal.
+	// The guard refuses the import, because the phase is a plan. No job restores an
+	// older version in any phase, so the handler refuses the restore. It does so before
+	// it reads the version, so the stack needs no version 1.
 	for _, c := range []jobTokenCall{
 		{
 			name: "an import", token: issued.Token, method: http.MethodPost, path: prefix + "/import",

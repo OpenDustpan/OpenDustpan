@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -166,16 +167,16 @@ func NewRegistryServiceForTest(opts ...Option) error {
 	return err
 }
 
-// NewRegistryProtocolWithoutRingForTest builds the settings of the registry
-// protocol from opts as a server does, with the public URL publicURL and no
-// session key ring.
-func NewRegistryProtocolWithoutRingForTest(publicURL string, opts ...Option) error {
+// NewRegistryProtocolForTest builds the settings of the registry protocol from
+// opts as a server does, with the public URL publicURL and the session key ring
+// ring. A nil ring is a server with no session key ring.
+func NewRegistryProtocolForTest(publicURL string, ring *sessionkeysvc.Ring, opts ...Option) error {
 	cfg := defaultSettings()
 	for _, opt := range opts {
 		opt(cfg)
 	}
 
-	_, err := newRegistryProtocol(cfg, nil, publicURL, nil, func() {})
+	_, err := newRegistryProtocol(cfg, nil, publicURL, ring, func() {})
 
 	return err
 }
@@ -423,3 +424,7 @@ func ListedJobTokenRoutes() []string { return jobTokenRoutes() }
 // JobTokenRouteListed reports whether the list of the routes of a job token has
 // the route of r.
 func JobTokenRouteListed(r *http.Request) bool { return newJobRouteList(jobTokenRoutes()).holds(r) }
+
+// FlushDenials writes the audit entries that wait in memory, as the end of Run
+// does, so that a black-box test can read them without a wait.
+func (s *Server) FlushDenials(ctx context.Context) { s.flushDenials(ctx) }

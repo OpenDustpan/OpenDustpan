@@ -52,7 +52,11 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds, on
+  the installation, one of the actions that give access in a namespace:
+  `namespace:manage-access`, `collection:manage-access`,
+  `unit:manage-access`, `namespace:manage-principals`,
+  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an
@@ -190,7 +194,13 @@ suffix" for each reason that gets this text.
     outcome `denied` and the reason `principal.no-working-break-glass`. In
     maintenance mode it writes the expiry to the revocation journal, and a
     restore replays it with the same rule. It writes the audit entry in the
-    same transaction. This behavior is under owner review.
+    same transaction.
+  - The server warns before a temporary administrator expires as the last site
+    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    from 30 minutes before it. Each time, it writes one audit entry
+    `temp-admin:expiry-warning`. The first time, it also records one
+    notification `site-administrator.last-expiring`. The job runs as the
+    service principal `housekeeping:temp-admin-expiry`, with its stored grant.
 
 ## Grants and roles
 
@@ -416,6 +426,23 @@ records `unit:write` with outcome `denied` in the audit log.
   no job did. This covers the routes of the Pulumi CLI, of OpenTofu and of the claims.
   The reason: a plan runs code of the unit before a person approves a change. A
   person who reads the same object sees the name, and the audit log keeps it.
+<!-- code-rule: stack.ErrJobNotOwn -->
+- A job starts and cancels only a Pulumi update that it created itself, and it
+  restores no older state. The update of the person who started the job, or of
+  another job of that person, is not its own. The reason: a job token has the
+  subject of that person, so the subject alone cannot tell them apart. The
+  server answers 403 with the code `access.denied` and writes an audit entry with
+  the outcome `denied`.
+<!-- code-rule: identity.ErrJobCanceling -->
+- After a user cancels a job, its job token can only write state under the lock
+  that the job took itself, and release this lock. A plan phase can only release
+  it. No grant of the person who started the job adds an action. The reads that a
+  tool makes at its start are refused too. The token ends
+  when the job ends, at the latest 12 minutes after the cancel. The reason: a
+  tool that stops must save what it already changed, and a canceled job must
+  start nothing new. The server answers 403 with the code `access.denied`, or
+  `gate.denied` for a state write of a plan phase, and writes an audit entry with
+  the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

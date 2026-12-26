@@ -53,6 +53,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/freshstep"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -161,6 +162,7 @@ type Config struct {
 
 // Handler serves the Pulumi CLI API under /api/.
 type Handler struct {
+	dependents     func(identity.Principal) graph.Sources
 	stacks         *stack.Service
 	updates        *stack.Updates
 	secrets        *secret.Service
@@ -230,6 +232,12 @@ func (cfg Config) validate() error {
 // NewHandler returns a Handler. Every Config field but Sessions is required.
 // A nil StateGuard is ErrMissingDependency.
 func NewHandler(cfg Config) (*Handler, error) {
+	return NewHandlerWithDependents(cfg, nil)
+}
+
+// NewHandlerWithDependents adds caller-scoped reads for stack delete conflicts.
+// A nil factory keeps the count-only message.
+func NewHandlerWithDependents(cfg Config, sources func(identity.Principal) graph.Sources) (*Handler, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -245,6 +253,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
+		dependents:     sources,
 		stacks:         cfg.Stacks,
 		updates:        cfg.Updates,
 		secrets:        cfg.Secrets,
@@ -1059,7 +1068,8 @@ func (h *Handler) deleteStack(
 		return
 	}
 
-	if deleteForce(r) {
+	forced := deleteForce(r)
+	if forced {
 		err = h.forceDelete(r, principal, obj, ref, entry)
 	} else {
 		err = h.stacks.Delete(ctx, ref, entry)
@@ -1067,6 +1077,10 @@ func (h *Handler) deleteStack(
 
 	if err != nil {
 		h.guard.RecordFollowerRefusal(r, principal, obj, err)
+		// A forced delete ignores followers, so its errors never carry names.
+		if !forced && h.writeFollowerConflict(ctx, w, principal, ref, err) {
+			return
+		}
 		h.writeError(ctx, w, err)
 
 		return
@@ -1363,6 +1377,10 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 		h.logger.WarnContext(ctx, "decrypt failed", slog.String("error", err.Error()))
 	case errors.Is(err, namespace.ErrFenced):
 		h.logger.WarnContext(ctx, "write fenced", slog.String("error", err.Error()))
+	case errors.Is(err, stack.ErrJobClaimEnded):
+		// writeLeaseError also writes the audit entry. The log names the
+		// update for the operator, also when the store refuses the entry.
+		h.logger.WarnContext(ctx, "lease refused: job of update ended", slog.String("error", err.Error()))
 	case errors.Is(err, collection.ErrNoCollection):
 		// A write with a lease token has no principal to record. The log
 		// names the refusal for the operator.
@@ -1380,7 +1398,7 @@ func classifyAuth(err error) (failure, bool) {
 			errcode.AuthRateLimited), true
 	case errors.Is(err, identity.ErrUnauthenticated), errors.Is(err, token.ErrInvalid),
 		errors.Is(err, stack.ErrAccessTokenUnchecked):
-		return coded(http.StatusUnauthorized, "unauthenticated", errcode.AuthUnauthenticated), true
+		return coded(http.StatusUnauthorized, "unauthenticated", errcode.Unauthenticated(err)), true
 	case errors.Is(err, sessionauth.ErrCSRF), errors.Is(err, sessionauth.ErrOtherSite):
 		return coded(http.StatusForbidden, err.Error(), errcode.Forbidden(err)), true
 	case errors.Is(err, errSessionUpdate):

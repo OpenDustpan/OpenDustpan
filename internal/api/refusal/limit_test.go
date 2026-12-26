@@ -310,6 +310,90 @@ func TestFailedAppendKeepsTheRefusalUnderFlood(t *testing.T) {
 
 // deny sends one refused request through rec and fails the test if the answer
 // is not a refusal.
+// TestEachJobHasItsOwnDeniedEntry refuses the same request of a person, of two
+// jobs that this person started and of the first job again. Each of the three
+// callers has an entry that names its job. The count of the held refusal names
+// the job too.
+func TestEachJobHasItsOwnDeniedEntry(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Unix(1_700_000_000, 0)
+	limiter := denylimit.New(denylimit.Config{
+		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0,
+		Now: func() time.Time { return clock },
+	})
+
+	store, failures := newFakeStore(nil), 0
+	rec := newRecorder(t, store, limiter, &failures)
+	obj := identity.NamespaceObject("team")
+
+	for _, job := range []string{"", "job-1", "job-2", "job-1"} {
+		p := person("bo@example.com")
+		if job != "" {
+			p.JobID, p.Credential = job, identity.CredentialJobToken
+		}
+
+		deny(t, rec, request(t, "/api/inventory/unit-lock"), p, obj)
+	}
+
+	clock = clock.Add(2 * time.Minute)
+
+	rec.Flush(t.Context())
+
+	jobs := make([]string, 0, len(store.entries))
+	for i := range store.entries {
+		jobs = append(jobs, store.entries[i].JobID)
+	}
+
+	if want := []string{"", "job-1", "job-2", "job-1"}; !slices.Equal(jobs, want) {
+		t.Fatalf("jobs of the entries = %q, want %q", jobs, want)
+	}
+
+	if last := store.entries[3]; !strings.HasPrefix(last.Reason, "1 further refusals") {
+		t.Errorf("reason of the last entry = %q, want the count of the held refusal", last.Reason)
+	}
+}
+
+// TestRecorderRefusesAnAccessChangeOfAJob asks for each action that a job token
+// never gets, with an Authorizer that allows everything. The recorder refuses the
+// job alone, and the denied entry names it. A person passes.
+func TestRecorderRefusesAnAccessChangeOfAJob(t *testing.T) {
+	t.Parallel()
+
+	job := person("bo@example.com")
+	job.JobID, job.Credential = "job-1", identity.CredentialJobToken
+
+	for _, action := range identity.JobTokenNeverActions() {
+		store := newFakeStore(nil)
+
+		rec, err := refusal.New(
+			fakeAuthorizer{err: nil},
+			store,
+			fakeNamespaces{},
+			slog.New(slog.DiscardHandler),
+			func() {},
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		obj, req := identity.NamespaceObject("team"), request(t, "/api/server/grants")
+
+		if err = rec.Authorize(t.Context(), req, person("bo@example.com"), action, obj); err != nil {
+			t.Errorf("%s as a person = %v, want nil", action, err)
+		}
+
+		if err = rec.Authorize(t.Context(), req, job, action, obj); !errors.Is(err, identity.ErrJobTokenPhase) {
+			t.Errorf("%s as a job = %v, want ErrJobTokenPhase", action, err)
+		}
+
+		if len(store.entries) != 1 || store.entries[0].JobID != "job-1" ||
+			store.entries[0].Outcome != audit.OutcomeDenied {
+			t.Errorf("%s: entries = %+v, want one denied entry of the job", action, store.entries)
+		}
+	}
+}
+
 func deny(
 	t *testing.T, rec *refusal.Recorder, req *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -753,7 +837,9 @@ func TestChannelOfTheRequest(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody)
 			if tc.session {
-				req = req.WithContext(sessionauth.WithSession(req.Context()))
+				req = req.WithContext(
+					sessionauth.WithSession(req.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+				)
 			}
 
 			if tc.header != "" {

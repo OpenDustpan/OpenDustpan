@@ -171,6 +171,10 @@ type Input struct {
 // It refuses the kind agent: the model connect request makes that record,
 // with its sponsors.
 func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, err
+	}
+
 	// Defense in depth: the HTTP create route of the principals refuses the
 	// kind agent too, and a later model connect request makes the agent
 	// record with its sponsors. This check stays so that a caller that skips
@@ -387,6 +391,10 @@ type Change struct {
 func (s *Service) UpdatePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, c Change,
 ) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Principal{}, err
+	}
+
 	p, err := s.store.GetPrincipal(ctx, id)
 	if err != nil {
 		return Principal{}, fmt.Errorf("update principal %q: %w", id, err)
@@ -414,6 +422,10 @@ func (s *Service) UpdatePrincipal(
 // break-glass account. The delete of a principal of a namespace goes to the
 // audit log of the namespace, with its fence.
 func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	p, err := s.loadGuardedPrincipal(ctx, caller, id, "delete principal")
 	if err != nil {
 		return err
@@ -454,6 +466,10 @@ func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller ide
 func (s *Service) EnablePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if _, err := s.loadGuardedPrincipal(ctx, caller, id, "enable principal"); err != nil {
 		return err
 	}
@@ -482,6 +498,10 @@ func (s *Service) EnablePrincipal(
 func (s *Service) DisablePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	p, err := s.loadGuardedPrincipal(ctx, caller, id, "disable principal")
 	if err != nil {
 		return err
@@ -511,6 +531,10 @@ type GroupInput struct {
 
 // CreateGroup validates and stores a new group, with the entry e.
 func (s *Service) CreateGroup(ctx context.Context, e audit.Entry, in GroupInput) (Group, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Group{}, err
+	}
+
 	at := s.Now()
 	g := Group{
 		CreatedAt:                at,
@@ -583,6 +607,10 @@ type GroupUpdate struct {
 func (s *Service) UpdateGroup(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, c GroupUpdate,
 ) (Group, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Group{}, err
+	}
+
 	g, err := s.store.GetGroup(ctx, id)
 	if err != nil {
 		return Group{}, fmt.Errorf("update group %q: %w", id, err)
@@ -640,6 +668,10 @@ const (
 // entry e. The store revokes its grants in the same transaction, so the
 // Guard checks that caller holds every action that they give.
 func (s *Service) DeleteGroup(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := s.checkGroup(ctx, caller, id, "", GroupChangeDelete); err != nil {
 		return fmt.Errorf("delete group %q: %w", id, err)
 	}
@@ -672,6 +704,10 @@ func (s *Service) DeleteGroup(ctx context.Context, e audit.Entry, caller identit
 func (s *Service) AddMember(
 	ctx context.Context, e audit.Entry, caller identity.Principal, groupID, principalID string,
 ) (Membership, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Membership{}, err
+	}
+
 	if err := s.checkGroup(ctx, caller, groupID, "", GroupChangeAddMember); err != nil {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
 	}
@@ -736,6 +772,10 @@ func (s *Service) AddMember(
 func (s *Service) RemoveMember(
 	ctx context.Context, e audit.Entry, caller identity.Principal, groupID, principalID string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := s.checkGroup(ctx, caller, groupID, "", GroupChangeRemoveMember); err != nil {
 		return fmt.Errorf("remove principal %q from group %q: %w", principalID, groupID, err)
 	}
@@ -871,13 +911,12 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 	return s.signIn(ctx, e, in, Principal.Validate)
 }
 
-// CreateLocalPerson makes the person of the local user userID, with the
-// subject LocalSubjectPrefix and userID, and the entry e. An empty display
-// name takes the subject. It is the only path that makes a principal with a
-// subject that starts with LocalSubjectPrefix. It returns ErrReservedSubject
-// for a subject that is not the one of userID, ErrInvalid for a value that
-// is not valid, and the errors of RecordStore.CreatePrincipal.
-func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, displayName string) (Principal, error) {
+// NewLocalPerson returns the person of a new local user userID, with a new ID
+// and the subject LocalSubjectPrefix and userID. An empty display name takes
+// the subject. It stores nothing: localuser.Store.CreateUser stores the
+// person and the local user in one transaction, so that a refused local user
+// leaves no person. It returns ErrInvalid for a value that is not valid.
+func (s *Service) NewLocalPerson(userID, displayName string) (Principal, error) {
 	subject := LocalSubjectPrefix + userID
 	if displayName == "" {
 		displayName = subject
@@ -896,12 +935,8 @@ func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, 
 		Namespace:   "", GroupCount: 0, BreakGlass: false,
 	}
 
-	if err := p.validateLocalPerson(userID); err != nil {
+	if err := p.ValidateLocalPerson(userID); err != nil {
 		return Principal{}, err
-	}
-
-	if err := s.store.CreatePrincipal(ctx, p, change(e, at, Ref(p.ID))); err != nil {
-		return Principal{}, fmt.Errorf("create principal %q: %w", subject, err)
 	}
 
 	return p, nil
@@ -916,6 +951,10 @@ func (s *Service) CreateLocalPerson(ctx context.Context, e audit.Entry, userID, 
 func (s *Service) SignInDevAdministrator(
 	ctx context.Context, e audit.Entry, displayName string,
 ) (Principal, bool, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, false, err
+	}
+
 	in := SignInInput{Subject: DevAdminSubject, Source: SourceLocal, Names: []string{displayName}, Create: true}
 
 	return s.signIn(ctx, e, in, Principal.validateDevAdministrator)
