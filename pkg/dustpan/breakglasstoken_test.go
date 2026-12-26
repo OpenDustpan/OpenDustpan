@@ -1,10 +1,10 @@
 package dustpan_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,29 +126,6 @@ func (g glassServer) lastEntry(t *testing.T) audit.Entry {
 	return e
 }
 
-// awaitEntry returns the last audit entry of the installation when it has the
-// action. The server writes the refusal of a token after its answer, so the entry
-// can come later than the answer. A missing entry fails the test.
-func (g glassServer) awaitEntry(t *testing.T, action string) audit.Entry {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-
-	for {
-		e := g.lastEntry(t)
-		if e.Action == action {
-			return e
-		}
-
-		select {
-		case <-ctx.Done():
-			t.Fatalf("last entry = %+v, want the action %s", e, action)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-}
-
 // TestBreakGlassSessionMakesNoAccessToken checks through the served handler that
 // a break-glass session gets no access token, by a create or by a rotation, and
 // that it can list and revoke a token that the account already has.
@@ -204,8 +181,19 @@ func TestBreakGlassTokenAuthenticatesNothing(t *testing.T) {
 		}
 	}
 
-	if e := g.awaitEntry(t, accesstoken.ActionAuthenticate); e.Outcome != audit.OutcomeDenied ||
-		e.TokenID != glassToken || e.Reason != string(accesstoken.ReasonBreakGlass) {
-		t.Errorf("entry = %+v, want the refusal of %s with the reason %q", e, glassToken, accesstoken.ReasonBreakGlass)
+	// The server writes a refusal after its answer. The flush waits for it.
+	g.srv.FlushDenials(t.Context())
+
+	list, err := g.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries: %v", err)
+	}
+
+	if !slices.ContainsFunc(list.Entries, func(e audit.Entry) bool {
+		return e.Action == accesstoken.ActionAuthenticate && e.Outcome == audit.OutcomeDenied &&
+			e.TokenID == glassToken && e.Reason == string(accesstoken.ReasonBreakGlass)
+	}) {
+		t.Errorf("entries = %+v, want the refusal of %s with the reason %q",
+			list.Entries, glassToken, accesstoken.ReasonBreakGlass)
 	}
 }
