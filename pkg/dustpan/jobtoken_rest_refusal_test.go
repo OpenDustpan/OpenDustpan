@@ -61,19 +61,23 @@ func (t handlerTransport) Do(ctx context.Context, req *session.Request) (*sessio
 // jobTokenServer is a server that issues job tokens, with its store and the
 // client of the runner protocol.
 type jobTokenServer struct {
-	h      http.Handler
+	h http.Handler
+	// srv is the server of h. It runs no worker before a call of Run.
+	srv    *dustpan.Server
 	st     *sqlite.Store
 	client *session.Client
 }
 
 // newJobTokenServer returns a server over a SQLite store that serves the
-// runner protocol with a job claimer and issues job tokens.
-func newJobTokenServer(t *testing.T) *jobTokenServer {
+// runner protocol with a job claimer and issues job tokens. extra adds options.
+func newJobTokenServer(
+	t *testing.T, extra ...func(st *sqlite.Store) dustpan.Option,
+) *jobTokenServer {
 	t.Helper()
 
 	var st *sqlite.Store
 
-	h := runnerServer(t, issuerServerURL+"/",
+	options := append([]func(st *sqlite.Store) dustpan.Option{
 		func(s *sqlite.Store) dustpan.Option {
 			st = s
 
@@ -86,13 +90,20 @@ func newJobTokenServer(t *testing.T) *jobTokenServer {
 				return job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)
 			})
 		},
-	)
+	}, extra...)
+
+	srv, err := dustpan.NewServer(runnerOptionsOn(t, openSQLite(t), issuerServerURL+"/", options...)...)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	h := startedHandler(t, srv)
 
 	client := &session.Client{
 		Server: issuerServerURL, Transport: handlerTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil,
 	}
 
-	return &jobTokenServer{h: h, st: st, client: client}
+	return &jobTokenServer{h: h, srv: srv, st: st, client: client}
 }
 
 // do sends one request with the authorization header auth (empty sends none)
@@ -202,6 +213,16 @@ func (s *jobTokenServer) unitObject(t *testing.T, name string) identity.Object {
 	return identity.Object{}
 }
 
+// createCollection makes the collection infra, which putState puts each unit into.
+func (s *jobTokenServer) createCollection(t *testing.T) {
+	t.Helper()
+
+	status, body := s.admin(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", `{"name":"infra"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create collection = %d %s, want 201", status, body)
+	}
+}
+
 // createPool makes a pool for jobs and returns its ID.
 func (s *jobTokenServer) createPool(t *testing.T) string {
 	t.Helper()
@@ -231,6 +252,13 @@ type jobTokenRunner struct {
 func (s *jobTokenServer) join(t *testing.T, pool string) jobTokenRunner {
 	t.Helper()
 
+	return s.joinAs(t, pool, "builder-1")
+}
+
+// joinAs is join for a runner with a name. A pool has one runner of each name.
+func (s *jobTokenServer) joinAs(t *testing.T, pool, name string) jobTokenRunner {
+	t.Helper()
+
 	status, body := s.admin(t, http.MethodPost,
 		"/api/dustpan/v1/namespaces/acme/runner-pools/"+pool+"/join-tokens", "")
 	if status != http.StatusCreated {
@@ -249,9 +277,9 @@ func (s *jobTokenServer) join(t *testing.T, pool string) jobTokenRunner {
 	}
 
 	raw, err := json.Marshal(protocol.JoinRequest{
-		Token: created.Token, Pool: pool, Name: "builder-1", Kind: string(runner.KindMachine),
+		Token: created.Token, Pool: pool, Name: name, Kind: string(runner.KindMachine),
 		Isolation: string(runner.IsolationGVisor), Labels: nil, PublicKey: pub,
-		Proof: ed25519.Sign(priv, runner.JoinChallenge(issuerServerURL, pool, "builder-1", created.Token)),
+		Proof: ed25519.Sign(priv, runner.JoinChallenge(issuerServerURL, pool, name, created.Token)),
 	})
 	if err != nil {
 		t.Fatalf("encode the join request: %v", err)
@@ -349,7 +377,7 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 	j.Phases = []job.Phase{{
 		Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: nil, Earlier: nil,
+		ProxyLogs: nil, Refusals: nil, Earlier: nil,
 	}}
 	j.StartedBy, j.StartedByID = "ada", "prn-ada"
 	j.Source = job.SourceAPI
@@ -474,10 +502,7 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 
 	s := newJobTokenServer(t)
 
-	status, body := s.admin(t, http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", `{"name":"infra"}`)
-	if status != http.StatusCreated {
-		t.Fatalf("create collection = %d %s, want 201", status, body)
-	}
+	s.createCollection(t)
 
 	otherState := fmt.Sprintf(`{"version":4,"serial":1,"lineage":"l1","terraform_version":"1.9.0",`+
 		`"outputs":{"o":{"value":%q,"type":"string"}},"resources":[]}`, otherStateMarker)
@@ -528,7 +553,7 @@ func TestJobTokenRefusedOnRESTRoute(t *testing.T) {
 		t.Fatalf("new secret: %v", err)
 	}
 
-	status, body = s.do(t, http.MethodGet, "/tofu/state/acme/other", "Bearer "+unknown.Reveal(), "")
+	status, body := s.do(t, http.MethodGet, "/tofu/state/acme/other", "Bearer "+unknown.Reveal(), "")
 	checkRefusal(t, refusalWant{
 		name: "state read with an unknown token", status: http.StatusUnauthorized, text: tokenEndText,
 	}, status, body, token)

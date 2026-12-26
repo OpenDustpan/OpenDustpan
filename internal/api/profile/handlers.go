@@ -64,6 +64,10 @@ type revisionEntry struct {
 	Reason    string       `json:"reason,omitempty"`
 	Document  *string      `json:"document,omitempty"`
 	Entries   []entryValue `json:"entries,omitempty"`
+	// LoginBlocks are the blocks of providers.
+	LoginBlocks []loginBlock `json:"loginBlocks,omitempty"`
+	// Warnings are facts of the revision that a person may want to change.
+	Warnings []warningEntry `json:"warnings,omitempty"`
 	// Retracted is set for a retracted revision: nobody opens, imports,
 	// tags or rolls back to it.
 	Retracted *retractionEntry `json:"retracted,omitempty"`
@@ -84,13 +88,36 @@ type jsonValue any
 // entryValue is one entry. A secret entry holds no value unless the caller
 // revealed it with showSecrets.
 type entryValue struct {
-	Path        string    `json:"path"`
-	Secret      bool      `json:"secret"`
-	Final       bool      `json:"final,omitempty"`
-	NeverStore  bool      `json:"neverStore,omitempty"`
-	Description string    `json:"description,omitempty"`
-	Kind        string    `json:"kind,omitempty"`
-	Value       jsonValue `json:"value,omitempty"`
+	Path        string `json:"path"`
+	Secret      bool   `json:"secret"`
+	Final       bool   `json:"final,omitempty"`
+	NeverStore  bool   `json:"neverStore,omitempty"`
+	Description string `json:"description,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	// ID is the stable ID of an entry map.
+	ID string `json:"id,omitempty"`
+	// Access is read, write or read+write (default), for a static secret.
+	Access string `json:"access,omitempty"`
+	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
+	AllowUntrustedPreviews bool `json:"allowUntrustedPreviews"`
+	// AllowReviewUnitApplies gives a write secret to the applies of a review unit.
+	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`
+
+	Value jsonValue `json:"value,omitempty"`
+}
+
+// loginBlock is one block of providers.
+type loginBlock struct {
+	Name string `json:"name"`
+	ID   string `json:"id,omitempty"`
+	// AllowUntrustedPreviews lets the plan of an untrusted ref use the block.
+	AllowUntrustedPreviews bool `json:"allowUntrustedPreviews"`
+}
+
+// warningEntry is one warning about a revision.
+type warningEntry struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
 }
 
 func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -105,8 +132,19 @@ func toProfile(p profile.Profile) profileEntry {
 
 func toRevision(r profile.Revision) revisionEntry {
 	out := revisionEntry{
-		Profile: string(r.Profile), Revision: r.Number, SHA256: r.SHA256, Author: r.Author,
-		CreatedAt: formatTime(r.CreatedAt), Reason: r.Reason, Document: nil, Entries: nil, Retracted: nil,
+		Profile:  string(r.Profile),
+		Revision: r.Number,
+		SHA256:   r.SHA256,
+		Author:   r.Author,
+		CreatedAt: formatTime(
+			r.CreatedAt,
+		),
+		Reason:      r.Reason,
+		Document:    nil,
+		Entries:     nil,
+		LoginBlocks: nil,
+		Warnings:    nil,
+		Retracted:   nil,
 	}
 
 	if r.Retracted != nil {
@@ -119,13 +157,49 @@ func toRevision(r profile.Revision) revisionEntry {
 	return out
 }
 
+func toLoginBlocks(blocks []profile.Entry) []loginBlock {
+	out := make([]loginBlock, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, loginBlock{
+			Name: b.Path, ID: b.ID, AllowUntrustedPreviews: b.AllowUntrustedPreviews,
+		})
+	}
+
+	return out
+}
+
+// toWarnings answers the warnings about the entries of a revision.
+func toWarnings(entries []profile.Entry) []warningEntry {
+	n := profile.OpenAccessCount(entries)
+	if n == 0 {
+		return nil
+	}
+
+	text := strconv.Itoa(n) + " entries have no access. Plans receive them."
+	if n == 1 {
+		text = "1 entry has no access. Plans receive it."
+	}
+
+	return []warningEntry{{Kind: "default-access", Message: text}}
+}
+
 func toEntries(entries []profile.Entry, secrets map[string]string) []entryValue {
 	out := make([]entryValue, 0, len(entries))
 
 	for _, e := range entries {
 		v := entryValue{
-			Path: e.Path, Secret: e.Secret, Final: e.Final, NeverStore: e.NeverStore,
-			Description: e.Description, Kind: e.Kind, Value: e.Value,
+			Path:        e.Path,
+			ID:          e.ID,
+			Access:      e.EffectiveAccess(),
+			Secret:      e.Secret,
+			Final:       e.Final,
+			NeverStore:  e.NeverStore,
+			Description: e.Description,
+			Kind:        e.Kind,
+			Value:       e.Value,
+
+			AllowUntrustedPreviews: e.AllowUntrustedPreviews,
+			AllowReviewUnitApplies: e.AllowReviewUnitApplies,
 		}
 
 		if e.Secret {
@@ -731,6 +805,8 @@ func (h *Handler) readRevision(w http.ResponseWriter, r *http.Request, p identit
 	doc := string(view.Revision.Document)
 	rev.Document = &doc
 	rev.Entries = toEntries(view.Entries, view.Secrets)
+	rev.LoginBlocks = toLoginBlocks(view.Blocks)
+	rev.Warnings = toWarnings(view.Entries)
 
 	h.writeJSON(r.Context(), w, http.StatusOK, rev)
 }
