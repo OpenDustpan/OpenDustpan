@@ -137,14 +137,25 @@ func checkClaimLive(
 }
 
 // commitFinalize finalizes sv in one fenced transaction, with the expected
-// current version when expect is set. It holds the audit lock, because a final
-// version closes the jobs that wait for it and ends their claims.
+// current version when expect is set. A version that was written without the
+// workspace lock is final at once. It closes the jobs that wait for it and ends
+// their claims, so its transaction holds the audit lock. Any other version gets
+// final when the workspace lock ends. Its transaction keeps the shared lock and
+// does not hold up the other writes of the namespace.
 func (c stateCommit) commitFinalize(
 	ctx context.Context, sv workspace.StateVersion, expect *workspace.StateVersionID,
 ) error {
 	row, err := codec.FinalizeStateVersionRow(sv)
 	if err != nil {
 		return err
+	}
+
+	if !row.UnlockedWrite {
+		return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+			tx := unitStateTx{q: q, locked: auditlock.Tx{}, logger: c.store.logger}
+
+			return finalizeInTx(ctx, publicationTx{unitStateTx: tx, namespace: c.fence.Namespace}, sv, row, expect)
+		})
 	}
 
 	return c.store.inFencedUpdateTx(ctx, c.fence, func(locked auditlock.Tx) error {

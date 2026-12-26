@@ -108,6 +108,23 @@ func AuditRaceWritesForTest(t *testing.T, s *Store, f namespace.Fence, n int) []
 	return writes
 }
 
+// ShareNamespaceForTest holds the shared lock of the namespace ns until the test
+// ends, as a write that appends no audit entry does.
+func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) {
+	t.Helper()
+
+	tx, err := s.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	t.Cleanup(func() { rollbackTestTx(t, tx) })
+
+	if _, err = tx.Exec(t.Context(), "SELECT 1 FROM namespaces WHERE name = $1 FOR SHARE", ns.String()); err != nil {
+		t.Fatalf("share the namespace: %v", err)
+	}
+}
+
 // AuditCountForTest returns the number of audit entries of ns.
 func AuditCountForTest(t *testing.T, s *Store, ns namespace.Name) int {
 	t.Helper()

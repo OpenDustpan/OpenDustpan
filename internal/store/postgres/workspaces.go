@@ -252,10 +252,18 @@ func (s *Store) SaveWorkspaceRecording(
 }
 
 // SaveWorkspace implements workspace.Store: a compare-and-swap on the
-// revision. The inventory entry moves with the write in the same transaction. It
-// holds the audit lock, because a save that releases the workspace lock closes
-// the jobs that wait for the state version and ends their claims.
+// revision. The inventory entry moves with the write in the same transaction. A
+// save that releases the workspace lock closes the jobs that wait for the state
+// version and ends their claims, so a save of an unlocked workspace holds the
+// audit lock. A save that takes or keeps the workspace lock releases nothing. It
+// keeps the shared lock and does not hold up the other writes of the namespace.
 func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error {
+	if w.Lock.Locked() {
+		return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+			return saveWorkspaceRow(ctx, unitStateTx{q: q, locked: auditlock.Tx{}, logger: s.logger}, w)
+		})
+	}
+
 	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
 		return saveWorkspaceRow(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, w)
 	})

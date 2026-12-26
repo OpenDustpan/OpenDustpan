@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -74,7 +75,8 @@ func TestAuditedWritesOfAllKinds(t *testing.T) {
 }
 
 // TestFinalStatesThatEndClaims runs final state versions of several workspaces
-// at the same time. Each one closes the job that waits for it, which ends the
+// at the same time: the release of a workspace lock and the finalize of a version
+// that was written without the lock. Each one closes the job that waits for it, which ends the
 // claim of the job with an audit entry.
 func TestFinalStatesThatEndClaims(t *testing.T) {
 	t.Parallel()
@@ -90,8 +92,8 @@ func TestFinalStatesThatEndClaims(t *testing.T) {
 	}
 
 	writes := make([]func(ctx context.Context) error, 0, writers)
-	for i := range writers {
-		writes = append(writes, mixedFinalState(t, s, fence, i).run)
+	for i := range writers / 2 {
+		writes = append(writes, mixedFinalState(t, s, fence, i).run, mixedUnlockedFinal(t, s, fence, i).run)
 	}
 
 	before := postgres.AuditCountForTest(t, s, "acme")
@@ -102,6 +104,40 @@ func TestFinalStatesThatEndClaims(t *testing.T) {
 
 	if got := postgres.AuditCountForTest(t, s, "acme") - before; got != writers {
 		t.Fatalf("audit entries = %d more, want one for each of %d claims", got, writers)
+	}
+}
+
+// TestStateWritesNextToASharedLock holds the shared lock of the namespace, as each
+// write that appends no audit entry does. A write that takes the workspace lock and
+// a finalize under it can end no claim, so they do not wait. The release of the lock
+// and a finalize without the lock can end a claim, so they wait for the holder.
+func TestStateWritesNextToASharedLock(t *testing.T) {
+	t.Parallel()
+
+	s := openUnitStateStore(t)
+
+	fence, err := (&jobDomain{s: s}).CreateNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("CreateNamespace = %v", err)
+	}
+
+	release := mixedFinalState(t, s, fence, 0)
+	unlocked := mixedUnlockedFinal(t, s, fence, 0)
+	unit := mixedUnit(t, s, fence, "shared")
+
+	postgres.ShareNamespaceForTest(t, s, "acme")
+
+	// These helpers fail the test when a write fails. A write that waits ends at
+	// the lock timeout of the store.
+	unitStateTofuFinalize(t, s, fence, unit)
+
+	for name, w := range map[string]auditedWrite{"release": release, "unlocked finalize": unlocked} {
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		if err := w.run(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s next to a shared lock = %v, want a wait until the deadline", name, err)
+		}
+
+		cancel()
 	}
 }
 
@@ -169,6 +205,28 @@ func mixedFinalState(t *testing.T, s *postgres.Store, fence namespace.Fence, i i
 
 	return auditedWrite{entries: 1, run: func(ctx context.Context) error {
 		return s.SaveWorkspace(ctx, released, fence)
+	}}
+}
+
+// mixedUnlockedFinal returns the finalize of a state version that a new workspace
+// takes without a lock, so the version is final at once. A delivered write-back job
+// with a claim waits for it.
+func mixedUnlockedFinal(t *testing.T, s *postgres.Store, fence namespace.Fence, i int) auditedWrite {
+	t.Helper()
+
+	unit := mixedUnit(t, s, fence, fmt.Sprintf("unlocked-%d", i))
+	delivered := awaitingWriteBackJob(t, s, fence, unit)
+	mixedClaim(t, s, fence, unit, delivered.ID)
+
+	sv := unitStatePending(t, unlockedForWrites(t, s, fence, unit))
+	if err := s.CreateStateVersion(t.Context(), sv, fence, unitStatePendingCap); err != nil {
+		t.Fatalf("CreateStateVersion = %v", err)
+	}
+
+	sv = publicationAttempt(t, s, sv, fence)
+
+	return auditedWrite{entries: 1, run: func(ctx context.Context) error {
+		return s.FinalizeStateVersion(ctx, sv, fence)
 	}}
 }
 
