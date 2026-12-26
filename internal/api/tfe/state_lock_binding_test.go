@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -143,7 +144,7 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 			}
 
 			if tc.wantCode == http.StatusConflict {
-				checkBindingConflict(t, rec, entries, ws.count())
+				checkBindingConflict(t, rec, entries, ws.count(), "tester")
 			}
 		})
 	}
@@ -366,7 +367,7 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 			}
 
 			if tc.wantCode == http.StatusConflict {
-				checkBindingConflict(t, rec, entries, ws.count())
+				checkBindingConflict(t, rec, entries, ws.count(), shownHolder(tc.caller, tc.jobID))
 
 				return
 			}
@@ -480,14 +481,30 @@ func TestDeclareRefusesALockOfAnotherSubject(t *testing.T) {
 	}
 }
 
+// shownHolder returns the holder that a conflict names to caller, for a lock of
+// tester that the job took, or no job. A job token gets no name of a person.
+func shownHolder(caller, job string) string {
+	switch {
+	case !strings.HasPrefix(caller, "token-job"):
+		return "tester"
+	case job != "":
+		return job
+	default:
+		return holdername.Other
+	}
+}
+
 // checkBindingConflict checks a declare that a bound lock of another token or
 // job refused: 409 with the lock conflict that go-tfe parses, one denied
-// unit:write entry with the reason of the binding, and no declare.
-func checkBindingConflict(t *testing.T, rec *httptest.ResponseRecorder, entries *testAudit, declares int) {
+// unit:write entry with the reason of the binding, and no declare. shown is the
+// holder that the conflict names.
+func checkBindingConflict(
+	t *testing.T, rec *httptest.ResponseRecorder, entries *testAudit, declares int, shown string,
+) {
 	t.Helper()
 
-	if !strings.Contains(rec.Body.String(), "is locked by User tester") {
-		t.Fatalf("body = %s, want the lock conflict of the holder", rec.Body)
+	if !strings.Contains(rec.Body.String(), "is locked by User "+shown+`"`) {
+		t.Fatalf("body = %s, want the lock conflict of %s", rec.Body, shown)
 	}
 
 	if declares != 0 {
@@ -709,7 +726,7 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 					rec.Code, len(tokens), len(guard.seen), rec.Body)
 			}
 
-			checkBindingConflict(t, rec, entries, 0)
+			checkBindingConflict(t, rec, entries, 0, shownHolder(tc.caller, tc.lockJob))
 		})
 	}
 }

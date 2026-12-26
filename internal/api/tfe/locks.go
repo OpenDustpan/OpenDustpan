@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -60,21 +61,21 @@ func lockConflictDetail(id workspace.ID, holder string) string {
 	return fmt.Sprintf("Workspace %s is locked by User %s", id, holder)
 }
 
-// refusingHolder returns the holder of the lock that refused err. The domain
-// names that lock in its refusal, as the refusing revision held it. A
-// refusal without one, such as a lost compare-and-swap of the store, reads
-// the workspace again.
+// refusingHolder returns the holder of the lock that refused err, as the caller
+// of ctx may see it. The domain names that lock in its refusal, as the refusing
+// revision held it. A refusal without one, such as a lost compare-and-swap of the
+// store, reads the workspace again.
 func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
 	if lock, ok := workspace.RefusingLock(err); ok {
-		return lock.Holder
+		return holdername.Name(ctx, lock.Holder, lock.JobID)
 	}
 
-	_, holder, err := h.lockHolder(ctx, id)
+	_, name, err := h.lockHolder(ctx, id)
 	if err != nil {
 		return ""
 	}
 
-	return holder
+	return name
 }
 
 // lockConflict returns the 409 of a workspace whose lock holder is another
@@ -86,9 +87,9 @@ func lockConflict(id workspace.ID, holder string) errorClass {
 	}
 }
 
-// lockHolder returns the stored workspace and the holder of its lock. The
-// holder is "" when the workspace is unlocked. It returns the read error, and
-// no workspace, when the workspace cannot be read.
+// lockHolder returns the stored workspace and the holder of its lock, as the
+// caller of ctx may see it. The holder is "" when the workspace is unlocked. It
+// returns the read error, and no workspace, when the workspace cannot be read.
 func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Workspace, string, error) {
 	ws, err := h.workspaces.GetByID(ctx, id)
 	if err != nil {
@@ -99,7 +100,7 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 		return ws, "", nil
 	}
 
-	return ws, ws.Lock.Holder, nil
+	return ws, holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID), nil
 }
 
 // requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
@@ -305,7 +306,7 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 // go-tfe parses.
 func (h *Handler) writeLockRefusal(ctx context.Context, w http.ResponseWriter, id workspace.ID, err error) {
 	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
-		h.writeManualLock(ctx, w, manual, refusal.LockedText(manual))
+		h.writeManualLock(ctx, w, manual)
 
 		return
 	}

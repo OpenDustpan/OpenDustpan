@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	apiroute "opendustpan.org/opendustpan/internal/api/route"
@@ -274,6 +275,9 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 
 			return
 		}
+
+		ctx = holdername.WithCaller(ctx, p)
+		r = r.WithContext(ctx)
 
 		// Defense in depth: the authorizer checks the allowlist again on each
 		// action of the unit. This check asks no policy, so a caller with a
