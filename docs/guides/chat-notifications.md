@@ -96,5 +96,5 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 ```
 
 The answer is 204. The dispatcher then sends it. A delivery from before a
-change of the destination or of the subscription goes out only after a person
-resumes the subscription, and then to the place that this person approved.
+change of the destination or of the subscription never goes to a place that its
+creator did not approve.

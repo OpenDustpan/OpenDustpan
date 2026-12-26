@@ -195,6 +195,15 @@ func testReadClaimNoSink(t *testing.T, h Harness) {
 	}
 
 	checkNoClaim(t, h, "a sink of another scope", held[0], notify.ErrPermanent)
+
+	// A change of that sink skips no delivery of this scope: the claim is live.
+	late.Version, late.Target = 1, "alerts@example.com"
+
+	if err := h.Subscriptions.PutSink(t.Context(), late, nil, otherFence, entry(other)); err != nil {
+		t.Fatalf("PutSink with a new address: %v", err)
+	}
+
+	checkNoClaim(t, h, "a changed sink of another scope", held[0], notify.ErrPermanent)
 }
 
 // testReadClaimAfterRecord checks that a recorded delivery has no claim to read.

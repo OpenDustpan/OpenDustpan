@@ -164,10 +164,11 @@ type Subscriptions interface {
 	//     outbox of the scope, where sub is the subscription before the
 	//     suspend and v is the version of the sink that the write stores.
 	//
-	// In the same transaction, it sets each pending delivery of each
-	// subscription of the sink to DeliverySkipped and increments its
-	// version, so a delivery that was routed to the old place is never
-	// sent to the new one, and a holder of a claim gets ErrConflict at
+	// In the same transaction, it sets each pending delivery to the sink to
+	// DeliverySkipped and increments its version. The sink of the delivery
+	// decides: its subscription can send to another sink now, or it has none. So
+	// a delivery that was pending before the change is never sent to the new
+	// place, and a holder of its claim gets ErrConflict at ReadClaim and at
 	// Record. A replace that changes only the name, or only the signing
 	// keys of a webhook sink, suspends and skips nothing.
 	//
