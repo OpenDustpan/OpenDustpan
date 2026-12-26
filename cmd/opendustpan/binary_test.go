@@ -5,35 +5,36 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 )
 
-// buildBinary builds the main package of the working directory of the test and
-// returns the path of the binary.
+// buildBinary builds the command of the working directory of the test and returns
+// the directory of the binary.
 func buildBinary(t *testing.T) string {
 	t.Helper()
 
-	bin := filepath.Join(t.TempDir(), "binary")
+	dir := t.TempDir()
 
-	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, ".").CombinedOutput()
-	if err != nil {
+	cmd := exec.CommandContext(t.Context(), "go", "install", ".")
+	cmd.Env = append(os.Environ(), "GOBIN="+dir)
+
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build the binary: %v\n%s", err, out)
 	}
 
-	return bin
+	return dir
 }
 
-// runBinary runs bin with args and only the variables env, and returns its standard
-// error. A failure of the command itself is a result, and not a fault.
-func runBinary(t *testing.T, bin string, env []string, args ...string) string {
+// runBinary runs cmd in dir with only the variables env, and returns its standard
+// error. A failure of the command itself is a result, and not a fault. The command
+// line of cmd is constant: a value of the test goes to the binary in a variable.
+func runBinary(t *testing.T, cmd *exec.Cmd, dir string, env ...string) string {
 	t.Helper()
 
 	var stderr bytes.Buffer
 
-	cmd := exec.CommandContext(t.Context(), bin, args...)
+	cmd.Dir, cmd.Stderr = dir, &stderr
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
-	cmd.Stderr = &stderr
 
 	err := cmd.Run()
 	if _, ok := errors.AsType[*exec.ExitError](err); err != nil && !ok {

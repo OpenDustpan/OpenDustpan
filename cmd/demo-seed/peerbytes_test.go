@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -11,17 +12,19 @@ import (
 )
 
 // TestTheBinaryWritesNoBytesOfThePeer runs the built binary against a server that
-// sends the admin token back after its answer.
+// sends the admin token back after its answer. The binary takes its server only as an
+// argument, so it reaches the test server as its HTTP proxy.
 func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 	t.Parallel()
 
 	token := "fake-" + rand.Text()
 	url := defaultlogtest.EchoServer(t, func(string, string) (int, string) { return http.StatusCreated, "{}" })
 
-	bin := buildBinary(t)
+	dir := buildBinary(t)
 
 	if !defaultlogtest.Repeat(func() bool {
-		stderr := runBinary(t, bin, []string{tokenEnvVar + "=" + token}, "-url", url)
+		stderr := runBinary(t, exec.CommandContext(t.Context(), "./demo-seed", "-url", "http://seed.invalid"), dir,
+			tokenEnvVar+"="+token, "HTTP_PROXY="+url)
 		if strings.Contains(stderr, token) {
 			t.Fatalf("standard error holds the token: %s", stderr)
 		}
