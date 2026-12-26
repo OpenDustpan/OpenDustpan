@@ -479,7 +479,8 @@ func testReserveOpen(t *testing.T, f RedactionStoreFixture) {
 func SeededProxyLog(version job.LogRef) job.ProxyLog {
 	return job.ProxyLog{
 		Token: 1, Owner: "runner-1", Session: sessionOne, RulesDigest: proxyDigest, OpenedAt: version.CreatedAt,
-		EndedAt: version.ClosedAt, Counts: proxyrecord.RecordCounts{Allowed: 1, Refused: 0}, Log: &version,
+		EndedAt: version.ClosedAt, EndedPhase: false, Counts: proxyrecord.RecordCounts{Allowed: 1, Refused: 0},
+		Log: &version, Mark: nil,
 	}
 }
 

@@ -75,6 +75,9 @@ var warningTexts = map[RestoreWarningCode]string{
 	WarnBlobsNotHeld: "This backup holds no copy of some files that its data names, because the backup before an " +
 		"earlier restore found them missing or damaged. The restore leaves those live keys as they are. The " +
 		"answer names the first files, lost state first.",
+	WarnRunnersActive: "This installation was empty, so the runners and the open join tokens of the backup are active " +
+		"again, also each one that ended after the backup. Retire each runner and revoke each join token that must " +
+		"not work.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -207,6 +210,7 @@ func emptyDevReport() DevStripReport {
 		Warnings:        nil,
 		PreBackupFound:  nil,
 		NotHeld:         nil,
+		Runners:         nil,
 		ErrorCode:       "",
 	}
 }

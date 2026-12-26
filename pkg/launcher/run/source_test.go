@@ -685,18 +685,29 @@ func untilEnd(ctx context.Context) error {
 	return fmt.Errorf("stream: %w", ctx.Err())
 }
 
+// endsWith returns a download that sends nothing until its context ends, and puts the
+// error of the first call into ended. The launcher can call again when the wait before a
+// retry and the context end at the same time, so a later call must not block.
+func endsWith(ended chan<- error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := untilEnd(ctx)
+
+		select {
+		case ended <- err:
+		default:
+		}
+
+		return err
+	}
+}
+
 // noAnswer makes the download of c send nothing. The function that it returns fails the
 // test when the download ended at its time limit, and not at once with the claim.
 func noAnswer(t *testing.T, c *codeServer) func() {
 	t.Helper()
 
 	ended := make(chan error, 1)
-	c.during = func(ctx context.Context) error {
-		err := untilEnd(ctx)
-		ended <- err
-
-		return err
-	}
+	c.during = endsWith(ended)
 
 	return func() {
 		t.Helper()
@@ -832,12 +843,7 @@ func TestSourceStops(t *testing.T) {
 
 			// The download ends with the reason, and not only at the time limit.
 			ended := make(chan error, 1)
-			c.during = func(ctx context.Context) error {
-				err := untilEnd(ctx)
-				ended <- err
-
-				return err
-			}
+			c.during = endsWith(ended)
 			rc := sourceRun(t, c, asLauncher)
 			run.SetSourceLimit(rc.Config, 20*time.Second)
 			tc.change(c, rc)

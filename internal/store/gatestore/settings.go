@@ -120,18 +120,18 @@ func (s *Settings) PutApprovalDefault(
 
 	var version int64
 
-	err := s.run.Write(ctx, d.Scope, fence, e, func(tx Tx) error {
+	err := s.run.Write(ctx, d.Scope, fence, e, func(tx Tx) (any, error) {
 		if err := checkSettingVersion(ctx, tx, d.Scope, KindApprovalDefault, prev); err != nil {
-			return err
+			return nil, err
 		}
 
 		if err := requireReads(ctx, tx, d.Scope, d.Reads); err != nil {
-			return err
+			return nil, err
 		}
 
 		body, refs, err := encodeApprovalDefault(d)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		w := rowWrite{
@@ -140,7 +140,10 @@ func (s *Settings) PutApprovalDefault(
 		}
 		version, err = w.store(ctx, tx)
 
-		return err
+		stored := d
+		stored.Version = version
+
+		return stored, err
 	})
 	if err != nil {
 		return 0, err
@@ -172,8 +175,8 @@ func (s *Settings) DeleteApprovalDefault(
 		return err
 	}
 
-	return s.run.Write(ctx, scope, fence, e, func(tx Tx) error {
-		return removeSetting(ctx, tx, scope, KindApprovalDefault, prev)
+	return s.run.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
+		return scope, removeSetting(ctx, tx, scope, KindApprovalDefault, prev)
 	})
 }
 
@@ -244,12 +247,15 @@ func (s *Settings) PutCarryOver(
 
 	var version int64
 
-	err := s.run.Write(ctx, c.Scope, fence, e, func(tx Tx) error {
+	err := s.run.Write(ctx, c.Scope, fence, e, func(tx Tx) (any, error) {
 		var err error
 
 		version, err = putCarryOver(ctx, tx, c, prev)
 
-		return err
+		stored := c
+		stored.Version = version
+
+		return stored, err
 	})
 	if err != nil {
 		return 0, err

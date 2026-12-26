@@ -489,7 +489,7 @@ func (h *Handler) answerJobList(w http.ResponseWriter, r *http.Request, p *jobPa
 
 	for i := range p.jobs {
 		j := &p.jobs[i]
-		doc := toJobResponse(j, h.approvers, freshRequired)
+		doc := h.jobResponse(j, freshRequired)
 
 		if j.Spec.Pool != "" {
 			name, seen := names[j.Spec.Pool]
