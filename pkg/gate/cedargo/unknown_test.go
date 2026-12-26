@@ -196,6 +196,24 @@ func TestUncheckedNamesOnlyUnknownGroups(t *testing.T) {
 	}
 }
 
+// TestUncheckedNamesUnknownPaths has a gate that reads a path set of a change with no
+// list of paths.
+func TestUncheckedNamesUnknownPaths(t *testing.T) {
+	t.Parallel()
+
+	set := knownCost(`context.paths.available && context.paths.touches["network"]`)
+	set.Schema.PathSets = []gate.ID{"network"}
+
+	answers, err := cedargo.New().Evaluate(t.Context(), set, []gate.Request{costRequest()})
+	if err != nil || len(answers) != 1 {
+		t.Fatalf("Evaluate = %v, %v", answers, err)
+	}
+
+	if got := answers[0].Unchecked[knownCostID()]; !slices.Equal(got, []gate.Group{gate.GroupPaths}) {
+		t.Errorf("unchecked groups = %v, want the paths", got)
+	}
+}
+
 // endingContext is a context that ends after its error was read left times.
 type endingContext struct{ left int }
 

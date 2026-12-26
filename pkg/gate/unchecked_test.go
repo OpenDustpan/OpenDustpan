@@ -2,6 +2,7 @@ package gate_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -124,6 +125,7 @@ func countGate(condition, unless string, outcome gate.Outcome) gate.Gate {
 
 	g.Scope, g.ID, g.DecisionPoint = gate.NamespaceScope("acme"), "g", gate.PointChangePlanned
 	g.Condition, g.Unless, g.Outcome, g.Mode, g.Message = condition, unless, outcome, gate.ModeEnforce, "stop"
+	g.OnError = gate.OnErrorFail
 
 	return g
 }
@@ -199,7 +201,13 @@ func TestGateWarnings(t *testing.T) {
 		"the safe form":                   {unknownOrDestroy, "", gate.OutcomeDeny, ""},
 		"a warn gate":                     {onlyKnownDestroy, "", gate.OutcomeWarn, ""},
 		"a match by another fact":         {`context.source.kind == "schedule" || ` + onlyKnownDestroy, "", gate.OutcomeDeny, ""},
-		"a condition with no plan":        {`context.source.kind == "schedule"`, "", gate.OutcomeDeny, ""},
+		"a path set of known paths": {
+			`context.paths.available && context.paths.touches["network"]`, "", gate.OutcomeDeny, "context.paths.available",
+		},
+		"the safe form of a path set": {
+			`!context.paths.available || context.paths.touches["network"]`, "", gate.OutcomeDeny, "",
+		},
+		"a condition with no plan": {`context.source.kind == "schedule"`, "", gate.OutcomeDeny, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -219,6 +227,33 @@ func TestGateWarnings(t *testing.T) {
 				t.Fatalf("warnings = %q, want one that names %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestGateWarningsChecksItsInput proves that the check does not rely on the save: it
+// gives the engine no text and no schema above the limits.
+func TestGateWarningsChecksItsInput(t *testing.T) {
+	t.Parallel()
+
+	var sets strings.Builder
+
+	sets.WriteString("context.paths.available")
+
+	for i := range gate.MaxPathSetsPerScope + 1 {
+		fmt.Fprintf(&sets, ` && context.paths.only["p%d"]`, i)
+	}
+
+	for condition, want := range map[string]error{
+		sets.String(): gate.ErrLimit,
+		"true // " + strings.Repeat("x", gate.MaxConditionBytes): gate.ErrInvalid,
+	} {
+		_, err := newWarningService(
+			t,
+			cedargo.New(),
+		).GateWarnings(t.Context(), countGate(condition, "", gate.OutcomeDeny))
+		if !errors.Is(err, want) {
+			t.Errorf("GateWarnings(%.40s) = %v, want %v", condition, err, want)
+		}
 	}
 }
 

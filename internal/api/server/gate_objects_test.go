@@ -192,6 +192,29 @@ func TestGatePutWarnsAboutFactsThatTheGateNeeds(t *testing.T) {
 	wantStatus(t, serveGate(t, h, gateCall{http.MethodPut, gateBase + "acme/gates/g", doc, ""}), http.StatusBadRequest)
 }
 
+// TestGatePutRepeatsItsWarnings proves that the stored answer of a request with a key
+// has the warnings of the first answer.
+func TestGatePutRepeatsItsWarnings(t *testing.T) {
+	t.Parallel()
+
+	_, h := newGateHandler(t, adminGates())
+	doc := `{"decisionPoint":"change.planned","outcome":"deny","message":"No",` +
+		`"condition":"context.plan.available && context.plan.destroy > 0"}`
+	call := gateCall{http.MethodPut, gateBase + "acme/gates/no-destroy", doc, ""}
+
+	first := serveGate(t, keyedGate{h: h, key: "k"}, call)
+	wantStatus(t, first, http.StatusOK)
+	wantReplayOf(t, first, serveGate(t, keyedGate{h: h, key: "k"}, call))
+
+	var got gateObjectDoc
+
+	decodeGateJSON(t, first, &got)
+
+	if len(got.Warnings) != 1 {
+		t.Errorf("warnings = %q, want one", got.Warnings)
+	}
+}
+
 var errWarnings = errors.New("secret cause")
 
 // noWarnings is a gate port whose check for needed facts fails.
@@ -1314,12 +1337,15 @@ func roleOnInstallation(t *testing.T, role string) gateAuthorizer {
 // body.
 type installationKind struct{ segment, doc string }
 
-// installationKinds returns the three kinds that the installation holds.
+// installationKinds returns the five kinds that the installation holds.
 func installationKinds() []installationKind {
 	return []installationKind{
 		{"gates", freezeGateDoc},
 		{"access-limits", noWritesDoc},
 		{"approval-rules", `{"count":1,"approvers":{"groups":["ops"]}}`},
+		{"path-sets", networkSetDoc},
+		// Each write of a rule with an auto entry needs a fresh sign-in.
+		{"ownership-rules", ownersWith("evaluate", autoEntry)},
 	}
 }
 
@@ -1795,9 +1821,11 @@ func installationWriteBody(t *testing.T) {
 	}
 
 	hostile := map[string]string{
-		"gates":          pad(`{"decisionPoint":"state.write","outcome":"deny","message":"`, `"}`),
-		"access-limits":  pad(`{"policy":"`, `"}`),
-		"approval-rules": pad(`{"count":1,"approvers":{"groups":["`, `"]}}`),
+		"gates":           pad(`{"decisionPoint":"state.write","outcome":"deny","message":"`, `"}`),
+		"access-limits":   pad(`{"policy":"`, `"}`),
+		"approval-rules":  pad(`{"count":1,"approvers":{"groups":["`, `"]}}`),
+		"path-sets":       pad(`{"globs":["`, `"]}`),
+		"ownership-rules": pad(`{"count":1,"approvers":{"groups":["`, `"]}}`),
 	}
 
 	for _, k := range installationKinds() {
@@ -1889,7 +1917,11 @@ func installationWriteAudit(t *testing.T) {
 
 	for _, k := range installationKinds() {
 		wantStatus(t, serveGate(t, g, gateCall{http.MethodPut, k.itemPath("audited"), k.doc, ""}), http.StatusOK)
-		wantStatus(t, serveGate(t, g, gateCall{http.MethodDelete, k.itemPath("audited"), "", ""}), http.StatusNoContent)
+		wantStatus(
+			t,
+			serveGate(t, g, gateCall{http.MethodDelete, k.itemPath("audited"), "", `"1"`}),
+			http.StatusNoContent,
+		)
 	}
 
 	entries := installationEntries(t, g.env.store, "installation:")
@@ -1912,7 +1944,9 @@ func installationWriteAudit(t *testing.T) {
 	for _, action := range []string{
 		gate.AuditInstallationSetGate, gate.AuditInstallationDeleteGate, gate.AuditInstallationSetAccessLimit,
 		gate.AuditInstallationDeleteAccessLimit, gate.AuditInstallationSetApprovalRule,
-		gate.AuditInstallationDeleteApprovalRule,
+		gate.AuditInstallationDeleteApprovalRule, gate.AuditInstallationSetPathSet,
+		gate.AuditInstallationDeletePathSet, gate.AuditInstallationSetOwnershipRule,
+		gate.AuditInstallationDeleteOwnershipRule,
 	} {
 		if !seen[action] {
 			t.Errorf("no entry with the action %s", action)
@@ -1992,6 +2026,20 @@ func (r *recordingGates) ApprovalRule(_ context.Context, scope gate.Scope, _ gat
 	r.record(scope)
 
 	return gate.ApprovalRule{}, gate.ErrNotFound
+}
+
+func (r *recordingGates) PathSet(_ context.Context, scope gate.Scope, _ gate.ID) (gate.PathSet, error) {
+	r.record(scope)
+
+	return gate.PathSet{}, gate.ErrNotFound
+}
+
+func (r *recordingGates) OwnershipRule(
+	_ context.Context, scope gate.Scope, _ gate.ID,
+) (gate.OwnershipRule, error) {
+	r.record(scope)
+
+	return gate.OwnershipRule{}, gate.ErrNotFound
 }
 
 func (r *recordingGates) ApprovalDefault(_ context.Context, scope gate.Scope) (gate.ApprovalDefault, error) {
@@ -2079,7 +2127,8 @@ func checkValidRequestsReachThePort(t *testing.T, h http.Handler, port *recordin
 	)
 
 	want := []gate.Scope{
-		gate.InstallationScope(), gate.InstallationScope(), gate.InstallationScope(),
+		gate.InstallationScope(), gate.InstallationScope(), gate.InstallationScope(), gate.InstallationScope(),
+		gate.InstallationScope(),
 		gate.CollectionScope("acme", "payments"),
 	}
 

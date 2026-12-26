@@ -21,6 +21,19 @@ func TestProfileConformance(t *testing.T) {
 
 		s := openPath(t, path)
 
+		raw, err := openRawDB(path)
+		if err != nil {
+			t.Fatalf("open raw database: %v", err)
+		}
+
+		t.Cleanup(func() {
+			if closeErr := raw.Close(); closeErr != nil {
+				t.Errorf("close raw database: %v", closeErr)
+			}
+		})
+
+		world := &jobTokenWorld{s: s, raw: raw}
+
 		wrapper := idempotencytest.TestWrapper(t, 1)
 
 		return profiletest.Store{
@@ -60,21 +73,25 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("change the stored label %s: %v", key, err)
 				}
 			},
+			NewUnit:    world.makeUnit,
+			DeleteUnit: world.deleteUnit,
+			PurgeUnit:  world.purgeUnit,
 			// SQLite compares text by byte unless a column names another
 			// collation, and the schema names none.
-			LabelCollation: nil,
+			Collation: nil,
 		}
 	})
 }
 
 // profileRemnantsQuery counts the rows that name one profile of one
 // namespace, by the name of the namespace: the profile row, its revisions,
-// its reads, the reads that name it and its open sessions.
+// its sources, its reads, the reads that name it and its open sessions.
 const profileRemnantsQuery = `
 WITH ns AS (SELECT id FROM namespaces WHERE name = ?1)
 SELECT
   (SELECT COUNT(*) FROM profiles WHERE namespace_id = (SELECT id FROM ns) AND id = ?2) +
   (SELECT COUNT(*) FROM profile_revisions WHERE namespace_id = (SELECT id FROM ns) AND profile_id = ?2) +
+  (SELECT COUNT(*) FROM profile_revision_units WHERE namespace_id = (SELECT id FROM ns) AND profile_id = ?2) +
   (SELECT COUNT(*) FROM profile_references WHERE namespace_id = (SELECT id FROM ns)
      AND (profile_id = ?2 OR target_id = ?2)) +
   (SELECT COUNT(*) FROM profile_open_sessions WHERE namespace_id = (SELECT id FROM ns) AND root_profile_id = ?2) +

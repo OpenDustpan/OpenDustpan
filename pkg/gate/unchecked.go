@@ -46,7 +46,7 @@ func uncheckedNote(groups []Group) string {
 	return "The gate did not check " + subjectsOf(groups) + ", because the server does not know these facts."
 }
 
-// GateWarnings returns what the author of the gate g must know before it is stored:
+// GateWarnings returns what the author of the gate g must know when it is stored:
 // each group of facts without which a deny or an approval gate cannot match. It
 // returns the errors of the check of the gate. A server with no engine gives
 // ErrUnavailable.
@@ -59,7 +59,18 @@ func (s *ConfigService) GateWarnings(ctx context.Context, g Gate) ([]string, err
 		return nil, nil
 	}
 
-	groups, err := s.engine.NeededGroups(ctx, schemaOfGate(&g), gatePolicy(&g))
+	// Defense in depth: a save makes the same checks. They stay here and do not rely on
+	// the save, so that no caller gives the engine a text or a schema of any size.
+	if err := validateGate(g); err != nil {
+		return nil, err
+	}
+
+	named := namedPathSets(g.Condition, g.Unless)
+	if len(named) > MaxPathSetsPerScope {
+		return nil, fmt.Errorf("%w: the gate names %d path sets, above %d", ErrLimit, len(named), MaxPathSetsPerScope)
+	}
+
+	groups, err := s.engine.NeededGroups(ctx, Schema{Version: saveSchema(&g), PathSets: named}, gatePolicy(&g))
 	if err != nil {
 		return nil, fmt.Errorf("facts that %s needs: %w", g.PolicyID(), err)
 	}

@@ -342,11 +342,18 @@ func (s *Service) evaluateStateWrite(ctx context.Context, c Change, policy Appro
 }
 
 // store writes the decision record of the run in a transaction of its own. An
-// error is a *RefusalError: a change whose record is lost does not go on.
+// error is a *RefusalError: a change whose record is lost does not go on. When
+// the gates refused the change, its chain has an *UnrecordedRefusalError.
 func (r *gateRun) store(ctx context.Context, rec Record) error {
 	err := r.svc.store.Records().Put(ctx, rec, r.change.Fence)
 	if err == nil {
 		return nil
+	}
+
+	// The refusal of the gates stays in the error: a lost record must not hide
+	// that they refused the change.
+	if r.refusal != nil {
+		err = &UnrecordedRefusalError{Refusal: r.refusal, Err: err}
 	}
 
 	// The record ID is known, but the record is not stored. The refusal names
