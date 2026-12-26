@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -658,6 +660,24 @@ func TestApplyClaimMovesTheSlotOnce(t *testing.T) {
 	}
 }
 
+func TestApplyClaimRefusesStoredTimeBetweenSlots(t *testing.T) {
+	t.Parallel()
+
+	tx := newMemTx(hourly())
+	tx.clock = claimSlot()
+	row := tx.rows["s1"]
+	row.NextSlotMs = tx.clock.Add(-time.Minute).UnixMilli()
+	tx.rows["s1"] = row
+
+	id, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(tx.clock))
+	if !errors.Is(err, trigger.ErrInvalid) || id != "" || tx.moves != 0 {
+		t.Fatalf("claim = %q, %v, moves %d, want no unit, ErrInvalid and no move", id, err, tx.moves)
+	}
+	if err.Error() != "claim trigger: invalid trigger: the stored time is not a slot of the schedule" {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+}
+
 func TestApplyClaimMoveThatChangesNoRow(t *testing.T) {
 	t.Parallel()
 
@@ -1168,5 +1188,26 @@ func TestApplyPutPresetClockFailure(t *testing.T) {
 	err := triggerstore.ApplyPut(t.Context(), tx, tr, tx.clock, nil)
 	if !errors.Is(err, errTxRead) || tx.upserts != 0 {
 		t.Fatalf("re-enable = %v, writes = %d, want clock error and no write", err, tx.upserts)
+	}
+}
+
+var errPoolCanary = errors.New("private-canary")
+
+func TestCheckSchedulePool(t *testing.T) {
+	t.Parallel()
+	var pool runner.Pool
+	pool.Namespace, pool.Purpose = "other", runner.PurposeJobs
+	err := triggerstore.CheckSchedulePool("acme", []runner.Pool{pool}, nil)
+	if !errors.Is(err, runner.ErrPoolRequired) {
+		t.Fatal("accepted jobs pool from another namespace")
+	}
+	pool.Namespace = "acme"
+	err = triggerstore.CheckSchedulePool("acme", []runner.Pool{pool}, errPoolCanary)
+	if err == nil || errors.Is(err, runner.ErrPoolRequired) || strings.Contains(err.Error(), "private-canary") {
+		t.Fatal("partial read must fail without disclosing the cause")
+	}
+	err = triggerstore.CheckSchedulePool("acme", nil, storeerr.New(storeerr.ConnectionFailed, errPoolCanary))
+	if !errors.Is(err, namespace.ErrUnavailable) || strings.Contains(err.Error(), "private-canary") {
+		t.Fatalf("lost database = %v, want ErrUnavailable without the cause", err)
 	}
 }

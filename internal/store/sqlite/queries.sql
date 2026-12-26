@@ -1041,6 +1041,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
@@ -1104,6 +1105,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
@@ -3065,14 +3067,24 @@ GROUP BY u.principal_id;
 -- runs. No row means the chain is on.
 SELECT state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms FROM audit_chain_state WHERE id = 1;
 
--- name: SetAuditChainState :exec
--- Stores the audit chain state of this installation.
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET state = excluded.state, changed_at_ms = excluded.changed_at_ms,
-    changed_by = excluded.changed_by, pending = excluded.pending,
-    entered_maintenance = excluded.entered_maintenance, log_replaced = excluded.log_replaced,
-    migrating_at_ms = excluded.migrating_at_ms;
+-- name: SwapAuditChainState :execrows
+-- Stores the audit chain state of this installation when the stored state is
+-- still the old one. A row count of 0 is a state that another writer changed,
+-- or a missing row.
+UPDATE audit_chain_state SET state = sqlc.arg('state'),
+    changed_at_ms = sqlc.arg('changed_at_ms'),
+    changed_by = sqlc.arg('changed_by'),
+    pending = sqlc.arg('pending'),
+    entered_maintenance = sqlc.arg('entered_maintenance'),
+    log_replaced = sqlc.arg('log_replaced'),
+    migrating_at_ms = sqlc.arg('migrating_at_ms')
+WHERE id = 1 AND state = sqlc.arg('old_state')
+  AND changed_at_ms = sqlc.arg('old_changed_at_ms')
+  AND changed_by = sqlc.arg('old_changed_by')
+  AND pending = sqlc.arg('old_pending')
+  AND entered_maintenance = sqlc.arg('old_entered_maintenance')
+  AND log_replaced = sqlc.arg('old_log_replaced')
+  AND migrating_at_ms = sqlc.arg('old_migrating_at_ms');
 
 -- name: LastAuditChainStartSequence :one
 -- The sequence of the last start entry of the audit chain of a namespace,
@@ -5153,6 +5165,21 @@ INSERT INTO profiles (
 INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
 VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
 
+-- name: ListUnitOwners :many
+-- The namespace and the tool of the stacks and workspaces with the IDs ids,
+-- the deleted ones too, because a restore brings a deleted one back with its ID.
+SELECT id, namespace, 'pulumi' AS tool FROM stacks WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')))
+UNION ALL
+SELECT id, namespace, 'opentofu' AS tool FROM workspaces WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
+
+-- name: InsertProfileRevisionUnit :exec
+-- One source of a block of a revision. unit_name is the name at the save.
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(block), sqlc.arg(unit_key),
+    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(unit_name)
+);
+
 -- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -5231,6 +5258,11 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 DELETE FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id);
 
+-- name: DeleteProfileRevisionUnits :exec
+-- The final delete of the sources of each revision of a profile.
+DELETE FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
 -- name: DeleteProfileRevisions :exec
 -- The final delete of the revisions of a profile.
 DELETE FROM profile_revisions
@@ -5242,6 +5274,15 @@ SELECT target_id
 FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number)
 ORDER BY target_id;
+
+-- name: ListProfileRevisionUnits :many
+-- The sources of the revisions from first to last, in the order of the
+-- revision, then in the byte order of the block and the key.
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+  AND number >= sqlc.arg(first) AND number <= sqlc.arg(last)
+ORDER BY number, block, unit_key;
 
 -- name: ListProfileReferrers :many
 -- The live profiles whose newest revision reads target_id, ordered by name.
@@ -7327,6 +7368,23 @@ UPDATE unit_defaults
 SET pool = sqlc.arg(pool), version = CAST(sqlc.arg(expected) AS INTEGER) + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE version = CAST(sqlc.arg(expected) AS INTEGER)
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = sqlc.arg(namespace) AND n.id = sqlc.arg(namespace_id)
+  AND w.id = sqlc.arg(workspace_id) AND w.deleted_at_ms IS NULL;
+
+-- name: GetUploadAttempt :one
+SELECT * FROM plan_upload_attempts
+WHERE attempt_id = sqlc.arg(attempt_id) AND namespace_id = sqlc.arg(namespace_id)
+  AND workspace_id = sqlc.arg(workspace_id);
+
+-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES (sqlc.arg(attempt_id), sqlc.arg(namespace_id), sqlc.arg(workspace_id),
+        sqlc.arg(display_key), sqlc.arg(apply_key), sqlc.arg(created_at_ms))
+ON CONFLICT DO NOTHING;
 
 -- name: CreatePlacementRule :exec
 -- The caller checks the fence in the same transaction and renumbers the list

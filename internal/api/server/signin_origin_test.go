@@ -148,6 +148,30 @@ func TestPasswordSignInOfAnotherSiteIsAudited(t *testing.T) {
 	}
 }
 
+// TestPasswordSignInRefusesARepeatedOrigin proves that a request with the public
+// URL and a foreign site as two Origin headers gets the answer and the denied
+// audit entry of a request of another site, also with the right password.
+func TestPasswordSignInRefusesARepeatedOrigin(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	createRouteLocalUser(t, f)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/dustpan/v1/sign-in/password",
+		strings.NewReader(`{"userName":"carol","password":"`+routePassword+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header["Origin"] = []string{signInBase, "https://evil.example"}
+
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+
+	fromOtherSite().check(t, "two Origin headers", rec)
+
+	if got := otherSiteEntries(t, f, fromOtherSite().reason); got != 1 {
+		t.Errorf("denied sign-in entries = %d, want 1", got)
+	}
+}
+
 // otherSiteEntries counts the denied entries of a sign-in with a reason that
 // starts with reason in the installation scope of f, whatever their subject,
 // and fails t for an entry whose subject is not the fixed sign-in route.
