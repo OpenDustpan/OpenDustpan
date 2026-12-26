@@ -11,11 +11,11 @@ import (
 // own serial, so the serial of the client is compared only with the serials of
 // the same claim.
 //
-// last is the LastClientSerial of the claim, which a direct write of the job of
-// a strict claim also raises, or nil when the claim has none. base is the serial of the base state version of
-// the claim, or nil when the base is not a finalized version of the workspace.
-// The serial must be higher than last or, for the first upload of the claim,
-// higher than base. Else the error is a *StaleClientSerialError. A first upload
+// last is the LastClientSerial of the claim, or nil when the claim has none. A
+// direct write of the job of a strict claim also raises it. base is the serial
+// of the base state version of the claim, or nil when the base is not a
+// finalized version of the workspace. The serial must be higher than last or,
+// for the first upload of the claim, higher than base. Else the error is a *StaleClientSerialError. A first upload
 // with no base is ErrBaseSuperseded: no serial proves its order.
 //
 // The declare, the merge and the store each call it with values that they read

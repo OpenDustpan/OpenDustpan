@@ -100,10 +100,9 @@ func stateVersionSpecs() []Spec {
 			Args:    nil,
 		},
 		{
-			Code: StateVersionStaleSerial,
-			Meaning: "the serial of the state is not newer than the serial of the current state or, " +
-				"under an apply claim, than the last serial of the claim or the serial of its base",
-			Args: nil,
+			Code:    StateVersionStaleSerial,
+			Meaning: "the serial of the state is not newer than the serial of the current state or, under an apply claim, than the last serial of the claim or the serial of its base",
+			Args:    nil,
 		},
 		{
 			Code:    StateVersionUploadDenied,
