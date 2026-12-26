@@ -1073,7 +1073,7 @@ func (m *memDB) DecidePlan(
 	_ context.Context, q *job.Job, d job.PlanDecision, f namespace.Fence, e audit.Entry,
 ) error {
 	want := audit.OutcomeSuccess
-	if d.Result == gate.ResultDeny {
+	if d.Result != gate.ResultAllow {
 		want = audit.OutcomeDenied
 	}
 

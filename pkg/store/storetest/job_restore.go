@@ -233,6 +233,7 @@ func restoreJob(unit identity.Object) job.Job {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		StartedWith:    "",
 	}
 }
 

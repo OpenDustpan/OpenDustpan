@@ -718,6 +718,7 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		Current:        0,
 		StartedBy:      a.Principal.Subject,
 		StartedByID:    c.starterID,
+		StartedWith:    startCredential(a.Principal),
 		Source:         c.source,
 		Agent:          string(a.Agent),
 		AgentMode:      a.Mode,
@@ -745,6 +746,16 @@ func (s *service) newJob(a Actor, c *decided) Job {
 	}
 
 	return j
+}
+
+// startCredential returns the kind of the credential of p. An empty kind counts
+// as an access token, so a stored empty value always means that no start wrote it.
+func startCredential(p identity.Principal) identity.Credential {
+	if p.Credential == "" {
+		return identity.CredentialAccessToken
+	}
+
+	return p.Credential
 }
 
 // copyTrigger returns a copy of ref, so that the job never shares memory with

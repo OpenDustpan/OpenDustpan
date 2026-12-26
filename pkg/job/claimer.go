@@ -996,7 +996,7 @@ func logText(s string) string {
 
 // undecidedReason returns the reason of the refusal of an apply phase whose plan
 // has no allowing decision, and an empty string for each other phase. Only a
-// deny names its decision record, whose ID is checked. A decision that is not
+// valid decision names its record, whose ID is checked. A decision that is not
 // valid can hold any text, which only the log shows: an audit reason that is too
 // long would keep the phase from its end.
 func (c *DurableClaimer) undecidedReason(ctx context.Context, j *Job) string {
@@ -1005,7 +1005,7 @@ func (c *DurableClaimer) undecidedReason(ctx context.Context, j *Job) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, ErrPlanDenied):
+	case errors.Is(err, ErrPlanDenied), errors.Is(err, ErrPlanHeld):
 		return reasonGateCovers + err.Error()
 	default:
 		c.log.WarnContext(ctx, "the claim is refused: the plan has no decision",

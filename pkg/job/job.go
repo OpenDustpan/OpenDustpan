@@ -493,6 +493,11 @@ type Job struct {
 	// The service sets it at the start. It is empty when the starter has no
 	// principal record, and a job with no starter ID gets no job token.
 	StartedByID string
+	// StartedWith is the kind of the credential of the start, which the gates
+	// read as a fact of each later decision point. The service sets it.
+	// It is empty for a job that a version with no
+	// such record stored, and the gates then decide nothing.
+	StartedWith identity.Credential
 	// Source tells where the start came from. Service.Start always sets it.
 	Source SourceKind
 	// Agent names the agent that started the job for StartedBy, or is

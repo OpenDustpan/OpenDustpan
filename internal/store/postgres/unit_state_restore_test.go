@@ -192,6 +192,7 @@ func plannedApplyJob(
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "",
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

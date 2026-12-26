@@ -137,6 +137,7 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		StartedWith:    "",
 	}
 
 	if mod != nil {

@@ -75,10 +75,10 @@ func checkStoredPlan(ctx context.Context, tx Tx, j *job.Job) error {
 }
 
 // invalidDecisionEntry reports whether e is not the entry of the decision d
-// for the job expected. A deny has the outcome denied.
+// for the job expected. Each result but an allow has the outcome denied.
 func invalidDecisionEntry(expected *job.Job, d *job.PlanDecision, e *audit.Entry) bool {
 	want := audit.OutcomeSuccess
-	if d.Result == gate.ResultDeny {
+	if d.Result != gate.ResultAllow {
 		want = audit.OutcomeDenied
 	}
 

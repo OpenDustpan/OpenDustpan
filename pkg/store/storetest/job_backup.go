@@ -77,6 +77,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			Version: 0, Trigger: nil, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 			StateChangedAt: time.Time{},
 			StartedByID:    "",
+			StartedWith:    "",
 		}
 
 		entry := audit.Entry{

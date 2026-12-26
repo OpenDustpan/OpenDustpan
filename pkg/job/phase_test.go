@@ -415,6 +415,7 @@ func jobIn(s job.State, d *job.DeliveryResult) job.Job {
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		StartedWith:    "",
 	}
 }
 

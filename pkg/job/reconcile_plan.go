@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -33,7 +34,7 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 	}
 
 	err := CheckPlanDecision(j)
-	if errors.Is(err, ErrPlanUndecided) {
+	if errors.Is(err, ErrPlanUndecided) || run.askAgain(j) {
 		stored, askErr := run.askPlanGates(ctx, j)
 		if !stored || askErr != nil {
 			return false, askErr
@@ -50,6 +51,20 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 	default:
 		return false, run.holdPlan(ctx, j, err)
 	}
+}
+
+// planRetryAfter is the time after an evaluation that ended in an error, until
+// the reconcile asks the gates again. Each evaluation writes a decision record,
+// so an evaluation at each run would fill the store.
+const planRetryAfter = 10 * time.Minute
+
+// askAgain reports whether the gates get the plan of j again: their last
+// evaluation ended in an error at least planRetryAfter ago. A warn and open
+// approvals keep their first decision, because the facts of the plan stay.
+func (run *reconcileRun) askAgain(j *Job) bool {
+	d := j.Phases[j.Current].Decision
+
+	return d != nil && d.Result == gate.ResultError && !run.now.Before(d.At.Add(planRetryAfter))
 }
 
 // askPlanGates asks the gates for the decision of the plan of j, stores it and
@@ -99,7 +114,7 @@ func (run *reconcileRun) storePlanDecision(
 ) (bool, error) {
 	e := run.entry(j, identity.ActionJobReconcile,
 		fmt.Sprintf("the gates decided the plan: %s, decision record %s", d.Result, d.Record))
-	if d.Result == gate.ResultDeny {
+	if d.Result != gate.ResultAllow {
 		e.Outcome = audit.OutcomeDenied
 	}
 
@@ -145,7 +160,13 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 		return nil
 	}
 
-	e := run.entry(j, identity.ActionJobReconcile, "the gates did not decide the stored plan")
+	why := "the gates did not decide the stored plan"
+	if errors.Is(cause, ErrPlanHeld) {
+		// The cause holds the result and the record ID of a valid decision only.
+		why = cause.Error()
+	}
+
+	e := run.entry(j, identity.ActionJobReconcile, why)
 	e.Outcome = audit.OutcomeDenied
 
 	store, ok := run.r.cfg.Store.(planDecisionStore)
