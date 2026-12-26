@@ -1004,7 +1004,7 @@ func TestMissingContent(t *testing.T) {
 func TestLongestNotes(t *testing.T) {
 	t.Parallel()
 
-	for _, char := range []string{"\x01", "\\", `"`, "\xff", "\u202e"} {
+	for _, char := range []string{"<", "\x01", "\\", `"`, "\xff", "\u202e"} {
 		p := newPacker(t)
 		items := make([]item, 0, 60)
 
