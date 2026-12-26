@@ -1441,7 +1441,7 @@ func assembleWorkers(
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
 		notifier:      nil,
-		fetches:    fetches,
+		fetches:       fetches,
 	}
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
