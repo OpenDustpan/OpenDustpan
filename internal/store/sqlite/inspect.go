@@ -13,6 +13,9 @@ import (
 // with no schema_migrations table reports nothing. The installation API
 // answers them for `opendustpan upgrade check`.
 func (s *Store) AppliedMigrations(ctx context.Context) ([]schema.AppliedMigration, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	var exists int64
 
 	err := statementOf(

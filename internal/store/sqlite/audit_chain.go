@@ -26,6 +26,9 @@ func (s *Store) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
 
 // SaveChainRecord implements audit.ChainStore.
 func (s *Store) SaveChainRecord(ctx context.Context, rec audit.ChainRecord) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inMinimumTx(ctx, func(q *db.Queries) error {
 		return saveChainRecord(ctx, q, rec)
 	})
@@ -46,6 +49,9 @@ func (s *Store) SaveChainRecord(ctx context.Context, rec audit.ChainRecord) erro
 func (s *Store) ApproveChainChange(
 	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := validServerEntry(e); err != nil {
 		return durable.Operation{}, err
 	}
@@ -148,6 +154,9 @@ func startChainApprovalOp(
 // the scope for the digest and appends the start entry in the same
 // transaction, so no append lands in between.
 func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOn, func(q *db.Queries, e audit.Entry) error {
 		var digest audit.Digest
 
@@ -173,6 +182,9 @@ func (s *Store) StartChain(ctx context.Context, fence namespace.Fence, e audit.E
 
 // EndChain implements audit.ChainStore.
 func (s *Store) EndChain(ctx context.Context, fence namespace.Fence, e audit.Entry) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.appendChainMarker(ctx, fence, e, audit.ChainStateOff, func(q *db.Queries, e audit.Entry) error {
 		return insertAuditEntry(ctx, q, e, hashLink)
 	})

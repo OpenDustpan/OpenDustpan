@@ -31,6 +31,9 @@ var (
 // this append has no installation state check: maintenance mode must never
 // drop it. The change that an entry describes keeps its own check.
 func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := e.Validate(); err != nil {
 		return audit.Entry{}, err
 	}
@@ -58,6 +61,9 @@ func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry
 
 // AppendAll holds the namespace fence for the entire batch.
 func (s *Store) AppendAll(ctx context.Context, fence namespace.Fence, entries []audit.Entry) ([]audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if fence.Namespace == audit.ServerScope {
 		return nil, audit.ErrInvalidEntry
 	}
@@ -75,6 +81,9 @@ func (s *Store) AppendAll(ctx context.Context, fence namespace.Fence, entries []
 
 // AppendServerAll holds the server audit lock for the entire batch.
 func (s *Store) AppendServerAll(ctx context.Context, entries []audit.Entry) ([]audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := auditbatch.Validate(audit.ServerScope, entries); err != nil {
 		return nil, err
 	}
@@ -97,6 +106,9 @@ func (s *Store) AppendServerAll(ctx context.Context, entries []audit.Entry) ([]a
 func (s *Store) AppendIfNewestDiffers(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, differs func(newest audit.Entry, found bool) bool,
 ) (audit.Entry, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := checkFencedEntry(fence, e); err != nil {
 		return audit.Entry{}, false, err
 	}
@@ -131,6 +143,9 @@ func (s *Store) AppendIfNewestDiffers(
 // this append has no installation state check: maintenance mode must never
 // drop it. The change that an entry describes keeps its own check.
 func (s *Store) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	if err := validServerEntry(e); err != nil {
 		return audit.Entry{}, err
 	}
@@ -514,6 +529,9 @@ func auditFenceVersion(ctx context.Context, q *db.Queries, scope namespace.Name)
 // holds, so More is known with no second read. A namespace with no entries
 // reads as an empty listing.
 func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	// Defense in depth: the HTTP handler checks the page too; this call
 	// stays so that no caller of the store can skip the check.
 	p, err := page.Normalized()
@@ -544,6 +562,9 @@ func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (a
 func (s *Store) ListObject(
 	ctx context.Context, ns namespace.Name, objectID string, page audit.Page,
 ) (audit.Listing, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	// Defense in depth: the HTTP handler checks the object ID too; this check
 	// stays so that a new caller of the port cannot skip it.
 	if err := audit.CheckObjectID(objectID); err != nil {

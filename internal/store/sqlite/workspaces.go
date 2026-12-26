@@ -2088,6 +2088,9 @@ func lostWorkspaceSave(ctx context.Context, q *db.Queries, id string) error {
 func (s *Store) DiscardStateVersion(
 	ctx context.Context, id workspace.StateVersionID, fence namespace.Fence,
 ) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
 		if _, err := q.DeleteStateVersion(ctx, id.String()); err != nil {
 			return fmt.Errorf("discard pending state: %w", err)

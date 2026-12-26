@@ -154,7 +154,10 @@ type Store struct {
 	path string
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
-	// database file. Lock order: stagingMu, then mu, then enterGate. No path
+	// database file. Close holds it exclusive too, so it waits for each call
+	// that runs. Each exported method that uses conn or queries of the live
+	// database takes it: without it, SQLite can make its files again after
+	// Close or the swap removed them. Lock order: stagingMu, then mu, then enterGate. No path
 	// takes them in another order.
 	mu sync.RWMutex
 	// sweepMu is the sweep lock. One server process uses a SQLite file
