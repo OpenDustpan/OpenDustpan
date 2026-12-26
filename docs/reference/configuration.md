@@ -72,13 +72,13 @@ the same list.
 | `--audit-sink-allowed-ranges` | `DUSTPAN_AUDIT_SINK_ALLOWED_RANGES` | `audit-sink-allowed-ranges` | (none: a sink reaches public addresses only). Set the range of a receiver on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this at the start and at each connection. The setting applies to `--audit-sink` and `--log-sink`. |
 | `--destination-ports` | `DUSTPAN_DESTINATION_PORTS` | `destination-ports` | (none: port 443 only). For example `8443,9443` |
 | `--oidc-issuer` | `DUSTPAN_OIDC_ISSUER` | `oidc-issuer` | (none: no console sign-in). The identity of a person does not hold the issuer. To use another issuer, also set a new `--oidc-provider`. Else a person of the new issuer gets the principal of a person of the old issuer with the same `sub`. The issuer has no user name or password, no query and no fragment. |
-| `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev` and `local` are reserved: the server refuses them at start. |
+| `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--oidc-display-name` | `DUSTPAN_OIDC_DISPLAY_NAME` | `oidc-display-name` | (the provider ID) |
 | `--oidc-client-id` | `DUSTPAN_OIDC_CLIENT_ID` | `oidc-client-id` | (none) |
 | `--oidc-scopes` | `DUSTPAN_OIDC_SCOPES` | `oidc-scopes` | `profile,email` |
 | `--oidc-no-auto-create` | `DUSTPAN_OIDC_NO_AUTO_CREATE` | `oidc-no-auto-create` | false |
 | `--ldap-url` | `DUSTPAN_LDAP_URL` | `ldap.url` | (none: no LDAP sign-in). The server binds to this host as the service account and as each person who signs in. A connection with no TLS is refused, also to a loopback IP address: use ldaps:// or StartTLS. With `egress.allowPlainConnections` on, a connection with no TLS to a host that the egress rules allow is accepted. |
-| `--ldap-provider` | `DUSTPAN_LDAP_PROVIDER` | `ldap.provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev` and `local` are reserved: the server refuses them at start. |
+| `--ldap-provider` | `DUSTPAN_LDAP_PROVIDER` | `ldap.provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--ldap-display-name` | `DUSTPAN_LDAP_DISPLAY_NAME` | `ldap.displayName` | (the provider ID) |
 | `--ldap-start-tls` | `DUSTPAN_LDAP_START_TLS` | `ldap.startTLS` | false |
 | `--ldap-ca-file` | `DUSTPAN_LDAP_CA_FILE` | `ldap.caFile` | (none: the system roots) |
@@ -282,7 +282,8 @@ set a variable with the prefix `DUSTPAN_`: the launcher refuses it.
 `opendustpan namespace create`, the `opendustpan collection` and
 `opendustpan placement` commands, `opendustpan backup`, `opendustpan backup
 check`, `opendustpan upgrade check`, `opendustpan restore`, the
-`opendustpan audit-chain` commands and `opendustpan runner pools list` call
+`opendustpan audit-chain` commands, `opendustpan runner pools list` and
+`opendustpan job plan` call
 a running server. They read the
 server URL from `--server` or
 `DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or
@@ -302,6 +303,7 @@ Each client command takes only the flags in its row:
 | `opendustpan placement list <namespace>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
+| `opendustpan job plan --namespace <namespace> <job-id>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
 | `opendustpan backup` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup` |
 | `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup`, `--check-only`, `--force` |
@@ -331,6 +333,11 @@ The [quickstart](../guides/quickstart.md) shows the create and add commands.
 with the columns name, id, purpose, concurrency and isolation separated by one tab,
 sorted by name. `--output json` prints the server answer unchanged. The
 [runner pools guide](../guides/runner-pools.md) shows the command.
+
+`opendustpan job plan` prints what the stored plan of a job will change, with the
+changes that need attention first and with the sensitive values masked. `--output json`
+prints the summary of the jobs API with all of its changes. The
+[jobs guide](../guides/jobs.md#read-what-a-job-will-change) shows the command.
 
 `opendustpan key generate` calls no server and opens no database. It writes a
 new key-encryption key file to the path in `--out` and refuses a file that

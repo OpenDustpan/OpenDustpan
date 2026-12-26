@@ -614,8 +614,9 @@ var Settings = []*Setting{
 			"the first sign-in, and never use it for another issuer (DUSTPAN_OIDC_PROVIDER)",
 		"(none). The ID is part of the identity of each person who signs in: the subject "+
 			"`<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that "+
-			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev` and "+
-			"`local` are reserved: the server refuses them at start.",
+			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, "+
+			"`housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are "+
+			"reserved: the server refuses them at start.",
 	).WithFile("oidc-provider"),
 	stringSetting(
 		"oidc-display-name", "DUSTPAN_OIDC_DISPLAY_NAME", "",
@@ -650,7 +651,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LDAP_PROVIDER",
 		"",
 		"ID of the LDAP provider: 1 to 32 lower-case letters, digits and hyphens. It is part of the identity of each person who signs in: the subject <provider ID>:<subject>. Never change the ID after the first sign-in (DUSTPAN_LDAP_PROVIDER)",
-		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev` and `local` are reserved: the server refuses them at start.",
+		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start.",
 	).WithFile("ldap.provider"),
 	stringSetting(
 		"ldap-display-name", "DUSTPAN_LDAP_DISPLAY_NAME", "",
@@ -808,7 +809,7 @@ var Settings = []*Setting{
 	),
 	stringSetting(
 		"output", "", "",
-		"print the server answer as json, unchanged",
+		"the value json prints the result as json",
 		referenceNone,
 	),
 	stringSetting(

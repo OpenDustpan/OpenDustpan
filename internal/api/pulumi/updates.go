@@ -152,7 +152,7 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -186,7 +186,7 @@ func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, ca
 	}
 
 	if err := h.updates.SaveCheckpointDelta(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -553,7 +553,7 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 
 	u, err := h.updates.Renew(ctx, call.Ref, call.ID, call.Token, time.Duration(req.Duration)*time.Second)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseRenewal}, err)
 
 		return
 	}
@@ -583,7 +583,7 @@ func (h *Handler) storeEvents(w http.ResponseWriter, r *http.Request, call Lease
 			h.auditItemKeyRefusal(r, call)
 		}
 
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEvents}, err)
 
 		return
 	}
@@ -664,7 +664,7 @@ func (h *Handler) completeUpdate(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if _, err := h.updates.Complete(ctx, call.Ref, call.ID, call.Token, status); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEnd}, err)
 
 		return
 	}
@@ -738,7 +738,7 @@ func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}

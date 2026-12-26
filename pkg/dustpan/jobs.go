@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/plansummary"
@@ -37,6 +36,35 @@ func WithJobTokenStore(st jobtoken.Store) Option {
 	return func(o *settings) { o.jobTokenStore = st }
 }
 
+// addOptionalPorts sets the viewer of the edits, the store of the freezes and the
+// reader of the logs. A port that the server does not have stays a nil interface: a
+// typed nil would pass the nil check of the handler and panic at the first call.
+func addOptionalPorts(config *jobsapi.Config, svc services, cfg *settings) error {
+	viewer, canView, err := newEditViewer(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canView {
+		config.Edits = viewer
+	}
+
+	if freezes, ok := cfg.jobStore.(job.FreezeStore); ok {
+		config.Freezes = freezes
+	}
+
+	artifacts, canRead, err := newJobArtifactReader(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canRead {
+		config.Artifacts = artifacts
+	}
+
+	return nil
+}
+
 // newJobsHandler builds the jobs API, or returns nil when no job store is
 // set. starter is the job service, or nil when the server lacks a port that it needs.
 func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.Starter) (http.Handler, error) {
@@ -66,32 +94,15 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		pools, members = cfg.runners, cfg.runners
 	}
 
-	// A nil reader must stay a nil interface: a typed nil would pass the nil
-	// check of the handler and panic at the first log read.
-	var artifacts job.ArtifactReader
-
-	reader, canRead, err := newJobArtifactReader(svc, cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	if canRead {
-		artifacts = reader
-	}
-
-	// A store that holds no freezes serves no freeze route.
-	var freezes job.FreezeStore
-	if f, ok := cfg.jobStore.(job.FreezeStore); ok {
-		freezes = f
-	}
-
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: routeAddressGate(cfg),
-		Namespaces:  svc.namespaces,
-		Jobs:        cfg.jobStore,
-		Units:       cfg.inventoryReader,
-		Artifacts:   artifacts,
-		PlanReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+	config := jobsapi.Config{
+		Edits:         nil,
+		AddressGate:   routeAddressGate(cfg),
+		Namespaces:    svc.namespaces,
+		Jobs:          cfg.jobStore,
+		Units:         cfg.inventoryReader,
+		Artifacts:     nil,
+		PlanReaders:   []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		PlanRevealers: []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}, pulumiplan.SummaryRevealer{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,
@@ -100,7 +111,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Approvers:      jobApprovers(cfg),
 		Starter:        starter,
 		Principals:     NewJobApprovalReaders(principalStoreOf(cfg)).Principals,
-		Freezes:        freezes,
+		Freezes:        nil,
 		Now:            cfg.now,
 		Workers:        cfg.watch,
 		Pools:          pools,
@@ -113,7 +124,14 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Sessions:       cfg.sessionCookies,
 		Logger:         cfg.logger,
 		FreshPolicy:    freshPolicyOf(cfg),
-	})
+	}
+
+	err = addOptionalPorts(&config, svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	handler, err := jobsapi.NewHandler(config)
 	if err != nil {
 		return nil, fmt.Errorf("jobs api: %w", err)
 	}
@@ -205,8 +223,7 @@ func newJobArtifactStore(svc services, cfg *settings) (*job.ArtifactStores, bool
 // FlushError sends the data written so far to the client, so a stream, such as a
 // job log, reaches it before the handler ends. A flush before any header
 // records the status 200 that the server then sends, so the status stays
-// correct in the metrics and the log. It does not expose the other optional
-// methods of the writer below, such as Hijack.
+// correct in the metrics and the log.
 func (w *statusWriter) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
@@ -219,14 +236,9 @@ func (w *statusWriter) FlushError() error {
 	return nil
 }
 
-// SetWriteDeadline limits the time of the next writes of a stream.
-func (w *statusWriter) SetWriteDeadline(t time.Time) error {
-	if err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(t); err != nil {
-		return fmt.Errorf("set write deadline: %w", err)
-	}
-
-	return nil
-}
+// Unwrap returns the writer below, so that http.ResponseController reaches its
+// deadlines. Without it, a deadline that a handler sets has no effect.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // SetReadDeadline limits the time of the next reads of the request body.
 func (w *statusWriter) SetReadDeadline(t time.Time) error {
