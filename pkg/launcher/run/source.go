@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,8 +35,6 @@ const maxCodeDirectory = 512
 var (
 	// errSource reports a source that the launcher refuses.
 	errSource = errors.New("the source is not the source of the assignment")
-	// errOutputTaken reports code with an entry at the path of an output.
-	errOutputTaken = errors.New("the code has an entry at the path of an output of the plan")
 	// errSourceTime reports a source that did not come in time.
 	errSourceTime = errors.New("the source did not come in time")
 	// errSourceStopped reports a cancel, a lost claim or a stop of the launcher.
@@ -198,14 +197,10 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: stepchild.DefaultCheckoutLimits(), Millis: 0, Directory: r.checkout,
-		Code: src.Directory,
+		Code: src.Directory, Outputs: planPaths(&r.sess.Assignment),
 	}, pack.read, spool.write)
 	if err == nil {
 		err = r.enterCode(src.Directory)
-	}
-
-	if err == nil {
-		err = r.checkOutputsFree()
 	}
 
 	if err != nil {
@@ -250,35 +245,26 @@ func (r *phaseRun) enterCode(dir string) error {
 	return nil
 }
 
-// checkOutputsFree refuses code that has an entry at the path of an output of a plan
-// phase. The launcher stores the file at that path as the plan of the phase, so a file of
-// the commit there could become a plan that no step made. A path that is not valid stays
-// for checkOutputs, which refuses its step.
-func (r *phaseRun) checkOutputsFree() error {
-	if r.sess.Assignment.Phase != string(job.PhasePlan) {
+// planPaths returns the paths of the outputs of a plan phase. The checkout refuses code
+// that has an entry there: the launcher stores the file at such a path as the plan of the
+// phase, so the commit could choose a plan that no step made. A path that is not valid
+// stays for checkOutputs, which refuses its step.
+func planPaths(a *protocol.Assignment) []string {
+	if a.Phase != string(job.PhasePlan) {
 		return nil
 	}
 
-	for i := range r.sess.Assignment.Steps {
-		for _, o := range r.sess.Assignment.Steps[i].Outputs {
-			if !job.ValidOutputPath(o.Path) {
-				continue
-			}
+	var paths []string
 
-			f, _, err := r.identity.openPlanFile(r.checkout, r.codePath(o.Path))
-			if errors.Is(err, errPlanFileMissing) {
-				continue
+	for i := range a.Steps {
+		for _, o := range a.Steps[i].Outputs {
+			if job.ValidOutputPath(o.Path) && !slices.Contains(paths, o.Path) {
+				paths = append(paths, o.Path)
 			}
-
-			if err == nil {
-				closeQuietly(f)
-			}
-
-			return fmt.Errorf("%w: delete or rename %q in the repository", errOutputTaken, o.Path)
 		}
 	}
 
-	return nil
+	return paths
 }
 
 // workFile is a file of the launcher that has no name: no step and no other process

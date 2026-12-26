@@ -51,7 +51,7 @@ func checkoutBy(ctx context.Context, t *testing.T, e childEnv, body string) erro
 
 	return e.id.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: "", Format: "", PackSHA256: "", PackSize: 0, Limits: stepchild.DefaultCheckoutLimits(), Millis: 0,
-		Directory: "/checkout", Code: "",
+		Directory: "/checkout", Code: "", Outputs: nil,
 	}, pack.read, spool.write)
 }
 

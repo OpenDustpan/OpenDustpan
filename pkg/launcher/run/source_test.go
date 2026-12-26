@@ -671,11 +671,18 @@ func noAnswer(t *testing.T, c *codeServer) func() {
 func TestCodeAtTheOutputPath(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ location, kind, path string }{
-		{"infra", planKind, "main.tf"},
-		{"infra", "plan-display", "net/main.tf"},
-		{"", planKind, "live/main.tf"},
-		{"", planKind, "infra"},
+	for _, tc := range []struct{ location, kind, path, entry string }{
+		{"infra", planKind, "main.tf", "infra/main.tf"},
+		{"infra", "plan-display", "net/main.tf", "infra/net/main.tf"},
+		{"", planKind, "infra", "infra"},
+		{"", planKind, "main.tf/plan", "main.tf"},
+		// A link of the commit chooses the file that becomes the plan. An earlier step
+		// can write that file later.
+		{"", planKind, "nowhere", "nowhere"},
+		{"", planKind, "nowhere/plan", "nowhere"},
+		{"", planKind, "live/main.tf", "live"},
+		{"", planKind, "live/plan", "live"},
+		{"live", planKind, "main.tf", "live/main.tf"},
 	} {
 		for name, user := range eachUser() {
 			t.Run(tc.location+":"+tc.path+"/"+name, func(t *testing.T) {
@@ -684,16 +691,15 @@ func TestCodeAtTheOutputPath(t *testing.T) {
 				c := newCodeServer(t)
 				s := planStep("plan", "exit 1", output(tc.kind, tc.path))
 				s.AllowFailure = true
-				c.assignment.Source.Directory, c.assignment.Steps = tc.location, []protocol.Step{s}
+				c.assignment.Source.Directory = tc.location
+				c.assignment.Steps = []protocol.Step{step("before", "sh", "-c", "echo made > missing"), s}
 
 				rc := sourceRun(t, c, user)
 				wantExit(t, rc, launcher.ExitSource)
 				checkNoSource(t, c, rc)
-				wantFailed(
-					t,
-					c.fakeServer,
-					"source: the code has an entry at the path of an output of the plan: delete or rename \""+tc.path+"\" in the repository",
-				)
+
+				wantFailed(t, c.fakeServer, "the code has an entry at the path of an output of the plan")
+				wantFailed(t, c.fakeServer, `: delete or rename "`+tc.entry+`" in the repository`)
 
 				if len(c.planParts) != 0 || len(c.commits) != 0 {
 					t.Errorf("the server got the parts %q", c.planParts)
