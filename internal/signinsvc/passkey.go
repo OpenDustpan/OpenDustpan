@@ -97,35 +97,9 @@ func (s *Service) CompletePasskey(ctx context.Context, req *PasskeyRequest) (Res
 		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerFailed, idpSubject: "", cause: nil})
 	}
 
-	if s.cfg.States == nil {
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
-		})
-	}
-
-	state, err := s.cfg.States.PrincipalState(ctx, req.PrincipalID)
-
-	switch {
-	case errors.Is(err, session.ErrPrincipalNotFound):
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
-		})
-	case err != nil:
-		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
-	}
-
-	if reason := passkeyTargetRefusal(&state.Owner, req.PrincipalID); reason != "" {
-		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
-	}
-
-	// Defense in depth: the store never gives the generation 0. A start with 0
-	// takes the generation of now and does not compare, so a change of the
-	// credentials after this read would be missed. This check stays so that a
-	// faulty store cannot start such a session. It does not rely on the store.
-	if state.Generation == 0 {
-		return none, s.refuse(ctx, ref, &refusal{
-			reason: ReasonGenerationChanged, answer: AnswerFailed, idpSubject: "", cause: nil,
-		})
+	state, err := s.passkeyState(ctx, ref, req)
+	if err != nil {
+		return none, err
 	}
 
 	e := entryOf(&req.Entry, state.Owner.Subject, "")
@@ -205,6 +179,45 @@ func (s *Service) breakGlassStart(
 	}
 
 	return nil
+}
+
+// passkeyState returns the state of the person of req, or the refusal of a person
+// who cannot sign in with a passkey.
+func (s *Service) passkeyState(ctx context.Context, ref *Request, req *PasskeyRequest) (session.PrincipalState, error) {
+	var none session.PrincipalState
+
+	if s.cfg.States == nil {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonPasskeyNoState, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
+	state, err := s.cfg.States.PrincipalState(ctx, req.PrincipalID)
+
+	switch {
+	case errors.Is(err, session.ErrPrincipalNotFound):
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonLocalPrincipalGone, answer: AnswerRefused, idpSubject: "", cause: nil,
+		})
+	case err != nil:
+		return none, fmt.Errorf("read the state of the person of a passkey: %w", err)
+	}
+
+	if reason := passkeyTargetRefusal(&state.Owner, req.PrincipalID); reason != "" {
+		return none, s.refuse(ctx, ref, &refusal{reason: reason, answer: AnswerRefused, idpSubject: "", cause: nil})
+	}
+
+	// Defense in depth: the store never gives the generation 0. A start with 0
+	// takes the generation of now and does not compare, so a change of the
+	// credentials after this read would be missed. This check stays so that a
+	// faulty store cannot start such a session. It does not rely on the store.
+	if state.Generation == 0 {
+		return none, s.refuse(ctx, ref, &refusal{
+			reason: ReasonGenerationChanged, answer: AnswerFailed, idpSubject: "", cause: nil,
+		})
+	}
+
+	return state, nil
 }
 
 // checkPasskey returns the reason for which the Assertion of req is not the
