@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -20,6 +22,10 @@ const maxOverrideBodyBytes = 1024
 var errOverrideSwitchesBody = errors.New(
 	`invalid override switches body: provide {"allowForcedWrites":true|false,"allowUnlockedWrites":true|false}`,
 )
+
+// errNoNamespaceRecorder is the error of a switch change on a handler that has
+// no store that records it.
+var errNoNamespaceRecorder = errors.New("the store cannot record a change of the override switches")
 
 // overrideSwitchesBody is the JSON body of the override switches of a
 // namespace (ADR 44, decision 6). The switches are off by default. A change
@@ -129,10 +135,12 @@ func (h *Handler) readNamespaceOverrides(
 }
 
 // writeNamespaceOverrides serves PUT /api/dustpan/v1/namespaces/{namespace}/override-switches.
-// It answers 200 with the switches as stored. A body that is empty, null, lacks
-// either switch, or has an unknown field answers 400 and changes no switch.
+// It answers 200 with the switches as stored. A change of a switch writes one
+// audit entry; a request that changes no switch writes none. A body that is
+// empty, null, lacks either switch, or has an unknown field answers 400 and
+// changes no switch.
 func (h *Handler) writeNamespaceOverrides(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
@@ -150,11 +158,9 @@ func (h *Handler) writeNamespaceOverrides(
 		return
 	}
 
-	ns, err := h.namespaces.SetOverrides(
-		ctx,
-		obj.Namespace(),
-		namespace.Overrides{Forced: in.AllowForcedWrites, Unlocked: in.AllowUnlockedWrites},
-	)
+	ns, err := h.setNamespaceOverrides(r, p, obj, namespace.Overrides{
+		Forced: in.AllowForcedWrites, Unlocked: in.AllowUnlockedWrites,
+	})
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -162,4 +168,45 @@ func (h *Handler) writeNamespaceOverrides(
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, overrideSwitchesOf(ns.Overrides))
+}
+
+// setNamespaceOverrides stores ov as the switches of the namespace of obj, with
+// the audit entry of the change by p in the same transaction, and returns the
+// namespace as stored.
+func (h *Handler) setNamespaceOverrides(
+	r *http.Request, p identity.Principal, obj identity.Object, ov namespace.Overrides,
+) (namespace.Namespace, error) {
+	ctx := r.Context()
+	name := obj.Namespace()
+
+	// Defense in depth: the server always gives the recorder of its store. This
+	// check stays so that a handler built without one refuses the write and
+	// never changes a switch without an entry.
+	if h.namespaceRecorder == nil {
+		return namespace.Namespace{}, errNoNamespaceRecorder
+	}
+
+	current, err := h.namespaces.Get(ctx, name)
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("set override switches: %w", err)
+	}
+
+	entry := callerEntry(r, p, identity.ActionNamespaceSetOverrides)
+	entry.At = h.now().UTC()
+	entry.Namespace = name
+	entry.Object = obj.String()
+	entry.Kind = audit.KindChange
+	entry.Outcome = audit.OutcomeSuccess
+
+	err = h.namespaceRecorder.SetOverridesRecording(ctx, name, ov, current.Fence(), entry)
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("set override switches of namespace %q: %w", name, err)
+	}
+
+	stored, err := h.namespaces.Get(ctx, name)
+	if err != nil {
+		return namespace.Namespace{}, fmt.Errorf("read override switches of namespace %q: %w", name, err)
+	}
+
+	return stored, nil
 }

@@ -77,7 +77,15 @@ func (f DeliveryDue) Check(t *testing.T) {
 	r.VersionID = "a"
 	f.insert(r)
 	f.want(t, r)
+	// An uppercase ID comes before "a" in byte order, but not in the order of
+	// a language.
+	r.VersionID = "B"
+	f.insert(r)
+	f.want(t, r)
 	r.TriggerID, r.VersionID = "b", "y"
+	f.insert(r)
+	f.want(t, r)
+	r.TriggerID = "C"
 	f.insert(r)
 	f.want(t, r)
 	// An old publication and a malformed row still reach the caller.

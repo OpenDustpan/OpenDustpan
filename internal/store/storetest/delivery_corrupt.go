@@ -76,6 +76,12 @@ func (f DeliveryTerminal) CheckCorruption(t *testing.T) {
 		t.Fatal("already ended row changed")
 	}
 	f.rejectStale(t, fence, bad)
+	// An entry that the audit log cannot hold stops before the row changes.
+	nameless := namespace.Fence{Namespace: "", FailoverVersion: 1}
+	if err := f.End(fence, nameless, &bad, DueNow); !errors.Is(err, namespace.ErrUnavailable) {
+		t.Fatal("an invalid audit entry reached the write")
+	}
+	f.want(t, bad)
 	f.rollback(t, fence, bad, before)
 	if err := f.End(fence, fence, nil, DueNow); err != nil {
 		t.Fatalf("refuse selected delivery: %v", err)

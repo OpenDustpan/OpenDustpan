@@ -477,7 +477,7 @@ func (h *Handler) redeemFirstAdministrator(
 func (h *Handler) checkRedeemFreshness(r *http.Request, caller *sessionCaller) error {
 	window := h.freshnessWindow(r.Context())
 	refusal := reauthenticateError{
-		url:    reauthenticateURL(caller.Match.Session.Provider),
+		url:    caller.SignIn().FreshPath(r.Context()),
 		window: window.duration(),
 	}
 
@@ -520,8 +520,7 @@ func firstAdminError(err error) error {
 		return errFreshStepRequired
 	case errors.Is(err, firstadmin.ErrStaleSignIn):
 		// The store refused the sign-in time that the handler accepted. The
-		// answer is the one of a stale sign-in, with no path of a new sign-in:
-		// the handler gives that path.
+		// answer is the one of a stale sign-in. The writer adds the path.
 		return errFreshStepRequired
 	default:
 		return errFirstAdminFailed

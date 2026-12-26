@@ -44,9 +44,11 @@ type Created struct {
 // It returns localuser.ErrInvalid for a user name that does not match
 // localuser.UserNamePattern, localuser.ErrReasonRequired for no reason,
 // audit.ErrInvalidReason for a reason that the audit log refuses, and
-// localuser.ErrAlreadyExists for a user name that a local user holds. When the
-// record or the code fails after the person was made, the person stays with
-// no credential: it cannot sign in, and an administrator can delete it.
+// localuser.ErrAlreadyExists for a user name that a local user holds. The
+// store makes the person and the record in one transaction, so a refusal of
+// the record leaves no person. When the code fails after them, both stay with
+// no credential: the person cannot sign in, and an administrator can make a
+// new code with StartReset. The user name stays taken.
 func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Created, error) {
 	// The user name is checked as it came: the server never changes a name
 	// to make it valid.
@@ -69,12 +71,14 @@ func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Crea
 	}
 
 	object := UserObject(userID)
-	pe := s.entry(a.Entry, ActionUserCreated, "", audit.OutcomeSuccess, in.Reason)
 
-	person, err := s.principals.CreateLocalPerson(ctx, pe, userID, in.DisplayName)
+	person, err := s.principals.NewLocalPerson(userID, in.DisplayName)
 	if err != nil {
-		return Created{}, fmt.Errorf("create the person of the local user: %w", err)
+		return Created{}, s.refuse(ctx, a.Entry, on(ActionUserCreated, unknownObject), "display name not valid",
+			fmt.Errorf("make the person of the local user: %w", err))
 	}
+
+	pe := s.entry(a.Entry, ActionUserCreated, principal.Ref(person.ID), audit.OutcomeSuccess, in.Reason)
 
 	u := localuser.User{
 		CreatedAt: s.Now(), PasswordSetAt: time.Time{}, ID: userID, PrincipalID: person.ID, UserName: in.UserName,
@@ -87,7 +91,13 @@ func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Crea
 		{Key: "principal", Old: nil, New: person.ID, Layer: "", TakesEffect: ""},
 	}
 
-	if createErr := s.store.CreateUser(ctx, u, ue); createErr != nil {
+	createErr := s.store.CreateUser(ctx, person, u, pe, ue)
+	if errors.Is(createErr, localuser.ErrAlreadyExists) {
+		return Created{}, s.refuse(ctx, a.Entry, on(ActionUserCreated, unknownObject), "user name is taken",
+			fmt.Errorf("create the local user: %w", createErr))
+	}
+
+	if createErr != nil {
 		return Created{}, fmt.Errorf("create the local user: %w", createErr)
 	}
 

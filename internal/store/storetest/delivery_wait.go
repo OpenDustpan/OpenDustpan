@@ -3,6 +3,8 @@ package storetest
 import (
 	"errors"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // WaitInput is the proposed change after a failed try.
@@ -12,7 +14,7 @@ type WaitInput struct {
 }
 
 // WaitWrite applies the proposed wait to the claimed snapshot.
-type WaitWrite func(DueRow, WaitInput) (int64, error)
+type WaitWrite func(namespace.Fence, DueRow, WaitInput) (int64, error)
 
 // WaitTx runs the write in a separate transaction after claim commit.
 type WaitTx func(func(WaitWrite) error) error
@@ -101,9 +103,32 @@ func (f DeliveryWait) CheckWaitWrite(t *testing.T, claim ClaimTx, wait WaitTx) {
 	f.insert(r)
 	r = applyClaim(t, claim, r, capped)
 	f.commitWait(t, r, WaitInput{waitInternal, "", 0, waitNow, capped}, wait)
+	f.checkWaitDeadline(t, r, claim, wait)
 	if f.Count("SELECT count(*) FROM audit_entries") != before {
 		t.Fatal("wait wrote an audit entry")
 	}
+}
+
+// The lease of a claim can cross the publication deadline. A wait at the
+// deadline changes nothing. A wait one millisecond before it succeeds.
+func (f DeliveryWait) checkWaitDeadline(t *testing.T, r DueRow, claim ClaimTx, tx WaitTx) {
+	t.Helper()
+	const dayMS = 86400000
+	r.PublishedAtMs = waitNow - dayMS
+	r.VersionID, r.ClaimID, r.NextAttemptMs = "deadline", "", DueNow
+	f.insert(r)
+	r = applyClaim(t, claim, r, claimNext)
+	late := WaitInput{waitInternal, "", 0, waitNow, waitNext}
+	err := tx(func(write WaitWrite) error {
+		write.expect(t, r, late, 0, "wait at the deadline")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wantWaitRow(t, r)
+	late.Now--
+	f.commitWait(t, r, late, tx)
 }
 
 func (f DeliveryWait) commitWait(t *testing.T, r DueRow, p WaitInput, tx WaitTx) {
@@ -170,6 +195,11 @@ func (f DeliveryWait) checkWaitGuards(t *testing.T, r DueRow, p WaitInput, tx Wa
 		})
 		write.expect(t, released, p, 0, "released")
 		write.expect(t, foreign, p, 0, "outside the fence")
+		for _, fence := range otherFences() {
+			if n, writeErr := write(fence, r, p); writeErr != nil || n != 0 {
+				t.Fatalf("fence %+v changed %d rows, %v, want 0", fence, n, writeErr)
+			}
+		}
 		write.invalidWait(t, r)
 		write.expect(t, r, p, 1, "rollback")
 		return errUndoWait
@@ -199,7 +229,7 @@ func (write WaitWrite) invalidWait(t *testing.T, r DueRow) {
 
 func (write WaitWrite) expect(t *testing.T, r DueRow, p WaitInput, want int64, name string) {
 	t.Helper()
-	if n, err := write(r, p); err != nil || n != want {
+	if n, err := write(DeliveryFence(), r, p); err != nil || n != want {
 		t.Fatalf("%s changed %d rows, %v, want %d", name, n, err, want)
 	}
 }

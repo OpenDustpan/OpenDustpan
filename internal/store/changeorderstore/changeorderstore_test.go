@@ -13,12 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// TestCreateRefusesAnotherFenceAlone sends a create with a zero fence and
-// with the fence of another namespace straight to Create, as if the adapter
-// skipped changeorder.CheckWrite. Create refuses each one before it reads
-// the transaction, so a nil Tx is enough.
-func TestCreateRefusesAnotherFenceAlone(t *testing.T) {
-	t.Parallel()
+func initialOrder(t *testing.T) changeorder.Order {
+	t.Helper()
 
 	u, err := identity.UnitObject("pulumi", "acme", "net")
 	if err != nil {
@@ -32,6 +28,56 @@ func TestCreateRefusesAnotherFenceAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOrder: %v", err)
 	}
+
+	return o
+}
+
+func TestCreateBeforeReads(t *testing.T) {
+	t.Parallel()
+
+	initial := initialOrder(t)
+	entries := []audit.Entry{{
+		At: time.UnixMilli(1_800_000_000_000).UTC(), Namespace: "acme", Subject: "alice", IDPSubject: "", TokenID: "",
+		Action: "test:changeorder-create", Object: "acme", Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
+		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "",
+		JobID: "", Reason: "", Origin: nil,
+	}}
+	w := changeorder.Fenced{Fence: namespace.Fence{Namespace: "acme", FailoverVersion: 1}, Entries: entries}
+	if err := changeorder.CheckWrite(initial.Namespace(), w); err != nil {
+		t.Fatalf("CheckWrite: %v", err)
+	}
+
+	for name, change := range map[string]func(*changeorder.Record){
+		"state":    func(r *changeorder.Record) { r.State = changeorder.StateInReview },
+		"revision": func(r *changeorder.Record) { r.Revision = 2 },
+		"version":  func(r *changeorder.Record) { r.Version = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := initial.Record()
+			change(&r)
+			o, err := changeorder.Restore(r)
+			if err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+
+			if err := changeorderstore.Create(t.Context(), noTx{t: t}, o, w); !errors.Is(err, changeorder.ErrInvalid) {
+				t.Fatalf("Create = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+// TestCreateRefusesAnotherFenceAlone sends a create with a zero fence and
+// with the fence of another namespace straight to Create, as if the adapter
+// skipped changeorder.CheckWrite. Create refuses each one before it reads
+// the transaction, so a nil Tx is enough.
+func TestCreateRefusesAnotherFenceAlone(t *testing.T) {
+	t.Parallel()
+
+	o := initialOrder(t)
 
 	for name, f := range map[string]namespace.Fence{
 		"zero fence":                 {Namespace: "", FailoverVersion: 0},
