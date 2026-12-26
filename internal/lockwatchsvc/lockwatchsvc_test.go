@@ -238,12 +238,17 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 		{
 			name:   "unit",
 			lock:   manual(manuallock.KindUnit, "pulumi:dev/web/prod", since),
-			object: "pulumi:dev/web/prod", objectID: "",
+			object: "pulumi:dev/web/prod", objectID: "stk-1",
 		},
 		{
 			name:   "collection",
 			lock:   manual(manuallock.KindCollection, "dev/payments", since),
 			object: "dev/payments", objectID: "",
+		},
+		{
+			name:   "collection with a space",
+			lock:   manual(manuallock.KindCollection, "dev/Core Team", since),
+			object: "dev/Core Team", objectID: "",
 		},
 		{
 			name:   "namespace",
@@ -257,9 +262,11 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(ns)
-			f.units.entries = []inventory.Entry{
-				manualLocked(ns, "stk-1", "web/prod", c.lock),
-				manualLocked(ns, "stk-2", "web/dev", c.lock),
+			f.units.entries = []inventory.Entry{manualLocked(ns, "stk-1", "web/prod", c.lock)}
+
+			// A lock of a unit covers no second unit.
+			if c.lock.Kind != string(manuallock.KindUnit) {
+				f.units.entries = append(f.units.entries, manualLocked(ns, "stk-2", "web/dev", c.lock))
 			}
 
 			if err := f.service(t).CheckAll(t.Context()); err != nil {
@@ -278,6 +285,29 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 				t.Fatalf("notification = %+v, want the %s lock of alice", n, c.name)
 			}
 		})
+	}
+}
+
+// TestARenamedUnitGivesNoSecondNotification checks that a manual lock of a unit
+// keeps its one notification when the unit gets a new name.
+func TestARenamedUnitGivesNoSecondNotification(t *testing.T) {
+	t.Parallel()
+
+	ns := newNamespace(t, "dev", "ns-1")
+	since := t0().Add(-2 * time.Hour)
+	f := newFixture(ns)
+
+	for _, name := range []string{"web/prod", "web/live"} {
+		lock := manual(manuallock.KindUnit, "pulumi:dev/"+name, since)
+		f.units.entries = []inventory.Entry{manualLocked(ns, "stk-1", name, lock)}
+
+		if err := f.service(t).CheckAll(t.Context()); err != nil {
+			t.Fatalf("CheckAll with the name %s: %v", name, err)
+		}
+	}
+
+	if got := f.outbox.all(); len(got) != 1 {
+		t.Fatalf("notifications = %d, want 1 for one lock", len(got))
 	}
 }
 

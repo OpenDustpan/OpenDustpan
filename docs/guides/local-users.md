@@ -81,6 +81,11 @@ A user name has 1 to 64 characters: lowercase letters, digits, `.`, `_` and
 does not change a name to make it valid. A sign-in compares the name after it
 changes ASCII upper-case letters to lower case.
 
+A name that another local user has answers `409` with the error code
+`local-user.exists`. The server makes the person and the local user in one
+transaction, so a refused request leaves no person. The audit log gets an
+entry for the refusal.
+
 The subject of the person is `local:` and the ID of the record. The ID never
 changes, so a later change of the user name changes no subject, grant or audit
 reference. No identity provider can use the provider ID `local`, and no other
@@ -373,8 +378,14 @@ password. A change from a session that another change already ended answers
 one session at the same time, one passes and the other gets that answer.
 
 A change that needs a recent sign-in, from a session of the password sign-in
-with an old sign-in, answers `401` with no `reauthenticate` link. Sign in
-again with the password, and then make the change.
+with an old sign-in, answers `401` or `403` with the code
+`mfa.fresh-step-required`. When a new sign-in helps, the field `reauthenticate`
+names its path: `/api/dustpan/v1/sign-in/password` for the password, or
+`/api/dustpan/v1/sign-in/passkey/begin` when the change needs a passkey. Sign in
+again through a `POST` to that path, and then make the change. When the change
+needs a passkey and you have none, no sign-in helps: the message says how to
+enroll one. The answer names no path then, except for the approval or the
+confirmation of a job.
 
 ## Reset a password
 
@@ -469,7 +480,7 @@ is outside the allowed values".
 
 | Action | When |
 | --- | --- |
-| `local-user.created` | An administrator makes a local user. |
+| `local-user.created` | An administrator makes a local user. The person and the local user have an entry each. A refused name or reason has one entry. Its outcome is `denied`, and its changes record the cause. |
 | `password.reset-created` | An administrator makes a set-up code or a reset code. The changes record the purpose and whether the reset revoked the access tokens. |
 | `password.reset-used` | A person sets a password with a code. |
 | `password.reset-refused` | The server refuses a use of a code. The changes record the cause. |

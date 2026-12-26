@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/manualtarget"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -346,9 +347,9 @@ func (m *Manager) Fire(
 		}
 	}
 
-	t, err := m.store.Get(ctx, ns, id)
+	t, err := readManual(ctx, m.store, ns, id)
 	if err != nil {
-		return "", fmt.Errorf("trigger %s: %w", quote(string(id)), err)
+		return "", err
 	}
 
 	obj, err := m.readable(ctx, caller, t.Unit)
@@ -365,6 +366,7 @@ func (m *Manager) Fire(
 
 	actor := job.Actor{Principal: caller, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
 
+	ctx = manualtarget.With(ctx, t.Unit, string(t.Kind))
 	jobID, err := m.dispatcher.Manual(ctx, actor, ManualRequest{
 		Namespace: ns, Trigger: id, Now: m.now(), Reason: reason, Location: in.Location,
 		IdempotencyKey: in.IdempotencyKey, Request: in.Request,

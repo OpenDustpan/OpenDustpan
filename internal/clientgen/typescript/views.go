@@ -422,6 +422,8 @@ type operationView struct {
 	// can leave it out.
 	InputOptional bool
 	TakesIfMatch  bool
+	// CreateOnly says that a call can send If-None-Match: *.
+	CreateOnly bool
 	// IfMatchNeeded says that a call must give If-Match.
 	IfMatchNeeded bool
 	TakesKey      bool
@@ -480,6 +482,7 @@ func operationOf(op *model.Operation) (operationView, error) {
 
 	ov.Security, ov.Idempotency, ov.IfMatch = tsString(ov.Security), tsString(ov.Idempotency), tsString(ov.IfMatch)
 	ov.TakesIfMatch, ov.TakesKey = op.IfMatch != model.IfMatchNone, op.IdempotencyKey
+	ov.CreateOnly = op.CreateOnly
 	ov.RequestBody = "undefined"
 
 	if err := addParameters(&ov, op); err != nil {

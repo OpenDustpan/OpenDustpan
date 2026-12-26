@@ -36,7 +36,7 @@ func (h *Handler) stepVerdict(
 ) (sessionauth.StepVerdict, sessionauth.StepFacts, error) {
 	ctx := r.Context()
 
-	method, err := h.stepMethod(ctx, caller.Match.Session.Provider)
+	method, err := h.signIn.methods(ctx, caller.Match.Session.Provider)
 	if err != nil {
 		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
@@ -74,27 +74,29 @@ func (h *Handler) stepVerdict(
 	return sessionauth.CheckStep(caller.Fresh, facts, now, window), facts, nil
 }
 
-// stepMethod returns the group of the sign-in method of the provider id of a
+// StepMethod returns the group of the sign-in method of the provider id of a
 // session. An unknown provider, for example one that was deleted, returns
 // sessionauth.StepMethodUnknown, which gives no step.
-func (h *Handler) stepMethod(ctx context.Context, id string) (sessionauth.StepMethod, error) {
+func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMethod, error) {
 	if id == localuser.ProviderID {
 		return sessionauth.StepMethodLocal, nil
 	}
 
-	if _, ok := h.signIn.passwordProviders[id]; ok {
-		return sessionauth.StepMethodDirectory, nil
+	for i := range s.PasswordProviders {
+		if s.PasswordProviders[i].ID == id {
+			return sessionauth.StepMethodDirectory, nil
+		}
 	}
 
-	if p, ok := h.signIn.providers[id]; ok {
+	if p, ok := providerIDIn(s.Providers, id); ok {
 		return sessionauth.StepMethodOf(p.Kind()), nil
 	}
 
-	if h.signIn.admin == nil || id == session.DevProviderID {
+	if s.Admin == nil || id == session.DevProviderID {
 		return sessionauth.StepMethodUnknown, nil
 	}
 
-	p, err := h.signIn.admin.Get(ctx, id)
+	p, err := s.Admin.Get(ctx, id)
 	if errors.Is(err, session.ErrProviderNotFound) {
 		return sessionauth.StepMethodUnknown, nil
 	}
