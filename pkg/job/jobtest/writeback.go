@@ -255,12 +255,13 @@ const planSize = 2
 func planned(t *testing.T, h Harness, f fixture, sv string, made time.Time) job.Job {
 	t.Helper()
 
-	return create(t, h, f, jobWithPlan(f, sv, made), nil)
+	return create(t, h, f, plannedAt(f.unit, job.OperationApply, sv, made), nil)
 }
 
-// jobWithPlan returns the job that planned stores.
-func jobWithPlan(f fixture, sv string, made time.Time) *job.Job {
-	j := newJob(f.unit, job.OperationApply, "")
+// plannedAt returns a new job of op on unit at its apply phase, with the plan that its
+// plan phase stored at the time made on the state version sv, and that the gates allowed.
+func plannedAt(unit identity.Object, op job.Operation, sv string, made time.Time) *job.Job {
+	j := newJob(unit, op, "")
 	j.Current = 1
 	j.Phases[0].StateVersion = sv
 	j.Phases[0].Plan = &job.PlanRef{
