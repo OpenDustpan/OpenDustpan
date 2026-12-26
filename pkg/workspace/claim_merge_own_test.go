@@ -67,11 +67,13 @@ func uploadSnapshot(ctx context.Context, f fixture, s *snapshot) (workspace.Stat
 	}
 
 	setJobLock(f, s.job)
-	content := strings.Replace(s.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, cur.Serial+1), 1)
+	// OpenTofu declares the serial of the document that it uploads.
+	serial := cur.Serial + 1
+	content := strings.Replace(s.content, `"serial":2`, fmt.Sprintf(`"serial":%d`, serial), 1)
 	jctx := asAttempt(ctx, s.job, s.attempt)
 
 	pending, err := f.svc.BeginState(
-		jctx, f.ws.ID, "alice", newState("l1", cur.Serial+1, content), authority(forcedOnly(), nil),
+		jctx, f.ws.ID, "alice", newState("l1", serial, content), authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		return workspace.StateVersion{}, err

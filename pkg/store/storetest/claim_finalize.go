@@ -468,8 +468,8 @@ func testClaimFinalizeTouch(t *testing.T, s ClaimFinalizeStore) {
 }
 
 // testClaimFinalizeTouchRefused proves that the touch and the version commit together:
-// a touch that the store refuses leaves the version pending, with no current version
-// and no touch, and the same finalize with a valid touch then commits.
+// a touch that the store refuses leaves the version pending, the base current and
+// no touch, and the same finalize with a valid touch then commits.
 func testClaimFinalizeTouchRefused(t *testing.T, s ClaimFinalizeStore) {
 	t.Helper()
 
@@ -489,7 +489,7 @@ func testClaimFinalizeTouchRefused(t *testing.T, s ClaimFinalizeStore) {
 	}
 
 	if cur, err := s.CurrentStateVersion(t.Context(), w.ws.ID); err != nil || cur.ID != w.base.ID {
-		t.Fatalf("current version after the refused touch = %s, %v, want %s", cur.ID, err, w.base.ID)
+		t.Fatalf("current version after the refused touch = %s, %v, want the base %s", cur.ID, err, w.base.ID)
 	}
 
 	if touches := touchesOf(t, s, fence, w.ws.ID); len(touches) != 0 {
