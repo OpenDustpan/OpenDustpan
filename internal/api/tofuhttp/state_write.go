@@ -320,7 +320,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r.Context(), r, c, obj)
-	h.writeLocked(w, ws.Lock)
+	h.writeLocked(r.Context(), w, ws.Lock)
 
 	return true
 }

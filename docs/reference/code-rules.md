@@ -411,6 +411,11 @@ records `unit:write` with outcome `denied` in the audit log.
   writes an audit entry with the outcome `denied`. The entry is in the audit log of the
   server, not of the organization. The server can join equal refusals of one minute
   into one entry.
+- An answer to a job token does not name a person who holds a lock, made a state
+  or registered a claim. It names the job that did it, or `another-principal` when
+  no job did. This covers the routes of the Pulumi CLI, of OpenTofu and of the claims.
+  The reason: a plan runs code of the unit before a person approves a change. A
+  person who reads the same object sees the name, and the audit log keeps it.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that
