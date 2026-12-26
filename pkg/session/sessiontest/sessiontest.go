@@ -340,8 +340,13 @@ func testDuplicate(t *testing.T, s Store) {
 	mustPerson(t, s, "prn-1")
 	mustSession(t, s, newSession("ses-1", "prn-1", at(5)), digest(1))
 
-	_, err := s.CreateSession(t.Context(), newSession("ses-1", "prn-1", at(6)), digest(2), entry("ses-1", at(6)))
+	got, err := s.CreateSession(t.Context(), newSession("ses-1", "prn-1", at(6)), digest(2), entry("ses-1", at(6)))
 	wantErr(t, "duplicate ID", err, session.ErrAlreadyExists)
+
+	var none session.Session
+	if got != none {
+		t.Errorf("a refused create returned %+v, want no session", got)
+	}
 
 	_, err = s.CreateSession(t.Context(), newSession("ses-2", "prn-1", at(6)), digest(1), entry("ses-2", at(6)))
 	wantErr(t, "duplicate digest", err, session.ErrAlreadyExists)

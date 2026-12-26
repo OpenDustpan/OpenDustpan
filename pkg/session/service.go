@@ -186,7 +186,7 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 	// Defense in depth: a store never answers a session with no generation, and
 	// the sealer refuses to make an access cookie for one. This check stays so
 	// that a store that forgets the generation stops the sign-in here. It does
-	// not rely on them.
+	// not rely on them. The stored session stays, but nobody gets its secret.
 	if stored.Generation == 0 {
 		return Session{}, Secret{}, fmt.Errorf("start session: %w", errNoGeneration)
 	}

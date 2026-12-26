@@ -192,6 +192,16 @@ func TestBindFactHostile(t *testing.T) {
 
 			return now
 		},
+		"a stored session of another generation": func(_ *session.AccessClaims, m *session.Match) time.Time {
+			m.Session.Generation = 4
+
+			return now
+		},
+		"a person of another generation": func(_ *session.AccessClaims, m *session.Match) time.Time {
+			m.Generation = 4
+
+			return now
+		},
 		"another sign-in time": func(c *session.AccessClaims, _ *session.Match) time.Time {
 			c.SignInAt = c.SignInAt.Add(time.Millisecond)
 
