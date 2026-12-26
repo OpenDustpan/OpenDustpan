@@ -30,18 +30,25 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 // TestLastApprovalNeedsThePlanDecision proves that the approval that opens the last
 // gate dispatches no apply whose plan the gates did not allow. The approval stays.
 //
-// Removal test: dispatch the apply phase with no check of its plan decision.
+// Removal test: leave out the check of the plan decision in the reconcile.
 func TestLastApprovalNeedsThePlanDecision(t *testing.T) {
 	t.Parallel()
 
-	for name, result := range map[string]gate.Result{"no decision": "", "a deny": gate.ResultDeny} {
+	for name, tc := range map[string]struct {
+		result gate.Result
+		state  job.State
+		wait   job.WaitReason
+	}{
+		"no decision": {"", job.StateQueued, job.WaitPlanGates},
+		"a deny":      {gate.ResultDeny, job.StateFailed, job.WaitNone},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got := approvedByService(t, result)
-			if got.State == job.StateDispatched || got.Phases[1].Operation != "" {
-				t.Fatalf("job after the approval = %s with the operation %q, want no dispatch",
-					got.State, got.Phases[1].Operation)
+			got := approvedByService(t, tc.result)
+			if got.State != tc.state || got.Wait != tc.wait || got.Phases[1].Operation != "" {
+				t.Fatalf("job after the approval = %s, wait %q, operation %q, want %s, wait %q and no operation",
+					got.State, got.Wait, got.Phases[1].Operation, tc.state, tc.wait)
 			}
 
 			if n := len(got.Phases[1].Approvals); n != 1 {

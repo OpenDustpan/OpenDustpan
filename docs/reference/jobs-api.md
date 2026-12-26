@@ -603,7 +603,9 @@ runs each tick. The schedule does these steps in this order:
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
-   job back: start a new job. A job that still waits for a busy workspace, a change freeze
+   job back: start a new job. An apply job with a stored plan needs the decision of
+   the gates first: a `deny` ends it `failed`, and with no decision it stays `queued`
+   with the wait `plan-gates`. A job that still waits for a busy workspace, a change freeze
    or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
    what holds it. The server writes them, with one audit entry with outcome
    `denied`, when the reason or the holder changes, and not at each run. A second
