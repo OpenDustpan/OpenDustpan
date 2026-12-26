@@ -187,6 +187,70 @@ func TestForwardModeRefusesHostileInput(t *testing.T) {
 	}
 }
 
+// TestForwardModeRefusesHostilePorts is the denial test of the vsock port.
+//
+// Guards under test: the number check and the two limits in newVsockForwarder, the
+// loopback check for a vsock forwarder, and the rule of one target in ParseForwardFlags.
+func TestForwardModeRefusesHostilePorts(t *testing.T) {
+	t.Parallel()
+
+	const listen = "127.0.0.1:3128"
+
+	for name, tt := range map[string][]string{
+		"zero":                 {"--listen", listen, "--vsock-port", "0"},
+		"a privileged port":    {"--listen", listen, "--vsock-port", "1023"},
+		"any port":             {"--listen", listen, "--vsock-port", "4294967295"},
+		"above 32 bits":        {"--listen", listen, "--vsock-port", "4294968320"},
+		"negative":             {"--listen", listen, "--vsock-port", "-1024"},
+		"a plus sign":          {"--listen", listen, "--vsock-port", "+1024"},
+		"a leading zero":       {"--listen", listen, "--vsock-port", "01024"},
+		"a hexadecimal number": {"--listen", listen, "--vsock-port", "0x1000"},
+		"a space":              {"--listen", listen, "--vsock-port", " 1024"},
+		"another machine":      {"--listen", listen, "--vsock-port", "3:1024"},
+		"a path":               {"--listen", listen, "--vsock-port", "/dustpan/proxy.sock"},
+		"each address":         {"--listen", "0.0.0.0:3128", "--vsock-port", "1024"},
+		"a host name":          {"--listen", "localhost:3128", "--vsock-port", "1024"},
+		"two targets":          {"--listen", listen, "--vsock-port", "1024", "--socket", "/dustpan/proxy.sock"},
+		"no target":            {"--listen", listen},
+	} {
+		argv := append([]string{launcher.Binary, forwardModeName}, tt...)
+		if code := launchForward(argv, newLogger(io.Discard, run.NewLogMask())); code != launcher.ExitUsage {
+			t.Errorf("%s: launchForward = %d, want %d", name, code, launcher.ExitUsage)
+		}
+	}
+
+	for _, port := range []string{"1024", "4294967294"} {
+		if _, err := newVsockForwarder(listen, port, newLogger(io.Discard, run.NewLogMask())); err != nil {
+			t.Errorf("port %s = %v, want a forwarder", port, err)
+		}
+	}
+}
+
+// TestForwardModeNamesTheVsockPort checks that a vsock port that does not answer ends the
+// forwarder before a step, with the port in the log.
+func TestForwardModeNamesTheVsockPort(t *testing.T) {
+	t.Parallel()
+
+	out := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
+
+	f, err := newVsockForwarder("127.0.0.1:0", "3128", newLogger(out, run.NewLogMask()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The test does not connect to the host of the machine that runs it.
+	f.connect = func(context.Context) (net.Conn, error) { return nil, syscall.ECONNRESET }
+
+	if code := f.run(t.Context()); code != launcher.ExitSandbox {
+		t.Errorf("run = %d, want %d", code, launcher.ExitSandbox)
+	}
+
+	if got := out.String(); !strings.Contains(got, "vsock_port=3128") ||
+		strings.Contains(got, "the forwarder listens") {
+		t.Errorf("log %q, want the failure with the port", got)
+	}
+}
+
 // TestForwardModeFailsBeforeAStep checks that a forwarder with no job proxy
 // behind the socket, or with an address in use, ends with the sandbox exit
 // code, names what failed and never says that it listens.

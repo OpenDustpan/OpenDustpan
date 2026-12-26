@@ -9176,6 +9176,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
@@ -9249,6 +9250,7 @@ type GetInventoryEntryByUnitIDRow struct {
 	CollectionManualHolder  sql.NullString
 	CollectionManualReason  sql.NullString
 	CollectionManualSinceMs sql.NullInt64
+	CollectionID            string
 	NamespaceManualHolder   sql.NullString
 	NamespaceManualReason   sql.NullString
 	NamespaceManualSinceMs  sql.NullInt64
@@ -9290,6 +9292,7 @@ func (q *Queries) GetInventoryEntryByUnitID(ctx context.Context, unitID string) 
 		&i.CollectionManualHolder,
 		&i.CollectionManualReason,
 		&i.CollectionManualSinceMs,
+		&i.CollectionID,
 		&i.NamespaceManualHolder,
 		&i.NamespaceManualReason,
 		&i.NamespaceManualSinceMs,
@@ -21184,6 +21187,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
@@ -21262,6 +21266,7 @@ type ListInventoryRow struct {
 	CollectionManualHolder  sql.NullString
 	CollectionManualReason  sql.NullString
 	CollectionManualSinceMs sql.NullInt64
+	CollectionID            string
 	NamespaceManualHolder   sql.NullString
 	NamespaceManualReason   sql.NullString
 	NamespaceManualSinceMs  sql.NullInt64
@@ -21308,6 +21313,7 @@ func (q *Queries) ListInventory(ctx context.Context, namespace string) ([]ListIn
 			&i.CollectionManualHolder,
 			&i.CollectionManualReason,
 			&i.CollectionManualSinceMs,
+			&i.CollectionID,
 			&i.NamespaceManualHolder,
 			&i.NamespaceManualReason,
 			&i.NamespaceManualSinceMs,
@@ -30774,39 +30780,6 @@ func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64
 	return err
 }
 
-const setAuditChainState = `-- name: SetAuditChainState :exec
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET state = excluded.state, changed_at_ms = excluded.changed_at_ms,
-    changed_by = excluded.changed_by, pending = excluded.pending,
-    entered_maintenance = excluded.entered_maintenance, log_replaced = excluded.log_replaced,
-    migrating_at_ms = excluded.migrating_at_ms
-`
-
-type SetAuditChainStateParams struct {
-	State              string
-	ChangedAtMs        int64
-	ChangedBy          string
-	Pending            int64
-	EnteredMaintenance int64
-	LogReplaced        int64
-	MigratingAtMs      int64
-}
-
-// Stores the audit chain state of this installation.
-func (q *Queries) SetAuditChainState(ctx context.Context, arg SetAuditChainStateParams) error {
-	_, err := q.db.ExecContext(ctx, setAuditChainState,
-		arg.State,
-		arg.ChangedAtMs,
-		arg.ChangedBy,
-		arg.Pending,
-		arg.EnteredMaintenance,
-		arg.LogReplaced,
-		arg.MigratingAtMs,
-	)
-	return err
-}
-
 const setDurableScheduleInterval = `-- name: SetDurableScheduleInterval :exec
 UPDATE durable_schedules
 SET interval_ms = ?1,
@@ -31911,6 +31884,66 @@ type SuspendPasskeyParams struct {
 
 func (q *Queries) SuspendPasskey(ctx context.Context, arg SuspendPasskeyParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, suspendPasskey, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const swapAuditChainState = `-- name: SwapAuditChainState :execrows
+UPDATE audit_chain_state SET state = ?1,
+    changed_at_ms = ?2,
+    changed_by = ?3,
+    pending = ?4,
+    entered_maintenance = ?5,
+    log_replaced = ?6,
+    migrating_at_ms = ?7
+WHERE id = 1 AND state = ?8
+  AND changed_at_ms = ?9
+  AND changed_by = ?10
+  AND pending = ?11
+  AND entered_maintenance = ?12
+  AND log_replaced = ?13
+  AND migrating_at_ms = ?14
+`
+
+type SwapAuditChainStateParams struct {
+	State                 string
+	ChangedAtMs           int64
+	ChangedBy             string
+	Pending               int64
+	EnteredMaintenance    int64
+	LogReplaced           int64
+	MigratingAtMs         int64
+	OldState              string
+	OldChangedAtMs        int64
+	OldChangedBy          string
+	OldPending            int64
+	OldEnteredMaintenance int64
+	OldLogReplaced        int64
+	OldMigratingAtMs      int64
+}
+
+// Stores the audit chain state of this installation when the stored state is
+// still the old one. A row count of 0 is a state that another writer changed,
+// or a missing row.
+func (q *Queries) SwapAuditChainState(ctx context.Context, arg SwapAuditChainStateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, swapAuditChainState,
+		arg.State,
+		arg.ChangedAtMs,
+		arg.ChangedBy,
+		arg.Pending,
+		arg.EnteredMaintenance,
+		arg.LogReplaced,
+		arg.MigratingAtMs,
+		arg.OldState,
+		arg.OldChangedAtMs,
+		arg.OldChangedBy,
+		arg.OldPending,
+		arg.OldEnteredMaintenance,
+		arg.OldLogReplaced,
+		arg.OldMigratingAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
