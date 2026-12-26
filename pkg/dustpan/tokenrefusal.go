@@ -34,7 +34,7 @@ const (
 const unknownClient = "unknown"
 
 // clientMark stands between the reason and the client in the kind of the key of
-// a stored token. No reason and no client holds a space.
+// a stored token. No reason and no client holds this mark.
 const clientMark = " client "
 
 // tokenRefusalAudit wraps the access token service under the failure gate. It
