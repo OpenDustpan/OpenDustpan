@@ -64,6 +64,22 @@ func JobTokenApplyActions() []Action {
 	return append(JobTokenPlanActions(), ActionUnitEncrypt)
 }
 
+// StartupReadEntitlements names the read of the entitlement set of the
+// organization of a job, which OpenTofu makes at its start. It is an item of the
+// limit of a job token next to the actions.
+const StartupReadEntitlements = "entitlement-set"
+
+// JobTokenStartupReads returns the start-up reads that a job token may make in
+// each phase, for the organization of its job only.
+func JobTokenStartupReads() []string {
+	return []string{StartupReadEntitlements}
+}
+
+// HeaderJobLimitItem is the response header that names the item of the limit of
+// a job token which allowed the answer. An answer to any other caller has no such
+// header.
+const HeaderJobLimitItem = "X-Dustpan-Token-Limit-Item"
+
 // ErrJobTokenEnded reports a job token that the server does not know, or whose
 // claim, job, expiry or starter ended. It wraps ErrUnauthenticated, so each
 // adapter answers 401. An adapter answers it with JobTokenEndedText.
