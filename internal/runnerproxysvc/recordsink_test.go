@@ -290,6 +290,8 @@ func TestSessionSenderEnds(t *testing.T) {
 	for body, want := range map[string]error{
 		`{"code":"claim-lost","message":"m"}`: proxy.ErrRecordsEnded,
 		`{"code":"conflict","message":"m"}`:   proxy.ErrRecordsRefused,
+		// Another batch can still pass, so this code is not a final error.
+		`{"code":"request-after-end","message":"m"}`: proxy.ErrRecordsLate,
 	} {
 		tr := &answerTransport{status: http.StatusConflict, body: body, last: nil}
 		client := &session.Client{
@@ -309,7 +311,7 @@ func TestSessionSenderEnds(t *testing.T) {
 func wantFinal(t *testing.T, err, want error) {
 	t.Helper()
 
-	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded, proxy.ErrRecordsLate} {
 		if errors.Is(err, final) != errors.Is(want, final) {
 			t.Errorf("SendRecords = %v, want the final error %v", err, want)
 		}
@@ -446,12 +448,12 @@ func TestServerConnectionSendsTheRecords(t *testing.T) {
 	}
 }
 
-// TestCleanEndOfAPhase checks that the answer claim-lost to the records of the
-// connection that ended the phase is no failure: the job log has no line, and
-// Close gives no error.
+// TestRecordsAfterTheLastTime checks the answer claim-lost, which comes when the server
+// takes no more records of the phase. The job log has no line, because the phase is over.
+// Close names the lost record, also for a connection to the server.
 //
 // Guard under test: ErrRecordsEnded in serverSink and in the queue.
-func TestCleanEndOfAPhase(t *testing.T) {
+func TestRecordsAfterTheLastTime(t *testing.T) {
 	t.Parallel()
 
 	sender := newSender(proxy.ErrRecordsEnded)
@@ -461,8 +463,8 @@ func TestCleanEndOfAPhase(t *testing.T) {
 		t.Errorf("CONNECT to the server = %d, want 200", status)
 	}
 
-	if err := r.srv.Close(); err != nil {
-		t.Errorf("Close = %v, want nil", err)
+	if err := r.srv.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
 	}
 
 	if got := r.log.text(); got != "" || sender.hosts() == "" {

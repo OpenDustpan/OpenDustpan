@@ -303,6 +303,13 @@ func recordsRefusalOf(err error, seq int, late bool) *recordsRefusalError {
 		}
 	}
 
+	if errors.Is(err, job.ErrLateRequest) {
+		return &recordsRefusalError{
+			reason: recordsRefusedLate, status: http.StatusBadRequest, code: protocol.ErrorRequestAfterEnd,
+			message: "a request of the batch started after the end of the phase",
+		}
+	}
+
 	if errors.Is(err, job.ErrInvalid) {
 		return invalidRecords(recordsRefusedLog, "the proxy log of the session does not take this batch")
 	}

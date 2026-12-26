@@ -44,6 +44,7 @@ func lateRow(t *testing.T, end time.Time) (Row, job.PhaseClaim) {
 	)
 
 	l.Session, l.Owner, l.Token, l.OpenedAt, l.EndedAt = "rps-1", "runner-1", 3, end.Add(-time.Minute), end
+	l.EndedPhase = true
 	l.RulesDigest = "abababababababababababababababababababababababababababababababab"
 	j.ID, j.State, j.Spec.Unit, j.Phases = "job-1", job.StateSucceeded, unit.WithUnitID("unt-1"), make([]job.Phase, 1)
 	j.Spec.Operation, j.Spec.Executor, j.Source = job.OperationPlan, job.ExecutorRunner, job.SourceAPI
@@ -92,6 +93,37 @@ func TestClaimedLogUsesTheClockOfTheDatabase(t *testing.T) {
 
 		if err == nil && !key.LateAt.Equal(tt.now) {
 			t.Errorf("%s: the key has the time %s, want the time of the database %s", name, key.LateAt, tt.now)
+		}
+	}
+}
+
+func (*lateTx) Chunk(context.Context, namespace.Name, string, int) (job.ChunkRow, bool, error) {
+	return job.ChunkRow{}, false, nil
+}
+
+// TestConfirmChunkChecksTheTimes sends the confirm of a late batch directly: the phase can
+// end between the reserve and the confirm.
+//
+// Guard under test: CheckLateRecords in confirmChunk.
+func TestConfirmChunkChecksTheTimes(t *testing.T) {
+	t.Parallel()
+
+	end := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	for _, tt := range []struct {
+		newest time.Time
+		late   bool
+	}{{end, false}, {end.Add(time.Millisecond), true}} {
+		row, c := lateRow(t, end)
+
+		var confirm job.ChunkConfirm
+
+		confirm.Step, confirm.Version, confirm.Newest = job.ProxyLogStep, "jlv-1", tt.newest
+
+		// The transaction has no chunk, so a confirm in time ends with ErrInvalid.
+		_, err := confirmChunk(t.Context(), &lateTx{Tx: nil, row: row, now: end}, &c, &confirm)
+		if !errors.Is(err, job.ErrInvalid) || errors.Is(err, job.ErrLateRequest) != tt.late {
+			t.Errorf("confirm with a request at %s = %v, want late %t", tt.newest, err, tt.late)
 		}
 	}
 }

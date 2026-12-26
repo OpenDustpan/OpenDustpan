@@ -79,6 +79,7 @@ func fullJob(t *testing.T) job.Job {
 					RulesDigest: strings.Repeat("ee", 32),
 					OpenedAt:    at,
 					EndedAt:     at.Add(time.Minute),
+					EndedPhase:  true,
 					Counts:      proxyrecord.RecordCounts{Allowed: 7, Refused: 8},
 					Log: &job.LogRef{
 						ID: "jlv-9", ItemKey: "ik-9", Version: 1, Chunks: 2, SHA256: "", Size: 70, CreatedAt: at,

@@ -75,6 +75,9 @@ type ProxyLog struct {
 	// EndedAt is the time that the phase ended, or the zero time. The audit
 	// entry of the phase counts the log at this time, and only then.
 	EndedAt time.Time
+	// EndedPhase is true when the claim of the log ended the phase. Only that claim
+	// may write late records. A later end of the phase, after a new plan, clears it.
+	EndedPhase bool
 	// Counts are the requests in the stored chunks.
 	Counts proxyrecord.RecordCounts
 	// Log is the log version that holds the chunks, or nil before the first
@@ -206,7 +209,7 @@ type ProxyRecorder interface {
 	//
 	// The claim that ended the phase can append until LateProxyRecords after the
 	// end, on the clock of the store. A late batch with a request that started after
-	// the end is ErrInvalid. After that time, and for each other claim that is not
+	// the end is ErrLateRequest. After that time, and for each other claim that is not
 	// live, it returns ErrClaimLost. A new batch after the end mark is ErrInvalid.
 	AppendProxyRecords(ctx context.Context, c PhaseClaim, a ProxyAppend) error
 	// MarkProxyLog stores the end mark m of the proxy log of session, with the time
@@ -244,24 +247,20 @@ func proxyLogFor(p *Phase, k StepKey) *ProxyLog {
 	return nil
 }
 
-// lateProxyLog returns the proxy log of the late key k in p, or nil. The log ended
-// at most LateProxyRecords before the time of k, and no later claim of the phase has a
-// proxy log: only the claim that ended the phase writes late.
+// lateProxyLog returns the proxy log of the late key k in p, or nil. The claim of the
+// log ended the phase, at most LateProxyRecords before the time of k. A claim that
+// another claim replaced never ended the phase, also when the later claim has no log.
 func lateProxyLog(p *Phase, k StepKey) *ProxyLog {
 	var found *ProxyLog
 
 	for i := range p.ProxyLogs {
-		l := &p.ProxyLogs[i]
-
-		switch {
-		case l.Token > k.Token:
-			return nil
-		case l.Token == k.Token:
+		// The tokens start again after a new plan, so the last log of the token counts.
+		if l := &p.ProxyLogs[i]; l.Token == k.Token {
 			found = l
 		}
 	}
 
-	if found == nil || found.EndedAt.IsZero() {
+	if found == nil || !found.EndedPhase || found.EndedAt.IsZero() {
 		return nil
 	}
 
@@ -295,7 +294,12 @@ func LateProxyKey(j *Job, c *PhaseClaim, now time.Time) (StepKey, error) {
 	return k, nil
 }
 
-// CheckLateRecords returns ErrInvalid when the key k is late and the newest request
+// ErrLateRequest is the error for a late batch with a request that started after the end
+// of the phase. The server stores nothing of the batch. The job proxy can send the
+// records before that request in a smaller batch.
+var ErrLateRequest = fmt.Errorf("%w: a late batch has a request that started after the end of the phase", ErrInvalid)
+
+// CheckLateRecords returns ErrLateRequest when the key k is late and the newest request
 // of a batch started after the end of the phase.
 func CheckLateRecords(j *Job, k StepKey, newest time.Time) error {
 	if k.LateAt.IsZero() {
@@ -312,7 +316,7 @@ func CheckLateRecords(j *Job, k StepKey, newest time.Time) error {
 	}
 
 	if newest.After(l.EndedAt) {
-		return fmt.Errorf("%w: a late batch has a request that started after the end of the phase", ErrInvalid)
+		return ErrLateRequest
 	}
 
 	return nil
@@ -431,7 +435,11 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 
 	p := &j.Phases[pc.Phase]
 
-	if l := openProxyLog(p, pc.Claim.Token); l != nil {
+	// A log with an end mark counts too: one claim has one proxy log, and a second open
+	// must not start another one after the mark.
+	if l := markedProxyLog(p, StepKey{
+		Phase: pc.Phase, Token: pc.Claim.Token, Name: ProxyLogStep, LateAt: time.Time{},
+	}); l != nil {
 		if l.Session == o.Session && l.RulesDigest == o.RulesDigest {
 			return false, nil
 		}
@@ -441,7 +449,7 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 
 	p.ProxyLogs = append(p.ProxyLogs, ProxyLog{
 		Token: pc.Claim.Token, Owner: pc.Claim.Owner, Session: o.Session, RulesDigest: o.RulesDigest, OpenedAt: now,
-		EndedAt: time.Time{}, Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil, Mark: nil,
+		EndedAt: time.Time{}, EndedPhase: false, Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil, Mark: nil,
 	})
 
 	return true, nil
@@ -482,8 +490,10 @@ func CountProxyRecords(j *Job, k StepKey, n proxyrecord.RecordCounts) error {
 // EndProxyLogs ends the open proxy logs of the phase at index phase of j, at
 // the time now, and returns the audit entry of the phase. It returns nil when
 // the phase has no open proxy log, so each proxy log is in one entry only. A
-// phase that runs again after a new plan has new proxy logs, and their own entry.
-func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
+// phase that runs again after a new plan has new proxy logs, and their own entry. The
+// log of the claim in end may take late records. A nil end is an end with no claim, and
+// then no log may.
+func EndProxyLogs(j *Job, phase int, end *OperationEnd, now time.Time) *audit.Entry {
 	if phase < 0 || phase >= len(j.Phases) {
 		return nil
 	}
@@ -497,10 +507,13 @@ func EndProxyLogs(j *Job, phase int, now time.Time) *audit.Entry {
 	for i := range j.Phases[phase].ProxyLogs {
 		l := &j.Phases[phase].ProxyLogs[i]
 		if !l.EndedAt.IsZero() {
+			l.EndedPhase = false
+
 			continue
 		}
 
 		l.EndedAt = now
+		l.EndedPhase = end != nil && end.Claim.Token == l.Token
 		if l.Log != nil {
 			l.Log.ClosedAt = now
 		}

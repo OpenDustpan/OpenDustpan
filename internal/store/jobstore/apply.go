@@ -128,7 +128,7 @@ type applied struct {
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	cur, next, c := a.cur, a.next, a.change
 
-	if err := endProxyLogs(ctx, tx, cur, next, now); err != nil {
+	if err := endProxyLogs(ctx, tx, cur, next, c.End, now); err != nil {
 		return err
 	}
 
@@ -157,12 +157,14 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 // ends, and appends their audit entry in the transaction tx. A phase ends when
 // the job leaves it or when the job ends. A takeover or a release keeps the
 // phase, so its proxy logs stay open for the entry.
-func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time) error {
+func endProxyLogs(
+	ctx context.Context, tx Tx, cur, next *job.Job, end *job.OperationEnd, now time.Time,
+) error {
 	if next.Current == cur.Current && !next.State.Terminal() {
 		return nil
 	}
 
-	entry := job.EndProxyLogs(next, cur.Current, now)
+	entry := job.EndProxyLogs(next, cur.Current, end, now)
 	if entry == nil {
 		return nil
 	}

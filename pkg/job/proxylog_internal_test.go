@@ -58,7 +58,7 @@ func TestAppendProxyRecordsStopsBeforeTheStore(t *testing.T) {
 	// The literals name no field on purpose: this test needs only the open and
 	// the ended proxy log.
 	var ended, open ProxyLog
-	ended.Session, ended.EndedAt = "rps-1", at
+	ended.Session, ended.EndedAt, ended.EndedPhase = "rps-1", at, true
 	open.Session = "rps-1"
 
 	for name, tt := range map[string]struct {
@@ -292,6 +292,98 @@ func TestCreateLogRecordNeedsAnOpenStep(t *testing.T) {
 		err := CreateLogRecord(&j, StepKey{Phase: tt.phase, Name: "init", Token: 1, LateAt: time.Time{}}, &log)
 		if !errors.Is(err, ErrInvalid) || j.Phases[0].Steps[0].Log != tt.log {
 			t.Errorf("%s: CreateLogRecord = %v; want ErrInvalid and no other log", name, err)
+		}
+	}
+}
+
+// proxyMarks counts the marks that reach the store.
+type proxyMarks struct {
+	RecordStore
+
+	marks int
+}
+
+func (s *proxyMarks) MarkProxyLog(context.Context, PhaseClaim, string, ProxyLogMark) error {
+	s.marks++
+
+	return nil
+}
+
+// lateRecorder returns a recorder with the apply gate that denies, and the claim 3 of
+// the job that jobs has.
+func lateRecorder(store RecordStore, jobs Store) (*DurableRecorder, PhaseClaim) {
+	var c PhaseClaim
+
+	c.Job, c.Fence.Namespace, c.Claim.Token = "job-1", "acme", 3
+
+	return &DurableRecorder{
+		store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil,
+		applyGate: denyGate{err: ErrApplyClaimRequired}, denialAudit: nil,
+		retention: history.RetentionSettings{Plan: 0, JobLog: 0}, now: time.Now, log: slog.New(slog.DiscardHandler),
+	}, c
+}
+
+// TestMarkProxyLogStopsBeforeTheStore sends the mark of another session. The store checks
+// the session too, so its fake counts the calls that must not come.
+//
+// Guard under test: checkProxySession in MarkProxyLog.
+func TestMarkProxyLogStopsBeforeTheStore(t *testing.T) {
+	t.Parallel()
+
+	var l ProxyLog
+
+	l.Session, l.Token = "rps-1", 3
+	j := applyJob(t)
+	j.Phases[0].ProxyLogs = []ProxyLog{l}
+
+	for session, want := range map[string]error{"rps-1": nil, "rps-2": ErrInvalid, "": ErrInvalid} {
+		store := &proxyMarks{RecordStore: nil, marks: 0}
+		r, c := lateRecorder(store, &chunkJobs{Store: nil, job: j, err: nil, reads: 0})
+
+		err := r.MarkProxyLog(t.Context(), c, session, ProxyLogMark{Batches: 0, Missing: 0})
+		if !errors.Is(err, want) || (store.marks == 1) != (want == nil) {
+			t.Errorf("session %q: MarkProxyLog = %v with %d marks, want %v", session, err, store.marks, want)
+		}
+	}
+}
+
+// TestLateRecordsNeedNoApplyClaim checks that only the records of a phase that ended skip
+// the apply claim, which ended with the phase.
+//
+// Guard under test: LateAt in storeChunkOf.
+func TestLateRecordsNeedNoApplyClaim(t *testing.T) {
+	t.Parallel()
+
+	end := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		ended time.Time
+		step  string
+		want  error
+	}{
+		"the phase ended":            {end, ProxyLogStep, errInjectedReserve},
+		"the phase runs":             {time.Time{}, ProxyLogStep, ErrApplyClaimRequired},
+		"a step log after the phase": {end, "apply", ErrApplyClaimRequired},
+	} {
+		var l ProxyLog
+
+		l.Session, l.Token, l.EndedAt = "rps-1", 3, tt.ended
+		j := applyJob(t)
+		j.Phases[0].ProxyLogs = []ProxyLog{l}
+
+		store := &chunkReserves{RecordStore: nil, reserves: 0}
+		r, c := lateRecorder(store, &chunkJobs{Store: nil, job: j, err: nil, reads: 0})
+
+		read, err := readAppend(&chunkAppend{
+			step: tt.step, seq: 1, chunk: strings.NewReader("x"), caps: nil,
+			counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, newest: time.Time{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err = r.storeChunkOf(t.Context(), c, &j, read); !errors.Is(err, tt.want) {
+			t.Errorf("%s: storeChunkOf = %v, want %v", name, err, tt.want)
 		}
 	}
 }

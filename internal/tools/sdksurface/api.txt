@@ -2220,6 +2220,7 @@ const pkg/runner/protocol.ErrorNoUpstream untyped string = "no-upstream"
 const pkg/runner/protocol.ErrorNotFound untyped string = "not-found"
 const pkg/runner/protocol.ErrorPlanStale untyped string = "plan-stale"
 const pkg/runner/protocol.ErrorRateLimited untyped string = "rate-limited"
+const pkg/runner/protocol.ErrorRequestAfterEnd untyped string = "request-after-end"
 const pkg/runner/protocol.ErrorRetired untyped string = "retired"
 const pkg/runner/protocol.ErrorRulesNotRenderable untyped string = "rules-not-renderable"
 const pkg/runner/protocol.ErrorSourceNotReady untyped string = "source-not-ready"
@@ -4980,7 +4981,7 @@ func pkg/job.CreateLogRecord(j *pkg/job.Job, k pkg/job.StepKey, newLog *pkg/job.
 func pkg/job.CursorAfter(f *pkg/job.Freeze) pkg/job.FreezeCursor
 func pkg/job.DefaultPhases(k pkg/job.ExecutorKind, op pkg/job.Operation) ([]pkg/job.PhaseKind, error)
 func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []string
-func pkg/job.EndProxyLogs(j *pkg/job.Job, phase int, now time.Time) *pkg/audit.Entry
+func pkg/job.EndProxyLogs(j *pkg/job.Job, phase int, end *pkg/job.OperationEnd, now time.Time) *pkg/audit.Entry
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
@@ -6911,7 +6912,7 @@ type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
 type pkg/job.ProxyAppend struct{Session string; Seq int; Batch pkg/jobproxy/proxyrecord.RecordBatch; MaxChunks int; MaxBytes int64}
-type pkg/job.ProxyLog struct{Token int64; Owner string; Session string; RulesDigest string; OpenedAt time.Time; EndedAt time.Time; Counts pkg/jobproxy/proxyrecord.RecordCounts; Log *pkg/job.LogRef; Mark *pkg/job.ProxyLogMark}
+type pkg/job.ProxyLog struct{Token int64; Owner string; Session string; RulesDigest string; OpenedAt time.Time; EndedAt time.Time; EndedPhase bool; Counts pkg/jobproxy/proxyrecord.RecordCounts; Log *pkg/job.LogRef; Mark *pkg/job.ProxyLogMark}
 type pkg/job.ProxyLogMark struct{Batches int; Missing int64}
 type pkg/job.ProxyLogOpen struct{Session string; RulesDigest string}
 type pkg/job.ProxyRecorder interface{AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error; MarkProxyLog(ctx context.Context, c pkg/job.PhaseClaim, session string, m pkg/job.ProxyLogMark) error; OpenProxyLog(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.ProxyLogOpen) error}
@@ -8733,6 +8734,7 @@ var pkg/job.ErrGateEnforced error
 var pkg/job.ErrHashMismatch error
 var pkg/job.ErrInvalid error
 var pkg/job.ErrKeyConflict error
+var pkg/job.ErrLateRequest error
 var pkg/job.ErrLimit error
 var pkg/job.ErrLocked error
 var pkg/job.ErrLogDiffers error
@@ -8806,6 +8808,7 @@ var pkg/launcher/proxy.ErrEndpoint error
 var pkg/launcher/proxy.ErrGuardRefused error
 var pkg/launcher/proxy.ErrRecordsEnded error
 var pkg/launcher/proxy.ErrRecordsFull error
+var pkg/launcher/proxy.ErrRecordsLate error
 var pkg/launcher/proxy.ErrRecordsLost error
 var pkg/launcher/proxy.ErrRecordsRefused error
 var pkg/launcher/proxy.ErrResolveFailed error

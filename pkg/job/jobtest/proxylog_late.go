@@ -17,11 +17,13 @@ func lateCases() []recorderCase {
 	return []recorderCase{
 		{"late proxy log: the claim that ended the phase appends, with an entry for each batch", testLateAppend},
 		{"late proxy log: the first batch can be late", testLateFirst},
-		{"late proxy log: a request that started after the end is ErrInvalid", testLateStarted},
+		{"late proxy log: a request that started after the end is ErrLateRequest", testLateStarted},
 		{"late proxy log: another session and another owner are refused", testLateOther},
 		{"late proxy log: a replaced claim appends nothing after the end", testLateReplaced},
+		{"late proxy log: a claim replaced by one with no log appends nothing", testLateReplacedNoLog},
 		{"late proxy log: a step log takes nothing after the end", testLateStep},
 		{"proxy log mark: no batch comes after it, and it repeats", testMark},
+		{"proxy log mark: the claim opens no other log after it", testMarkOpen},
 		{"proxy log mark: a wrong number of batches or missing records is ErrInvalid", testMarkInvalid},
 		{"proxy log mark: a late mark writes one entry", testMarkLate},
 	}
@@ -126,8 +128,8 @@ func testLateStarted(t *testing.T, h RecorderHarness) {
 		part proxyrecord.RecordPart
 		want error
 	}{
-		{proxyrecord.PartStart, job.ErrInvalid},
-		{proxyrecord.PartRefused, job.ErrInvalid},
+		{proxyrecord.PartStart, job.ErrLateRequest},
+		{proxyrecord.PartRefused, job.ErrLateRequest},
 		// The call that ended the phase goes through the job proxy and ends later.
 		{proxyrecord.PartEnd, nil},
 	} {
@@ -193,6 +195,46 @@ func testLateReplaced(t *testing.T, h RecorderHarness) {
 
 	if err := markProxy(t, h, pair.first, 1, 0); !errors.Is(err, job.ErrClaimLost) {
 		t.Errorf("late mark of the replaced claim = %v; want ErrClaimLost", err)
+	}
+}
+
+func testLateReplacedNoLog(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	pair := proxyTakenOver(t, h, f)
+	endPhase(t, h, pair.second)
+
+	b := proxyBatch(t, proxyrecord.PartStart)
+	if err := appendProxy(t, h, pair.first, 1, b); !errors.Is(err, job.ErrClaimLost) {
+		t.Errorf("late batch of the replaced claim = %v; want ErrClaimLost", err)
+	}
+
+	if err := markProxy(t, h, pair.first, 1, 0); !errors.Is(err, job.ErrClaimLost) {
+		t.Errorf("late mark of the replaced claim = %v; want ErrClaimLost", err)
+	}
+
+	if n, _ := lateEntries(t, h, f, pair.first, ""); n != 0 {
+		t.Errorf("late entries after refusals = %d; want none", n)
+	}
+}
+
+func testMarkOpen(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	a := openedProxy(t, h, setUp(t, h.Harness))
+	if err := markProxy(t, h, a, 0, 0); err != nil {
+		t.Fatalf("MarkProxyLog = %v", err)
+	}
+
+	mustOpenProxy(t, h, a, sessionOne)
+
+	if err := h.Proxy.OpenProxyLog(t.Context(), a.Claim, proxyOpen(sessionTwo)); !errors.Is(err, job.ErrConflict) {
+		t.Errorf("open of another session after the mark = %v; want ErrConflict", err)
+	}
+
+	if got := proxyLogsOf(t, h, a); len(got) != 1 || got[0].Mark == nil {
+		t.Errorf("proxy logs = %+v; want one log with its mark", got)
 	}
 }
 

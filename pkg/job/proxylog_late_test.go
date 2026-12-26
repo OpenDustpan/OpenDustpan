@@ -18,7 +18,7 @@ func lateJob(end time.Time) (job.Job, job.PhaseClaim) {
 		c job.PhaseClaim
 	)
 
-	l.Session, l.Owner, l.Token, l.EndedAt = "rps-1", "builder-1", 3, end
+	l.Session, l.Owner, l.Token, l.EndedAt, l.EndedPhase = "rps-1", "builder-1", 3, end, true
 	j.ID, j.Phases = "job-1", make([]job.Phase, 1)
 	j.Phases[0].Kind, j.Phases[0].Operation, j.Phases[0].ProxyLogs = job.PhasePlan, "op-1", []job.ProxyLog{l}
 	c.Job, c.Claim.Operation, c.Claim.Owner, c.Claim.Token = "job-1", "op-1", "builder-1", 3
@@ -54,10 +54,21 @@ func TestLateProxyKeyLimits(t *testing.T) {
 		"the log is open": {
 			func(j *job.Job, _ *job.PhaseClaim) { j.Phases[0].ProxyLogs[0].EndedAt = time.Time{} }, end, job.ErrClaimLost,
 		},
-		"a later claim has a log": {
+		"another claim ended the phase": {
+			func(j *job.Job, _ *job.PhaseClaim) { j.Phases[0].ProxyLogs[0].EndedPhase = false }, end, job.ErrClaimLost,
+		},
+		"an earlier plan had a higher token": {
 			func(j *job.Job, _ *job.PhaseClaim) {
 				l := j.Phases[0].ProxyLogs[0]
-				l.Token = 4
+				l.Token, l.EndedPhase = 5, false
+				j.Phases[0].ProxyLogs = []job.ProxyLog{l, j.Phases[0].ProxyLogs[0]}
+			},
+			end, nil,
+		},
+		"an earlier plan had the same token": {
+			func(j *job.Job, _ *job.PhaseClaim) {
+				l := j.Phases[0].ProxyLogs[0]
+				l.EndedPhase = false
 				j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, l)
 			},
 			end, job.ErrClaimLost,

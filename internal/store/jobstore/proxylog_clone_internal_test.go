@@ -28,7 +28,7 @@ func TestCloneJobCopiesTheProxyLogs(t *testing.T) {
 	cur.Phases[0].ProxyLogs = []job.ProxyLog{l}
 
 	next := cloneJob(&cur)
-	if job.EndProxyLogs(&next, 0, time.Unix(1700000000, 0)) == nil {
+	if job.EndProxyLogs(&next, 0, nil, time.Unix(1700000000, 0)) == nil {
 		t.Fatal("EndProxyLogs ended no log")
 	}
 
@@ -78,7 +78,7 @@ func TestEndProxyLogsRefusesAnEntryThatIsNotValid(t *testing.T) {
 
 		tx := &auditTx{Tx: nil, entries: 0}
 
-		err := endProxyLogs(t.Context(), tx, &cur, &next, time.Unix(1700000000, 0))
+		err := endProxyLogs(t.Context(), tx, &cur, &next, nil, time.Unix(1700000000, 0))
 		if !errors.Is(err, want) || errors.Is(err, job.ErrInvalid) || (want == nil) != (tx.entries == 1) {
 			t.Errorf("operation %q: endProxyLogs = %v with %d entries, want %v", operation, err, tx.entries, want)
 		}

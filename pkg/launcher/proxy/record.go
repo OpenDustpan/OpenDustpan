@@ -26,9 +26,13 @@ var (
 	ErrRecordsFull = errors.New("the records are full")
 	// ErrRecordsRefused is the final error of a sink that takes no more records.
 	ErrRecordsRefused = errors.New("the records are refused")
-	// ErrRecordsEnded is the final error of a sink whose phase ended. A phase that
-	// ends well gives it too: the connection that carried the end closes later.
+	// ErrRecordsEnded is the final error of a sink whose phase ended, and that takes no
+	// late record any more.
 	ErrRecordsEnded = errors.New("the phase of the records ended")
+	// ErrRecordsLate is the error of a sink for a batch with a request that started after
+	// the end of the phase. The job proxy then sends the records before that request in a
+	// smaller batch.
+	ErrRecordsLate = errors.New("a request started after the end of the phase")
 	// ErrClosed is the error for a request after Close.
 	ErrClosed = errors.New("the job proxy is closed")
 )
@@ -313,16 +317,15 @@ func (q *recordQueue) add(r queued) {
 	q.bytes += r.size
 }
 
-// drop gives back the slot of a record that the sink never takes. It is a loss,
-// but for two kinds of record. A connection to the server is a call of the
-// launcher, or a connection that reaches no host of the rules. An end after the end of the phase has its start on the
-// server, and the
-// server shows that request with no end. The caller holds the lock.
+// drop gives back the slot of a record that the sink never takes. It is a loss, also for
+// a connection to the server. Only an end after the end of the phase is none: its start
+// is on the server, and the server shows that request with no end. The caller holds the
+// lock.
 func (q *recordQueue) drop(r *queued) {
 	q.used--
 
 	late := r.rec.Part == proxyrecord.PartEnd && errors.Is(q.final, ErrRecordsEnded)
-	if r.to != toServer && !late {
+	if !late {
 		q.lost++
 	}
 }
@@ -400,6 +403,13 @@ func (q *recordQueue) write() (bool, error) {
 		q.waiting = slices.Delete(q.waiting, 0, q.held)
 		q.used -= q.held
 		q.held = 0
+	case errors.Is(err, ErrRecordsLate) && q.held > 1:
+		// The sink took nothing of the batch. A half has the earlier requests, so a
+		// few tries find the last record that the sink takes.
+		q.held /= 2
+	case errors.Is(err, ErrRecordsLate):
+		// The records after this one are newer, so they are lost too.
+		q.end(ErrRecordsRefused)
 	case errors.Is(err, ErrRecordsRefused), errors.Is(err, ErrRecordsEnded):
 		q.end(err)
 	default:

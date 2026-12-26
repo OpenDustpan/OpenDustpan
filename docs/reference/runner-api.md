@@ -811,6 +811,17 @@ of the job. A request has one `start` and one `end`, or one `refused`. If the jo
 and the same records, the server stores it once. The proxy log of one session has
 at most 50,000 batches and 256 MiB.
 
+After the last batch, the job proxy sends the body
+`{"records": [], "last": {"missing": 0}}` with the next number. `missing` is the
+number of records that it could not send. The server then takes no other batch of
+the session.
+
+The server takes the records and this end mark for at most 30 seconds after the
+end of the phase, and only from the proxy session of the claim that ended the
+phase. After that, the answer is 409 `claim-lost`. A batch with a request that
+started after the end of the phase gets 400 `request-after-end`. Send the records
+before that request again in a smaller batch with the same number.
+
 The server refuses a whole batch and stores none of its records. For each refused
 batch, it writes an audit entry with the action `runner.proxy-records.refused` in
 the namespace of the pool. The entry names the reason, the claim and the job, and

@@ -18,16 +18,20 @@ const (
 )
 
 // proxyRecordsCompleteness returns the completeness of the records of the phase p at the
-// time now, or nil for a phase with no job proxy. The worst log of the phase decides.
-func proxyRecordsCompleteness(p *job.Phase, now time.Time) *recordsCompleteness {
+// time now, or nil for a phase with no job proxy. p is a phase of j. The worst log of the
+// phase decides. The records are never complete while the phase can run on: a later claim
+// can open another log.
+func proxyRecordsCompleteness(j *job.Job, p *job.Phase, now time.Time) *recordsCompleteness {
 	if len(p.ProxyLogs) == 0 {
 		return nil
 	}
 
 	var (
-		missing          int64
-		pending, unknown bool
+		missing int64
+		unknown bool
 	)
+
+	pending := !j.State.Terminal() && p.FinishedAt.IsZero()
 
 	for i := range p.ProxyLogs {
 		l := &p.ProxyLogs[i]

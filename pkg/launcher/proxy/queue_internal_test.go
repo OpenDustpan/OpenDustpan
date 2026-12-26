@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,8 @@ type queueSink struct {
 	mu      sync.Mutex
 	err     error
 	batches [][]int64
+	// lateID is the first request that started after the end of the phase, or 0.
+	lateID int64
 	// ends are the numbers that End got, and endErrs its next answers.
 	ends    []int64
 	endErrs []error
@@ -59,6 +62,10 @@ func (s *queueSink) Write(recs []Record) error {
 
 	s.batches = append(s.batches, ids)
 
+	if n := len(ids); s.lateID > 0 && n > 0 && ids[n-1] >= s.lateID {
+		return ErrRecordsLate
+	}
+
 	return s.err
 }
 
@@ -87,7 +94,7 @@ type queueEnv struct {
 func newQueueEnv(t *testing.T, size int, err error) *queueEnv {
 	t.Helper()
 
-	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, ends: nil, endErrs: nil}
+	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil, lateID: 0, ends: nil, endErrs: nil}
 
 	return &queueEnv{
 		t: t, sink: sink, last: 0,
@@ -297,11 +304,12 @@ func TestQueueFinalErrorLoss(t *testing.T) {
 	}{
 		"refused, a refusal":         {ErrRecordsRefused, proxyrecord.PartRefused, toHost, true},
 		"refused, an end":            {ErrRecordsRefused, proxyrecord.PartEnd, toHost, true},
-		"refused, the server":        {ErrRecordsRefused, proxyrecord.PartEnd, toServer, false},
+		"refused, the server":        {ErrRecordsRefused, proxyrecord.PartStart, toServer, true},
+		"late, a start":              {ErrRecordsLate, proxyrecord.PartStart, toServer, true},
 		"ended, a start":             {ErrRecordsEnded, proxyrecord.PartStart, toHost, true},
 		"ended, a refusal":           {ErrRecordsEnded, proxyrecord.PartRefused, toHost, true},
 		"ended, an end":              {ErrRecordsEnded, proxyrecord.PartEnd, toHost, false},
-		"ended, start to the server": {ErrRecordsEnded, proxyrecord.PartStart, toServer, false},
+		"ended, start to the server": {ErrRecordsEnded, proxyrecord.PartStart, toServer, true},
 	} {
 		// The record waits when the error comes, or comes after it.
 		for _, before := range []error{nil, tt.err} {
@@ -343,6 +351,57 @@ func closeAfterFinal(t *testing.T, r queued, final, before error) error {
 	}
 
 	return e.q.close()
+}
+
+// TestQueueLateRequest checks that one request after the end of the phase loses only the
+// records from that request on.
+//
+// Guards under test: the smaller batch, and the final error for a batch of one record.
+func TestQueueLateRequest(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		lateID  int64
+		batches [][]int64
+		missing int64
+	}{
+		"the last request":  {4, [][]int64{{1, 2, 3, 4}, {1, 2}, {3, 4}, {3}, {4}}, 1},
+		"the first request": {1, [][]int64{{1, 2, 3, 4}, {1, 2}, {1}}, 4},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			e := newQueueEnv(t, 10, nil)
+			e.sink.mu.Lock()
+			e.sink.lateID = tt.lateID
+			e.sink.mu.Unlock()
+
+			for range 4 {
+				if err := e.q.reserve(1); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			e.q.mu.Lock()
+
+			for id := range int64(4) {
+				var r Record
+
+				r.ID = id + 1
+				e.q.add(queued{rec: r, to: toHost, size: 0})
+			}
+
+			e.q.mu.Unlock()
+
+			if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+				t.Errorf("%s: close = %v, want %v", name, err, ErrRecordsLost)
+			}
+
+			e.want(name, tt.batches...)
+
+			if want := []int64{tt.missing}; !slices.Equal(e.sink.ends, want) {
+				t.Errorf("%s: end marks = %v, want %v", name, e.sink.ends, want)
+			}
+		})
+	}
 }
 
 // TestQueueStops checks that a full buffer, a final error and a closed queue each stop
@@ -586,6 +645,50 @@ func TestNoteKeepsTheLimit(t *testing.T) {
 			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
 		}
 	})
+}
+
+// TestARequestWithNoRecordIsMissed checks that a request that the job proxy refuses for a
+// full buffer counts as missing, and that nothing counts after the end of the phase.
+//
+// Guards under test: miss in begin and in note.
+func TestARequestWithNoRecordIsMissed(t *testing.T) {
+	t.Parallel()
+
+	for name, call := range map[string]func(p *Proxy) bool{
+		"begin": func(p *Proxy) bool { return p.begin(httptest.NewRecorder()) },
+		"note": func(p *Proxy) bool {
+			p.note(new(Record))
+
+			return false
+		},
+	} {
+		for _, final := range []error{nil, ErrRecordsEnded} {
+			synctest.Test(t, func(t *testing.T) {
+				e := newQueueEnv(t, 0, nil)
+
+				want := 1
+				if final != nil {
+					want = 0
+
+					e.q.mu.Lock()
+					e.q.end(final)
+					e.q.mu.Unlock()
+				}
+
+				if call(recordProxy(e.q)) {
+					t.Errorf("%s: a request passed with no free slot", name)
+				}
+
+				if e.q.missed != want {
+					t.Errorf("%s with the final error %v: %d missed, want %d", name, final, e.q.missed, want)
+				}
+
+				if err := e.q.close(); err != nil {
+					t.Errorf("%s: close = %v", name, err)
+				}
+			})
+		}
+	}
 }
 
 // TestStartAndNoteCleanTheRecord checks that a value that a record must not have does

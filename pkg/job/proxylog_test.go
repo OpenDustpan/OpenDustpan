@@ -31,17 +31,17 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 	var j job.Job
 	j.Phases = []job.Phase{phase}
 
-	if e := job.EndProxyLogs(&j, 0, at); e == nil {
+	if e := job.EndProxyLogs(&j, 0, nil, at); e == nil {
 		t.Fatal("no entry at the end of the phase")
 	}
 
-	if e := job.EndProxyLogs(&j, 0, at.Add(time.Hour)); e != nil {
+	if e := job.EndProxyLogs(&j, 0, nil, at.Add(time.Hour)); e != nil {
 		t.Fatalf("a second end gives the entry %+v, want none", e)
 	}
 
 	j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, second)
 
-	e := job.EndProxyLogs(&j, 0, at.Add(time.Hour))
+	e := job.EndProxyLogs(&j, 0, nil, at.Add(time.Hour))
 	if e == nil {
 		t.Fatal("no entry for the log that did not end")
 	}
@@ -57,7 +57,7 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 	}
 
 	for _, phase := range []int{-1, 1} {
-		if e = job.EndProxyLogs(&j, phase, at); e != nil {
+		if e = job.EndProxyLogs(&j, phase, nil, at); e != nil {
 			t.Errorf("the phase %d gives an entry, want none", phase)
 		}
 	}

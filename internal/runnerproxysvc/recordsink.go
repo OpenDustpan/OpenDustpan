@@ -98,6 +98,8 @@ func (s *SessionSender) send(ctx context.Context, seq int, req protocol.ProxyRec
 	code := refusalCode(err)
 
 	switch {
+	case code == protocol.ErrorRequestAfterEnd:
+		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsLate, seq, err)
 	case code == protocol.ErrorClaimLost:
 		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsEnded, seq, err)
 	case slices.Contains(finalCodes(), code):

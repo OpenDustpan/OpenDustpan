@@ -38,8 +38,9 @@ const (
 	// one run lists. The result sets Truncated when the run deleted more.
 	MaxSweptKeys = 1000
 	// ArtifactSweepWindow is how long after its last change of state an ended
-	// job is still swept. Only a job that runs writes artifact blobs, so the
-	// last blob of an ended job is older than the grace period after
+	// job is still swept. Only a job that runs writes artifact blobs, but for
+	// the last proxy records, which can come LateProxyRecords after the end. So the
+	// last blob of an ended job is older than the grace period soon after
 	// blob.UnnamedGracePeriod. The window gives each ended job about 24 runs.
 	ArtifactSweepWindow = 24*time.Hour + blob.UnnamedGracePeriod
 )

@@ -39,11 +39,14 @@ func TestProxyRecordsCompleteness(t *testing.T) {
 		"the first claim misses 12":            {[]job.ProxyLog{log(1, end, some), log(2, end, none)}, end, recordsNotComplete, 12},
 		"the first misses 12, the second runs": {[]job.ProxyLog{log(1, end, some), log(2, end, nil)}, end, recordsNotComplete, -1},
 	} {
-		var p job.Phase
+		var (
+			j job.Job
+			p job.Phase
+		)
 
-		p.ProxyLogs = tt.logs
+		j.State, p.FinishedAt, p.ProxyLogs = job.StateRunning, end, tt.logs
 
-		got := proxyRecordsCompleteness(&p, tt.now)
+		got := proxyRecordsCompleteness(&j, &p, tt.now)
 		if got == nil {
 			got = &recordsCompleteness{State: "", Missing: nil}
 		}
@@ -55,6 +58,44 @@ func TestProxyRecordsCompleteness(t *testing.T) {
 
 		if got.State != tt.state || missing != tt.missing {
 			t.Errorf("%s: %s with %d missing, want %s with %d", name, got.State, missing, tt.state, tt.missing)
+		}
+	}
+}
+
+// TestCompletenessWaitsForTheEnd checks that a mark of a claim says nothing about a phase
+// that runs on: another claim can take the phase over.
+//
+// Guard under test: the state of the job and the end of the phase in
+// proxyRecordsCompleteness.
+func TestCompletenessWaitsForTheEnd(t *testing.T) {
+	t.Parallel()
+
+	end := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	for name, tt := range map[string]struct {
+		job      job.State
+		finished time.Time
+		missing  int64
+		state    string
+		number   bool
+	}{
+		"the phase runs":                  {job.StateRunning, time.Time{}, 0, recordsPending, false},
+		"the phase runs, 12 are missing":  {job.StateRunning, time.Time{}, 12, recordsNotComplete, false},
+		"the phase ended, the job runs":   {job.StateRunning, end, 0, recordsComplete, true},
+		"the job ended with no phase end": {job.StateFailed, time.Time{}, 12, recordsNotComplete, true},
+	} {
+		var (
+			j job.Job
+			p job.Phase
+			l job.ProxyLog
+		)
+
+		l.Token, l.Mark = 1, &job.ProxyLogMark{Batches: 1, Missing: tt.missing}
+		j.State, p.FinishedAt, p.ProxyLogs = tt.job, tt.finished, []job.ProxyLog{l}
+
+		got := proxyRecordsCompleteness(&j, &p, end)
+		if got == nil || got.State != tt.state || (got.Missing != nil) != tt.number {
+			t.Errorf("%s: %+v, want %s with a number %t", name, got, tt.state, tt.number)
 		}
 	}
 }

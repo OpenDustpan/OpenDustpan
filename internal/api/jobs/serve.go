@@ -423,15 +423,10 @@ func (h *Handler) jobResponse(j *job.Job, freshRequired bool) jobResponse {
 	out := toJobResponse(j, h.approvers, freshRequired)
 
 	for i := range out.Phases {
-		out.Phases[i].ProxyRecords = h.completenessOf(&j.Phases[i])
+		out.Phases[i].ProxyRecords = proxyRecordsCompleteness(j, &j.Phases[i], h.clock())
 	}
 
 	return out
-}
-
-// completenessOf returns the completeness of the connection records of p, or nil.
-func (h *Handler) completenessOf(p *job.Phase) *recordsCompleteness {
-	return proxyRecordsCompleteness(p, h.clock())
 }
 
 // unitOf maps a unit to its wire shape.

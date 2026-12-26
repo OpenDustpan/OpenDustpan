@@ -215,6 +215,7 @@ type Error struct {
 // The codes of Error, and the HTTP status of each.
 const (
 	ErrorInvalid            = "invalid"             // 400
+	ErrorRequestAfterEnd    = "request-after-end"   // 400: send the records before that request in a smaller batch
 	ErrorBadProof           = "bad-proof"           // 401
 	ErrorKeyExpired         = "key-expired"         // 401: join again
 	ErrorRetired            = "retired"             // 403

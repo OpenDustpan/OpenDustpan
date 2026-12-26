@@ -8,11 +8,14 @@ A batch of records needs a live claim at three places: the lookup of the proxy s
 2. **The log keeps the mark.** `job.ProxyLog.Mark` holds the number of the batches and the missing count. After that, the same mark again gets the same answer, another mark is a conflict, and each new batch is refused.
 3. **A narrow lookup.** The port method `LateProxySession` returns a proxy session whose claim ended. Only the records route calls it, and only after the normal lookup answered `claim-lost`. A launcher session is not found there.
 4. **The store decides the time.** It compares the clock of the database with `EndedAt` of the log in the same transaction. The limit is one constant, `job.LateProxyRecords`, 30 seconds.
-5. **Complete is a fact that the proxy reports.** The records are complete only when each job proxy of the phase sent its mark and named no missing record. Without a mark they are not complete, and the count is not known. While the last job proxy can still send its mark, the answer is `pending`.
+5. **Complete is a fact that the proxy reports.** The records are complete only when each job proxy of the phase sent its mark and named no missing record. Without a mark they are not complete, and the count is not known. While the phase runs, or while the last job proxy can still send its mark, the answer is `pending`: another claim can take the phase over after a mark.
+6. **The log names the claim that ended the phase.** `job.ProxyLog.EndedPhase` is set in the transaction that ends the phase. Only that log takes late records. So a claim that another claim replaced gets `claim-lost`, also when the later claim opened no log.
+7. **One late request does not lose a batch.** The server stores nothing of a batch with a request after the end. The job proxy then sends the first half of the records with the same number, and so on. Only the records from that request on are lost, and the mark counts them.
+8. **One claim has one log.** After its mark, a claim opens no other log.
 
 ## Contract
 
-`POST /runner/v1/proxy/session/records/{seq}` gets the optional field `last: {"missing": 0}`, with an empty list of records. The answers do not change: 204, 400 `invalid`, 409 `claim-lost`, 409 `conflict`.
+`POST /runner/v1/proxy/session/records/{seq}` gets the optional field `last: {"missing": 0}`, with an empty list of records. The answers 204, 400 `invalid`, 409 `claim-lost` and 409 `conflict` do not change. A late batch with a request that started after the end of the phase gets the new answer 400 `request-after-end`.
 
 `GET .../jobs/{job_id}/proxy-records` gets the object `completeness: {"state": "complete" | "not-complete" | "pending", "missing": <number or null>}`. The job shows the same object as `proxyRecords` in each phase with a job proxy.
 
