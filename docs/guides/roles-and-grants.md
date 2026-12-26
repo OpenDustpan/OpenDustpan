@@ -186,7 +186,9 @@ sign-in.
 
 ## Give a sensitive role to a group
 
-A group is protected when it holds a sensitive action on the installation. See
+A group is protected when it holds a sensitive action on the installation. A
+data role there protects the group too, for example `writer`. The roles `viewer`
+and `auditor` do not. See
 [Groups](principals-and-groups.md#groups) for the exact rule. A grant on the
 installation or on a service principal can make a group protected. The identity
 provider can then hand out the new rights, so the server asks you to decide the

@@ -159,6 +159,16 @@ func TestProtectingGrantNeedsATrustDecision(t *testing.T) {
 			},
 		},
 		{
+			// A data role on the installation protects its group too, except a
+			// role with only the data actions of viewer and auditor.
+			name: "a data role on the installation", role: access.RoleWriter, obj: identity.ServerObject(),
+			want: access.ErrNoTrustDecision,
+			setup: func(t *testing.T, f *fixture, g access.Subject) {
+				t.Helper()
+				f.providerMember(t, g, principal.MembershipStateActive)
+			},
+		},
+		{
 			name: "a suspended member of the identity provider", role: operator, obj: identity.ServerObject(),
 			want: access.ErrNoTrustDecision,
 			setup: func(t *testing.T, f *fixture, g access.Subject) {
