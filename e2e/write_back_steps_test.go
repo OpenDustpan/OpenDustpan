@@ -293,6 +293,11 @@ func (s *writeBackScenario) editThroughReview(t *testing.T) {
 	files := s.files(t, "main")
 	id := s.edit(t, "large")
 	number := s.opened(t, id)
+	edited, err := s.host.fake.Events().Head(writeBackRepo, "dustpan/"+id)
+	if err != nil || edited.Parent != before.ID {
+		t.Fatalf("the parent of the commit = %s, %v; want %s: one commit for the job", edited.Parent, err, before.ID)
+	}
+
 	s.onlyTheValueChanges(t, "dustpan/"+id, files, "small", "large")
 
 	if head, headErr := s.host.fake.Events().Head(writeBackRepo, "main"); headErr != nil || head.ID != before.ID {
