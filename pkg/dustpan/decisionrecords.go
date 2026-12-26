@@ -33,6 +33,11 @@ func newDecisionRecordsHandler(svc services, cfg *settings, onFailure func()) (h
 		return nil, false, err
 	}
 
+	idem, err := idempotencyMiddleware(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+
 	handler, err := decisionrecordapi.NewHandler(decisionrecordapi.Config{
 		AddressGate:    routeAddressGate(cfg),
 		Namespaces:     svc.namespaces,
@@ -44,6 +49,7 @@ func newDecisionRecordsHandler(svc services, cfg *settings, onFailure func()) (h
 		OnAuditFailure: onFailure,
 		DenialLimiter:  cfg.denialLimiter,
 		Sessions:       cfg.sessionCookies,
+		Idempotency:    idem,
 		Logger:         cfg.logger,
 	})
 	if err != nil {

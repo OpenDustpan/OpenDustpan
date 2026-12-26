@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -39,6 +40,8 @@ func RunBreakGlassStore(t *testing.T, newHarness Factory) {
 		{"a bad record of the use rolls the use back", bgBadUseRecord},
 		{"a bad entry of the issue stores no pass", bgBadIssueEntry},
 		{"a stale fence stores and uses nothing", bgStaleFence},
+		{"an issue stores the answer of its request", bgIssueCompletion},
+		{"an issue whose key another request took stores no pass", bgIssueLostKey},
 		{"a pass for final or unanswered gates stays one", bgFinalGates},
 		{"a used pass ID is ErrConflict", bgUsedID},
 		{"a pass that no constructor made is refused", bgZeroPass},
@@ -562,6 +565,49 @@ func bgBadIssueEntry(t *testing.T, e *bgEnv) {
 	}
 
 	if _, err := e.use("acme", p.ID(), p.Key(), bgT0()); !errors.Is(err, gate.ErrNotFound) {
+		t.Errorf("use of a pass whose issue failed = %v, want ErrNotFound", err)
+	}
+
+	if got := e.steps(); len(got) != 0 {
+		t.Errorf("entries = %q, want none", got)
+	}
+}
+
+// issuedText names the pass and the unit of an issue.
+func issuedText(result any) (string, bool) {
+	pass, ok := result.(gate.BreakGlassPass)
+
+	return pass.ID() + " for " + pass.UnitName(), ok
+}
+
+// bgIssueCompletion checks that the issue stores the answer of a keyed request in
+// its transaction, with the pass and the name of the unit.
+func bgIssueCompletion(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	p, entry := e.pass(), bgEntry("acme")
+	k := begin(t, e.h, "issue", issuedText)
+
+	if err := e.passes.IssueBreakGlassPass(k.ctx(t), p, e.acme, entry); err != nil {
+		t.Fatalf("IssueBreakGlassPass = %v", err)
+	}
+
+	k.wantReplay(t, e.h, p.ID()+" for "+entry.Object)
+}
+
+// bgIssueLostKey checks that no pass stays when a retry took the key of the
+// request before its write.
+func bgIssueLostKey(t *testing.T, e *bgEnv) {
+	t.Helper()
+
+	p := e.pass()
+	k := begin(t, e.h, "lost-issue", issuedText)
+	start(t, e.h, k.ref, completionTime().Add(idempotency.PendingTTL+time.Second))
+
+	err := e.passes.IssueBreakGlassPass(k.ctx(t), p, e.acme, bgEntry("acme"))
+	wantErr(t, "IssueBreakGlassPass(lost record)", err, idempotency.ErrLost)
+
+	if _, err = e.use("acme", p.ID(), p.Key(), bgT0()); !errors.Is(err, gate.ErrNotFound) {
 		t.Errorf("use of a pass whose issue failed = %v, want ErrNotFound", err)
 	}
 
