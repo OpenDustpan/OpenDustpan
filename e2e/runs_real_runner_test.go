@@ -244,6 +244,7 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 	ctx := t.Context()
 	parts.pool = realRunSetup(t, env)
 	runs.prepare(t, env)
+	workspace := jobWorkspace(t, jobsUnit, readInventoryUnits(ctx, t, env, e2e.Namespace))
 
 	held := newHeldFile(t, runs.held(t))
 	parts.code = realRunCode(t, runs, held.server.URL)
@@ -267,19 +268,26 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 		continue // The launcher and the tool write other lines first.
 	}
 
-	if doc := realRunRead(t, env, jobID); doc.State != "running" {
-		t.Fatalf("state while the log streams = %q, want running", doc.State)
-	}
-
+	realRunClaim(t, env, jobID, first.ID(), 1)
+	since := checkJobInventory(ctx, t, env, workspace, "running")
 	first.Kill()
 	// The dead runner leaves no tool behind: the connection of the tool ends while
 	// the server of the test still holds the file.
 	held.waitForHangup(t)
-	held.release()
 
 	second := start("host-2", nil)
 
+	// Hold the file until the server records the first step of the second claim.
+	// A second HTTP request alone could be a retry from the first claim.
+	realRunWaitSecondStep(t, env, jobID, runs.step)
+	realRunClaim(t, env, jobID, second.ID(), 2)
+	if checkJobInventory(ctx, t, env, workspace, "running") != since {
+		t.Fatal("runner takeover changed the start time of running")
+	}
+	held.release()
+
 	realRunWait(t, env, jobID)
+	checkJobInventory(ctx, t, env, workspace, "")
 
 	if err := second.Stop(); err != nil {
 		t.Fatalf("the second runner ended with %v", err)
@@ -293,6 +301,17 @@ func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRu
 
 	if log := realRunLog(t, env, jobID); !strings.Contains(log, runs.planned) {
 		t.Fatalf("the log of the plan phase does not hold %q:\n%s", runs.planned, log)
+	}
+}
+
+func realRunClaim(t *testing.T, env *e2e.Env, id, runner string, claims int) {
+	t.Helper()
+
+	doc := realRunRead(t, env, id)
+	if doc.State != "running" || len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" ||
+		doc.Phases[0].Claims != claims || doc.Phases[0].Executor != runner {
+		t.Fatalf("want running plan claim %d on runner %s, got %s with phases %+v",
+			claims, runner, doc.State, doc.Phases)
 	}
 }
 
@@ -487,7 +506,25 @@ func realRunRead(t *testing.T, env *e2e.Env, id string) realRunDoc {
 func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
-	const want = "succeeded"
+	realRunWaitFor(t, env, id, "a job that succeeded", func(doc *realRunDoc) bool {
+		return doc.State == "succeeded"
+	})
+}
+
+// realRunWaitSecondStep waits until the job id runs and its plan phase began the
+// step with the name step a second time. It fails at once on a final state.
+func realRunWaitSecondStep(t *testing.T, env *e2e.Env, id, step string) {
+	t.Helper()
+
+	realRunWaitFor(t, env, id, "a second "+step+" step", func(doc *realRunDoc) bool {
+		return doc.State == "running" && len(doc.Phases) == 1 && len(realRunFirstSteps(&doc.Phases[0], step)) == 2
+	})
+}
+
+// realRunWaitFor reads the job id until reached allows it. The text want names
+// that condition in a failure.
+func realRunWaitFor(t *testing.T, env *e2e.Env, id, want string, reached func(*realRunDoc) bool) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunLimit)
 	defer cancel()
@@ -496,19 +533,19 @@ func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	defer tick.Stop()
 
 	for {
-		state := realRunRead(t, env, id).State
-		if state == want {
+		doc := realRunRead(t, env, id)
+		if reached(&doc) {
 			return
 		}
 
-		if realRunEnded(state) {
-			t.Fatalf("the job ended %s, want %s:\n%s", state, want, realRunLog(t, env, id))
+		if realRunEnded(doc.State) {
+			t.Fatalf("the job ended %s, want %s:\n%s", doc.State, want, realRunLog(t, env, id))
 		}
 
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatalf("the job is %s after %v, want %s", state, realRunLimit, want)
+			t.Fatalf("the job is %s after %v, want %s", doc.State, realRunLimit, want)
 		}
 	}
 }
