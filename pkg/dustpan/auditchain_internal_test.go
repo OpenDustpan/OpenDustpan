@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
@@ -44,7 +46,7 @@ func (stepFreshness) RequireFresh(context.Context, string) error { return errNoS
 func newTestAuditChain(t *testing.T, setting audit.ChainSetting) *auditChain {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -66,7 +68,7 @@ func newTestAuditChain(t *testing.T, setting audit.ChainSetting) *auditChain {
 
 	chain.migrationsRunning.Store(true)
 
-	err = st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	err = audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -419,7 +421,7 @@ func TestApproveWithNothingToApprove(t *testing.T) {
 	}
 
 	rec.Pending = false
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -444,7 +446,7 @@ type failOnceApproval struct {
 }
 
 func (f *failOnceApproval) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if f.fail {
 		f.fail = false
@@ -452,7 +454,7 @@ func (f *failOnceApproval) ApproveChainChange(
 		return durable.Operation{}, f.err
 	}
 
-	return f.real.ApproveChainChange(ctx, e, fixed, retryKey)
+	return f.real.ApproveChainChange(ctx, e, started, fixed, retryKey)
 }
 
 // approvalEntriesOf answers the approval entries of chain in the server
@@ -523,7 +525,7 @@ type holdingApproval struct {
 }
 
 func (h *holdingApproval) ApproveChainChange(
-	ctx context.Context, e audit.Entry, fixed durable.StartRequest, retryKey string,
+	ctx context.Context, e audit.Entry, started audit.ChainChange, fixed durable.StartRequest, retryKey string,
 ) (durable.Operation, error) {
 	if h.calls.Add(1) == 1 {
 		close(h.inside)
@@ -532,7 +534,7 @@ func (h *holdingApproval) ApproveChainChange(
 		close(h.second)
 	}
 
-	return h.real.ApproveChainChange(ctx, e, fixed, retryKey)
+	return h.real.ApproveChainChange(ctx, e, started, fixed, retryKey)
 }
 
 // approveParkedOnLock reports whether a goroutine that runs Approve waits
@@ -630,7 +632,7 @@ func newConcurrentApprovalChain(t *testing.T, st *sqlite.Store) *auditChain {
 func saveConcurrentWaitingChange(t *testing.T, st *sqlite.Store) {
 	t.Helper()
 
-	saveErr := st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	saveErr := audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -686,7 +688,7 @@ func runConcurrentApprovals(t *testing.T, chains []*auditChain) approvalCounts {
 func TestConcurrentApprovalsLeaveOneEntry(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -724,7 +726,7 @@ func TestConcurrentApprovalsLeaveOneEntry(t *testing.T) {
 func TestConcurrentApprovalsOnOneStore(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -756,7 +758,7 @@ func TestConcurrentApprovalsOnOneStore(t *testing.T) {
 
 	createPrincipalOfKind(t, first, "alice", principal.KindPerson)
 
-	saveErr := st.SaveChainRecord(t.Context(), audit.ChainRecord{
+	saveErr := audittest.StoreRecord(t.Context(), st, audit.ChainRecord{
 		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: true,
 		EnteredMaintenance: false, MigratingAt: time.Time{}, LogReplaced: false,
 	})
@@ -856,12 +858,12 @@ func migrationChange(t *testing.T, chain *auditChain) audit.ChainChange {
 		t.Fatalf("migration operations = %d, want 1", len(ops))
 	}
 
-	change, err := decodeMigrationChange(ops[0])
+	approved, err := decodeMigration(ops[0])
 	if err != nil {
 		t.Fatalf("decode migration change: %v", err)
 	}
 
-	return change
+	return approved.Change
 }
 
 // newTestCheckpointSigner returns a signer whose seed repeats 7.
@@ -1041,7 +1043,7 @@ func TestCheckWritesNoCheckpointWhileAChangeWaits(t *testing.T) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1093,7 +1095,7 @@ func TestCheckWritesNoCheckpointWhileRestoreRuns(t *testing.T) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1157,7 +1159,7 @@ func TestCheckWritesNoCheckpointWhenRestoreCheckFails(t *testing.T) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1285,7 +1287,7 @@ func newFailingTestChain(t *testing.T, fc failCase) *auditChain {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 
@@ -1330,7 +1332,7 @@ func TestRestoredLogCheckCountsAFailedCallAsNotChecked(t *testing.T) {
 func TestChainRunnerClaimsBeatAndUseTheLease(t *testing.T) {
 	t.Parallel()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

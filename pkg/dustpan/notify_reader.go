@@ -53,6 +53,9 @@ const (
 	reasonAddress           = "an IP allowlist refuses the check, because the server has no client address"
 	reasonUnitScope         = "the unit of the notification is not in its namespace"
 	reasonUnitNoID          = "the notification has no ID of its unit"
+	reasonLockObject        = "the notification of a lock names no object"
+	reasonCollectionScope   = "the collection of the notification is not in its namespace"
+	reasonCollectionNoID    = "the notification has no ID of its collection"
 	reasonJobNoUnit         = "the notification of a job names no unit"
 	reasonAuthorizer        = "the authorizer cannot decide"
 )
@@ -108,8 +111,9 @@ func newNotifyReader(
 // An unknown or a disabled principal gives false and no error. A namespace
 // scope is read by its name before any authorizer call, and a scope whose ID
 // differs from the live ID is refused. For each action of notify.ScopeActions
-// it checks the object of the scope, and for a unit notification each action
-// of notify.UnitActions on the unit. An authorizer answer that wraps identity.ErrDenied gives
+// it checks the object of the scope, for a unit notification each action of
+// notify.UnitActions on the unit, and for a notification about a collection
+// the read action on the collection. An authorizer answer that wraps identity.ErrDenied gives
 // false and no error; any other error, and any error of the namespace getter
 // or of the denial writer, gives false and the error, so the caller sends
 // nothing. Each refusal writes one denial entry.
@@ -128,7 +132,12 @@ func (r *notifyReader) CanRead(ctx context.Context, id string, n notify.Notifica
 		return false, err
 	}
 
-	return true, nil
+	err = r.checkCollection(ctx, n, who, live.Name)
+	if errors.Is(err, errRefused) {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 // ScopeRefusal implements notify.Reader. It makes the checks of CanRead for a
@@ -305,6 +314,53 @@ func (r *notifyReader) checkUnit(
 	}
 
 	return false, nil
+}
+
+// checkCollection authorizes the read action on the collection of a notification
+// about a collection. It refuses the notification of a lock whose object is not
+// a reference. It returns nil for any other notification, and errRefused after a
+// refusal that wrote its denial entry.
+func (r *notifyReader) checkCollection(
+	ctx context.Context, n notify.Notification, who identity.Principal, ns namespace.Name,
+) error {
+	object, ok := parseObject(n.Object)
+
+	var reason string
+
+	switch {
+	case !ok && n.Type == notify.LockHeldTooLong:
+		// Defense in depth: the lock check refuses such an object too. This check
+		// stays, because nothing then says what the principal must be able to read.
+		reason = reasonLockObject
+	case !object.IsCollection():
+		return nil
+	case object.Namespace() != ns:
+		// Defense in depth: the lock check writes no notification about an object
+		// of another namespace. This check stays, because the reader decides for
+		// each stored notification.
+		reason = reasonCollectionScope
+	case n.ObjectID == "":
+		// A new collection can have the name of a deleted one, and its grants say
+		// nothing about the collection of the event. So the check uses the stable
+		// ID, as for a unit.
+		reason = reasonCollectionNoID
+	default:
+		return r.check(ctx, who, n, identity.ActionCollectionRead, object.WithCollectionID(n.ObjectID))
+	}
+
+	if err := r.deny(ctx, who, n, identity.ActionCollectionRead, reason); err != nil {
+		return err
+	}
+
+	return errRefused
+}
+
+// parseObject returns the object of the reference s, and false when s is not the
+// reference of an object, for example "notifications:acme".
+func parseObject(s string) (identity.Object, bool) {
+	object, err := identity.ParseObject(s)
+
+	return object, err == nil
 }
 
 // parseUnit returns the unit object of object, and false when object is not

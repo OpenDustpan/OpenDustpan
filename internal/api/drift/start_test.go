@@ -235,6 +235,19 @@ func TestStartCheckErrors(t *testing.T) {
 			http.StatusBadRequest,
 			"job.invalid",
 		},
+		{
+			"failed read of the unit with driver text",
+			fmt.Errorf("read the unit: %w: %w: %w: %v in namespace beta",
+				job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, errDriver.Error()),
+			http.StatusServiceUnavailable,
+			"job.check-unavailable",
+		},
+		{
+			"failed read of the gates",
+			fmt.Errorf("%w: %w", job.ErrGateEnforced, job.ErrCheckUnavailable),
+			http.StatusForbidden,
+			"job.gate-enforced",
+		},
 		{"invalid drift value", fmt.Errorf("%w: unit", drift.ErrInvalid), http.StatusBadRequest, "job.invalid"},
 		{
 			"unsupported",
