@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 )
 
 // unixListener listens on a new Unix socket. The tests of dialSocket use it, because a
@@ -142,7 +144,7 @@ func TestForwardModeCarriesOverASocketConn(t *testing.T) {
 		}
 	})
 
-	f, err := newVsockForwarder("127.0.0.1:0", "3128", newLogger(io.Discard))
+	f, err := newVsockForwarder("127.0.0.1:0", "3128", newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}

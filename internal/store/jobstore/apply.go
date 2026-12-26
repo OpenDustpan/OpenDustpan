@@ -105,24 +105,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 
 	settle(&next, to, c, cur.Version, updated)
 
-	if err := closeLate(ctx, tx, &next, c.Event); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := endOperation(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	if err := bindClaim(ctx, tx, &cur, c); err != nil {
-		return job.Job{}, err
-	}
-
-	// The key of the cleanup holds this time, so it comes before afterChange.
-	if next.State != cur.State {
-		next.StateChangedAt = rules.now
-	}
-
-	if err := afterChange(ctx, tx, &cur, &next, c.Event); err != nil {
+	if err := effects(ctx, tx, &applied{cur: &cur, next: &next, change: c}, rules.now); err != nil {
 		return job.Job{}, err
 	}
 
@@ -132,6 +115,68 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	}
 
 	return next, nil
+}
+
+// applied is a change of a job from cur to next.
+type applied struct {
+	cur, next *job.Job
+	change    *job.Change
+}
+
+// effects makes the writes that belong to the change a, besides the row of
+// the job, in the transaction tx.
+func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
+	cur, next, c := a.cur, a.next, a.change
+
+	if err := endProxyLogs(ctx, tx, cur, next, now); err != nil {
+		return err
+	}
+
+	if err := closeLate(ctx, tx, next, c.Event); err != nil {
+		return err
+	}
+
+	if err := endOperation(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
+	if err := bindClaim(ctx, tx, cur, c); err != nil {
+		return err
+	}
+
+	// closeLate can end the job, so the time comes after it. The key of the
+	// cleanup holds this time, so it comes before afterChange.
+	if next.State != cur.State {
+		next.StateChangedAt = now
+	}
+
+	return afterChange(ctx, tx, cur, next, c.Event)
+}
+
+// endProxyLogs ends the proxy logs of the phase that the change of cur to next
+// ends, and appends their audit entry in the transaction tx. A phase ends when
+// the job leaves it or when the job ends. A takeover or a release keeps the
+// phase, so its proxy logs stay open for the entry.
+func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time) error {
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	entry := job.EndProxyLogs(next, cur.Current, now)
+	if entry == nil {
+		return nil
+	}
+
+	// Defense in depth: the decode of the job refuses a stored value that an
+	// audit entry cannot hold. This check stays so that no such value reaches
+	// the audit log. It does not rely on the decode.
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&next.Phases[cur.Current]); err != nil {
+		return fmt.Errorf("%w: end the proxy logs of job %s", ErrDamaged, next.ID)
+	}
+
+	return tx.AppendAudit(ctx, []audit.Entry{*entry})
 }
 
 // updateAndNotify stores the job of t in place of its version read, and

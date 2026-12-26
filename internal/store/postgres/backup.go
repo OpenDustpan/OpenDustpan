@@ -668,6 +668,7 @@ func pgEmptiedTables() []pgCopyTable {
 			orderBy: []string{pgColNamespaceID, "trigger_id", pgColVersionID},
 		}},
 		pgBreakGlassPassTables(),
+		pgSourceSnapshotTables(),
 	)
 }
 

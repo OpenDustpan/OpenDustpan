@@ -211,7 +211,7 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	var planStep job.Step
 
 	planStep.Name, planStep.Phase = "plan-output", job.PhasePlan
-	planStep.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan"}}
+	planStep.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil}}
 	j.Spec.Steps = append(slices.Clone(j.Spec.Steps), planStep)
 
 	if later := f.later.Load(); later != nil {
@@ -224,7 +224,7 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: 0,
 	})
 
 	if op := f.operation.Load(); op != nil {
