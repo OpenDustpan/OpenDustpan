@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -19,6 +20,42 @@ import (
 // queued.
 func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 	t.Parallel()
+
+	got := approvedByService(t, gate.ResultAllow)
+	if got.State != job.StateDispatched || got.Phases[1].Operation == "" {
+		t.Fatalf("job after the approval = %s, %q, want a dispatched apply", got.State, got.Reason)
+	}
+}
+
+// TestLastApprovalNeedsThePlanDecision proves that the approval that opens the last
+// gate dispatches no apply whose plan the gates did not allow. The approval stays.
+//
+// Removal test: dispatch the apply phase with no check of its plan decision.
+func TestLastApprovalNeedsThePlanDecision(t *testing.T) {
+	t.Parallel()
+
+	for name, result := range map[string]gate.Result{"no decision": "", "a deny": gate.ResultDeny} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := approvedByService(t, result)
+			if got.State == job.StateDispatched || got.Phases[1].Operation != "" {
+				t.Fatalf("job after the approval = %s with the operation %q, want no dispatch",
+					got.State, got.Phases[1].Operation)
+			}
+
+			if n := len(got.Phases[1].Approvals); n != 1 {
+				t.Fatalf("approvals = %d, want the stored one", n)
+			}
+		})
+	}
+}
+
+// approvedByService stores an apply job that waits for one approval, approves it
+// through the job service of the server, and returns the stored job. The gates gave its
+// plan the result, or no decision when result is empty. No reconcile runs.
+func approvedByService(t *testing.T, result gate.Result) job.Job {
+	t.Helper()
 
 	env := artifactWiring(t)
 
@@ -47,6 +84,14 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 			}, StateVersion: "", CreatedAt: planned, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 		}
 		j.State, j.Phases[1].Gates = job.StateAwaitingApproval, []job.Gate{approval}
+
+		if result != "" {
+			var decided job.PlanDecision
+
+			decided.Record, decided.Result = gate.NewRecordID(), result
+			decided.Plan, decided.At = plan.Plan.Binding(), planned
+			j.Phases[1].Decision = &decided
+		}
 	})
 
 	svc, err := newJobService(env.svc, env.cfg)
@@ -63,9 +108,11 @@ func TestApprovalDispatchesWithoutTheSchedule(t *testing.T) {
 	}
 
 	got, err := env.cfg.jobStore.Get(t.Context(), j.ID)
-	if err != nil || got.State != job.StateDispatched || got.Phases[1].Operation == "" {
-		t.Fatalf("job after the approval = %s, %q, %v, want a dispatched apply", got.State, got.Reason, err)
+	if err != nil {
+		t.Fatalf("read the job: %v", err)
 	}
+
+	return got
 }
 
 var errDispatchTest = errors.New("the dispatch is broken")
