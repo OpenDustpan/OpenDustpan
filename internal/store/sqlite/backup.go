@@ -806,6 +806,12 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return err
 	}
 
+	// The last point where the end of ctx stops the swap: after the close, the
+	// swap goes on to an open database.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("swap the database: %w", err)
+	}
+
 	if err := s.closer.close(s.conn); err != nil {
 		reopenErr := s.reopenDatabase(ctx)
 
@@ -826,18 +832,7 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return errors.Join(renameErr, reopenErr)
 	}
 
-	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
-	if err != nil {
-		return err
-	}
-
-	s.conn = conn
-	s.queries = db.New(conn)
-
-	// The reopened files get a mode again, so warn again for each wide file.
-	s.warnWideFiles(ctx, wide)
-
-	return nil
+	return s.reopenDatabase(ctx)
 }
 
 // renameSwapped renames the staged file temp over the live database file.
@@ -855,10 +850,21 @@ func (s *Store) renameSwapped(ctx context.Context, temp string) error {
 	return nil
 }
 
-// reopenDatabase reopens the store on its current path after a swap failure
-// before the rename. Restore runs offline, so the destination stays usable.
-// The caller holds the store lock.
+// reopenLimit is the longest time of one open of reopenDatabase. It is longer
+// than the busy timeout, the longest wait of one statement for a lock of the
+// database.
+const reopenLimit = 30 * time.Second
+
+// reopenDatabase opens the store on its current path after the swap closed the
+// connection: the restored file after the rename, or the old file after a
+// failure before it. Without this open, each later call of the store fails
+// until a restart. So the end of ctx, for example a lost claim or a stop of the
+// server, does not stop the open. The open has its own limit. The caller holds
+// the store lock.
 func (s *Store) reopenDatabase(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reopenLimit)
+	defer cancel()
+
 	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
 	if err != nil {
 		return err

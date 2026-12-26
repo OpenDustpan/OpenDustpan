@@ -335,6 +335,11 @@ func (s *Store) workCopy(ctx context.Context, staged string) (string, error) {
 	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, vacuumTarget(work, staged)); execErr != nil {
 		removeSnapshot(work)
 
+		// The error of the swap goes to the caller without the text of the
+		// driver, so the log names the cause, for example a full disk.
+		s.logger.LogAttrs(ctx, slog.LevelError, "copy the staged file of a restore",
+			slog.String("error", execErr.Error()))
+
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
 	}
 

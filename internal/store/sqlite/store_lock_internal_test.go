@@ -151,6 +151,14 @@ func otherCalls() map[string]storeCall {
 		"SetArtifactSweepCursor": func(ctx context.Context, s *Store) error {
 			return s.SetArtifactSweepCursor(ctx, "")
 		},
+		"the check before the copy of a swap": func(ctx context.Context, s *Store) error {
+			var (
+				f    durable.StepFence
+				area backup.StagingArea
+			)
+
+			return s.checkSwapStart(ctx, f, area, "")
+		},
 		"DiscardStateVersion": func(ctx context.Context, s *Store) error {
 			return s.DiscardStateVersion(ctx, "sv-1", fence)
 		},

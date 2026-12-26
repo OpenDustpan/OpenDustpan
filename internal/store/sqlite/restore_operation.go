@@ -1169,8 +1169,8 @@ func (s *Store) copyDurableFirstPass(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if err := s.checkSwapStartLocked(ctx, f, a, path); err != nil {
-		return err
+	if startErr := s.checkSwapStartLocked(ctx, f, a, path); startErr != nil {
+		return startErr
 	}
 
 	conn, err := openStagedFirstPass(work)
