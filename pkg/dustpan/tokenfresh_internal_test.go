@@ -78,7 +78,7 @@ func TestGateFreshCheck(t *testing.T) {
 	check := gateFreshCheck(tokenFreshCheck(nil, func() time.Time { return now }, slog.New(slog.DiscardHandler)))
 
 	signedIn := func(ctx context.Context, at time.Time) context.Context {
-		return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{At: at, Provider: "test"})
+		return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "test"})
 	}
 	passed := func() error { return nil }
 	refused := func() error { return errOldPassword }
