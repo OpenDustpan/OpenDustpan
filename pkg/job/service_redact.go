@@ -246,7 +246,10 @@ func (s *service) replaceLog(ctx context.Context, j *Job, a Actor, lr *logRedact
 		Targets: nil,
 	}
 
-	_, err = s.artifacts.Redact(ctx, r, nil, s.redactEntry(j, a, lr, &next), fence)
+	entry := s.redactEntry(j, a, lr, &next)
+	entry.Channel = audit.ChannelFrom(ctx)
+
+	_, err = s.artifacts.Redact(ctx, r, nil, entry, fence)
 	if err != nil {
 		return LogRef{}, fmt.Errorf(
 			"redact log %s: %w: the new version %s exists, and the log version %s still holds the text; "+

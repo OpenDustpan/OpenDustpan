@@ -870,3 +870,29 @@ func TestInvalidReferenceFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// TestEntriesNameTheConsole proves that the entry of a change and of a refusal
+// has the channel of the context.
+func TestEntriesNameTheConsole(t *testing.T) {
+	t.Parallel()
+
+	ctx := audit.WithChannel(t.Context(), audit.ChannelConsole)
+
+	f := newFixture(t)
+	if err := f.service.Retire(ctx, f.principal, f.ref, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := newFixture(t)
+	refused.authorizer.onlyRead = true
+
+	if err := refused.service.Retire(ctx, refused.principal, refused.ref, 1); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("Retire = %v, want ErrDenied", err)
+	}
+
+	for _, entries := range [][]audit.Entry{f.store.entries, refused.audit.entries} {
+		if len(entries) != 1 || entries[0].Channel != audit.ChannelConsole {
+			t.Fatalf("entries = %+v, want one with the channel console", entries)
+		}
+	}
+}

@@ -30,9 +30,11 @@
 package denylimit
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Default bounds. The values keep one principal to one entry for each action,
@@ -94,6 +96,58 @@ type Pending struct {
 	// First is the first client of the window of an aggregate key of a network.
 	// It is empty for any other key.
 	First string
+}
+
+// anyChannel says that the channel of an entry with a count is not the source of the
+// denials: the limiter keeps no channel, and one key can count denials of a console
+// session and of an access token.
+const anyChannel = "they can come from any channel"
+
+// Reason returns the audit reason of the entry that carries only the count of p.
+// Each API that writes such an entry uses it, because the limiter is shared, and
+// one API can write the count of another one.
+func (p *Pending) Reason() string {
+	switch {
+	case p.Overflow:
+		return OverflowReason(p.Suppressed)
+	case p.Network != "":
+		return fmt.Sprintf(
+			"%d further refusals of clients of network %s were not recorded one by one; first client %s; %s",
+			p.Suppressed, plain(p.Network), plain(p.First), anyChannel,
+		)
+	default:
+		return fmt.Sprintf("%d further refusals in the last window were not recorded one by one; %s",
+			p.Suppressed, anyChannel)
+	}
+}
+
+// maxClientRunes bounds the text of a client or a network in an audit reason.
+const maxClientRunes = 100
+
+// plain returns text with only its printable characters, and at most
+// maxClientRunes of them.
+//
+// Defense in depth: the caller of AllowClient cleans the client and the network, and
+// the audit store refuses a reason with a hidden character. This step stays so that
+// a new caller cannot put the text of a request into a reason, and so that the store
+// never refuses the entry, which would lose the count.
+func plain(text string) string {
+	kept := []rune(strings.Map(func(r rune) rune {
+		if r == unicode.ReplacementChar || !unicode.IsPrint(r) {
+			return -1
+		}
+
+		return r
+	}, text))
+
+	return string(kept[:min(len(kept), maxClientRunes)])
+}
+
+// OverflowReason returns the audit reason of the entry that stands for the
+// denials of the principals that the limiter had no room to track.
+func OverflowReason(suppressed int) string {
+	return fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window; %s",
+		suppressed, anyChannel)
 }
 
 // Decision is the answer of Allow.

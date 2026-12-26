@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -154,11 +155,11 @@ type Detail struct {
 
 // Entry returns the audit entry of the request r by p on obj, with detail. It
 // is the one place that fills the facts of an OpenTofu request: the address,
-// the user agent cut on a character boundary, the declared channel and the
+// the user agent cut on a character boundary, the channel and the
 // request ID. The store assigns the sequence, the previous hash and the hash
 // on append.
 func Entry(r *http.Request, p identity.Principal, obj identity.Object, detail Detail) audit.Entry {
-	facts := requestfacts.Read(r, audit.NormalizeChannel(r.Header.Get(ChannelHeader)))
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, ChannelHeader))
 
 	return audit.Entry{
 		At:            detail.At,

@@ -339,7 +339,7 @@ func (h *Handler) pendingEntry(p *denylimit.Pending) audit.Entry {
 	return h.baseEntry(
 		refusal.Clean(p.Key.Principal, audit.MaxReasonLen), refusal.Clean(p.Key.Action, audit.MaxReasonLen),
 		refusal.Clean(p.Key.Kind, audit.MaxReasonLen),
-		fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed),
+		p.Reason(),
 	)
 }
 
@@ -347,7 +347,7 @@ func (h *Handler) pendingEntry(p *denylimit.Pending) audit.Entry {
 // limiter had no room to track.
 func (h *Handler) overflowEntry(suppressed int) audit.Entry {
 	return h.baseEntry("denial-limiter", "denials:suppressed", "denials of untracked principals",
-		fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed))
+		denylimit.OverflowReason(suppressed))
 }
 
 func (h *Handler) baseEntry(subject, action, object, reason string) audit.Entry {
