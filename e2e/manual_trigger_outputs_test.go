@@ -5,6 +5,8 @@ package e2e_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -12,17 +14,28 @@ import (
 
 func TestManualTriggerJobOutputs(t *testing.T) {
 	t.Parallel()
-	eachShareStore(t, manualTriggerOutputs)
+	eachShareStore(t, func(t *testing.T, db e2e.Store) {
+		t.Helper()
+		for _, holder := range []string{"saver", "caller"} {
+			t.Run(holder, func(t *testing.T) {
+				t.Parallel()
+				manualTriggerOutputs(t, db, holder)
+			})
+		}
+	})
 }
 
-func manualTriggerOutputs(t *testing.T, db e2e.Store) {
+func manualTriggerOutputs(t *testing.T, db e2e.Store, holder string) {
 	t.Helper()
 	ctx := t.Context()
 	env := e2e.NewEnvWithSignIn(ctx, t, e2e.NoCLI(), db)
 	saver := scopeIssuePerson(ctx, t, env, "trigger-saver")
 	caller := scopeIssuePerson(ctx, t, env, "trigger-caller")
-	saverGrant := grantTriggerAdmin(t, env, saver)
-	grantTriggerAdmin(t, env, caller)
+	person, grant := saver, grantTriggerAdmin(t, env, saver)
+	callerGrant := grantTriggerAdmin(t, env, caller)
+	if holder == "caller" {
+		person, grant = caller, callerGrant
+	}
 
 	pool := makeLoopPool(t, env)
 	plannerUnitSettings(t, env, pool)
@@ -33,7 +46,7 @@ func manualTriggerOutputs(t *testing.T, db e2e.Store) {
 	job := fireOutputTrigger(t, env, consumer, saver, caller)
 	token := manualOutputToken(t, env, pool, job)
 	path := sharingAPI + e2e.Namespace + "/units/" + producer.unitID + "/outputs"
-	read := func() {
+	read := func() string {
 		t.Helper()
 		got := shareAPI(
 			ctx,
@@ -42,30 +55,90 @@ func manualTriggerOutputs(t *testing.T, db e2e.Store) {
 			shareCall{"manual trigger outputs", token, http.MethodGet, path, "", http.StatusOK},
 		)
 		checkNeutralOutputs(t, got, producer)
+		var doc neutralOutputs
+		if err := json.Unmarshal([]byte(got), &doc); err != nil {
+			t.Fatal("cannot read the state ID")
+		}
+		return doc.StateID
 	}
-	read()
+	state := read()
 
-	// Keep the caller's grant and the whole-unit rule. Only the saver loses access.
+	// Keep the other grant and the whole-unit rule for the same job token.
 	principalCall(ctx, t, env, principalStep{
-		http.MethodDelete, "/api/server/grants/" + saverGrant, "", http.StatusNoContent,
+		http.MethodDelete, "/api/server/grants/" + grant, "", http.StatusNoContent,
 	}, nil)
-	denied, err := env.ServerAPIHeadersAs(ctx, token, path)
-	const hidden = `{"message":"unit not found","code":404,"errorCode":"unit.not-found"}` + "\n"
-	if err != nil || denied.Status != http.StatusNotFound || denied.Body != hidden {
-		t.Fatalf("after the saver lost access, got status %d, want the exact hidden unit response", denied.Status)
-	}
-	if denied.Header.Get("ETag") != "" || denied.Header.Get("Location") != "" {
-		t.Fatal("the refusal exposes a version or a location")
-	}
-	entry := manualOutputDenial(t, env, denied.Header.Get("X-Request-ID"))
+	headers := hiddenManualOutputs(t, env, token, path)
+	entry := manualOutputDenial(t, env, headers.Get("X-Request-ID"))
 	if entry.JobID != job || entry.Subject != caller.principal.Subject || entry.ObjectID != producer.unitID {
 		t.Fatal("the denial does not identify the job, caller and producer")
 	}
-	if entry.Reason != "read of outputs denied by the check grant for "+consumer+": a grant for the read is missing" {
-		t.Fatal("the audit entry does not identify the consumer and the missing grant")
+	reason := "read of outputs denied by the check grant for " + consumer + ": a grant for the read is missing"
+	if holder == "caller" {
+		// The route checks the caller before the reader checks the saver.
+		reason = "denied by policy on GET " + sharingAPI + "{namespace}/units/{unit_id}/outputs"
 	}
-	grantTriggerAdmin(t, env, saver)
-	read()
+	if entry.Reason != reason {
+		t.Fatal("the audit entry gives the wrong reason for grant loss")
+	}
+	checkManualDenialData(t, env, headers, entry, state)
+	checkOnlyManualJob(t, env, job)
+	grantTriggerAdmin(t, env, person)
+	if read() != state {
+		t.Fatal("the state changed during the grant check")
+	}
+}
+
+func hiddenManualOutputs(t *testing.T, env *e2e.Env, token, path string) http.Header {
+	t.Helper()
+	denied, err := env.ServerAPIHeadersAs(t.Context(), token, path)
+	const hidden = `{"message":"unit not found","code":404,"errorCode":"unit.not-found"}` + "\n"
+	if err != nil || denied.Status != http.StatusNotFound || denied.Body != hidden {
+		t.Fatalf("got status %d after grant loss, want the exact hidden unit response", denied.Status)
+	}
+	if denied.Header.Values("ETag") != nil || denied.Header.Values("Location") != nil {
+		t.Fatal("the refusal exposes a version or a location")
+	}
+	return denied.Header
+}
+
+func checkOnlyManualJob(t *testing.T, env *e2e.Env, job string) {
+	t.Helper()
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, sharingAPI+e2e.Namespace+"/jobs", "")
+	var page struct {
+		Jobs          []fireJob `json:"jobs"`
+		Damaged       *int      `json:"damaged"`
+		NextPageToken string    `json:"nextPageToken"`
+	}
+	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil ||
+		page.Damaged == nil || *page.Damaged != 0 || page.NextPageToken != "" {
+		t.Fatal("cannot verify the job list after the refusal")
+	}
+	if len(page.Jobs) != 1 || page.Jobs[0].ID != job {
+		t.Fatal("want only the original job after the refusal")
+	}
+}
+
+// Check the complete audit response, including fields outside auditListItem.
+func checkManualDenialData(t *testing.T, env *e2e.Env, headers http.Header, entry *auditListItem, state string) {
+	t.Helper()
+	path := "/api/audit/entries/" + strconv.FormatInt(entry.Sequence, 10) + "?organization=" + e2e.Namespace
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet, path, "")
+	var detail auditListItem
+	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &detail) != nil ||
+		detail.RequestID != entry.RequestID || detail.Hash != entry.Hash {
+		t.Fatal("cannot verify the denial audit entry")
+	}
+	raw, err := json.Marshal(headers)
+	if err != nil {
+		t.Fatal("cannot check the refusal headers")
+	}
+	// These output names and values come from seedSharedStack.
+	headerText := string(raw)
+	for _, value := range []string{state, "greeting", "hello", "secret", "c2VjcmV0", "updateRunning", "stateId"} {
+		if strings.Contains(body, value) || strings.Contains(headerText, value) {
+			t.Fatal("the denial exposes output data or state metadata")
+		}
+	}
 }
 
 func manualOutputToken(t *testing.T, env *e2e.Env, pool, job string) string {
