@@ -232,6 +232,16 @@ func chainGateShape(r *http.Request) (errorShape, bool) {
 		path == "/api/dustpan/v1/audit/chain" && (r.Method == http.MethodGet || r.Method == http.MethodPost),
 		path == maintenanceAPIPath || strings.HasPrefix(path, maintenanceAPIPath+"/"):
 		return shapePulumi, false
+	default:
+		return adapterShape(path)
+	}
+}
+
+// adapterShape answers whether path belongs to an API, and the error shape of
+// the adapter of the path. The probes under /health/ and the console files
+// belong to no API.
+func adapterShape(path string) (errorShape, bool) {
+	switch {
 	case strings.HasPrefix(path, "/runner/v1/"), strings.HasPrefix(path, "/webhooks/"):
 		// A delivery of a Git host webhook writes an audit entry, so it waits
 		// like every other write.
