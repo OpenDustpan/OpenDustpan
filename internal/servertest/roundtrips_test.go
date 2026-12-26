@@ -72,8 +72,9 @@ import (
 const budgetSlack = 3
 
 // lateStartCheckTrips is the number of round trips of the check that the job service
-// makes directly before it stores the job of a trigger fire.
-const lateStartCheckTrips = 44
+// makes directly before it stores the job of a trigger fire: 3 for the subjects and the
+// reach setting, and 21 for each of the two actions.
+const lateStartCheckTrips = 3 + 2*21
 
 // eventBatchSize is the number of events in the batch of the event flow: the
 // largest batch that the server takes.
@@ -1447,7 +1448,8 @@ func requestFlows() []requestFlow {
 		// The job service checks the two actions of the fire again directly before
 		// the write, because a grant can change while the Git host answers. The
 		// check reads the subjects and the reach setting again, and then the
-		// grants, the access limits and the gates for each action: 2 + 2*21 trips.
+		// grants, the access limits and the gates for each action. The count was 1 below
+		// the budget before this check, and it still is.
 		{"trigger fire", 183 + 4 + 3 + 3 + 1 + lateStartCheckTrips, (*rtHarness).measureTriggerFire},
 		{"trigger fire replay", 183 + 1 + lateStartCheckTrips, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
