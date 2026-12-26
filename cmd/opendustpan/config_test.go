@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -113,21 +114,7 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	// A new store holds one install entry for each housekeeping purpose that
-	// acts on the installation. The first start adds the start entry and the
-	// entry of the first session key.
-	installs := 0
-	for _, p := range principal.HousekeepingPurposes() {
-		if p.ActsOnInstallation() {
-			installs++
-		}
-	}
-
-	if len(listing.Entries) != installs+2 {
-		t.Fatalf("server scope holds %d entries, want 1 start entry, 1 session key entry and %d install entries",
-			len(listing.Entries), installs)
-	}
-
+	checkFirstStartAudit(t, listing.Entries)
 	entry := startEntryOf(t, listing.Entries)
 	if entry.Channel != audit.ChannelStartup || entry.Subject != match[1] ||
 		entry.Action != string(identity.ActionServerManageSettings) || entry.Kind != audit.KindChange {
@@ -135,6 +122,85 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 	}
 
 	checkStartSettings(t, entry.Changes, secrets)
+}
+
+// A fresh installation records one grant per installation purpose, one
+// settings entry and one entry for each of the two keys.
+func checkFirstStartAudit(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+
+	grants := firstStartGrants()
+	if want := len(grants) + 3; len(entries) != want {
+		t.Fatalf("server scope holds %d entries, want %d", len(entries), want)
+	}
+
+	counts := make(map[string]int)
+	for i := range entries {
+		e := &entries[i]
+		checkStartupScope(t, e)
+		counts[e.Action]++
+		switch e.Action {
+		case string(identity.ActionServerManageAccess):
+			checkInstallGrant(t, e, grants)
+		case "session:key-added":
+			checkSessionKeyEntry(t, e)
+		case "agent:hmac-key:create":
+			checkAgentKeyEntry(t, e)
+		default:
+			if e.Action != string(identity.ActionServerManageSettings) {
+				t.Fatal("unexpected startup action")
+			}
+		}
+	}
+	if len(grants) != 0 || counts["session:key-added"] != 1 || counts["agent:hmac-key:create"] != 1 {
+		t.Fatal("want each installation grant and one entry per key")
+	}
+}
+
+func firstStartGrants() map[string]bool {
+	grants := make(map[string]bool)
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			grants["principal:"+p.ID()+" "+p.InstallationRole()+" "+identity.ServerObject().String()] = true
+		}
+	}
+	return grants
+}
+
+func checkSessionKeyEntry(t *testing.T, e *audit.Entry) {
+	t.Helper()
+	if e.Subject != "server" || !strings.HasPrefix(e.Object, "session-key:") {
+		t.Fatal("unexpected session key entry")
+	}
+}
+
+func checkStartupScope(t *testing.T, e *audit.Entry) {
+	t.Helper()
+	if e.Namespace != audit.ServerScope || e.Channel != audit.ChannelStartup ||
+		e.Kind != audit.KindChange || e.Outcome != audit.OutcomeSuccess {
+		t.Fatal("unexpected startup audit scope, channel, kind or outcome")
+	}
+}
+
+func checkInstallGrant(t *testing.T, e *audit.Entry, grants map[string]bool) {
+	t.Helper()
+	ref, grant, _ := strings.Cut(e.Object, " ")
+	if e.Subject != "@server" || !strings.HasPrefix(ref, "grant:") || !grants[grant] {
+		t.Fatal("unexpected installation grant")
+	}
+	delete(grants, grant)
+}
+
+func checkAgentKeyEntry(t *testing.T, e *audit.Entry) {
+	t.Helper()
+	var want audit.Entry
+	want.At, want.Sequence, want.PrevHash, want.Hash = e.At, e.Sequence, e.PrevHash, e.Hash
+	want.Namespace, want.Subject = audit.ServerScope, "@server"
+	want.Action, want.Object = "agent:hmac-key:create", "agent-hmac-key"
+	want.Channel, want.Kind, want.Outcome = audit.ChannelStartup, audit.KindChange, audit.OutcomeSuccess
+	if e.At.IsZero() || !reflect.DeepEqual(*e, want) {
+		t.Fatal("unexpected agent HMAC key creation entry")
+	}
 }
 
 // startEntryOf returns the one entry of entries with the channel startup and

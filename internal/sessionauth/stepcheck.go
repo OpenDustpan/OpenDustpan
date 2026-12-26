@@ -1,6 +1,8 @@
 package sessionauth
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -154,4 +156,29 @@ func kindCounts(k session.FreshKind, s StepFacts) bool {
 // that counts.
 func hasStep(s StepFacts) bool {
 	return s.HasFactor || s.Method == StepMethodSSO || s.passwordCounts()
+}
+
+// ErrNoStepCheck is the answer of RequireStep for a context with no step check.
+var ErrNoStepCheck = errors.New("the request has no check of a fresh step")
+
+// stepCheckKey carries the step check of a request.
+type stepCheckKey struct{}
+
+// WithStepCheck returns ctx with check, the check that an HTTP handler runs for
+// a fresh step of the session of the request. A service runs it with
+// RequireStep, only for a change that needs the step.
+func WithStepCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, stepCheckKey{}, check)
+}
+
+// RequireStep runs the check that WithStepCheck set, and returns its refusal. It
+// returns ErrNoStepCheck for a context that has none: the time of a sign-in
+// alone does not say that the sign-in was a fresh step.
+func RequireStep(ctx context.Context) error {
+	check, ok := ctx.Value(stepCheckKey{}).(func() error)
+	if !ok || check == nil {
+		return ErrNoStepCheck
+	}
+
+	return check()
 }
