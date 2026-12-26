@@ -403,20 +403,30 @@ the action that starts such a job: `unit:run-apply`, or `unit:run-destroy` for a
 destroy. The field `startAction` names it. The person who started the job can
 start the apply too.
 
+This version has no source for the facts `context.change`, so each evaluation of a
+job ends with `error` and no job waits for this start yet.
+
 Only a person can do this, with a console session or an access token of their
-own. A service, an agent, a job and a CI token cannot.
+own. An agent principal, a service, a job and a CI token cannot, and the
+bootstrap administrator token cannot. The server cannot see which program uses an
+access token: a program with the access token of a person starts the apply as that
+person.
 
 The start does not replace an approval. A job with approvals waits for them after
 the start. The start holds for this plan only: when the job plans again, the gates
 decide the new plan, and the start is gone. The audit log names the person and the
 decision record.
 
+A refusal with the code `access.denied`, `job.person-needed`, `job.plan-changed` or
+`job.plan-stale` adds one entry with the outcome `denied` to the audit log. A request
+that is not valid, a job that does not wait, and a version conflict add none.
+
 | Status | Code | Reason |
 | --- | --- | --- |
 | 403 | `access.denied` | The caller lacks the start action on the unit |
 | 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them. A user of the development sign-in gets this code on a production installation too |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
-| 409 | `job.wrong-state` | The job does not wait for a person after a `warn`, or it ended |
+| 409 | `job.wrong-state` | The job does not wait for a person after a `warn`, it ended, or its stack or workspace is deleted |
 | 409 | `job.plan-changed` | The job has another decision now: read the job again |
 | 409 | `job.plan-stale` | The state changed after the plan, or the server redacted the plan |
 | 409 | `job.conflict` | The job changed while the request ran: read the job again |

@@ -103,6 +103,7 @@ func TestApplyStartMapsTheErrorsOfTheService(t *testing.T) {
 		{job.ErrPlanStale, http.StatusConflict, errcode.JobPlanStale, true},
 		{job.ErrTransition, http.StatusConflict, errcode.JobWrongState, false},
 		{job.ErrFinished, http.StatusConflict, errcode.JobWrongState, false},
+		{fmt.Errorf("check: %w", job.ErrUnitGone), http.StatusConflict, errcode.JobWrongState, false},
 		{job.ErrConflict, http.StatusConflict, errcode.JobConflict, false},
 		{errDriver, http.StatusInternalServerError, errcode.ServerInternal, false},
 	} {

@@ -76,11 +76,6 @@ func jobAllowEntries() []AllowEntry {
 	)
 
 	const (
-		actionsTest = "TestJobActions"
-		actionsWhy  = "Console and client route: no CLI calls it. The steps of TestJobActions call it through the API."
-	)
-
-	const (
 		freezeTest = "TestJobFreezeRoutes"
 		freezeWhy  = "Console and client route: no CLI calls it. The steps of TestJobFreezeRoutes call it through the API."
 	)
@@ -115,18 +110,6 @@ func jobAllowEntries() []AllowEntry {
 			CoveringTest: test, Reason: why + " Their job has no edits.",
 		},
 		{
-			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel",
-			CoveringTest: actionsTest, Reason: actionsWhy,
-		},
-		{
-			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations",
-			CoveringTest: actionsTest, Reason: actionsWhy,
-		},
-		{
-			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions",
-			CoveringTest: actionsTest, Reason: actionsWhy,
-		},
-		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/freezes",
 			CoveringTest: freezeTest, Reason: freezeWhy,
 		},
@@ -137,6 +120,33 @@ func jobAllowEntries() []AllowEntry {
 		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/freezes/current/end",
 			CoveringTest: freezeTest, Reason: freezeWhy,
+		},
+	}
+}
+
+// jobActionAllowEntries covers the routes with which a caller acts on one job.
+func jobActionAllowEntries() []AllowEntry {
+	const (
+		actionsTest = "TestJobActions"
+		actionsWhy  = "Console and client route: no CLI calls it. The steps of TestJobActions call it through the API."
+	)
+
+	return []AllowEntry{
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/apply-starts",
+			CoveringTest: actionsTest, Reason: actionsWhy,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel",
+			CoveringTest: actionsTest, Reason: actionsWhy,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations",
+			CoveringTest: actionsTest, Reason: actionsWhy,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions",
+			CoveringTest: actionsTest, Reason: actionsWhy,
 		},
 	}
 }

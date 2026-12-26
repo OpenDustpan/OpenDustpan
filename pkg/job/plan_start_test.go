@@ -151,6 +151,12 @@ func TestStartAfterWarnRefuses(t *testing.T) {
 			as(func(a *job.Actor) { a.Principal.Credential = identity.CredentialServer }), warnRecord, personID(),
 			nil, job.ErrPersonNeeded,
 		},
+		"empty kind": {
+			as(func(a *job.Actor) { a.Principal.Kind = "" }), warnRecord, personID(), nil, job.ErrPersonNeeded,
+		},
+		"unknown kind": {
+			as(func(a *job.Actor) { a.Principal.Kind = "robot" }), warnRecord, personID(), nil, job.ErrPersonNeeded,
+		},
 		"disabled person":   {carol, warnRecord, &fakePrincipalIDs{id: "", err: nil, asked: nil}, nil, job.ErrPersonNeeded},
 		"principal store":   {carol, warnRecord, &fakePrincipalIDs{id: "", err: errDriver, asked: nil}, nil, errDriver},
 		"hostile record":    {carol, "gdr-<script>", personID(), nil, job.ErrInvalid},
@@ -251,6 +257,7 @@ func TestPlanStartOfARestoredRow(t *testing.T) {
 		"complete":         {func(*job.PlanStart) {}, gate.ResultWarn, true},
 		"another decision": {func(s *job.PlanStart) { s.Decision = "gdr-zzzzzzzzzzzzzzzzzzzz" }, gate.ResultWarn, false},
 		"no person":        {func(s *job.PlanStart) { s.Subject = "" }, gate.ResultWarn, false},
+		"no ID":            {func(s *job.PlanStart) { s.PrincipalID = "" }, gate.ResultWarn, false},
 		"no time":          {func(s *job.PlanStart) { s.At = time.Time{} }, gate.ResultWarn, false},
 		"after a deny":     {func(*job.PlanStart) {}, gate.ResultDeny, false},
 		"after an error":   {func(*job.PlanStart) {}, gate.ResultError, false},
@@ -265,6 +272,10 @@ func TestPlanStartOfARestoredRow(t *testing.T) {
 		j, err := r.store.Get(t.Context(), approveID)
 		if err != nil {
 			t.Fatal(err)
+		}
+
+		if err := j.Phases[1].Decision.Validate(); (err == nil) != tc.starts {
+			t.Errorf("%s: Validate = %v, want valid %v", name, err, tc.starts)
 		}
 
 		if err := job.CheckPlanDecision(&j); (err == nil) != tc.starts {

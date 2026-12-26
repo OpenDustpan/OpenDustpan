@@ -49,7 +49,8 @@ func (s *Store) DecidePlan(
 func (s *Store) StartPlan(
 	ctx context.Context, expected *job.Job, start job.PlanStart, fence namespace.Fence, e audit.Entry,
 ) error {
-	if start.Subject == "" || invalidEntryOf(expected, &e, audit.OutcomeSuccess) {
+	if start.Subject == "" || start.PrincipalID == "" || start.Subject != e.Subject ||
+		invalidEntryOf(expected, &e, audit.OutcomeSuccess) {
 		return job.ErrInvalid
 	}
 

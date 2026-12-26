@@ -338,6 +338,8 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"verification", `"verification":"pending"`, `"verification":"bogus"`, "bogus"},
 		{"source", `"source":"schedule"`, `"source":""`, ""},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":"<b>"`, "<b>"},
+		{"ID of the person", `"principalID":"prn-1"`, `"principalID":""`, ""},
 		{"start credential", `"startedWith":"session"`, `"startedWith":"root"`, "root"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
 		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},

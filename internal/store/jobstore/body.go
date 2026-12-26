@@ -775,22 +775,40 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("verification: %w", sentinel)
 	}
 
-	// The credentials path reads the starter of the job by this ID. An ID of
-	// another form names no principal that this server makes.
-	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
-		return fmt.Errorf("starter ID: %w", sentinel)
-	}
-
-	// The gates read this kind as a fact. A restore cannot give them a kind that
-	// no start writes.
-	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
-		return fmt.Errorf("start credential: %w", sentinel)
+	if err := checkStarters(b, sentinel); err != nil {
+		return err
 	}
 
 	// Defense in depth: Hold checks the holder too. This check stays so that a
 	// restore, or another writer, cannot put text into the answer.
 	if !job.ValidWaitsFor(b.WaitsFor) {
 		return fmt.Errorf("waitsFor: %w", sentinel)
+	}
+
+	return nil
+}
+
+// checkStarters returns an error that wraps sentinel for an ID or a credential of
+// a start in b that no start writes. The error never has the value.
+func checkStarters(b *jobBody, sentinel error) error {
+	// The credentials path reads the starter of the job by this ID. An ID of
+	// another form names no principal that this server makes.
+	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
+		return fmt.Errorf("starter ID: %w", sentinel)
+	}
+
+	// The job document shows this ID, so a restored row cannot put other text there.
+	for i := range b.Phases {
+		d := b.Phases[i].Decision
+		if d != nil && d.Start != nil && !principal.ValidID(d.Start.PrincipalID) {
+			return fmt.Errorf("ID of the person who started the apply: %w", sentinel)
+		}
+	}
+
+	// The gates read this kind as a fact. A restore cannot give them a kind that
+	// no start writes.
+	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
+		return fmt.Errorf("start credential: %w", sentinel)
 	}
 
 	return nil

@@ -645,6 +645,7 @@ func warned(t *testing.T, h Harness, x *planRig) job.PlanStart {
 	}
 
 	x.q = jobOf(t, h, x.q.ID)
+	x.e.Subject = "carol"
 
 	return job.PlanStart{
 		Decision: x.q.Phases[1].Decision.Record, Subject: "carol", PrincipalID: "prn-carol", At: time.Time{},
@@ -678,7 +679,7 @@ func testStartPlan(t *testing.T, h Harness) {
 	}
 
 	// A second start does not replace the first person.
-	start.Subject = "mallory"
+	start.Subject, x.e.Subject = "bo", "bo"
 	if err := x.store.StartPlan(t.Context(), &got, start, x.f.fence, x.e); !errors.Is(err, job.ErrTransition) {
 		t.Fatalf("second start = %v, want ErrTransition", err)
 	}
@@ -718,7 +719,15 @@ func testStartPlanInvalid(t *testing.T, h Harness) {
 			"another decision", func(s *job.PlanStart, _ *audit.Entry, _ *job.Job) { s.Decision = gate.NewRecordID() },
 			job.ErrPlanChanged,
 		},
-		{"no person", func(s *job.PlanStart, _ *audit.Entry, _ *job.Job) { s.Subject = "" }, job.ErrInvalid},
+		{
+			"no person", func(s *job.PlanStart, e *audit.Entry, _ *job.Job) { s.Subject, e.Subject = "", "" },
+			job.ErrInvalid,
+		},
+		{"no ID", func(s *job.PlanStart, _ *audit.Entry, _ *job.Job) { s.PrincipalID = "" }, job.ErrInvalid},
+		{
+			"entry of another person", func(_ *job.PlanStart, e *audit.Entry, _ *job.Job) { e.Subject = "bo" },
+			job.ErrInvalid,
+		},
 		{
 			"denied entry", func(_ *job.PlanStart, e *audit.Entry, _ *job.Job) { e.Outcome = audit.OutcomeDenied },
 			job.ErrInvalid,

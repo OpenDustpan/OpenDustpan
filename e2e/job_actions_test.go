@@ -84,7 +84,7 @@ func jobActionsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 		Want: http.StatusBadRequest, Scheme: "token", Check: codeCheck("request.body-invalid"),
 	})
 
-	for _, route := range []string{"/cancel", "/confirmations", "/log-redactions"} {
+	for _, route := range []string{"/apply-starts", "/cancel", "/confirmations", "/log-redactions"} {
 		env.APIStepA(ctx, t, e2e.APIStepSpec{
 			UserAgent: jobActionsAgent, Name: "a request on a job that does not exist: " + route,
 			Method: http.MethodPost, Path: jobPath(e2e.Namespace, "job-doesnotexistdoesnot") + route, Body: `{}`,
@@ -93,6 +93,18 @@ func jobActionsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 
 	path := jobPath(e2e.Namespace, started.ID)
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobActionsAgent,
+		Name:      "refuse the bootstrap administrator, who is no person, at the start of an apply",
+		Method:    http.MethodPost,
+		Path:      path + "/apply-starts",
+		Body:      `{"decision":"gdr-abcdefghijklmnopqrst"}`,
+		Want:      http.StatusForbidden,
+		Scheme:    "",
+		Check:     codeCheck("job.person-needed"),
+	})
+
 	checkCanceled := func(body string) error {
 		var doc jobDoc
 		if err := json.Unmarshal([]byte(body), &doc); err != nil {

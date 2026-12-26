@@ -22,7 +22,7 @@ type PlanStart struct {
 	// Decision is the decision record that the person read.
 	Decision gate.RecordID
 	// Subject is the name of the person at the time of the start, and PrincipalID
-	// is the stable ID. A bootstrap administrator has no ID.
+	// is the stable ID.
 	Subject     string
 	PrincipalID string
 	// At is the time of the start. The store sets it.
@@ -31,7 +31,8 @@ type PlanStart struct {
 
 // answers reports whether s is a complete start for the warn d.
 func (s *PlanStart) answers(d *PlanDecision) bool {
-	return s != nil && d.Result == gate.ResultWarn && s.Decision == d.Record && s.Subject != "" && !s.At.IsZero()
+	return s != nil && d.Result == gate.ResultWarn && s.Decision == d.Record && s.Subject != "" &&
+		s.PrincipalID != "" && !s.At.IsZero()
 }
 
 // checkPlanStart returns ErrPlanHeld when the start of a person lets the plan of
@@ -123,9 +124,8 @@ func (s *service) storePlanStart(ctx context.Context, a Actor, j *Job, record ga
 		return Job{}, err
 	}
 
-	// A principal with a record that the reader does not find is disabled or gone.
-	// Only the bootstrap administrator has no kind and no record.
-	if principalID == "" && a.Principal.Kind != "" {
+	// A person whose record the reader does not find is disabled or gone.
+	if principalID == "" {
 		return Job{}, fmt.Errorf("%w: the server finds no active record of the person", ErrPersonNeeded)
 	}
 
@@ -160,9 +160,11 @@ func (s *service) storePlanStart(ctx context.Context, a Actor, j *Job, record ga
 }
 
 // startsAsPerson reports whether a is a person who acts with a session or an
-// access token of their own. A service, an agent, a job and a CI token are not.
+// access token of their own. A service, an agent, a job and a CI token are not. An
+// empty kind is not a person either: the start is a right, so an authenticator that
+// gives no kind, and the bootstrap administrator token, get a refusal.
 func startsAsPerson(a Actor) bool {
-	return a.Agent == "" && a.Principal.Subject != "" && a.Principal.ActsAsPerson() &&
+	return a.Agent == "" && a.Principal.Subject != "" && a.Principal.Kind == identity.KindPerson &&
 		slices.Contains([]identity.Credential{
 			"", identity.CredentialSession, identity.CredentialAccessToken,
 		}, a.Principal.Credential)

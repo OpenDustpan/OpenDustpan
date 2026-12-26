@@ -1105,7 +1105,8 @@ func (m *memDB) DecidePlan(
 func (m *memDB) StartPlan(
 	_ context.Context, q *job.Job, start job.PlanStart, f namespace.Fence, e audit.Entry,
 ) error {
-	if start.Subject == "" || e.Outcome != audit.OutcomeSuccess {
+	if start.Subject == "" || start.PrincipalID == "" || start.Subject != e.Subject ||
+		e.Outcome != audit.OutcomeSuccess {
 		return job.ErrInvalid
 	}
 

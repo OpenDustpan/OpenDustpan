@@ -129,7 +129,7 @@ When a job stores its plan, the server SHALL evaluate change.planned before the 
 - **THEN** the job keeps the person, the time and the decision record, the audit log gets an entry that names them, and the apply phase starts when its approvals are there
 
 #### Scenario: Start that does not count
-- **WHEN** a service, an agent, a job token or a CI token asks for the start, or the start names another decision record, or the decision is not a warn
+- **WHEN** a service, an agent, a job token, a CI token or a caller of no known kind asks for the start, or the start names another decision record, or the decision is not a warn
 - **THEN** the server refuses the start and the job waits as before
 
 #### Scenario: New plan after a start
