@@ -98,7 +98,7 @@ func TestRecordingProxyReadsTheBodyBeforeItCallsTheBackend(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	sendToProxy(t, startRecordingProxy(t, new(Recorder), backend.URL, nil), body)
+	sendToProxy(t, startRecordingProxy(t, new(Recorder), backend.URL), body)
 
 	if n := <-got; n != proxyLargeBody {
 		t.Errorf("the backend read %d bytes, want %d", n, proxyLargeBody)

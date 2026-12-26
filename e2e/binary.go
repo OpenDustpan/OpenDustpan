@@ -1081,12 +1081,10 @@ func binarySignInSetup(tb testing.TB, in envInput, proxy *recordingProxy, cfg *b
 // every request, so binary runs keep the same request log as in-process
 // runs. It keeps the client-facing host, so absolute URLs the backend
 // reports point back through the proxy.
-func startRecordingProxy(
-	tb testing.TB, rec *Recorder, backendURL string, refuser *JournalRefuser,
-) *httptest.Server {
+func startRecordingProxy(tb testing.TB, rec *Recorder, backendURL string) *httptest.Server {
 	tb.Helper()
 
-	p := reserveRecordingProxy(tb, rec, refuser, nil)
+	p := reserveRecordingProxy(tb, rec, nil, nil)
 
 	return p.start(tb, backendURL)
 }
