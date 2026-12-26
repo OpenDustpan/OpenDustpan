@@ -441,7 +441,8 @@ func CheckApplied(state RevisionState, id job.ID, a *Applied) error {
 // home of its request. For a request in git, only a state write closes a
 // write-back job, and each writer can make it, so it refuses an apply with no
 // state write. For another request, only the job of the revision applies it, so
-// it refuses a record that names another job.
+// it refuses a record that names another job. A record that names no job passes,
+// because a record with a cause can miss the job.
 func CheckAppliedHome(kind HomeKind, id job.ID, a *Applied) error {
 	switch {
 	case a == nil:

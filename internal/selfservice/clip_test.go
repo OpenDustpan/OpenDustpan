@@ -53,6 +53,10 @@ func TestClipFailures(t *testing.T) {
 		got := selfservice.ClipFailures(give)
 		checkClipped(t, name, got)
 
+		if len(got) == 0 {
+			t.Fatalf("ClipFailures(%s) is empty", name)
+		}
+
 		last := got[len(got)-1]
 		if cut := last.Code == selfservice.FailureCut; cut != (len(give) > 1) {
 			t.Errorf("ClipFailures(%s) ends with %q, want a count only for a cut list", name, last.Code)
@@ -60,6 +64,10 @@ func TestClipFailures(t *testing.T) {
 	}
 
 	got := selfservice.ClipFailures(repeat(short[0], 20000))
+	if len(got) == 0 {
+		t.Fatal("ClipFailures(short failures) is empty")
+	}
+
 	kept := len(got) - 1
 
 	var left int

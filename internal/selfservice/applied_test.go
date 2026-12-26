@@ -298,6 +298,44 @@ func TestBootstrapApplied(t *testing.T) {
 	}
 }
 
+// TestCheckAppliedHome proves that a state write of another job can apply a
+// request in git, and that only the job of the revision applies a
+// request with another home.
+func TestCheckAppliedHome(t *testing.T) {
+	t.Parallel()
+
+	written := writeFacts()
+	written.Credential, written.Job = identity.CredentialJobToken, "job-2"
+
+	other := noWriteFacts()
+	other.Job = "job-2"
+
+	for name, tt := range map[string]struct {
+		home  selfservice.HomeKind
+		facts selfservice.AppliedFacts
+		job   job.ID
+		ok    bool
+	}{
+		"git, a state write of another job":         {selfservice.HomeGit, written, "job-1", true},
+		"git, a state write of the job":             {selfservice.HomeGit, written, "job-2", true},
+		"git, no state write":                       {selfservice.HomeGit, other, "job-2", false},
+		"the server, a state write of another job":  {selfservice.HomeOpenDustpan, written, "job-1", false},
+		"the server, a state write of the job":      {selfservice.HomeOpenDustpan, written, "job-2", true},
+		"the server, no state write of another job": {selfservice.HomeOpenDustpan, other, "job-1", false},
+		"the server, no state write of the job":     {selfservice.HomeOpenDustpan, other, "job-2", true},
+	} {
+		a, err := selfservice.NewApplied(tt.facts)
+		if err != nil {
+			t.Fatalf("%s: NewApplied() = %v", name, err)
+		}
+
+		if err = selfservice.CheckAppliedHome(tt.home, tt.job, a); (err == nil) != tt.ok ||
+			(err != nil && !errors.Is(err, selfservice.ErrInvalid)) {
+			t.Errorf("%s: CheckAppliedHome() = %v, want ok = %t", name, err, tt.ok)
+		}
+	}
+}
+
 // TestAppliedOrigin proves that the origin comes only from the credential, and
 // that an access token and a session never count as a CI or a workstation.
 func TestAppliedOrigin(t *testing.T) {

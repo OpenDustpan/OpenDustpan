@@ -18,6 +18,10 @@ func TestCheckScopeOfQuotesTheNames(t *testing.T) {
 		selfservice.RequestRef{Namespace: "billing", Blueprint: "postgres", Name: "a\r\nlevel=INFO forged"},
 		namespace.Fence{Namespace: "payments", FailoverVersion: 1},
 	)
+	if err == nil {
+		t.Fatal("checkScopeOf(a hostile name) = nil, want ErrFenced")
+	}
+
 	if !errors.Is(err, namespace.ErrFenced) || strings.ContainsAny(err.Error(), "\r\n") {
 		t.Errorf("checkScopeOf(a hostile name) = %q, want ErrFenced with no line break", err)
 	}
