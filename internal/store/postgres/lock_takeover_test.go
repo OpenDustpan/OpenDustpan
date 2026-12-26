@@ -295,7 +295,7 @@ func lockEnvOn(t *testing.T, url string, s *postgres.Store, ws workspace.Workspa
 
 	svc, err := workspace.NewService(workspace.Config{
 		BlobSweep: workspacetest.BlobSweep(t),
-		BlobGuard: blobguardtest.None{}, ManualLocks: nil, Workspaces: s, States: s, Blobs: blobs,
+		BlobGuard: blobguardtest.None{}, ManualLocks: nil, JobWrites: nil, Workspaces: s, States: s, Blobs: blobs,
 		Namespaces: namespaces, OutOfScope: workspacetest.NewRefusals(), Sealer: plainSealer{},
 		Logger: slog.New(slog.DiscardHandler), Now: clock.Now, MaxStateBytes: 0, MaxPendingVersions: 0,
 		Retention:    0,

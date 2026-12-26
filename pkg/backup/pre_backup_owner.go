@@ -16,6 +16,11 @@ import (
 // the backup that the restore reads is not at fault.
 var ErrPreBackupForeign = errors.New("the backup before the restore is not one that this restore started")
 
+// ErrPreBackupNotRun reports that the runner of the server refused the backup
+// before a restore and ran nothing. The restore ends failed with it. A new try
+// would find the backup of the first try and wait for it.
+var ErrPreBackupNotRun = errors.New("the server did not run the backup before the restore")
+
 // ErrDamagedListForeign reports a manifest with a damaged list in a backup
 // that no restore of this installation started. Only a backup before a
 // restore records damage, so such a manifest is corrupt. It wraps

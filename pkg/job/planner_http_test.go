@@ -48,10 +48,11 @@ func plannerHandler(t *testing.T, w *housekeepingWorld, r *rig, starter job.Star
 		t.Fatal(err)
 	}
 	h, err := jobs.NewHandler(jobs.Config{
-		Namespaces:     ns,
-		Jobs:           r.store,
-		Units:          nil,
-		Artifacts:      nil,
+		Edits:      nil,
+		Namespaces: ns,
+		Jobs:       r.store,
+		Units:      nil,
+		Artifacts:  nil, PlanReaders: nil, PlanRevealers: nil,
 		Starter:        starter,
 		Principals:     nil,
 		Freezes:        nil,
