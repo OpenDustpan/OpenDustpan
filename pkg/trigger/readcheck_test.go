@@ -428,15 +428,40 @@ func TestFollowsReadLosesRunAs(t *testing.T) {
 		"deleted":         {func(r *followsRecord) { r.err = principal.ErrNotFound }, trigger.ErrRunAs},
 		"disabled":        {func(r *followsRecord) { r.p.DisabledAt = time.UnixMilli(1) }, trigger.ErrRunAs},
 		"other namespace": {func(r *followsRecord) { r.p.Namespace = "other" }, trigger.ErrRunAs},
-		"other ID":        {func(r *followsRecord) { r.p.ID = "prn-other" }, trigger.ErrRunAs},
-		"other subject":   {func(r *followsRecord) { r.p.Subject = "CI-plan" }, trigger.ErrRunAs},
-		"store error":     {func(r *followsRecord) { r.err = errDBDown }, errDBDown},
+		"other ID": {func(r *followsRecord) {
+			r.p.ID = "prn-other"
+			r.p.Subject = principal.NamespaceSubjectPrefix + r.p.ID
+		}, trigger.ErrRunAs},
+		"store error": {func(r *followsRecord) { r.err = errDBDown }, errDBDown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			checkRunAsLoss(t, tc.change, tc.want)
 		})
+	}
+}
+
+// The subject of a stored service comes from its ID. So the wrong subject here
+// is the one of the job, not the one of the record.
+func TestFollowsReadRefusesAnotherSubject(t *testing.T) {
+	t.Parallel()
+
+	check, in, a := boundSecretRead(t)
+	service, err := triggertest.NewDoubles().GetPrincipal(t.Context(), "prn-ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.grant(service.Subject, "a", identity.ActionUnitReadOutputs, identity.ActionUnitReadSecrets)
+	records := &followsRecord{p: service, err: nil, calls: 0}
+	for _, subject := range []string{principal.NamespaceSubjectPrefix + "prn-other", "ci-plan"} {
+		err = check.CheckFollowsGrants(t.Context(), in, records, service.ID, subject)
+		if !errors.Is(err, trigger.ErrRunAs) {
+			t.Errorf("read of a job started by %q = %v, want %v", subject, err, trigger.ErrRunAs)
+		}
+	}
+	if len(a.asked) != 0 {
+		t.Errorf("grant checks = %v, want none", a.asked)
 	}
 }
 

@@ -47,9 +47,10 @@ func newTestRecords() testRecords {
 	saver.ID, saver.Subject, saver.DisplayName = testSaverID, "user:ada", "Ada"
 	saver.Kind, saver.Source = principal.KindPerson, principal.SourceLocal
 	saver.CreatedAt, saver.UpdatedAt = at, at
-	service.ID, service.Subject, service.DisplayName = testServiceID, "ci-plan", "CI"
+	service.ID, service.Subject, service.DisplayName = testServiceID, principal.NamespaceSubjectPrefix+testServiceID, "CI"
 	service.Namespace, service.Kind, service.Source = "acme", principal.KindService, principal.SourceLocal
 	service.CreatedAt, service.UpdatedAt = at, at
+	service = service.WithStoredName("ci-plan")
 
 	return testRecords{
 		ReachReads: nil,
