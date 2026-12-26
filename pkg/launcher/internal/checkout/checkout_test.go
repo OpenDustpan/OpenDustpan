@@ -3,6 +3,7 @@ package checkout_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/testchild"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
 // git runs the git command cmd in dir with no configuration of the host, and
@@ -993,6 +995,41 @@ func TestMissingContent(t *testing.T) {
 		got, err := checkout.Write(t.Context(), in, newTarget(t).root, checkout.DefaultLimits())
 		if err != nil || !slices.EqualFunc(got, tc.want, strings.Contains) {
 			t.Errorf("Write(%q) = %q, %v; want %q", tc.modules, got, err, tc.want)
+		}
+	}
+}
+
+// TestLongestNotes proves that a commit cannot make the lines so long that the launcher
+// refuses the answer of the step child.
+func TestLongestNotes(t *testing.T) {
+	t.Parallel()
+
+	for _, char := range []string{"\x01", "\\", `"`, "\xff", "\u202e"} {
+		p := newPacker(t)
+		items := make([]item, 0, 60)
+
+		for i := range 60 {
+			name := fmt.Sprintf("%02d%s", i, strings.Repeat(char, 240/len(char)))
+			items = append(items, item{"160000", name, strings.Repeat("ab", 32)})
+		}
+
+		commit := p.commit(p.tree(items...))
+		pack := p.pack()
+		in := input(t, sourceOf(commit, gitpack.SHA256, pack), bytes.NewReader(pack))
+
+		notes, err := checkout.Write(t.Context(), in, newTarget(t).root, checkout.DefaultLimits())
+		if err != nil || len(notes) != checkout.MaxNotes {
+			t.Fatalf("Write with names of %q = %d lines, %v", char, len(notes), err)
+		}
+
+		raw, err := json.Marshal(stepchild.CheckoutResult(notes, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := stepchild.ReadCheckoutAnswer(raw)
+		if err != nil || !slices.Equal(got.Notes, notes) {
+			t.Errorf("the answer with names of %q has %d bytes: %v", char, len(raw), err)
 		}
 	}
 }
