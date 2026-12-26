@@ -1,7 +1,7 @@
 ## 1. Document, save and attach
 
 - [x] 1.1 The inputs of the block, with one hostile row for each rule of the table "Inputs of the block" and for a flag. Removal test: `TestUnitOutputsInputs`. Check: `go test -run TestUnitOutputsInputs ./pkg/profile/...`.
-- [ ] 1.2 `Revision.Units` and the table `profile_revision_units` in both baselines, in `backup.Tables` and in the portable spec. `profiletest` cases before the adapters: a unit ID of another namespace, a purge of the source, and `TestRollbackKeepsUnits` with a source that was made again. Check: the profile and backup conformance suites on both stores.
+- [x] 1.2 `Revision.Units` and the table `profile_revision_units` in both baselines, in `backup.Tables` and in the portable spec. `profiletest` cases before the adapters: a unit ID of another namespace, a purge of the source, and `TestRollbackKeepsUnits` with a source that was made again. Check: the profile and backup conformance suites on both stores.
 - [ ] 1.3 A create and a save resolve each unit and check the author. A rollback checks the author on each stored ID that still exists. Removal and denial entry tests: `TestSaveUnitOutputs` and `TestRollbackUnitOutputs`. Check: `go test -run 'TestSaveUnitOutputs|TestRollbackUnitOutputs' ./pkg/profile/profiletest/`.
 - [ ] 1.4 An attach and a re-authorize check the caller on each source, also of an imported profile. Removal and denial entry test: `TestAttachUnitOutputs`. Check: `go test -run TestAttachUnitOutputs ./pkg/profile/profiletest/`.
 

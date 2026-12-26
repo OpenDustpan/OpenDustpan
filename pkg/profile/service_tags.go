@@ -155,7 +155,7 @@ func (s *Service) currentTag(ctx context.Context, p Profile, name TagName) (Tag,
 // or clears. A from of 0 compares against an empty document. The revision to must
 // not be retracted: ErrInvalid.
 func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to int) ([]flagChange, error) {
-	after, err := s.openableDocument(ctx, p, to)
+	after, err := s.openable(ctx, p, to)
 	if err != nil {
 		return nil, err
 	}
@@ -169,30 +169,30 @@ func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to i
 	}
 
 	return s.authorizeChange(ctx, a, documentChange{
-		p: p, before: before, after: after, arrived: arrival{plain: nil, noID: nil},
+		p: p, before: before, after: after.doc, arrived: arrival{plain: nil, noID: nil},
 	})
 }
 
-// openableDocument reads and parses revision number of p, and refuses a
+// openable reads and parses revision number of p, and refuses a
 // retracted revision with ErrInvalid: nobody opens, imports, tags or rolls
 // back to it.
-func (s *Service) openableDocument(ctx context.Context, p Profile, number int) (*Document, error) {
+func (s *Service) openable(ctx context.Context, p Profile, number int) (base, error) {
 	r, err := s.store.Revision(ctx, p.Namespace, p.ID, At{Number: number, Tag: ""})
 	if err != nil {
-		return nil, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
+		return base{}, fmt.Errorf("read revision %d of %s: %w", number, p.Name, err)
 	}
 
 	if r.Retracted != nil {
-		return nil, fmt.Errorf("%w: revision %d of %s is retracted: name a revision that is not retracted",
+		return base{}, fmt.Errorf("%w: revision %d of %s is retracted: name a revision that is not retracted",
 			ErrInvalid, number, p.Name)
 	}
 
 	doc, err := ParseDocument(r.Document)
 	if err != nil {
-		return nil, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
+		return base{}, fmt.Errorf("stored revision %d of %s: %w", number, p.Name, err)
 	}
 
-	return doc, nil
+	return base{doc: doc, reads: r.Reads, units: r.Units}, nil
 }
 
 // revisionDocument reads and parses revision number of p. A revision that

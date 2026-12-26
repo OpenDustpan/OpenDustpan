@@ -5058,6 +5058,21 @@ INSERT INTO profiles (
 INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
 VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
 
+-- name: ListUnitOwners :many
+-- The namespace and the tool of the stacks and workspaces with the IDs ids,
+-- the deleted ones too, because a restore brings a deleted one back with its ID.
+SELECT id, namespace, 'pulumi' AS tool FROM stacks WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')))
+UNION ALL
+SELECT id, namespace, 'opentofu' AS tool FROM workspaces WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
+
+-- name: InsertProfileRevisionUnit :exec
+-- One source of a block of a revision. unit_name is the name at the save.
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(block), sqlc.arg(unit_key),
+    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(unit_name)
+);
+
 -- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -5136,6 +5151,11 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 DELETE FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id);
 
+-- name: DeleteProfileRevisionUnits :exec
+-- The final delete of the sources of each revision of a profile.
+DELETE FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
 -- name: DeleteProfileRevisions :exec
 -- The final delete of the revisions of a profile.
 DELETE FROM profile_revisions
@@ -5147,6 +5167,15 @@ SELECT target_id
 FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number)
 ORDER BY target_id;
+
+-- name: ListProfileRevisionUnits :many
+-- The sources of the revisions from first to last, in the order of the
+-- revision, then in the byte order of the block and the key.
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+  AND number >= sqlc.arg(first) AND number <= sqlc.arg(last)
+ORDER BY number, block, unit_key;
 
 -- name: ListProfileReferrers :many
 -- The live profiles whose newest revision reads target_id, ordered by name.

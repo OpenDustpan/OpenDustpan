@@ -69,7 +69,7 @@ func ProfileRevisionFromRow(r ProfileRevisionRow) profile.Revision {
 		Author:    r.Author,
 		CreatedAt: FromMillis(r.CreatedAtMs),
 		Reason:    r.Reason,
-		Reads:     nil, Retracted: nil,
+		Reads:     nil, Units: nil, Retracted: nil,
 	}
 }
 

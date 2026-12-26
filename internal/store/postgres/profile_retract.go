@@ -55,17 +55,13 @@ func profileRetraction(
 	return retracted[number], nil
 }
 
-// readRevision reads revision number of the profile id with its reads and its
+// readRevision reads revision number of the profile k with its reads and its
 // retraction. profile.ErrNotFound for a revision that does not exist.
 func readRevision(
-	ctx context.Context,
-	q *db.Queries,
-	nsID string,
-	id profile.ID,
-	number int,
+	ctx context.Context, q *db.Queries, k profileKey, number int,
 ) (profile.Revision, error) {
 	got, err := q.GetProfileRevision(ctx, db.GetProfileRevisionParams{
-		NamespaceID: nsID, ProfileID: string(id), Number: int64(number),
+		NamespaceID: k.nsID, ProfileID: string(k.id), Number: int64(number),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return profile.Revision{}, fmt.Errorf("%w: revision %d", profile.ErrNotFound, number)
@@ -75,7 +71,7 @@ func readRevision(
 		return profile.Revision{}, fmt.Errorf("select profile revision: %w", err)
 	}
 
-	revs, err := revisionsOf(ctx, q, nsID, id, []db.ProfileRevision{got})
+	revs, err := revisionsOf(ctx, q, k, []db.ProfileRevision{got})
 	if err != nil {
 		return profile.Revision{}, err
 	}
@@ -83,12 +79,17 @@ func readRevision(
 	return revs[0], nil
 }
 
-// revisionsOf decodes the revision rows of the profile id, each with its
-// reads and its retraction.
+// revisionsOf decodes the revision rows of the profile k, each with its
+// reads, its sources and its retraction.
 func revisionsOf(
-	ctx context.Context, q *db.Queries, nsID string, id profile.ID, rows []db.ProfileRevision,
+	ctx context.Context, q *db.Queries, k profileKey, rows []db.ProfileRevision,
 ) ([]profile.Revision, error) {
-	retracted, err := profileRetractions(ctx, q, nsID, id)
+	retracted, err := profileRetractions(ctx, q, k.nsID, k.id)
+	if err != nil {
+		return nil, err
+	}
+
+	units, err := profileUnits(ctx, q, k, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -98,11 +99,11 @@ func revisionsOf(
 	for n := range rows {
 		rev := codec.ProfileRevisionFromRow(codec.ProfileRevisionRow(rows[n]))
 
-		if rev.Reads, err = profileReads(ctx, q, nsID, id, rev.Number); err != nil {
+		if rev.Reads, err = profileReads(ctx, q, k.nsID, k.id, rev.Number); err != nil {
 			return nil, err
 		}
 
-		rev.Retracted = retracted[rev.Number]
+		rev.Units, rev.Retracted = units[rev.Number], retracted[rev.Number]
 		out = append(out, rev)
 	}
 

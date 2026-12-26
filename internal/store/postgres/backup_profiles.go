@@ -42,6 +42,7 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber},
 		},
+		profileUnitsBackupTable(),
 		{
 			table:   "profile_references",
 			columns: []string{pgColNamespaceID, pgColProfileID, pgColNumber, pgColTargetID},
@@ -83,5 +84,17 @@ func pgCopyProfileTables() []pgCopyTable {
 			},
 			orderBy: []string{pgColNamespaceID},
 		},
+	}
+}
+
+// profileUnitsBackupTable holds the backup columns of the sources of the
+// revisions.
+func profileUnitsBackupTable() pgCopyTable {
+	return pgCopyTable{
+		table: "profile_revision_units",
+		columns: []string{
+			pgColNamespaceID, pgColProfileID, pgColNumber, "block", "unit_key", "tool", "unit_id", "unit_name",
+		},
+		orderBy: []string{pgColNamespaceID, pgColProfileID, pgColNumber, "block", "unit_key"},
 	}
 }

@@ -139,7 +139,10 @@ func TestGetQueryGuards(t *testing.T) {
 		Remnants:       nil,
 		RenameTag:      nil,
 		SetStoredLabel: nil,
-		LabelCollation: nil,
+		NewUnit:        nil,
+		DeleteUnit:     nil,
+		PurgeUnit:      nil,
+		Collation:      nil,
 	}
 	id := profiletest.SeedOpenSession(t, ports, "acme")
 	other := profiletest.SeedOpenSession(t, ports, "globex")

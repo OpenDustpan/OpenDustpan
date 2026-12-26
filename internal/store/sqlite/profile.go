@@ -58,7 +58,9 @@ func liveProfile(ctx context.Context, q *db.Queries, nsID string, id profile.ID)
 	return row, nil
 }
 
-func insertProfileRevision(ctx context.Context, q *db.Queries, nsID string, r profile.Revision) error {
+func insertProfileRevision(
+	ctx context.Context, q *db.Queries, nsID string, ns namespace.Name, r profile.Revision,
+) error {
 	err := q.InsertProfileRevision(ctx, db.InsertProfileRevisionParams{
 		NamespaceID: nsID, ProfileID: string(r.Profile), Number: int64(r.Number), Document: string(r.Document),
 		DocumentSha256: r.SHA256, Author: r.Author, CreatedAtMs: codec.Millis(r.CreatedAt), Reason: r.Reason,
@@ -67,7 +69,11 @@ func insertProfileRevision(ctx context.Context, q *db.Queries, nsID string, r pr
 		return fmt.Errorf("insert profile revision: %w", err)
 	}
 
-	return insertProfileReads(ctx, q, nsID, r)
+	if err := insertProfileReads(ctx, q, nsID, r); err != nil {
+		return err
+	}
+
+	return insertProfileUnits(ctx, q, nsID, ns, r)
 }
 
 // insertProfileReads stores the reads of r. Each read must name a live
@@ -119,6 +125,126 @@ func profileReads(ctx context.Context, q *db.Queries, nsID string, id profile.ID
 	out := make([]profile.ID, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, profile.ID(row))
+	}
+
+	return out, nil
+}
+
+// insertProfileUnits stores the sources of the blocks of r.
+func insertProfileUnits(
+	ctx context.Context, q *db.Queries, nsID string, ns namespace.Name, r profile.Revision,
+) error {
+	if err := profile.CheckUnits(ns, r.Units); err != nil {
+		return err
+	}
+
+	if err := checkUnitOwners(ctx, q, ns, r.Units); err != nil {
+		return err
+	}
+
+	for i := range r.Units {
+		u := &r.Units[i]
+
+		err := q.InsertProfileRevisionUnit(ctx, db.InsertProfileRevisionUnitParams{
+			NamespaceID: nsID, ProfileID: string(r.Profile), Number: int64(r.Number), Block: u.Block, UnitKey: u.Key,
+			Tool: u.Unit.Tool(), UnitID: u.Unit.UnitID(), UnitName: u.Unit.UnitName(),
+		})
+		if err != nil {
+			return fmt.Errorf("insert profile source: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// checkUnitOwners refuses units with the ID of a stack or a workspace of
+// another namespace or of another tool. A deleted one counts, because a
+// restore brings it back with its ID. An ID that no row has is allowed,
+// because a rollback copies the sources of an old revision.
+//
+// Defense in depth: the service finds each source in this namespace; this
+// check stays so that a new caller cannot store a source of another
+// namespace, and does not rely on the service or on the reader of the outputs.
+func checkUnitOwners(ctx context.Context, q *db.Queries, ns namespace.Name, units []profile.UnitRead) error {
+	if len(units) == 0 {
+		return nil
+	}
+
+	tools := make(map[string]string, len(units))
+	ids := make([]string, 0, len(units))
+
+	for i := range units {
+		id, tool := units[i].Unit.UnitID(), units[i].Unit.Tool()
+		if known, ok := tools[id]; ok && known != tool {
+			return fmt.Errorf("%w: two sources give one ID to two tools", profile.ErrInvalid)
+		}
+
+		tools[id] = tool
+		ids = append(ids, id)
+	}
+
+	list, err := jsonList(ids)
+	if err != nil {
+		return err
+	}
+
+	rows, err := q.ListUnitOwners(ctx, list)
+	if err != nil {
+		return fmt.Errorf("select owners of the sources: %w", err)
+	}
+
+	for _, row := range rows {
+		if row.Namespace != ns.String() || row.Tool != tools[row.ID] {
+			return fmt.Errorf("%w: a source has the ID of another stack or workspace", profile.ErrInvalid)
+		}
+	}
+
+	return nil
+}
+
+// profileKey names a stored profile: its ID and its namespace, by the stable
+// ID and by the name.
+type profileKey struct {
+	nsID string
+	ns   namespace.Name
+	id   profile.ID
+}
+
+// profileUnits reads the sources of the blocks of the revisions rows of the
+// profile k, by revision number.
+func profileUnits(
+	ctx context.Context, q *db.Queries, k profileKey, rows []db.ProfileRevision,
+) (map[int][]profile.UnitRead, error) {
+	if len(rows) == 0 {
+		return map[int][]profile.UnitRead{}, nil
+	}
+
+	first, last := rows[0].Number, rows[0].Number
+	for i := range rows {
+		first, last = min(first, rows[i].Number), max(last, rows[i].Number)
+	}
+
+	units, err := q.ListProfileRevisionUnits(ctx, db.ListProfileRevisionUnitsParams{
+		NamespaceID: k.nsID, ProfileID: string(k.id), First: first, Last: last,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select profile sources: %w", err)
+	}
+
+	out := make(map[int][]profile.UnitRead, len(rows))
+
+	for i := range units {
+		u := &units[i]
+
+		obj, objErr := unitObject(u.Tool, k.ns.String(), u.UnitName)
+		if objErr != nil {
+			return nil, objErr
+		}
+
+		number := int(u.Number)
+		out[number] = append(out[number], profile.UnitRead{
+			Block: u.Block, Key: u.UnitKey, Unit: obj.WithUnitID(u.UnitID),
+		})
 	}
 
 	return out, nil
@@ -180,7 +306,7 @@ func (p *Profiles) Create(
 			return insertErr
 		}
 
-		return insertProfileRevision(ctx, q, nsID, r)
+		return insertProfileRevision(ctx, q, nsID, pr.Namespace, r)
 	})
 	if err != nil {
 		return profile.Profile{}, err
@@ -331,7 +457,7 @@ func (p *Profiles) Revision(
 			return err
 		}
 
-		rev, err = readRevision(ctx, q, nsID, id, number)
+		rev, err = readRevision(ctx, q, profileKey{nsID: nsID, ns: ns, id: id}, number)
 
 		return err
 	})
@@ -376,7 +502,7 @@ func (p *Profiles) Revisions(
 			return fmt.Errorf("select profile revisions: %w", err)
 		}
 
-		out, err = revisionsOf(ctx, q, nsID, id, rows)
+		out, err = revisionsOf(ctx, q, profileKey{nsID: nsID, ns: ns, id: id}, rows)
 
 		return err
 	})
@@ -413,7 +539,7 @@ func (p *Profiles) Save(
 			return checkErr
 		}
 
-		if insertErr := insertProfileRevision(ctx, q, nsID, r); insertErr != nil {
+		if insertErr := insertProfileRevision(ctx, q, nsID, at.Namespace, r); insertErr != nil {
 			return insertErr
 		}
 
