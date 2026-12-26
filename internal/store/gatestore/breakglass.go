@@ -52,8 +52,8 @@ func (s *Store) IssueBreakGlassPass(
 		FinalGates: pass.FinalGates(),
 	}
 
-	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) error {
-		return tx.InsertPass(ctx, ns, row)
+	return s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) (any, error) {
+		return nil, tx.InsertPass(ctx, ns, row)
 	})
 }
 
@@ -96,28 +96,28 @@ func (s *Store) UseBreakGlassPass(
 
 	var pass gate.BreakGlassPass
 
-	err = s.run.Write(ctx, gate.NamespaceScope(ns), fence, gate.BreakGlassUseEntry(rec, key), func(tx Tx) error {
+	err = s.run.Write(ctx, gate.NamespaceScope(ns), fence, gate.BreakGlassUseEntry(rec, key), func(tx Tx) (any, error) {
 		found, ok, useErr := tx.UsePass(ctx, ns, use)
 		if useErr != nil {
-			return useErr
+			return nil, useErr
 		}
 
 		if !ok {
-			return fmt.Errorf("%w: no valid break-glass pass", gate.ErrNotFound)
+			return nil, fmt.Errorf("%w: no valid break-glass pass", gate.ErrNotFound)
 		}
 
 		loaded, loadErr := loadPass(ns, &found)
 		if loadErr != nil {
-			return loadErr
+			return nil, loadErr
 		}
 
 		if checkErr := check(loaded); checkErr != nil {
-			return checkErr
+			return nil, checkErr
 		}
 
 		pass = loaded
 
-		return insertRecord(ctx, tx, ns, row)
+		return nil, insertRecord(ctx, tx, ns, row)
 	})
 	if err != nil {
 		return gate.BreakGlassPass{}, err
