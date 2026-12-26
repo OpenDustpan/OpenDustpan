@@ -409,7 +409,16 @@ change to the policy writes one entry, with the object `token-policy`.
 The console session has its own settings, at `GET /api/server/session-policy`
 and `PATCH /api/server/session-policy`. A session ends after 15 minutes without
 activity, or after 12 hours in all. The fresh sign-in window of a sensitive
-change is 900 seconds by default. Set the window to `0` to turn the check off.
+change is 900 seconds by default. The field `freshAuthSeconds` takes 60 to 900,
+or `0`. Do not set `0` in this version: the server then refuses each change that
+needs a fresh sign-in, also directly after a new sign-in. If `0` is
+already set, set another window. When the server refuses that change too, restart
+`opendustpan serve` with `--fresh-auth-enabled=false`, set the window, and restart
+without the option.
+
+No value of the window turns the check off. The installation setting
+`freshAuthEnabled`, off by default, turns the check on for most of these changes.
+See [The setting freshAuthEnabled](approval-rules.md#the-setting-freshauthenabled).
 
 ## Errors
 

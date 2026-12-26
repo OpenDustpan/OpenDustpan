@@ -184,6 +184,10 @@ func newStore() *fakeStore {
 	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil}
 }
 
+func (s *fakeStore) PutSchedule(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+	return s.Put(ctx, t, f, e)
+}
+
 func (*fakeStore) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {
 	return trigger.ErrRunAs
 }
@@ -462,6 +466,8 @@ type rig struct {
 	// the manager, so that a test can turn off one layer.
 	limits        *fakeLimits
 	managerLimits *fakeLimits
+	// settings are the unit settings that the handler reads.
+	settings *fakeSettings
 	// parts are the other parts of the handler, so that a test can build
 	// the handler again with one part changed.
 	parts *rigParts
@@ -515,6 +521,7 @@ func newRigGuarded(
 		inv:           fakeInventory{probe: nil, gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
 		limits:        newLimits(),
 		managerLimits: newLimits(),
+		settings:      &fakeSettings{mu: sync.Mutex{}, record: nil, err: nil, reads: 0},
 		parts:         nil,
 	}
 
@@ -573,6 +580,7 @@ func rigConfig(r *rig, p *rigParts) triggers.Config {
 		Store:          r.store,
 		Manager:        p.manager,
 		Limits:         r.limits,
+		Settings:       r.settings,
 		Workers:        p.workers,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     p.authz,

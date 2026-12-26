@@ -129,6 +129,34 @@ func (p Principal) JobTokenID() string {
 	return p.JobID
 }
 
+// ClaimsJob reports whether p carries a mark of a job token: a job ID, or the
+// credential of a job token. A principal with only one of the two marks is no
+// valid job token, and it is no person either: a check that refuses jobs must
+// refuse it too, so such a check asks ClaimsJob and not JobTokenID.
+func (p Principal) ClaimsJob() bool {
+	return p.JobID != "" || p.Credential == CredentialJobToken
+}
+
+// invalidJobMark is the answer of JobMark for a principal that is no valid job
+// token. No job has this ID.
+const invalidJobMark = "invalid-job-token"
+
+// JobMark returns the job of the request for a service that checks the job
+// itself. It is empty only for a principal without any mark of a job token. For a
+// principal with only one of the two marks it returns an ID that no job has, so
+// the service finds no job and refuses.
+func (p Principal) JobMark() string {
+	if !p.ClaimsJob() {
+		return ""
+	}
+
+	if id := p.JobTokenID(); id != "" {
+		return id
+	}
+
+	return invalidJobMark
+}
+
 // ActsAsPerson reports whether a person acts through the request: the
 // credential is a session or an access token, and the kind is person or
 // unknown. An empty credential counts as an access token, and an unknown

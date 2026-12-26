@@ -1,0 +1,292 @@
+package stack_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/jobwritestest"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/stack"
+)
+
+// jobPort is the port that answers whether a job may write a stack.
+type jobPort = jobwritestest.Port[stack.ID]
+
+// TestJobWritesConformance runs the suite of the port on the adapter in
+// memory.
+func TestJobWritesConformance(t *testing.T) {
+	t.Parallel()
+
+	jobwritestest.RunSuite(t, func(_ *testing.T, j jobwritestest.Job[stack.ID]) jobPort {
+		return jobwritestest.Jobs[stack.ID]{j}
+	})
+}
+
+// errJobStoreDown is the error of a job store that does not answer.
+var errJobStoreDown = errors.New("job store down")
+
+// brokenJobs is a job port that cannot read a job.
+type brokenJobs struct{}
+
+func (brokenJobs) CheckStateWrite(context.Context, string, stack.ID) error { return errJobStoreDown }
+
+// jobWriter is the job that starts updates in the tests of the port.
+const jobWriter = "job-a"
+
+// jobUpdate is one method of the service that starts an update.
+type jobUpdate struct {
+	name string
+	// mutates says that the update writes state.
+	mutates bool
+	start   func(ctx context.Context, svc *stack.Updates, f updatesFixture) error
+}
+
+// startOf returns the start of an update of plan whose context names the job.
+func startOf(plan stack.Plan) func(context.Context, *stack.Updates, updatesFixture) error {
+	return func(ctx context.Context, svc *stack.Updates, f updatesFixture) error {
+		return startUpdate(ctx, svc, f, plan, "")
+	}
+}
+
+// startNaming returns the start of an update of plan that names the job itself.
+// Its context names no job.
+func startNaming(plan stack.Plan) func(context.Context, *stack.Updates, updatesFixture) error {
+	return func(ctx context.Context, svc *stack.Updates, f updatesFixture) error {
+		return startUpdate(stack.WithJob(ctx, ""), svc, f, plan, stack.JobFrom(ctx))
+	}
+}
+
+func startUpdate(ctx context.Context, svc *stack.Updates, f updatesFixture, plan stack.Plan, jobID string) error {
+	u, err := svc.Create(ctx, f.ref, plan)
+	if err != nil {
+		return err
+	}
+
+	_, err = svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: jobID, CLIVersion: ""}, 0)
+
+	return err
+}
+
+func jobUpdates() []jobUpdate {
+	return []jobUpdate{
+		{name: "update", mutates: true, start: startOf(planOf(stack.KindUpdate, false))},
+		{name: "update that names the job", mutates: true, start: startNaming(planOf(stack.KindUpdate, false))},
+		{name: "refresh", mutates: true, start: startOf(planOf(stack.KindRefresh, false))},
+		{name: "destroy", mutates: true, start: startOf(planOf(stack.KindDestroy, false))},
+		{name: "import", mutates: true, start: func(
+			ctx context.Context, svc *stack.Updates, f updatesFixture,
+		) error {
+			_, err := svc.Import(ctx, f.ref, "alice", checkpoint(0, `{"imported":true}`))
+
+			return err
+		}},
+		{name: "restore", mutates: true, start: func(
+			ctx context.Context, svc *stack.Updates, f updatesFixture,
+		) error {
+			_, err := svc.Restore(ctx, f.ref, 1, "alice", restoreTemplate(f.ref))
+
+			return err
+		}},
+		{name: "preview", mutates: false, start: startOf(planOf(stack.KindPreview, false))},
+		{name: "dry run", mutates: false, start: startOf(planOf(stack.KindUpdate, true))},
+	}
+}
+
+// TestJobStartsUpdatesOnlyWithThePortsAnswer starts updates from a job on a
+// service with no adapter and no guard. The service refuses each update that
+// writes state when the port refuses the job, when the port cannot answer and
+// when it has no port. A preview and a dry run write no state, so they start.
+// It fails when the service stops asking the port, or when a missing port or a
+// read error lets the update start.
+func TestJobStartsUpdatesOnlyWithThePortsAnswer(t *testing.T) {
+	t.Parallel()
+
+	jobOf := func(id stack.ID, passed, ended bool) jobPort {
+		return jobwritestest.Jobs[stack.ID]{
+			{ID: jobWriter, Holds: id, PassedApply: passed, Ended: ended, Canceling: false},
+		}
+	}
+
+	const own = stack.ID("stk-test")
+
+	tests := []struct {
+		name string
+		jobs jobPort
+		want error
+	}{
+		{"an apply phase", jobOf(own, true, false), nil},
+		{"a plan phase", jobOf(own, false, false), stack.ErrJobWrite},
+		{"a job that ended", jobOf(own, true, true), stack.ErrJobWrite},
+		{"a job of another stack", jobOf("stk-other", true, false), stack.ErrJobWrite},
+		{"no port", nil, stack.ErrJobWrite},
+		{"a port that cannot answer", brokenJobs{}, errJobStoreDown},
+	}
+
+	for _, method := range jobUpdates() {
+		for _, tc := range tests {
+			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				want := tc.want
+				if !method.mutates {
+					want = nil
+				}
+
+				checkJobUpdate(t, method, tc.jobs, want)
+			})
+		}
+	}
+}
+
+// checkJobUpdate starts the update of method from the job job-a. It fails t
+// unless the start gives want, and unless a refused start leaves the state
+// version of the stack.
+func checkJobUpdate(t *testing.T, method jobUpdate, jobs jobPort, want error) {
+	t.Helper()
+
+	f := newUpdates(t)
+	seedOneVersion(t, f)
+
+	svc := withManualLocksAndStacks(t, f, nil, jobs, f.store)
+
+	err := method.start(stack.WithJob(t.Context(), jobWriter), svc, f)
+	if want == nil {
+		if err != nil {
+			t.Fatalf("start = %v, want success", err)
+		}
+
+		return
+	}
+
+	// Only a refused job is a denial. A port that cannot answer is a fault.
+	if !errors.Is(err, want) || errors.Is(err, identity.ErrDenied) != errors.Is(want, identity.ErrDenied) {
+		t.Fatalf("start = %v, want %v", err, want)
+	}
+
+	if v, readErr := svc.LatestStateVersion(t.Context(), f.ref); readErr != nil || v != 1 {
+		t.Fatalf("latest state version = %d, %v, want 1: a refused update changed the state", v, readErr)
+	}
+}
+
+// TestAnUpdateWithNoJobNeverAsksThePort proves that a person starts each update
+// on a service with no port.
+func TestAnUpdateWithNoJobNeverAsksThePort(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range jobUpdates() {
+		t.Run(method.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newUpdates(t)
+			seedOneVersion(t, f)
+
+			if err := method.start(t.Context(), withManualLocksAndStacks(t, f, nil, nil, f.store), f); err != nil {
+				t.Fatalf("start = %v, want success", err)
+			}
+		})
+	}
+}
+
+// seedOneVersion gives the stack of f its first state version.
+func seedOneVersion(t *testing.T, f updatesFixture) {
+	t.Helper()
+
+	if _, err := f.svc.Import(t.Context(), f.ref, "alice", checkpoint(0, `{"seed":true}`)); err != nil {
+		t.Fatalf("seed a state version: %v", err)
+	}
+}
+
+// TestJobChangesNoTags changes the tags of a stack from a job on a service with no
+// adapter and no guard. It fails when the service lets a job change tags.
+func TestJobChangesNoTags(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		job  string
+		want error
+	}{
+		{"a job", jobWriter, stack.ErrJobWrite},
+		{"a person", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, rec, ref := tagService(t, time.Unix(100, 0))
+
+			_, err := svc.UpdateTags(
+				stack.WithJob(t.Context(), tc.job), ref, map[string]string{"owner": "mallory"}, zeroEntry(),
+			)
+			if !errors.Is(err, tc.want) ||
+				errors.Is(err, identity.ErrDenied) != errors.Is(tc.want, identity.ErrDenied) {
+				t.Fatalf("UpdateTags = %v, want %v", err, tc.want)
+			}
+
+			if changed := rec.count() != 0; changed != (tc.want == nil) {
+				t.Fatalf("the store got the tags = %t, want %t", changed, tc.want == nil)
+			}
+		})
+	}
+}
+
+// TestJobCancelsOnlyWithThePortsAnswer cancels the update of a person from a job
+// on a service with no adapter and no guard. It fails when the service stops
+// asking the port. A person cancels an update on a service with no port.
+func TestJobCancelsOnlyWithThePortsAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		job  string
+		jobs jobPort
+		want error
+	}{
+		{"a job that may write", jobWriter, jobwritestest.AnyJob[stack.ID]{}, nil},
+		{"a job that the port does not know", jobWriter, jobwritestest.Jobs[stack.ID]{}, stack.ErrJobWrite},
+		{"no port", jobWriter, nil, stack.ErrJobWrite},
+		{"a port that cannot answer", jobWriter, brokenJobs{}, errJobStoreDown},
+		{"a person", "", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkJobCancel(t, tc.job, tc.jobs, tc.want)
+		})
+	}
+}
+
+// checkJobCancel starts the update of a person and cancels it from the job job. It
+// fails t unless the cancel gives refusal, and unless a refused cancel leaves the
+// update running.
+func checkJobCancel(t *testing.T, job string, jobs jobPort, refusal error) {
+	t.Helper()
+
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobs, f.store)
+
+	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	by := stack.StartedBy{TokenID: "", JobID: "", CLIVersion: ""}
+	if _, err = svc.StartBy(t.Context(), f.ref, u.ID, by, 0); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	_, err = svc.Cancel(stack.WithJob(t.Context(), job), f.ref, u.ID)
+	if !errors.Is(err, refusal) {
+		t.Fatalf("cancel = %v, want %v", err, refusal)
+	}
+
+	want := stack.StatusCanceled
+	if refusal != nil {
+		want = stack.StatusRunning
+	}
+
+	if after, readErr := svc.Get(t.Context(), f.ref, u.ID); readErr != nil || after.Status != want {
+		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, want)
+	}
+}
