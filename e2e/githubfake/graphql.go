@@ -91,6 +91,9 @@ func (f *Fake) graphql(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case strings.Contains(req.Query, "createCommitOnBranch") && f.faults.busyCommits > 0:
+		f.faults.busyCommits--
+		w.WriteHeader(http.StatusServiceUnavailable)
 	case strings.Contains(req.Query, "createCommitOnBranch"):
 		f.createCommit(w, r, req.Variables.Input)
 	case strings.Contains(req.Query, "updateRefs"):

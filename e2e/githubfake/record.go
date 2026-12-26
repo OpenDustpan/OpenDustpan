@@ -170,6 +170,8 @@ type faults struct {
 	oversize int
 	// lostAnswers is the number of GraphQL calls that do their work and answer 503.
 	lostAnswers int
+	// busyCommits is the number of the next commit calls that answer 503.
+	busyCommits int
 }
 
 // faultResponse answers a request with the fault that a test turned on, and
@@ -227,6 +229,15 @@ func (f *Fake) LoseAnswers(n int) {
 	defer f.mu.Unlock()
 
 	f.faults.lostAnswers = n
+}
+
+// BusyCommits makes the fake answer 503 to the next n calls of the mutation
+// createCommitOnBranch, which then make no commit. Each other call works.
+func (f *Fake) BusyCommits(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.faults.busyCommits = n
 }
 
 // Respond makes the fake answer each call with status and headers, with no

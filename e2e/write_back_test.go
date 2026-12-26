@@ -34,7 +34,7 @@ type writeBackTool struct {
 	unit, file string
 	// key is the config key that the edits change.
 	key string
-	// content is the config file with the value small.
+	// content is the config file with the value small, and a second key that no edit names.
 	content string
 	// project writes the program and makes the stack or workspace.
 	project func(t *testing.T, env *e2e.Env)
@@ -45,7 +45,7 @@ type writeBackTool struct {
 func writeBackTofu() writeBackTool {
 	return writeBackTool{
 		tool: e2e.OpenTofu(), apiName: "opentofu", unit: e2e.Workspace, file: e2e.Workspace + ".auto.tfvars.json",
-		key: "size", content: "{\n  \"size\": \"small\"\n}\n",
+		key: "size", content: "{\n  \"region\": \"north\",\n  \"size\": \"small\"\n}\n",
 		project: func(t *testing.T, env *e2e.Env) {
 			t.Helper()
 
@@ -57,6 +57,10 @@ func writeBackTofu() writeBackTool {
       name = %q
     }
   }
+}
+
+variable "region" {
+  type = string
 }
 
 variable "size" {
@@ -81,12 +85,13 @@ func writeBackPulumi() writeBackTool {
 
 	return writeBackTool{
 		tool: e2e.Pulumi(), apiName: "pulumi", unit: e2e.Project + "/" + stack, file: "Pulumi." + stack + ".yaml",
-		key: e2e.Project + ":size", content: "config:\n  " + e2e.Project + ":size: small\n",
+		key: e2e.Project + ":size", content: "config:\n  " + e2e.Project + ":region: north # near the users\n  " +
+			e2e.Project + ":size: \"small\"\n",
 		project: func(t *testing.T, env *e2e.Env) {
 			t.Helper()
 
 			env.WritePulumiProject(t, "name: "+e2e.Project+"\nruntime: yaml\n"+
-				"config:\n  size:\n    type: string\noutputs:\n  size: ${size}\n")
+				"config:\n  region:\n    type: string\n  size:\n    type: string\noutputs:\n  size: ${size}\n")
 			env.Step(t.Context(), t, step("write-back: stack init", nil, "stack", "init", qualified, "--no-select"))
 		},
 		plan:  []string{"preview", "--non-interactive", "--diff", "--stack", qualified},
@@ -97,8 +102,9 @@ func writeBackPulumi() writeBackTool {
 // TestWriteBack changes a config value of a stack and of a workspace through the API,
 // with the real server on each store and a fake GitHub. An edit opens a pull request. The
 // plan of the real CLI after the merge shows the new value, and its apply ends the job.
-// With the option, an edit goes to the branch directly. A push whose answer gets lost makes
-// one commit. A refusal of GitHub fails the job.
+// With the option, an edit goes to the branch directly, also when GitHub answers 503 to the
+// first push. A push whose answer gets lost makes one commit. A refusal of GitHub fails the
+// job.
 func TestWriteBack(t *testing.T) {
 	t.Parallel()
 
@@ -168,7 +174,10 @@ func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.S
 	checkReady(ctx, t, env)
 	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
 
-	files := map[string][]byte{writeBackDir + tool.file: []byte(tool.content)}
+	files := map[string][]byte{
+		writeBackDir + tool.file:  []byte(tool.content),
+		writeBackDir + "notes.md": []byte("The size is small.\n"),
+	}
 	if _, err := fake.Events().AddRepo(writeBackRepo, files); err != nil {
 		t.Fatalf("add the repository: %v", err)
 	}
