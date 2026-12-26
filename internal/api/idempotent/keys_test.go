@@ -449,6 +449,34 @@ func TestASuccessWithNothingToWriteIsStored(t *testing.T) {
 	}
 }
 
+// TestASecretWithNothingToWriteIsNotStored proves that a route whose answer
+// holds a secret keeps no answer when the request wrote nothing: that answer is
+// the full one, with the secret.
+func TestASecretWithNothingToWriteIsNotStored(t *testing.T) {
+	t.Parallel()
+
+	mw, out := logged(t, idempotencytest.NewMemory())
+	runs := 0
+	c := plainCall(noAnswer, func(w http.ResponseWriter, r *http.Request) {
+		runs++
+
+		idempotency.NothingToWrite(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+	c.SecretAnswer = func(any) string { return createdID }
+
+	for i := range 2 {
+		got, err := callWith(t, mw, c, nil)
+		if err != nil || got.Header().Get("Idempotent-Replayed") != "" {
+			t.Errorf("call %d = %v, %v, want no replay", i+1, got, err)
+		}
+	}
+
+	if runs != 2 || !strings.Contains(out.String(), "level=ERROR") {
+		t.Errorf("runs = %d, log = %q, want 2 runs and an error", runs, out.String())
+	}
+}
+
 func TestAnAnswerOverTheLimitIsNotStored(t *testing.T) {
 	t.Parallel()
 
