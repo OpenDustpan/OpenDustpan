@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1029,13 +1031,13 @@ func TestThePhaseLimitStopsTheStep(t *testing.T) {
 
 // TestNoStepStartsAfterThePhaseLimit checks that a step whose turn comes after the limit
 // does not start its command. The first step ends in time, and the server is slow to take
-// its log. The launcher would refuse the second step for its output too: the limit comes
-// first, before the launcher reads more of the step.
+// its log. The launcher would refuse the second step for the kind of its output too: the
+// limit comes first, before the launcher reads more of the step.
 func TestNoStepStartsAfterThePhaseLimit(t *testing.T) {
 	t.Parallel()
 
 	late := step("late", "true")
-	late.Outputs = []protocol.Output{{Kind: "plan-apply", Path: "plan", Needed: true}}
+	late.Outputs = []protocol.Output{{Kind: "unknown", Path: "plan", Needed: true}}
 
 	f := newFake(step("first", "printf", "x"), late)
 	f.assignment.TimeLimit = protocol.FromStd(time.Second)
@@ -1112,6 +1114,98 @@ func TestSlowCredentialsStartNoStepAfterTheLimit(t *testing.T) {
 
 	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the command of the step ran: %v", err)
+	}
+}
+
+// TestTheFirstReasonOfAPhaseWins ends a phase with a cancel or a stop signal while a call
+// to the server is slow, and the limit ends in the same call. The step does not start, and
+// the phase has the reason that came first.
+func TestTheFirstReasonOfAPhaseWins(t *testing.T) {
+	t.Parallel()
+
+	for _, call := range []string{"log", "begin", "credentials"} {
+		for _, reason := range []string{"the job was canceled", "the launcher got a stop signal"} {
+			t.Run(call+", "+reason, func(t *testing.T) {
+				t.Parallel()
+
+				mark := filepath.Join(t.TempDir(), "ran")
+				f := newFake(step("first", "printf", "x"), toolStep("touch "+mark))
+				f.assignment.TimeLimit = protocol.FromStd(time.Second)
+
+				cfg := config(t, f)
+				end := endDuringCall(f, &cfg, reason == "the job was canceled", call != "begin")
+
+				switch call {
+				case "log":
+					f.logAnswer = func(name string, _ int) *session.Response { return end(name == "first") }
+				case "begin":
+					f.begin = func(name string) *session.Response { return end(name == "tool") }
+				default:
+					f.credentials = func(string) *session.Response {
+						end(true)
+
+						return answer(200, &protocol.CredentialsResponse{
+							Token: stubBearer(), ExpiresAt: credentialExpiry(), Git: nil, Files: nil,
+						})
+					}
+				}
+
+				wantExit(t, cfg, launcher.ExitOK)
+
+				if f.finish == nil || f.finish.Message != "step tool: "+reason {
+					t.Errorf("finish = %+v, want %q", f.finish, reason)
+				}
+
+				if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the command of the step ran: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// endDuringCall returns a function that a slow call of f runs. With true, it cancels the
+// job, or sends the stop signal, and then waits until the limit of 1 second ended. The fake
+// holds its lock in some calls: locked gives it back for the wait, so that a renewal can
+// bring the cancel.
+func endDuringCall(f *fakeServer, cfg *runConfig, cancel, locked bool) func(now bool) *session.Response {
+	var (
+		once     sync.Once
+		canceled atomic.Bool
+	)
+
+	stop := make(chan struct{})
+	cfg.Stop = stop
+
+	f.renew = func(int) *session.Response {
+		if !canceled.Load() {
+			return nil
+		}
+
+		return answer(200, &protocol.RenewResponse{
+			ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
+		})
+	}
+
+	return func(now bool) *session.Response {
+		if now {
+			once.Do(func() {
+				if cancel {
+					canceled.Store(true)
+				} else {
+					close(stop)
+				}
+
+				if locked {
+					f.mu.Unlock()
+					defer f.mu.Lock()
+				}
+
+				<-time.After(1300 * time.Millisecond)
+			})
+		}
+
+		return nil
 	}
 }
 
