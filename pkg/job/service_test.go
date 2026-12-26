@@ -615,8 +615,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
 		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
-		Execution: nil,
-	DispatchQueued: nil,
+		Execution:      nil,
+		DispatchQueued: nil,
 	}
 
 	for _, o := range opts {
@@ -1265,8 +1265,8 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
 		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
-		Execution: nil,
-	DispatchQueued: nil,
+		Execution:      nil,
+		DispatchQueued: nil,
 	}
 
 	change(&cfg)
