@@ -466,14 +466,16 @@ func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
 func damagedBody(t *testing.T, from, to string) string {
 	t.Helper()
 
-	return damagedBodyOf(t, fullJob(t), from, to)
+	j := fullJob(t)
+
+	return damagedBodyOf(t, &j, from, to)
 }
 
 // damagedBodyOf is damagedBody for the job j.
-func damagedBodyOf(t *testing.T, j job.Job, from, to string) string {
+func damagedBodyOf(t *testing.T, j *job.Job, from, to string) string {
 	t.Helper()
 
-	body, err := jobstore.EncodeJobBody(&j)
+	body, err := jobstore.EncodeJobBody(j)
 	if err != nil {
 		t.Fatalf("EncodeJobBody = %v", err)
 	}
@@ -518,7 +520,7 @@ func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
 			// so the job has none.
 			full := fullJob(t)
 			full.Phases[0].Earlier = nil
-			body := damagedBodyOf(t, full, tt.from, tt.to)
+			body := damagedBodyOf(t, &full, tt.from, tt.to)
 
 			var got job.Job
 			got.ID = "job-1"
