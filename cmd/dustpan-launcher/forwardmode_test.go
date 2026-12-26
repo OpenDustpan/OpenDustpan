@@ -646,7 +646,7 @@ func readToEnd(t *testing.T, c net.Conn) {
 // connections that the job proxy closed already, also when the step does not read their
 // answers: the next connection comes through before the idle limit.
 //
-// Guards under test: the close in slot, the add in carry, and the add in queuedConn.Write.
+// Guards under test: the close in slot, and the add in queuedConn.Write.
 func TestForwardModeClosesAnEndedConnection(t *testing.T) {
 	t.Parallel()
 
@@ -748,7 +748,7 @@ func endAnswers(t *testing.T, c net.Conn, got chan<- struct{}) {
 // TestForwardModeKeepsAnUpload checks which ended connection closes at the limit: the one
 // whose step is silent, and not an older one that still sends.
 //
-// Guard under test: moved in queuedConn.Read.
+// Guards under test: moved in queuedConn.Read, and the add in carry.
 func TestForwardModeKeepsAnUpload(t *testing.T) {
 	t.Parallel()
 
