@@ -1,8 +1,8 @@
 package profiletest_test
 
 import (
+	"bytes"
 	"slices"
-	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -77,18 +77,18 @@ func TestSaveUnitOutputsAgain(t *testing.T) {
 	}
 
 	first := save(1, []byte(unitReadOf(goodUnit, "[vpc_id]")))
-	if !strings.Contains(string(first), "id: ent-") {
+	if !bytes.Contains(first, []byte("id: ent-")) {
 		t.Fatalf("the stored text has no ID:\n%s", first)
 	}
 
-	if again := save(2, first); string(again) != string(first) {
+	if again := save(2, first); !bytes.Equal(again, first) {
 		t.Fatalf("the second save stored\n%s\nwant\n%s", again, first)
 	}
 
 	save(3, []byte("schemaVersion: 1\n"))
 
 	_, r, err := f.svc.Rollback(t.Context(), actor("admin"), target, 4, 2)
-	if err != nil || string(r.Document) != string(first) {
+	if err != nil || !bytes.Equal(r.Document, first) {
 		t.Fatalf("rollback = %v and\n%s\nwant\n%s", err, r.Document, first)
 	}
 }
