@@ -69,23 +69,37 @@ func TestChangeBegan(t *testing.T) {
 	}
 }
 
-// TestReviewRequestStepsWriteTheBranchOfTheJob checks that a given-back review request
-// ends canceled, and that no other delivery and no other step gets this rule.
-func TestReviewRequestStepsWriteTheBranchOfTheJob(t *testing.T) {
+// TestCommitOfAReviewRequestIsNoChange checks that a job whose commit is only on its own
+// branch ends canceled, and that no other delivery, step or phase gets this rule.
+func TestCommitOfAReviewRequestIsNoChange(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name     string
 		delivery Delivery
+		kind     PhaseKind
+		intent   bool
 		step     string
 		want     Event
 	}{
-		{"commit of a review request", DeliveryReviewRequest, WriteBackStepCommit, EventRelease},
-		{"open of a review request", DeliveryReviewRequest, WriteBackStepReview, EventRelease},
-		{"unknown step of a review request", DeliveryReviewRequest, "other", EventPhaseFailed},
-		{"commit of a direct push", DeliveryDirectPush, WriteBackStepCommit, EventPhaseFailed},
-		{"commit of an unknown delivery", "later", WriteBackStepCommit, EventPhaseFailed},
-		{"commit with no delivery", "", WriteBackStepCommit, EventPhaseFailed},
+		{"commit of a review request", DeliveryReviewRequest, PhaseDeliver, true, WriteBackStepCommit, EventRelease},
+		{
+			"commit with no stored intent", DeliveryReviewRequest, PhaseDeliver, false, WriteBackStepCommit,
+			EventPhaseFailed,
+		},
+		{
+			"commit in a phase that delivers nothing", DeliveryReviewRequest, PhaseApply, true, WriteBackStepCommit,
+			EventPhaseFailed,
+		},
+		// A person can merge the review request before the server records it.
+		{
+			"open of a review request", DeliveryReviewRequest, PhaseDeliver, true, WriteBackStepReview,
+			EventPhaseFailed,
+		},
+		{"unknown step of a review request", DeliveryReviewRequest, PhaseDeliver, true, "other", EventPhaseFailed},
+		{"commit of a direct push", DeliveryDirectPush, PhaseDeliver, false, WriteBackStepCommit, EventPhaseFailed},
+		{"commit of an unknown delivery", "later", PhaseDeliver, true, WriteBackStepCommit, EventPhaseFailed},
+		{"commit with no delivery", "", PhaseDeliver, true, WriteBackStepCommit, EventPhaseFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,15 +111,19 @@ func TestReviewRequestStepsWriteTheBranchOfTheJob(t *testing.T) {
 			)
 
 			r.Name = tc.step
-			ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+			ph.Kind, ph.Steps = tc.kind, []StepRecord{r}
 			j.State, j.Phases, j.Spec.Delivery = StateCanceling, []Phase{ph}, tc.delivery
+
+			if tc.intent {
+				j.Intent = new(DeliveryIntent)
+			}
 
 			if ev, _ := j.afterRelease(EventRelease, ""); ev != tc.want {
 				t.Fatalf("event = %s, want %s", ev, tc.want)
 			}
 
 			// The executor said that the phase failed, so nobody knows what it did.
-			if !j.ChangeBegan() {
+			if tc.kind == PhaseDeliver && !j.ChangeBegan() {
 				t.Fatal("ChangeBegan() = false for a deliver phase, want true")
 			}
 		})

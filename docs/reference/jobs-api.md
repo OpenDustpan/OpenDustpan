@@ -532,7 +532,7 @@ runs each tick. The schedule does these steps in this order:
    durable operation of its phase ended with no result for the job, or does not
    exist. A restore of a backup makes jobs of the second kind. A `dispatched`
    job or a `running` job ends `failed`. A `canceling` job ends `canceled`,
-   unless a step that changes resources or a commit began. Then it ends `failed`.
+   unless a step that changes resources, a direct push or the open of a review request began. Then it ends `failed`.
    The `reason` of a job that a restore left is `restored`. A `canceling` job that
    ends `canceled` keeps the reason of its cancel.
 2. It ends each job that stays too long in one state, with the state `expired`

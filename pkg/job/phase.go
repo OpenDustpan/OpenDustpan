@@ -136,8 +136,9 @@ func (j *Job) ChangeBegan() bool {
 // recordedChange returns the first recorded step of j that can have changed something, and
 // false when no record tells of one. A step that changes resources counts, and each step of
 // a deliver phase, a step that the job does not have, a recorded delivery and a direct push
-// that began. The steps of a review request do not count: they write only the branch of the
-// job, which the server removes when the job ends (NeedsAbandon).
+// that began. The commit of a review request does not count: it is only on the branch of the
+// job, and the cleanup of an ended job handles that branch (NeedsAbandon). The open of the
+// review request counts, because a person can merge it at once.
 func (j *Job) recordedChange() (string, bool) {
 	if j.Delivery != nil || j.pushUnknown() {
 		return WriteBackStepCommit, true
@@ -161,11 +162,11 @@ func (j *Job) recordedChange() (string, bool) {
 	return "", false
 }
 
-// ownBranchStep reports whether name is a step of a write-back that writes only the branch
-// of the job. A direct push writes the branch of a person.
+// ownBranchStep reports whether name is the commit of a review request, which is only on the
+// branch of the job. A direct push writes the branch of a person. With no intent the
+// cleanup does not know the branch, so the step counts as a change.
 func (j *Job) ownBranchStep(name string) bool {
-	return j.Spec.Delivery == DeliveryReviewRequest &&
-		(name == WriteBackStepCommit || name == WriteBackStepReview)
+	return j.Spec.Delivery == DeliveryReviewRequest && j.Intent != nil && name == WriteBackStepCommit
 }
 
 // afterRelease returns the event of a phase of j whose claim ended with no end write and
