@@ -319,7 +319,9 @@ func refusedActionsWanted() []identity.Action {
 	return []identity.Action{
 		"agent:start-run",
 		"agent:use",
+		"blueprint:publish",
 		"blueprint:read",
+		"blueprint:retire",
 		"blueprint:set-context",
 		"caller:manage-agent-opt-ins",
 		"caller:manage-git-host-links",
