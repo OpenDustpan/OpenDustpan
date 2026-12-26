@@ -34946,19 +34946,21 @@ SET claim_id = '', next_attempt_ms = $1,
     reason = $2, limit_name = $3, limit_value = $4,
     outage_since_ms = CASE WHEN outage_since_ms = 0 THEN CAST($5 AS BIGINT) ELSE outage_since_ms END
 WHERE namespace_id = $6
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $7)
-  AND trigger_id = $8
-  AND version_id = $9
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = $7 AND n.failover_version = $8)
+  AND trigger_id = $9
+  AND version_id = $10
   AND outcome = 'pending'
-  AND source_unit_id = $10
-  AND target_unit_id = $11
-  AND run_as_id = $12
-  AND published_at_ms = $13
-  AND attempt_count = $14
-  AND claim_id = $15 AND claim_id <> ''
-  AND next_attempt_ms = $16
+  AND source_unit_id = $11
+  AND target_unit_id = $12
+  AND run_as_id = $13
+  AND published_at_ms = $14
+  AND attempt_count = $15
+  AND claim_id = $16 AND claim_id <> ''
+  AND next_attempt_ms = $17
   AND CAST($1 AS BIGINT) > CAST($5 AS BIGINT)
   AND $1 <= next_attempt_ms
+  AND published_at_ms > CAST($5 AS BIGINT) - 86400000
   AND ((($2 = 'unavailable' OR $2 = 'internal')
         AND $3 = '' AND CAST($4 AS BIGINT) = 0)
     OR ($2 = 'job.limit'
@@ -34973,6 +34975,7 @@ type WaitFollowsDeliveryParams struct {
 	NowMs            int64
 	NamespaceID      string
 	Namespace        string
+	FenceVersion     int64
 	TriggerID        string
 	VersionID        string
 	SourceUnitID     string
@@ -34987,6 +34990,7 @@ type WaitFollowsDeliveryParams struct {
 // Run after receipt, row and lease checks in the fenced transaction.
 // Defense in depth: consume the exact pending claim once. A failed
 // try cannot push the retry past the due time set when taking the claim.
+// A row at its publication deadline expires and takes no wait.
 func (q *Queries) WaitFollowsDelivery(ctx context.Context, arg WaitFollowsDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, waitFollowsDelivery,
 		arg.NextAttemptMs,
@@ -34996,6 +35000,7 @@ func (q *Queries) WaitFollowsDelivery(ctx context.Context, arg WaitFollowsDelive
 		arg.NowMs,
 		arg.NamespaceID,
 		arg.Namespace,
+		arg.FenceVersion,
 		arg.TriggerID,
 		arg.VersionID,
 		arg.SourceUnitID,

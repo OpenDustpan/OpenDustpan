@@ -27,6 +27,14 @@ func DeliveryFence() namespace.Fence {
 	return namespace.Fence{Namespace: "team", FailoverVersion: 1}
 }
 
+// otherFences returns a stale version and another namespace.
+func otherFences() []namespace.Fence {
+	stale, foreign := DeliveryFence(), DeliveryFence()
+	stale.FailoverVersion++
+	foreign.Namespace = "remote"
+	return []namespace.Fence{stale, foreign}
+}
+
 // CheckClaimWrite uses a retry. The claim must preserve the previous reason,
 // limit and notification. Only the claim ID, count and next try can change.
 func (f DeliveryDue) CheckClaimWrite(t *testing.T, tx ClaimTx) {
@@ -178,10 +186,7 @@ func checkClaimConditions(t *testing.T, r DueRow, write ClaimWrite) {
 	}
 
 	// The transaction holds the right fence. The write must refuse another one.
-	stale, foreign := DeliveryFence(), DeliveryFence()
-	stale.FailoverVersion++
-	foreign.Namespace = "remote"
-	for _, fence := range []namespace.Fence{stale, foreign} {
+	for _, fence := range otherFences() {
 		if n, err := write(fence, r, DueNow, newClaim, claimNext); err != nil || n != 0 {
 			t.Fatalf("fence %+v changed %d rows, %v, want 0", fence, n, err)
 		}

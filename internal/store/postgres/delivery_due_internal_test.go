@@ -125,12 +125,12 @@ func TestFollowsDeliveryWait(t *testing.T) {
 			return n
 		},
 	}
-	fence := namespace.Fence{Namespace: "team", FailoverVersion: 1}
 	fixture.CheckWaitWrite(t, claimDeliveryTx(t, s, "ns-wait"), func(run func(storetest.WaitWrite) error) error {
-		return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-			return run(func(old storetest.DueRow, p storetest.WaitInput) (int64, error) {
+		return s.inFencedTx(ctx, storetest.DeliveryFence(), func(q *db.Queries) error {
+			return run(func(fence namespace.Fence, old storetest.DueRow, p storetest.WaitInput) (int64, error) {
 				return q.WaitFollowsDelivery(ctx, db.WaitFollowsDeliveryParams{
 					Namespace:        fence.Namespace.String(),
+					FenceVersion:     fence.FailoverVersion,
 					Reason:           p.Reason,
 					LimitName:        p.LimitName,
 					LimitValue:       p.LimitValue,

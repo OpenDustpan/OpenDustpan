@@ -7432,12 +7432,14 @@ WHERE namespace_id = sqlc.arg(namespace_id)
 -- Run after receipt, row and lease checks in the fenced transaction.
 -- Defense in depth: consume the exact pending claim once. A failed
 -- try cannot push the retry past the due time set when taking the claim.
+-- A row at its publication deadline expires and takes no wait.
 UPDATE follows_deliveries
 SET claim_id = '', next_attempt_ms = sqlc.arg(next_attempt_ms),
     reason = sqlc.arg(reason), limit_name = sqlc.arg(limit_name), limit_value = sqlc.arg(limit_value),
     outage_since_ms = CASE WHEN outage_since_ms = 0 THEN CAST(sqlc.arg(now_ms) AS BIGINT) ELSE outage_since_ms END
 WHERE namespace_id = sqlc.arg(namespace_id)
-  AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
   AND trigger_id = sqlc.arg(trigger_id)
   AND version_id = sqlc.arg(version_id)
   AND outcome = 'pending'
@@ -7450,6 +7452,7 @@ WHERE namespace_id = sqlc.arg(namespace_id)
   AND next_attempt_ms = sqlc.arg(old_next_attempt_ms)
   AND CAST(sqlc.arg(next_attempt_ms) AS BIGINT) > CAST(sqlc.arg(now_ms) AS BIGINT)
   AND sqlc.arg(next_attempt_ms) <= next_attempt_ms
+  AND published_at_ms > CAST(sqlc.arg(now_ms) AS BIGINT) - 86400000
   AND (((sqlc.arg(reason) = 'unavailable' OR sqlc.arg(reason) = 'internal')
         AND sqlc.arg(limit_name) = '' AND CAST(sqlc.arg(limit_value) AS BIGINT) = 0)
     OR (sqlc.arg(reason) = 'job.limit'
