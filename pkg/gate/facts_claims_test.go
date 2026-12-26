@@ -152,8 +152,13 @@ func TestStateWriteLimitReadsTokenClaims(t *testing.T) {
 			subject: claimSubjects{
 				kind: gate.PrincipalService, credential: gate.CredentialJobToken,
 				claim: &gate.JobClaim{
-					Job: "j1", Phase: "apply", PassedApply: true, Units: []identity.Object{swUnit(t, "web")},
-					Ref: "main", RefProtected: true, EventSource: "api",
+					Job:          "j1",
+					Phase:        "apply",
+					PassedApply:  true,
+					Units:        []identity.Object{withTestID(swUnit(t, "web"))},
+					Ref:          "main",
+					RefProtected: true,
+					EventSource:  "api",
 				},
 			},
 			wantDenied: false,
@@ -163,8 +168,13 @@ func TestStateWriteLimitReadsTokenClaims(t *testing.T) {
 			subject: claimSubjects{
 				kind: gate.PrincipalService, credential: gate.CredentialJobToken,
 				claim: &gate.JobClaim{
-					Job: "j2", Phase: "apply", PassedApply: true, Units: []identity.Object{swUnit(t, "web")},
-					Ref: "feature/x", RefProtected: false, EventSource: "api",
+					Job:          "j2",
+					Phase:        "apply",
+					PassedApply:  true,
+					Units:        []identity.Object{withTestID(swUnit(t, "web"))},
+					Ref:          "feature/x",
+					RefProtected: false,
+					EventSource:  "api",
 				},
 			},
 			wantDenied: true,
@@ -202,7 +212,7 @@ func TestAccessFactsClaims_HostileInput(t *testing.T) {
 			subject: claimSubjects{
 				kind: gate.PrincipalPerson, credential: gate.CredentialSession,
 				claim: &gate.JobClaim{
-					Job: "j1", Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+					Job: "j1", Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(web)},
 					Ref: "main", RefProtected: true, EventSource: "api",
 				},
 			},
@@ -214,7 +224,7 @@ func TestAccessFactsClaims_HostileInput(t *testing.T) {
 			subject: claimSubjects{
 				kind: gate.PrincipalService, credential: gate.CredentialJobToken,
 				claim: &gate.JobClaim{
-					Job: "j2", Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+					Job: "j2", Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(web)},
 					Ref: "", RefProtected: false, EventSource: "api",
 				},
 			},
@@ -226,7 +236,7 @@ func TestAccessFactsClaims_HostileInput(t *testing.T) {
 			subject: claimSubjects{
 				kind: gate.PrincipalService, credential: gate.CredentialJobToken,
 				claim: &gate.JobClaim{
-					Job: "j3", Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+					Job: "j3", Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(web)},
 					Ref: "refs/heads/main", RefProtected: true, EventSource: "api",
 				},
 			},
@@ -238,7 +248,7 @@ func TestAccessFactsClaims_HostileInput(t *testing.T) {
 			subject: claimSubjects{
 				kind: gate.PrincipalService, credential: gate.CredentialJobToken,
 				claim: &gate.JobClaim{
-					Job: "j4", Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+					Job: "j4", Phase: "apply", PassedApply: true, Units: []identity.Object{withTestID(web)},
 					Ref: "main", RefProtected: true, EventSource: "forge",
 				},
 			},

@@ -111,7 +111,8 @@ func (s staleServer) readerDenials(t *testing.T) []audit.Channel {
 // TestJobStartMeetsTheSignInAge sets an access limit that refuses an old
 // sign-in. The start of a job from a console session meets it with the real
 // age of the sign-in: the limit lets a recent sign-in pass and refuses an old
-// one. A later check refuses the job of the recent sign-in with another code.
+// one. The limit names the start only: a limit on each action also hides the unit, and
+// the answer is then 404. A later check refuses the job of the recent sign-in with another code.
 func TestJobStartMeetsTheSignInAge(t *testing.T) {
 	t.Parallel()
 
@@ -119,7 +120,8 @@ func TestJobStartMeetsTheSignInAge(t *testing.T) {
 
 	limit := gate.AccessLimit{
 		Scope: gate.InstallationScope(), ID: "recent", Version: 0,
-		Policy: "forbid (principal, action, resource) unless { context.authAgeSeconds < 900 };",
+		Policy: `forbid (principal, action == OpenDustpan::Action::"unit:run-plan", resource) ` +
+			`unless { context.authAgeSeconds < 900 };`,
 	}
 	entry := auditSessionStart(s.sessions.Now())
 	entry.Object = "access-limit:recent"

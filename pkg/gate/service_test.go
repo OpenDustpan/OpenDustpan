@@ -28,8 +28,8 @@ func (stubFences) Fence(_ context.Context, ns namespace.Name) (namespace.Fence, 
 
 type stubUnits struct{}
 
-func (stubUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, nil
+func (stubUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Current: withTestID(unit), Collection: "", Labels: nil}, nil
 }
 
 // subjects gives the Subject of each principal by its subject, with the
@@ -126,8 +126,13 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 			AuthAt:            time.Time{},
 			BreakGlassAccount: false, Housekeeping: false,
 			Job: &gate.JobClaim{
-				Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{unitObject(t, "net")},
-				Ref: "", RefProtected: false, EventSource: "",
+				Job:          "42",
+				Phase:        "apply",
+				PassedApply:  passedApply,
+				Units:        []identity.Object{withTestID(unitObject(t, "net"))},
+				Ref:          "",
+				RefProtected: false,
+				EventSource:  "",
 			},
 		},
 		Author:     "alice",

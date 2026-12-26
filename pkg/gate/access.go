@@ -41,9 +41,11 @@ const (
 type limitCheck struct {
 	subject Subject
 	call    AccessCall
-	facts   AccessFacts
-	limits  []AccessLimit
-	answer  Answer
+	// resource is the object of the call with its current name.
+	resource identity.Object
+	facts    AccessFacts
+	limits   []AccessLimit
+	answer   Answer
 	// probe marks a question that refuses nothing: it gets no record.
 	probe bool
 }
@@ -109,18 +111,25 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 	// The unit facts are empty for an object that is not a unit.
 	var labels []string
 
+	resource := call.Object
+
 	if call.Object.IsUnit() {
 		if labels, err = s.labelsOf(ctx, call.Object); err != nil {
+			return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
+
+		if resource, err = s.currentUnit(ctx, call.Object); err != nil {
 			return fmt.Errorf("access limits of %s: %w", call.Action, err)
 		}
 	}
 
 	lc := limitCheck{
-		subject: subject,
-		call:    call,
-		probe:   how == recordNothing,
-		limits:  limits,
-		answer:  Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		subject:  subject,
+		call:     call,
+		probe:    how == recordNothing,
+		resource: resource,
+		limits:   limits,
+		answer:   Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
 			Schema:         accessSchema(),
 			Principal:      PrincipalFacts{Kind: subject.Kind, Credential: subject.Credential},
@@ -180,13 +189,22 @@ func (s *Service) refusePrincipal(ctx context.Context, call AccessCall, how reco
 		return err
 	}
 
+	// The record names a unit by its current reference, like each other refusal.
+	resource := call.Object
+
+	if call.Object.IsUnit() {
+		if resource, err = s.currentUnit(ctx, call.Object); err != nil {
+			return fmt.Errorf("access limits of %s: %w", call.Action, err)
+		}
+	}
+
 	// The kind and the credential stay empty: they have no name.
 	var subject Subject
 
 	subject.ID = call.Principal.Subject
 
 	lc := limitCheck{
-		subject: subject, call: call, limits: limits, probe: how == recordNothing,
+		subject: subject, call: call, resource: resource, limits: limits, probe: how == recordNothing,
 		answer: Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
 			Schema: accessSchema(), Principal: PrincipalFacts{Kind: "", Credential: ""},
@@ -225,7 +243,7 @@ func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 	set := PolicySet{Schema: Schema{Version: accessSchema(), PathSets: nil}, Policies: policies}
 	req := Request{
 		ID: lc.call.Object.String(), Principal: lc.subject.PolicyPrincipal(), Groups: lc.subject.GroupIDs,
-		Action: string(lc.call.Action), Resource: lc.call.Object, Facts: nil, Access: &lc.facts,
+		Action: string(lc.call.Action), Resource: lc.resource, Facts: nil, Access: &lc.facts,
 	}
 
 	answers, err := s.engine.Evaluate(ctx, set, []Request{req})
@@ -351,7 +369,7 @@ func (s *Service) noteLimitRefusal(
 
 		empty.Schema = accessSchema()
 		rec.Units = []UnitResult{{
-			Unit: UnitRef{Object: lc.call.Object}, UnitID: lc.call.Object.UnitID(),
+			Unit: UnitRef{Object: lc.resource}, UnitID: lc.resource.UnitID(),
 			Facts: empty, Digest: digest, Gates: v.results, Cause: "", Result: result,
 		}}
 	} else {
@@ -503,7 +521,7 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 	m := memoOf(ctx)
 	if m != nil {
 		m.mu.Lock()
-		read, ok := m.units[unit.String()]
+		read, ok := m.units[memoKey(unit)]
 		m.mu.Unlock()
 
 		if ok {
@@ -517,9 +535,11 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		read = unitRead{info: UnitInfo{ID: "", Collection: "", Labels: []string{}}, known: false}
+		read = unitRead{info: UnitInfo{Current: identity.Object{}, Collection: "", Labels: []string{}}, known: false}
 	case err != nil:
 		return unitRead{}, fmt.Errorf("%w: facts of %s: %w", ErrUnavailable, unit, err)
+	case !answersFor(info.Current, unit):
+		return unitRead{}, fmt.Errorf("%w: the unit source gave another unit for %s", ErrUnavailable, unit)
 	default:
 		if info.Labels == nil {
 			info.Labels = []string{}
@@ -530,11 +550,44 @@ func (s *Service) unitOf(ctx context.Context, unit identity.Object) (unitRead, e
 
 	if m != nil {
 		m.mu.Lock()
-		m.units[unit.String()] = cloneUnitRead(read)
+		m.units[memoKey(unit)] = cloneUnitRead(read)
 		m.mu.Unlock()
 	}
 
 	return read, nil
+}
+
+// memoKey returns the key of unit in the memo. The stable ID is part of it: a
+// unit that got another name and a new unit with the old name are two units.
+func memoKey(unit identity.Object) string {
+	return unit.String() + "\x00" + unit.UnitID()
+}
+
+// answersFor reports whether current, the current reference that a source gave,
+// can be the unit that the caller named: the same namespace and tool, and the same
+// stable ID when the caller has one. The name can differ.
+//
+// Defense in depth: the source finds the unit by the same values. This check stays
+// so that a source that gives no reference or another unit refuses the call.
+func answersFor(current, unit identity.Object) bool {
+	return current.Namespace() == unit.Namespace() && current.Tool() == unit.Tool() &&
+		(unit.UnitID() == "" || current.UnitID() == unit.UnitID())
+}
+
+// currentUnit returns unit with its current name. An access limit can name a unit,
+// and a caller can hold the name from before a rename. A unit that the source does
+// not know keeps the name of the caller.
+func (s *Service) currentUnit(ctx context.Context, unit identity.Object) (identity.Object, error) {
+	read, err := s.unitOf(ctx, unit)
+	if err != nil {
+		return identity.Object{}, fmt.Errorf("current name of %s: %w", unit, err)
+	}
+
+	if !read.known {
+		return unit, nil
+	}
+
+	return read.info.Current, nil
 }
 
 // cloneUnitRead returns a copy of r with a label list of its own.
@@ -591,7 +644,7 @@ func (s *Service) stableIDOf(ctx context.Context, unit identity.Object) (string,
 		return "", fmt.Errorf("stable ID of %s: %w", unit, err)
 	}
 
-	known, named := read.info.ID, unit.UnitID()
+	known, named := read.info.Current.UnitID(), unit.UnitID()
 
 	// Defense in depth: the source looks a unit up by the ID of the reference
 	// when it has one. This check stays so that a source with a bug cannot
