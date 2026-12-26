@@ -490,9 +490,17 @@ func TestSessionRenewExtendsTheLease(t *testing.T) {
 			}
 
 			resp := renewOf(t, l)
-			if !resp.ExpiresAt.After(short.ExpiresAt) || !resp.ExpiresAt.Equal(s.opState().Claim.ExpiresAt.UTC()) ||
+
+			// The launcher measures the end of its claim with the lease of the
+			// answer: the lease of the pool.
+			if resp.Lease.Std() != runner.DefaultLease ||
+				!resp.ExpiresAt.After(short.ExpiresAt) || !resp.ExpiresAt.Equal(s.opState().Claim.ExpiresAt.UTC()) ||
 				resp.Canceled || resp.SessionOpen {
-				t.Fatalf("renew = %+v after %v, want the extended expiry of the store", resp, short.ExpiresAt)
+				t.Fatalf(
+					"renew = %+v after %v, want the lease of the pool and the extended expiry of the store",
+					resp,
+					short.ExpiresAt,
+				)
 			}
 
 			if err = s.store.operations.Cancel(t.Context(), durable.ID(s.work.Operation)); err != nil {

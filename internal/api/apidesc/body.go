@@ -37,7 +37,7 @@ func validObjectKind(kind string) bool {
 	}
 }
 
-// bodyKind tells the three states of a Body.
+// bodyKind identifies the declaration for a body.
 type bodyKind int
 
 const (
@@ -47,11 +47,12 @@ const (
 	bodyNone
 	// bodyTyped means that the route names a Go type.
 	bodyTyped
+	// bodyBinary is a raw stream in a POST request.
+	bodyBinary
 )
 
-// Body names the Go type of a request or of a response, or says that the
-// route has no body. The zero value says nothing, and Build refuses it, so a
-// route cannot leave its body out by mistake.
+// Body describes a JSON body, a binary request or the absence of a body.
+// Build refuses the zero value so that a route cannot omit a declaration.
 type Body struct {
 	kind bodyKind
 	// name is the name of the schema in components.schemas: UpperCamelCase.
@@ -85,6 +86,12 @@ func (o Operation) bodies() Bodies {
 //
 //nolint:gochecknoglobals // A fixed value; Go has no constant structs.
 var NoBody = Body{kind: bodyNone, name: "", typ: nil, declared: nil}
+
+// BinaryRequest declares a required POST body of raw bytes.
+// The client generator refuses this media type until it can send a stream.
+func BinaryRequest() Body {
+	return Body{kind: bodyBinary, name: "", typ: nil, declared: nil}
+}
 
 // Typed returns the body of a route whose JSON is the encoding of T. The name
 // is the name of the schema, for example CreateCollectionRequest. A schema
@@ -263,9 +270,8 @@ func LegacyFieldNames() map[string]string {
 }
 
 // ValidateBodies returns ErrInvalidBody, wrapped, when the operation leaves a
-// body unmarked or gives a request body to a method that sends none. A body is
-// marked when it names a Go type or says NoBody. It does not reflect the types:
-// Build does, and it refuses a type that has no schema in the subset.
+// body unmarked or uses a body where it is not allowed. Build also checks
+// the schemas of the Go types.
 func (o Operation) ValidateBodies() error {
 	where := o.Method + " " + o.Path
 	b := o.bodies()
@@ -279,6 +285,10 @@ func (o Operation) ValidateBodies() error {
 	sends := sendsBody(o.Method)
 
 	switch {
+	case b.Response.kind == bodyBinary:
+		return fmt.Errorf("%w: %s cannot use a binary response", ErrInvalidBody, where)
+	case b.Request.kind == bodyBinary && o.Method != http.MethodPost:
+		return fmt.Errorf("%w: %s needs POST for a binary request", ErrInvalidBody, where)
 	case sends && !b.Request.IsSet():
 		return fmt.Errorf(
 			"%w: %s names no request type; use apidesc.NoBody for a request with no body", ErrInvalidBody, where,

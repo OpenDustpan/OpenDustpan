@@ -88,7 +88,12 @@ func followsWorkspace(t *testing.T, st *BuiltinStore, ns namespace.Namespace) wo
 	w.NamespaceID, w.Ref = ns.ID, workspace.Ref{Namespace: ns.Name, Name: "source"}
 	w.CreatedAt, w.UpdatedAt, w.Revision = ns.CreatedAt, ns.CreatedAt, 1
 	w.Overrides.Unlocked = true
-	if err := st.SetOverrides(t.Context(), ns.Name, w.Overrides, ns.Fence()); err != nil {
+	recorder, ok := st.StorePorts.(audit.NamespaceRecorder)
+	if !ok {
+		t.Fatalf("store %T does not record the changes of a namespace", st.StorePorts)
+	}
+	e := nsChange(ns.CreatedAt, ns.Name, ns.Name.String())
+	if err := recorder.SetOverridesRecording(t.Context(), ns.Name, w.Overrides, ns.Fence(), e); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.CreateWorkspace(t.Context(), w, ns.Fence()); err != nil {

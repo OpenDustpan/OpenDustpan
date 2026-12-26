@@ -628,6 +628,7 @@ errors, `errorCode`.
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
 | 428 | A write with no `If-Match` |
+| 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 
 ## Backups and deletes
 

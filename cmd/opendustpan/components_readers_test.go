@@ -183,19 +183,20 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// subscription service of the api component and the dispatcher of the
 	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers":            "api",
-		"mountAPI":               "api",
-		"newSinksHandler":        "api",
-		"newNotifyDispatcher":    "worker",
-		"newNotifyWorker":        "worker",
-		"newSubscriptionService": "api",
-		"newProfileAPIs":         "api",
-		"removalAlertServiceOf":  "api",
-		"sinkSenders":            "api",
-		"lockWatchOf":            "worker",
-		"resolveFilterObjects":   "all",
-		"configureTokenWarnings": "worker",
-		"newProfilePurger":       "worker",
+		"allHandlers":                "api",
+		"mountAPI":                   "api",
+		"newSinksHandler":            "api",
+		"newNotifyDispatcher":        "worker",
+		"newNotifyWorker":            "worker",
+		"newSubscriptionService":     "api",
+		"newProfileAPIs":             "api",
+		"removalAlertServiceOf":      "api",
+		"sinkSenders":                "api",
+		"lockWatchOf":                "worker",
+		"resolveFilterObjects":       "all",
+		"configureTokenWarnings":     "worker",
+		"configureLastAdminWarnings": "worker",
+		"newProfilePurger":           "worker",
 	},
 }
 

@@ -33,13 +33,21 @@ func openNow() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, ti
 func newOpenFixture(t *testing.T) openFixture {
 	t.Helper()
 
+	return newOpenFixtureWithLimit(t, time.Minute)
+}
+
+// newOpenFixtureWithLimit returns the fixture with the time limit d for each
+// expression.
+func newOpenFixtureWithLimit(t *testing.T, d time.Duration) openFixture {
+	t.Helper()
+
 	m := newMem()
 	m.namespaces["acme"] = namespace.Namespace{
 		ID: "", CreatedAt: epochTime(), Name: "acme", PrimaryInstallation: "", FailoverVersion: 1,
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}
 
-	eval, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
+	eval, err := expr.NewWithTimeout(expr.NewLimiter(), d)
 	if err != nil {
 		t.Fatalf("expr evaluator: %v", err)
 	}
@@ -498,6 +506,27 @@ func TestOpenExpressionsOtherName(t *testing.T) {
 		if !errors.Is(err, profile.ErrReference) {
 			t.Errorf("%s: open error = %v, want ErrReference", name, err)
 		}
+	}
+}
+
+// TestOpenExpressionTimeLimit opens a profile with a correct expression that
+// reaches the time limit. The answer names the profile and does not say that
+// the expression reads an unknown name.
+func TestOpenExpressionTimeLimit(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixtureWithLimit(t, time.Nanosecond)
+
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nvalues:\n  word: s3cr3t\n  copy: ${values.word}\n")
+
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, profile.ErrUnfinished) || errors.Is(err, profile.ErrReference) {
+		t.Fatalf("open error = %v, want only ErrUnfinished", err)
+	}
+
+	if text := err.Error(); !strings.Contains(text, `path "copy" of profile "root"`) ||
+		strings.Contains(text, "s3cr3t") {
+		t.Errorf("open error = %q, want the path, the profile and no value", text)
 	}
 }
 

@@ -251,8 +251,8 @@ has no HTTP answer to a person: the step fails, and the job log has the message.
 
 | Cause | Sentinel | Status and code | Save, attach | Start | Open |
 | --- | --- | --- | --- | --- | --- |
-| An input that is not valid, or a flag on the block | `profile.ErrInvalid` | 400 `profile.invalid` | yes | | |
-| No such unit, a unit of another namespace, or a unit that the caller cannot see | `profile.ErrUnknownObject` | 404 `profile.object-not-found` | yes | | |
+| An input that is not valid, a unit of another namespace, or a flag on the block | `profile.ErrInvalid` | 400 `profile.invalid` | yes | | |
+| No such unit, or a unit that the caller cannot see | `profile.ErrUnknownObject` | 404 `profile.object-not-found` | yes | | |
 | The caller sees the unit and lacks `unit:read-outputs` | `identity.ErrDenied` | 403 `access.denied` | yes | | direct |
 | The authority is not live or lacks `unit:read-outputs` | `profile.ErrAttachmentAuthority` | 403 `profile.attachment-authority` | | yes | yes |
 | No sharing rule names the unit of the job | `profile.ErrOutputNotShared`, new | 409 `profile.output-not-shared` | | yes | yes |
