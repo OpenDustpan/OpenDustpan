@@ -47,37 +47,47 @@ func TestRestoredVersionMarker(t *testing.T) {
 			s.AssertRestoredVersionForTest(t, id, next, version, next)
 		})
 
-		t.Run(kind.Name+"/stack", func(t *testing.T) {
-			t.Parallel()
+		for name, suffix := range map[string]string{"stack": "", "invalid stack": ":invalid"} {
+			t.Run(kind.Name+"/"+name, func(t *testing.T) {
+				t.Parallel()
 
-			s := open(t)
-			fence, unit := unitStatePulumiUnit(t, s)
-			u := unitStatePulumiStart(t, s, fence, unit, 0)
-			cp := unitStatePulumiCheckpointOf(t, s, u, 0, `{"v":1}`)
-			cp.Invalid = true
-
-			if _, err := s.PutCheckpoint(t.Context(), cp, fence); err != nil {
-				t.Fatalf("put checkpoint: %v", err)
-			}
-
-			version := unitStateDigest(cp.Digest) + ":invalid"
-			s.AssertRestoredVersionForTest(t, unit.UnitID(), version, "", "")
-			unitStatePulumiEnd(t, s, fence, unit)
-
-			restoreForMarker(t, s, kind)
-			s.AssertRestoredVersionForTest(t, unit.UnitID(), version, version, "")
-
-			ns, err := s.GetNamespace(t.Context(), fence.Namespace)
-			if err != nil {
-				t.Fatalf("get restored namespace: %v", err)
-			}
-
-			next := unitStatePulumiCheckpoint(t, s, ns.Fence(), unit)
-			s.AssertRestoredVersionForTest(t, unit.UnitID(), next, version, "")
-			unitStatePulumiEnd(t, s, ns.Fence(), unit)
-			s.AssertRestoredVersionForTest(t, unit.UnitID(), next, version, next)
-		})
+				checkRestoredStack(t, kind, suffix)
+			})
+		}
 	}
+}
+
+// checkRestoredStack restores a stack whose version ID is the digest of its
+// checkpoint with suffix, which marks a checkpoint that is not valid.
+func checkRestoredStack(t *testing.T, kind storetest.RestoreKind, suffix string) {
+	t.Helper()
+
+	s := open(t)
+	fence, unit := unitStatePulumiUnit(t, s)
+	u := unitStatePulumiStart(t, s, fence, unit, 0)
+	cp := unitStatePulumiCheckpointOf(t, s, u, 0, `{"v":1}`)
+	cp.Invalid = suffix != ""
+
+	if _, err := s.PutCheckpoint(t.Context(), cp, fence); err != nil {
+		t.Fatalf("put checkpoint: %v", err)
+	}
+
+	version := unitStateDigest(cp.Digest) + suffix
+	s.AssertRestoredVersionForTest(t, unit.UnitID(), version, "", "")
+	unitStatePulumiEnd(t, s, fence, unit)
+
+	restoreForMarker(t, s, kind)
+	s.AssertRestoredVersionForTest(t, unit.UnitID(), version, version, "")
+
+	ns, err := s.GetNamespace(t.Context(), fence.Namespace)
+	if err != nil {
+		t.Fatalf("get restored namespace: %v", err)
+	}
+
+	next := unitStatePulumiCheckpoint(t, s, ns.Fence(), unit)
+	s.AssertRestoredVersionForTest(t, unit.UnitID(), next, version, "")
+	unitStatePulumiEnd(t, s, ns.Fence(), unit)
+	s.AssertRestoredVersionForTest(t, unit.UnitID(), next, version, next)
 }
 
 func restoreForMarker(t *testing.T, s storetest.PortableRestoreStore, kind storetest.RestoreKind) {

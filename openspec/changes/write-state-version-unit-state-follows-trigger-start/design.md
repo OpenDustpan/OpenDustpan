@@ -160,7 +160,7 @@ The fire starts one plan, for the trigger in the path. It never starts the other
 - The portable backup holds the deliveries. The staged check of the restore applies the rules of a row, as it does for the triggers.
 - The restore clears `started_by` of each row.
 - The restore ends each `pending` row as `canceled` with the reason `restored`. It writes one audit entry for each namespace, with the count. The actor is the person who asked for the restore.
-- The restore clears the final version of each unit, so a later release makes the same version final again. To stop a second start, the restore writes the version into the new column `unit_state.restored_version_id`. The publication writes no delivery for a version that equals it. The rule uses the version ID, never the serial number.
+- The restore clears the final version of each unit, so a later release makes the same version final again. To stop a second start, the restore writes the version into the new column `unit_state.restored_version_id`. The publication writes no delivery for a version that equals it. The rule uses the version ID, never the serial number. The version ID of a stack is the digest of its checkpoint. So a later write of a stack with the same content as the restored version has the same ID, and the rule cannot tell the two apart. This has no effect while the publication writes deliveries for a workspace only. Before it writes them for a stack, the versions of a stack need an ID of their own, or the restore needs another mark.
 - So a version that came from a backup starts no follower on its own, also when its delivery row is no longer there. A person fires it by hand. The next new version starts the followers as usual.
 
 ## Retention
