@@ -144,7 +144,7 @@ type jobPlanTarget struct {
 }
 
 // parseJobPlan reads the command line and the token.
-func parseJobPlan(args []string, stderr io.Writer) (jobPlanTarget, error) {
+func parseJobPlan(ctx context.Context, args []string, stderr io.Writer) (jobPlanTarget, error) {
 	var (
 		none   jobPlanTarget
 		server serverFlags
@@ -194,7 +194,7 @@ func parseJobPlan(args []string, stderr io.Writer) (jobPlanTarget, error) {
 		return none, err
 	}
 
-	token, err := inventoryToken(jobPlanCommand)
+	token, err := inventoryToken(ctx, jobPlanCommand)
 	if err != nil {
 		return none, err
 	}
@@ -208,7 +208,7 @@ func parseJobPlan(args []string, stderr io.Writer) (jobPlanTarget, error) {
 // JobPlan runs `opendustpan job plan` and prints the summary of the stored plan
 // of one job.
 func JobPlan(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	target, err := parseJobPlan(args, stderr)
+	target, err := parseJobPlan(ctx, args, stderr)
 	if err != nil {
 		return err
 	}

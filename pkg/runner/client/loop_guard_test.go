@@ -704,7 +704,7 @@ func TestScenarioHolderRenews(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(w), noWork()},
 		protocol.PathClaimRenew: {
-			ok(protocol.RenewResponse{ExpiresAt: moved, Canceled: false, SessionOpen: false}),
+			ok(protocol.RenewResponse{ExpiresAt: moved, Lease: 0, Canceled: false, SessionOpen: false}),
 			noAnswer(),
 			noAnswer(),
 		},

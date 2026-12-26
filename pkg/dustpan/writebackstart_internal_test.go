@@ -13,6 +13,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -54,10 +56,17 @@ type editDelivery struct {
 
 // newEditWorld returns a server that runs write-backs, with the settings of the
 // unit and one runner pool for jobs.
-func newEditWorld(t *testing.T, d job.Delivery) *abandonWorld {
+func newEditWorld(t *testing.T, d job.Delivery, opts ...Option) *abandonWorld {
 	t.Helper()
 
-	w := newWriteBackWorld(t, func(*Server) {})
+	return newEditWorldOf(t, d, func(*Server) {}, opts...)
+}
+
+// newEditWorldOf is newEditWorld after the changes of set.
+func newEditWorldOf(t *testing.T, d job.Delivery, set func(srv *Server), opts ...Option) *abandonWorld {
+	t.Helper()
+
+	w := newWriteBackWorld(t, set, opts...)
 	w.addPool(t)
 
 	var s unitsettings.Settings
@@ -191,9 +200,77 @@ func TestEditThroughTheServer(t *testing.T) {
 		t.Fatalf("main = %+v, %v; want no commit of the job", head, err)
 	}
 
+	edits := string(w.request(t, http.MethodGet, jobsPath+"/"+started.ID+"/edits", "", http.StatusOK))
+	if !strings.Contains(edits, `"before":1,"after":"`+editCanary+`"`) || !strings.Contains(edits, head.ID) {
+		t.Fatalf("edits = %s", edits)
+	}
+
 	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
-	if strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) {
+	if strings.Contains(log, editCanary) || !strings.Contains(log, abandonFile) ||
+		!strings.Contains(log, "job:view-edits") {
 		t.Fatal("the audit log has the value of the edit, or does not name its file")
+	}
+}
+
+// TestEditValuesKeepTheAccessLimits sets an access limit after the start of an
+// edit. The grants of the caller still allow a view, and the limit refuses it.
+func TestEditValuesKeepTheAccessLimits(t *testing.T) {
+	t.Parallel()
+
+	w := newEditWorld(t, "")
+	started := w.start(t, editBody(editCanary, ""))
+	path := jobsPath + "/" + started.ID + "/edits"
+
+	w.request(t, http.MethodGet, path, "", http.StatusOK)
+
+	limits, ok := w.cfg.namespaceStore.(gate.Store)
+	if !ok {
+		t.Fatal("the store keeps no access limits")
+	}
+
+	_, err := limits.AccessLimits().Put(t.Context(), gate.AccessLimit{
+		Scope: gate.NamespaceScope("acme"), ID: "no-values", Version: 0,
+		Policy: `forbid (principal, action, resource);`,
+	}, 0, w.fence, abandonEntry("acme", "namespace:manage-gates", "acme"))
+	if err != nil {
+		t.Fatalf("store the access limit: %v", err)
+	}
+
+	if got := string(w.request(t, http.MethodGet, path, "", http.StatusForbidden)); strings.Contains(got, editCanary) {
+		t.Errorf("a refused view = %s", got)
+	}
+
+	log := string(w.request(t, http.MethodGet, "/api/audit/entries?organization=acme", "", http.StatusOK))
+	if !strings.Contains(log, `"denied"`) {
+		t.Errorf("the audit log has no denial of the view: %s", log)
+	}
+}
+
+// TestEditCostsOfTheApp counts the signed calls of the starts and the views of one
+// connection, with no delivery. They fit in 56 calls, and no answer is 503.
+func TestEditCostsOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	const starts, views = 10, 8
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = 4*starts + 2*views
+
+	w := newEditWorldOf(t, "", func(srv *Server) { srv.writeBackExecutor = nil }, WithGitHostCheckLimits(limits))
+
+	for i := range starts {
+		started := w.start(t, editBody(fmt.Sprintf("size-%d", i), ""))
+		path := jobsPath + "/" + started.ID + "/edits"
+
+		want := http.StatusOK
+		if i >= views {
+			want = http.StatusTooManyRequests
+		}
+
+		// Many reads of one job cost one read of the Git host.
+		for range 10 {
+			w.request(t, http.MethodGet, path, "", want)
+		}
 	}
 }
 
@@ -324,6 +401,22 @@ func TestEditWhileTheGitHostIsDown(t *testing.T) {
 
 	restore()
 	w.delivered(t, w.start(t, editBody("a", "")).ID)
+}
+
+// TestEditOverTheLimitOfTheApp checks that the answer names the limit of the app
+// when a start needs more signed calls than the app may make in one minute.
+func TestEditOverTheLimitOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = 1
+
+	w := newEditWorld(t, "", WithGitHostCheckLimits(limits))
+
+	got := string(w.request(t, http.MethodPost, jobsPath, editBody("a", ""), http.StatusServiceUnavailable))
+	if !strings.Contains(got, "git-host.app-budget-spent") || !strings.Contains(got, "Retry the request in ") {
+		t.Fatalf("a start over the limit of the app = %s", got)
+	}
 }
 
 // TestWriteBackWaitsInMaintenance checks that the executor asks for the state of
