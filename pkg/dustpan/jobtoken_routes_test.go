@@ -150,21 +150,29 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 					scheme: schemeBearer, user: "",
 				}
 
-				status, body := e.send(t, e.token, req)
-				if status != http.StatusForbidden || !strings.Contains(body, identity.JobTokenPhaseText) {
-					t.Errorf("answer to the job token = %d %s, want 403 of the rule", status, body)
-				}
-
-				if got := e.deniedEntries(t, tc.action); got != 1 {
-					t.Errorf("denied %s entries = %d, want 1", tc.action, got)
-				}
-
-				// The control: the request is valid, so the refusal is the rule.
-				if status, body := e.send(t, adminToken, req); status != tc.want {
-					t.Errorf("answer to the person = %d %s, want %d", status, body, tc.want)
-				}
+				e.wantRefusedByTheRule(t, req, tc.action, tc.want)
 			})
 		}
+	}
+}
+
+// wantRefusedByTheRule sends req with the job token, and wants the 403 of the rule for the
+// actions of a job token and one denied entry for action. An administrator gets want.
+func (e gateEnv) wantRefusedByTheRule(t *testing.T, req gateReq, action identity.Action, want int) {
+	t.Helper()
+
+	status, body := e.send(t, e.token, req)
+	if status != http.StatusForbidden || !strings.Contains(body, identity.JobTokenPhaseText) {
+		t.Errorf("answer to the job token = %d %s, want 403 of the rule", status, body)
+	}
+
+	if got := e.deniedEntries(t, action); got != 1 {
+		t.Errorf("denied %s entries = %d, want 1", action, got)
+	}
+
+	// The control: the request is valid, so the refusal is the rule.
+	if status, body := e.send(t, adminToken, req); status != want {
+		t.Errorf("answer to the person = %d %s, want %d", status, body, want)
 	}
 }
 

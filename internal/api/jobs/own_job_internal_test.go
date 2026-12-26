@@ -71,30 +71,37 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 }
 
 // fillText puts text in each string below v, and makes each pointer and one element
-// of each list, so that every field of a document has a value.
+// of each list, so that every field of a document has a value. A value of another kind
+// holds no text and no other value.
 func fillText(v reflect.Value, text string) {
-	switch v.Kind() { //nolint:exhaustive // the other kinds hold no text and no other value
-	case reflect.String:
-		v.SetString(text)
-	case reflect.Pointer:
-		v.Set(reflect.New(v.Type().Elem()))
-		fillText(v.Elem(), text)
-	case reflect.Slice:
-		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
-		fillText(v.Index(0), text)
-	case reflect.Map:
-		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
-		fillText(key, "key")
-		fillText(value, text)
-		v.Set(reflect.MakeMap(v.Type()))
-		v.SetMapIndex(key, value)
-	case reflect.Struct:
-		for _, field := range v.Fields() {
-			if field.CanSet() {
-				fillText(field, text)
+	fill := map[reflect.Kind]func(){
+		reflect.String: func() { v.SetString(text) },
+		reflect.Pointer: func() {
+			v.Set(reflect.New(v.Type().Elem()))
+			fillText(v.Elem(), text)
+		},
+		reflect.Slice: func() {
+			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+			fillText(v.Index(0), text)
+		},
+		reflect.Map: func() {
+			key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+			fillText(key, "key")
+			fillText(value, text)
+			v.Set(reflect.MakeMap(v.Type()))
+			v.SetMapIndex(key, value)
+		},
+		reflect.Struct: func() {
+			for _, field := range v.Fields() {
+				if field.CanSet() {
+					fillText(field, text)
+				}
 			}
-		}
-	default:
+		},
+	}
+
+	if f, ok := fill[v.Kind()]; ok {
+		f()
 	}
 }
 
