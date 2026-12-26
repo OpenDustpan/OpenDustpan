@@ -84,7 +84,7 @@ The server SHALL store a final state version and one pending delivery for each e
 - **THEN** the record stays unreported and the next round reports it once.
 
 #### Scenario: Skip record in a backup
-- **WHEN** a backup with an unreported skip record is restored
+- **WHEN** a backup with an unreported skip record and no damaged trigger is restored
 - **THEN** the worker reports that record and starts no follower for the restored version.
 
 #### Scenario: Source goes before the report
