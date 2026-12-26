@@ -802,7 +802,7 @@ func classifyIdentity(err error) (failure, bool) {
 // part of the contract: the first function that maps the error decides.
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
-		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
+		classifyDisable, classifyStoreCheck, classifyChainChanged, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
 		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
 	} {
@@ -975,12 +975,14 @@ func classifyMaintenance(err error) (failure, bool) {
 		return failCoded(http.StatusInternalServerError, maintenance.ErrUnavailable.Error(),
 			errcode.MaintenanceUnavailable), true
 	default:
-		return classifyChainChanged(err)
+		return fail(0, ""), false
 	}
 }
 
 // classifyChainChanged returns the failure of a change of the audit chain that
-// another change came before.
+// another change came before. It comes before classifyMaintenance: the error can
+// also hold the failure to leave maintenance mode, and the late change decides
+// the answer.
 func classifyChainChanged(err error) (failure, bool) {
 	if errors.Is(err, audit.ErrChainRecordChanged) {
 		return failCoded(http.StatusConflict, err.Error(), errcode.AuditChainChanged), true
