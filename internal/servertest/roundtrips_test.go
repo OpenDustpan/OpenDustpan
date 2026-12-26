@@ -1570,24 +1570,6 @@ func requestFlows() []requestFlow {
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
 		}},
-		// The budget is registryPublishTrips. The publish reads the staged files from the blob
-		// store, unpacks the archive and writes the release with its audit entry.
-		// The check of the namespace object reads the reach setting twice, once
-		// for the route and once for the check of the service, which adds
-		// 2 * reachSettingReadTrips.
-		//
-		// The publish holds its content blobs before it copies them, which adds
-		// publishHoldTrips. The count does not grow with the files of the
-		// release.
-		{"registry publish", registryPublishTrips, func(h *rtHarness) {
-			req := h.stageRelease(1)
-			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
-		}},
-		// The budget is the same as for one archive.
-		{"registry publish of many archives", registryPublishTrips, func(h *rtHarness) {
-			req := h.stageRelease(manyArchives)
-			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
-		}},
 		// The list reads the break-glass accounts, their passkeys and grants,
 		// and the working count. The budget of 5 is measured with PostgreSQL:
 		// 5 round trips. The route also reads the reach setting twice, once
@@ -1663,12 +1645,37 @@ func requestFlows() []requestFlow {
 	}
 }
 
+// registryPublishFlows are the request flows of the publish of a provider
+// release.
+func registryPublishFlows() []requestFlow {
+	return []requestFlow{
+		// The budget is registryPublishTrips. The publish reads the staged files from the blob
+		// store, unpacks the archive and writes the release with its audit entry.
+		// The check of the namespace object reads the reach setting twice, once
+		// for the route and once for the check of the service, which adds
+		// 2 * reachSettingReadTrips.
+		//
+		// The publish holds its content blobs before it copies them, which adds
+		// publishHoldTrips. The count does not grow with the files of the
+		// release.
+		{"registry publish", registryPublishTrips, func(h *rtHarness) {
+			req := h.stageRelease(1)
+			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
+		}},
+		// The budget is the same as for one archive.
+		{"registry publish of many archives", registryPublishTrips, func(h *rtHarness) {
+			req := h.stageRelease(manyArchives)
+			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
+		}},
+	}
+}
+
 // TestRoundTripsOfRequests counts the round trips of each request flow on a
 // warm server. Each flow has its own server.
 func TestRoundTripsOfRequests(t *testing.T) {
 	t.Parallel()
 
-	for _, flow := range requestFlows() {
+	for _, flow := range append(requestFlows(), registryPublishFlows()...) {
 		t.Run(flow.name, func(t *testing.T) {
 			t.Parallel()
 
