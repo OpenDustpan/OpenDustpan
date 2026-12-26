@@ -124,3 +124,42 @@ func TestParseDocumentDoesNotCopyALongKeyForEachChild(t *testing.T) {
 		}
 	}
 }
+
+// TestParseDocumentCutsThePathOfAnEntryKey parses a long key that starts with "$"
+// under many maps, outside values. The memory must stay near the size of the
+// document, and the error must hold only the start of the path.
+func TestParseDocumentCutsThePathOfAnEntryKey(t *testing.T) {
+	t.Parallel()
+
+	if !alone(t) {
+		return
+	}
+
+	const (
+		levels = 9000
+		limit  = 256 << 20
+	)
+
+	doc := "schemaVersion: 1\nproviders:\n  p:\n    use: x/y\n    with: " + strings.Repeat("{a: ", levels) +
+		"{? \"$" + strings.Repeat("k", 180_000) + "\" : 1}" + strings.Repeat("}", levels) + "\n"
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	_, err := profile.ParseDocument([]byte(doc))
+
+	runtime.ReadMemStats(&after)
+
+	if !errors.Is(err, profile.ErrInvalid) || !strings.Contains(err.Error(), "providers.p.with.a.a") {
+		t.Fatalf("error = %.300v, want ErrInvalid with the start of the path", err)
+	}
+
+	if n := len(err.Error()); n > 1000 {
+		t.Errorf("the error has %d bytes, want at most 1000", n)
+	}
+
+	if got := after.TotalAlloc - before.TotalAlloc; got > limit {
+		t.Errorf("the parse asked for %d MiB, want at most %d", got>>20, limit>>20)
+	}
+}
