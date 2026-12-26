@@ -3,6 +3,7 @@ package postgres
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -710,6 +711,55 @@ func TestNotificationFenceDenialEntryOfAStaleName(t *testing.T) {
 
 	if denials := serverFenceDenials(t, s, acme.Name); denials != 1 {
 		t.Fatalf("denial entries = %d, want 1", denials)
+	}
+}
+
+// TestNotificationFenceDenialsAtTheSameTime refuses many writes of one namespace
+// at the same time. Each refusal writes its denial entry. Remove the lock of the
+// namespace row in recordFenceDenial, and two entries take one sequence: a
+// refusal then has the error of its entry.
+func TestNotificationFenceDenialsAtTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	const writers = 8
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+
+	acme := pgDenialNamespace(namespace.NewID(), "acme")
+	if err := s.CreateNamespace(t.Context(), acme); err != nil {
+		t.Fatalf("create the namespace: %v", err)
+	}
+
+	n := notify.Notification{
+		ID: "ntf-1", Type: notify.JobFailed, Scope: notify.NewNamespaceScope(acme.ID, "renamed"), Object: "o",
+		ObjectID: "", Subject: "", Agent: "", Severity: notify.SeverityWarning, Summary: "x", Links: nil,
+		Attributes: nil, Recipients: nil, DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
+	}
+	fence := namespace.Fence{Namespace: acme.Name, FailoverVersion: 1}
+	start := make(chan struct{})
+	errs := make([]error, writers)
+
+	var wg sync.WaitGroup
+
+	for i := range writers {
+		wg.Go(func() {
+			<-start
+
+			errs[i] = s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	for _, err := range errs {
+		if !errors.Is(err, notify.ErrInvalid) || strings.Contains(err.Error(), "write denial entry") {
+			t.Fatalf("Append = %v, want ErrInvalid with its denial entry", err)
+		}
+	}
+
+	if denials := serverFenceDenials(t, s, acme.Name); denials != writers {
+		t.Fatalf("denial entries = %d, want %d", denials, writers)
 	}
 }
 

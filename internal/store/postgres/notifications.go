@@ -129,6 +129,10 @@ func (s *Store) recordFenceDenial(ctx context.Context, err error, w scopedWrite)
 	entry := notifystore.FenceDenial(time.Now(), mismatch.scope, w.entry)
 
 	appendErr := s.inTx(ctx, func(q *db.Queries) error {
+		if lockErr := lockAuditNamespace(ctx, q, entry.Namespace); lockErr != nil {
+			return lockErr
+		}
+
 		_, appendErr := appendAuditEntry(ctx, q, entry)
 
 		return appendErr
@@ -157,6 +161,10 @@ func scopedTx(
 	w scopedWrite,
 	steps scopedSteps,
 ) error {
+	if err := lockEntryNamespace(ctx, q, fence, w); err != nil {
+		return err
+	}
+
 	scope, err := w.scope(ctx, q)
 	if err != nil {
 		return err
@@ -175,6 +183,34 @@ func scopedTx(
 	}
 
 	return steps.finish()
+}
+
+// lockEntryNamespace locks the namespace row of fence for a write with an audit
+// entry. The write takes the lock first: a shared lock that becomes exclusive later can
+// deadlock with another write that does the same. A write with no entry keeps the
+// shared lock of the fence check, so it does not hold up the other writes of the
+// namespace. An entry of @server has the advisory lock of its transaction.
+func lockEntryNamespace(ctx context.Context, q *db.Queries, fence namespace.Fence, w scopedWrite) error {
+	if w.entry == nil || fence.Namespace == "" {
+		return nil
+	}
+
+	// The fence check that follows answers a missing row and compares the
+	// version, so that a fence of another scope keeps its own error.
+	return lockAuditNamespace(ctx, q, fence.Namespace)
+}
+
+// lockAuditNamespace locks the row of the namespace name FOR UPDATE. The append
+// of an audit entry reads the last entry of the namespace and adds one to its
+// sequence, so two appends must not run at the same time. A missing row is not an
+// error: its audit log can stay after the namespace.
+func lockAuditNamespace(ctx context.Context, q *db.Queries, name namespace.Name) error {
+	_, err := q.GetFailoverVersionForUpdate(ctx, name.String())
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock namespace: %w", err)
+	}
+
+	return nil
 }
 
 // appendScopedEntry appends e in the transaction of q. A nil entry appends
