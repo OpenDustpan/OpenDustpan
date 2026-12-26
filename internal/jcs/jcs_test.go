@@ -1,13 +1,13 @@
-package selfservice_test
+package jcs_test
 
 import (
 	"errors"
 	"testing"
 
-	"opendustpan.org/opendustpan/internal/selfservice"
+	"opendustpan.org/opendustpan/internal/jcs"
 )
 
-func TestCanonicalJSON(t *testing.T) {
+func TestCanonical(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -38,16 +38,16 @@ func TestCanonicalJSON(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := selfservice.CanonicalJSON([]byte(tc.in))
+			got, err := jcs.Canonical([]byte(tc.in))
 			if err != nil || string(got) != tc.want {
-				t.Fatalf("CanonicalJSON(%s) = %s, %v, want %s", tc.in, got, err, tc.want)
+				t.Fatalf("Canonical(%s) = %s, %v, want %s", tc.in, got, err, tc.want)
 			}
 		})
 	}
 
 	for _, bad := range []string{``, `{`, `1 2`, `1e400`} {
-		if _, err := selfservice.CanonicalJSON([]byte(bad)); !errors.Is(err, selfservice.ErrInvalid) {
-			t.Fatalf("CanonicalJSON(%q) = %v, want ErrInvalid", bad, err)
+		if _, err := jcs.Canonical([]byte(bad)); !errors.Is(err, jcs.ErrInvalid) {
+			t.Fatalf("Canonical(%q) = %v, want ErrInvalid", bad, err)
 		}
 	}
 }

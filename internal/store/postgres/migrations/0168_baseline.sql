@@ -1830,6 +1830,34 @@ CREATE TABLE sign_in_requests (
     max_age_ms bigint
 );
 
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id text NOT NULL,
+    job_id text NOT NULL,
+    linked_at_ms bigint NOT NULL,
+    CONSTRAINT source_snapshot_jobs_job_id_check CHECK ((job_id <> ''::text))
+);
+
+CREATE TABLE source_snapshots (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    snapshot_key text NOT NULL,
+    request text NOT NULL,
+    state text NOT NULL,
+    pack_blob text NOT NULL,
+    pack_sha256 text NOT NULL,
+    pack_size bigint NOT NULL,
+    reason text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    ended_at_ms bigint NOT NULL,
+    CONSTRAINT source_snapshots_empty_pack_check CHECK (((state = 'ready'::text) OR ((pack_blob = ''::text) AND (pack_sha256 = ''::text) AND (pack_size = 0)))),
+    CONSTRAINT source_snapshots_id_check CHECK ((id ~ '^src-.'::text)),
+    CONSTRAINT source_snapshots_pack_check CHECK (((state = 'ready'::text) = ((pack_blob <> ''::text) AND (length(pack_sha256) = 64) AND (pack_size > 0)))),
+    CONSTRAINT source_snapshots_reason_check CHECK ((((state = 'failed'::text) = (reason <> ''::text)) AND (octet_length(reason) <= 1024))),
+    CONSTRAINT source_snapshots_request_check CHECK (((request IS JSON) AND (octet_length(request) <= 2097152))),
+    CONSTRAINT source_snapshots_snapshot_key_check CHECK ((snapshot_key ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT source_snapshots_state_check CHECK ((state = ANY (ARRAY['fetching'::text, 'ready'::text, 'failed'::text, 'deleting'::text])))
+);
+
 CREATE TABLE stack_tags (
     stack_id text NOT NULL,
     name text NOT NULL,
@@ -2670,6 +2698,12 @@ ALTER TABLE ONLY sign_in_providers
 ALTER TABLE ONLY sign_in_requests
     ADD CONSTRAINT sign_in_requests_pkey PRIMARY KEY (digest);
 
+ALTER TABLE ONLY source_snapshot_jobs
+    ADD CONSTRAINT source_snapshot_jobs_pkey PRIMARY KEY (snapshot_id, job_id);
+
+ALTER TABLE ONLY source_snapshots
+    ADD CONSTRAINT source_snapshots_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY stack_tags
     ADD CONSTRAINT stack_tags_pkey PRIMARY KEY (stack_id, name);
 
@@ -2985,6 +3019,10 @@ CREATE INDEX sign_in_failures_window_end ON sign_in_failures USING btree (window
 
 CREATE INDEX sign_in_requests_expiry ON sign_in_requests USING btree (expires_at_ms);
 
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs USING btree (job_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots USING btree (namespace_id, snapshot_key) WHERE (state = ANY (ARRAY['fetching'::text, 'ready'::text]));
+
 CREATE INDEX stack_tags_name_value ON stack_tags USING btree (name, value, stack_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks USING btree (id);
@@ -3278,6 +3316,12 @@ ALTER TABLE ONLY self_service_blueprints
 
 ALTER TABLE ONLY sessions
     ADD CONSTRAINT sessions_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY source_snapshot_jobs
+    ADD CONSTRAINT source_snapshot_jobs_snapshot_id_fkey FOREIGN KEY (snapshot_id) REFERENCES source_snapshots(id);
+
+ALTER TABLE ONLY source_snapshots
+    ADD CONSTRAINT source_snapshots_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY stack_tags
     ADD CONSTRAINT stack_tags_stack_id_fkey FOREIGN KEY (stack_id) REFERENCES stacks(id) ON DELETE CASCADE;
