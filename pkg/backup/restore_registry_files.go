@@ -1,10 +1,7 @@
 package backup
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -28,28 +25,18 @@ const RegistryFileSectionVersion = 1
 // at restore. A larger file stops the backup or the restore.
 const MaxRegistryFileBytes int64 = 512 << 20
 
-// MaxRegistryFilesTotalBytes is the size limit of all registry files of one
-// namespace, at backup and at restore. The restore holds the files of one
-// namespace in memory, so the total stays bounded.
-const MaxRegistryFilesTotalBytes int64 = 2 << 30
-
-// checkRegistryFileSize refuses a size that is negative, above the limit of
-// one file, or that makes the running total pass the limit of a namespace.
-func checkRegistryFileSize(size, total int64) error {
+// checkRegistryFileSize refuses a size that is negative or above the limit of
+// one file. No limit applies to the sum of the files: a backup and a restore
+// hold no file in memory.
+func checkRegistryFileSize(size int64) error {
 	if size < 0 {
 		return fmt.Errorf("size %d is negative: %w", size, ErrCorrupt)
 	}
 
-	switch registryFileOverLimit(size, total) {
-	case RegistryFileLimitFile:
+	if size > MaxRegistryFileBytes {
 		return fmt.Errorf(
 			"size %d is above the limit of %d bytes for one file: %w",
 			size, MaxRegistryFileBytes, ErrCorrupt,
-		)
-	case RegistryFileLimitNamespace:
-		return fmt.Errorf(
-			"the total is above the limit of %d bytes for one namespace: %w",
-			MaxRegistryFilesTotalBytes, ErrCorrupt,
 		)
 	}
 
@@ -95,7 +82,6 @@ type RegistryFileCollector struct {
 	namespaceID string
 	entries     []RegistryFileEntry
 	seen        map[string]struct{}
-	total       int64
 }
 
 // NewRegistryFileCollector builds a collector for the namespace with the
@@ -110,7 +96,6 @@ func NewRegistryFileCollector(namespaceID string) (*RegistryFileCollector, error
 		namespaceID: namespaceID,
 		entries:     nil,
 		seen:        make(map[string]struct{}),
-		total:       0,
 	}, nil
 }
 
@@ -140,13 +125,12 @@ func (c *RegistryFileCollector) AddRelease(
 			)
 		}
 
-		// Limit layer: the backup refuses a file above the limits, so the
-		// restore limits are not the only ones.
-		if err := checkRegistryFileSize(size, c.total); err != nil {
+		// Limit layer: the backup refuses a file above the limit, so the
+		// restore limit is not the only one.
+		if err := checkRegistryFileSize(size); err != nil {
 			return fmt.Errorf("registry file of release %q version %q: %w", release, version, err)
 		}
 
-		c.total += size
 		c.seen[hash] = struct{}{}
 		c.entries = append(c.entries, RegistryFileEntry{
 			SHA256:  hash,
@@ -179,17 +163,6 @@ func (c *RegistryFileCollector) Report() RegistryFileReport {
 	return RegistryFileReport{Count: len(c.entries), TotalBytes: total}
 }
 
-// VerifyRegistryFileContent checks that content matches the SHA-256 content
-// key. It returns an error that names the key when the bytes differ.
-func VerifyRegistryFileContent(hash string, content []byte) error {
-	sum := sha256.Sum256(content)
-	if hex.EncodeToString(sum[:]) != hash {
-		return fmt.Errorf("registry file %q does not match its SHA-256 content key: %w", hash, ErrCorrupt)
-	}
-
-	return nil
-}
-
 // RegistryFileBlobKey builds the blob key of a registry file under the
 // namespace with the given ID. It validates the hash first and never joins
 // raw input into a path.
@@ -205,224 +178,6 @@ func RegistryFileBlobKey(namespaceID, hash string) (string, error) {
 	}
 
 	return "namespaces/" + namespaceID + "/registry/sha256/" + hash, nil
-}
-
-// RegistryFileStore is the target blob view that a registry file restore
-// writes: it reads, writes, checks and removes keys by their full blob key.
-type RegistryFileStore interface {
-	// Has reports whether key holds bytes.
-	Has(ctx context.Context, key string) (bool, error)
-	// Read returns the bytes under key, or an error when the key is missing.
-	Read(ctx context.Context, key string) ([]byte, error)
-	// Write makes content visible under key.
-	Write(ctx context.Context, key string, content []byte) error
-	// Remove deletes key. It reports no error when the key is already gone.
-	Remove(ctx context.Context, key string) error
-}
-
-// RestoreRegistryFiles checks every named file before making any registry
-// file visible, then stages and hash-checks each file and makes it visible
-// under the target namespace ID. It removes only the keys this restore made
-// visible when it fails, so a retry with the same backup completes.
-//
-// A nil section is corrupt. An empty section holds no release files.
-func RestoreRegistryFiles(
-	ctx context.Context,
-	section *RegistryFileSection,
-	files map[string][]byte,
-	targetNamespaceID string,
-	store RegistryFileStore,
-) (RestoreWarning, error) {
-	r := registryRestore{store: store, visible: nil}
-	err := r.restoreSection(ctx, section, files, targetNamespaceID)
-	if err != nil {
-		err = r.rollback(ctx, err)
-	}
-	return RestoreWarning{Code: "", Text: ""}, err
-}
-
-// registryRestore tracks successful writes across all namespace sections of
-// one attempt. Matching keys that were already present never enter visible.
-type registryRestore struct {
-	store   RegistryFileStore
-	visible []string
-}
-
-func (r *registryRestore) restoreSection(
-	ctx context.Context,
-	section *RegistryFileSection,
-	files map[string][]byte,
-	targetNamespaceID string,
-) error {
-	if section == nil {
-		return fmt.Errorf(
-			"missing registry file section: %w, run %s again",
-			ErrCorrupt,
-			backupCreateHint,
-		)
-	}
-
-	if err := checkRegistrySection(section); err != nil {
-		return err
-	}
-
-	// Defense in depth: the restore step checks the section keys too. This
-	// check stays so that an SDK caller cannot write outside a namespace root.
-	if _, err := namespace.ParseID(targetNamespaceID); err != nil {
-		return fmt.Errorf(
-			"restore registry files: namespace ID %q is not valid: %w",
-			targetNamespaceID, ErrCorrupt,
-		)
-	}
-
-	if err := checkRegistryFilesPresent(section, files); err != nil {
-		return err
-	}
-
-	return r.stageRegistryFiles(ctx, section, files, targetNamespaceID)
-}
-
-// checkRegistrySection rejects a manifest entry outside 64 lowercase hex
-// characters before any registry file write.
-func checkRegistrySection(section *RegistryFileSection) error {
-	for _, e := range section.Files {
-		if !ValidRegistryFileHash(e.SHA256) {
-			return fmt.Errorf(
-				"restore registry files: manifest key %q is not valid, run %s again: %w",
-				e.SHA256, backupCreateHint, ErrCorrupt,
-			)
-		}
-	}
-
-	return nil
-}
-
-// checkRegistryFilesPresent refuses the restore when a named file is missing
-// or does not match its SHA-256 content key, before anything becomes visible.
-func checkRegistryFilesPresent(section *RegistryFileSection, files map[string][]byte) error {
-	for _, e := range section.Files {
-		content, ok := files[e.SHA256]
-		if !ok {
-			return fmt.Errorf(
-				"restore registry files: registry file %q is missing, run %s again: %w",
-				e.SHA256, backupCreateHint, ErrCorrupt,
-			)
-		}
-
-		if err := VerifyRegistryFileContent(e.SHA256, content); err != nil {
-			return fmt.Errorf("restore registry files: %w, run %s again", err, backupCreateHint)
-		}
-	}
-
-	return nil
-}
-
-// stageRegistryFiles hash-checks each staged file and makes it visible under
-// the target namespace ID. It keeps a pre-existing key only when the stored
-// bytes match the SHA-256 key, and records each new key for rollback.
-func (r *registryRestore) stageRegistryFiles(
-	ctx context.Context,
-	section *RegistryFileSection,
-	files map[string][]byte,
-	targetNamespaceID string,
-) error {
-	pending, err := planRegistryWrites(ctx, section, files, targetNamespaceID, r.store)
-	if err != nil {
-		return err
-	}
-
-	for _, w := range pending {
-		if err := VerifyRegistryFileContent(w.hash, w.content); err != nil {
-			return fmt.Errorf("restore registry files: %w, run %s again", err, backupCreateHint)
-		}
-
-		if err := r.store.Write(ctx, w.key, w.content); err != nil {
-			return fmt.Errorf("restore registry files: write %q: %w", w.key, err)
-		}
-
-		r.visible = append(r.visible, w.key)
-	}
-
-	return nil
-}
-
-type registryWrite struct {
-	key     string
-	hash    string
-	content []byte
-}
-
-func planRegistryWrites(
-	ctx context.Context,
-	section *RegistryFileSection,
-	files map[string][]byte,
-	targetNamespaceID string,
-	store RegistryFileStore,
-) ([]registryWrite, error) {
-	var pending []registryWrite
-
-	for _, e := range section.Files {
-		key, err := RegistryFileBlobKey(targetNamespaceID, e.SHA256)
-		if err != nil {
-			return nil, err
-		}
-
-		keep, err := keepExistingRegistryKey(ctx, store, key, e.SHA256)
-		if err != nil {
-			return nil, err
-		}
-
-		if keep {
-			continue
-		}
-
-		pending = append(pending, registryWrite{
-			key:     key,
-			hash:    e.SHA256,
-			content: slices.Clone(files[e.SHA256]),
-		})
-	}
-
-	return pending, nil
-}
-
-// keepExistingRegistryKey reports whether key already holds bytes that match
-// the SHA-256 key. It refuses when the stored bytes differ.
-func keepExistingRegistryKey(ctx context.Context, store RegistryFileStore, key, hash string) (bool, error) {
-	has, err := store.Has(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("restore registry files: check %q: %w", hash, err)
-	}
-
-	if !has {
-		return false, nil
-	}
-
-	stored, err := store.Read(ctx, key)
-	if err != nil {
-		return false, fmt.Errorf("restore registry files: read %q: %w", hash, err)
-	}
-
-	if err := VerifyRegistryFileContent(hash, stored); err != nil {
-		return false, fmt.Errorf("restore registry files: %w, run %s again", err, backupCreateHint)
-	}
-
-	return true, nil
-}
-
-// rollback tries every new key, retaining the original failure and the
-// first cleanup failure without accumulating an error per file.
-func (r *registryRestore) rollback(ctx context.Context, cause error) error {
-	var first error
-	for _, key := range r.visible {
-		if err := r.store.Remove(ctx, key); err != nil && first == nil {
-			first = fmt.Errorf("remove staged registry file %q: %w", key, err)
-		}
-	}
-	if first != nil {
-		return errors.Join(cause, first)
-	}
-	return cause
 }
 
 // RegistryFilesOf groups the registry file entries of each namespace into
@@ -470,18 +225,103 @@ func registryFileNamespaces(manifest Manifest) ([]string, error) {
 	return slices.Sorted(maps.Keys(manifest.RegistryFiles)), nil
 }
 
+// registryRestoreFile is one registry file of a restore: its manifest entry,
+// its key in the backup and its live key.
+type registryRestoreFile struct {
+	entry  RegistryFileEntry
+	source blob.Key
+	live   blob.Key
+}
+
+// registryRestoreFiles returns the registry files that the backup holds, in
+// the order of the namespaces, and checks each namespace ID, hash and size
+// before any file is read. It refuses a section that names one hash two times:
+// a backup writes one entry for each hash, and a repeated entry makes the
+// restore read one file again and again. The bound on the size of the manifest
+// limits the count of the entries.
+func registryRestoreFiles(manifest Manifest) ([]registryRestoreFile, error) {
+	namespaces, err := registryFileNamespaces(manifest)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []registryRestoreFile
+
+	for _, nsID := range namespaces {
+		// The backup holds no copy of a file of its damaged list: the restore
+		// leaves that live key as it is, and its answer names the file.
+		section := heldRegistryFiles(manifest, nsID)
+		seen := make(map[string]struct{}, len(section.Files))
+
+		for _, e := range section.Files {
+			if _, dup := seen[e.SHA256]; dup {
+				return nil, fmt.Errorf("the registry file section of namespace %s names the key %q two times: %w",
+					nsID, e.SHA256, ErrCorrupt)
+			}
+
+			seen[e.SHA256] = struct{}{}
+
+			file, fileErr := newRegistryRestoreFile(nsID, e)
+			if fileErr != nil {
+				return nil, fmt.Errorf("registry file %q of namespace %s: %w", e.SHA256, nsID, fileErr)
+			}
+
+			out = append(out, file)
+		}
+	}
+
+	return out, nil
+}
+
+// newRegistryRestoreFile checks the size and the hash of e and builds the two
+// keys of the file.
+func newRegistryRestoreFile(nsID string, e RegistryFileEntry) (registryRestoreFile, error) {
+	var none registryRestoreFile
+
+	if err := checkRegistryFileSize(e.Size); err != nil {
+		return none, err
+	}
+
+	key, err := RegistryFileBlobKey(nsID, e.SHA256)
+	if err != nil {
+		return none, err
+	}
+
+	live, err := blob.ParseKey(key)
+	if err != nil {
+		return none, fmt.Errorf("registry file key %q: %w: %w", key, err, ErrCorrupt)
+	}
+
+	source, err := blob.ParseKey("blobs/" + key)
+	if err != nil {
+		return none, fmt.Errorf("registry file key %q: %w: %w", key, err, ErrCorrupt)
+	}
+
+	return registryRestoreFile{entry: e, source: source, live: live}, nil
+}
+
 // restoreRegistryFiles writes the registry files of each namespace of the
-// backup into the live store, before the copy of the other blobs. Each file
-// is hash-checked against its SHA-256 content key before it becomes visible,
-// and each write checks the claim of the restore first, as the copy of every
-// other blob does.
+// backup into the live store, before the copy of the other blobs. It works
+// file by file and holds no file in memory, so the size of a namespace has no
+// limit here:
+//
+//  1. The first pass reads and checks each file of the backup and each live key
+//     that exists. It writes nothing, so a backup with a missing or changed file
+//     stops the restore before the first write.
+//  2. The second pass copies each file that the live store does not hold. It
+//     checks the size and the SHA-256 again during the copy, because the file can
+//     change after the first pass.
+//
+// A failure removes the keys that this try wrote. A key that was there before
+// stays. A later try keeps each key that an earlier one left, because the first
+// pass finds the right bytes under it.
 func (s *RestoreService) restoreRegistryFiles(
 	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
 ) error {
 	// Defense in depth: parseManifest refuses a manifest without the registry
-	// file object, and RestoreRegistryFiles refuses a nil section. This check
-	// does not rely on either: a range over a nil map runs zero times, so
-	// without it a new caller could restore no registry file and succeed.
+	// file object. This check does not rely on it: a range over a nil map runs
+	// zero times, so without it a new caller could restore no registry file and
+	// succeed.
 	if manifest.RegistryFiles == nil {
 		return fmt.Errorf(
 			"restore %s of backup %s: the manifest does not have the registry file object: %w, run %s again",
@@ -489,212 +329,183 @@ func (s *RestoreService) restoreRegistryFiles(
 		)
 	}
 
-	namespaces, err := registryFileNamespaces(manifest)
+	files, err := registryRestoreFiles(manifest)
 	if err != nil {
 		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)
 	}
 
-	store := liveRegistryFileStore{blobs: s.blobs, live: s.live, fence: fence, id: in.ID}
+	absent, err := s.checkRegistryFiles(ctx, files)
+	if err != nil {
+		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)
+	}
 
-	r := registryRestore{store: store, visible: nil}
-	for _, nsID := range namespaces {
-		// The backup holds no copy of a file of its damaged list: the restore
-		// leaves that live key as it is, and its answer names the file.
-		section := heldRegistryFiles(manifest, nsID)
+	var written []blob.Key
 
-		files, readErr := s.readRegistryFiles(ctx, in, nsID, section)
-		if readErr != nil {
-			return r.rollback(ctx, readErr)
+	for _, f := range absent {
+		wrote, writeErr := s.writeRegistryFile(ctx, fence, in.ID, f)
+		if wrote {
+			written = append(written, f.live)
 		}
 
-		if err := r.restoreSection(ctx, &section, files, nsID); err != nil {
-			return r.rollback(ctx, fmt.Errorf("restore %s: registry files of namespace %s: %w", in.ID, nsID, err))
+		if writeErr != nil {
+			return s.removeRegistryFiles(ctx, fence, in.ID, written,
+				fmt.Errorf("restore %s: write registry file %q: %w", in.ID, f.live, writeErr))
 		}
 	}
 
 	return nil
 }
 
-// readRegistryFiles reads the bytes of each file that the section of nsID
-// names from the backup target. A file the backup does not hold stops the
-// restore before any registry file becomes visible.
-func (s *RestoreService) readRegistryFiles(
-	ctx context.Context, in restoreInput, nsID string, section RegistryFileSection,
-) (map[string][]byte, error) {
-	// Defense in depth: RestoreRegistryFiles checks each hash too. This check
-	// stays so that a hostile hash never becomes part of a target key at this
-	// layer, whatever a later change does to the checks of the restore.
-	files := make(map[string][]byte, len(section.Files))
+// checkRegistryFiles is the first pass of restoreRegistryFiles. It returns the
+// files that the live store does not hold.
+func (s *RestoreService) checkRegistryFiles(
+	ctx context.Context, files []registryRestoreFile,
+) ([]registryRestoreFile, error) {
+	var absent []registryRestoreFile
 
-	var total int64
-
-	for _, e := range section.Files {
-		if !ValidRegistryFileHash(e.SHA256) {
-			return nil, fmt.Errorf(
-				"restore %s of backup %s: the registry file section names the key %q: %w",
-				in.ID, in.BackupID, e.SHA256, ErrCorrupt,
-			)
+	for _, f := range files {
+		if err := checkStoredRegistryFile(ctx, s.target, f.source, f.entry); err != nil {
+			return nil, sourceRegistryFileError(f, err)
 		}
 
-		raw := "blobs/namespaces/" + nsID + "/registry/sha256/" + e.SHA256
-
-		key, err := blob.ParseKey(raw)
+		held, err := s.liveRegistryFileHeld(ctx, f)
 		if err != nil {
-			return nil, fmt.Errorf("restore %s: the registry file key %q: %w", in.ID, raw, err)
+			return nil, err
 		}
 
-		if sizeErr := checkRegistryFileSize(e.Size, total); sizeErr != nil {
-			return nil, fmt.Errorf("restore %s: registry file %q of namespace %s: %w", in.ID, e.SHA256, nsID, sizeErr)
+		if !held {
+			absent = append(absent, f)
 		}
-
-		total += e.Size
-
-		content, err := readLimitedKey(ctx, s.target, key, e.Size)
-		if err != nil {
-			return nil, fmt.Errorf("restore %s: registry file %q of namespace %s: %w", in.ID, e.SHA256, nsID, err)
-		}
-
-		if int64(len(content)) != e.Size {
-			return nil, fmt.Errorf(
-				"restore %s: registry file %q of namespace %s: length %d differs from the manifest size %d: %w",
-				in.ID, e.SHA256, nsID, len(content), e.Size, ErrCorrupt,
-			)
-		}
-
-		files[e.SHA256] = content
 	}
 
-	return files, nil
+	return absent, nil
 }
 
-// readAllKey returns the bytes that the store holds under key.
-func readAllKey(ctx context.Context, store blob.Store, key blob.Key) ([]byte, error) {
-	return readLimitedKey(ctx, store, key, MaxRegistryFileBytes)
+// sourceRegistryFileError returns the error of a read of f in the backup: a
+// *MissingObjectError for a missing file, and the command that helps for a file
+// with other bytes.
+func sourceRegistryFileError(f registryRestoreFile, err error) error {
+	switch {
+	case errors.Is(err, blob.ErrNotFound):
+		return &MissingObjectError{Key: f.source}
+	case errors.Is(err, ErrCorrupt):
+		return fmt.Errorf("registry file %q of the backup: %w, run %s again", f.source, err, backupCreateHint)
+	default:
+		return fmt.Errorf("registry file %q of the backup: %w", f.source, err)
+	}
 }
 
-// readLimitedKey returns the bytes that the store holds under key. It reads
-// at most size+1 bytes and refuses a longer file.
-func readLimitedKey(ctx context.Context, store blob.Store, key blob.Key, size int64) ([]byte, error) {
-	reader, err := store.Get(ctx, key)
-	if err != nil {
-		if errors.Is(err, blob.ErrNotFound) {
-			return nil, &MissingObjectError{Key: key}
-		}
+// liveRegistryFileHeld reports whether the live store holds the bytes of f. A
+// live key with other bytes is an error that wraps ErrCorrupt: the restore
+// never writes over it.
+func (s *RestoreService) liveRegistryFileHeld(ctx context.Context, f registryRestoreFile) (bool, error) {
+	err := checkStoredRegistryFile(ctx, s.blobs, f.live, f.entry)
 
-		return nil, fmt.Errorf("read %q: %w", key, err)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, blob.ErrNotFound):
+		return false, nil
+	default:
+		return false, fmt.Errorf("live registry file %q: %w", f.live, err)
 	}
-
-	content, readErr := io.ReadAll(io.LimitReader(reader, size+1))
-	closeErr := reader.Close()
-
-	if readErr != nil {
-		return nil, fmt.Errorf("read %q: %w", key, readErr)
-	}
-
-	if int64(len(content)) > size {
-		return nil, fmt.Errorf("read %q: more than %d bytes: %w", key, size, ErrCorrupt)
-	}
-
-	if closeErr != nil {
-		return nil, fmt.Errorf("close %q: %w", key, closeErr)
-	}
-
-	return content, nil
 }
 
-// liveRegistryFileStore is the live blob store of one restore as a
-// RegistryFileStore. Each write checks the claim of the restore first, as
-// the copy of every other blob does.
-type liveRegistryFileStore struct {
-	blobs blob.Store
-	live  RestoreLive
-	fence durable.StepFence
-	id    RestoreID
-}
+// writeRegistryFile copies f into the live store. It reports whether it wrote
+// the live key, also with an error.
+func (s *RestoreService) writeRegistryFile(
+	ctx context.Context, fence durable.StepFence, id RestoreID, f registryRestoreFile,
+) (bool, error) {
+	// The write changes a store that the fence does not guard, so the claim is
+	// checked just before it. A holder that lost its claim writes nothing.
+	if err := s.live.CheckRestoreFence(ctx, fence, id); err != nil {
+		return false, fmt.Errorf("check the claim: %w", err)
+	}
 
-// Has reports whether the live store holds bytes under key.
-func (s liveRegistryFileStore) Has(ctx context.Context, key string) (bool, error) {
-	parsed, err := parseRegistryFileStoreKey(key)
-	if err != nil {
+	// The first pass can be long ago. A key that exists now is not a key of
+	// this try, so the try does not write it and does not remove it later.
+	held, err := s.liveRegistryFileHeld(ctx, f)
+	if err != nil || held {
 		return false, err
 	}
 
-	reader, err := s.blobs.Get(ctx, parsed)
+	source, err := s.target.Get(ctx, f.source)
 	if err != nil {
-		if errors.Is(err, blob.ErrNotFound) {
-			return false, nil
-		}
-
-		return false, fmt.Errorf("read registry file %q: %w", key, err)
+		return false, sourceRegistryFileError(f, err)
 	}
 
-	if closeErr := reader.Close(); closeErr != nil {
-		return false, fmt.Errorf("close registry file %q: %w", key, closeErr)
+	// The reader fails before the end of a file that is not the one that the
+	// first pass checked, and a failed Put leaves no object.
+	checked := newRegistryFileReader(source, f.entry)
+	putErr := s.blobs.Put(ctx, f.live, checked)
+	closeErr := source.Close()
+
+	if checked.failed != nil {
+		return putErr == nil, sourceRegistryFileError(f, checked.failed)
+	}
+
+	if putErr != nil {
+		return false, fmt.Errorf("copy %q: %w", f.source, putErr)
+	}
+
+	// Defense in depth: a store reads its input to the end. This check does not
+	// rely on that: a store that stops earlier wrote bytes that no check saw.
+	if !checked.complete {
+		return true, fmt.Errorf("the live store did not read all bytes of %q: %w", f.source, ErrCorrupt)
+	}
+
+	if closeErr != nil {
+		return true, fmt.Errorf("close %q: %w", f.source, closeErr)
 	}
 
 	return true, nil
 }
 
-// Read returns the bytes that the live store holds under key.
-func (s liveRegistryFileStore) Read(ctx context.Context, key string) ([]byte, error) {
-	parsed, err := parseRegistryFileStoreKey(key)
-	if err != nil {
-		return nil, err
+// removeRegistryFiles removes the live keys that this try wrote and returns
+// cause, joined with the first failure of a remove. It checks the claim before
+// each remove, as the write does.
+func (s *RestoreService) removeRegistryFiles(
+	ctx context.Context, fence durable.StepFence, id RestoreID, keys []blob.Key, cause error,
+) error {
+	var first error
+
+	for _, key := range keys {
+		err := s.live.CheckRestoreFence(ctx, fence, id)
+		if err == nil {
+			err = s.blobs.Delete(ctx, key)
+		}
+
+		if err != nil && !errors.Is(err, blob.ErrNotFound) && first == nil {
+			first = fmt.Errorf("remove restored registry file %q: %w", key, err)
+		}
 	}
 
-	content, err := readAllKey(ctx, s.blobs, parsed)
-	if err != nil {
-		return nil, fmt.Errorf("read registry file %q: %w", key, err)
+	if first != nil {
+		return errors.Join(cause, first)
 	}
 
-	return content, nil
+	return cause
 }
 
-// Write makes content visible under key, after the claim check of the
-// restore. A holder that lost its claim writes nothing.
-func (s liveRegistryFileStore) Write(ctx context.Context, key string, content []byte) error {
-	parsed, err := parseRegistryFileStoreKey(key)
+// checkStoredRegistryFile reads the object of store under key and checks it
+// against the size and the SHA-256 of entry. It keeps no byte. A missing object
+// is an error that wraps blob.ErrNotFound.
+func checkStoredRegistryFile(ctx context.Context, store blob.Store, key blob.Key, entry RegistryFileEntry) error {
+	object, err := store.Get(ctx, key)
 	if err != nil {
-		return err
+		return fmt.Errorf("read: %w", err)
 	}
 
-	if fenceErr := s.live.CheckRestoreFence(ctx, s.fence, s.id); fenceErr != nil {
-		return fmt.Errorf("check the claim before the write of registry file %q: %w", key, fenceErr)
+	_, readErr := io.Copy(io.Discard, newRegistryFileReader(object, entry))
+	closeErr := object.Close()
+
+	if readErr != nil {
+		return fmt.Errorf("read: %w", readErr)
 	}
 
-	if err := s.blobs.Put(ctx, parsed, bytes.NewReader(content)); err != nil {
-		return fmt.Errorf("write registry file %q: %w", key, err)
+	if closeErr != nil {
+		return fmt.Errorf("close: %w", closeErr)
 	}
 
 	return nil
-}
-
-// Remove deletes key from the live store. A key that is already gone is no
-// error.
-func (s liveRegistryFileStore) Remove(ctx context.Context, key string) error {
-	parsed, err := parseRegistryFileStoreKey(key)
-	if err != nil {
-		return err
-	}
-
-	if fenceErr := s.live.CheckRestoreFence(ctx, s.fence, s.id); fenceErr != nil {
-		return fmt.Errorf("check the claim before deleting registry file %q: %w", key, fenceErr)
-	}
-
-	if err := s.blobs.Delete(ctx, parsed); err != nil && !errors.Is(err, blob.ErrNotFound) {
-		return fmt.Errorf("delete registry file %q: %w", key, err)
-	}
-
-	return nil
-}
-
-// parseRegistryFileStoreKey parses a registry file key that this package
-// built, and refuses any other key at this layer.
-func parseRegistryFileStoreKey(key string) (blob.Key, error) {
-	parsed, err := blob.ParseKey(key)
-	if err != nil {
-		return "", fmt.Errorf("registry file key %q: %w: %w", key, err, ErrCorrupt)
-	}
-
-	return parsed, nil
 }
