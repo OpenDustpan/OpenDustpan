@@ -958,7 +958,8 @@ type LockRequest struct {
 }
 
 // LockWithIDForJob is LockWithID for a request that can carry the job token of
-// a job. A job whose phase started before a manual lock passes that lock.
+// a job. A job whose phase started before a manual lock passes that lock. The
+// lock records the job.
 func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) (Workspace, error) {
 	holder, reason, lockID, jobID := req.Holder, req.Reason, req.LockID, req.JobID
 
@@ -988,7 +989,16 @@ func (s *Service) LockWithIDForJob(ctx context.Context, id ID, req LockRequest) 
 			return w, errRepeated
 		}
 
-		return w.lockAs(now, holder, reason, lockID)
+		next, err := w.lockAs(now, holder, reason, lockID)
+		if err != nil {
+			return Workspace{}, err
+		}
+
+		// The lock keeps the job, so only this job writes under the lock with a
+		// job token and releases it.
+		next.Lock.JobID = jobID
+
+		return next, nil
 	})
 }
 
@@ -1069,7 +1079,8 @@ func (s *Service) Unlock(ctx context.Context, id ID, holder string) (Workspace, 
 // UnlockLock releases holder's lock when the lock is lockID. An empty lockID
 // releases any lock holder holds. A request that names its token with
 // WithLockToken releases the lock only when that token, or the job of the
-// request, took it (ErrLockTokenMismatch otherwise). The check and the release read and save the
+// request, took it (ErrLockTokenMismatch otherwise). A request that names only
+// its job with WithJob releases only a lock that this job took. The check and the release read and save the
 // same revision, so a lock that another caller took after this one read the
 // unit is refused with ErrLockMismatch, and it is not released (ADR 49,
 // decision 6).
@@ -1097,6 +1108,13 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 		// not rely on the subject match above.
 		if tokenID, bound := lockCallerFrom(ctx); bound {
 			return w.unlockBound(now, holder, tokenID, JobFrom(ctx))
+		}
+
+		// Defense in depth: the HTTP backend serves such an unlock as a
+		// force-unlock. This check stays so that a job never releases the lock of
+		// its starter or of another job, and it does not rely on the handler.
+		if jobID := JobFrom(ctx); jobID != "" {
+			return w.unlockBound(now, holder, "", jobID)
 		}
 
 		return w.unlock(now, holder)
@@ -1190,6 +1208,11 @@ func (s *Service) ForceUnlockLock(
 
 	if lockErr := checkLockID(w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
+	}
+
+	// A force-unlock can write a state version, so a job meets the job model.
+	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
+		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", w.Ref, jobErr)
 	}
 
 	cur, err := s.states.CurrentStateVersion(ctx, id)
@@ -1548,67 +1571,74 @@ type uploadVersionReader interface {
 	GetUploadVersion(ctx context.Context, id StateVersionID) (StateVersion, namespace.Name, error)
 }
 
+// UploadOwner says whose upload a capability is for.
+type UploadOwner struct {
+	// Namespace is the namespace of the workspace of the version.
+	Namespace namespace.Name
+	// Holder is the subject that declared the version.
+	Holder string
+}
+
 // CheckUpload reports whether the capability tok may upload state version id
 // now. It reads no content. It returns the same errors as Upload returns for
 // a bad capability: ErrStateVersionNotFound for an unknown version,
 // ErrUploadDenied for a wrong or expired capability or a version that is not
 // pending. A retry with the capability that finalized the version passes, as
-// in Upload. On success it also returns the namespace of the workspace of
-// the version, after the capability check passed, so a caller with a bad
+// in Upload. On success it returns the owner of the upload, after the capability check passed, so a caller with a bad
 // token learns nothing about an allowlist.
 func (s *Service) CheckUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (UploadOwner, error) {
 	if reader, ok := s.states.(uploadVersionReader); ok {
 		sv, ns, err := reader.GetUploadVersion(ctx, id)
 		if err != nil {
-			return "", fmt.Errorf("upload state %s: %w", id, err)
+			return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 		}
 		if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
-			return "", capErr
+			return UploadOwner{}, capErr
 		}
-		return ns, nil
+		return UploadOwner{Namespace: ns, Holder: sv.Holder}, nil
 	}
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("upload state %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 	}
 
 	if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
-		return "", capErr
+		return UploadOwner{}, capErr
 	}
 
 	w, err := s.workspaces.GetWorkspaceByID(ctx, sv.Workspace)
 	if err != nil {
-		return "", fmt.Errorf("upload state %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 	}
 
-	return w.Ref.Namespace, nil
+	return UploadOwner{Namespace: w.Ref.Namespace, Holder: sv.Holder}, nil
 }
 
 // CheckJSONRenderingUpload does the same for the JSON rendering upload (the
 // rules of DiscardJSONRendering: wrong capability or expired capability fail;
 // a finalized version with the same capability still passes). On success it
-// also returns the namespace of the workspace of the version, after the
+// returns the owner of the upload, after the
 // capability check passed.
 func (s *Service) CheckJSONRenderingUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (UploadOwner, error) {
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("upload JSON rendering of %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload JSON rendering of %s: %w", id, err)
 	}
 
 	if capErr := sv.checkRenderingCapability(tok, s.clock()); capErr != nil {
-		return "", capErr
+		return UploadOwner{}, capErr
 	}
 
 	w, err := s.workspaces.GetWorkspaceByID(ctx, sv.Workspace)
 	if err != nil {
-		return "", fmt.Errorf("upload JSON rendering of %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload JSON rendering of %s: %w", id, err)
 	}
 
-	return w.Ref.Namespace, nil
+	return UploadOwner{Namespace: w.Ref.Namespace, Holder: sv.Holder}, nil
 }
 
 // uploadedBody is what a state upload stores: the size of its bytes, the

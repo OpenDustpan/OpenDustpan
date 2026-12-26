@@ -39,8 +39,8 @@ func (f namespaceFences) Fence(ctx context.Context, ns namespace.Name) (namespac
 // the queries of the store do.
 const insertTriggerSQL = `INSERT INTO triggers (
     namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
-    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
-) SELECT n.id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $16 FROM namespaces AS n WHERE n.name = $15`
+    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms, paths
+) SELECT n.id, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $16, $17 FROM namespaces AS n WHERE n.name = $15`
 
 // setSlotSQL moves the next slot of a trigger, as the time since its save would.
 const setSlotSQL = `UPDATE triggers SET next_slot_ms = $1 WHERE id = $2 AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $3)`
@@ -74,7 +74,7 @@ func plantTrigger(t *testing.T, s *postgres.Store, tr trigger.Trigger) {
 
 	err := s.ExecForTest(t.Context(), insertTriggerSQL, r.ID, r.UnitTool, r.UnitID, r.Kind, r.Preset, r.Cron,
 		r.SourceNamespace, r.SourceTool, r.SourceUnitID, r.Enabled, r.LastSaverSubject, r.LastSaverID,
-		r.CreatedAtMs, r.UpdatedAtMs, r.Namespace, plantedSlot(r))
+		r.CreatedAtMs, r.UpdatedAtMs, r.Namespace, plantedSlot(r), r.Paths)
 	if err != nil {
 		t.Fatalf("plant trigger %s: %v", tr.ID, err)
 	}

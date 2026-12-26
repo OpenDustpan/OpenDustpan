@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Config holds the dependencies of a Handler.
@@ -126,13 +127,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // caller without the read action. The answer never tells that a record exists.
 var errNotFound = errors.New("no decision record that you can read has this ID")
 
-// writeError answers err. A store that does not answer gives 503 with the
+// writeError answers err. A request of a break-glass session with no audit entry
+// gives the same 503 as on every route: it tells nothing about a record. A
+// store that does not answer gives 503 with the
 // code gate.unavailable and no record content. Every other error gives the
 // one 404 with the code gate.not-found and the same body, so a caller learns
 // nothing about a record that the caller may not read: a denied read, an
 // unauthenticated caller, a malformed ID and a foreign or missing record all
 // answer alike.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrRequestUnrecorded) {
+		p := problem.RequestUnrecorded()
+		problem.SetStoreRetryAfter(w)
+		problem.WriteJSON(ctx, h.logger, w, p.Status, problem.Body{
+			Message: p.Message, Code: p.Status, ErrorCode: p.Code, ErrorArgs: nil, Reauthenticate: "", Units: nil,
+			HeldLocks: nil,
+		})
+
+		return
+	}
+
 	if errors.Is(err, gate.ErrUnavailable) || errors.Is(err, namespace.ErrUnavailable) {
 		problem.WriteJSON(ctx, h.logger, w, http.StatusServiceUnavailable, problem.Body{
 			Message: "the decision record store is not available", Code: http.StatusServiceUnavailable,

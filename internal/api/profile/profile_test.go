@@ -915,6 +915,27 @@ func TestCreateRefusesAHostileFileVariable(t *testing.T) {
 	wantCode(t, "the refused create left a profile", f.do(t, get("reader", base+"/a")), http.StatusNotFound)
 }
 
+// TestCreateRefusesNeverStoreOnABlock proves that the author learns that the key has
+// no effect.
+func TestCreateRefusesNeverStoreOnABlock(t *testing.T) {
+	t.Parallel()
+
+	for _, group := range []string{"providers", "rotators"} {
+		f := newFixture(t)
+		doc := minimalDoc + group + ":\n  v: { use: login/vault, neverStore: true }\n"
+		got := f.do(
+			t,
+			send("admin", http.MethodPost, base, jsonString(t, map[string]string{"name": "a", "document": doc})),
+		)
+
+		wantCode(t, group, got, http.StatusBadRequest)
+
+		if !strings.Contains(got.body, group+".v.neverStore is not supported on this block yet") {
+			t.Errorf("%s: %s", group, got.body)
+		}
+	}
+}
+
 func TestIdempotencyKeyIsRefusedNotIgnored(t *testing.T) {
 	t.Parallel()
 
@@ -1125,22 +1146,39 @@ type adminSessions struct {
 	age time.Duration
 }
 
-func (a adminSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (a adminSessions) Authenticate(context.Context, session.Secret, audit.Entry) (session.Match, error) {
 	return session.Match{
 		Session: session.Session{
-			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: time.Now().Add(-a.age), EndedAt: time.Time{},
-			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
-			Generation: 1,
+			CreatedAt:    time.Time{},
+			LastSeenAt:   time.Time{},
+			AuthTime:     time.Now().Add(-a.age),
+			EndedAt:      time.Time{},
+			ID:           "ses-1",
+			PrincipalID:  "prn-1",
+			Provider:     "corp",
+			EndReason:    "",
+			SignInReason: "",
+			SourceIP:     "",
+			UserAgent:    "",
+			Generation:   1,
 		},
 		Owner: session.Owner{
 			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "prn-1", Subject: "admin", DisplayName: "Admin",
 			Kind: principal.KindPerson, BreakGlass: false,
 		},
-		Digest:     session.Digest{},
-		Policy:     session.DefaultPolicy(),
-		Accounts:   session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
-		Generation: 1,
+		Digest:          session.Digest{},
+		Policy:          session.DefaultPolicy(),
+		Accounts:        session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
+		RequestRecorded: false, Generation: 1,
 	}, nil
+}
+
+func (a adminSessions) AuthenticateSignOut(
+	ctx context.Context,
+	k session.Secret,
+	e audit.Entry,
+) (session.Match, error) {
+	return a.Authenticate(ctx, k, e)
 }
 
 // newSessionFixture returns a handler that takes the console session cookie.
