@@ -313,10 +313,10 @@ conflict. The read of the body has bounds: the size of one state version, a
 depth of 100, 100000 resource instances and 30 seconds. The settings
 `gates.stateFacts.maxBytes`, `gates.stateFacts.maxDepth`,
 `gates.stateFacts.maxInstances` and `gates.stateFacts.readTimeout` show them.
-A state over a bound is refused with the code `gate.limit`. A state that the
-server cannot read is refused with the code `gate.unavailable`. OpenTofu shows
-each refusal as `403`, and the text says that resources may exist that no
-stored state records.
+A state over the bound of size, depth or instances is refused with the code
+`gate.limit`. A state that the server cannot read, or cannot read in 30 seconds,
+is refused with the code `gate.unavailable`. OpenTofu shows each refusal as
+`403`, and the text says that resources may exist that no stored state records.
 The body and the current state that the server reads count against the
 memory limit of the bodies in flight (`--max-body-bytes-in-flight`), as the
 body of any other write does. When that limit is full, the server answers

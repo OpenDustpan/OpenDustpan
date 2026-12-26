@@ -601,6 +601,44 @@ func (q *Queries) AppendInventoryChange(ctx context.Context, arg AppendInventory
 	return seq, err
 }
 
+const attachIdempotencyFingerprint = `-- name: AttachIdempotencyFingerprint :execrows
+UPDATE idempotency_records SET fingerprint = $1
+WHERE principal = $2 AND method = $3 AND path = $4
+  AND idem_key = $5 AND token = $6
+  AND status = 0 AND length(fingerprint) = 0
+  AND created_at_ms >= (
+    CASE WHEN $7::bigint <> 0 THEN $7::bigint
+            ELSE (extract(epoch FROM clock_timestamp()) * 1000)::bigint END) - $8::bigint
+`
+
+type AttachIdempotencyFingerprintParams struct {
+	Fingerprint   []byte
+	Principal     string
+	Method        string
+	Path          string
+	IdemKey       string
+	Token         string
+	NowOverrideMs int64
+	TtlMs         int64
+}
+
+func (q *Queries) AttachIdempotencyFingerprint(ctx context.Context, arg AttachIdempotencyFingerprintParams) (int64, error) {
+	result, err := q.db.Exec(ctx, attachIdempotencyFingerprint,
+		arg.Fingerprint,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+		arg.Token,
+		arg.NowOverrideMs,
+		arg.TtlMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const backupBlobs = `-- name: BackupBlobs :many
 SELECT content_key, size, md5, sealed
 FROM state_versions
@@ -1419,7 +1457,7 @@ const completeIdempotencyRecord = `-- name: CompleteIdempotencyRecord :execrows
 UPDATE idempotency_records
 SET status = $1, headers = $2, body = $3
 WHERE principal = $4 AND method = $5 AND path = $6
-  AND idem_key = $7 AND token = $8 AND status = 0
+  AND idem_key = $7 AND token = $8 AND status = 0 AND length(fingerprint) > 0
 `
 
 type CompleteIdempotencyRecordParams struct {
@@ -1435,6 +1473,8 @@ type CompleteIdempotencyRecordParams struct {
 
 // Stores the final answer of the pending record that holds token. It changes
 // no row when another request holds the record or the record is done.
+// Defense in depth: BeginStream returns a token only after it stores the
+// fingerprint. The check of the length does not rely on that.
 func (q *Queries) CompleteIdempotencyRecord(ctx context.Context, arg CompleteIdempotencyRecordParams) (int64, error) {
 	result, err := q.db.Exec(ctx, completeIdempotencyRecord,
 		arg.Status,
@@ -1752,7 +1792,8 @@ const countDeclaredFollowers = `-- name: CountDeclaredFollowers :one
 SELECT count(*) FROM (
     SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
     JOIN namespaces AS n ON n.id = t.namespace_id
-    WHERE n.name = $1 AND t.kind = 'follows' AND t.source_namespace = n.name
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = $1)
+      AND t.kind = 'follows' AND t.source_namespace = n.name
       AND t.source_tool = $2 AND t.source_unit_id = $3
       AND (EXISTS (SELECT 1 FROM inventory AS i
                    WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
@@ -1767,7 +1808,9 @@ type CountDeclaredFollowersParams struct {
 	SourceUnitID string
 }
 
-// Count distinct dependents for a delete, without the graph page limit.
+// Count distinct dependents for a delete, without the graph page limit. The
+// subquery lets the planner search the triggers of one namespace instead of a
+// scan of all of them.
 func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredFollowersParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countDeclaredFollowers, arg.Namespace, arg.SourceTool, arg.SourceUnitID)
 	var count int64
@@ -1831,6 +1874,33 @@ func (q *Queries) CountGateObjects(ctx context.Context, arg CountGateObjectsPara
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countGitHostConnectionUses = `-- name: CountGitHostConnectionUses :one
+SELECT
+    (SELECT COUNT(*) FROM unit_settings AS s
+        WHERE s.namespace_id = n.id AND s.body::jsonb #>> '{codeLocation,connection}' = CAST($1 AS TEXT))
+    + (SELECT COUNT(*) FROM jobs AS j
+        WHERE j.namespace_id = n.id
+          AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+          AND j.body::jsonb #>> '{spec,location,connection}' = CAST($1 AS TEXT)) AS uses
+FROM namespaces AS n
+WHERE n.name = $2
+`
+
+type CountGitHostConnectionUsesParams struct {
+	ID        string
+	Namespace string
+}
+
+// Counts the settings of units and the jobs of the namespace that name the
+// connection. A terminal job does not count. The condition on the state is
+// the one of the index jobs_open.
+func (q *Queries) CountGitHostConnectionUses(ctx context.Context, arg CountGitHostConnectionUsesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countGitHostConnectionUses, arg.ID, arg.Namespace)
+	var uses int32
+	err := row.Scan(&uses)
+	return uses, err
 }
 
 const countGitHostConnections = `-- name: CountGitHostConnections :one
@@ -7348,7 +7418,7 @@ const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
 UPDATE state_versions
 SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9,
     parent_version_id = $10
-WHERE id = $11 AND status = 'pending' AND content_key = $12
+WHERE id = $11 AND workspace_id = $12 AND status = 'pending' AND content_key = $13
 `
 
 type FinalizeStateVersionParams struct {
@@ -7363,6 +7433,7 @@ type FinalizeStateVersionParams struct {
 	ReceivedSize    int64
 	ParentVersionID string
 	ID              string
+	WorkspaceID     string
 	ContentKey      string
 }
 
@@ -7386,6 +7457,7 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.ReceivedSize,
 		arg.ParentVersionID,
 		arg.ID,
+		arg.WorkspaceID,
 		arg.ContentKey,
 	)
 	if err != nil {
@@ -7674,7 +7746,7 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
-  p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
+  p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -7687,7 +7759,7 @@ SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expire
 FROM access_tokens t
 JOIN principals p ON p.id = t.principal_id
 CROSS JOIN access_token_policy ap
-WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1
+WHERE t.digest = $1 AND ap.id = 1
 `
 
 type GetAccessTokenByDigestRow struct {
@@ -7709,6 +7781,7 @@ type GetAccessTokenByDigestRow struct {
 	DisplayName              string
 	PrincipalKind            string
 	PrincipalDisabledAtMs    pgtype.Int8
+	PrincipalDeletedAtMs     pgtype.Int8
 	PrincipalBreakGlass      bool
 	PrincipalActiveAtMs      int64
 	PolicyMaxLifetimeMs      int64
@@ -7721,10 +7794,8 @@ type GetAccessTokenByDigestRow struct {
 }
 
 // The token, its owner and the token policy of the installation in one read,
-// so a policy change applies to the next lookup on every instance.
-// The live check is num_nulls(p.deleted_at_ms) = 1, not IS NULL, so no
-// partial index of the live rows can serve this lookup by ID.
-// Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+// so a policy change applies to the next lookup on every instance. The row of a
+// deleted owner comes back too: the adapter refuses it and names the token.
 func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (GetAccessTokenByDigestRow, error) {
 	row := q.db.QueryRow(ctx, getAccessTokenByDigest, digest)
 	var i GetAccessTokenByDigestRow
@@ -7747,6 +7818,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.DisplayName,
 		&i.PrincipalKind,
 		&i.PrincipalDisabledAtMs,
+		&i.PrincipalDeletedAtMs,
 		&i.PrincipalBreakGlass,
 		&i.PrincipalActiveAtMs,
 		&i.PolicyMaxLifetimeMs,
@@ -10663,6 +10735,41 @@ func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveCla
 		&i.Holder,
 	)
 	return i, err
+}
+
+const getLiveIdempotencyFingerprint = `-- name: GetLiveIdempotencyFingerprint :one
+SELECT fingerprint FROM idempotency_records
+WHERE principal = $1 AND method = $2 AND path = $3
+  AND idem_key = $4 AND token = $5
+  AND status <> 0
+  AND created_at_ms >= (
+    CASE WHEN $6::bigint <> 0 THEN $6::bigint
+            ELSE (extract(epoch FROM clock_timestamp()) * 1000)::bigint END) - $7::bigint
+`
+
+type GetLiveIdempotencyFingerprintParams struct {
+	Principal     string
+	Method        string
+	Path          string
+	IdemKey       string
+	Token         string
+	NowOverrideMs int64
+	TtlMs         int64
+}
+
+func (q *Queries) GetLiveIdempotencyFingerprint(ctx context.Context, arg GetLiveIdempotencyFingerprintParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getLiveIdempotencyFingerprint,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+		arg.Token,
+		arg.NowOverrideMs,
+		arg.TtlMs,
+	)
+	var fingerprint []byte
+	err := row.Scan(&fingerprint)
+	return fingerprint, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
@@ -13593,6 +13700,23 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 	return i, err
 }
 
+const getStateVersionStatus = `-- name: GetStateVersionStatus :one
+SELECT status FROM state_versions
+WHERE workspace_id = $1 AND id = $2
+`
+
+type GetStateVersionStatusParams struct {
+	WorkspaceID string
+	ID          string
+}
+
+func (q *Queries) GetStateVersionStatus(ctx context.Context, arg GetStateVersionStatusParams) (string, error) {
+	row := q.db.QueryRow(ctx, getStateVersionStatus, arg.WorkspaceID, arg.ID)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const getStateVersions = `-- name: GetStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
@@ -14400,7 +14524,7 @@ func (q *Queries) GetUploadVersion(ctx context.Context, id string) (GetUploadVer
 
 const getWorkspace = `-- name: GetWorkspace :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -14427,6 +14551,7 @@ func (q *Queries) GetWorkspace(ctx context.Context, arg GetWorkspaceParams) (Wor
 		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
+		&i.StateGeneration,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.AllowForcedWrites,
@@ -14485,7 +14610,7 @@ func (q *Queries) GetWorkspaceBlameItem(ctx context.Context, arg GetWorkspaceBla
 
 const getWorkspaceByID = `-- name: GetWorkspaceByID :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -14510,6 +14635,7 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
+		&i.StateGeneration,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.AllowForcedWrites,
@@ -22416,6 +22542,78 @@ func (q *Queries) ListJournalSequences(ctx context.Context, arg ListJournalSeque
 	return items, nil
 }
 
+const listLastSiteAdministratorExpiries = `-- name: ListLastSiteAdministratorExpiries :many
+WITH admins AS (
+  SELECT p.id AS principal_id, g.expires_at_ms AS grant_ends_at_ms
+  FROM principals p
+  JOIN grants g ON g.role = $3 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+      OR (g.subject_kind = 'group' AND EXISTS (
+        SELECT 1 FROM group_members m
+        JOIN principal_groups pg ON pg.id = m.group_id
+        WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+          AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+  WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
+)
+SELECT t.principal_id, t.subject, t.expires_at_ms, t.created_at_ms, t.created_by, t.reason, t.ended_at_ms,
+  t.review_opened_at_ms
+FROM temp_admins t
+WHERE t.ended_at_ms IS NULL AND t.expires_at_ms > $1::bigint AND t.expires_at_ms <= $2::bigint
+  AND EXISTS (
+    SELECT 1 FROM admins a
+    WHERE a.principal_id = t.principal_id
+      AND (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > $1::bigint))
+  AND NOT EXISTS (
+    SELECT 1 FROM admins a
+    WHERE (a.grant_ends_at_ms IS NULL OR a.grant_ends_at_ms > t.expires_at_ms)
+      AND NOT EXISTS (
+        SELECT 1 FROM temp_admins o
+        WHERE o.principal_id = a.principal_id
+          AND (o.ended_at_ms IS NOT NULL OR o.expires_at_ms <= t.expires_at_ms)))
+ORDER BY t.expires_at_ms, t.principal_id
+`
+
+type ListLastSiteAdministratorExpiriesParams struct {
+	NowMs   int64
+	UntilMs int64
+	Role    string
+}
+
+// The records of temporary administrators that end after now and at or before
+// until, whose person is a site administrator now, and after whose expiry no
+// other person is one. CountSiteAdministrators has the same rule for who is a
+// site administrator. A person does not count after the expiry of the record
+// when the own temporary record of the person ended or ends by then, or when
+// the grant of the person ends by then.
+func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
+	rows, err := q.db.Query(ctx, listLastSiteAdministratorExpiries, arg.NowMs, arg.UntilMs, arg.Role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TempAdmin
+	for rows.Next() {
+		var i TempAdmin
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.Subject,
+			&i.ExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.CreatedBy,
+			&i.Reason,
+			&i.EndedAtMs,
+			&i.ReviewOpenedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveGroupMappings = `-- name: ListLiveGroupMappings :many
 SELECT m.claim_value, m.group_id
 FROM group_mappings m JOIN principal_groups g ON g.id = m.group_id
@@ -26933,7 +27131,7 @@ func (q *Queries) ListWorkspaceResourceHistory(ctx context.Context, arg ListWork
 
 const listWorkspaces = `-- name: ListWorkspaces :many
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -26962,6 +27160,7 @@ func (q *Queries) ListWorkspaces(ctx context.Context, namespace string) ([]Works
 			&i.LockJobID,
 			&i.LockedAtMs,
 			&i.CurrentStateVersionID,
+			&i.StateGeneration,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.AllowForcedWrites,
@@ -27070,6 +27269,32 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockGateRefusal(ctx context.Context, lockKey string) error {
 	_, err := q.db.Exec(ctx, lockGateRefusal, lockKey)
 	return err
+}
+
+const lockIdempotencyReservation = `-- name: LockIdempotencyReservation :one
+SELECT token FROM idempotency_records
+WHERE principal = $1 AND method = $2 AND path = $3
+  AND idem_key = $4 FOR UPDATE
+`
+
+type LockIdempotencyReservationParams struct {
+	Principal string
+	Method    string
+	Path      string
+	IdemKey   string
+}
+
+// Wait for a competing writer before sampling the clock in the update.
+func (q *Queries) LockIdempotencyReservation(ctx context.Context, arg LockIdempotencyReservationParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockIdempotencyReservation,
+		arg.Principal,
+		arg.Method,
+		arg.Path,
+		arg.IdemKey,
+	)
+	var token string
+	err := row.Scan(&token)
+	return token, err
 }
 
 const lockInstallationState = `-- name: LockInstallationState :one
@@ -27237,15 +27462,28 @@ func (q *Queries) LockRunnerHandoffToken(ctx context.Context, sha256 string) (Ru
 	return i, err
 }
 
-const lockServerAuditScope = `-- name: LockServerAuditScope :exec
-SELECT pg_advisory_xact_lock(418581342580)
+const lockServerAuditScope = `-- name: LockServerAuditScope :execrows
+SELECT pg_advisory_xact_lock(k.key)
+FROM (
+    SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':server audit scope', 0) AS key
+) AS k
+WHERE k.key IS NOT NULL
 `
 
 // Orders the appends of the audit scope @server, which has no namespace row
-// to lock. The key is fixed: 0x6175646974 is "audit" in ASCII.
-func (q *Queries) LockServerAuditScope(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockServerAuditScope)
-	return err
+// to lock. The key holds the search path, which each connection of the store
+// gets from its configuration and which names the live schema. So installations
+// that share a database in several schemas do not wait for each other. The key
+// does not use current_schema(): during the rename of a restore swap that
+// function can return the old name, or NULL. A NULL key takes no lock, so an
+// empty path gives no row, and the caller refuses the write (see
+// takeServerAuditLock).
+func (q *Queries) LockServerAuditScope(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, lockServerAuditScope)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const lockStackForUpdates = `-- name: LockStackForUpdates :one
@@ -27354,7 +27592,7 @@ func (q *Queries) LockWorkspaceForClaims(ctx context.Context, arg LockWorkspaceF
 
 const lockWorkspaceForDeclare = `-- name: LockWorkspaceForDeclare :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -27382,6 +27620,7 @@ func (q *Queries) LockWorkspaceForDeclare(ctx context.Context, id string) (Works
 		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
+		&i.StateGeneration,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.AllowForcedWrites,
@@ -27399,7 +27638,7 @@ func (q *Queries) LockWorkspaceForDeclare(ctx context.Context, id string) (Works
 
 const lockWorkspaceForFinalize = `-- name: LockWorkspaceForFinalize :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
-       locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
 FROM workspaces
@@ -27427,6 +27666,7 @@ func (q *Queries) LockWorkspaceForFinalize(ctx context.Context, id string) (Work
 		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
+		&i.StateGeneration,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.AllowForcedWrites,
@@ -28803,7 +29043,7 @@ func (q *Queries) ReadMaintenanceRevocations(ctx context.Context) ([]Maintenance
 }
 
 const readWorkspace = `-- name: ReadWorkspace :one
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
        EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
@@ -28838,6 +29078,7 @@ func (q *Queries) ReadWorkspace(ctx context.Context, arg ReadWorkspaceParams) (R
 		&i.Workspace.LockJobID,
 		&i.Workspace.LockedAtMs,
 		&i.Workspace.CurrentStateVersionID,
+		&i.Workspace.StateGeneration,
 		&i.Workspace.CreatedAtMs,
 		&i.Workspace.UpdatedAtMs,
 		&i.Workspace.AllowForcedWrites,
@@ -28856,7 +29097,7 @@ func (q *Queries) ReadWorkspace(ctx context.Context, arg ReadWorkspaceParams) (R
 }
 
 const readWorkspaceByID = `-- name: ReadWorkspaceByID :one
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
        EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
@@ -28887,6 +29128,7 @@ func (q *Queries) ReadWorkspaceByID(ctx context.Context, id string) (ReadWorkspa
 		&i.Workspace.LockJobID,
 		&i.Workspace.LockedAtMs,
 		&i.Workspace.CurrentStateVersionID,
+		&i.Workspace.StateGeneration,
 		&i.Workspace.CreatedAtMs,
 		&i.Workspace.UpdatedAtMs,
 		&i.Workspace.AllowForcedWrites,
@@ -28905,7 +29147,7 @@ func (q *Queries) ReadWorkspaceByID(ctx context.Context, id string) (ReadWorkspa
 }
 
 const readWorkspacePage = `-- name: ReadWorkspacePage :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = $1 AND w.deleted_at_ms IS NULL
@@ -28964,6 +29206,7 @@ func (q *Queries) ReadWorkspacePage(ctx context.Context, arg ReadWorkspacePagePa
 			&i.Workspace.LockJobID,
 			&i.Workspace.LockedAtMs,
 			&i.Workspace.CurrentStateVersionID,
+			&i.Workspace.StateGeneration,
 			&i.Workspace.CreatedAtMs,
 			&i.Workspace.UpdatedAtMs,
 			&i.Workspace.AllowForcedWrites,
@@ -28988,7 +29231,7 @@ func (q *Queries) ReadWorkspacePage(ctx context.Context, arg ReadWorkspacePagePa
 }
 
 const readWorkspaces = `-- name: ReadWorkspaces :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = $1 AND w.deleted_at_ms IS NULL
@@ -29021,6 +29264,7 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 			&i.Workspace.LockJobID,
 			&i.Workspace.LockedAtMs,
 			&i.Workspace.CurrentStateVersionID,
+			&i.Workspace.StateGeneration,
 			&i.Workspace.CreatedAtMs,
 			&i.Workspace.UpdatedAtMs,
 			&i.Workspace.AllowForcedWrites,
@@ -29045,7 +29289,7 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 }
 
 const readWorkspacesByID = `-- name: ReadWorkspacesByID :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.state_generation, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
        EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
@@ -29080,6 +29324,7 @@ func (q *Queries) ReadWorkspacesByID(ctx context.Context, ids []string) ([]ReadW
 			&i.Workspace.LockJobID,
 			&i.Workspace.LockedAtMs,
 			&i.Workspace.CurrentStateVersionID,
+			&i.Workspace.StateGeneration,
 			&i.Workspace.CreatedAtMs,
 			&i.Workspace.UpdatedAtMs,
 			&i.Workspace.AllowForcedWrites,
@@ -31849,10 +32094,10 @@ func (q *Queries) SetVersionClaim(ctx context.Context, arg SetVersionClaimParams
 	return result.RowsAffected(), nil
 }
 
-const setWorkspaceCurrent = `-- name: SetWorkspaceCurrent :exec
+const setWorkspaceCurrent = `-- name: SetWorkspaceCurrent :execrows
 UPDATE workspaces
-SET current_state_version_id = $1, updated_at_ms = $2
-WHERE id = $3
+SET state_generation = state_generation + 1, current_state_version_id = $1, updated_at_ms = $2
+WHERE id = $3 AND state_generation < 9223372036854775807
 `
 
 type SetWorkspaceCurrentParams struct {
@@ -31861,9 +32106,12 @@ type SetWorkspaceCurrentParams struct {
 	ID                    string
 }
 
-func (q *Queries) SetWorkspaceCurrent(ctx context.Context, arg SetWorkspaceCurrentParams) error {
-	_, err := q.db.Exec(ctx, setWorkspaceCurrent, arg.CurrentStateVersionID, arg.UpdatedAtMs, arg.ID)
-	return err
+func (q *Queries) SetWorkspaceCurrent(ctx context.Context, arg SetWorkspaceCurrentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setWorkspaceCurrent, arg.CurrentStateVersionID, arg.UpdatedAtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const shredItemKey = `-- name: ShredItemKey :execrows
@@ -34198,6 +34446,26 @@ func (q *Queries) UseRunnerNonce(ctx context.Context, arg UseRunnerNonceParams) 
 	return result.RowsAffected(), nil
 }
 
+const validPublication = `-- name: ValidPublication :one
+SELECT EXISTS (
+    SELECT 1 FROM state_versions
+    WHERE id = $1 AND workspace_id = $2 AND status = 'finalized'
+)
+`
+
+type ValidPublicationParams struct {
+	ID          string
+	WorkspaceID string
+}
+
+// Check the pointer after the workspace lock has been acquired.
+func (q *Queries) ValidPublication(ctx context.Context, arg ValidPublicationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, validPublication, arg.ID, arg.WorkspaceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const workspaceExists = `-- name: WorkspaceExists :one
 SELECT EXISTS (
     SELECT 1 FROM workspaces WHERE id = $1 AND num_nulls(deleted_at_ms) = 1
@@ -34224,6 +34492,51 @@ func (q *Queries) WorkspaceExistsByID(ctx context.Context, id string) (string, e
 	var id_2 string
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const workspaceForPublication = `-- name: WorkspaceForPublication :one
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
+       locked_at_ms, current_state_version_id, state_generation, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
+       deleted_at_ms, deleted_name,
+       last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
+FROM workspaces
+WHERE workspaces.id = $1 AND workspaces.namespace = $2 AND num_nulls(deleted_at_ms) = 1 FOR UPDATE
+`
+
+type WorkspaceForPublicationParams struct {
+	ID        string
+	Namespace string
+}
+
+func (q *Queries) WorkspaceForPublication(ctx context.Context, arg WorkspaceForPublicationParams) (Workspace, error) {
+	row := q.db.QueryRow(ctx, workspaceForPublication, arg.ID, arg.Namespace)
+	var i Workspace
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.Name,
+		&i.Revision,
+		&i.LockID,
+		&i.LockHolder,
+		&i.LockReason,
+		&i.LockTokenID,
+		&i.LockJobID,
+		&i.LockedAtMs,
+		&i.CurrentStateVersionID,
+		&i.StateGeneration,
+		&i.CreatedAtMs,
+		&i.UpdatedAtMs,
+		&i.AllowForcedWrites,
+		&i.AllowUnlockedWrites,
+		&i.DeletedAtMs,
+		&i.DeletedName,
+		&i.LastReleaseLockID,
+		&i.LastReleaseHolder,
+		&i.LastReleaseBy,
+		&i.LastReleaseKind,
+		&i.LastReleaseAtMs,
+	)
+	return i, err
 }
 
 const workspaceOwnedBy = `-- name: WorkspaceOwnedBy :one
