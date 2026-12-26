@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -305,7 +306,7 @@ func forceUnlockNow() time.Time {
 //
 // The paths are the fenced release of a workspace with state (FenceAndUnlock),
 // the unfenced release of a client-encrypted state (ReleaseUnfenced) and the
-// release of a workspace without state (SaveReleased). Each store method has
+// release of a workspace without state (SaveWorkspaceRecording). Each store method has
 // one caller, the force-unlock of its path.
 type releasePath struct {
 	name        string
@@ -496,8 +497,8 @@ func TestForceUnlockReleaseKeepsManualLock(t *testing.T) {
 
 // movingFenceStore moves the failover version of every namespace once, just
 // before the first release write of a force-unlock: FenceAndUnlock,
-// ReleaseUnfenced or SaveReleased. The write then meets a fence that is no
-// longer current.
+// ReleaseUnfenced or SaveWorkspaceRecording. The write then meets a fence that
+// is no longer current.
 type movingFenceStore struct {
 	*sqlite.Store
 
@@ -528,14 +529,17 @@ func (s *movingFenceStore) ReleaseUnfenced(
 	return s.Store.ReleaseUnfenced(ctx, w, fence, e)
 }
 
-// SaveReleased implements workspace.StateStore. It moves the fence, then
-// saves the released workspace through the wrapped store.
-func (s *movingFenceStore) SaveReleased(
+// SaveWorkspaceRecording implements workspace.StateStore. It moves the fence
+// for a release, then saves the workspace through the wrapped store. The setup
+// of a test saves the override switches through it too, before the release.
+func (s *movingFenceStore) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
-	s.moveFence()
+	if e.Action != string(identity.ActionUnitSetOverrides) {
+		s.moveFence()
+	}
 
-	return s.Store.SaveReleased(ctx, w, fence, e)
+	return s.Store.SaveWorkspaceRecording(ctx, w, fence, e)
 }
 
 // moveFence runs the move of the store.

@@ -27,6 +27,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Workers:        nil,
 		Jobs:           struct{ job.Store }{nil},
 		Units:          nil,
+		Edits:          struct{ jobsapi.EditViewer }{nil},
 		Artifacts:      struct{ job.ArtifactReader }{nil},
 		PlanReaders:    []plansummary.PlanReader{tofuplan.SummaryReader{}},
 		PlanRevealers:  []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}},
@@ -107,6 +108,10 @@ func jobAllowEntries() []AllowEntry {
 		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal",
 			CoveringTest: test, Reason: why,
+		},
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/edits",
+			CoveringTest: test, Reason: why + " Their job has no edits.",
 		},
 		{
 			Method: http.MethodPost, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/cancel",

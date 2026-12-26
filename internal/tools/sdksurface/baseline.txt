@@ -27,7 +27,6 @@ pkg/access: ObjectsPage is not reachable
 pkg/access: ObjectsRequest is not reachable
 pkg/access: Page is not reachable
 pkg/access: PageRequest is not reachable
-pkg/access: PrincipalNamespaces is not reachable
 pkg/access: Reach is not reachable
 pkg/access: ReachConfig is not reachable
 pkg/access: RecordingCreator is not reachable

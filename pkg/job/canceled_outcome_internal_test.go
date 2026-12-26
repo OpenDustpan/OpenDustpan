@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // TestChangeBegan checks that only the records of the server decide whether a change
@@ -148,8 +149,120 @@ func TestADeliveryIsAChange(t *testing.T) {
 
 	j.Delivery = new(DeliveryResult)
 
+	if ev, _ := j.afterRelease(EventRelease, ""); ev != EventDelivered {
+		t.Fatalf("event with a delivery = %s, want %s", ev, EventDelivered)
+	}
+
+	var claim durable.Claim
+
+	if end := releaseEnd(&j, 0, claim).operation; end.Kind != EndComplete {
+		t.Fatalf("end of the operation with a delivery = %s, want %s", end.Kind, EndComplete)
+	}
+
+	// The delivery of another phase does not end this one as delivered.
+	j.Phases[0].Kind = PhaseApply
+
 	if ev, why := j.afterRelease(EventRelease, ""); ev != EventPhaseFailed || why == "" {
-		t.Fatalf("event with a delivery = %s, %q; want %s with a reason", ev, why, EventPhaseFailed)
+		t.Fatalf("event in another phase = %s, %q; want %s with a reason", ev, why, EventPhaseFailed)
+	}
+
+	j.State, j.Phases[0].Kind = StateRunning, PhaseDeliver
+
+	if ev, _ := j.failedPhase("stopped"); ev != EventPhaseFailed {
+		t.Fatalf("failed phase with no cancel = %s, want %s", ev, EventPhaseFailed)
+	}
+}
+
+// TestFailedPhaseKeepsTheMessage checks that the reason of an unknown delivery has the text
+// to search for and the message of the executor, also when that message is hostile.
+func TestFailedPhaseKeepsTheMessage(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("b", maxBranchLen)
+
+	for _, tc := range []struct {
+		delivery Delivery
+		step     string
+		branch   string
+		search   string
+	}{
+		{DeliveryDirectPush, WriteBackStepCommit, long, `"Dustpan-Job: job-1"`},
+		{DeliveryReviewRequest, WriteBackStepReview, long, `"` + long + `"`},
+		// The quotation makes each of these characters 6 characters long.
+		{DeliveryReviewRequest, WriteBackStepReview, strings.Repeat("\ue000", maxBranchLen/3), "from the branch of the job."},
+	} {
+		var (
+			j  Job
+			ph Phase
+			r  StepRecord
+		)
+
+		r.Name = tc.step
+		ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+		j.ID, j.State, j.Phases, j.Spec.Delivery = "job-1", StateCanceling, []Phase{ph}, tc.delivery
+		j.Intent = &DeliveryIntent{Branch: tc.branch, Changes: "sha256:c0ffee"}
+
+		if err := j.Intent.Validate(); err != nil {
+			t.Fatalf("the intent of the test is not valid: %v", err)
+		}
+
+		ev, why := j.failedPhase("the host\nrefused\u202e https://u:p@h" + strings.Repeat("é", 4*audit.MaxReasonLen))
+		if ev != EventPhaseFailed || !strings.Contains(why, tc.search) ||
+			!strings.Contains(why, "The executor said: the host?refused? https://redacted@h") {
+			t.Errorf("%s: failedPhase() = %s, %q; want the text %s and the message", tc.delivery, ev, why, tc.search)
+		}
+
+		if n := utf8.RuneCountInString(why); n != audit.MaxReasonLen {
+			t.Errorf("%s: the reason has %d characters, want %d", tc.delivery, n, audit.MaxReasonLen)
+		}
+	}
+}
+
+// TestDeliveryUnknown checks that the reason names what to search for, and that it never
+// says that the commit or the review request exists.
+func TestDeliveryUnknown(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		delivery  Delivery
+		intent    bool
+		delivered bool
+		step      string
+		want      string
+	}{
+		{"direct push", DeliveryDirectPush, true, false, WriteBackStepCommit, `"Dustpan-Job: job-1"`},
+		{"direct push that did not begin", DeliveryDirectPush, false, false, "", ""},
+		{"direct push with a delivery", DeliveryDirectPush, true, true, WriteBackStepCommit, ""},
+		{"open of a review request", DeliveryReviewRequest, true, false, WriteBackStepReview, `"dustpan/job-1"`},
+		{"commit of a review request", DeliveryReviewRequest, true, false, WriteBackStepCommit, ""},
+		{"review request with a delivery", DeliveryReviewRequest, true, true, WriteBackStepReview, ""},
+		{"review request with no intent", DeliveryReviewRequest, false, false, WriteBackStepReview, ""},
+		{"no delivery", "", true, false, WriteBackStepReview, ""},
+	} {
+		var (
+			j  Job
+			ph Phase
+			r  StepRecord
+		)
+
+		r.Name = tc.step
+		ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+		j.ID, j.State, j.Phases, j.Spec.Delivery = "job-1", StateCanceling, []Phase{ph}, tc.delivery
+
+		if tc.intent {
+			j.Intent = &DeliveryIntent{Branch: "dustpan/job-1", Changes: "sha256:c0ffee"}
+		}
+
+		if tc.delivered {
+			j.Delivery = new(DeliveryResult)
+		}
+
+		got := j.deliveryUnknown()
+		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) ||
+			got != "" && !strings.Contains(got, "It is not known") {
+			t.Errorf("%s: deliveryUnknown() = %q, want a text with %q", tc.name, got, tc.want)
+		}
 	}
 }
 

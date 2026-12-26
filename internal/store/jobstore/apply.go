@@ -287,7 +287,7 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time
 	from := next.State
 	next.State, next.Version, next.UpdatedAt = to, prev+1, updated
 
-	next.Wait = job.WaitNone
+	next.Wait, next.WaitsFor = job.WaitNone, ""
 	if to == job.StateQueued {
 		next.Wait = c.Wait
 	}

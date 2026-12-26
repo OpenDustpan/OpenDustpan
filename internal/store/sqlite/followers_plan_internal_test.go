@@ -7,26 +7,37 @@ import (
 	"testing"
 )
 
-// TestListDeclaredFollowersOfSourcePlan checks that the read of the followers
-// in a stack delete searches the triggers of one namespace. The delete holds
+// TestDeclaredFollowersPlan checks that the count and the read of the followers
+// in a stack delete search the triggers of one namespace. The delete holds
 // the write lock, so a scan would let one tenant pay for the rows of all others.
-func TestListDeclaredFollowersOfSourcePlan(t *testing.T) {
+func TestDeclaredFollowersPlan(t *testing.T) {
 	t.Parallel()
 
-	plan := explainFollowersOfSource(t, openInternalTemplated(t))
+	s := openInternalTemplated(t)
 
-	const want = "SEARCH t USING INDEX triggers_unit (namespace_id=?"
-	if !strings.Contains(plan, want) {
-		t.Fatalf("plan does not hold %q:\n%s", want, plan)
-	}
+	for _, tc := range []struct {
+		name string
+		args []any
+	}{
+		{"CountDeclaredFollowers :one", []any{"acme", "pulumi", "stk-1"}},
+		{"ListDeclaredFollowersOfSource :many", []any{"acme", "pulumi", "stk-1", 1}},
+	} {
+		plan := explainFollowers(t, s, tc.name, tc.args)
 
-	if strings.Contains(plan, "SCAN t\n") || strings.Contains(plan, "SCAN t USING") {
-		t.Fatalf("plan scans the triggers:\n%s", plan)
+		const want = "SEARCH t USING INDEX triggers_unit (namespace_id=?"
+		if !strings.Contains(plan, want) {
+			t.Errorf("%s: plan does not hold %q:\n%s", tc.name, want, plan)
+		}
+
+		if strings.Contains(plan, "SCAN t\n") || strings.Contains(plan, "SCAN t USING") {
+			t.Errorf("%s: plan scans the triggers:\n%s", tc.name, plan)
+		}
 	}
 }
 
-// explainFollowersOfSource returns the plan of ListDeclaredFollowersOfSource.
-func explainFollowersOfSource(t *testing.T, s *Store) string {
+// explainFollowers returns the plan of the query name, which includes its sqlc
+// command.
+func explainFollowers(t *testing.T, s *Store, name string, args []any) string {
 	t.Helper()
 
 	data, err := os.ReadFile("queries.sql")
@@ -34,9 +45,9 @@ func explainFollowersOfSource(t *testing.T, s *Store) string {
 		t.Fatalf("read queries.sql: %v", err)
 	}
 
-	_, rest, found := strings.Cut(string(data), "-- name: ListDeclaredFollowersOfSource :many\n")
+	_, rest, found := strings.Cut(string(data), "-- name: "+name+"\n")
 	if !found {
-		t.Fatal("query ListDeclaredFollowersOfSource not found")
+		t.Fatalf("query %s not found", name)
 	}
 
 	body, _, _ := strings.Cut(rest, "\n-- name:")
@@ -44,7 +55,7 @@ func explainFollowersOfSource(t *testing.T, s *Store) string {
 	body = regexp.MustCompile(`sqlc\.arg\(\w+\)`).ReplaceAllString(body, "?")
 	body = strings.TrimSuffix(strings.TrimSpace(body), ";")
 
-	rows, err := s.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+body, "acme", "pulumi", "stk-1", 1)
+	rows, err := s.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+body, args...)
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}

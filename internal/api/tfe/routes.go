@@ -697,9 +697,7 @@ func callContext(ctx context.Context, scope Scope, caller *sessionauth.Caller) c
 		return ctx
 	}
 
-	return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
-		At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-	})
+	return sessionauth.WithSession(ctx, caller.SignIn())
 }
 
 // jobRefusalRecorder records the denied entry of a job read that a route

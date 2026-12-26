@@ -3,6 +3,8 @@ package job
 import (
 	"fmt"
 	"slices"
+
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // DefaultPhases returns the phases of a job of op through k:
@@ -75,6 +77,100 @@ func FinishEvent(k PhaseKind, last bool, o Outcome) Event {
 	default:
 		return EventPhaseDone
 	}
+}
+
+// exitNone is the exit code of a step that did not start, or whose process the
+// launcher lost. A step that a signal ended has 128 plus the signal number.
+const exitNone = -1
+
+// CheckSuccess returns an error that wraps ErrUnprovenSuccess when the records of the
+// phase do not support a success that the executor of the claim token reports.
+// The report comes from a runner, so the server believes the step records only.
+//
+// Each step of a phase that a runner runs needs an end record under this claim,
+// with the exit code 0 or with AllowFailure. The phase needs one step or more,
+// and an apply phase needs a step that can change resources and that ended by
+// itself, also when the step may fail: a phase that ran nothing did not do its
+// work. A deliver phase has no steps, and its delivery record supports it.
+func CheckSuccess(j *Job, phase int, token int64) error {
+	if phase < 0 || phase >= len(j.Phases) {
+		return fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, phase)
+	}
+
+	p := &j.Phases[phase]
+	if p.Kind == PhaseDeliver {
+		if j.Delivery == nil {
+			return unproven("the deliver phase has no delivery")
+		}
+
+		return nil
+	}
+
+	work, err := stepsEnded(j, p, token)
+
+	switch {
+	case err != nil:
+		return err
+	case !work.ran:
+		return unproven("the %s phase has no step", p.Kind)
+	case p.Kind == PhaseApply && !work.changed:
+		return unproven("the apply phase ran no step that can change resources")
+	default:
+		return nil
+	}
+}
+
+// phaseWork is what the steps of a phase did under one claim.
+type phaseWork struct {
+	// ran reports whether the phase has a step.
+	ran bool
+	// changed reports whether a step that can change resources ended by itself.
+	changed bool
+}
+
+// stepsEnded checks the end record of each step of the phase p under the claim
+// token, and returns what the steps did.
+func stepsEnded(j *Job, p *Phase, token int64) (phaseWork, error) {
+	work := phaseWork{ran: false, changed: false}
+
+	for i := range j.Spec.Steps {
+		s := &j.Spec.Steps[i]
+		if s.Phase != p.Kind {
+			continue
+		}
+
+		if err := checkStepEnded(p, s, token); err != nil {
+			return work, err
+		}
+
+		work.ran = true
+		work.changed = work.changed ||
+			s.ChangesResources && p.Steps[recordIndex(p, token, s.Name)].ExitCode != exitNone
+	}
+
+	return work, nil
+}
+
+// checkStepEnded returns an error that wraps ErrUnprovenSuccess when the step s has no
+// end record under the claim token, or ended with an exit code that fails the
+// phase.
+func checkStepEnded(p *Phase, s *Step, token int64) error {
+	i := recordIndex(p, token, s.Name)
+	if i < 0 || p.Steps[i].FinishedAt.IsZero() {
+		return unproven("the step %q has no end record under this claim", s.Name)
+	}
+
+	if exit := p.Steps[i].ExitCode; exit != 0 && !s.AllowFailure {
+		return unproven("the step %q ended with the exit code %d", s.Name, exit)
+	}
+
+	return nil
+}
+
+// unproven returns an error that wraps ErrInvalid and ErrUnprovenSuccess, with
+// the reason that format and args give.
+func unproven(format string, args ...any) error {
+	return fmt.Errorf("%w: %w: %s", ErrInvalid, ErrUnprovenSuccess, fmt.Sprintf(format, args...))
 }
 
 // AfterLostClaim returns the event for a phase whose claim ended with no
@@ -173,10 +269,15 @@ func (j *Job) ownBranchStep(name string) bool {
 // with no takeover, from the result ev and why of AfterLostClaim. A canceling job takes a
 // stricter rule: its state canceled says that nothing changed, so a direct push that began and a
 // step that the job does not have fail the phase too. A running job waits for the next
-// claim, which looks for the commit.
+// claim, which looks for the commit. A recorded delivery is what happened, so the job then
+// waits for the state version.
 func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 	if ev == EventPhaseFailed || j.State != StateCanceling {
 		return ev, why
+	}
+
+	if j.deliveredNow() {
+		return EventDelivered, ""
 	}
 
 	name, ok := j.recordedChange()
@@ -184,12 +285,34 @@ func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 		return ev, why
 	}
 
-	if j.pushUnknown() {
-		return EventPhaseFailed, reasonPushUnknown(j.ID)
+	if unknown := j.deliveryUnknown(); unknown != "" {
+		return EventPhaseFailed, unknown
 	}
 
 	return EventPhaseFailed, fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
 		"change: read the state of the unit and its repository before you start a new job", name)
+}
+
+// failedPhase returns the event and the reason of a phase of j that its executor reports
+// as failed with message, which is untrusted text. A stopped tool reports a failure too. So a cancel before any
+// change is what happened, and the job ends canceled. A recorded delivery is what happened
+// too. The operation of a canceled phase does not keep the message.
+func (j *Job) failedPhase(message string) (Event, string) {
+	switch {
+	case j.State != StateCanceling:
+		return EventPhaseFailed, message
+	case j.deliveredNow():
+		return EventDelivered, ""
+	case !j.ChangeBegan():
+		return EventRelease, message
+	}
+
+	if unknown := j.deliveryUnknown(); unknown != "" {
+		// The text to search for comes first, so a long message cannot cut it.
+		return EventPhaseFailed, cutRunes(unknown+" The executor said: "+logText(message), audit.MaxReasonLen)
+	}
+
+	return EventPhaseFailed, message
 }
 
 // stepNamed returns the step called name, and false when steps has none.
@@ -214,10 +337,12 @@ const ReasonRestored = "restored"
 //   - Dispatched: EventPhaseFailed. No executor saw the phase.
 //   - Running: EventPhaseFailed, because its operation cannot run again.
 //   - Canceling: EventPhaseFailed when AfterLostClaim or Job.afterRelease finds a change
-//     that began under any claim. Else EventRelease, which ends the job canceled.
+//     that began under any claim. EventDelivered when the phase recorded its delivery.
+//     Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
-// began. It returns ErrTransition for a job in another state.
+// began. It is empty for EventDelivered, as for each other end after a delivery. It returns ErrTransition for a job in
+// another state.
 func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	j := &o.Job
 
@@ -243,6 +368,8 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	switch {
 	case ev == EventPhaseFailed:
 		return ev, why, nil
+	case ev == EventDelivered:
+		return ev, "", nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:

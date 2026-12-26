@@ -616,6 +616,17 @@ type RestoreStaging interface {
 	// ErrCorrupt when a does not exist. The live data stays unchanged.
 	DropStagedIssuerKeys(ctx context.Context, a StagingArea, keep string) ([]IssuerKeysDropped, error)
 
+	// CheckKeptAccess compares the current rows of the access tables with the
+	// staged area a, as a swap that keeps the access tables does. It returns an
+	// *AccessMismatchError when a current row names a namespace that has another
+	// ID in a, or a namespace, a unit, a collection or a profile that a does not
+	// hold. It returns ErrInvalidRestoreID for an area that is not valid and
+	// ErrCorrupt when a does not exist. It changes nothing.
+	//
+	// The live data can change after the call, so ApplyRestoreArea makes the
+	// same check again in the swap.
+	CheckKeptAccess(ctx context.Context, a StagingArea) error
+
 	// ApplyRestoreArea swaps the area a into the live data, as
 	// Applier.ApplyStaging does, or as AccessKeepingApplier does when
 	// d.KeepAccessTables is true. For each key in d.KeepSettingKeys it also
@@ -629,8 +640,8 @@ type RestoreStaging interface {
 	// the same transaction with EncodeRestoreSwap of its result. On PostgreSQL the old live data stays as the previous
 	// schema of the restore of a, for CleanRestoreAreas. It returns
 	// ErrInvalidRestoreID for an area that is not valid, ErrCorrupt when a does
-	// not exist, the errors of the fence, ErrDevBackupRefused and
-	// ErrRestoreAccessMismatch, with no change.
+	// not exist, the errors of the fence, ErrDevBackupRefused and an error that
+	// matches ErrRestoreAccessMismatch, with no change.
 	ApplyRestoreArea(
 		ctx context.Context, f durable.StepFence, a StagingArea, d SwapDecision,
 	) (KeepAccessResult, error)

@@ -989,7 +989,8 @@ func (h *Handler) sessionRenew(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-		ExpiresAt: renewed.ExpiresAt.UTC(), Canceled: sp.op.CancelRequested, SessionOpen: false,
+		ExpiresAt: renewed.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
+		Canceled: sp.op.CancelRequested, SessionOpen: false,
 	})
 }
 
@@ -1677,6 +1678,9 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 	return logChunk{step: name, seq: seq, data: data}, nil
 }
 
+// actionFinishRefused is the action of the audit entry of a refused finish.
+const actionFinishRefused identity.Action = "runner.finish.refused"
+
 // actionLogRefused is the action of the audit entry of a refused log chunk.
 const actionLogRefused identity.Action = "runner.log.refused"
 
@@ -1843,7 +1847,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.Finish{Succeeded: false, Message: ""}
 	if err := decodeBody(c.body, &req); err != nil {
-		h.refuseBody(r, "runner.finish.refused", c.session.Runner)
+		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
@@ -1894,7 +1898,11 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.claimer.Finish(ctx, sp.claim, job.Outcome{Succeeded: req.Succeeded, Message: req.Message}); err != nil {
+	if err = h.finishPhase(ctx, &sp, job.Outcome{Succeeded: req.Succeeded, Message: req.Message}); err != nil {
+		if errors.Is(err, job.ErrUnprovenSuccess) {
+			h.recordUnprovenFinish(r, c, &sp)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
@@ -1905,6 +1913,46 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	h.logger.InfoContext(ctx, "launcher finished a phase", slog.String("session", c.session.ID),
 		slog.String("operation", c.session.Operation), slog.Bool("succeeded", req.Succeeded))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// finishPhase ends the phase of sp with the outcome o. It refuses a success that
+// the step records of the job do not support.
+//
+// Defense in depth: the claimer in pkg/job checks the step records in its write
+// too. The check here stays so that a runner cannot report a success that did not
+// happen to another claimer, and it does not rely on the claimer.
+func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outcome) error {
+	if o.Succeeded {
+		j, err := h.jobs.Get(ctx, sp.claim.Job)
+		if err != nil {
+			return fmt.Errorf("get job: %w", err)
+		}
+
+		if err = job.CheckSuccess(&j, sp.claim.Phase, sp.claim.Claim.Token); err != nil {
+			return fmt.Errorf("check the success of the phase: %w", err)
+		}
+	}
+
+	if err := h.claimer.Finish(ctx, sp.claim, o); err != nil {
+		return fmt.Errorf("finish the phase: %w", err)
+	}
+
+	return nil
+}
+
+// recordUnprovenFinish writes the audit entry of a success that the step records
+// do not support.
+func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhase) {
+	var p identity.Principal
+
+	p.Subject, p.JobID = c.session.Runner, string(sp.claim.Job)
+	reason := fmt.Sprintf("finish refused: the step records do not support the success; claim %s token %d; phase %d",
+		c.session.Operation, c.session.Token, sp.claim.Phase)
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionFinishRefused, Object: identity.NamespaceObject(sp.pool.Namespace), Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // checkFinishMessage checks the reason of a failed phase: valid text of at

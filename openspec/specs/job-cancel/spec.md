@@ -62,7 +62,7 @@ If the job recorded a direct push or a merged review request, then the server SH
 
 ### Requirement: Cancel of a running job ends both records through the executor
 
-When a developer cancels a running job, the server SHALL move the job to canceling and record the cancel request on the durable operation. When the executor then gives back its claim, the server SHALL end both in one transaction. The durable operation SHALL end as canceled. The job SHALL end as canceled, or as failed when a step that changes resources, a direct push or a step that the job does not have began. The commit of a review request is only on the branch of the job, so it SHALL NOT end the job as failed. When the open of the review request began, the job SHALL end as failed.
+When a developer cancels a running job, the server SHALL move the job to canceling and record the cancel request on the durable operation. When the executor then gives back its claim, the server SHALL end both in one transaction. The durable operation SHALL end as canceled. When the deliver phase recorded its delivery, the job SHALL move to awaiting-state. Else the job SHALL end as canceled, or as failed when a step that changes resources, a direct push or a step that the job does not have began. The commit of a review request is only on the branch of the job, so it SHALL NOT end the job as failed. When the open of the review request began, the job SHALL end as failed.
 
 #### Scenario: Cancel of a running job
 - **WHEN** a developer cancels a running job
@@ -78,7 +78,15 @@ When a developer cancels a running job, the server SHALL move the job to canceli
 
 #### Scenario: Executor ends a canceling job after a direct push began
 - **WHEN** the executor of a canceling write-back job with a direct push gives back its claim, and the commit step began
-- **THEN** the job state reads failed with a reason that names the trailer of the commit, and the durable operation reads canceled
+- **THEN** the job state reads failed with a reason that says that the result is not known and names the trailer of the commit, and the durable operation reads canceled
+
+#### Scenario: Executor ends a canceling job after the open of a review request began
+- **WHEN** the executor of a canceling write-back job gives back its claim, the open of the review request began, and the job has no record of a delivery
+- **THEN** the job state reads failed with a reason that says that the result is not known and names the branch of the review request
+
+#### Scenario: Executor ends a canceling job after the record of a delivery
+- **WHEN** the deliver phase of a canceling write-back job recorded its delivery, and the executor then gives back its claim, loses it or reports a failure
+- **THEN** the job state reads awaiting-state with the delivery and no reason, and the durable operation reads canceled
 
 #### Scenario: Executor ends a canceling job after the commit of a review request began
 - **WHEN** the executor of a canceling write-back job with a review request gives back its claim, and the commit step began
@@ -86,7 +94,7 @@ When a developer cancels a running job, the server SHALL move the job to canceli
 
 ### Requirement: Phase that finishes during a cancel
 
-When the executor of a canceling job finishes its phase instead of giving back its claim, the server SHALL end the durable operation as canceled and move the job by the result of the phase, in one transaction. When the phase failed, the job SHALL end as canceled if no change began, and as failed if a change began.
+When the executor of a canceling job finishes its phase instead of giving back its claim, the server SHALL end the durable operation as canceled and move the job by the result of the phase, in one transaction. When the phase failed, the job SHALL end as canceled if no change began, and as failed if a change began. When the deliver phase recorded its delivery, the job SHALL move to awaiting-state also when the phase failed.
 
 When the last phase of a runner job succeeded, the job SHALL end as canceled if no change began, and as succeeded if a change began. A plan that the phase stored SHALL stay readable.
 
@@ -119,8 +127,8 @@ A job that ends as canceled after a person canceled it while it ran SHALL have a
 - **THEN** the job state reads failed, and the durable operation reads canceled
 
 #### Scenario: Deliver phase failed
-- **WHEN** the deliver phase of a canceling job finishes with a failure
-- **THEN** the job state reads failed, and the durable operation reads canceled
+- **WHEN** the deliver phase of a canceling job finishes with a failure and no record of a delivery
+- **THEN** the job state reads failed, with the message of the executor and, when a direct push or the open of a review request began, the reason for an unknown result, and the durable operation reads canceled
 
 #### Scenario: Deliver phase succeeded
 - **WHEN** the deliver phase of a canceling write-back job finishes with a recorded delivery
@@ -128,7 +136,7 @@ A job that ends as canceled after a person canceled it while it ran SHALL have a
 
 ### Requirement: Claim that is lost during a cancel
 
-If the claim of a canceling job expires before the executor ends it, then the next claim that takes the operation SHALL end the job and the operation in one transaction, and SHALL give no work to the runner. The durable operation SHALL end as canceled. The job SHALL end as canceled, or as failed when a step that changes resources, a direct push or a step that the job does not have began. The commit of a review request is only on the branch of the job, so it SHALL NOT end the job as failed. When the open of the review request began, the job SHALL end as failed. Until that claim, the job stays in canceling.
+If the claim of a canceling job expires before the executor ends it, then the next claim that takes the operation SHALL end the job and the operation in one transaction, and SHALL give no work to the runner. The durable operation SHALL end as canceled. When the deliver phase recorded its delivery, the job SHALL move to awaiting-state. Else the job SHALL end as canceled, or as failed when a step that changes resources, a direct push or a step that the job does not have began. The commit of a review request is only on the branch of the job, so it SHALL NOT end the job as failed. When the open of the review request began, the job SHALL end as failed. Until that claim, the job stays in canceling.
 
 If the operation of a canceling job ended without the job, or does not exist after a restore, then the reconcile schedule SHALL end the job by the same rule.
 
