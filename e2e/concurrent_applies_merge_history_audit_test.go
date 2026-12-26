@@ -156,6 +156,8 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	// Job A ends, so its claim ends and frees aws_instance.a for the claims of
 	// the stale-base step.
 	env.ReturnToPlanOfJob(ctx, t, a.job)
+	a.writesTheStep(ctx, t, a.launcher.Assignment.Steps[0].Name, []byte("merged\n"))
+	a.endsTheOtherSteps(ctx, t)
 	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
 		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
 			protocol.Finish{Succeeded: true, Message: "the merge of job A committed"})

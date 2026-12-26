@@ -52,7 +52,11 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds, on
+  the installation, one of the actions that give access in a namespace:
+  `namespace:manage-access`, `collection:manage-access`,
+  `unit:manage-access`, `namespace:manage-principals`,
+  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an
@@ -190,7 +194,13 @@ suffix" for each reason that gets this text.
     outcome `denied` and the reason `principal.no-working-break-glass`. In
     maintenance mode it writes the expiry to the revocation journal, and a
     restore replays it with the same rule. It writes the audit entry in the
-    same transaction. This behavior is under owner review.
+    same transaction.
+  - The server warns before a temporary administrator expires as the last site
+    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    from 30 minutes before it. Each time, it writes one audit entry
+    `temp-admin:expiry-warning`. The first time, it also records one
+    notification `site-administrator.last-expiring`. The job runs as the
+    service principal `housekeeping:temp-admin-expiry`, with its stored grant.
 
 ## Grants and roles
 
