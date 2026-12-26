@@ -291,7 +291,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 	}
 
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.refuseDocument(ctx, a, ns, profileRef{id: "", name: in.Name}, err)
 	}
 
 	at := s.now().UTC()
@@ -785,7 +785,7 @@ func (s *Service) commit(ctx context.Context, a *Actor, p Profile, ch pending) (
 
 	stored, err := s.seal(ctx, a, sealJob{ns: p.Namespace, id: p.ID, before: ch.prev, doc: ch.doc})
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.refuseDocument(ctx, a, p.Namespace, profileRef{id: p.ID, name: p.Name}, err)
 	}
 
 	at := s.now().UTC()
