@@ -81,9 +81,10 @@ func sessionValue(credential string) []byte {
 }
 
 // maxSessionConns is the most open connections of the steps to one job proxy,
-// the connections that did not send a credential yet included. It is twice the
-// limit of tunnels and TLS ends of the core, so a request that the core refuses
-// for that limit still gets its answer.
+// the connections that did not send a credential yet included. The core has at most
+// 320 tunnels, TLS ends and requests outside of them at one time. So a request that the
+// core refuses for that limit still gets its answer, and at the limit at least 192
+// connections have no request: a new connection is never the oldest of them.
 //
 // Defense in depth: the core limits its tunnels and TLS ends, and a forwarder
 // in a sandbox limits its connections. This limit stays because a step can
@@ -98,8 +99,10 @@ const maxSessionConns = 512
 const sessionIdle = 150 * time.Second
 
 // sessionListener wraps each accepted connection with the session check, and
-// limits the open connections. The next connection waits in the queue of the
-// kernel.
+// limits the open connections. When a new connection comes at the limit, it closes the
+// connection that has no request for the longest time, so a step that opens connections
+// and sends nothing does not stop the calls of the launcher. When each connection has a
+// request, the new one waits, and the ones after it wait in the queue of the kernel.
 type sessionListener struct {
 	net.Listener
 
@@ -109,6 +112,7 @@ type sessionListener struct {
 	idle    time.Duration
 	closing chan struct{}
 	once    sync.Once
+	quiet   *quietConns
 }
 
 // newSessionListener returns a listener on l with at most limit connections.
@@ -118,39 +122,50 @@ func newSessionListener(
 	return &sessionListener{
 		Listener: l, want: want, blocked: blocked,
 		slots: make(chan struct{}, limit), idle: idle, closing: make(chan struct{}), once: sync.Once{},
+		quiet: newQuietConns(),
 	}
 }
 
 // Accept returns the next connection, wrapped. The check runs at the first
-// read, so that a slow client holds no accept loop. It waits while the limit
-// of connections is reached.
+// read, so that a slow client holds no accept loop.
+//
+// The connection comes before its slot, so an open connection closes only for a new one,
+// and never for one that can come later.
 func (l *sessionListener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.closing:
-		return nil, net.ErrClosed
-	}
-
 	c, err := l.Listener.Accept()
 	if err != nil {
-		<-l.slots
-
 		return nil, keepErr(err)
 	}
 
-	return &sessionConn{
+	if !l.slot() {
+		closeIdle(c)
+
+		return nil, net.ErrClosed
+	}
+
+	sc := &sessionConn{
 		Conn:    c,
 		br:      bufio.NewReaderSize(c, maxSessionHead),
 		want:    l.want,
 		blocked: l.blocked,
 		once:    sync.Once{},
 		err:     nil,
-		release: sync.OnceFunc(func() { <-l.slots }),
+		release: nil,
+		quiet:   l.quiet,
+		gone:    false,
 		idle:    l.idle,
 		// The close wakes each read and write of the connection. Its owner then
 		// calls Close, which frees the slot.
 		watch: time.AfterFunc(l.idle, func() { closeIdle(c) }),
-	}, nil
+	}
+	sc.release = sync.OnceFunc(func() {
+		l.quiet.end(sc)
+		<-l.slots
+	})
+
+	l.quiet.add(sc)
+
+	return sc, nil
 }
 
 // closeIdle closes c. Its owner can close it at the same time, and a second close
@@ -166,6 +181,42 @@ func (l *sessionListener) Close() error {
 	l.once.Do(func() { close(l.closing) })
 
 	return keepErr(l.Listener.Close())
+}
+
+// slot takes a slot, and closes a connection with no request when none is free. It
+// returns false when the listener is closed.
+func (l *sessionListener) slot() bool {
+	for {
+		// A select with more than one ready case takes any of them.
+		select {
+		case <-l.closing:
+			return false
+		default:
+		}
+
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		default:
+		}
+
+		// The slot is free as soon as the connection closed: its owner can need more time
+		// to see that. So one new connection closes one other at most.
+		if c := l.quiet.oldest(); c != nil {
+			closeIdle(c.Conn)
+			c.release()
+
+			continue
+		}
+
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		case <-l.quiet.added:
+		case <-l.closing:
+			return false
+		}
+	}
 }
 
 // keepErr returns err unchanged. The server of the job proxy tries again after
@@ -196,7 +247,19 @@ type sessionConn struct {
 	// The core has no such limit for the body of a plain request.
 	watch *time.Timer
 	idle  time.Duration
+	// quiet holds the connection while it has no request.
+	quiet *quietConns
+	// gone is true after the close. The mutex of quiet guards it.
+	gone bool
 }
+
+var _ proxy.StateConn = (*sessionConn)(nil)
+
+// RequestBegan implements proxy.StateConn.
+func (c *sessionConn) RequestBegan() { c.quiet.remove(c) }
+
+// RequestAnswered implements proxy.StateConn.
+func (c *sessionConn) RequestAnswered() { c.quiet.add(c) }
 
 // Close closes the connection and gives its slot back.
 func (c *sessionConn) Close() error {
