@@ -28,11 +28,12 @@ var ErrQuery = errors.New(
 )
 
 // ErrSettingPlace reports a database URL with a setting before the ?. The driver
-// and net/url then read the setting as a part of the host or of the name of the
-// database, which a connection error, a warning and a check show.
+// and net/url then read the setting as a part of the user name, of the host or of
+// the name of the database, which a connection error, a warning and a check show.
 var ErrSettingPlace = errors.New(
-	"the database URL has a &, a ; or a = in the host or in the name of the database: write ? before the first " +
-		"setting. In the name of the database, write & as %26, ; as %3B and = as %3D",
+	"the database URL has a &, a ; or a = in the user name, in the host or in the name of the database: " +
+		"write ? before the first setting. In the user name and in the name of the database, " +
+		"write & as %26, ; as %3B and = as %3D",
 )
 
 // ErrDriver reports a database URL that the driver does not accept.
@@ -92,9 +93,11 @@ func ParseConfig(raw string) (*pgxpool.Config, error) {
 //   - The path has no @. Both read such a URL in the same way, but the common
 //     cause is a / in the password: the rest of the password then becomes the
 //     name of the database, which errors show.
-//   - The hosts and the path have no &, ; or =. Both read such a URL in the same
-//     way, but the common cause is a missing ?: a setting such as the password
-//     then becomes a part of the host or of the name of the database.
+//   - The user name, the hosts and the path have no &, ; or =. Both read such a
+//     URL in the same way, but the common cause is a missing ? or a list of
+//     settings in the place of the login: a setting such as the password then
+//     becomes a part of a name that errors show. The password can have these
+//     characters, because no error shows it.
 //   - A host has no other character that no host name can have, for example !.
 //   - net/url parses the login, each host with its port, the path and the query.
 //   - The name of each setting in the query is a name of PostgreSQL. A second ? or
@@ -114,21 +117,25 @@ func CheckURL(raw string) error {
 		return ErrUnclear
 	}
 
-	if err := checkHosts(authority, path); err != nil {
+	if err := checkNames(authority, path); err != nil {
 		return err
 	}
 
 	return checkQuery(query)
 }
 
-// checkHosts refuses a setting in the place of a host or in the path, and a text
-// that is not a list of hosts.
-func checkHosts(authority, path string) error {
-	hosts := authority[strings.Index(authority, "@")+1:]
+// checkNames refuses a setting in the user name, in the place of a host or in the
+// path, and a text that is not a list of hosts.
+func checkNames(authority, path string) error {
+	at := strings.Index(authority, "@") + 1
+	hosts := authority[at:]
+
+	// The user name ends at the first :, for net/url and for the driver.
+	user, _, _ := strings.Cut(authority[:at], ":")
 
 	// This check comes before the parse of the hosts, because its reason names
 	// the mistake: net/url can refuse the same text as a wrong port.
-	if strings.ContainsAny(hosts+path, "&;=") {
+	if strings.ContainsAny(user+hosts+path, "&;=") {
 		return ErrSettingPlace
 	}
 

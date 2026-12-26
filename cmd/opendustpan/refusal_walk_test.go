@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/fakecred"
@@ -116,6 +117,10 @@ func badValues(s *cli.Setting) []string {
 			"postgres://db.example/app?application_name=a;b="+usageCanary,
 			// The host is a local address: a check that is lost must not send
 			// the value to a real host.
+			"postgres://app&password="+usageCanary+"@127.0.0.1:1/app?sslmode=disable",
+			"postgres://app;password="+usageCanary+"@127.0.0.1:1/app?sslmode=disable",
+			"postgres://password="+usageCanary+"@127.0.0.1:1/app?sslmode=disable",
+			"postgres://user=app;password="+usageCanary+"@127.0.0.1:1/app?sslmode=disable",
 			"postgres://app@127.0.0.1&password="+usageCanary+"/app?sslmode=disable",
 			"postgres://app@127.0.0.1;password="+usageCanary+"/app?sslmode=disable",
 			"postgres://host=127.0.0.1&password="+usageCanary+"/app?sslmode=disable",
@@ -611,7 +616,10 @@ func TestNoCommandShowsARefusedValue(t *testing.T) {
 }
 
 // checkCommand runs command with a wrong value of s. The context has ended, so
-// a command that accepts the value sends no request.
+// a command that accepts the value sends no request. For a database URL with a
+// local address, the context lasts: a command that accepts the value then
+// reaches the connection, whose error shows the names in the URL. Nothing
+// listens on the port.
 func checkCommand(t *testing.T, command *cli.Command, s *cli.Setting, source cli.Source, value string) {
 	t.Helper()
 
@@ -632,8 +640,12 @@ func checkCommand(t *testing.T, command *cli.Command, s *cli.Setting, source cli
 
 	args = append(args, commandOperands()[strings.Join(command.Path, " ")]...)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	if s.Flag != "database" || !strings.Contains(value, "127.0.0.1") {
+		cancel()
+	}
 
 	var stdout, stderr bytes.Buffer
 
@@ -644,6 +656,25 @@ func checkCommand(t *testing.T, command *cli.Command, s *cli.Setting, source cli
 
 	if output := stdout.String() + stderr.String() + err.Error(); strings.Contains(output, usageCanary) {
 		t.Errorf("run shows the value: %v\n%s", err, output)
+	}
+}
+
+// TestHostReachesTheConnection proves that the walk above can see a value that a
+// lost check lets through: the host command reaches the connection, and its
+// error shows the user name and the name of the database, but not the password,
+// also when the password has a plain &, ; or =.
+func TestHostReachesTheConnection(t *testing.T) {
+	t.Parallel()
+
+	raw := strings.Replace(
+		rawDatabaseURL("a=b;c&password="+usageCanary), "db.example/app", "127.0.0.1:1/named?sslmode=disable", 1,
+	)
+
+	output := outputOf(t, []string{
+		"host", "create-temp-admin", "--allow-insecure-database", "--reason=test", "--database=" + raw, "alice",
+	})
+	if strings.Contains(output, usageCanary) || !strings.Contains(output, "user=app database=named") {
+		t.Errorf("output = %q, want the error of the connection and no password", output)
 	}
 }
 

@@ -75,11 +75,17 @@ func TestCheckURLRefusesAnUnclearURL(t *testing.T) {
 
 // TestCheckURLNamesTheMissingMark sends URLs with a setting before the ?. The
 // driver and net/url agree on each one, and a connection error would show the
-// password as a part of the host or of the name of the database.
+// password as a part of the user name, of the host or of the name of the database.
 func TestCheckURLNamesTheMissingMark(t *testing.T) {
 	t.Parallel()
 
 	for name, raw := range map[string]string{
+		"& in the user name":         "postgres://app&password=" + urlCanary + "@db.example/app",
+		"; in the user name":         "postgres://app;password=" + urlCanary + "@db.example/app",
+		"a setting as the user name": "postgres://password=" + urlCanary + "@db.example/app",
+		"settings as the user name":  "postgres://user=app;password=" + urlCanary + "@db.example/app",
+		"settings and a port":        "postgres://password=" + urlCanary + "&port:5432@db.example/app",
+		"a user name and no path":    "postgres://password=" + urlCanary + "@db.example?sslmode=disable",
 		"& after the host":           "postgres://app@db.example&password=" + urlCanary + "/app?sslmode=disable",
 		"; after the host":           "postgres://app@db.example;password=" + urlCanary + "/app?sslmode=disable",
 		"& after the port":           "postgres://app@db.example:5432&password=" + urlCanary + "/app",
@@ -132,18 +138,45 @@ func TestParseConfigHidesARowOfTheDriver(t *testing.T) {
 	}
 }
 
-// TestCheckURLKeepsAnEncodedName proves that an encoded name of a database
-// passes: a person who writes the encoding means the character.
+// TestCheckURLKeepsAnEncodedName proves that an encoded name of a user and of a
+// database passes: a person who writes the encoding means the character.
 func TestCheckURLKeepsAnEncodedName(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := pgtransport.ParseConfig("postgres://app@db.example/a%26b%3Bc%3Dd%3Fe%40f")
+	cfg, err := pgtransport.ParseConfig("postgres://a%26b%3Bc%3Dd%40e@db.example/a%26b%3Bc%3Dd%3Fe%40f")
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
 
 	if got := cfg.ConnConfig.Database; got != "a&b;c=d?e@f" {
 		t.Errorf("database = %q, want a&b;c=d?e@f", got)
+	}
+
+	if got := cfg.ConnConfig.User; got != "a&b;c=d@e" {
+		t.Errorf("user = %q, want a&b;c=d@e", got)
+	}
+}
+
+// TestCheckURLKeepsAPasswordWithASettingMark proves that a plain &, ; and = in
+// the password pass, also after a second :, and that the driver reads the same
+// password.
+func TestCheckURLKeepsAPasswordWithASettingMark(t *testing.T) {
+	t.Parallel()
+
+	for _, password := range []string{
+		"a&b", "a;b", "a=b", "=", "abc==", "&password=x", "endpoint=x;y", "a:b=c&d;e",
+	} {
+		cfg, err := pgtransport.ParseConfig(rawURL(password))
+		if err != nil {
+			t.Errorf("ParseConfig refuses a password with a &, a ; or a =: %v", err)
+
+			continue
+		}
+
+		conn := cfg.ConnConfig
+		if conn.Password != password || conn.User != "app" || conn.Host != "db.example" || conn.Database != "app" {
+			t.Errorf("the driver reads another login, host or database for the password %q", password)
+		}
 	}
 }
 

@@ -53,8 +53,9 @@ const (
 
 	// ErrDatabaseSettingPlace is a URL with a setting before the ?.
 	ErrDatabaseSettingPlace = ReasonError(
-		"the URL has a &, a ; or a = in the host or in the name of the database: write ? before the first " +
-			"setting. In the name of the database, write & as %26, ; as %3B and = as %3D",
+		"the URL has a &, a ; or a = in the user name, in the host or in the name of the database: " +
+			"write ? before the first setting. In the user name and in the name of the database, " +
+			"write & as %26, ; as %3B and = as %3D",
 	)
 
 	errDatabaseDriver = ReasonError(
