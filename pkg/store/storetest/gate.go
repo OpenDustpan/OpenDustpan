@@ -845,6 +845,19 @@ func testGateDeletedUnitFacts(t *testing.T, s GateStore, tc gateUnitCase) {
 	}
 
 	wantFactsNotFound(t, facts, tc.tool, "unknown-id")
+
+	// The ID of the unit finds nothing for another tool or in another namespace.
+	wantFactsNotFound(t, facts, "another-tool", id)
+
+	if _, err = d.CreateNamespace(t.Context(), "globex"); err != nil {
+		t.Fatalf("CreateNamespace(globex) = %v", err)
+	}
+
+	got, err = facts.GetDeletedUnitFacts(t.Context(), "globex", tc.tool, id)
+	if !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatalf("GetDeletedUnitFacts() of another namespace = %+v, %v, want ErrNotFound", got, err)
+	}
+
 	purgeGateUnit(t, s, tc, id, fence)
 	wantFactsNotFound(t, facts, tc.tool, id)
 }
