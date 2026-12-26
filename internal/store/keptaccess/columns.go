@@ -281,7 +281,7 @@ func signInColumns() []Column {
 			none(ownID, "id"),
 			kept(backup.TablePrincipals, "principal_id"),
 			kept(backup.TableOIDCProviders, "provider"),
-			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation"),
+			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation", "sign_in_reason"),
 			none(timeText, "created_at_ms", "last_seen_at_ms", "auth_time_ms", "ended_at_ms"),
 		),
 		table(
@@ -333,6 +333,13 @@ func signInColumns() []Column {
 			none("the key-encryption key of the server, which is outside the database", "wrapper_id"),
 			none(ownData, "ciphertext"),
 			none(timeText, "created_at_ms"),
+		),
+		// The value of ref is the scope of the installation key that seals the
+		// row. The restore keeps the row of that key too.
+		table(
+			backup.TableAgentHMACKey,
+			kept(backup.TableInstallationSecretKeys, "ref"),
+			none(ownData, "ciphertext"),
 		),
 	)
 }

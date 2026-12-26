@@ -163,7 +163,7 @@ func TestCompareFilesAndPages(t *testing.T) {
 		t.Fatalf("patches = %q and %q", got.Files[0]["patch"], got.Files[2]["patch"])
 	}
 
-	// The pages cut the list of files.
+	// The first page has each file, whatever its size, and the next page has none.
 	page := func(n int) []file {
 		p := c.do(
 			http.MethodGet,
@@ -178,7 +178,38 @@ func TestCompareFilesAndPages(t *testing.T) {
 		}](t, p.body).Files
 	}
 
-	if first, second, third := page(1), page(2), page(3); len(first) != 2 || len(second) != 1 || len(third) != 0 {
-		t.Fatalf("pages of 2 files have %d, %d and %d files", len(first), len(second), len(third))
+	if first, second := page(1), page(2); len(first) != 3 || len(second) != 0 {
+		t.Fatalf("the pages have %d and %d files, want 3 and 0", len(first), len(second))
+	}
+}
+
+// TestCompareCutsTheFiles checks that the answer has 300 files at most with no
+// notice, as on GitHub, and that the next page has no list of files.
+func TestCompareCutsTheFiles(t *testing.T) {
+	t.Parallel()
+
+	f, base := newFake(t)
+	c := newClient(t, f)
+
+	files := make(map[string][]byte, 301)
+	for i := range 301 {
+		files[fmt.Sprintf("many/%03d.txt", i)] = []byte("x\n")
+	}
+
+	head := mustPush(t, f, "main", files)
+
+	for page, want := range map[int]int{1: 300, 2: -1} {
+		a := c.do(http.MethodGet,
+			fmt.Sprintf("/repos/acme/infra/compare/%s...%s?page=%d", base.ID, head.ID, page), userValue, "")
+		wantStatus(t, a, http.StatusOK)
+
+		got := -1
+		if list, ok := decode[map[string]any](t, a.body)["files"].([]any); ok {
+			got = len(list)
+		}
+
+		if got != want {
+			t.Errorf("page %d has %d files, want %d (-1 is no list)", page, got, want)
+		}
 	}
 }

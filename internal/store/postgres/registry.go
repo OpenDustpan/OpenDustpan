@@ -32,48 +32,22 @@ type registryStore struct {
 var _ registry.Store = registryStore{s: nil}
 
 // Publish implements registry.Store.
-func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence namespace.Fence, e audit.Entry) error {
-	if rel.State != registry.Published {
-		return fmt.Errorf("%w: initial release state", registry.ErrInvalid)
-	}
-	if err := rel.Validate(); err != nil {
-		return fmt.Errorf("publish registry release: %w", err)
-	}
-
-	// Defense in depth: the fence check below compares the namespace of the
-	// fence with the namespace row. This check stays so that a release of one
-	// namespace cannot be written under the fence of another namespace, whatever
-	// the audit entry says. It does not rely on the service.
-	if rel.Address.Namespace != fence.Namespace {
-		return fmt.Errorf("%w: release names %q, fence names %q",
-			namespace.ErrFenced, rel.Address.Namespace, fence.Namespace)
-	}
-
-	archives, err := registrystore.EncodeArchives(rel.Archives)
+func (r registryStore) Publish(
+	ctx context.Context, rel registry.Release, hold registry.BlobHold, fence namespace.Fence, e audit.Entry,
+) error {
+	p, err := registrystore.CheckPublish(rel, hold, fence, e)
 	if err != nil {
-		return err
-	}
-
-	storedFiles, err := registrystore.EncodeFiles(rel.Files)
-	if err != nil {
-		return err
-	}
-
-	// The entry is checked first, as the audited transactions of the other
-	// stores do, so that an invalid entry answers the same error whatever the
-	// fence or the content says.
-	if err = e.Validate(); err != nil {
-		return fmt.Errorf("audit entry: %w", err)
-	}
-
-	if e.Namespace != fence.Namespace {
-		return fmt.Errorf("%w: entry names %q, fence names %q", audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
+		return fmt.Errorf("check the publish: %w", err)
 	}
 
 	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		result, repeat, pubErr := publishRegistryRelease(ctx, q, rel, archives, storedFiles)
+		result, repeat, pubErr := publishRegistryRelease(ctx, q, &p)
 		if pubErr != nil {
 			return pubErr
+		}
+
+		if dropErr := dropRegistryBlobHolds(ctx, q, fence.Namespace, hold.Holder()); dropErr != nil {
+			return dropErr
 		}
 
 		// A repeat of a published version changes nothing and writes no audit
@@ -96,26 +70,14 @@ func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence 
 // It returns the release that the store holds after the write: rel for a new
 // release, or the stored release and true for a repeat of the same content.
 func publishRegistryRelease(
-	ctx context.Context, q *db.Queries, rel registry.Release, archives, storedFiles string,
+	ctx context.Context, q *db.Queries, p *registrystore.Publishing,
 ) (registry.Release, bool, error) {
 	var none registry.Release
 
-	// The key check is in the transaction of the write. Defense in depth: the
-	// service checks the key before it copies the files. This check stays so
-	// that a key removed after that check cannot sign a new release, and so that
-	// a new caller of the store cannot publish a release of an untrusted key.
-	// A release of a module has no signature and no key.
-	if rel.KeyFingerprint != "" {
-		_, keyErr := q.GetRegistryKey(ctx, db.GetRegistryKeyParams{
-			Namespace: rel.Address.Namespace.String(), Fingerprint: rel.KeyFingerprint,
-		})
-		if errors.Is(keyErr, sql.ErrNoRows) {
-			return none, false, registry.ErrKeyNotFound
-		}
+	rel := p.Release
 
-		if keyErr != nil {
-			return none, false, fmt.Errorf("select registry key: %w", keyErr)
-		}
+	if err := checkReleaseKey(ctx, q, rel); err != nil {
+		return none, false, err
 	}
 
 	row, err := q.GetRegistryRelease(ctx, db.GetRegistryReleaseParams{
@@ -143,7 +105,31 @@ func publishRegistryRelease(
 		return none, false, fmt.Errorf("select registry release: %w", err)
 	}
 
-	n, err := q.InsertRegistryRelease(ctx, db.InsertRegistryReleaseParams{
+	// Defense in depth: the service takes the hold before it copies a file, and
+	// the sweep deletes only an old blob. This check stays so that a release
+	// never names a blob that a delete could have removed, also for a publish
+	// that stalled or a caller that took no hold. It does not rely on either.
+	if holdErr := checkPublishHold(ctx, q, rel, p.Hold); holdErr != nil {
+		return none, false, holdErr
+	}
+
+	n, err := q.InsertRegistryRelease(ctx, registryReleaseParams(p))
+	if err != nil {
+		return none, false, fmt.Errorf("insert registry release: %w", err)
+	}
+
+	if n == 0 {
+		return none, false, registry.ErrVersionExists
+	}
+
+	return rel, false, nil
+}
+
+// registryReleaseParams returns the columns of a new release row.
+func registryReleaseParams(p *registrystore.Publishing) db.InsertRegistryReleaseParams {
+	rel := p.Release
+
+	return db.InsertRegistryReleaseParams{
 		Namespace:       rel.Address.Namespace.String(),
 		Kind:            string(rel.Address.Kind),
 		Name:            rel.Address.Name,
@@ -158,19 +144,37 @@ func publishRegistryRelease(
 			rel.Protocols,
 		),
 		PublishedBy:     rel.PublishedBy,
-		ArchivesJson:    archives,
+		ArchivesJson:    p.Archives,
 		PublishedAtMs:   codec.Millis(rel.PublishedAt),
-		StoredFilesJson: storedFiles,
+		StoredFilesJson: p.StoredFiles,
+	}
+}
+
+// checkReleaseKey returns registry.ErrKeyNotFound when the namespace does not
+// trust the key that signed rel.
+//
+// The key check is in the transaction of the write. Defense in depth: the
+// service checks the key before it copies the files. This check stays so
+// that a key removed after that check cannot sign a new release, and so that
+// a new caller of the store cannot publish a release of an untrusted key.
+// A release of a module has no signature and no key.
+func checkReleaseKey(ctx context.Context, q *db.Queries, rel registry.Release) error {
+	if rel.KeyFingerprint == "" {
+		return nil
+	}
+
+	_, err := q.GetRegistryKey(ctx, db.GetRegistryKeyParams{
+		Namespace: rel.Address.Namespace.String(), Fingerprint: rel.KeyFingerprint,
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return registry.ErrKeyNotFound
+	}
+
 	if err != nil {
-		return none, false, fmt.Errorf("insert registry release: %w", err)
+		return fmt.Errorf("select registry key: %w", err)
 	}
 
-	if n == 0 {
-		return none, false, registry.ErrVersionExists
-	}
-
-	return rel, false, nil
+	return nil
 }
 
 // Get implements registry.Store.
