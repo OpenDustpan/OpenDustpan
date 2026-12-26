@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,15 +135,17 @@ func migrate(ctx context.Context, path string) error {
 	return nil
 }
 
-// readTemplate returns the content of the template in dir.
+// readTemplate returns the content of the template in dir. Root.ReadFile makes
+// the buffer in the size of the file. A read into a buffer that grows takes ten
+// times as long under the race detector.
 func readTemplate(dir string) ([]byte, error) {
-	file, err := os.OpenInRoot(dir, templateName)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open the template: %w", err)
+		return nil, fmt.Errorf("open the directory of the template: %w", err)
 	}
 
-	data, err := io.ReadAll(file)
-	if err = errors.Join(err, file.Close()); err != nil {
+	data, err := root.ReadFile(templateName)
+	if err = errors.Join(err, root.Close()); err != nil {
 		return nil, fmt.Errorf("read the template: %w", err)
 	}
 
