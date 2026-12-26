@@ -60,6 +60,26 @@ func caseEventReview(t *testing.T, h Harness) {
 	}
 }
 
+func caseEventEnded(t *testing.T, h Harness) {
+	t.Helper()
+
+	if ev := parsed(t, h, forge.EventReview); ev.Ended {
+		t.Error("the event of an open review request says that it ended")
+	}
+
+	for _, merged := range []bool{true, false} {
+		req, err := h.Fixture.EndedReviewEvent(t.Context(), merged, h.EventSecret)
+		if err != nil {
+			t.Fatalf("make the event: %v", err)
+		}
+
+		ev, err := h.Forge.ParseEvent(t.Context(), req, [][]byte{h.EventSecret})
+		if err != nil || ev.Kind != forge.EventReview || !ev.Ended {
+			t.Errorf("event with merged %t = %+v, %v; want a review event that ended", merged, ev, err)
+		}
+	}
+}
+
 func caseEventNoSecret(t *testing.T, h Harness) {
 	t.Helper()
 

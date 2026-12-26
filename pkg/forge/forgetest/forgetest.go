@@ -159,6 +159,9 @@ type Fixture interface { //nolint:interfacebloat // One fixture changes the repo
 	// secret. The kind may be one that the port does not name, to test
 	// ErrUnsupported.
 	Event(ctx context.Context, kind forge.EventKind, secret []byte) (forge.EventRequest, error)
+	// EndedReviewEvent returns a request of the kind EventReview for a review
+	// request that closed, and that merged first when merged is true.
+	EndedReviewEvent(ctx context.Context, merged bool, secret []byte) (forge.EventRequest, error)
 	// RawEvent returns a request of kind as the forge sends it, with the body
 	// that the case gives, signed with secret. The body may be one that the
 	// forge never sends, for example text that is not JSON.
@@ -433,6 +436,7 @@ func cases() []testCase {
 		// Events.
 		{"parse ping event", forge.CapEvents, caseEventPing},
 		{"parse review event with a valid signature", forge.CapEvents, caseEventReview},
+		{"parse review event says whether the review request ended", forge.CapEvents, caseEventEnded},
 		{"parse event with no secret or an empty secret fails", forge.CapEvents, caseEventNoSecret},
 		{"parse event with a wrong signature fails", forge.CapEvents, caseEventWrongSignature},
 		{"parse event with a changed body is a signature error", forge.CapEvents, caseEventChangedBody},

@@ -1404,6 +1404,9 @@ const (
 // name, which a person can change. InstallationID is set
 // when the forge sends the events of many installations of one app to one
 // address, for example a GitHub App. The server maps it to the connection.
+// Ended is true when the event says that the review request merged or closed. It is
+// a hint, as the whole event is: a consumer reads the review request to know its
+// state, and can skip an event that has Ended not set.
 type Event struct {
 	DeliveryID     string
 	Kind           EventKind
@@ -1411,6 +1414,7 @@ type Event struct {
 	RepoID         string
 	ReviewID       string
 	InstallationID string
+	Ended          bool
 	Sender         Account
 }
 

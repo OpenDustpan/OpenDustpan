@@ -118,6 +118,7 @@ func wantReviewEvent() forge.Event {
 		RepoID:         "44",
 		ReviewID:       "7",
 		InstallationID: "9001",
+		Ended:          false,
 		Sender:         forge.Account{ID: "5", Login: "octo", ExpiresAt: time.Time{}, NoExpiry: false, Scopes: nil},
 	}
 }
@@ -440,7 +441,7 @@ func eventCases() []verifierCase {
 			"ping", eventRequest(secretCurrent, "ping", pingBody), current, nil,
 			&forge.Event{
 				DeliveryID: deliveryID, Kind: forge.EventPing, Repo: "", RepoID: "", ReviewID: "", InstallationID: "",
-				Sender: wr.Sender,
+				Ended: false, Sender: wr.Sender,
 			},
 		},
 		// The signature covers no header, so a signed body under the name of
