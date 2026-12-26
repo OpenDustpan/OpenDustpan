@@ -133,7 +133,7 @@ func (f DueNamespaces) checkNames(t *testing.T) {
 	f.Seed("DROP TABLE follows_deliveries")
 	const pageSize = 4
 	got, err = f.Read(t.Context(), dueRound("", pageSize))
-	if !errors.Is(err, namespace.ErrUnavailable) || err.Error() != namespace.ErrUnavailable.Error() ||
+	if err == nil || !errors.Is(err, namespace.ErrUnavailable) || err.Error() != namespace.ErrUnavailable.Error() ||
 		!emptyDuePage(got) {
 		t.Fatal("failed page exposed a partial result or an unexpected error")
 	}
