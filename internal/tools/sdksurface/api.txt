@@ -1663,6 +1663,7 @@ const pkg/notify.SeverityInfo pkg/notify.Severity = 1
 const pkg/notify.SeverityWarning pkg/notify.Severity = 2
 const pkg/notify.SignInLocked pkg/notify.Type = "sign-in.locked"
 const pkg/notify.SignatureTolerance time.Duration = 300000000000
+const pkg/notify.SigningKeyChanged pkg/notify.Type = "sink.signing-key-changed"
 const pkg/notify.SinkChat pkg/notify.SinkKind = "chat"
 const pkg/notify.SinkEmail pkg/notify.SinkKind = "email"
 const pkg/notify.SinkIDPrefix untyped string = "snk-"
@@ -3143,8 +3144,10 @@ func (*pkg/notify/chat.Sender).Serves(sink pkg/notify.Sink) bool
 func (*pkg/notify/chat.Sender).TakesAuthSecret(platform string) bool
 func (*pkg/notify/sinks.RateLimitedError).Error() string
 func (*pkg/notify/sinks.RateLimitedError).Is(target error) bool
+func (*pkg/notify/sinks.Service).AddSigningKey(ctx context.Context, c *pkg/notify/sinks.Caller, ns pkg/namespace.Name, id string) (pkg/notify/sinks.AddedSigningKey, error)
 func (*pkg/notify/sinks.Service).Create(ctx context.Context, c *pkg/notify/sinks.Caller, ns pkg/namespace.Name, in pkg/notify/sinks.New) (pkg/notify/sinks.Created, error)
 func (*pkg/notify/sinks.Service).Delete(ctx context.Context, c *pkg/notify/sinks.Caller, ns pkg/namespace.Name, id string) error
+func (*pkg/notify/sinks.Service).DeleteSigningKey(ctx context.Context, c *pkg/notify/sinks.Caller, ns pkg/namespace.Name, id string, keyID string) error
 func (*pkg/notify/sinks.Service).Get(ctx context.Context, ns pkg/namespace.Name, id string) (pkg/notify.Sink, error)
 func (*pkg/notify/sinks.Service).List(ctx context.Context, ns pkg/namespace.Name) ([]pkg/notify.Sink, error)
 func (*pkg/notify/sinks.Service).RecordTest(ctx context.Context, c *pkg/notify/sinks.Caller, ns pkg/namespace.Name, id string, r pkg/notify/sinks.TestResult) error
@@ -4039,6 +4042,9 @@ func (pkg/notify.SealedSecret).Scope() pkg/namespace.Name
 func (pkg/notify.SealedSecret).Sink() string
 func (pkg/notify.Severity).String() string
 func (pkg/notify.Sink).HostNeedsUpdate() bool
+func (pkg/notify.Sink).SendsElsewhere(target string, refs []string) bool
+func (pkg/notify.Sink).SigningKeyIDs() []string
+func (pkg/notify.Sink).SigningKeyNotice(refs []string, version int64, e pkg/audit.Entry) (pkg/notify.Notification, bool)
 func (pkg/notify.Sink).Validate() error
 func (pkg/notify.Sink).ValidateSealed(secrets []pkg/notify.SealedSecret) error
 func (pkg/notify.Sink).ValidateSecrets(secrets []pkg/notify.SinkSecret) error
@@ -7193,6 +7199,7 @@ type pkg/notify/notifytest.SenderFactory func(t *testing.T) pkg/notify/notifytes
 type pkg/notify/notifytest.SenderHarness struct{Sender pkg/notify.Sender; Message pkg/notify.Message; Behave func(pkg/notify/notifytest.Behavior); Received func() int; NoRetryAfter bool}
 type pkg/notify/notifytest.SinkFactory func(t *testing.T) pkg/notify/notifytest.SinkHarness
 type pkg/notify/notifytest.SinkHarness struct{Sinks pkg/notify.SinkStore; Domain pkg/notify/notifytest.Domain}
+type pkg/notify/sinks.AddedSigningKey struct{Sink pkg/notify.Sink; ID string; Value string}
 type pkg/notify/sinks.Caller struct{Principal pkg/identity.Principal; By pkg/audit.Entry}
 type pkg/notify/sinks.Change struct{Version int64; Name string; Target *string; URL *string; AccessToken *string}
 type pkg/notify/sinks.Config struct{Store pkg/notify.SinkStore; Sealer pkg/notify.SinkSealer; Namespaces pkg/notify/sinks.Namespaces; Senders []pkg/notify.Sender; Ports pkg/egress.Ports; Counter internal/authgate.FailureCounter; Now func() time.Time}
@@ -8880,8 +8887,12 @@ var pkg/notify/sinks.ErrAccessToken error
 var pkg/notify/sinks.ErrLimitUnavailable error
 var pkg/notify/sinks.ErrMissingDependency error
 var pkg/notify/sinks.ErrNoSender error
+var pkg/notify/sinks.ErrNoSigningKeys error
 var pkg/notify/sinks.ErrPlatformHost error
 var pkg/notify/sinks.ErrRateLimited error
+var pkg/notify/sinks.ErrSigningKeyLast error
+var pkg/notify/sinks.ErrSigningKeyLimit error
+var pkg/notify/sinks.ErrSigningKeyNotFound error
 var pkg/objectcontext.ErrFieldFromCode error
 var pkg/objectcontext.ErrInvalidContext error
 var pkg/objectcontext.ErrInvalidObject error

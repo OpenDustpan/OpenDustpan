@@ -153,9 +153,10 @@ type Subscriptions interface {
 	// that keeps them in a table adds that table to the table list of
 	// backups, and deletes its rows with the namespace.
 	//
-	// A replace that changes the kind, the target or the secret refs of
-	// the sink also does these steps in its transaction, for each active
-	// subscription of the sink:
+	// A replace that sends to another place (see Sink.SendsElsewhere: a
+	// new target or URL, or a new access token of a chat sink) also does
+	// these steps in its transaction, for each active subscription of the
+	// sink:
 	//   - It sets State to SubscriptionStateSuspended, Reason to
 	//     ReasonSinkChanged, and increments the version of the
 	//     subscription.
@@ -167,8 +168,12 @@ type Subscriptions interface {
 	// subscription of the sink to DeliverySkipped and increments its
 	// version, so a delivery that was routed to the old place is never
 	// sent to the new one, and a holder of a claim gets ErrConflict at
-	// Record. A replace that changes only the name suspends and skips
-	// nothing.
+	// Record. A replace that changes only the name, or only the signing
+	// keys of a webhook sink, suspends and skips nothing.
+	//
+	// A replace that adds or deletes a signing key of a webhook sink appends
+	// the notification s.SigningKeyNotice in its transaction, also when it
+	// sends to another place.
 	//
 	// It returns ErrInvalid for a sink that fails Validate, for secrets
 	// that fail s.ValidateSealed (an item sealed for another sink or

@@ -20,13 +20,13 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, sinksPath): apidesc.Name("listNotificationSinks", tagSinks).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, apidesc.Typed[listResponse](
-			"ListNotificationSinksResponse", apidesc.Named[sinkDocument]("NotificationSink"),
+			"ListNotificationSinksResponse", apidesc.Named[sinkDocument]("NotificationSink"), signingKeyName(),
 		)),
 	apidesc.Pattern(http.MethodPost, sinksPath): apidesc.Name("createNotificationSink", tagSinks).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.Typed[createBody]("CreateNotificationSinkRequest"), apidesc.Typed[createdDocument](
-			"CreatedNotificationSink",
+			"CreatedNotificationSink", signingKeyName(),
 		)),
 	apidesc.Pattern(http.MethodGet, sinkPath): apidesc.Name("getNotificationSink", tagSinks).
 		On(apidesc.KindNamespace).
@@ -40,6 +40,13 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodPost, testPath): apidesc.Name("testNotificationSink", tagSinks).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, apidesc.Typed[testDocument]("NotificationSinkTest")),
+	apidesc.Pattern(http.MethodPost, signingKeysPath): apidesc.Name("addNotificationSinkSigningKey", tagSinks).
+		WithStatus(http.StatusCreated).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[addedKeyDocument]("AddedNotificationSinkSigningKey")),
+	apidesc.Pattern(http.MethodDelete, signingKeyPath): apidesc.Name("deleteNotificationSinkSigningKey", tagSinks).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
 	apidesc.Pattern(http.MethodGet, subscriptionsPath): apidesc.Name("listNotificationSubscriptions", tagSinks).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, apidesc.Typed[subscriptionListResponse](
@@ -102,7 +109,12 @@ func queryOf(r *http.Request) apidesc.Query {
 // sinkBody is the body that the get and the replace routes answer with.
 //
 //nolint:gochecknoglobals // A fixed value; Go has no constant structs.
-var sinkBody = apidesc.Typed[sinkDocument]("NotificationSink")
+var sinkBody = apidesc.Typed[sinkDocument]("NotificationSink", signingKeyName())
+
+// signingKeyName names the type of a signing key that a sink document lists.
+func signingKeyName() apidesc.Declaration {
+	return apidesc.Named[signingKeyDocument]("NotificationSinkSigningKey")
+}
 
 // Operations returns the routes of this adapter that the description of the
 // tool-neutral REST API holds: the routes under apidesc.Prefix.

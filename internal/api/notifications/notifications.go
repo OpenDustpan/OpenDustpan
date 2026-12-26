@@ -238,6 +238,10 @@ func sinkErrors(err error) (problem.Problem, bool) {
 		return p, true
 	}
 
+	if p, ok := signingKeyErrors(err); ok {
+		return p, true
+	}
+
 	switch {
 	case errors.Is(err, sinks.ErrLimitUnavailable):
 		// problem.Writer.Problem calls this classifier before
@@ -262,7 +266,7 @@ func sinkErrors(err error) (problem.Problem, bool) {
 		return problem.New(
 			http.StatusConflict,
 			errcode.SinkConflict,
-			"the notification destination changed since you read it: read it again and send the new version",
+			"the notification destination changed: read it, then send the request again",
 		), true
 	case errors.Is(err, sinks.ErrNoSender):
 		return problem.New(
@@ -276,12 +280,51 @@ func sinkErrors(err error) (problem.Problem, bool) {
 			errcode.SinkNoURL,
 			"the notification destination has no URL that the server can use: set the URL again",
 		), true
+	default:
+		return sinkValueErrors(err)
+	}
+}
+
+// sinkValueErrors maps the errors of a value that the caller sent. The errors of
+// an access token and of a platform host also match notify.ErrInvalid, so they
+// come first.
+func sinkValueErrors(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, sinks.ErrAccessToken):
 		return problem.New(http.StatusBadRequest, errcode.SinkAccessToken, accessTokenText(err)), true
 	case errors.Is(err, sinks.ErrPlatformHost):
 		return problem.New(http.StatusBadRequest, errcode.SinkPlatformHost, platformHostText(err)), true
 	case errors.Is(err, notify.ErrInvalid):
 		return problem.New(http.StatusBadRequest, errcode.SinkInvalid, invalidText(err)), true
+	default:
+		return problem.Pass()
+	}
+}
+
+// signingKeyErrors maps the errors of a change of the signing keys. Each text is
+// fixed.
+func signingKeyErrors(err error) (problem.Problem, bool) {
+	switch {
+	case errors.Is(err, sinks.ErrNoSigningKeys):
+		return problem.New(
+			http.StatusUnprocessableEntity,
+			errcode.SinkNoSigningKeys,
+			"only a webhook destination has signing keys",
+		), true
+	case errors.Is(err, sinks.ErrSigningKeyLimit):
+		return problem.New(
+			http.StatusConflict,
+			errcode.SinkSigningKeyLimit,
+			"the notification destination has two signing keys: delete one before you add another",
+		), true
+	case errors.Is(err, sinks.ErrSigningKeyLast):
+		return problem.New(
+			http.StatusConflict,
+			errcode.SinkSigningKeyLast,
+			"the notification destination needs one signing key: add a new one before you delete this one",
+		), true
+	case errors.Is(err, sinks.ErrSigningKeyNotFound):
+		return problem.New(http.StatusNotFound, errcode.SinkSigningKeyNotFound, "signing key not found"), true
 	default:
 		return problem.Pass()
 	}

@@ -230,6 +230,23 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 
 	dest, err := r.d.cfg.Sealer.OpenDestination(ctx, sink, sealed)
 	if err != nil {
+		// The sink and its secrets are two reads. A change of the sink between
+		// them, for example a rotation of the signing keys, says nothing about
+		// the receiver, so the next attempt reads both again, and the attempt
+		// does not count as a failure that suspends the subscription. A read
+		// that fails decides nothing. The limit on the attempts ends the
+		// retries in both cases.
+		changed, readErr := r.changedSince(ctx, sink)
+		if readErr != nil {
+			return r.temporary(ctx, readErr)
+		}
+
+		if changed {
+			r.temporary(ctx, err)
+
+			return ""
+		}
+
 		r.abandoned(ctx, notify.ClassPermanent)
 		if errors.Is(err, notify.ErrNoURL) {
 			return notify.ClassPermanent
@@ -248,6 +265,21 @@ func (r *run) send(ctx context.Context, n notify.Notification) string {
 	return r.deliver(ctx, sender, notify.Message{
 		Notification: n, Sink: sink, Secrets: secretsOf(dest), To: dest.URL, Actions: nil,
 	})
+}
+
+// changedSince reports whether the stored sink has another version than sink.
+// A deleted sink reports false.
+func (r *run) changedSince(ctx context.Context, sink notify.Sink) (bool, error) {
+	now, err := r.d.findSink(ctx, r.scope, sink.ID)
+	if errors.Is(err, notify.ErrNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return now.Version != sink.Version, nil
 }
 
 // secretsOf returns the secrets that a sender needs: the access token of a

@@ -481,9 +481,13 @@ const (
 	ErrorCodeSinkDeliveryTooSoon                   ErrorCode = "sink.delivery-too-soon"
 	ErrorCodeSinkInvalid                           ErrorCode = "sink.invalid"
 	ErrorCodeSinkNoSender                          ErrorCode = "sink.no-sender"
+	ErrorCodeSinkNoSigningKeys                     ErrorCode = "sink.no-signing-keys"
 	ErrorCodeSinkNoUrl                             ErrorCode = "sink.no-url"
 	ErrorCodeSinkNotFound                          ErrorCode = "sink.not-found"
 	ErrorCodeSinkPlatformHost                      ErrorCode = "sink.platform-host"
+	ErrorCodeSinkSigningKeyLast                    ErrorCode = "sink.signing-key-last"
+	ErrorCodeSinkSigningKeyLimit                   ErrorCode = "sink.signing-key-limit"
+	ErrorCodeSinkSigningKeyNotFound                ErrorCode = "sink.signing-key-not-found"
 	ErrorCodeSinkSubscriptionConflict              ErrorCode = "sink.subscription-conflict"
 	ErrorCodeSinkSubscriptionInvalid               ErrorCode = "sink.subscription-invalid"
 	ErrorCodeSinkSubscriptionNotFound              ErrorCode = "sink.subscription-not-found"
@@ -698,16 +702,17 @@ func (v *ListNotificationSinksResponse) UnmarshalJSON(data []byte) error {
 
 // NotificationSink is a schema of the API description.
 type NotificationSink struct {
-	CreatedBy       string  `json:"createdBy"`
-	HostNeedsUpdate *bool   `json:"hostNeedsUpdate,omitempty"`
-	Id              string  `json:"id"`
-	Kind            string  `json:"kind"`
-	Name            string  `json:"name"`
-	Namespace       string  `json:"namespace"`
-	Platform        *string `json:"platform,omitempty"`
-	Target          string  `json:"target"`
-	UrlSet          bool    `json:"urlSet"`
-	Version         int64   `json:"version"`
+	CreatedBy       string                       `json:"createdBy"`
+	HostNeedsUpdate *bool                        `json:"hostNeedsUpdate,omitempty"`
+	Id              string                       `json:"id"`
+	Kind            string                       `json:"kind"`
+	Name            string                       `json:"name"`
+	Namespace       string                       `json:"namespace"`
+	Platform        *string                      `json:"platform,omitempty"`
+	SigningKeys     []NotificationSinkSigningKey `json:"signingKeys,omitempty"`
+	Target          string                       `json:"target"`
+	UrlSet          bool                         `json:"urlSet"`
+	Version         int64                        `json:"version"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -717,6 +722,22 @@ func (v *NotificationSink) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain NotificationSink
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// NotificationSinkSigningKey is a schema of the API description.
+type NotificationSinkSigningKey struct {
+	Id string `json:"id"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *NotificationSinkSigningKey) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"id"}, []string{"id"}); err != nil {
+		return fmt.Errorf("NotificationSinkSigningKey: %w", err)
+	}
+
+	type plain NotificationSinkSigningKey
 
 	return json.Unmarshal(data, (*plain)(v))
 }

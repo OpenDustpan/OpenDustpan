@@ -71,6 +71,23 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(http.MethodPost, base+"/"+f.makeWebhook(t).ID+"/test", "")
 		},
+		"addNotificationSinkSigningKey": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			p := probe(http.MethodPost, base+"/"+f.makeWebhook(t).ID+"/signing-keys", "")
+			p.Replayed = replayConflicts
+
+			return p
+		},
+		"deleteNotificationSinkSigningKey": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			keysPath := base + "/" + f.makeWebhook(t).ID + "/signing-keys"
+			added := f.do(t, send("admin", http.MethodPost, keysPath, ""))
+			wantCode(t, "add a key", added, http.StatusCreated)
+
+			return probe(http.MethodDelete, keysPath+"/"+decode[keyWire](t, added).ID, "")
+		},
 		"listNotificationSubscriptions": func(t *testing.T) headertest.Probe {
 			t.Helper()
 

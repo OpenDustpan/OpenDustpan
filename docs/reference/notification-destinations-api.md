@@ -17,6 +17,8 @@ See `docs/guides/notification-destinations.md` for the steps.
 | `PUT /sinks/{sink_id}` | `namespace:manage-notifications` | the namespace | 200, the destination |
 | `DELETE /sinks/{sink_id}` | `namespace:manage-notifications` | the namespace | 204 |
 | `POST /sinks/{sink_id}/test` | `namespace:manage-notifications` | the namespace | 200, the result |
+| `POST /sinks/{sink_id}/signing-keys` | `namespace:manage-notifications` | the namespace | 201, the new signing key |
+| `DELETE /sinks/{sink_id}/signing-keys/{key_id}` | `namespace:manage-notifications` | the namespace | 204 |
 | `GET /subscriptions` | `namespace:read` | the namespace | 200, the list |
 | `GET /subscriptions/{subscription_id}` | `namespace:read` | the namespace | 200, one subscription |
 | `POST /subscriptions` | `namespace:manage-notifications` | the namespace | 201, the subscription |
@@ -49,6 +51,7 @@ A write carries the fence of the namespace. A stale fence answers 409
 | `createdBy` | The subject that made the destination |
 | `version` | Starts at 1 and grows by 1 with each change |
 | `signingKey` | Only in the answer of the create of a `webhook`. 64 hex digits. |
+| `signingKeys` | For a `webhook`: its one or two signing keys, the oldest first. Each entry has the `id` of the key and never its value. Absent otherwise. |
 
 ## Create
 
@@ -95,6 +98,28 @@ new reference. A new `url` keeps the access token, and a new `accessToken`
 keeps the URL. The signing keys of a
 `webhook` keep their references. The kind and the platform of a destination do not
 change. A `version` that is not the stored version answers 409 `sink.conflict`.
+
+## Signing keys
+
+A `webhook` has one or two signing keys. With two keys, each request has one
+signature of each key, so a receiver that knows one of them accepts it.
+
+`POST /sinks/{sink_id}/signing-keys` takes no body and makes the second key. The
+answer has the `id` of the key and `signingKey`, 64 hex digits. No other answer
+holds the value. A replay of the same `Idempotency-Key` answers 409
+`request.idempotency-key-replayed-secret` with the ID of the key. A third key
+answers 409 `sink.signing-key-limit`.
+
+`DELETE /sinks/{sink_id}/signing-keys/{key_id}` deletes one key and its secret.
+The only key of a destination stays: the answer is 409 `sink.signing-key-last`.
+
+Both routes add 1 to the `version` of the destination. A change of the
+destination at the same time answers 409 `sink.conflict`: send the request
+again. The subscriptions of the destination stay `active`, and the `pending`
+deliveries stay `pending`, because the messages go to the same place. An
+`email` or a `chat` destination has no signing keys and answers 422
+`sink.no-signing-keys`. A webhook with `hostNeedsUpdate` answers 422
+`sink.no-url`: set a new URL first.
 
 ## Test
 
@@ -209,7 +234,8 @@ The server suspends a subscription, and `reason` says why, in these cases:
   namespace. The server sees this when the next notification of the namespace
   arrives, or before an attempt of a pending delivery.
 - Its deliveries failed for 24 hours with no success.
-- Somebody changed the kind, the target or the secrets of its destination.
+- Somebody changed the URL or the address of its destination, or the access token
+  of a `chat` destination. A change of only the signing keys suspends nothing.
 - The namespace has an IP allowlist, and a delivery was pending. See
   [IP allowlists](../guides/ip-allowlists.md).
 
@@ -261,6 +287,17 @@ approval gate. So no job that a person starts through the API sends
 A cancel of a job whose stored record is damaged sends no notification,
 because the server cannot read which workspace or stack the job is for. The
 audit log holds the cancel.
+
+### Signing key changes
+
+`sink.signing-key-changed` says that a person added a signing key to a webhook
+or deleted one. `object` is `notifications:<namespace>`, `objectId` is the ID of
+the destination and `subject` is the person. The attribute `sink` has the ID of
+the destination, `signing-key.added` the ID of a new key and
+`signing-key.deleted` the ID of a deleted key. No attribute has the value of a
+key. The creator of a subscription needs `namespace:read` and
+`namespace:manage-notifications` to receive it. The server sends it only through
+a subscription.
 
 ### Service token warnings
 
@@ -345,9 +382,10 @@ resumes a subscription that the server or a person suspended. The change sets
 that subject from then on. A `version` that is not the stored version answers
 409 `sink.subscription-conflict`.
 
-A change of the kind, the target or the secrets of a destination suspends its
-active subscriptions with the reason `the destination of the sink changed`. A
-person resumes them with this route.
+A change of the URL or the address of a destination, or of the access token of a
+`chat` destination, suspends its active subscriptions with the reason `the
+destination of the sink changed`. A person resumes them with this route. A change of only
+the signing keys suspends nothing.
 
 ### Delete a subscription
 
@@ -448,7 +486,11 @@ and the count of the repeats is in the next entry of that key
 | 409 | `sink.delivery-redeliver-limit` | The delivery has no redeliveries left |
 | 429 | `sink.delivery-too-soon` | The delivery stopped too recently. Wait for `Retry-After` seconds |
 | 422 | `sink.subscription-sink-not-found` | The namespace holds no destination with the ID in `sink` |
-| 409 | `sink.conflict` | The destination changed since you read it |
+| 409 | `sink.conflict` | The destination changed since you read it, or during the request |
+| 409 | `sink.signing-key-limit` | The destination has two signing keys. Delete one first |
+| 409 | `sink.signing-key-last` | The signing key is the only one of the destination. Add a new one first |
+| 404 | `sink.signing-key-not-found` | The destination has no signing key with the ID |
+| 422 | `sink.no-signing-keys` | Only a `webhook` has signing keys |
 | 409 | `namespace.fenced` | A failover moved the namespace during the request |
 | 421 | `namespace.not-home` | The namespace has another primary installation |
 | 429 | `sink.test-rate-limited` | A limit of the test route refuses the test |
@@ -465,6 +507,8 @@ The text of a `sink.*` error is fixed. It never holds a part of the request.
 | `sink:create` | A create |
 | `sink:update` | A change |
 | `sink:delete` | A delete |
+| `sink:add-signing-key` | A new signing key. The reason names the key by its ID. |
+| `sink:delete-signing-key` | A delete of a signing key. The reason names the key by its ID. |
 | `subscription:create` | A create of a subscription |
 | `subscription:update` | A change of a subscription, a suspend and a resume included |
 | `subscription:delete` | A delete of a subscription |

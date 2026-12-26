@@ -344,3 +344,24 @@ func TestCheckStagedSinksRefusesASecretOfAnotherScope(t *testing.T) {
 		t.Fatalf("check = %v, want ErrCorrupt", err)
 	}
 }
+
+// TestStoredSinkComparesTheVersion calls storedSink without the checks before
+// and after it. Only the stored version gives the sink that a write replaces.
+func TestStoredSinkComparesTheVersion(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	seedSink(t, s)
+
+	for version, want := range map[int64]error{0: notify.ErrConflict, 1: nil, 2: notify.ErrConflict} {
+		var sink notify.Sink
+
+		sink.ID, sink.Version = "snk-aaaaaaaa", version
+		sink.Scope = notify.NewNamespaceScope("ns-acme", "acme")
+
+		before, err := storedSink(t.Context(), s.queries, sink)
+		if !errors.Is(err, want) || before.exists != (want == nil) {
+			t.Errorf("version %d: before = %+v, %v, want the error %v", version, before, err, want)
+		}
+	}
+}

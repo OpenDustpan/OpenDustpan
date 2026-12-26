@@ -28,6 +28,10 @@ const sinkChatMarker = "e2e-chat-token-4711"
 
 var errSinkAnswer = errors.New("the sink answer is not the expected one")
 
+// sinkKeyField is the field with the value of a signing key. Only the answer
+// that makes a key has it. The field signingKeys lists IDs and is no secret.
+const sinkKeyField = `"signingKey":`
+
 var sinkKeyPattern = regexp.MustCompile(`"signingKey":"([0-9a-f]{64})"`)
 
 // sinkDoc is the part of a sink answer that the steps read.
@@ -171,11 +175,57 @@ func sinksScenario(t *testing.T, env *e2e.Env) {
 
 	t.Run("subscriptions", func(t *testing.T) { subscriptionSteps(t, env, hook) })
 
+	sinkKeyRotationSteps(t, env, hook, chat)
+
 	sinkStep(t, env, sinkCase("delete the webhook", http.MethodDelete, sinksBase+"/"+hook.ID, http.StatusNoContent))
 	sinkStep(t, env, sinkCase("the deleted webhook is gone", http.MethodGet, sinksBase+"/"+hook.ID,
 		http.StatusNotFound))
 	sinkStep(t, env, sinkCase("delete the chat sink", http.MethodDelete, sinksBase+"/"+chat.ID,
 		http.StatusNoContent))
+}
+
+// sinkKeyRotationSteps adds a second signing key to the webhook and deletes the
+// first one. It needs no receiver, so it runs against the server binary too.
+func sinkKeyRotationSteps(t *testing.T, env *e2e.Env, hook, chat sinkDoc) {
+	t.Helper()
+
+	var before, added sinkKeysDoc
+
+	path := sinksBase + "/" + hook.ID
+
+	sinkStep(t, env, sinkCase("read the signing key IDs", http.MethodGet, path, http.StatusOK).
+		checking(func(body string) error { return json.Unmarshal([]byte(body), &before) }))
+
+	if len(before.SigningKeys) != 1 {
+		t.Fatalf("the webhook lists %d signing keys, want 1", len(before.SigningKeys))
+	}
+
+	oldKey := before.SigningKeys[0].ID
+
+	sinkStep(t, env, sinkCase("a chat sink has no signing keys", http.MethodPost,
+		sinksBase+"/"+chat.ID+"/signing-keys", http.StatusUnprocessableEntity))
+	sinkStep(t, env, sinkCase("add a signing key", http.MethodPost, path+"/signing-keys", http.StatusCreated).
+		checking(func(body string) error { return json.Unmarshal([]byte(body), &added) }))
+
+	if added.SigningKey == "" {
+		t.Fatal("the answer to the new signing key holds no key")
+	}
+
+	sinkStep(t, env, sinkCase("delete the first signing key", http.MethodDelete, path+"/signing-keys/"+oldKey,
+		http.StatusNoContent))
+	sinkStep(t, env, sinkCase("the webhook keeps only the new signing key", http.MethodGet, path, http.StatusOK).
+		checking(func(body string) error {
+			var after sinkKeysDoc
+			if err := json.Unmarshal([]byte(body), &after); err != nil {
+				return fmt.Errorf("decode sink: %w", err)
+			}
+
+			if len(after.SigningKeys) != 1 || after.SigningKeys[0].ID == oldKey {
+				return fmt.Errorf("%w: want one key that is not %s in %s", errSinkAnswer, oldKey, body)
+			}
+
+			return sinkNeverContains(added.SigningKey, sinkKeyField)(body)
+		}))
 }
 
 // rememberSink decodes a sink answer into into, and the signing key into
@@ -209,10 +259,10 @@ func sinkReadSteps(t *testing.T, env *e2e.Env, hook, chat sinkDoc, key string) {
 				return fmt.Errorf("%w: both sinks are not in %s", errSinkAnswer, body)
 			}
 
-			return sinkNeverContains(sinkChatMarker, key, "signingKey", "/dustpan", "token=")(body)
+			return sinkNeverContains(sinkChatMarker, key, sinkKeyField, "/dustpan", "token=")(body)
 		}))
 	sinkStep(t, env, sinkCase("read the webhook", http.MethodGet, sinksBase+"/"+hook.ID, http.StatusOK).
-		checking(sinkNeverContains(sinkChatMarker, key, "signingKey", "/dustpan", "token=")))
+		checking(sinkNeverContains(sinkChatMarker, key, sinkKeyField, "/dustpan", "token=")))
 	sinkStep(t, env, sinkCase("read the chat sink", http.MethodGet, sinksBase+"/"+chat.ID, http.StatusOK).
 		checking(sinkNeverContains(sinkChatMarker, "/services/")))
 	sinkStep(t, env, sinkCase("rename the webhook", http.MethodPut, sinksBase+"/"+hook.ID, http.StatusOK).
@@ -222,7 +272,7 @@ func sinkReadSteps(t *testing.T, env *e2e.Env, hook, chat sinkDoc, key string) {
 	sinkStep(t, env, sinkCase("set a new URL of the webhook", http.MethodPut, sinksBase+"/"+hook.ID, http.StatusOK).
 		withBody(`{"version":2,"name":"Operations team","target":"https://hooks.example.invalid/second/`+
 			sinkChatMarker+`"}`).
-		checking(sinkNeverContains(sinkChatMarker, "/second", key, "signingKey")))
+		checking(sinkNeverContains(sinkChatMarker, "/second", key, sinkKeyField)))
 }
 
 // sinkHasError checks that the answer is an error with this errorCode and this
