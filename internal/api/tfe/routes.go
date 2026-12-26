@@ -663,7 +663,24 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
+<<<<<<< HEAD
 		ctx = holdername.WithCaller(callContext(ctx, route.Scope, caller), p)
+||||||| d034f1369
+		if caller != nil {
+			ctx = sessionauth.WithSession(ctx)
+			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
+			})
+		}
+
+		ctx = holdername.WithCaller(ctx, p)
+=======
+		if caller != nil {
+			ctx = sessionauth.WithSession(ctx, caller.SignIn())
+		}
+
+		ctx = holdername.WithCaller(ctx, p)
+>>>>>>> line/job-token-names-no-person
 		r = r.WithContext(ctx)
 
 		obj, err := route.Resolve(w, r)

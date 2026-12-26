@@ -39,13 +39,17 @@ func WithDurableStore(s DurableStore) Option {
 // The names, kinds and version of the job schedules. The name and the kind
 // of each job match, so the operation key names its schedule and its tick.
 const (
-	inactivityScheduleName  = "inactivity-disable"
-	expiryWarningName       = "token-expiry-warning"
-	tokenWarningInterval    = time.Hour
-	deletedScheduleName     = "deleted-sweep"
-	signInPruneScheduleName = "signin-prune"
-	idempotencyScheduleName = "idempotency-sweep"
-	auditChainScheduleName  = "audit-chain-check"
+	inactivityScheduleName = "inactivity-disable"
+	expiryWarningName      = "token-expiry-warning"
+	tokenWarningInterval   = time.Hour
+	lastAdminWarningName   = "last-site-administrator-warning"
+	// lastAdminWarningInterval is much shorter than the warning period, so a
+	// person has most of the period left.
+	lastAdminWarningInterval = 5 * time.Minute
+	deletedScheduleName      = "deleted-sweep"
+	signInPruneScheduleName  = "signin-prune"
+	idempotencyScheduleName  = "idempotency-sweep"
+	auditChainScheduleName   = "audit-chain-check"
 	// nameLockPruneScheduleName is the schedule of the prune of the counts
 	// of the lockout by name.
 	nameLockPruneScheduleName = "name-lock-prune"
@@ -58,12 +62,13 @@ const (
 const jobStepName = "run"
 
 const (
-	kindInactivity   durable.Kind = inactivityScheduleName
-	kindTokenWarning durable.Kind = expiryWarningName
-	kindDeleted      durable.Kind = deletedScheduleName
-	kindSignInPrune  durable.Kind = signInPruneScheduleName
-	kindIdempotency  durable.Kind = idempotencyScheduleName
-	kindAuditChain   durable.Kind = auditChainScheduleName
+	kindInactivity       durable.Kind = inactivityScheduleName
+	kindTokenWarning     durable.Kind = expiryWarningName
+	kindLastAdminWarning durable.Kind = lastAdminWarningName
+	kindDeleted          durable.Kind = deletedScheduleName
+	kindSignInPrune      durable.Kind = signInPruneScheduleName
+	kindIdempotency      durable.Kind = idempotencyScheduleName
+	kindAuditChain       durable.Kind = auditChainScheduleName
 
 	kindNameLockPrune durable.Kind = nameLockPruneScheduleName
 )
@@ -96,6 +101,13 @@ func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: expiryWarningName, Kind: kindTokenWarning, Version: jobScheduleVersion,
 			Interval: tokenWarningInterval, Input: nil,
+		})
+	}
+
+	if s.lastAdminWarnings != nil {
+		specs = append(specs, durable.ScheduleSpec{
+			Name: lastAdminWarningName, Kind: kindLastAdminWarning, Version: jobScheduleVersion,
+			Interval: lastAdminWarningInterval, Input: nil,
 		})
 	}
 
@@ -178,6 +190,21 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 	return append(specs, s.issuerRotateSchedule()...)
 }
 
+// warningKinds returns the runner kinds of the jobs that warn before an expiry.
+func (s *Server) warningKinds() []durable.KindSpec {
+	var kinds []durable.KindSpec
+
+	if s.tokenWarnings != nil {
+		kinds = append(kinds, s.tokenWarningKind())
+	}
+
+	if s.lastAdminWarnings != nil {
+		kinds = append(kinds, s.lastAdminWarningKind())
+	}
+
+	return kinds
+}
+
 // jobKinds returns the runner kinds of the jobs that s runs. Each step runs
 // its job body once and records no result.
 func (s *Server) jobKinds() []durable.KindSpec {
@@ -187,9 +214,7 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, jobKind(kindInactivity, s.sweepOnce))
 	}
 
-	if s.tokenWarnings != nil {
-		kinds = append(kinds, s.tokenWarningKind())
-	}
+	kinds = append(kinds, s.warningKinds()...)
 
 	if s.deleted != nil {
 		kinds = append(kinds, jobKind(kindDeleted, s.sweepDeletedOnce))
