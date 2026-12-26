@@ -156,7 +156,10 @@ exit code 68.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
 of the launcher ends it. After any error, no step starts, and the reason of the
-phase starts with `source:`. The launcher then deletes the files that it wrote.
+phase starts with `source:`. When the server cannot get the code, for example
+because the repository does not exist, the phase has the reason of the server.
+The log of the launcher then has only the status and the code `source-failed`.
+After an error, the launcher deletes the files that it wrote.
 With a step user it has five seconds for this, so many files can stay. It also
 keeps the directory when the child does not end. The log says that the directory
 stays. The launcher does not delete a file that was in the checkout before.
