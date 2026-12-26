@@ -46,7 +46,7 @@ CREATE TABLE "updates" (
     lease_expires_at_ms INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
     started_at_ms       INTEGER NOT NULL,
-    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '',
+    ended_at_ms         INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', restored_from INTEGER NOT NULL DEFAULT 0, journal_version INTEGER NOT NULL DEFAULT 0, journal_closed INTEGER NOT NULL DEFAULT 0, token_id TEXT NOT NULL DEFAULT '', journal_records_changed INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL DEFAULT '', job_operation TEXT NOT NULL DEFAULT '', job_claim INTEGER NOT NULL DEFAULT 0, job_fence INTEGER NOT NULL DEFAULT 0, git_head TEXT NOT NULL DEFAULT '', cli_version TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (stack_id, id),
     FOREIGN KEY (stack_id) REFERENCES stacks (id) ON DELETE CASCADE
 ) STRICT;
@@ -102,6 +102,10 @@ CREATE TABLE workspaces (
     lock_job_id              TEXT    NOT NULL DEFAULT '',
     locked_at_ms             INTEGER NOT NULL DEFAULT 0,
     current_state_version_id TEXT    NOT NULL DEFAULT '',
+    state_generation INTEGER NOT NULL DEFAULT 0 CHECK (
+        (current_state_version_id = '' AND state_generation = 0) OR
+        (current_state_version_id <> '' AND state_generation > 0)
+    ),
     created_at_ms            INTEGER NOT NULL,
     updated_at_ms            INTEGER NOT NULL, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, deleted_at_ms INTEGER, deleted_name TEXT, last_release_lock_id TEXT NOT NULL DEFAULT '', last_release_holder TEXT NOT NULL DEFAULT '', last_release_by TEXT NOT NULL DEFAULT '', last_release_kind TEXT NOT NULL DEFAULT ''
     CHECK (last_release_kind IN ('', 'normal', 'forced')), last_release_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -589,6 +593,16 @@ CREATE TABLE oidc_providers (
     created_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The outputs that a sharing rule names. A name is in one list of the rule only.
+CREATE TABLE output_sharing_rule_outputs (
+    namespace TEXT    NOT NULL,
+    rule_id   TEXT    NOT NULL,
+    name      TEXT    NOT NULL CHECK (length(CAST(name AS BLOB)) >= 1 AND length(CAST(name AS BLOB)) <= 256),
+    secret    INTEGER NOT NULL CHECK (secret IN (0, 1)),
+    PRIMARY KEY (namespace, rule_id, name),
+    FOREIGN KEY (namespace, rule_id) REFERENCES output_sharing_rules (namespace, id) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE output_sharing_rules (
     namespace          TEXT    NOT NULL REFERENCES namespaces (name),
     id                 TEXT    NOT NULL CHECK (length(id) >= 1 AND length(id) <= 64 AND id NOT GLOB '*[^a-z0-9_-]*'),
@@ -599,6 +613,8 @@ CREATE TABLE output_sharing_rules (
     consumer_id        TEXT    NOT NULL DEFAULT '',
     created_by         TEXT    NOT NULL CHECK (created_by <> ''),
     created_at_ms      INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    shares_each_plain  INTEGER NOT NULL CHECK (shares_each_plain IN (0, 1)),
+    version            INTEGER NOT NULL CHECK (version >= 1),
     PRIMARY KEY (namespace, id),
     CHECK ((producer_kind = 'namespace') = (producer_id = '')),
     CHECK (consumer_namespace = namespace),
@@ -634,7 +650,8 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '') STRICT;
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+    CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
     id                  TEXT    NOT NULL PRIMARY KEY,
@@ -1567,6 +1584,33 @@ CREATE TABLE trust_rules (
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
 ) STRICT;
 
+-- The source snapshots: the code of one commit for the jobs that run it. The
+-- pack is a blob, and the row names it. A backup leaves both tables out and a
+-- restore empties them, so the next job fetches its commit again.
+CREATE TABLE source_snapshots (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB 'src-?*'),
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
+    request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
+    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed', 'deleting')),
+    pack_blob     TEXT    NOT NULL,
+    pack_sha256   TEXT    NOT NULL,
+    pack_size     INTEGER NOT NULL,
+    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) <= 1024),
+    created_at_ms INTEGER NOT NULL,
+    ended_at_ms   INTEGER NOT NULL,
+    CHECK ((state = 'ready') = (pack_blob <> '' AND length(pack_sha256) = 64 AND pack_size > 0)),
+    CHECK (state = 'ready' OR (pack_blob = '' AND pack_sha256 = '' AND pack_size = 0)),
+    CHECK ((state = 'failed') = (reason <> ''))
+) STRICT;
+
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id  TEXT    NOT NULL REFERENCES source_snapshots (id),
+    job_id       TEXT    NOT NULL CHECK (job_id <> ''),
+    linked_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id, job_id)
+) STRICT;
+
 CREATE TABLE self_service_blueprints (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     name             TEXT    NOT NULL,
@@ -2053,6 +2097,35 @@ CREATE TABLE first_administrator_codes (
     CHECK (expires_at_ms - created_at_ms = 600000)
 ) STRICT;
 
+-- A corrupt follower must not block publication. Check only fields the
+-- server supplies, never the IDs copied from the trigger.
+CREATE TABLE follows_deliveries (
+    namespace_id       TEXT NOT NULL,
+    trigger_id         TEXT NOT NULL,
+    source_unit_id     TEXT NOT NULL,
+    version_id         TEXT NOT NULL,
+    target_unit_id     TEXT NOT NULL,
+    run_as_id          TEXT NOT NULL,
+    outcome            TEXT NOT NULL,
+    reason             TEXT NOT NULL,
+    limit_name         TEXT NOT NULL,
+    limit_value        INTEGER NOT NULL,
+    job_id             TEXT NOT NULL,
+    started_by         TEXT NOT NULL,
+    newer_version_id   TEXT NOT NULL,
+    published_at_ms    INTEGER NOT NULL,
+    ended_at_ms        INTEGER NOT NULL,
+    attempt_count      INTEGER NOT NULL,
+    next_attempt_ms    INTEGER NOT NULL,
+    claim_id           TEXT NOT NULL,
+    outage_since_ms    INTEGER NOT NULL,
+    notified_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, trigger_id, version_id),
+    CHECK (outcome IN ('pending', 'started', 'refused', 'canceled', 'superseded', 'expired')),
+    CHECK ((outcome = 'started') = (job_id <> '')),
+    CHECK ((outcome = 'superseded') = (newer_version_id <> ''))
+) STRICT;
+
 -- Links from an account of a Git host to a principal, and the one-time requests
 -- that make them. A link and a request belong to the installation, not to a
 -- namespace: a person has one principal for every namespace. An account is
@@ -2165,6 +2238,11 @@ CREATE TABLE unmanaged_scans (
 ) STRICT;
 
 CREATE INDEX stack_tags_name_value ON stack_tags (name, value, stack_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key)
+    WHERE state IN ('fetching', 'ready');
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs (job_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks (id);
 
@@ -2339,6 +2417,13 @@ CREATE UNIQUE INDEX drift_results_job ON drift_results (job_id);
 
 CREATE INDEX drift_results_namespace ON drift_results (namespace_id);
 
+CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_attempt_ms) WHERE outcome = 'pending';
+
+CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
+    WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
+
 -- The links of one principal, for the list of a person.
 CREATE INDEX forge_account_links_principal ON forge_account_links (principal_id);
 
@@ -2468,4 +2553,5 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-profile-purge', 'housekeeping:profile-purge', 'housekeeping:profile-purge', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
-    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-write-back-cleanup', 'housekeeping:write-back-cleanup', 'housekeeping:write-back-cleanup', 'service', 'builtin', 0, 0);

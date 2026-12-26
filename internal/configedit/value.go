@@ -270,16 +270,19 @@ func (v *value) write(b *strings.Builder, quote func(string) string) {
 
 // quoteJSON writes s as a JSON string.
 func quoteJSON(s string) string {
-	return quote(s, func(b *strings.Builder, r rune) {
-		if r > maxBasic {
-			hi, lo := utf16.EncodeRune(r)
-			fmt.Fprintf(b, `\u%04x\u%04x`, hi, lo)
+	return quote(s, escapeJSON)
+}
 
-			return
-		}
+// escapeJSON writes the JSON escape of r.
+func escapeJSON(b *strings.Builder, r rune) {
+	if r > maxBasic {
+		hi, lo := utf16.EncodeRune(r)
+		fmt.Fprintf(b, `\u%04x\u%04x`, hi, lo)
 
-		fmt.Fprintf(b, `\u%04x`, r)
-	})
+		return
+	}
+
+	fmt.Fprintf(b, `\u%04x`, r)
 }
 
 // quoteYAML writes s as a double-quoted YAML scalar.

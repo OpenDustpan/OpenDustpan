@@ -97,6 +97,9 @@ function requestHeaders(call: OperationCall, token: string | undefined, userAgen
   if (call.ifMatch !== undefined) {
     headers.set("if-match", headerValue("If-Match", call.ifMatch, headerValuePattern));
   }
+  if (call.createOnly) {
+    headers.set("if-none-match", "*");
+  }
   return headers;
 }
 

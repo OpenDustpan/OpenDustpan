@@ -91,9 +91,12 @@ var ControlTables = []string{
 // values after the end that the caller was told. A pending model connection
 // document belongs to a probe that runs now: a restore that brought one back
 // would let an old probe promote a document that the restore removed.
+// The delivery table has no writer yet. It stays empty until publication ships.
 // The restore also discards probe states and their start times. A
 // pending sign-in lives for minutes, so a restore cancels it. A recovery code
 // that a restore brought back would be valid again after its use. A backup
+// holds no source snapshot, because it does not hold the blobs of one: the next
+// job fetches its commit again. A backup
 // holds no session key version, and a restore makes a new ring, so a copy of
 // a backup opens no cookie and verifies no signed URL. The
 // schema holds these tables and the tables of Tables and ControlTables, and
@@ -106,6 +109,7 @@ var EmptiedTables = []string{
 	"agent_probes",
 	TableDurableHeartbeats,
 	TableFirstAdministratorCodes,
+	TableFollowsDeliveries,
 	TableGateBreakGlassPasses,
 	TableGitHostEventReceiptCount,
 	TableGitHostEventReceipts,
@@ -119,6 +123,8 @@ var EmptiedTables = []string{
 	TablePasskeyChallenges,
 	TableProfileOpenSessions,
 	TableSessionKeys,
+	TableSourceSnapshotJobs,
+	TableSourceSnapshots,
 	TableUnitState,
 	TableWorkspaceClaimTouches,
 	TableWorkspaceClaims,

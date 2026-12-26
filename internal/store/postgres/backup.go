@@ -38,6 +38,7 @@ const pgMD5Len = 16
 const (
 	pgColArrival     = "arrival"
 	pgColUnitID      = "unit_id"
+	pgColSecret      = "secret"
 	pgColNameKey     = "name_key"
 	pgColCreatedAtMs = "created_at_ms"
 	pgColCreatedBy   = "created_by"
@@ -97,6 +98,9 @@ const (
 	pgColSealed      = "sealed"
 	pgColPoolID      = "pool_id"
 	pgColEnabled     = "enabled"
+
+	pgColPublishedAtMs = "published_at_ms"
+	pgColVersionID     = "version_id"
 )
 
 // pgQuerier is the QueryRow of a pool or a transaction, for the hand-written
@@ -192,10 +196,30 @@ func pgCopyStackTables() []pgCopyTable {
 		{
 			table: "updates",
 			columns: []string{
-				pgColStackID, "id", pgColKind, "dry_run", pgColStatus, pgColVersion, pgColRevision,
-				"lease_digest", "lease_expires_at_ms", pgColCreatedAtMs, pgColStartedAtMs, pgColEndedAtMs,
-				pgColCreatedBy, "restored_from", "journal_version", "journal_closed", "token_id",
-				"journal_records_changed", pgColJobID, "git_head", "cli_version",
+				pgColStackID,
+				"id",
+				pgColKind,
+				"dry_run",
+				pgColStatus,
+				pgColVersion,
+				pgColRevision,
+				"lease_digest",
+				"lease_expires_at_ms",
+				pgColCreatedAtMs,
+				pgColStartedAtMs,
+				pgColEndedAtMs,
+				pgColCreatedBy,
+				"restored_from",
+				"journal_version",
+				"journal_closed",
+				"token_id",
+				"journal_records_changed",
+				pgColJobID,
+				"job_operation",
+				"job_claim",
+				"job_fence",
+				"git_head",
+				"cli_version",
 			},
 			orderBy: []string{pgColStackID, "id"},
 		},
@@ -311,9 +335,14 @@ func pgCopyOutputSharingTables() []pgCopyTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				pgColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", pgColCreatedAtMs,
+				"consumer_id", "created_by", pgColCreatedAtMs, "shares_each_plain", pgColVersion,
 			},
 			orderBy: []string{pgColNamespace, "id"},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{pgColNamespace, "rule_id", pgColName, pgColSecret},
+			orderBy: []string{pgColNamespace, "rule_id", pgColName},
 		},
 	}
 }
@@ -404,6 +433,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				pgColCreatedAtMs,
 				pgColUpdatedAtMs,
 				"allow_forced_writes",
@@ -632,7 +662,18 @@ func pgEmptiedTables() []pgCopyTable {
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
+		[]pgCopyTable{{
+			table: backup.TableFollowsDeliveries,
+			columns: []string{
+				pgColNamespaceID, "trigger_id", "source_unit_id", pgColVersionID, "target_unit_id", "run_as_id",
+				"outcome", pgColReason, "limit_name", "limit_value", pgColJobID, "started_by", "newer_version_id",
+				pgColPublishedAtMs, pgColEndedAtMs, "attempt_count", "next_attempt_ms", "claim_id",
+				"outage_since_ms", "notified_at_ms",
+			},
+			orderBy: []string{pgColNamespaceID, "trigger_id", pgColVersionID},
+		}},
 		pgBreakGlassPassTables(),
+		pgSourceSnapshotTables(),
 	)
 }
 
@@ -978,8 +1019,8 @@ func pgCopyGrantTables() []pgCopyTable {
 		},
 		{
 			table:   "agent_secret_refs",
-			columns: []string{sinkColRef, "secret"},
-			orderBy: []string{sinkColRef, "secret"},
+			columns: []string{sinkColRef, pgColSecret},
+			orderBy: []string{sinkColRef, pgColSecret},
 		},
 		{
 			table:   "agent_egress_allowlist",

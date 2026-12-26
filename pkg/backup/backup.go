@@ -83,6 +83,10 @@ const (
 	// it: the code lives 10 minutes and names a person of the installation
 	// that made it. The marker table, TableFirstAdministrator, travels.
 	TableFirstAdministratorCodes = "first_administrator_codes"
+	// TableFollowsDeliveries stays empty until publication. Before the
+	// first writer ships, move it out of EmptiedTables and handle restore.
+	TableFollowsDeliveries = "follows_deliveries"
+
 	// TableGateBreakGlassPasses holds the break-glass passes of gates in
 	// error. A pass lives 15 minutes and is used once, so a backup leaves it
 	// out and a restore empties it: a restored pass that a write used after
@@ -102,7 +106,12 @@ const (
 	// restore empties it, so the next walk starts at the newest job.
 	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
 	TableJobTokens              = "job_tokens"
-	TableLocalUserResets        = "local_user_resets"
+	// TableSourceSnapshotJobs names the jobs that use a source snapshot.
+	TableSourceSnapshotJobs = "source_snapshot_jobs"
+	// TableSourceSnapshots holds the source snapshots. Their blobs are not in
+	// a backup, so the rows are not in it.
+	TableSourceSnapshots = "source_snapshots"
+	TableLocalUserResets = "local_user_resets"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
@@ -154,6 +163,8 @@ const (
 	// TableOutputSharingRules holds the sharing rules of the producers of a
 	// namespace.
 	TableOutputSharingRules = "output_sharing_rules"
+	// TableOutputSharingRuleOutputs holds the outputs that a sharing rule names.
+	TableOutputSharingRuleOutputs = "output_sharing_rule_outputs"
 	// TableStoreChecks holds the rows of the store checks of the installation.
 	// A check describes the store of this installation at the time of the
 	// check, so a restore keeps the live rows and a backup leaves them out.
@@ -183,9 +194,9 @@ const TableTOTPFactors = "mfa_totp_factors"
 //nolint:gochecknoglobals // The shared frozen table list: Go has no constant slices, and both adapters use this one source.
 var Tables = []string{
 	portTableNamespaces,
-	"stacks",
+	portTableStacks,
 	"stack_tags",
-	"updates",
+	portTableUpdates,
 	"checkpoints",
 	"checkpoint_supersedes",
 	"update_events",
@@ -202,6 +213,7 @@ var Tables = []string{
 	"collection_members",
 	"placement_rules",
 	TableOutputSharingRules,
+	TableOutputSharingRuleOutputs,
 	"object_context",
 	"object_context_owners",
 	"gate_objects",
@@ -209,7 +221,7 @@ var Tables = []string{
 	"gate_records",
 	"blob_purges",
 	"workspaces",
-	"state_versions",
+	portTableStateVersions,
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,

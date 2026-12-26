@@ -76,7 +76,7 @@ Each delivery has one of four states:
 | `delivered` | The receiver accepted the message. |
 | `pending` | The message waits for its next attempt. It shows `attempts`, `nextAt` and `lastError`. |
 | `abandoned` | The server stopped the delivery. It shows `lastError`. |
-| `skipped` | The server did not try the delivery. |
+| `skipped` | The server did not send the message, for example because the creator of the subscription cannot read this notification. |
 
 The `lastError` is one class: `refused`, `permanent` or `temporary`. It never
 holds an address, a secret, or the text of an error.

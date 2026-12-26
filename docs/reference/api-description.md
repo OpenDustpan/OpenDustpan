@@ -85,7 +85,7 @@ The description shows these request values:
 | --- | --- |
 | `Authorization` | The security scheme `bearerAuth` |
 | `Content-Type` | The media type of the body |
-| `Idempotency-Key`, `If-Match` | The shared parameters |
+| `Idempotency-Key`, `If-Match`, `If-None-Match` | The shared parameters |
 | The cookie `__Host-dustpan_session` | The security scheme `sessionCookie` |
 | The cookie `__Host-dustpan_access` | The security scheme `accessCookie` |
 | `X-Dustpan-Csrf` | The security scheme `csrfHeader` |
@@ -140,6 +140,7 @@ reads them as they are. They are renamed in a later version of the API.
 | `components.parameters.IdempotencyKey` | The `Idempotency-Key` request header: a string of 1 to 255 printable ASCII characters. A route that takes it refers to this parameter. |
 | `components.parameters.IfMatch` | The `If-Match` request header: the `ETag` of the version that the request replaces. A version that does not match answers 412. |
 | `components.parameters.IfMatchRequired` | The same header for a route that answers 428 without it. The parameter has `required: true`. |
+| `components.parameters.IfNoneMatch` | The `If-None-Match` request header with the one value `*`. The request makes an object and never replaces one. When the object exists, the answer is 412. |
 | `components.headers.ETag` | The `ETag` answer header. A route that sends it declares it in its success answer. |
 | `components.schemas.ErrorResponse` | The body of an error: `code` (the HTTP status), `message`, and the optional `errorCode` and `errorArgs` |
 | `components.schemas.ErrorCode` | The `errorCode` values that exist today: every code of the error catalog, sorted. `errorCode` is an open enum of it: a client must accept a code that is not in the list, because the list grows. |
