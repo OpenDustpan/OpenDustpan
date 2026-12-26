@@ -114,14 +114,22 @@ func TestSettingsProfileSource(t *testing.T) {
 		t.Errorf("time limit of the plan = %v, want 1h", d)
 	}
 
-	// The block names no command and no limit for a refresh.
-	other, err := x.Resolve(t.Context(), startOf(r.unit, job.OperationRefresh))
-	if err != nil || other.Steps != nil || other.Execution.StepsOrigin() != job.DefaultOrigin() {
-		t.Errorf("refresh = %+v, %v, want the default steps", other, err)
-	}
-
 	if slices.Contains(r.profiles.reads, profileTwo) {
 		t.Errorf("profiles read = %v, want %s only", r.profiles.reads, profileOne)
+	}
+}
+
+// TestSettingsOfAnOperationWithNoCommands resolves a refresh. The block names no command and
+// no limit for it.
+func TestSettingsOfAnOperationWithNoCommands(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, true)
+	r.selectProfile(profileOne)
+
+	other, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationRefresh))
+	if err != nil || other.Steps != nil || other.Execution.StepsOrigin() != job.DefaultOrigin() {
+		t.Errorf("refresh = %+v, %v, want the default steps", other, err)
 	}
 }
 
@@ -291,7 +299,9 @@ func TestReadShowsTheBlock(t *testing.T) {
 
 	got, err := r.execOf(t).Read(t.Context(), r.unit)
 
-	refusalOf(t, err)
+	if refused := refusalOf(t, err); refused.Reason != job.ExecutionImageUnsupported {
+		t.Errorf("refusal = %+v, want the image", refused)
+	}
 
 	if _, ok := got.Block.Commands(job.OperationPlan); !ok || got.Revision != 2 || got.Digest == "" ||
 		got.Block.Image() == "" {
@@ -346,13 +356,13 @@ func (r *rig) write(t *testing.T, tc writeCase) error {
 	r.store.records[r.unit.UnitID()] = s
 
 	if tc.reset {
-		return r.svc.Reset(t.Context(), by("ada"), r.unit, 1)
+		return r.svc.Reset(t.Context(), byAda(), r.unit, 1)
 	}
 
 	next := settingsFor(r.unit)
 	next.Execution = tc.after
 
-	_, err := r.svc.Put(t.Context(), by("ada"), &next, 1)
+	_, err := r.svc.Put(t.Context(), byAda(), &next, 1)
 
 	return err
 }
@@ -371,7 +381,7 @@ func TestSettingsSourceActions(t *testing.T) {
 				t.Fatalf("write with each action = %v", err)
 			}
 
-			var asked []identity.Action
+			asked := make([]identity.Action, 0, len(r.authz.checks))
 			for _, c := range r.authz.checks {
 				asked = append(asked, identity.Action(strings.Fields(c)[1]))
 			}
@@ -381,21 +391,28 @@ func TestSettingsSourceActions(t *testing.T) {
 			}
 
 			for _, a := range tc.needs {
-				r := newRig(t, true)
-				r.authz.denied = map[identity.Action]bool{a: true}
-
-				err := r.write(t, tc)
-
-				denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err)
-				if !ok || denied.Action != a || !errors.Is(err, identity.ErrDenied) {
-					t.Errorf("write without %s = %v, want a refusal that names it", a, err)
-				}
-
-				if len(r.store.entries) != 0 {
-					t.Errorf("a write without %s wrote %d entries", a, len(r.store.entries))
-				}
+				tc.checkWithout(t, a)
 			}
 		})
+	}
+}
+
+// checkWithout sends the write as a caller who lacks a.
+func (tc writeCase) checkWithout(t *testing.T, a identity.Action) {
+	t.Helper()
+
+	r := newRig(t, true)
+	r.authz.denied = map[identity.Action]bool{a: true}
+
+	err := r.write(t, tc)
+
+	denied, ok := errors.AsType[*unitsettingssvc.DeniedError](err)
+	if !ok || denied.Action != a || !errors.Is(err, identity.ErrDenied) {
+		t.Errorf("write without %s = %v, want a refusal that names it", a, err)
+	}
+
+	if len(r.store.entries) != 0 {
+		t.Errorf("a write without %s wrote %d entries", a, len(r.store.entries))
 	}
 }
 

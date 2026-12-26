@@ -21,21 +21,25 @@ const (
 
 // executionAnswer decodes GET .../settings/execution.
 type executionAnswer struct {
-	Source         string `json:"source"`
-	Profile        string `json:"profile"`
-	Revision       int    `json:"revision"`
-	RevisionOrigin string `json:"revisionOrigin"`
-	Digest         string `json:"digest"`
-	Refusal        *struct {
-		Reason  string `json:"reason"`
-		Message string `json:"message"`
-	} `json:"refusal"`
-	Block *struct {
-		Image           string                     `json:"image"`
-		Commands        map[string]json.RawMessage `json:"commands"`
-		TimeoutsSeconds map[string]int64           `json:"timeoutsSeconds"`
-	} `json:"block"`
-	BlockWithheld bool `json:"blockWithheld"`
+	Source         string         `json:"source"`
+	Profile        string         `json:"profile"`
+	Revision       int            `json:"revision"`
+	RevisionOrigin string         `json:"revisionOrigin"`
+	Digest         string         `json:"digest"`
+	Refusal        *refusalAnswer `json:"refusal"`
+	Block          *blockAnswer   `json:"block"`
+	BlockWithheld  bool           `json:"blockWithheld"`
+}
+
+type refusalAnswer struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+type blockAnswer struct {
+	Image           string                     `json:"image"`
+	Commands        map[string]json.RawMessage `json:"commands"`
+	TimeoutsSeconds map[string]int64           `json:"timeoutsSeconds"`
 }
 
 func readExecution(t *testing.T, rec *httptest.ResponseRecorder) executionAnswer {
@@ -82,6 +86,13 @@ func TestExecutionOfAProfile(t *testing.T) {
 		!strings.Contains(string(got.Block.Commands["plan"]), "SECRETARG") {
 		t.Errorf("block = %+v", got.Block)
 	}
+
+	checkUnitOrigin(t, r)
+}
+
+// checkUnitOrigin checks that the settings of the unit give the source and the profile.
+func checkUnitOrigin(t *testing.T, r *rig) {
+	t.Helper()
 
 	a := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil))
 	if a.Effective["executionSource"].Origin != "unit" || a.Effective["executionProfile"].Origin != "unit" {
@@ -313,9 +324,10 @@ func TestPutWithNoSourceKeepsTheSource(t *testing.T) {
 func TestHiddenProfileIsForbidden(t *testing.T) {
 	t.Parallel()
 
-	var answers []string
+	ids := []string{profileOther, "prf-0000000000000000000000000000000e"}
+	answers := make([]string, 0, len(ids))
 
-	for _, id := range []string{profileOther, "prf-0000000000000000000000000000000e"} {
+	for _, id := range ids {
 		r := newRig(t, fullAccess()...)
 		rec := r.call(t, http.MethodPut, settingsPath, strings.Replace(fromProfile, profileOne, id, 1), ifMatch(`"0"`))
 		wantStatus(t, rec, http.StatusForbidden, "")

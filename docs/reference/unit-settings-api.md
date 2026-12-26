@@ -25,6 +25,7 @@ workspace.
 | `GET /namespaces/{namespace}/units/{unit_id}/settings` | `namespace:read`, `unit:read` | The settings, the effective values and the version |
 | `PUT /namespaces/{namespace}/units/{unit_id}/settings` | `namespace:read`, `unit:read`, `unit:manage`, and the extra actions below | The stored settings |
 | `DELETE /namespaces/{namespace}/units/{unit_id}/settings` | `namespace:read`, `unit:read`, `unit:manage` | Status 204 |
+| `GET /namespaces/{namespace}/units/{unit_id}/settings/execution` | `namespace:read`, `unit:read` | The execution settings that a start would use now |
 | `GET /namespaces/{namespace}/units/{unit_id}/settings/suggestions` | `namespace:read`, `unit:read` | The suggestions for the code location |
 | `GET /namespaces/{namespace}/settings/unit-defaults` | `namespace:read` | The unit defaults of the namespace |
 | `PUT /namespaces/{namespace}/settings/unit-defaults` | `namespace:read`, `namespace:admin` | The stored unit defaults |
@@ -37,12 +38,16 @@ namespace than the path, a deleted unit, and an ID that is not valid. A caller
 who lacks another action gets 403, and the server writes an audit entry of the
 refusal.
 
-A `PUT` needs two more actions when its body asks for them:
+A `PUT` needs more actions when its body asks for them:
 
 | Action | When |
 | --- | --- |
 | `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, or the effective connection changes. |
-| `unit:define-steps` on the unit | The body changes the custom steps. |
+| `unit:define-steps` on the unit | The body changes the custom steps, or the source or the profile of the execution settings. |
+| `profile:read` on the profile | The body selects a profile that the record did not select. |
+
+A `DELETE` of settings that select a profile needs `unit:define-steps` too,
+because the unit then runs other commands.
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
@@ -124,6 +129,8 @@ The answer has the header `ETag` with the version in quotes, for example `"3"`.
 | `writeBack.files` | The config files of the unit that a write-back can edit, at most 16 | The default file of the tool: `Pulumi.<stack>.yaml` for a stack, `<workspace>.auto.tfvars.json` for a workspace |
 | `reviewRequests.enabled` | `true` to turn pull request automation on | `false` |
 | `steps` | The custom steps | None: the default steps of the tool |
+| `execution.source` | `default` or `profile`: where the commands and the time limits of the jobs come from | `default` |
+| `execution.profile` | The ID of the profile, for the source `profile` only | None |
 
 A step has `name`, `role`, `phase`, `args`, `env`, `dir`, `timeoutSeconds`,
 `allowFailure` and `outputs`. The server sets whether a step changes
@@ -157,8 +164,8 @@ value.
 
 `PUT .../settings` replaces the whole record. The body is one JSON object of at
 most 256 KiB with the fields `executor`, `pool`, `codeLocation`, `writeBack`,
-`reviewRequests` and `steps`. A field that is not in the list fails the request
-with 400. A body of `null`, a body that is not one object, and an object that
+`reviewRequests`, `steps` and `execution`. A field that is not in the list fails
+the request with 400. A body of `null`, a body that is not one object, and an object that
 names a key two times also fail with 400 and the code `request.body-invalid`.
 The same rule applies to the body of the unit defaults and of the bulk call.
 A body cannot set the unit, the version or the time.
@@ -187,6 +194,10 @@ code `unit-settings.invalid` for each of these:
   `10.0.0.5` or `[fd00::1]`, a number such as `2130706433`, or `localhost`,
 - a value of `executor` or `delivery` that is not in the list,
 - more than 16 files, or a file in the list twice,
+- an `execution` with no `source`, with a `source` that is not in the list, or
+  with a `profile` that does not agree with the source,
+- a body with no `execution` for a unit that has a source. Send the source
+  again, or send `{"source": "default"}` to go back to the default steps,
 - a step that does not pass the rules of a custom step, for example a variable
   name that carries a credential.
 
@@ -197,6 +208,7 @@ A write also fails with 422 in these cases:
 | `unit-settings.connection-unknown` | The namespace has no connection with this ID. |
 | `unit-settings.connection-lacks-capability` | The connection cannot do what the settings use it for. Write-back needs `files`, `compare` and `commit`, and a review request adds `review`. Pull request automation needs `events`. A connection with no push access has neither `commit` nor `review`. |
 | `unit-settings.pool-unknown` | The namespace has no runner pool for jobs with this ID. |
+| `unit-settings.profile-unknown` | The namespace has no profile with this ID. |
 
 The check of the capabilities reads the push flag of the connection. It makes no
 call to the Git host.
@@ -211,6 +223,48 @@ and never an argument of a step.
 `DELETE .../settings` deletes the record at the version of `If-Match`. Every
 field then comes from the namespace or from the built-in value. It answers 404
 for a unit with no record. The audit entry has the action `unit-settings-reset`.
+
+## Execution settings
+
+The execution settings give the commands and the time limits of the jobs of a
+unit on a runner. The source `default` gives the default steps of the tool. The
+source `profile` gives the [execution block](profiles-api.md) of one profile. A
+unit selects its source. The server never searches for another one.
+
+Each start reads the newest revision of the profile, and the job keeps that
+revision. A later revision does not change a job that started. When someone
+retracts the revision or deletes the profile before a runner takes the job, the
+job fails and its reason says so. Start a new job then. A drift check always has
+the default steps.
+
+`GET .../settings/execution` answers what a start would use now:
+
+| Field | Content |
+| --- | --- |
+| `source` | `default` or `profile` |
+| `profile` | The ID of the profile, or an empty text |
+| `revision` | The revision that a start would use, or 0 |
+| `revisionOrigin` | `newest-revision` for a profile, or an empty text |
+| `digest` | The SHA-256 digest of the block, or an empty text |
+| `refusal` | The `reason` and the `message` of the refusal that a start would get, or `null` |
+| `block` | The `image`, the `commands` of each operation and `timeoutsSeconds` of each phase, or `null` |
+| `blockWithheld` | `true` when the caller does not have `profile:read` on the profile. `block` is then `null`. |
+
+A source that a start cannot use stops the start with status 409. The server
+never uses the default steps in its place, and it writes an audit entry with the
+outcome denied:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `execution.source-missing` | The profile does not exist, or it has no execution block. | Select another source in the settings of the unit, or add a block to the profile. |
+| `execution.stored-steps` | The unit stores custom steps and selects a profile. | Put the steps in the profile. Then save the settings of the unit with no `steps`. |
+| `execution.invalid` | The block or its document is not valid. | Save a new revision of the profile. |
+| `execution.limit` | The block is larger than 64 KiB. | Save a smaller block. |
+| `execution.image-unsupported` | The block names an image, and no runner of this version starts a container. | Save the block with no `image`. |
+| `execution.plan-revision` | The revision that the job kept cannot be used any more. | Start a new plan. |
+
+A retry of a start with the same `Idempotency-Key` answers the first job, also
+when the profile changed after the start.
 
 ## Suggestions
 
@@ -277,3 +331,4 @@ of this API:
 | `unit-settings.connection-unknown` | 422 | The namespace has no connection with this ID. |
 | `unit-settings.connection-lacks-capability` | 422 | The connection cannot do what the settings use it for. |
 | `unit-settings.pool-unknown` | 422 | The namespace has no runner pool for jobs with this ID. |
+| `unit-settings.profile-unknown` | 422 | The namespace has no profile with this ID. |

@@ -37,27 +37,29 @@ type replayStore struct {
 }
 
 func (r *replayStore) Replay(_ context.Context, j *job.Job) (job.Job, bool, error) {
+	var none job.Job
+
 	r.probes = append(r.probes, *j)
 
 	if r.err != nil {
-		return job.Job{}, false, r.err
+		return none, false, r.err
 	}
 
 	first, ok := r.keys[j.IdempotencyKey]
 	if !ok {
-		return job.Job{}, false, nil
+		return none, false, nil
 	}
 
 	if first.RequestHash != j.RequestHash {
-		return job.Job{}, false, job.ErrKeyConflict
+		return none, false, job.ErrKeyConflict
 	}
 
 	return first, true, nil
 }
 
-func blockSteps(name string) []job.Step {
+func blockSteps() []job.Step {
 	return []job.Step{{
-		Name: name, Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil, Dir: "",
+		Name: "mine", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil, Dir: "",
 		Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 	}}
 }
@@ -75,6 +77,15 @@ func fromProfile(t *testing.T, steps []job.Step) *fixedExecution {
 	return &fixedExecution{answer: job.ResolvedExecution{Steps: steps, Execution: e}, err: nil, calls: 0}
 }
 
+// failedExecution is a resolver whose answer is err.
+func failedExecution(err error) *fixedExecution {
+	var f fixedExecution
+
+	f.err = err
+
+	return &f
+}
+
 func refusedExecution() *job.ExecutionRefusedError {
 	return &job.ExecutionRefusedError{
 		Reason: job.ExecutionSourceMissing, Source: job.SourceProfile, Version: "3",
@@ -83,10 +94,10 @@ func refusedExecution() *job.ExecutionRefusedError {
 }
 
 // executionRig is a rig whose service resolves with x over a store that finds retries.
-func executionRig(t *testing.T, x job.ExecutionResolver, opts ...rigOption) (*rig, *replayStore) {
+func executionRig(t *testing.T, x job.ExecutionResolver) (*rig, *replayStore) {
 	t.Helper()
 
-	r := newRig(t, opts...)
+	r := newRig(t)
 	s := &replayStore{svcStore: r.store, err: nil, probes: nil}
 
 	r.rebuild(t, func(cfg *job.ServiceConfig) { cfg.Store, cfg.Execution = s, x })
@@ -99,7 +110,7 @@ func executionRig(t *testing.T, x job.ExecutionResolver, opts ...rigOption) (*ri
 func TestStartFixesTheExecution(t *testing.T) {
 	t.Parallel()
 
-	r, _ := executionRig(t, fromProfile(t, blockSteps("mine")))
+	r, _ := executionRig(t, fromProfile(t, blockSteps()))
 
 	j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
 	if err != nil {
@@ -138,7 +149,7 @@ func TestStartKeepsTheDefaultSteps(t *testing.T) {
 func TestStartChecksTheStepsOfTheResolver(t *testing.T) {
 	t.Parallel()
 
-	bad := blockSteps("mine")
+	bad := blockSteps()
 	bad[0].Dir = "../outside"
 
 	r, _ := executionRig(t, fromProfile(t, bad))
@@ -167,7 +178,7 @@ func TestSettingsMissingDeniedAudit(t *testing.T) {
 			refused := refusedExecution()
 			refused.Reason = reason
 
-			r, _ := executionRig(t, &fixedExecution{answer: job.ResolvedExecution{}, err: refused, calls: 0})
+			r, _ := executionRig(t, failedExecution(refused))
 
 			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1"))
 			if !errors.Is(err, job.ErrExecutionRefused) {
@@ -196,7 +207,7 @@ func TestSettingsMissingDeniedAudit(t *testing.T) {
 func TestRefusedStartKeepsTheRefusalWithAnAuditFault(t *testing.T) {
 	t.Parallel()
 
-	r, _ := executionRig(t, &fixedExecution{answer: job.ResolvedExecution{}, err: refusedExecution(), calls: 0})
+	r, _ := executionRig(t, failedExecution(refusedExecution()))
 	r.store.denyErr = errDenyWrite
 
 	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
@@ -210,7 +221,7 @@ func TestRefusedStartKeepsTheRefusalWithAnAuditFault(t *testing.T) {
 func TestStartWithASettingsFault(t *testing.T) {
 	t.Parallel()
 
-	r, s := executionRig(t, &fixedExecution{answer: job.ResolvedExecution{}, err: errSettingsDown, calls: 0})
+	r, s := executionRig(t, failedExecution(errSettingsDown))
 
 	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1"))
 	if !errors.Is(err, errSettingsDown) || errors.Is(err, job.ErrExecutionRefused) {
@@ -228,7 +239,7 @@ func TestStartWithASettingsFault(t *testing.T) {
 func TestSettingsRetry(t *testing.T) {
 	t.Parallel()
 
-	x := fromProfile(t, blockSteps("mine"))
+	x := fromProfile(t, blockSteps())
 	r, _ := executionRig(t, x)
 
 	first, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("key-1"))
@@ -260,6 +271,11 @@ func TestSettingsRetry(t *testing.T) {
 	) {
 		t.Errorf("the key of another caller = %v, want the refusal", err)
 	}
+
+	if len(r.store.denials) != 1 || r.store.denials[0].Subject != "carol" ||
+		r.store.denials[0].Reason != "execution settings from profile: "+string(job.ExecutionSourceMissing) {
+		t.Errorf("denied entries = %+v, want one of carol with the reason", r.store.denials)
+	}
 }
 
 // TestSettingsRetryNeedsTheAction retries as a caller who lost the start action. The answer
@@ -267,7 +283,7 @@ func TestSettingsRetry(t *testing.T) {
 func TestSettingsRetryNeedsTheAction(t *testing.T) {
 	t.Parallel()
 
-	x := fromProfile(t, blockSteps("mine"))
+	x := fromProfile(t, blockSteps())
 	r, s := executionRig(t, x)
 
 	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1")); err != nil {
@@ -292,7 +308,7 @@ func TestSettingsRetryNeedsTheAction(t *testing.T) {
 func TestSettingsRetryFault(t *testing.T) {
 	t.Parallel()
 
-	r, s := executionRig(t, &fixedExecution{answer: job.ResolvedExecution{}, err: refusedExecution(), calls: 0})
+	r, s := executionRig(t, failedExecution(refusedExecution()))
 	s.err = errSettingsDown
 
 	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("key-1")); !errors.Is(err, errSettingsDown) {
@@ -305,7 +321,7 @@ func TestSettingsRetryFault(t *testing.T) {
 func TestDriftCheckKeepsItsSteps(t *testing.T) {
 	t.Parallel()
 
-	x := &fixedExecution{answer: job.ResolvedExecution{}, err: refusedExecution(), calls: 0}
+	x := failedExecution(refusedExecution())
 	r, _ := executionRig(t, x)
 
 	req := refreshRequest(r)

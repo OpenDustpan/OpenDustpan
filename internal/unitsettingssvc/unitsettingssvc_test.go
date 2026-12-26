@@ -157,7 +157,7 @@ func TestPutStampsTheEntryAndTheFence(t *testing.T) {
 	s.CodeLocation.Repository = "acme/infra"
 	s.CodeLocation.Ref = "main"
 
-	view, err := r.svc.Put(t.Context(), by("ada"), &s, 0)
+	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestPutStoresTheRootInItsStoredForm(t *testing.T) {
 	s := settingsFor(r.unit)
 	s.CodeLocation.Directory = unitsettings.RootDirectory
 
-	view, err := r.svc.Put(t.Context(), by("ada"), &s, 0)
+	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatalf("Put of the root directory = %v, want nil", err)
 	}
@@ -253,7 +253,7 @@ func TestPutRefusesWhatThePlannerCouldNotUse(t *testing.T) {
 			s := settingsFor(r.unit)
 			tc.mutate(&s)
 
-			if _, err := r.svc.Put(t.Context(), by("ada"), &s, 0); !errors.Is(err, tc.want) {
+			if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); !errors.Is(err, tc.want) {
 				t.Fatalf("Put = %v, want %v", err, tc.want)
 			}
 
@@ -273,7 +273,7 @@ func TestPutAcceptsAReadWriteConnectionForWriteBack(t *testing.T) {
 	s.CodeLocation.Connection = connRW
 	s.ReviewRequests.Enabled = true
 
-	if _, err := r.svc.Put(t.Context(), by("ada"), &s, 0); err != nil {
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 }
@@ -312,7 +312,7 @@ func TestPutChecksTheDefaultConnectionWhenTheBodyNamesNone(t *testing.T) {
 			s.Executor = job.ExecutorWriteBack
 			s.ReviewRequests.Enabled = true
 
-			_, err := r.svc.Put(t.Context(), by("ada"), &s, 0)
+			_, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 			if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("Put = %v, want %v", err, tc.want)
 			}
@@ -365,7 +365,7 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 
 			s := settingsFor(r.unit)
 
-			view, err := r.svc.Put(t.Context(), by("ada"), &s, 0)
+			view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -441,7 +441,7 @@ func TestNeedsOfDropsToTheDefaultConnection(t *testing.T) {
 	s := settingsFor(r.unit)
 	s.CodeLocation.Connection = connRO
 
-	view, err := r.svc.Put(t.Context(), by("ada"), &s, 0)
+	view, err := r.svc.Put(t.Context(), byAda(), &s, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,11 +461,11 @@ func TestResetAndDefaults(t *testing.T) {
 	s := settingsFor(r.unit)
 	s.Pool = poolJobs
 
-	if _, err := r.svc.Put(t.Context(), by("ada"), &s, 0); err != nil {
+	if _, err := r.svc.Put(t.Context(), byAda(), &s, 0); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := r.svc.Reset(t.Context(), by("ada"), r.unit, 1); err != nil {
+	if err := r.svc.Reset(t.Context(), byAda(), r.unit, 1); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 

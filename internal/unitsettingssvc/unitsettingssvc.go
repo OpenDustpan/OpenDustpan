@@ -463,33 +463,6 @@ type Actor struct {
 	Entry     audit.Entry
 }
 
-// authorize checks the action on the unit and the actions of n for the principal
-// of a. It returns a *DeniedError for the first one that the authorizer refuses.
-//
-// Defense in depth: the route checks the same actions before it calls the
-// service. This check stays at the point of use, over the record that the
-// service read, so that a new caller cannot skip it. It relies on neither the
-// route nor the store.
-func (s *Service) authorize(ctx context.Context, a *Actor, unit identity.Object, n Needs) error {
-	extra, err := n.Requirements(unit)
-	if err != nil {
-		return err
-	}
-
-	for _, r := range append([]Requirement{{Action: identity.ActionUnitManage, Object: unit}}, extra...) {
-		err := s.authorizer.Authorize(ctx, a.Principal, r.Action, r.Object)
-
-		switch {
-		case errors.Is(err, identity.ErrDenied):
-			return &DeniedError{Requirement: r, Err: err}
-		case err != nil:
-			return fmt.Errorf("authorize %s: %w", r.Action, err)
-		}
-	}
-
-	return nil
-}
-
 // Reset removes the settings of unit, over the record at version expected. It
 // returns a *DeniedError when the caller lacks an action of the removal.
 func (s *Service) Reset(ctx context.Context, a *Actor, unit identity.Object, expected int64) error {
@@ -498,7 +471,8 @@ func (s *Service) Reset(ctx context.Context, a *Actor, unit identity.Object, exp
 		return err
 	}
 
-	if err := s.authorize(ctx, a, unit, NeedsReset(&cur)); err != nil {
+	err = s.authorize(ctx, a, unit, NeedsReset(&cur))
+	if err != nil {
 		return err
 	}
 
@@ -558,6 +532,36 @@ func (s *Service) SetDefaults(
 	}
 
 	return stored, nil
+}
+
+// authorize checks the action on the unit and the actions of n for the principal
+// of a. It returns a *DeniedError for the first one that the authorizer refuses.
+//
+// Defense in depth: the route checks the same actions before it calls the
+// service. This check stays at the point of use, over the record that the
+// service read, so that a new caller cannot skip it. It relies on neither the
+// route nor the store.
+func (s *Service) authorize(ctx context.Context, a *Actor, unit identity.Object, n Needs) error {
+	extra, err := n.Requirements(unit)
+	if err != nil {
+		return err
+	}
+
+	all := append([]Requirement{{Action: identity.ActionUnitManage, Object: unit}}, extra...)
+
+	for i := range all {
+		r := &all[i]
+		err := s.authorizer.Authorize(ctx, a.Principal, r.Action, r.Object)
+
+		switch {
+		case errors.Is(err, identity.ErrDenied):
+			return &DeniedError{Requirement: *r, Err: err}
+		case err != nil:
+			return fmt.Errorf("authorize %s: %w", r.Action, err)
+		}
+	}
+
+	return nil
 }
 
 // view completes a record into a View.

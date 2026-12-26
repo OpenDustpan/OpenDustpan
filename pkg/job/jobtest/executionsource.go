@@ -31,13 +31,20 @@ func executionSourceCases() []suiteCase {
 	}
 }
 
-const suiteProfile = "prf-0000000000000000000000000000000a"
+// The profile of the cases, the digest of its block, and its revisions.
+const (
+	suiteProfile   = "prf-0000000000000000000000000000000a"
+	suiteDigest    = "sha256:abababababababababababababababababababababababababababababababab"
+	firstRevision  = 1
+	secondRevision = 2
+	pinnedRevision = 7
+)
 
 // withRevision returns j with one step name and the evidence of revision.
 func withRevision(t *testing.T, j *job.Job, name string, revision int) *job.Job {
 	t.Helper()
 
-	e, err := job.NewExecution(job.ProfileOrigin(suiteProfile, revision, "sha256:"+strings.Repeat("ab", 32)), nil,
+	e, err := job.NewExecution(job.ProfileOrigin(suiteProfile, revision, suiteDigest), nil,
 		job.DefaultOrigin())
 	if err != nil {
 		t.Fatalf("NewExecution = %v", err)
@@ -64,12 +71,12 @@ func testRetryWithAChangedSource(t *testing.T, h Harness) {
 	f := setUp(t, h)
 	base := newJob(f.unit, job.OperationPlan, "start-1")
 	base.RequestHash = hashA
-	stored := create(t, h, f, withRevision(t, base, "one", 1), nil)
+	stored := create(t, h, f, withRevision(t, base, "one", firstRevision), nil)
 
 	next := newJob(f.unit, job.OperationPlan, "start-1")
 	next.RequestHash = hashA
 
-	again, created, err := h.Jobs.Create(t.Context(), *withRevision(t, next, "two", 2), nil, f.fence,
+	again, created, err := h.Jobs.Create(t.Context(), *withRevision(t, next, "two", secondRevision), nil, f.fence,
 		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
 	if err != nil || created || again.ID != stored.ID {
 		t.Fatalf("Create with a newer revision = %s, created %v, error %v; want the first job %s", again.ID, created,
@@ -83,8 +90,9 @@ func testRetryWithAChangedSource(t *testing.T, h Harness) {
 	other := newJob(f.unit, job.OperationApply, "start-1")
 	other.RequestHash = hashA
 
-	if _, _, err := h.Jobs.Create(t.Context(), *other, nil, f.fence,
-		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)}); !errors.Is(err, job.ErrKeyConflict) {
+	_, _, err = h.Jobs.Create(t.Context(), *other, nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	if !errors.Is(err, job.ErrKeyConflict) {
 		t.Fatalf("Create of another operation = %v, want ErrKeyConflict", err)
 	}
 }
@@ -95,10 +103,15 @@ func testRetryWithNoHash(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	create(t, h, f, withRevision(t, newJob(f.unit, job.OperationPlan, "start-1"), "one", 1), nil)
+	create(t, h, f, withRevision(t, newJob(f.unit, job.OperationPlan, "start-1"), "one", firstRevision), nil)
 
-	_, _, err := h.Jobs.Create(t.Context(), *withRevision(t, newJob(f.unit, job.OperationPlan, "start-1"), "one", 2),
-		nil, f.fence, []audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	_, _, err := h.Jobs.Create(
+		t.Context(),
+		*withRevision(t, newJob(f.unit, job.OperationPlan, "start-1"), "one", secondRevision),
+		nil,
+		f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)},
+	)
 	if !errors.Is(err, job.ErrKeyConflict) {
 		t.Fatalf("Create with no hash and other evidence = %v, want ErrKeyConflict", err)
 	}
@@ -131,7 +144,7 @@ func testReplay(t *testing.T, h Harness) {
 		return j
 	}
 
-	stored := create(t, h, f, withRevision(t, keyed(job.OperationPlan, "start-1", hashA), "one", 1), nil)
+	stored := create(t, h, f, withRevision(t, keyed(job.OperationPlan, "start-1", hashA), "one", firstRevision), nil)
 	before := len(allEntries(t, h, f))
 
 	for _, tc := range []struct {
@@ -167,11 +180,8 @@ func testReplayExpired(t *testing.T, h Harness) {
 
 	h.AgeJob(t, old.ID, idempotency.MinRetention+time.Millisecond)
 
-	if _, found, err := replayer(
-		t,
-		h,
-	).Replay(t.Context(), newJob(f.unit, job.OperationPlan, "start-old")); err != nil ||
-		found {
+	_, found, err := replayer(t, h).Replay(t.Context(), newJob(f.unit, job.OperationPlan, "start-old"))
+	if err != nil || found {
 		t.Fatalf("Replay of an expired key = %v, %v; want no job", found, err)
 	}
 
@@ -220,7 +230,7 @@ func pinned(t *testing.T, h Harness, f fixture, unit string) job.Job {
 	}
 
 	j := newJob(u, job.OperationPlan, "")
-	j = withRevision(t, j, "plan", 7)
+	j = withRevision(t, j, "plan", pinnedRevision)
 
 	return create(t, h, fixture{fence: f.fence, unit: u}, j, dispatchOf(j))
 }

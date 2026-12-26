@@ -964,7 +964,7 @@ func (c *DurableClaimer) revisionReason(ctx context.Context, j *Job) (string, bo
 	case errors.Is(err, ErrExecutionRefused):
 		return ReasonPlanRevision, true, nil
 	case err != nil:
-		c.log.ErrorContext(ctx, errRevisionUnread.Error(),
+		c.log.ErrorContext(ctx, "the server cannot read the profile revision of the job",
 			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
 			slog.String("error", logText(err.Error())))
 

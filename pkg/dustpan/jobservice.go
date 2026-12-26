@@ -100,13 +100,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Execution: nil,
 	}
 
-	setJobRefProtected(&svcCfg, cfg)
-
-	if err := setJobExecution(&svcCfg, cfg); err != nil {
-		return nil, err
-	}
-
-	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+	if err := setJobSources(&svcCfg, svc, cfg); err != nil {
 		return nil, err
 	}
 
@@ -116,6 +110,18 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobSources sets the ports of c that need a check of their own: the source filters, the
+// execution settings and the store of the job logs.
+func setJobSources(c *job.ServiceConfig, svc services, cfg *settings) error {
+	setJobRefProtected(c, cfg)
+
+	if err := setJobExecution(c, cfg); err != nil {
+		return err
+	}
+
+	return setJobArtifacts(c, svc, cfg)
 }
 
 // setJobExecution gives the service the source of the execution settings of the units. A

@@ -336,6 +336,23 @@ func changedReads(b, a *Document, reads map[string][]string, sums nodeDigests) [
 	return out
 }
 
+// ExecutionText returns the execution block of the document as YAML text without the key
+// execution, and false for a document with none. It is the text that the size limit of the block
+// counts.
+func (d *Document) ExecutionText() ([]byte, bool, error) {
+	n := mapGet(d.root, topExecution)
+	if n == nil {
+		return nil, false, nil
+	}
+
+	text, err := execution.Encode(n)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: the execution block cannot be encoded", ErrInvalid)
+	}
+
+	return text, true, nil
+}
+
 // expressionOrder returns the path of each expression that reads touches, in
 // document order.
 func (d *Document) expressionOrder(reads map[string][]string) []string {
@@ -436,23 +453,6 @@ func (d *Document) check() error {
 	}
 
 	return nil
-}
-
-// ExecutionText returns the execution block of the document as YAML text without the key
-// execution, and false for a document with none. It is the text that the size limit of the block
-// counts.
-func (d *Document) ExecutionText() ([]byte, bool, error) {
-	n := mapGet(d.root, topExecution)
-	if n == nil {
-		return nil, false, nil
-	}
-
-	text, err := execution.Encode(n)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: the execution block cannot be encoded", ErrInvalid)
-	}
-
-	return text, true, nil
 }
 
 // checkNoEntryKeys fails for a key that starts with "$" in any map outside

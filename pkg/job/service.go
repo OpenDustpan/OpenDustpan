@@ -441,27 +441,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	// Fail closed on the gates that this version cannot evaluate. The caller
-	// holds the start actions, so the answer names the gate. From here on a
-	// refusal names the start action of the planned job.
-	err = s.checkGates(ctx, unit)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
-	}
-
-	// The settings come after the actions and the gates, so a caller without the
-	// start action learns nothing about the source of the unit.
-	err = s.resolveExecution(ctx, &spec)
-	if err != nil {
-		return s.refuseExecution(ctx, refusedStart{actor: a, source: source, req: &req, spec: &spec}, err)
-	}
-
-	j, created, err := s.create(ctx, a, origin, &req, spec)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
-	}
-
-	return j, created, nil
+	return s.startPlanned(ctx, origin, plannedStart{actor: a, source: source, req: &req, spec: &spec})
 }
 
 // fixServerFacts sets the facts of the spec that the server decides, so a
@@ -583,4 +563,28 @@ func (s *service) Get(ctx context.Context, a Actor, id ID) (Job, error) {
 	default:
 		return Job{}, fmt.Errorf("authorize %s: %w", ActionJobRead, err)
 	}
+}
+
+// startPlanned checks the gates and the execution settings of the planned job of start, and
+// stores the job. The caller passed the actions of the spec.
+func (s *service) startPlanned(ctx context.Context, origin startOrigin, start plannedStart) (Job, bool, error) {
+	// Fail closed on the gates that this version cannot evaluate. The caller
+	// holds the start actions, so the answer names the gate. From here on a
+	// refusal names the start action of the planned job.
+	if err := s.checkGates(ctx, start.spec.Unit); err != nil {
+		return Job{}, false, startRefusal(start.spec, err)
+	}
+
+	// The settings come after the actions and the gates, so a caller without the
+	// start action learns nothing about the source of the unit.
+	if err := s.resolveExecution(ctx, start.spec); err != nil {
+		return s.refuseExecution(ctx, start, err)
+	}
+
+	j, created, err := s.create(ctx, start.actor, origin, start.req, *start.spec)
+	if err != nil {
+		return Job{}, false, startRefusal(start.spec, err)
+	}
+
+	return j, created, nil
 }

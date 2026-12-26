@@ -474,16 +474,18 @@ func sameMemRequest(a, b *job.Job) bool {
 
 // Replay implements job.Replayer.
 func (m *memDB) Replay(_ context.Context, j *job.Job) (job.Job, bool, error) {
+	var none job.Job
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	first, ok := m.byKey(string(j.Spec.Unit.Namespace())+"/"+j.IdempotencyKey, j)
 	if !ok {
-		return job.Job{}, false, nil
+		return none, false, nil
 	}
 
 	if !sameMemRequest(first, j) {
-		return job.Job{}, false, job.ErrKeyConflict
+		return none, false, job.ErrKeyConflict
 	}
 
 	return copyJob(first), true, nil

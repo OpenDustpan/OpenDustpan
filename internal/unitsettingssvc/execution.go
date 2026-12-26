@@ -88,83 +88,24 @@ func (x *Execution) Read(ctx context.Context, unit identity.Object) (Source, err
 		// Defense in depth: the settings refuse an unknown source at each write and each
 		// read. This case stays so that a source that this version does not know never
 		// gives the default of the tool, and it does not rely on the settings.
-		return none, refuse(&none, job.ExecutionSourceMissing, "the execution source of the unit is not known")
+		return none, refuse(
+			none.Source,
+			none.Revision,
+			job.ExecutionSourceMissing,
+			"the execution source of the unit is not known",
+		)
 	}
 
 	out := none
 	out.Source, out.Profile = job.SourceProfile, s.Execution.Profile
 
 	if len(s.Steps) > 0 {
-		return out, refuse(&out, job.ExecutionStoredSteps,
+		return out, refuse(out.Source, out.Revision, job.ExecutionStoredSteps,
 			"the unit "+unit.UnitName()+" stores custom steps and selects a profile for its commands: "+
 				"put the steps in the profile and remove them from the settings of the unit")
 	}
 
 	return x.readProfile(ctx, unit.Namespace(), out)
-}
-
-// readProfile completes out with the newest revision of its profile.
-func (x *Execution) readProfile(ctx context.Context, ns namespace.Name, out Source) (Source, error) {
-	missing := func(text string) error {
-		return refuse(&out, job.ExecutionSourceMissing, "the profile "+out.Profile+" of the execution settings "+text)
-	}
-
-	if x.revisions == nil {
-		return out, missing("cannot be read: the server keeps no profiles")
-	}
-
-	r, err := x.revisions.Revision(ctx, ns, profile.ID(out.Profile), profile.At{Number: 0, Tag: ""})
-
-	switch {
-	case errors.Is(err, profile.ErrNotFound):
-		return out, missing("does not exist: select another source in the settings of the unit")
-	case err != nil:
-		return out, fmt.Errorf("profile of the execution settings: %w", err)
-	}
-
-	out.Revision = r.Number
-
-	// Defense in depth: a profile refuses the retraction of its newest revision. This
-	// check stays so that damaged data never starts a retracted command, and it does not
-	// rely on that rule.
-	if r.Retracted != nil {
-		return out, missing("has a retracted newest revision: save a new one")
-	}
-
-	doc, err := profile.ParseDocument(r.Document)
-	if err != nil {
-		// The text of the error can hold a part of the document, so the refusal has none.
-		return out, refuse(&out, job.ExecutionInvalid,
-			"revision "+strconv.Itoa(r.Number)+" of the profile "+out.Profile+" is not a valid document: save a new one")
-	}
-
-	text, ok, err := doc.ExecutionText()
-	if err != nil || !ok {
-		return out, missing("has no execution block: add one, or select another source in the settings of the unit")
-	}
-
-	// Defense in depth: ParseDocument checked the block as a part of the document. This
-	// decode reads the text whose digest the job stores, so the evidence and the steps are
-	// of the same text.
-	block, err := execution.ParseBlock(text)
-
-	switch {
-	case errors.Is(err, execution.ErrLimit):
-		return out, refuse(&out, job.ExecutionLimit, "the execution block of the profile "+out.Profile+" is too large")
-	case err != nil:
-		return out, refuse(&out, job.ExecutionInvalid, "the execution block of the profile "+out.Profile+" is not valid")
-	}
-
-	sum := sha256.Sum256(text)
-	out.Digest, out.Block = "sha256:"+hex.EncodeToString(sum[:]), block
-
-	if block.Image() != "" {
-		return out, refuse(&out, job.ExecutionImageUnsupported,
-			"the execution block of the profile "+out.Profile+" names an image, and no runner of this version "+
-				"starts a container: remove the image")
-	}
-
-	return out, nil
 }
 
 // Resolve implements job.ExecutionResolver.
@@ -248,12 +189,86 @@ func (x *Execution) Usable(ctx context.Context, ns namespace.Name, profileID str
 	return nil
 }
 
-// refuse returns the refusal of the source s.
-func refuse(s *Source, reason job.ExecutionReason, detail string) error {
-	version := ""
-	if s.Revision > 0 {
-		version = strconv.Itoa(s.Revision)
+// readProfile completes out with the newest revision of its profile.
+func (x *Execution) readProfile(ctx context.Context, ns namespace.Name, out Source) (Source, error) {
+	missing := func(text string) error {
+		return refuse(out.Source, out.Revision, job.ExecutionSourceMissing,
+			"the profile "+out.Profile+" of the execution settings "+text)
 	}
 
-	return &job.ExecutionRefusedError{Reason: reason, Source: s.Source, Version: version, Detail: detail}
+	if x.revisions == nil {
+		return out, missing("cannot be read: the server keeps no profiles")
+	}
+
+	r, err := x.revisions.Revision(ctx, ns, profile.ID(out.Profile), profile.At{Number: 0, Tag: ""})
+
+	switch {
+	case errors.Is(err, profile.ErrNotFound):
+		return out, missing("does not exist: select another source in the settings of the unit")
+	case err != nil:
+		return out, fmt.Errorf("profile of the execution settings: %w", err)
+	}
+
+	out.Revision = r.Number
+
+	// Defense in depth: a profile refuses the retraction of its newest revision. This
+	// check stays so that damaged data never starts a retracted command, and it does not
+	// rely on that rule.
+	if r.Retracted != nil {
+		return out, missing("has a retracted newest revision: save a new one")
+	}
+
+	doc, err := profile.ParseDocument(r.Document)
+	if err != nil {
+		// The text of the error can hold a part of the document, so the refusal has none.
+		return out, refuse(out.Source, out.Revision, job.ExecutionInvalid,
+			"revision "+strconv.Itoa(r.Number)+" of the profile "+out.Profile+
+				" is not a valid document: save a new one",
+		)
+	}
+
+	text, ok, err := doc.ExecutionText()
+	if err != nil || !ok {
+		return out, missing("has no execution block: add one, or select another source in the settings of the unit")
+	}
+
+	return readBlock(out, text)
+}
+
+// readBlock completes out with the block in text and its digest.
+func readBlock(out Source, text []byte) (Source, error) {
+	// Defense in depth: ParseDocument checked the block as a part of the document. This
+	// decode reads the text whose digest the job stores, so the evidence and the steps are
+	// of the same text.
+	block, err := execution.ParseBlock(text)
+
+	switch {
+	case errors.Is(err, execution.ErrLimit):
+		return out, refuse(out.Source, out.Revision, job.ExecutionLimit,
+			"the execution block of the profile "+out.Profile+" is too large")
+	case err != nil:
+		return out, refuse(out.Source, out.Revision, job.ExecutionInvalid,
+			"the execution block of the profile "+out.Profile+" is not valid")
+	}
+
+	sum := sha256.Sum256(text)
+	out.Digest, out.Block = "sha256:"+hex.EncodeToString(sum[:]), block
+
+	if block.Image() != "" {
+		return out, refuse(out.Source, out.Revision, job.ExecutionImageUnsupported,
+			"the execution block of the profile "+out.Profile+" names an image, and no runner of this version "+
+				"starts a container: remove the image")
+	}
+
+	return out, nil
+}
+
+// refuse returns the refusal of source at revision, which is zero when the server read none.
+func refuse(source job.ExecutionSource, revision int, reason job.ExecutionReason, detail string) error {
+	version := ""
+	if revision > 0 {
+		version = strconv.Itoa(revision)
+	}
+
+	return &job.ExecutionRefusedError{Reason: reason, Source: source, Version: version, Detail: detail}
 }

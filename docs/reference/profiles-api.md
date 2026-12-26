@@ -109,8 +109,10 @@ has at most 1,000 profiles. An answer with status 422 names the limit.
 ## Execution
 
 `execution` holds the image, the commands and the timeouts for the jobs of a
-stack or workspace. The server checks and stores this block. No job uses it
-yet: a job runs the default commands of its tool.
+stack or workspace. A stack or workspace uses the block when its settings select
+the profile. See [Execution settings](unit-settings-api.md#execution-settings).
+No runner of this version starts a container, so a start with a block that has
+an `image` is refused.
 
 ```yaml
 execution:

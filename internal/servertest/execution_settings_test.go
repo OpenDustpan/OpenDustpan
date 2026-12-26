@@ -15,8 +15,8 @@ import (
 const executionProfile = "schemaVersion: 1\nvalues: { region: a }\nexecution:\n  commands:\n    plan:\n" +
 	"      - { name: mine, role: tool, phase: plan, args: [tofu, plan, -lock=false] }\n  timeouts: { plan: 1h }\n"
 
-// sendIfMatch sends a request that changes the version etag, and returns the answer.
-func (h *rtHarness) sendIfMatch(method, path, etag, body string, want int) string {
+// sendIfMatch sends a request that changes the version etag.
+func (h *rtHarness) sendIfMatch(method, path, etag, body string, want int) {
 	h.t.Helper()
 
 	resp, err := httpTransport{h: h}.Do(h.t.Context(), &session.Request{
@@ -27,8 +27,6 @@ func (h *rtHarness) sendIfMatch(method, path, etag, body string, want int) strin
 	if err != nil || resp.Status != want {
 		h.t.Fatalf("%s %s = %+v, %v; want %d", method, path, resp, err, want)
 	}
-
-	return string(resp.Body)
 }
 
 // TestExecutionSettingsReachTheClaim starts two jobs of a workspace that takes its commands
@@ -47,8 +45,7 @@ func TestExecutionSettingsReachTheClaim(t *testing.T) {
 	rn := joinPoolRunner(h, client, createJobPool(h, "main"), "builder")
 
 	var prf struct {
-		ID   string `json:"id"`
-		ETag string `json:"etag"`
+		ID string `json:"id"`
 	}
 
 	profiles := "/api/dustpan/v1/namespaces/acme/profiles"
@@ -74,21 +71,15 @@ func TestExecutionSettingsReachTheClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	x := got.Spec.Execution()
-	if work.Job != first || len(got.Spec.Steps) != 1 || got.Spec.Steps[0].Name != "mine" ||
-		x.StepsOrigin().ProfileID != prf.ID || x.StepsOrigin().Revision != 1 || x.Timeout(job.PhasePlan) == 0 {
-		t.Errorf("work = %+v, job = %+v with %+v, want the block of revision 1", work, got.Spec.Steps, x)
+	checkFirstRevision(t, &got, prf.ID)
+
+	if work.Job != first {
+		t.Errorf("work = %+v, want the job %s", work, first)
 	}
 
 	second := queuePlanJob(h, "main")
 
-	h.decode(h.call(http.MethodGet, profiles+"/"+prf.ID, "", http.StatusOK), &prf)
-	h.sendIfMatch(http.MethodPost, profiles+"/"+prf.ID+"/revisions", prf.ETag, string(encodeJSON(h, map[string]any{
-		"document": strings.Replace(executionProfile, "mine", "other", 1),
-	})), http.StatusCreated)
-	h.decode(h.call(http.MethodGet, profiles+"/"+prf.ID, "", http.StatusOK), &prf)
-	h.sendIfMatch(http.MethodPost, profiles+"/"+prf.ID+"/revisions/1/retract", prf.ETag,
-		`{"replacement":2,"reason":"a wrong command"}`, http.StatusOK)
+	h.retractFirstRevision(profiles + "/" + prf.ID)
 
 	if resp = pollOnce(h, client, rn); resp.Status != http.StatusNoContent {
 		t.Errorf("poll after the retraction = %d %s, want 204", resp.Status, resp.Body)
@@ -97,5 +88,34 @@ func TestExecutionSettingsReachTheClaim(t *testing.T) {
 	ended, err := h.cluster.Store(t, 0).Jobs().Get(t.Context(), job.ID(second))
 	if err != nil || ended.State != job.StateFailed || ended.Reason != job.ReasonPlanRevision {
 		t.Errorf("second job = %s %q, %v; want failed with the reason", ended.State, ended.Reason, err)
+	}
+}
+
+// retractFirstRevision saves a second revision of the profile at path, and retracts the
+// first one.
+func (h *rtHarness) retractFirstRevision(path string) {
+	h.t.Helper()
+
+	var prf struct {
+		ETag string `json:"etag"`
+	}
+
+	document := encodeJSON(h, map[string]any{"document": strings.Replace(executionProfile, "mine", "other", 1)})
+
+	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &prf)
+	h.sendIfMatch(http.MethodPost, path+"/revisions", prf.ETag, string(document), http.StatusCreated)
+	h.decode(h.call(http.MethodGet, path, "", http.StatusOK), &prf)
+	h.sendIfMatch(http.MethodPost, path+"/revisions/1/retract", prf.ETag,
+		`{"replacement":2,"reason":"a wrong command"}`, http.StatusOK)
+}
+
+// checkFirstRevision checks that j has the steps and the limit of the first revision.
+func checkFirstRevision(t *testing.T, j *job.Job, profileID string) {
+	t.Helper()
+
+	x := j.Spec.Execution()
+	if len(j.Spec.Steps) != 1 || j.Spec.Steps[0].Name != "mine" || x.StepsOrigin().ProfileID != profileID ||
+		x.StepsOrigin().Revision != 1 || x.Timeout(job.PhasePlan) == 0 {
+		t.Errorf("job = %+v with %+v, want the block of revision 1", j.Spec.Steps, x)
 	}
 }

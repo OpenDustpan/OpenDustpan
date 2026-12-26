@@ -287,7 +287,7 @@ func classifyRule(err error) (problem.Problem, bool) {
 		), true
 	}
 
-	return classifyJob(err)
+	return classifyExecution(err)
 }
 
 // classifyLocked maps the refusal of a manual lock. The arguments name the
@@ -300,13 +300,19 @@ func classifyLocked(manual *manuallock.LockedError) problem.Problem {
 		errcode.LockLocked, a, err)
 }
 
-// classifyJob maps the refusals of the job service to a manual fire.
-func classifyJob(err error) (problem.Problem, bool) {
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJob.
+func classifyExecution(err error) (problem.Problem, bool) {
 	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
 		return problem.RefusedText(refused.Detail, http.StatusConflict,
 			cmp.Or(errcode.ExecutionCode(string(refused.Reason)), errcode.ExecutionInvalid)), true
 	}
 
+	return classifyJob(err)
+}
+
+// classifyJob maps the refusals of the job service to a manual fire.
+func classifyJob(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, job.ErrUnitOutsideFence):
 		// The text of this refusal can hold the text of a driver error. Send a

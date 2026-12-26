@@ -355,18 +355,24 @@ func classifyStart(err error) (problem.Problem, bool) {
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
 	default:
-		return classifyJobRefusal(err)
+		return classifyExecution(err)
 	}
 }
 
-// classifyJobRefusal maps the refusals that the rules of a job give. An error
-// that no case knows is answered by package problem.
-func classifyJobRefusal(err error) (problem.Problem, bool) {
+// classifyExecution maps a refusal of the execution settings of the unit. Any other error
+// goes on to classifyJobRefusal.
+func classifyExecution(err error) (problem.Problem, bool) {
 	if refused, ok := errors.AsType[*job.ExecutionRefusedError](err); ok {
 		return problem.RefusedText(refused.Detail, http.StatusConflict,
 			cmp.Or(errcode.ExecutionCode(string(refused.Reason)), errcode.ExecutionInvalid)), true
 	}
 
+	return classifyJobRefusal(err)
+}
+
+// classifyJobRefusal maps the refusals that the rules of a job give. An error
+// that no case knows is answered by package problem.
+func classifyJobRefusal(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, job.ErrUnitOutsideFence):
 		// The text of this refusal can hold the text of a driver error. Send a

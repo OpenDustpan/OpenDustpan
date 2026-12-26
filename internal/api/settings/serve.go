@@ -192,7 +192,8 @@ func (h *Handler) authorizeExtra(
 		return err
 	}
 
-	for _, req := range required {
+	for i := range required {
+		req := &required[i]
 		if err := h.guard.Authorize(ctx, r, p, req.Action, req.Object); err != nil {
 			return fmt.Errorf("authorize %s: %w", req.Action, err)
 		}

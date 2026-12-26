@@ -123,8 +123,8 @@ func (s *service) resolveExecution(ctx context.Context, spec *Spec) error {
 	return nil
 }
 
-// refusedStart is a start whose execution settings the server refused.
-type refusedStart struct {
+// plannedStart is a start whose caller holds the actions of its spec.
+type plannedStart struct {
 	actor  Actor
 	source SourceKind
 	req    *StartRequest
@@ -137,7 +137,7 @@ type refusedStart struct {
 // passed the actions of spec, and Replay gives a job only when it has the unit and the
 // executor of spec. Otherwise a refusal writes its denied entry.
 func (s *service) refuseExecution(
-	ctx context.Context, start refusedStart, err error,
+	ctx context.Context, start plannedStart, err error,
 ) (Job, bool, error) {
 	req, spec := start.req, start.spec
 

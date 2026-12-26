@@ -394,11 +394,11 @@ func TestLimitCountsTheBlockAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := execution.ParseBlock(text); err != nil {
+	if _, err = execution.ParseBlock(text); err != nil {
 		t.Errorf("the text of a block at the limit: %v", err)
 	}
 
-	if _, err := execution.ParseBlock(append(text, '\n')); !errors.Is(err, execution.ErrLimit) {
+	if _, err = execution.ParseBlock(append(text, '\n')); !errors.Is(err, execution.ErrLimit) {
 		t.Errorf("a text above the limit: %v, want ErrLimit", err)
 	}
 

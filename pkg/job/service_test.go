@@ -1942,6 +1942,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Authorizer:   r.authz,
 			Gates:        r.gates,
 			Fences:       svcFences{err: nil},
+			Execution:    nil,
 			Denials:      r.denials,
 			Freezes:      nil,
 			Switches:     nil,

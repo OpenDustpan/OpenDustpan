@@ -161,26 +161,6 @@ func newMemRevisions() *memRevisions {
 	return m
 }
 
-// save adds a revision with the document doc.
-func (m *memRevisions) save(id, doc string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.documents[id] = append(m.documents[id], profile.Revision{
-		Profile: profile.ID(id), Number: len(m.documents[id]) + 1, Document: []byte(doc), SHA256: "", Author: "ada",
-		CreatedAt: time.Unix(0, 0), Reason: "", Reads: nil, Retracted: nil,
-	})
-}
-
-// retract retracts the newest revision of id.
-func (m *memRevisions) retract(id string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	all := m.documents[id]
-	all[len(all)-1].Retracted = &profile.Retraction{Replacement: 0, By: "ada", At: time.Unix(1, 0), Reason: "leak"}
-}
-
 func (m *memRevisions) Revision(
 	_ context.Context, ns namespace.Name, id profile.ID, at profile.At,
 ) (profile.Revision, error) {
@@ -205,6 +185,26 @@ func (m *memRevisions) Revision(
 	}
 
 	return all[number-1], nil
+}
+
+// save adds a revision with the document doc.
+func (m *memRevisions) save(id, doc string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.documents[id] = append(m.documents[id], profile.Revision{
+		Profile: profile.ID(id), Number: len(m.documents[id]) + 1, Document: []byte(doc), SHA256: "", Author: "ada",
+		CreatedAt: time.Unix(0, 0), Reason: "", Reads: nil, Retracted: nil,
+	})
+}
+
+// retract retracts the newest revision of id.
+func (m *memRevisions) retract(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	all := m.documents[id]
+	all[len(all)-1].Retracted = &profile.Retraction{Replacement: 0, By: "ada", At: time.Unix(1, 0), Reason: "leak"}
 }
 
 // grants allows each action but the ones in denied, and records each check.
@@ -236,11 +236,11 @@ func (*grants) ListObjects(context.Context, identity.Principal, identity.Action)
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
 }
 
-// by is a write of subject.
-func by(subject string) *unitsettingssvc.Actor {
+// byAda is a write of ada.
+func byAda() *unitsettingssvc.Actor {
 	var p identity.Principal
 
-	p.Subject = subject
+	p.Subject = "ada"
 
 	return &unitsettingssvc.Actor{Principal: p, Entry: entry()}
 }
