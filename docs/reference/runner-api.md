@@ -109,10 +109,21 @@ code `version-ahead`, and an older one gets 426 with `version-unsupported`.
 
 The rules of a request body apply to each JSON body of `/runner/v1`. The body
 is one JSON object and nothing after it, apart from whitespace. Each member
-name is exactly the name in this page, in the same letter case, and occurs one
-time. The server does not accept a member that the request does not have, or
-text that is not valid UTF-8. A body that breaks a rule gets 400 with the code
-`invalid`. The server does not run the requested operation.
+name of this page has the same letter case as in this page, and each member
+occurs one time. The text is valid UTF-8. A body that breaks a rule gets 400
+with the code `invalid`. The server does not run the requested operation.
+
+The server ignores a member that it does not know, because a later release of
+the runner or the launcher can send one. The server then writes one log line at
+the level `debug` for each runner, or for the workspace of a claim. The line has
+the number of the ignored members. It has no name and no value of one. A server
+writes the line again after a restart. A body can have at most 256 unknown
+members, with values of 64 KiB together. A body with more gets 400 with the code
+`invalid`. The objects `stepUser` and `runAs` name
+the user of a step, so they accept only the keys `uid` and `gid`.
+
+A runner and a launcher also ignore a member of an answer that they do not know.
+A new member that changes what a phase does raises the assignment version.
 
 For join, rotate, heartbeat, poll, claim release, plan commit, finish and
 credentials, a body that fails to decode also produces a denial in the
@@ -198,7 +209,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen`. With `sessionOpen`, the server renews nothing and there is no `lease` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -281,6 +292,44 @@ A runner replaces its key before that. After 25 days the heartbeat answer has
 After a restart in the middle of a rotation, the program gives both keys to the
 loop. The loop continues with the key that the server holds. Without a key
 store, the loop writes a warning, and the runner must join again after 30 days.
+
+A runner runs up to `concurrency` phases at a time, with one open poll. The
+runner loop polls only while it has room for one more phase. When one claim is
+lost or canceled, or its work fails, the other claims go on. A drain, from the
+server or from the program, stops the polls: the loop ends after the open
+poll and the running claims end. To stop them too, the program ends the context of the loop.
+
+The program can give the loop a check that runs before each poll, for example
+that the host can start its sandbox. After an error, the loop does not poll. It
+writes a log record, waits and runs the check again. The heartbeats and the
+running claims go on. A drain ends the check. The heartbeat does not tell the
+server why the runner does not poll: read the log of the runner.
+
+The loop renews each claim after a third of its lease, until the launcher opens
+its session and renews the claim itself. When no renewal succeeds for a full
+lease, the loop stops the work of the claim, because another runner can get it
+then. The work can run for a short time more while it stops. A renewal or a
+heartbeat with no answer ends before the next one. For the first lease, the time
+starts at the answer of the poll. If that answer comes late, the work can end
+late by the same time.
+
+An administrator can change the lease of a pool while a claim runs. The next
+renewal uses the new lease and answers it, and the loop uses it from then on. A
+renewal with a lease that is not from 30 to 600 seconds stops the work of its
+claim. If the answer with a shorter lease gets lost, the loop goes on with the
+old lease until the next answer, so the work can run after the claim ends on the
+server. The launcher also takes the new lease from each renewal. Its rules for the
+end of the lease are in the [launcher reference](launcher.md).
+
+When a heartbeat gets a refusal that the protocol does not have, for example an
+error page of a proxy, or an answer that is too large, the loop takes no more work. The running claims end first, and then the
+loop ends with the error. After `retired`, `bad-proof` or `key-expired`, the
+running claims stop at once. An answer of 200 that the loop cannot read writes a
+log record, and the loop goes on.
+
+The loop learns from a renewal that the launcher opened its session. If the
+runner loses its connection just after that, and the launcher keeps its own, the
+loop stops the work after one lease, although the claim is still valid.
 
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
@@ -412,9 +461,14 @@ runner key cannot call them.
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
+| `GET /session/source` | none | the code of the job, as a git pack, with its commit, size and hash in the headers |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
-| `POST /session/finish` | `succeeded` and a reason, and after a destroy `resourcesLeft` | 204 |
+| `POST /session/finish` | `succeeded` and a reason. After a destroy, also `resourcesLeft`. When the launcher ended its steps because its lease ended, also `leaseLost` | 204 |
+
+This version of the server does not use `leaseLost`. While the claim is live, it takes the result
+as a normal one, and the apply claims of the job end. A state lock that the step still holds stays.
+After the lease, it answers `claim-lost`.
 
 The server does not take the word of a runner for a success. `succeeded: true`
 needs an end record under the current claim for each step of the phase, with the
@@ -444,8 +498,10 @@ SHA-256 of the handoff token in hex, and the new key signs the proof. A second
 exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
-and the git credential mode of the pool. It holds no secret. It has no source
-yet. The assignment of an apply phase right after a plan phase has `plan`: the
+and the git credential mode of the pool. It holds no secret. The assignment of a
+job that names a commit has `source`: the `commit`, the `objectFormat`, the
+`directory` of the code, and the `packSha256` and the `packSize` of the code. The
+last two are empty until the server has the code. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
 of each part. It also has `applyPath`, the path in the checkout where the steps of
 the apply phase read `plan-apply`. This is the path that the plan phase declared
@@ -537,6 +593,8 @@ the next entry.
 | `unknown` | the recorder refuses the chunk with a cap or a rule that the server does not know | the answer of the error of the recorder |
 
 The end of a step names the number of chunks and the SHA-256 of the whole log.
+It must have `exitCode`: the server refuses an end with no `exitCode`, or with
+`null`, with 400 and the code `invalid`.
 It also names `cleanupMode` and, after a failed sweep, `sweepFailure`. The
 `cleanupMode` is `pid1`, `subreaper` or `process-group`. The server refuses an
 empty or unknown mode with 400 and the code `invalid`. The `sweepFailure` is
@@ -639,6 +697,18 @@ a plan that never committed when the claim that uploaded them is no longer live,
 and it deletes each part that the committed plan does not name. It deletes only
 blobs that are older than one hour, and it keeps the parts of a claim that is
 live.
+
+`GET /session/source` streams the code of the commit that the job names, as one
+git pack. The commit comes from the job of the session, never from the request,
+so a launcher cannot read the code of another job. The headers `Content-Length`,
+`Dustpan-Commit` and `Dustpan-Pack-SHA256` have the size, the commit and the hash
+that the server stored, so the launcher checks the bytes that it received. The
+stream ends after 10 minutes, and a session has at most two streams at the same
+time: one more gets `rate-limited`. While the server still gets the code from the Git
+host, the answer is `source-not-ready` with `Retry-After`. When the code never
+comes, the answer is `source-failed`, and `message` has the reason. A job that
+waited during a restore gets it too, because a backup has no code: start the job
+again. A job that names no commit, and a sweep, get `not-found`.
 
 `GET /session/plan/parts/{part}` is for an apply phase. It streams one part of
 the plan that the job stored in its plan phase. The plan comes from the job of
@@ -838,7 +908,7 @@ Each answer with a status of 400 or more has the body
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid` | 400 | The request has a bad or unknown field, or its body breaks the rules of a request body. |
+| `invalid` | 400 | The request has a bad field, or its body breaks the rules of a request body. |
 | `bad-proof` | 401 | The proof does not match, is too old, or repeats a nonce. |
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
@@ -850,6 +920,8 @@ Each answer with a status of 400 or more has the body
 | `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
+| `source-not-ready` | 409 | The server still gets the code of the job. Wait for `Retry-After`. |
+| `source-failed` | 409 | The code of the job never comes. `message` has the reason, and no step starts. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
 | `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |

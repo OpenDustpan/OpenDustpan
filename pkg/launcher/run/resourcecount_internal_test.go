@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -95,5 +96,28 @@ func TestAStateProgramThatDoesNotEndFailsTheStep(t *testing.T) {
 				t.Fatalf("finish = %+v, begins = %d; want %d begins and no count", fin, begins, tc.begins)
 			}
 		})
+	}
+}
+
+// TestNoCountStartsAfterALostClaim checks that a claim that ends during a complete
+// destroy starts no state program, and that the result of the destroy stays a success:
+// the late result reports it.
+//
+// Removal test: do not read the reason of the end in countAfter. The refused start of the
+// state program then fails the step.
+func TestNoCountStartsAfterALostClaim(t *testing.T) {
+	t.Parallel()
+
+	started := false
+	r, _ := countPhase(t, newWorld(1), "exit 0", func(*phaseRun) { started = true })
+	log := launcher.NewMasker(func([]byte) error { return nil })
+	done := stepResult{exitCode: 0, reason: ""}
+
+	r.markLost()
+
+	res := r.countAfter(t.Context(), &r.sess.Assignment.Steps[0], exec.CommandContext(t.Context(), "true"), log, done)
+	if res != done || started || r.resourcesLeft != nil {
+		t.Errorf("result = %+v, started %t, count %+v; want the result of the step and no start",
+			res, started, r.resourcesLeft)
 	}
 }

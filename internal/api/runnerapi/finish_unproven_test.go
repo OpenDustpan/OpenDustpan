@@ -74,7 +74,10 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 			l.expect(
 				t,
 				"finish",
-				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil}),
+				l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil, LeaseLost: false},
+				),
 				http.StatusBadRequest,
 				protocol.ErrorInvalid,
 			)
@@ -95,7 +98,7 @@ func TestFinishNeedsTheStepRecords(t *testing.T) {
 				"failed finish",
 				l.post(
 					protocol.PathSessionFinish,
-					protocol.Finish{Succeeded: false, Message: "stopped", ResourcesLeft: nil},
+					protocol.Finish{Succeeded: false, Message: "stopped", ResourcesLeft: nil, LeaseLost: false},
 				),
 				http.StatusNoContent,
 				"",

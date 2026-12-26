@@ -28,7 +28,9 @@ func WriteError(ctx context.Context, w http.ResponseWriter, logger *slog.Logger,
 func CheckRegisterBody(raw []byte) error {
 	var req claimRegisterRequest
 
-	return decodeRegisterBody(raw, &req)
+	_, err := decodeRegisterBody(raw, &req)
+
+	return err
 }
 
 // JobPhaseOf calls the check that every step route makes first, on the

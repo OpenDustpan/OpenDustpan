@@ -66,8 +66,15 @@ func TestFinishCarriesTheCount(t *testing.T) {
 			s := newSessionEnv(t, backends()[0])
 			l := s.launch()
 			s.jobs.endPlan()
-			l.expect(t, "finish", l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: left}), http.StatusNoContent, "")
+			l.expect(t, "finish", l.post(
+				protocol.PathSessionFinish,
+				protocol.Finish{
+					Succeeded:     true,
+					Message:       "",
+					ResourcesLeft: left,
+					LeaseLost:     false,
+				},
+			), http.StatusNoContent, "")
 
 			got := s.claimer.outcome.Load()
 			if got == nil || (got.ResourcesLeft == nil) != (left == nil) ||
@@ -102,7 +109,7 @@ func TestFinishRefusesABadCount(t *testing.T) {
 			l := s.launch()
 			s.jobs.endPlan()
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: &left}),
+				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: &left, LeaseLost: false}),
 				http.StatusBadRequest, protocol.ErrorInvalid)
 
 			if n := s.claimer.finished.Load(); n != 0 {

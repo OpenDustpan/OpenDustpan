@@ -80,7 +80,8 @@ const (
 	// PathSessionSource streams the source snapshot of the job: the raw
 	// git pack, with the headers HeaderCommit and HeaderPackSHA256. The
 	// answer is 409 with ErrorSourceNotReady and a Retry-After while the
-	// server still gets the pack from the forge.
+	// server still gets the pack from the forge, and 409 with
+	// ErrorSourceFailed when the pack never comes.
 	PathSessionSource = Prefix + "/session/source"
 	// PathSessionSourceObject streams one large file object of the
 	// snapshot (Git LFS). Path parameter: {oid}.
@@ -219,6 +220,7 @@ const (
 	ErrorCanceled           = "canceled"            // 409: stop the step with the grace period
 	ErrorConflict           = "conflict"            // 409
 	ErrorSourceNotReady     = "source-not-ready"    // 409 with Retry-After
+	ErrorSourceFailed       = "source-failed"       // 409: the code of the job never comes, and the message says why
 	ErrorPlanStale          = "plan-stale"          // 409: the phase failed
 	ErrorVersionUnsupported = "version-unsupported" // 426
 	ErrorVersionAhead       = "version-ahead"       // 426: retry with backoff
@@ -827,6 +829,14 @@ type Finish struct {
 	// the state after a destroy. It is absent when the launcher did not count, which
 	// is different from the count 0.
 	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+	// LeaseLost is true when the launcher counted the claim as lost before
+	// this report and ended its steps. The claim can still be live on the
+	// server, because the answer to a renewal can get lost. The last state
+	// write of the step can be missing then. The server does not read this field
+	// yet. While the claim is live, the server takes the result as a normal one,
+	// and the apply claims of the job end with the job. A state lock that the step
+	// still holds stays, as after each job.
+	LeaseLost bool `json:"leaseLost,omitempty"`
 }
 
 // ResourcesLeft is a count of the managed resources in one state.

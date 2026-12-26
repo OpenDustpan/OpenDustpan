@@ -2,11 +2,15 @@ package trigger_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/trigger/triggertest"
 )
 
 func TestNewOutputReadCheckNeedsPorts(t *testing.T) {
@@ -353,5 +357,124 @@ func checkCause(t *testing.T, err, want error, not []error) {
 		if errors.Is(err, other) {
 			t.Errorf("Allow = %v, want it not to wrap %v", err, other)
 		}
+	}
+}
+
+func boundSecretRead(t *testing.T) (*trigger.OutputReadCheck, trigger.OutputRead, *fakeAuthz) {
+	t.Helper()
+
+	s, r, a := newStore(), newResolver(), newAuthz()
+	row := follows("f1", "b", "a")
+	row.RunAsID = "prn-ci"
+	s.triggers[row.ID] = row
+	r.people[ada] = person(ada)
+	a.grant(ada, "a", identity.ActionUnitReadOutputs, identity.ActionUnitReadSecrets)
+	t.Cleanup(func() {
+		if len(s.calls) != 0 {
+			t.Errorf("read made %d trigger writes", len(s.calls))
+		}
+	})
+
+	check, err := trigger.NewOutputReadCheck(s, r, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := identity.UnitObject("opentofu", acme, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return check, trigger.OutputRead{
+		Namespace: acme, Trigger: row.ID, Unit: row.Unit, Source: obj.WithUnitID("a"), Secret: true, Caller: nil,
+	}, a
+}
+
+func TestTriggerOutputReadDeniesAfterGrantLoss(t *testing.T) {
+	t.Parallel()
+
+	const outputs = " " + string(identity.ActionUnitReadOutputs) + " a"
+	const secrets = " " + string(identity.ActionUnitReadSecrets) + " a"
+	keys := []string{ada + outputs, ada + secrets, grace + outputs, grace + secrets}
+	for i, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			check, in, a := boundSecretRead(t)
+			caller := person(grace)
+			in.Caller = &caller
+			a.grant(grace, "a", identity.ActionUnitReadOutputs, identity.ActionUnitReadSecrets)
+			if err := check.Allow(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+
+			delete(a.allow, key)
+			a.asked = nil
+			err := check.Allow(t.Context(), in)
+			checkCause(t, err, trigger.ErrReadGrant, []error{trigger.ErrSaverGone, trigger.ErrRunAs, errDBDown})
+			if !slices.Equal(a.asked, keys[:i+1]) {
+				t.Errorf("authorization calls = %v, want %v", a.asked, keys[:i+1])
+			}
+		})
+	}
+}
+
+// CheckFollowsGrants checks the service only. It cannot authorize a job read.
+func TestFollowsReadLosesRunAs(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		change func(*followsRecord)
+		want   error
+	}{
+		"deleted":         {func(r *followsRecord) { r.err = principal.ErrNotFound }, trigger.ErrRunAs},
+		"disabled":        {func(r *followsRecord) { r.p.DisabledAt = time.UnixMilli(1) }, trigger.ErrRunAs},
+		"other namespace": {func(r *followsRecord) { r.p.Namespace = "other" }, trigger.ErrRunAs},
+		"other ID":        {func(r *followsRecord) { r.p.ID = "prn-other" }, trigger.ErrRunAs},
+		"other subject":   {func(r *followsRecord) { r.p.Subject = "CI-plan" }, trigger.ErrRunAs},
+		"store error":     {func(r *followsRecord) { r.err = errDBDown }, errDBDown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkRunAsLoss(t, tc.change, tc.want)
+		})
+	}
+}
+
+func checkRunAsLoss(t *testing.T, change func(*followsRecord), cause error) {
+	t.Helper()
+
+	check, in, a := boundSecretRead(t)
+	service, err := triggertest.NewDoubles().GetPrincipal(t.Context(), "prn-ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := &followsRecord{p: service, err: nil, calls: 0}
+	a.grant(service.Subject, "a", identity.ActionUnitReadOutputs, identity.ActionUnitReadSecrets)
+	read := func() error {
+		return check.CheckFollowsGrants(t.Context(), in, records, service.ID, service.Subject)
+	}
+	if err = read(); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		service.Subject + " " + string(identity.ActionUnitReadOutputs) + " a",
+		service.Subject + " " + string(identity.ActionUnitReadSecrets) + " a",
+	}
+	if !slices.Equal(a.asked, want) {
+		t.Fatalf("initial grant checks = %v, want %v", a.asked, want)
+	}
+	change(records)
+	if err = records.p.Validate(); err != nil {
+		t.Fatalf("invalid test record: %v", err)
+	}
+	a.asked = nil
+	err = read()
+	checkCause(t, err, cause, []error{trigger.ErrSaverGone, trigger.ErrReadGrant, principal.ErrNotFound})
+	if errors.Is(err, trigger.ErrRunAs) == errors.Is(err, errDBDown) {
+		t.Errorf("want one refusal class, got %v", err)
+	}
+	if records.calls != 2 || len(a.asked) != 0 {
+		t.Errorf("principal reads = %d, grant checks after loss = %v, want 2 and none", records.calls, a.asked)
 	}
 }
