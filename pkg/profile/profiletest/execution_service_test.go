@@ -496,6 +496,32 @@ func TestRestoreWithNoNewestBlock(t *testing.T) {
 	}
 }
 
+// TestRestoreOfADamagedDocument restores a deleted profile whose stored document does not
+// parse. The answer has no part of the document, the audit log gets one entry with the
+// outcome failure, and the profile stays deleted.
+func TestRestoreOfADamagedDocument(t *testing.T) {
+	t.Parallel()
+
+	f, id := deletedProfile(t, withoutBlock)
+	revs := f.m.profiles[id].revisions
+	revs[len(revs)-1].Document = []byte(withoutBlock + "HIDDENKEY: 1\n")
+	before := len(f.m.entries[f.ns])
+
+	_, err := f.svc.Restore(t.Context(), actor("admin"), f.ns, id, "")
+	if !errors.Is(err, profile.ErrInvalid) || strings.Contains(err.Error(), "HIDDENKEY") {
+		t.Errorf("error = %v, want ErrInvalid with no text of the document", err)
+	}
+
+	all := f.m.entries[f.ns]
+	if len(all) != before+1 || all[len(all)-1].Outcome != audit.OutcomeFailure {
+		t.Errorf("%d new entries, want 1 with the outcome failure", len(all)-before)
+	}
+
+	if !f.m.profiles[id].deleted {
+		t.Error("the profile is live")
+	}
+}
+
 // deletedProfile makes the profile of executionProfile with newest as its last document,
 // and deletes it.
 func deletedProfile(t *testing.T, newest string) (fixture, profile.ID) {
