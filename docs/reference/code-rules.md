@@ -426,6 +426,13 @@ records `unit:write` with outcome `denied` in the audit log.
   because a store does not answer, it denies the write, and the audit entry has
   the code `claim-check-failed`. A denial stays a denial when the audit write
   fails.
+- The third refusal of a phase by a runner fails the phase. A refusal is a
+  release with a reason such as `image-pull-failed`. After the first and the
+  second refusal, the runners that refused the phase do not get it for 2
+  minutes, when another runner of the pool can take it. The reason: a host with
+  a fault must not use up the attempts of a phase while another host can do the
+  work. The job shows each refusal and the end of this time in the field
+  `refusals` of the phase.
 <!-- code-rule: workspace.ErrClaimTooLarge -->
 - An address of a claim has at most 256 characters, is valid UTF-8, and holds
   only printable characters. The server refuses a control, format,

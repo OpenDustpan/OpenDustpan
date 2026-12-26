@@ -395,7 +395,8 @@ to the count of refusals of the phase. The third one fails the phase, and the
 change `release` is `phase-failed`. The reason of the job names the last refusal,
 for example `the runner refused this phase 3 times. The last reason is
 image-pull-failed.` The job names the runner, the reason and the time of each
-refusal in the field `refusals` of the phase.
+refusal in the field `refusals` of the phase. When the plan is stale and the plan
+phase runs again, the count starts at zero and the list is empty.
 
 After the first and the second refusal, the phase goes to another runner first.
 For 2 minutes, the runners that refused the phase do not get it. This applies

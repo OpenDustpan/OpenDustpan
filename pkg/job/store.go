@@ -385,8 +385,8 @@ type Store interface {
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
 	//     current state version of the unit, at each claim.
 	//   - EventReplan: Current moves back to the plan phase before it, and
-	//     the plan of that phase and the approvals of the next phase are
-	//     cleared. The old plan stays as a history item until its
+	//     the plan and the refusals of that phase and the approvals of the
+	//     next phase are cleared. The old plan stays as a history item until its
 	//     retention ends. The next EventDispatch of the plan phase starts
 	//     its ended operation again, and the claim token goes on, so no
 	//     claim of the run before is live and no step record is replaced.

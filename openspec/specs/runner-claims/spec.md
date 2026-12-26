@@ -1,7 +1,7 @@
 # runner-claims Specification
 
 ## Purpose
-This capability covers the runner loop of the runner protocol. The loop polls for work, renews its claim after a third of the lease, sends heartbeats, and stops the work when the server answers claim-lost, retired or bad-proof. It does not cover the runner command or how the server picks work.
+This capability covers the runner loop of the runner protocol. The loop polls for work, renews its claim after a third of the lease, sends heartbeats, and stops the work when the server answers claim-lost, retired or bad-proof. It also covers which runner of a pool gets a phase after a refusal. It does not cover the runner command or the other rules for how the server picks work.
 
 ## Requirements
 
@@ -112,7 +112,11 @@ When a runner releases a phase with a refusal reason and another runner of the p
 
 ### Requirement: Record each refusal of a phase
 
-The server SHALL store each refusal of a phase with the ID of the runner, the refusal reason and the time, in the transaction of the release. When the phase goes to another runner first, the refusal SHALL also have the end of that time. A later refusal SHALL end the time of the earlier refusals. The job API SHALL show the refusals of each phase, the oldest first. The number of refusals that fails a phase SHALL be the length of this list.
+The server SHALL store each refusal of a phase with the ID of the runner, the refusal reason and the time, in the transaction of the release. When the phase goes to another runner first, the refusal SHALL also have the end of that time. A later refusal SHALL end the time of the earlier refusals. The job API SHALL show the refusals of each phase, the oldest first. The number of refusals that fails a phase SHALL be the length of this list. When the plan phase runs again for a new plan, the server SHALL empty this list.
+
+#### Scenario: The plan phase runs again
+- **WHEN** a plan phase with two refusals succeeded, and its plan is stale at the dispatch of the apply phase
+- **THEN** the next run of the plan phase starts with no refusal
 
 #### Scenario: A person looks for the faulty host
 - **WHEN** a phase failed after three refusals, and a person reads the job

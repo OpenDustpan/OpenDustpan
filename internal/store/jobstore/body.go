@@ -720,8 +720,8 @@ func encodeBody(j *job.Job) (string, error) {
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
-// agent mode, a verification result or a starter ID in b that this server
-// never writes.
+// agent mode, a verification result, a starter ID or a runner of a refusal in b that
+// this server never writes.
 // The error names the field and never the value. The decode wraps ErrDamaged,
 // because a stored row is untrusted: a restore or another version may have
 // written it. The encode wraps job.ErrInvalid, because there the value comes
@@ -755,7 +755,39 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("waitsFor: %w", sentinel)
 	}
 
+	// Defense in depth: the runner comes from the key of the poll. This check stays
+	// so that a restore, or another writer, cannot put text into the answer, or an
+	// empty name into the runners that leave the phase to another one.
+	for i := range b.Phases {
+		for _, r := range b.Phases[i].Refusals {
+			if !validRefusalRunner(r.Runner) {
+				return fmt.Errorf("refusal runner: %w", sentinel)
+			}
+		}
+	}
+
 	return nil
+}
+
+// maxRefusalRunnerLen is the maximum length of the ID of the runner of a refusal.
+const maxRefusalRunnerLen = 64
+
+// validRefusalRunner reports whether id has 1 to 64 letters, digits, "-" or "_". It is
+// an allowlist. A line break, markup or a long text does not pass.
+func validRefusalRunner(id string) bool {
+	if id == "" || len(id) > maxRefusalRunnerLen {
+		return false
+	}
+
+	for _, c := range id {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // The kinds of damage of a stored job row. DamageReason returns their text as
