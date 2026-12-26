@@ -376,6 +376,8 @@ these limits:
   in an error message that OpenTofu wraps to the width of the terminal.
 - A value that the code makes from a variable is not masked, for example an
   encoded secret. The variables can also be in the plan that the job stores.
+- An old value that the state holds is not masked when the variable has a new
+  value.
 
 The phase fails and no step starts in these cases:
 
@@ -383,7 +385,7 @@ The phase fails and no step starts in these cases:
 | --- | --- |
 | `the assignment has run variables and no step that runs tofu plan` | No step can take the variables. |
 | `run variables: ask for the run variables: ...` | The server did not give the variables. |
-| `run variables: check the run variables: ...` | A name or a value is not valid, the file is larger than 64 KiB, a name has more than 256 bytes, or there are more than 768 texts to mask. A string can give more than one text, and each of its lines gives one. |
+| `run variables: check the run variables: ...` | A name or a value is not valid, or a limit is exceeded. The limits are 256 bytes for a name, 64 KiB for the file, 3840 texts to mask, and 64 KiB for one text. A string can give more than one text, and each of its lines gives one. In JSON, the signs `<`, `>` and `&` need six bytes each. |
 
 A reason can name a variable. It never holds a value.
 

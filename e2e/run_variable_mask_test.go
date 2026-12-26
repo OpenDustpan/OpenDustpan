@@ -40,6 +40,8 @@ func TestOpenTofuPrintsNoRunVariable(t *testing.T) {
 		"lines":         `"` + key + `"`,
 		"JSON":          `"{\"type\":\"LEAKtype\",\"private_key\":\"LEAK1\\nLEAK<2\\n\",\"a b\":[\"LEAK\\\"3\"]}"`,
 		"JSON in lines": `"{\n  \"id\": \"LEAK<id\"\n}\n"`,
+		"JSON and text": `"{\"k\":\"LEAKtrail\",\"n\":1e999} tail"`,
+		"JSON lines":    `"{\"k\":\"LEAK1\"}\n{\"k\":\"LEAK2\"}\n"`,
 		"object":        "{\n  a = [\"LEAK<a\", 5]\n  \"LEAK b\" = \"" + key + "\"\n}",
 	}
 

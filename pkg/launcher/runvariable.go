@@ -26,7 +26,7 @@ const (
 	// MaxRunVariableTexts is the most texts that a log must not show. It is
 	// lower than MaxMaskValues, because the credentials of a step need places in
 	// the masker too: three tokens and MaxCredentialFiles files.
-	MaxRunVariableTexts = 768
+	MaxRunVariableTexts = 3840
 	// MaxRunVariableName is the most bytes of a name.
 	MaxRunVariableName = 256
 )
@@ -322,31 +322,50 @@ func (r *valueReader) addText(written, plain string) error {
 
 // maskForms returns the forms in which a tool prints the string s:
 //
-//   - s itself, with the escapes of a quoted string, and with those of JSON.
+//   - s itself, with the escapes of a quoted string, with those of JSON, and with
+//     both: a message with a quoted value can be in JSON.
 //   - Each line without the space around it: OpenTofu prints a string of more than
 //     one line with its own indent.
 //   - The forms of each string in s, when s is a JSON object or list: OpenTofu
 //     prints it as jsonencode(...), one attribute at a time.
 func maskForms(s string) []string {
 	quoted := strconv.Quote(s)
-	forms := []string{s, quoted[1 : len(quoted)-1]}
-
-	if encoded, err := json.Marshal(s); err == nil {
-		forms = append(forms, string(encoded[1:len(encoded)-1]))
-	}
+	quoted = quoted[1 : len(quoted)-1]
+	forms := []string{s, quoted, jsonText(s), jsonText(quoted)}
 
 	for line := range strings.Lines(s) {
 		forms = append(forms, strings.TrimSpace(line))
 	}
 
 	if start := strings.TrimSpace(s); strings.HasPrefix(start, "{") || strings.HasPrefix(start, "[") {
-		var v any
-		if json.Unmarshal([]byte(s), &v) == nil {
+		// OpenTofu reads the first JSON value, ignores the text after it, and takes
+		// a number of any size. A stricter reader here would miss a string that it
+		// prints.
+		d := json.NewDecoder(strings.NewReader(s))
+		d.UseNumber()
+
+		for {
+			var v any
+			if d.Decode(&v) != nil {
+				break
+			}
+
 			forms = append(forms, jsonForms(v)...)
 		}
 	}
 
 	return forms
+}
+
+// jsonText returns s with the escapes of a JSON string, without the quotes.
+func jsonText(s string) string {
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		// Marshal does not fail for a string. The plain text is a safe mask.
+		return s
+	}
+
+	return string(encoded[1 : len(encoded)-1])
 }
 
 // jsonForms returns the forms of each string in v, and of each key that is not an

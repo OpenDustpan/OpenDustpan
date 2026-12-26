@@ -28,27 +28,35 @@ func TestRunVariablesHoldTheSecretTexts(t *testing.T) {
 		"empty string": {`""`, nil},
 		"escapes": {
 			`"a\nbcde\"f\\"`,
-			[]string{`"a\nbcde\"f\\"`, "a\nbcde\"f\\", `a\nbcde\"f\\`, `bcde"f\`},
+			[]string{
+				`"a\nbcde\"f\\"`, "a\nbcde\"f\\", `a\nbcde\"f\\`, `bcde"f\`, `a\\nbcde\\\"f\\\\`,
+			},
 		},
 		"code points": {`"\u200b\U000e0001z"`, []string{
-			`"\u200b\U000e0001z"`, "\u200b\U000e0001z", `\u200b\U000e0001z`,
+			`"\u200b\U000e0001z"`, "\u200b\U000e0001z", `\u200b\U000e0001z`, `\\u200b\\U000e0001z`,
 		}},
 		"template sign": {`"$${a} %%{b} $$${c}"`, []string{
 			`"$${a} %%{b} $$${c}"`, "${a} %{b} $${c}", `$${a} %%{b} $$${c}`,
 		}},
 		"template sign and quote": {`"abc<\"$${x"`, []string{
-			`"abc<\"$${x"`, `abc<\"$${x`, `abc<"${x`, `abc<\"${x`, `abc\u003c\"${x`,
+			`"abc<\"$${x"`, `abc<\"$${x`, `abc<"${x`, `abc<\"${x`, `abc\u003c\"${x`, `abc\u003c\\\"${x`,
 		}},
 		"JSON escapes": {`"abc<&>"`, []string{`"abc<&>"`, "abc<&>", `abc\u003c\u0026\u003e`}},
 		"lines": {`"key: |\n    line1\r\n  ab\n"`, []string{
 			`"key: |\n    line1\r\n  ab\n"`, `key: |\n    line1\r\n  ab\n`, "key: |\n    line1\r\n  ab\n",
-			"key: |", "line1",
+			`key: |\\n    line1\\r\\n  ab\\n`, "key: |", "line1",
 		}},
 		"JSON": {`"{\"id\":[\"leaf1\",7],\"a b c\":\"l1xx\\nl2yy\"}"`, []string{
 			`"{\"id\":[\"leaf1\",7],\"a b c\":\"l1xx\\nl2yy\"}"`,
 			`{\"id\":[\"leaf1\",7],\"a b c\":\"l1xx\\nl2yy\"}`,
 			`{"id":["leaf1",7],"a b c":"l1xx\nl2yy"}`,
-			"leaf1", "a b c", "l1xx\nl2yy", `l1xx\nl2yy`, "l1xx", "l2yy",
+			`{\\\"id\\\":[\\\"leaf1\\\",7],\\\"a b c\\\":\\\"l1xx\\\\nl2yy\\\"}`,
+			"leaf1", "a b c", "l1xx\nl2yy", `l1xx\nl2yy`, `l1xx\\nl2yy`, "l1xx", "l2yy",
+		}},
+		"JSON with text after it": {`"{\"k\":\"leaf1\",\"n\":1e999} [\"leaf2\"] x"`, []string{
+			`"{\"k\":\"leaf1\",\"n\":1e999} [\"leaf2\"] x"`, `{\"k\":\"leaf1\",\"n\":1e999} [\"leaf2\"] x`,
+			`{"k":"leaf1","n":1e999} ["leaf2"] x`, `{\\\"k\\\":\\\"leaf1\\\",\\\"n\\\":1e999} [\\\"leaf2\\\"] x`,
+			"leaf1", "leaf2",
 		}},
 		"list": {`["one1", 2, ["two2"]]`, []string{`["one1", 2, ["two2"]]`, "one1", "two2"}},
 		"object": {
