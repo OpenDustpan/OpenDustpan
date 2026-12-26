@@ -88,7 +88,7 @@ func startWhileLocked(t *testing.T, use installation.StartUse, insert string, ar
 		}
 	}()
 
-	if err := s.queries.WithTx(tx).LockServerAuditScope(ctx); err != nil {
+	if err := takeServerAuditLock(ctx, s.queries.WithTx(tx)); err != nil {
 		t.Fatalf("take the lock: %v", err)
 	}
 
