@@ -36,7 +36,10 @@ func dialCacheConn(t *testing.T) *guardedConn {
 		t.Fatalf("open probe: %v", err)
 	}
 
-	drv := probe.Driver()
+	drv, ok := probe.Driver().(driver.DriverContext)
+	if !ok {
+		t.Fatalf("driver is a %T, want a driver.DriverContext", probe.Driver())
+	}
 
 	if closeErr := probe.Close(); closeErr != nil {
 		t.Fatalf("close probe: %v", closeErr)
@@ -44,7 +47,12 @@ func dialCacheConn(t *testing.T) *guardedConn {
 
 	dsn := "file:" + filepath.Join(t.TempDir(), "cache.db")
 
-	conn, err := guardedConnector{inner: drv, dsn: dsn}.Connect(t.Context())
+	inner, err := drv.OpenConnector(dsn)
+	if err != nil {
+		t.Fatalf("open connector: %v", err)
+	}
+
+	conn, err := guardedConnector{inner: inner}.Connect(t.Context())
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
