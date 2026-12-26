@@ -138,20 +138,21 @@ func (x *followsFixture) refusedWithContext(ctx context.Context, t *testing.T, p
 	t.Helper()
 	j, created, err := job.StartFollows(ctx, x.svc, x.admission)
 	if !errors.Is(err, identity.ErrDenied) || err.Error() != identity.ErrDenied.Error() || created ||
+		errors.Is(err, job.ErrCheckUnavailable) || errors.Is(err, job.ErrFollowsUnavailable) ||
 		!reflect.ValueOf(j).IsZero() {
 		t.Fatalf("refusal = %v, created %v, job %q", err, created, j.ID)
 	}
 	x.checkRefusalEffects(t, planned, attempts)
 }
 
-func (x *followsFixture) checkRefusalEffects(t *testing.T, planned, attempts int) {
+func (r *rig) checkRefusalEffects(t *testing.T, planned, attempts int) {
 	t.Helper()
-	if x.planner.calls != planned || len(x.store.applies) != 0 {
+	if r.planner.calls != planned || len(r.store.applies) != 0 {
 		t.Fatal("unexpected planner or apply call")
 	}
-	if len(x.store.creates) != attempts || len(x.store.jobs) != 0 || len(x.store.keys) != 0 ||
-		len(x.store.denials) != 0 ||
-		len(x.denials.entries) != 0 {
+	if len(r.store.creates) != attempts || len(r.store.jobs) != 0 || len(r.store.keys) != 0 ||
+		len(r.store.denials) != 0 ||
+		len(r.denials.entries) != 0 {
 		t.Fatal("unexpected write or duplicate audit")
 	}
 }
