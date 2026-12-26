@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -31,7 +31,7 @@ func forEachStore(t *testing.T, test func(t *testing.T, f fixture)) {
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
 
-		test(t, newDatabaseFixture(t, "sqlite:"+filepath.Join(t.TempDir(), "dustpan.db")))
+		test(t, newDatabaseFixture(t, "sqlite:"+sqlitetest.Path(t)))
 	})
 
 	t.Run("postgres", func(t *testing.T) {
