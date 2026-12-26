@@ -65,8 +65,11 @@ that the first release notes must hold.
   character, or a longer reason, now answers 400 `invalid`, and the claim
   stays.
 - A release with another reason writes the audit entry `claim-released`.
+- The reasons `image-pull-failed`, `sandbox-start-failed` and `work-refused`
+  are now refusals, as `step-user-refused` is. The third refusal of a phase
+  fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
-  the launcher of this build send only the two refusal reasons.
+  the launcher of this build send only `step-user-refused` and `launcher-exit`.
 
 ### A stored secret of a profile is bound to its entry
 

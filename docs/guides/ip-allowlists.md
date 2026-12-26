@@ -260,6 +260,39 @@ pool in its path. From a refused address it returns the `404` of an unknown pool
 The response format depends on the route. For example, the OpenTofu HTTP
 state endpoint returns `403` with the text `permission denied`.
 
+### Notifications stop
+
+When the feature is on and a namespace has a list, the server sends no
+notification of that namespace. The server checks the access of the creator of
+each subscription before it sends. That check has no client address, so the list
+refuses it.
+
+If you need the notifications of a namespace, do not set a list on it. The
+audit log has a denied entry that says that an IP allowlist refuses the server.
+
+After you delete the list or turn the feature off, read `state` of each
+subscription of the namespace:
+
+- `active`: do nothing. The subscription starts again by itself with the next
+  notification. The server does not send the notifications that arrived while
+  the list was on.
+- `suspended`, with a `reason` that names the IP allowlist: resume it. This
+  occurs when a delivery was pending while the list was on.
+
+To resume a subscription, read it and send it back with `state` set to `active`.
+Send the same `version`, `sink` and `filter`. Without `filter`, the subscription
+selects each notification.
+
+```sh
+curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d '{"version":3,"sink":"snk-...","state":"active","filter":{"types":["job.*"]}}' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/subscriptions/sub-...
+```
+
+The change makes you the creator of the subscription, so the server checks your
+access from then on. See
+[Notification destinations](../reference/notification-destinations-api.md).
+
 ## Which credentials the lists apply to
 
 When the setting `ipAllowlist.enabled` is on, the lists apply to every

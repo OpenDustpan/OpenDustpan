@@ -6,3 +6,4 @@ profile.in-use
 profile.never-store
 profile.provider
 profile.reference
+profile.unfinished
