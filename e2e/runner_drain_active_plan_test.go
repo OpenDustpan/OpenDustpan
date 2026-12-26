@@ -53,16 +53,19 @@ func drainActivePlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string) {
 	t.Helper()
 
 	pool := realRunSetup(t, env)
-	modules := newHeldModule(t)
+	runs := tofuRuns()
+	runs.prepare(t, env)
+
+	modules := newHeldFile(t, runs.held(t))
 	cfg := e2e.MachineRunnerConfig{
 		Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
 		CLI:        cli,
 		SecretsDir: memoryDir,
-		CodeDir:    realRunCode(t, modules.url()),
+		CodeDir:    realRunCode(t, runs, modules.server.URL),
 		Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: pool, Name: "host-1", Labels: nil, Isolation: ""},
 	}
 
-	first := realRunStart(t, env, "")
+	first := realRunStart(t, env, runs.unit, "")
 	host := env.StartMachineRunner(t.Context(), t, cfg)
 	modules.waitForRequest(t, env, first)
 	checkDrainPlan(t, env, first, "running", host.ID())
@@ -81,7 +84,7 @@ func drainActivePlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string) {
 	checkLoopMembers(t, env, base+"/runner-pools/"+pool, loopMember{ID: host.ID(), Draining: true})
 
 	// Queue the same work before the only runner frees its slot.
-	next := realRunStart(t, env, "")
+	next := realRunStart(t, env, runs.unit, "")
 	waitForDrainSignal(t, "a drain heartbeat with a claim", func() bool {
 		return activeDrainHeartbeat(env)
 	})

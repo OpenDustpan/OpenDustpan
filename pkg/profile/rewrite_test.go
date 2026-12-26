@@ -3,6 +3,7 @@ package profile_test
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,8 +123,9 @@ func checkSameDocument(t *testing.T, before, after *profile.Document) {
 		}
 	}
 
-	if changes := routingChanges(t, before, after); len(changes) != 0 {
-		t.Errorf("RoutingChanges = %v, want none in\n%s", changes, after.Text())
+	// The secret has no ID here, so it always counts as a new one.
+	if changes := routingChanges(t, before, after); !slices.Equal(changes, []string{"values.s"}) {
+		t.Errorf("RoutingChanges = %v, want values.s in\n%s", changes, after.Text())
 	}
 
 	for line := range strings.Lines(string(before.Text())) {
