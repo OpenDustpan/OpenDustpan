@@ -9,12 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TestListDeclaredFollowersOfSourcePlan checks that the read of the followers
-// in a stack delete does not scan the triggers of all namespaces. The delete
+// TestDeclaredFollowersPlan checks that the count and the read of the followers
+// in a stack delete do not scan the triggers of all namespaces. The delete
 // holds the namespace lock. The test analyzes only the triggers: the planner
 // scans them for a join with the namespaces when it has no statistics of the
 // namespaces.
-func TestListDeclaredFollowersOfSourcePlan(t *testing.T) {
+func TestDeclaredFollowersPlan(t *testing.T) {
 	t.Parallel()
 
 	base := os.Getenv(envURL)
@@ -51,15 +51,23 @@ func TestListDeclaredFollowersOfSourcePlan(t *testing.T) {
 		}
 	}
 
-	query := boundsQuery(t, "ListDeclaredFollowersOfSource")
-	for arg, value := range map[string]string{
-		"namespace": "$1", "source_tool": "$2", "source_unit_id": "$3", "max_rows": "$4",
+	for _, tc := range []struct {
+		name string
+		args []any
+	}{
+		{"CountDeclaredFollowers :one", []any{"plan-1", "pulumi", "source-1"}},
+		{"ListDeclaredFollowersOfSource :many", []any{"plan-1", "pulumi", "source-1", 1}},
 	} {
-		query = strings.ReplaceAll(query, "sqlc.arg("+arg+")", value)
-	}
+		query := boundsQuery(t, tc.name)
+		for arg, value := range map[string]string{
+			"namespace": "$1", "source_tool": "$2", "source_unit_id": "$3", "max_rows": "$4",
+		} {
+			query = strings.ReplaceAll(query, "sqlc.arg("+arg+")", value)
+		}
 
-	plan := explain(t, conn, query, "plan-1", "pulumi", "source-1", 1)
-	if !strings.Contains(plan, "on triggers") || strings.Contains(plan, "Seq Scan on triggers") {
-		t.Fatalf("the plan does not search the triggers by an index:\n%s", plan)
+		plan := explain(t, conn, query, tc.args...)
+		if !strings.Contains(plan, "on triggers") || strings.Contains(plan, "Seq Scan on triggers") {
+			t.Errorf("%s: the plan does not search the triggers by an index:\n%s", tc.name, plan)
+		}
 	}
 }

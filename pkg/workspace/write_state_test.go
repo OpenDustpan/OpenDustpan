@@ -530,11 +530,11 @@ func TestWriteStateNeedsTheUnlockedOverride(t *testing.T) {
 
 	on := namespace.Overrides{Unlocked: true, Forced: false}
 
-	if _, err = f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, on); err != nil {
+	if err = f.setNamespaceOverrides(ctx, on); err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
 
-	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, on); err != nil {
+	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, on, switchEntry()); err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 
@@ -675,11 +675,11 @@ func TestWriteStateRecordsWithTheSerialAndKeepsNoVersionWhenRecordFails(t *testi
 	ctx := t.Context()
 	on := namespace.Overrides{Unlocked: true, Forced: false}
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, on); err != nil {
+	if err := f.setNamespaceOverrides(ctx, on); err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, on); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, on, switchEntry()); err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 
