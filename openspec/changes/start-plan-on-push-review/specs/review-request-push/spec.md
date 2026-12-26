@@ -73,22 +73,63 @@ When a newer push reaches the same review request, the server SHALL replace the 
 #### Scenario: Newer push
 - **WHEN** a newer push arrives before the older plan ends
 - **THEN** the older plan is canceled and the newer plan proceeds
+- **AND** the record of the older plan says "replaced by the plan for" and the commit of the newer push
 
 ### Requirement: Default paths
 
-When a trigger is saved with empty paths, the server SHALL store the cleaned working directory of the code location as the filter.
+While a review-request-push trigger has no paths of its own, the server SHALL use the working directory of the code location of the unit as its paths, and SHALL show that directory and its origin in each answer.
 
-#### Scenario: Empty paths
-- **WHEN** a trigger is saved with empty paths
-- **THEN** the stored filter is the cleaned working directory
+#### Scenario: No paths
+- **WHEN** a person saves a review-request-push trigger with no paths or with an empty list
+- **THEN** the answer shows the working directory of the unit in `paths` and `unit` in `pathsOrigin`
+
+#### Scenario: The directory changes
+- **WHEN** the working directory in the unit settings changes after the save
+- **THEN** the next read of the trigger shows the new directory
+
+#### Scenario: No directory
+- **WHEN** the unit settings set no working directory
+- **THEN** the answer shows `.`, the root of the repository, in `paths` and `built-in-default` in `pathsOrigin`
+
+#### Scenario: Own paths
+- **WHEN** a person saves the trigger with the paths `modules/**` and `net`
+- **THEN** each answer shows these two paths in this order and `trigger` in `pathsOrigin`
+
+#### Scenario: The directory is not a pattern
+- **WHEN** the working directory in the unit settings is `envs/*`
+- **THEN** the trigger watches only the directory with that name, and not each directory below `envs`
 
 ### Requirement: Paths validation
 
-If NewTrigger gets an empty, absolute or escaping paths pattern, then the server SHALL refuse the save with an error that names the pattern.
+If a save has a paths pattern that is empty, absolute, not in its shortest form or outside the repository, or has more than 64 patterns, or has paths on a trigger of another kind, then the server SHALL refuse the save with 400 and the code `trigger.invalid`, and SHALL store no change. The message names a refused pattern.
 
 #### Scenario: Bad pattern
-- **WHEN** NewTrigger gets the pattern ../x or /x
-- **THEN** the save is refused with a request error that names the pattern
+- **WHEN** a person saves the paths ../x or /x
+- **THEN** the server refuses the save with a request error that names the pattern
+
+#### Scenario: Another kind
+- **WHEN** a person saves a schedule trigger with paths
+- **THEN** the server refuses the save and stores no change
+
+#### Scenario: Stored row that is not valid
+- **WHEN** a backup holds a trigger with the paths ../x
+- **THEN** the restore fails and the server serves no such trigger
+
+### Requirement: Run-as principal of a push plan
+
+When a push starts a plan, the server SHALL start it as the run-as principal of the trigger. If the trigger has no run-as principal, then the server SHALL start no plan and SHALL write a denied audit entry with the reason `trigger.run-as-denied`.
+
+#### Scenario: No run-as principal
+- **WHEN** a push matches a trigger with no run-as principal
+- **THEN** no plan starts and the audit log has one denied entry that names the trigger
+
+### Requirement: Credentials need known people
+
+If the opener of the review request or a pusher of its head is not linked to a principal that holds `unit:run-plan`, then the server SHALL run the plan with no provider credentials, no state, no secret outputs and no outbound network, and SHALL refuse each approval of that plan.
+
+#### Scenario: Pusher with no link
+- **WHEN** a pusher of the head has no linked principal
+- **THEN** the plan runs without credentials and no person can approve it
 
 ### Requirement: Refuse a push trigger without a runner pool
 
@@ -96,7 +137,7 @@ When a person saves or enables a `review-request-push` trigger in a namespace th
 
 #### Scenario: No runner pool refused
 - **WHEN** a person saves a `review-request-push` trigger in a namespace with no runner pool for jobs
-- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `review-request-plans`, and stores no trigger change.
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and stores no trigger change.
 
 ### Requirement: Push without a runner pool
 

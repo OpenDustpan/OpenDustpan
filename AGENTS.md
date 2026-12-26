@@ -79,6 +79,7 @@ internal/              code that is not part of the SDK
                        features with their own package and suite (<name>test/)
   expr/                the built-in Expr engine (selfservice.Evaluator); the only package that imports the Expr library
   registry/            the registry service (service/), the release check (releasecheck/) and the signature fixture (pgpfixture/)
+  serviceclass/        the principals of external accounts and the rules that make them service principals; it has no store
   egress/egresshttp/   the HTTP client that applies the egress rules
   store/               the built-in SQL adapters (sqlite/, postgres/, schema/) and their helper packages; dustpan.OpenStore opens them; storefault is a test helper
   breakglass/, graph/, history/, blob/, notify/

@@ -165,21 +165,43 @@ func (o *Objects[T]) ListEveryScope(ctx context.Context) ([]T, error) {
 func (o *Objects[T]) Put(
 	ctx context.Context, obj T, prev int64, fence namespace.Fence, e audit.Entry,
 ) (int64, error) {
-	return o.putAfter(ctx, putInput[T]{obj: obj, prev: prev, before: nil}, fence, e)
+	return o.store(ctx, putOf[T]{obj: obj, prev: prev, read: nil, before: nil}, fence, e)
 }
 
-// putInput is one Put. before, when it is not nil, runs first in the
-// transaction of the write, and its error stops the write.
-type putInput[T gate.Object] struct {
-	obj    T
-	prev   int64
+// replaceObjects implements gate.ReplaceObjects.
+type replaceObjects[T gate.Object] struct {
+	*Objects[T]
+}
+
+// Replace implements gate.ReplaceObjects.
+func (o replaceObjects[T]) Replace(
+	ctx context.Context, next, stored T, fence namespace.Fence, e audit.Entry,
+) (int64, error) {
+	ref, old := next.Ref(), stored.Ref()
+	if ref.Scope != old.Scope || ref.ID != old.ID || old.Version < 1 {
+		return 0, fmt.Errorf("%w: the stored object is not the object to replace", gate.ErrInvalid)
+	}
+
+	return o.store(ctx, putOf[T]{obj: next, prev: old.Version, read: &stored, before: nil}, fence, e)
+}
+
+// putOf is one put of an object.
+type putOf[T gate.Object] struct {
+	obj T
+	// prev is the version that obj replaces, or 0 for a new object.
+	prev int64
+	// read is the object that the caller read at the version prev, or nil when
+	// only the version counts.
+	read *T
+	// before, when it is not nil, runs first in the transaction of the write,
+	// and its error stops the write.
 	before func(tx Tx) error
 }
 
-func (o *Objects[T]) putAfter(
-	ctx context.Context, in putInput[T], fence namespace.Fence, e audit.Entry,
-) (int64, error) {
-	obj := in.obj
+// store stores p with the rules of gate.Objects.Put.
+func (o *Objects[T]) store(ctx context.Context, p putOf[T], fence namespace.Fence, e audit.Entry) (int64, error) {
+	obj := p.obj
+
 	scope := obj.Ref().Scope
 	if err := checkFence(scope, fence); err != nil {
 		return 0, err
@@ -195,17 +217,17 @@ func (o *Objects[T]) putAfter(
 
 	var version int64
 
-	err := o.run.Write(ctx, scope, fence, e, func(tx Tx) error {
-		if in.before != nil {
-			if err := in.before(tx); err != nil {
-				return err
+	err := o.run.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
+		if p.before != nil {
+			if err := p.before(tx); err != nil {
+				return nil, err
 			}
 		}
 
-		v, err := o.write(ctx, tx, obj, in.prev, gate.Reason(e))
+		v, err := o.write(ctx, tx, p, gate.Reason(e))
 		version = v
 
-		return err
+		return o.codec.at(obj, v), err
 	})
 	if err != nil {
 		return 0, err
@@ -214,13 +236,41 @@ func (o *Objects[T]) putAfter(
 	return version, nil
 }
 
-// write stores obj in the transaction tx.
-func (o *Objects[T]) write(ctx context.Context, tx Tx, obj T, prev int64, reason string) (int64, error) {
-	ref := obj.Ref()
+// requireSame returns gate.ErrConflict when current is not the object read.
+// It compares the text that the store keeps of each one.
+func (o *Objects[T]) requireSame(current, read T) error {
+	have, _, err := o.codec.encode(current)
+	if err != nil {
+		return err
+	}
+
+	want, _, err := o.codec.encode(read)
+	if err != nil {
+		return err
+	}
+
+	if have != want {
+		ref := current.Ref()
+
+		return fmt.Errorf("%w: %s/%s changed after the read", gate.ErrConflict, ref.Scope, ref.ID)
+	}
+
+	return nil
+}
+
+// write stores p in the transaction tx.
+func (o *Objects[T]) write(ctx context.Context, tx Tx, p putOf[T], reason string) (int64, error) {
+	obj, prev, ref := p.obj, p.prev, p.obj.Ref()
 
 	current, found, err := o.current(ctx, tx, ref, prev)
 	if err != nil {
 		return 0, err
+	}
+
+	if found && p.read != nil {
+		if sameErr := o.requireSame(current, *p.read); sameErr != nil {
+			return 0, sameErr
+		}
 	}
 
 	if !found {
@@ -369,8 +419,8 @@ func (o *Objects[T]) Delete(ctx context.Context, ref gate.ObjectRef, fence names
 		return err
 	}
 
-	return o.run.Write(ctx, ref.Scope, fence, e, func(tx Tx) error {
-		return o.remove(ctx, tx, ref, gate.Reason(e))
+	return o.run.Write(ctx, ref.Scope, fence, e, func(tx Tx) (any, error) {
+		return ref, o.remove(ctx, tx, ref, gate.Reason(e))
 	})
 }
 
@@ -416,17 +466,15 @@ func validateObject(obj any) error {
 		// nobody can meet or that needs no approval.
 		return v.Validate()
 	case gate.OwnershipRule:
-		if _, err := gate.ParseID(string(v.ID)); err != nil {
-			return err
-		}
-
-		_, err := gate.ParseMode(string(v.Mode))
-
-		return err
+		// Defense in depth: the service validates the rule too; this check
+		// stays so that a new caller of the port cannot store an entry with no
+		// result, or a rule that nobody can meet.
+		return v.Validate()
 	case gate.PathSet:
-		_, err := gate.ParseID(string(v.ID))
-
-		return err
+		// Defense in depth: the service validates the path set too; this
+		// check stays so that a new caller of the port cannot store a glob
+		// that the matcher does not know.
+		return v.Validate()
 	default:
 		return nil
 	}

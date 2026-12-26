@@ -25,7 +25,7 @@ func (a *accessLimits) PutChecked(
 ) (int64, error) {
 	before := func(tx Tx) error { return a.requireChecked(ctx, tx, l.Ref(), read.Others) }
 
-	return a.putAfter(ctx, putInput[gate.AccessLimit]{obj: l, prev: read.Prev, before: before}, fence, e)
+	return a.store(ctx, putOf[gate.AccessLimit]{obj: l, prev: read.Prev, read: nil, before: before}, fence, e)
 }
 
 // limitKey names a stored limit in a comparison.

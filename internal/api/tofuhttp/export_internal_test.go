@@ -12,7 +12,7 @@ import (
 // before it allowed the caller.
 func ForceUnlockAsAllowed(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, target *Target) {
 	h.releaseForced(w, r, call{principal: p, ref: target.Workspace.Ref, request: r},
-		&writeTarget{obj: target.Object, ws: target.Workspace}, target.Workspace.Lock)
+		&forcedRelease{obj: target.Object, ws: target.Workspace, expect: target.Workspace.Lock})
 }
 
 // CreateAsAllowed makes the workspace ref with an empty placement, as if the guard and

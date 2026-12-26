@@ -93,8 +93,15 @@ func TestConfigUserLookupRefused(t *testing.T) {
 
 			st := &recordingStore{Store: nil, writes: nil, rule: nil, def: nil}
 			svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-				Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{},
-				Users: tc.users, Engine: nil, LimitGroups: allowReach, Managers: callerManages{}, Now: configNow,
+				Store:       st,
+				Namespaces:  fakeNamespaces{},
+				Approvers:   fakeGroups{},
+				Users:       tc.users,
+				Engine:      nil,
+				LimitGroups: allowReach,
+				Managers:    callerManages{},
+				Fresh:       nil,
+				Now:         configNow,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -154,7 +161,7 @@ func newCountingService(t *testing.T, users gate.UserResolver) (*gate.ConfigServ
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{},
-		Users: users, Engine: nil, LimitGroups: allowReach, Managers: callerManages{}, Now: configNow,
+		Users: users, Engine: nil, LimitGroups: allowReach, Managers: callerManages{}, Fresh: nil, Now: configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)

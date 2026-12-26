@@ -68,6 +68,11 @@ type AgentEgressAllowlistRule struct {
 	Http int32
 }
 
+type AgentHmacKey struct {
+	Ref        string
+	Ciphertext []byte
+}
+
 type AgentProbe struct {
 	ProbeID      string
 	StartedAtMs  int64
@@ -1167,6 +1172,15 @@ type PlacementRule struct {
 	CreatedAtMs  int64
 }
 
+type PlanUploadAttempt struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string
@@ -1263,6 +1277,17 @@ type ProfileRevision struct {
 	Reason         string
 }
 
+type ProfileRevisionUnit struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	Block       string
+	UnitKey     string
+	Tool        string
+	UnitID      string
+	UnitName    string
+}
+
 type ProfileTag struct {
 	NamespaceID string
 	ProfileID   string
@@ -1343,6 +1368,14 @@ type RedactionTarget struct {
 	Attempts    int64
 	LastTryAtMs int64
 	LastError   string
+}
+
+type RegistryBlobHold struct {
+	NamespaceID string
+	Sha256      string
+	Holder      string
+	Purpose     string
+	ExpiresAtMs int64
 }
 
 type RegistryKey struct {
@@ -1610,7 +1643,6 @@ type SignInProvider struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
@@ -1729,6 +1761,7 @@ type Trigger struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
