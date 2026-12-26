@@ -228,8 +228,10 @@ type defaultStore interface {
 	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
-// StartStore stores the job of a start.
+// StartStore stores the job of a start, and finds the job of a retry.
 type StartStore interface {
+	Lookup
+
 	// Create persists j as queued with its wait reason j.Wait, with e, and
 	// returns it. When dispatch is not nil, the job starts dispatched and
 	// the store starts the durable operation in the same transaction, with
@@ -283,7 +285,6 @@ type StartStore interface {
 type Store interface {
 	StartStore
 	ResultStore
-	Lookup
 
 	// Get returns the job id, or ErrNotFound. It returns an error that wraps
 	// ErrDamaged for a row whose body does not decode.

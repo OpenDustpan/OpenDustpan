@@ -206,13 +206,18 @@ func TestJobCommitsErrors(t *testing.T) {
 	if u, ok := errors.AsType[*job.SourceUnavailableError](err); !ok || u.After != time.Minute {
 		t.Errorf("Resolve = %v, want the wait of the Git host", err)
 	}
+}
+
+// TestJobCommitsOpenErrors proves the errors of a connection that does not open.
+func TestJobCommitsOpenErrors(t *testing.T) {
+	t.Parallel()
 
 	// Open wraps both errors when it could not read a record: a later start can
 	// pass, so it is no denial.
-	h = newCommitHost()
+	h := newCommitHost()
 	h.openErr = fmt.Errorf("%w: %w: %w", forge.ErrAuth, forge.ErrNoRegistration, forge.ErrUnavailable)
 
-	if _, err = resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, job.ErrSourceUnavailable) ||
+	if _, err := resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, job.ErrSourceUnavailable) ||
 		errors.Is(err, identity.ErrDenied) {
 		t.Errorf("Open = %v: resolve = %v, want ErrSourceUnavailable", h.openErr, err)
 	}
@@ -220,11 +225,11 @@ func TestJobCommitsErrors(t *testing.T) {
 	for _, refused := range []error{
 		forge.ErrConnectionNotFound, fmt.Errorf("%w: %w", forge.ErrAuth, forge.ErrInstallationNotAssigned),
 	} {
-		h := newCommitHost()
-		h.openErr = refused
+		denied := newCommitHost()
+		denied.openErr = refused
 
-		if _, err := resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, identity.ErrDenied) ||
-			len(h.calls) != 0 {
+		if _, err := resolveCommit(t, denied, "gh-1", "acme/infra", "main"); !errors.Is(err, identity.ErrDenied) ||
+			len(denied.calls) != 0 {
 			t.Errorf("Open = %v: Resolve = %v, want ErrDenied and no call", refused, err)
 		}
 	}
@@ -234,7 +239,7 @@ func TestJobCommitsErrors(t *testing.T) {
 	h = newCommitHost()
 	h.openErr = fmt.Errorf("read the registration: %w", forge.ErrInvalid)
 
-	if _, err = resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, errOpenConnection) ||
+	if _, err := resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, errOpenConnection) ||
 		errors.Is(err, forge.ErrInvalid) || errors.Is(err, job.ErrRefNotFound) {
 		t.Errorf("Open = %v: resolve = %v, want errOpenConnection alone", h.openErr, err)
 	}

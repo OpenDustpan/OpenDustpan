@@ -31,7 +31,7 @@ var (
 // svcStore is a job.Store that keeps what Create and Apply get. It fails the
 // first creates with the errors in createErrs, in order.
 type svcStore struct {
-	// StartStore is nil: codePorts has CreateWithSource.
+	// StartStore is nil: codePorts has CreateWithSource, and svcStore has JobOfKey.
 	job.StartStore
 
 	mu      sync.Mutex
