@@ -18,7 +18,7 @@ func TestLastingAdministratorConformance(t *testing.T) {
 
 		return storetest.LastingAdministratorHarness{
 			Store: st, Providers: st, SetFacts: st.SetSignInFacts, ClaimTx: claimRunner{s: st}.InTx,
-			Exec: func(t *testing.T, statement string) {
+			ExecForTest: func(t *testing.T, statement string) {
 				t.Helper()
 
 				if err := st.ExecForTest(t.Context(), statement); err != nil {

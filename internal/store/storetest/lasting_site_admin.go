@@ -30,7 +30,8 @@ type LastingAdministratorHarness struct {
 	SetFacts func(facts signinpath.Facts)
 	// ClaimTx runs fn in the transaction of a group claim sync.
 	ClaimTx func(ctx context.Context, e audit.Entry, fn func(groupclaims.Tx) error) error
-	Exec    func(t *testing.T, statement string)
+	// ExecForTest runs one statement.
+	ExecForTest func(t *testing.T, statement string)
 }
 
 // The persons of the cases: keeperID can always sign in, otherID has the state
@@ -40,8 +41,8 @@ const (
 	otherID  = "prn-other"
 )
 
-// lastingNow is the time of each write of the cases.
-func lastingNow() time.Time {
+// caseTime is the time of each write of the cases.
+func caseTime() time.Time {
 	return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC)
 }
 
@@ -55,20 +56,16 @@ type lastingCase struct {
 
 // lastingCases returns the states of the second site administrator.
 func lastingCases() []lastingCase {
-	return slices.Concat(lastingPersonCases(), lastingGrantCases(), lastingLocalCases())
+	return slices.Concat(lastingPersonCases(), lastingBreakGlassCases(), lastingGrantCases(), lastingLocalCases())
 }
 
-// lastingPersonCases are the cases of a person of an identity provider, of a
-// temporary administrator and of a break-glass account.
+// lastingPersonCases are the cases of a person of an identity provider and of a
+// temporary administrator.
 func lastingPersonCases() []lastingCase {
 	zoe := seeds(seedOther("corp:zoe", false), seedProvider(true))
 
 	return []lastingCase{
-		{
-			name:    "a person of a provider that does not exist",
-			refused: true,
-			seed:    seedOther("corp:zoe", false),
-		},
+		{name: "a person of a provider that does not exist", refused: true, seed: seedOther("corp:zoe", false)},
 		{
 			name: "a person of a provider of the configuration", refused: false,
 			seed: seeds(seedOther("corp:zoe", false), seedFacts("", "okta", "corp")),
@@ -131,6 +128,12 @@ func lastingPersonCases() []lastingCase {
 				`UPDATE grants SET expires_at_ms = 9000000000000 WHERE subject_kind = 'group'`,
 			)),
 		},
+	}
+}
+
+// lastingBreakGlassCases are the cases of a break-glass account.
+func lastingBreakGlassCases() []lastingCase {
+	return []lastingCase{
 		{
 			name: "a break-glass account with a password and no passkey", refused: true,
 			seed: seeds(seedOther("local:other", true), seedLocalUser("$argon2id$v=19$test")),
@@ -282,7 +285,7 @@ func RunLastingAdministrator(t *testing.T, newHarness func(t *testing.T) Lasting
 		h := newHarness(t)
 		seedAdministrator(t, h, keeperID, "corp:keeper", false)
 		seedOther("corp:zoe", false)(t, h)
-		h.Exec(t, `UPDATE grants SET expires_at_ms = 9000000000000`)
+		h.ExecForTest(t, `UPDATE grants SET expires_at_ms = 9000000000000`)
 
 		if err := disableAdministrator(t, h, keeperID); err != nil {
 			t.Fatalf("disable of one of two holders: %v", err)
@@ -313,7 +316,9 @@ func lastingWrites() []lastingWrite {
 		return func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
 
-			return h.ClaimTx(t.Context(), storetest.ServerChange(lastingNow(), "group:"+group), func(tx groupclaims.Tx) error {
+			e := storetest.ServerChange(caseTime(), "group:"+group)
+
+			return h.ClaimTx(t.Context(), e, func(tx groupclaims.Tx) error {
 				return write(t.Context(), tx)
 			})
 		}
@@ -328,7 +333,11 @@ func lastingWrites() []lastingWrite {
 		{name: "delete of a principal", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
 
-			return h.Store.DeletePrincipal(t.Context(), keeperID, storetest.ServerChange(lastingNow(), "principal:"+keeperID))
+			return h.Store.DeletePrincipal(
+				t.Context(),
+				keeperID,
+				storetest.ServerChange(caseTime(), "principal:"+keeperID),
+			)
 		}},
 		{name: "revoke of a grant", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
@@ -339,14 +348,14 @@ func lastingWrites() []lastingWrite {
 				t.Context(),
 				"grt-"+keeperID,
 				fence,
-				storetest.ServerChange(lastingNow(), "grant:grt-"+keeperID),
+				storetest.ServerChange(caseTime(), "grant:grt-"+keeperID),
 				nil,
 			)
 		}},
 		{name: "delete of a group", viaGroup: true, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
 
-			return h.Store.DeleteGroup(t.Context(), group, storetest.ServerChange(lastingNow(), "group:"+group))
+			return h.Store.DeleteGroup(t.Context(), group, storetest.ServerChange(caseTime(), "group:"+group))
 		}},
 		{name: "end of a membership", viaGroup: true, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
@@ -355,19 +364,19 @@ func lastingWrites() []lastingWrite {
 				t.Context(),
 				group,
 				keeperID,
-				storetest.ServerChange(lastingNow(), principal.MemberRef(group, keeperID)),
+				storetest.ServerChange(caseTime(), principal.MemberRef(group, keeperID)),
 			)
 		}},
 		{name: "end of a membership by a group claim", viaGroup: true, run: claim(
 			func(ctx context.Context, tx groupclaims.Tx) error {
-				_, err := tx.EndMember(ctx, group, keeperID, lastingNow())
+				_, err := tx.EndMember(ctx, group, keeperID, caseTime())
 
 				return err
 			},
 		)},
 		{name: "suspension of a membership by a group claim", viaGroup: true, run: claim(
 			func(ctx context.Context, tx groupclaims.Tx) error {
-				_, err := tx.SuspendMember(ctx, group, keeperID, lastingNow())
+				_, err := tx.SuspendMember(ctx, group, keeperID, caseTime())
 
 				return err
 			},
@@ -399,13 +408,13 @@ func lastingBreakGlassWrites() []lastingWrite {
 		) error {
 			t.Helper()
 
-			n, err := principal.BreakGlassDisableNotice(keeperID, actor, actor, lastingNow())
+			n, err := principal.BreakGlassDisableNotice(keeperID, actor, actor, caseTime())
 			if err != nil {
 				t.Fatalf("notice of the disable: %v", err)
 			}
 
 			return notices(t, h).DisableBreakGlassWithNotice(
-				t.Context(), keeperID, storetest.ServerChange(lastingNow(), "principal:"+keeperID), n,
+				t.Context(), keeperID, storetest.ServerChange(caseTime(), "principal:"+keeperID), n,
 			)
 		}},
 		{name: "delete of a break-glass account", viaGroup: false, run: func(
@@ -413,13 +422,13 @@ func lastingBreakGlassWrites() []lastingWrite {
 		) error {
 			t.Helper()
 
-			n, err := principal.BreakGlassDeleteNotice(keeperID, actor, actor, lastingNow())
+			n, err := principal.BreakGlassDeleteNotice(keeperID, actor, actor, caseTime())
 			if err != nil {
 				t.Fatalf("notice of the delete: %v", err)
 			}
 
 			return notices(t, h).DeleteBreakGlassWithNotice(
-				t.Context(), keeperID, storetest.ServerChange(lastingNow(), "principal:"+keeperID), n,
+				t.Context(), keeperID, storetest.ServerChange(caseTime(), "principal:"+keeperID), n,
 			)
 		}},
 	}
@@ -462,11 +471,11 @@ func RunLastingAdministratorWrites(t *testing.T, newHarness func(t *testing.T) L
 			seedOther("corp:zoe", false)(t, h)
 
 			if w.viaGroup {
-				h.Exec(t, `INSERT INTO principal_groups (id, name, name_key, created_at_ms, updated_at_ms)
+				h.ExecForTest(t, `INSERT INTO principal_groups (id, name, name_key, created_at_ms, updated_at_ms)
 					VALUES ('grp-keepers', 'keepers', 'keepers', 1, 1)`)
-				h.Exec(t, `INSERT INTO group_members (group_id, principal_id, added_at_ms)
+				h.ExecForTest(t, `INSERT INTO group_members (group_id, principal_id, added_at_ms)
 					VALUES ('grp-keepers', 'prn-keeper', 1)`)
-				h.Exec(
+				h.ExecForTest(
 					t,
 					`UPDATE grants SET subject = 'group:grp-keepers', subject_kind = 'group', subject_id = 'grp-keepers'
 					WHERE subject_id = 'prn-keeper'`,
@@ -501,7 +510,7 @@ func wantLastingWrite(t *testing.T, h LastingAdministratorHarness, w lastingWrit
 func disableAdministrator(t *testing.T, h LastingAdministratorHarness, id string) error {
 	t.Helper()
 
-	return h.Store.DisablePrincipal(t.Context(), id, storetest.ServerChange(lastingNow(), "principal:"+id))
+	return h.Store.DisablePrincipal(t.Context(), id, storetest.ServerChange(caseTime(), "principal:"+id))
 }
 
 // seeds runs each seed in order.
@@ -521,7 +530,7 @@ func seedKeeper(t *testing.T, h LastingAdministratorHarness) {
 	t.Helper()
 
 	seedAdministrator(t, h, keeperID, "local:keeper", false)
-	h.Exec(t, `INSERT INTO local_users (id, principal_id, user_name, password_hash, created_by, created_at_ms)
+	h.ExecForTest(t, `INSERT INTO local_users (id, principal_id, user_name, password_hash, created_by, created_at_ms)
 		VALUES ('lus-keeper', 'prn-keeper', 'keeper', '', 'admin', 1)`)
 	addPasskey(t, h, keeperID)
 }
@@ -577,7 +586,7 @@ func seedOther(subject string, breakGlass bool) func(*testing.T, LastingAdminist
 func seedExec(statement string) func(*testing.T, LastingAdministratorHarness) {
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
-		h.Exec(t, statement)
+		h.ExecForTest(t, statement)
 	}
 }
 
@@ -586,23 +595,31 @@ func seedAdministrator(t *testing.T, h LastingAdministratorHarness, id, subject 
 	t.Helper()
 
 	p := principal.Principal{
-		CreatedAt: lastingNow(), UpdatedAt: lastingNow(), DisabledAt: time.Time{}, ID: id, Subject: subject, DisplayName: id,
-		Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
-		BreakGlass: breakGlass,
+		CreatedAt:   caseTime(),
+		UpdatedAt:   caseTime(),
+		DisabledAt:  time.Time{},
+		ID:          id,
+		Subject:     subject,
+		DisplayName: id,
+		Kind:        principal.KindPerson,
+		Source:      principal.SourceLocal,
+		Namespace:   "",
+		GroupCount:  0,
+		BreakGlass:  breakGlass,
 	}
 
-	if err := h.Store.CreatePrincipal(t.Context(), p, storetest.ServerChange(lastingNow(), "principal:"+id)); err != nil {
+	if err := h.Store.CreatePrincipal(t.Context(), p, storetest.ServerChange(caseTime(), "principal:"+id)); err != nil {
 		t.Fatalf("create the person %q: %v", id, err)
 	}
 
 	grant := access.Grant{
-		ExpiresAt: nil, CreatedAt: lastingNow(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
+		ExpiresAt: nil, CreatedAt: caseTime(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	}
 	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
 
-	err := h.Store.CreateGrant(t.Context(), grant, fence, storetest.ServerChange(lastingNow(), "grant:grt-"+id), nil)
+	err := h.Store.CreateGrant(t.Context(), grant, fence, storetest.ServerChange(caseTime(), "grant:grt-"+id), nil)
 	if err != nil {
 		t.Fatalf("give %q the role: %v", id, err)
 	}
@@ -620,7 +637,7 @@ func seedGroupRole(t *testing.T, h LastingAdministratorHarness) {
 		`UPDATE grants SET subject = 'group:grp-admins', subject_kind = 'group', subject_id = 'grp-admins'
 			WHERE subject_id = 'prn-other'`,
 	} {
-		h.Exec(t, statement)
+		h.ExecForTest(t, statement)
 	}
 }
 
@@ -635,12 +652,12 @@ func addPasskey(t *testing.T, h LastingAdministratorHarness, id string) {
 	t.Helper()
 
 	key := mfa.Passkey{
-		CreatedAt: lastingNow(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-" + id, PersonID: id,
-		Name: "key", CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(), Transports: nil,
+		CreatedAt: caseTime(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-" + id, PersonID: id,
+		Name: "laptop", CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(), Transports: nil,
 		AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := h.Store.AddPasskey(t.Context(), key, storetest.ServerChange(lastingNow(), "passkey:pky-"+id)); err != nil {
+	if err := h.Store.AddPasskey(t.Context(), key, storetest.ServerChange(caseTime(), "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add the passkey: %v", err)
 	}
 }
@@ -666,8 +683,8 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 		const id = "corp"
 
 		p := session.ProviderConfig{
-			CreatedAt:    lastingNow(),
-			UpdatedAt:    lastingNow(),
+			CreatedAt:    caseTime(),
+			UpdatedAt:    caseTime(),
 			ID:           id,
 			Mode:         session.ModeOIDC,
 			Issuer:       "https://" + id + ".idp.example",
@@ -684,7 +701,11 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 			Enabled:    enabled,
 		}
 
-		err := h.Providers.CreateProviderConfig(t.Context(), p, storetest.ServerChange(lastingNow(), "sign-in-provider:"+id))
+		err := h.Providers.CreateProviderConfig(
+			t.Context(),
+			p,
+			storetest.ServerChange(caseTime(), "sign-in-provider:"+id),
+		)
 		if err != nil {
 			t.Fatalf("create the provider %q: %v", id, err)
 		}
