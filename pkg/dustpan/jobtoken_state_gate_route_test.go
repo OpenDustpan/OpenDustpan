@@ -891,6 +891,12 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 				return
 			}
 
+			if refusedByOwnWork(tc.name) {
+				checkOwnWorkAnswer(t, status, body)
+
+				return
+			}
+
 			checkGateAnswer(t, status, body, tc.planOnly)
 		})
 	}
