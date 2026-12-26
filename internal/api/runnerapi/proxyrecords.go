@@ -162,7 +162,9 @@ func (h *Handler) recordsPhase(r *http.Request, c *call) (sessionPhase, bool, er
 
 	if late == nil {
 		sp, err := h.phaseOf(r, &c.session)
-		if err == nil || !errors.Is(err, runner.ErrClaimLost) {
+		// The refusal of a job that a restore ended is a lost claim too. It names
+		// the restore, so it stays.
+		if err == nil || !errors.Is(err, runner.ErrClaimLost) || lateResult(err) {
 			return sp, false, err
 		}
 
@@ -191,6 +193,14 @@ func (h *Handler) latePhaseOf(r *http.Request, late *runner.LateSession) (sessio
 	}
 
 	sess, ctx := &late.Session, r.Context()
+
+	// Defense in depth: the store takes no late record for a job that a restore
+	// ended or removed too. This check stays so that such a session writes nothing
+	// and so that the refusal names the restore. It does not rely on the end of
+	// the proxy log.
+	if err := h.afterRestore(ctx, late.Job); err != nil {
+		return none, err
+	}
 
 	rn, err := h.members.Runner(ctx, sess.Runner)
 	if err != nil {
