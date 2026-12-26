@@ -1813,6 +1813,7 @@ func newProfileAPIs(
 		sessions:    cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
 		retention: cfg.softDeleteRetention, fresh: freshPolicyOf(cfg), notifier: profileOutbox,
+		units: jobUnits{facts: newInventoryFacts(cfg)},
 	})
 	if err != nil {
 		return profileAPIs{}, err

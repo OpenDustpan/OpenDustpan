@@ -203,6 +203,7 @@ func profileErrorTable() []profileErrorRow {
 			status:   http.StatusConflict,
 			code:     errcode.ProfileDeletionProtected,
 		},
+		{sentinel: profile.ErrUnknownObject, status: http.StatusNotFound, code: errcode.ProfileObjectNotFound},
 		{sentinel: profile.ErrNotFound, status: http.StatusNotFound, code: errcode.ProfileNotFound},
 		{
 			sentinel: profile.ErrSchemaVersion,

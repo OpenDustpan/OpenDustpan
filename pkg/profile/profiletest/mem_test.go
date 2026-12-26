@@ -74,8 +74,8 @@ type mem struct {
 	records    idempotency.Store
 	sessions   map[namespace.Name]map[string]*profile.Session
 	keys       map[secret.Scope]secret.WrappedKey
-	// units holds the namespace of each live stack and workspace by its ID.
-	units map[string]namespace.Name
+	// units holds each live stack and workspace by its ID.
+	units map[string]identity.Object
 	// lastUnit is the number of the newest unit.
 	lastUnit int
 }
@@ -90,7 +90,7 @@ func newMem() *mem {
 		records:    idempotencytest.NewMemory(),
 		sessions:   map[namespace.Name]map[string]*profile.Session{},
 		keys:       map[secret.Scope]secret.WrappedKey{},
-		units:      map[string]namespace.Name{},
+		units:      map[string]identity.Object{},
 		lastUnit:   0,
 	}
 }
@@ -656,7 +656,7 @@ func (m *mem) checkUnits(ns namespace.Name, units []profile.UnitRead) error {
 	}
 
 	for i := range units {
-		if owner, ok := m.units[units[i].Unit.UnitID()]; ok && owner != ns {
+		if unit, ok := m.units[units[i].Unit.UnitID()]; ok && unit.Namespace() != ns {
 			return profile.ErrInvalid
 		}
 	}
@@ -677,7 +677,7 @@ func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
 
 	m.lastUnit++
 	obj = obj.WithUnitID(fmt.Sprintf("unt-%d", m.lastUnit))
-	m.units[obj.UnitID()] = namespace.Name(ns)
+	m.units[obj.UnitID()] = obj
 
 	return obj
 }
