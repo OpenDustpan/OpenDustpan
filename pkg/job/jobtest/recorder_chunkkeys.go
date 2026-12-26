@@ -48,8 +48,17 @@ func reserveFirstChunk(t *testing.T, h RecorderHarness, a *job.Assignment) strin
 	}
 
 	plan, err := h.Records.ReserveLogChunk(
-		t.Context(), a.Claim, stepPrepare,
-		job.ChunkReserve{Seq: 0, SHA256: hashOf(content), Size: int64(len(content)), Caps: nil}, nl,
+		t.Context(),
+		a.Claim,
+		stepPrepare,
+		job.ChunkReserve{
+			Seq:    0,
+			SHA256: hashOf(content),
+			Size:   int64(len(content)),
+			Caps:   nil,
+			Newest: time.Time{},
+		},
+		nl,
 	)
 	if err != nil {
 		t.Fatalf("ReserveLogChunk(0) = %v", err)
@@ -94,7 +103,7 @@ func confirmStarted(t *testing.T, h RecorderHarness, a *job.Assignment, c chunkA
 	return h.Records.ConfirmLogChunk(t.Context(), a.Claim, job.ChunkConfirm{
 		Step: stepPrepare, Version: c.at.version, Seq: c.at.seq, Stored: blob.Digest{Size: 1, MD5: [16]byte{1}},
 		BlobKey: c.key, AttemptStartedAt: c.started,
-		Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
+		Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Newest: time.Time{},
 	})
 }
 

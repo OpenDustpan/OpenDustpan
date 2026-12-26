@@ -290,6 +290,7 @@ func stepRecordOf(j *Job, c PhaseClaim, name string) (*StepRecord, bool) {
 func (r *DurableRecorder) AppendLog(ctx context.Context, c PhaseClaim, step string, seq int, chunk io.Reader) error {
 	return r.storeLogChunk(ctx, c, &chunkAppend{
 		step: step, seq: seq, chunk: chunk, caps: nil, counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
+		newest: time.Time{},
 	})
 }
 
@@ -298,7 +299,7 @@ func (r *DurableRecorder) AppendLog(ctx context.Context, c PhaseClaim, step stri
 func (r *DurableRecorder) AppendLogCapped(ctx context.Context, c PhaseClaim, chunk CappedChunk) error {
 	return r.storeLogChunk(ctx, c, &chunkAppend{
 		step: chunk.Step, seq: chunk.Seq, chunk: chunk.Body, caps: &chunk.Caps,
-		counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
+		counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, newest: time.Time{},
 	})
 }
 
@@ -480,6 +481,7 @@ type chunkWrite struct {
 	seq     int
 	data    []byte
 	counts  proxyrecord.RecordCounts
+	newest  time.Time
 }
 
 // chunkAppend is one chunk that AppendLog or AppendLogCapped stores, with the
@@ -489,8 +491,10 @@ type chunkAppend struct {
 	seq   int
 	chunk io.Reader
 	caps  *LogCaps
-	// counts are the requests of a chunk of a proxy log.
+	// counts are the requests of a chunk of a proxy log, and newest is the latest
+	// start of one.
 	counts proxyrecord.RecordCounts
+	newest time.Time
 }
 
 // requireApplyClaim denies an apply write of the recorder without an accepted
@@ -557,11 +561,23 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		return err
 	}
 
-	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
-		return gateErr
+	key := writeKey(j, &c, step)
+
+	// The end of the phase ended the apply claim too. Late records of the job proxy
+	// apply nothing, and the store checks who writes them and when.
+	if key.LateAt.IsZero() {
+		if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
+			return gateErr
+		}
 	}
 
-	newLog, err := r.newLogVersion(ctx, j, c, step, seq)
+	// The store makes the same check on its own clock. The check here comes before
+	// the key blob, so a late batch that the store would refuse writes no blob.
+	if lateErr := CheckLateRecords(j, key, a.newest); lateErr != nil {
+		return lateErr
+	}
+
+	newLog, err := r.newLogVersion(ctx, j, c.Fence.Namespace, key, seq)
 	if err != nil {
 		return err
 	}
@@ -570,7 +586,7 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		ctx,
 		c,
 		step,
-		ChunkReserve{Seq: seq, SHA256: sum, Size: int64(len(data)), Caps: a.caps},
+		ChunkReserve{Seq: seq, SHA256: sum, Size: int64(len(data)), Caps: a.caps, Newest: a.newest},
 		newLog,
 	)
 	if err != nil {
@@ -589,7 +605,7 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 	}
 
 	return r.writeChunk(ctx, c, j, &chunkWrite{
-		step: step, version: plan.Version, seq: seq, data: data, counts: a.counts,
+		step: step, version: plan.Version, seq: seq, data: data, counts: a.counts, newest: a.newest,
 	})
 }
 
@@ -616,7 +632,7 @@ func (r *DurableRecorder) writeChunk(ctx context.Context, c PhaseClaim, j *Job, 
 
 	won, err := r.store.ConfirmLogChunk(ctx, c, ChunkConfirm{
 		Step: w.step, Version: w.version, Seq: w.seq, Stored: stored, BlobKey: ref.BlobKey,
-		AttemptStartedAt: started, Counts: w.counts,
+		AttemptStartedAt: started, Counts: w.counts, Newest: w.newest,
 	})
 	if err != nil {
 		// An error that does not prove a rollback, such as a failed COMMIT,
@@ -863,22 +879,22 @@ func (r *DurableRecorder) jobOf(ctx context.Context, c PhaseClaim) (Job, error) 
 // It returns nil, and writes no blob, when the step has a log or the chunk is
 // not chunk 0: the store then decides.
 func (r *DurableRecorder) newLogVersion(
-	ctx context.Context, j *Job, c PhaseClaim, step string, seq int,
+	ctx context.Context, j *Job, name namespace.Name, k StepKey, seq int,
 ) (*NewLog, error) {
-	if seq != 0 || !openWithNoLog(j, StepKey{Phase: c.Phase, Token: c.Claim.Token, Name: step}) {
+	if seq != 0 || !openWithNoLog(j, k) {
 		return nil, nil //nolint:nilnil // The store decides a chunk that is not a first chunk.
 	}
 
 	version := ident.NewID(LogVersionIDPrefix)
 
-	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: step, Plan: nil, Log: nil, ChunkKeys: nil}
+	art := ArtifactRecord{Job: j.ID, Unit: j.Spec.Unit, Step: k.Name, Plan: nil, Log: nil, ChunkKeys: nil}
 
 	ref, err := itemRef(&art, secret.ItemKindJobLog, version)
 	if err != nil {
 		return nil, err
 	}
 
-	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
+	ns, err := r.namespaceOf(ctx, name)
 	if err != nil {
 		return nil, err
 	}

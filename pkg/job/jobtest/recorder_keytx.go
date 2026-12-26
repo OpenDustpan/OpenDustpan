@@ -195,7 +195,7 @@ func testKeyCommitsWithLog(t *testing.T, h RecorderHarness) {
 	mustBegin(t, h, a, stepPrepare)
 
 	nl := newLogFor(t, h, a)
-	reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil}
+	reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}
 
 	plan, err := h.Records.ReserveLogChunk(t.Context(), a.Claim, stepPrepare, reserve, nl)
 	if err != nil || plan.Version != nl.Log.ID {
@@ -222,7 +222,7 @@ func testLateLogKey(t *testing.T, h RecorderHarness) {
 
 	nl := newLogFor(t, h, a)
 	nl.Key = lateKey(t, nl.Key.Ref())
-	reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil}
+	reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}
 
 	_, err := h.Records.ReserveLogChunk(t.Context(), a.Claim, stepPrepare, reserve, nl)
 	if !errors.Is(err, secret.ErrItemKeyAttemptExpired) {
@@ -274,7 +274,7 @@ func testLogKeyRefusals(t *testing.T, h RecorderHarness) {
 	mustBegin(t, h, a, stepPrepare)
 
 	j := jobOf(t, h.Harness, a.Claim.Job)
-	reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil}
+	reserve := job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}
 
 	for name, key := range hostileKeys(t, &j, secret.ItemKindJobLog, secret.ItemKindPlan, job.LogVersionIDPrefix+"keytx") {
 		nl := newLogFor(t, h, a)
