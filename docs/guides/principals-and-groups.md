@@ -296,15 +296,18 @@ A group has `id` (with the prefix `grp-`), `name`, `description`, `source`,
 `createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider`,
 `protected`, `protectedBy` and `identityProviderTrust`.
 
-`protected` is `true` when the group holds a sensitive action on the
-installation or on a principal of the installation through its own grants. A
-sensitive action manages the installation or its access: each operator
-action, each administration action and each delegation action, except the
-read-only server actions: each `server:read-*` action. An action that gives
-access inside namespaces also makes the group protected when the group holds
-it on the installation, because it then covers every namespace. The
-[table below](#actions-that-give-access-in-every-namespace) lists these
-actions. A grant inside one
+`protected` is `true` when the group holds one of these actions on the
+installation or on a principal of the installation through its own grants:
+
+- A sensitive action. It manages the installation or its access: each operator
+  action, each administration action and each delegation action, except the
+  read-only server actions: each `server:read-*` action.
+- A data action that the roles `viewer` and `auditor` do not hold. A data role
+  on the installation can act on each namespace, so a group with `writer` there
+  can write each state. The group stays protected when the setting
+  `access.installationGrantsReachNamespaces` is off.
+
+A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
 group protected. A disabled principal of the installation counts: the group
 holds a grant on a principal of the installation, and the server can enable
@@ -318,7 +321,7 @@ can see why the group is protected:
 | Field | Value |
 | --- | --- |
 | `grantID` | The ID of the grant. Revoke it with `DELETE /api/server/grants/{id}`. |
-| `action` | The action that the grant gives and that makes the group protected. |
+| `action` | The action that the grant gives. When the grant gives a sensitive action and a data action, it is the sensitive one. |
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
 
@@ -380,11 +383,29 @@ Each `server:read-*` action is not in the table:
 `server:read-git-host` and `server:read-first-administrator`. A read-only action cannot raise a privilege, so a
 group that holds one is not protected.
 
+These built-in data roles protect a group when the grant is on the installation:
+
+| Role on the installation | Protected | Why |
+| --- | --- | --- |
+| `viewer`, `auditor` | No | They read, and they keep their own saved views. |
+| `secret-viewer` | Yes | It reads the secret values of each namespace. |
+| `planner` | Yes | It starts plans, and a plan can use the credentials of a unit. |
+| `writer`, `maintainer`, `admin` | Yes | They write the state of each namespace. |
+
+The same role on one namespace does not protect the group. A custom role
+protects the group when it holds a data action that is not in the next list.
+
+These data actions on the installation do not protect a group:
+`blueprint:read`, `changeorder:read`, `collection:read`,
+`collection:read-access`, `job:read`, `namespace:read`,
+`namespace:read-access`, `namespace:read-audit`, `namespace:read-gates`,
+`namespace:read-runners`, `profile:read`, `unit:read`, `unit:read-access`,
+`unit:read-outputs`, `view:create`, `view:delete` and `view:read`.
+
 <a id="actions-that-give-access-in-every-namespace"></a>
-These actions make a group protected only when the group holds them on the
-installation. An example is the role `namespace-admin` with a grant on the
-installation. A grant of the same role on one namespace does not make the
-group protected.
+Some of the data actions that protect a group also give access to other people
+or workloads. A principal of the kind agent can never hold a role with one of
+these actions, also not on one namespace.
 
 | Action | What it gives in every namespace |
 | --- | --- |
@@ -394,6 +415,43 @@ group protected.
 | `namespace:manage-principals` | Creates service principals of a namespace. |
 | `namespace:manage-principal-tokens` | Makes the tokens of the service principals of a namespace. |
 | `namespace:manage-trust-rules` | Writes the trust rules that let a workload act as a service principal. |
+
+#### A group that the identity provider fills becomes protected
+
+A new grant, or an upgrade of the server, can make a group protected that the
+identity provider already fills. The members stay in the group. From then on:
+
+- The server refuses each new add by the identity provider, and writes
+  `group-claim:refuse-member`. It also writes this entry at each sign-in of a
+  person who is already a member. That person stays a member.
+- When the claims of a member no longer name the group, the server suspends the
+  membership. It does not end it.
+- A person who makes or rotates a service token, or makes or changes a trust
+  rule, for a member needs a reach that covers the group. See
+  [Service tokens for group members](#service-tokens-for-group-members).
+
+Read `protectedBy` of the group to see the grant that is the cause. Then do one
+of these:
+
+- To let the identity provider fill the group again, set its trust with
+  `PUT /api/server/groups/{id}/trust`. Your reach must cover the reach of the
+  group. See
+  [Trust the identity provider for a group](group-trust-identity-provider.md).
+- To make the group not protected, revoke the grant. Give the role on each
+  namespace that the group needs.
+- To keep the group protected, add its members through
+  `POST /api/server/groups/{id}/members`.
+
+None of these restores a suspended membership. The member list shows a
+suspended member like each other member. Find the suspended members in the audit
+log: the action is `group-claim:suspend-member`. To give the rights back to such
+a person:
+
+1. Delete the membership with
+   `DELETE /api/server/groups/{id}/members/{principal}`.
+2. Add the person with `POST /api/server/groups/{id}/members`.
+
+You then manage this membership. A later claim does not end it.
 
 The server shows the `protected` flag on the group list and the group read.
 The membership function of the server refuses an add by the identity provider
@@ -563,8 +621,8 @@ server checks it as a token. This rule also applies if you hold
 `principal:manage-tokens` on that principal. The server checks active
 memberships again when it stores the token or the rule.
 
-For example, a service principal gets `installation-operator` from a
-protected group. A token manager cannot use the grants of that principal
+For example, a service principal gets `installation-operator` or `writer` on
+the installation from a protected group. A token manager cannot use the grants of that principal
 to pass the check. If the manager belongs to the same group, the group
 gives the manager those actions directly.
 
