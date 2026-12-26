@@ -1,12 +1,16 @@
 package jobtest_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/jobexpiry/jobexpirytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -21,6 +25,16 @@ func TestMemRedactionStore(t *testing.T) {
 	t.Parallel()
 
 	jobtest.RunRedactionStore(t, func(*testing.T) jobtest.RedactionStoreFixture {
+		return newMemRedactionStore()
+	})
+}
+
+// TestMemExpiryStore runs the conformance suite of jobexpiry.Store against the
+// reference adapter in memory.
+func TestMemExpiryStore(t *testing.T) {
+	t.Parallel()
+
+	jobexpirytest.Run(t, func(*testing.T) jobexpirytest.Fixture {
 		return newMemRedactionStore()
 	})
 }
@@ -422,6 +436,45 @@ func (m *memRedactionStore) CommitLogVersion(_ context.Context, c job.LogVersion
 	return next, nil
 }
 
+// ListExpired implements jobexpiry.Store.
+func (m *memRedactionStore) ListExpired(_ context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
+	if (q.Kind != secret.ItemKindPlan && q.Kind != secret.ItemKindJobLog) || q.Now.IsZero() ||
+		q.Limit < 1 || q.Limit > 1000 {
+		return nil, job.ErrInvalid
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var out []jobexpiry.Item
+
+	m.eachItemLocked(q.Kind, func(ns namespace.Name, id string, expires time.Time) {
+		item := jobexpiry.Item{ID: id, ExpiresMs: expires.UnixMilli()}
+		if ns == q.Namespace && !expires.After(q.Now) && compareExpired(item, q.After) > 0 {
+			out = append(out, item)
+		}
+	})
+
+	slices.SortFunc(out, compareExpired)
+
+	return out[:min(len(out), q.Limit)], nil
+}
+
+// EndJob implements jobexpirytest.Fixture.
+func (m *memRedactionStore) EndJob(_ *testing.T, id job.ID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	j := m.jobs[id]
+	j.State = job.StateFailed
+	m.jobs[id] = j
+}
+
+// compareExpired is the order of jobexpiry.Store.ListExpired.
+func compareExpired(a, b jobexpiry.Item) int {
+	return cmp.Or(cmp.Compare(a.ExpiresMs, b.ExpiresMs), cmp.Compare(a.ID, b.ID))
+}
+
 // RedactItem implements job.RedactionStore for a log version and for a plan. It
 // follows the rules of history.Redactor.Redact.
 func (m *memRedactionStore) RedactItem(
@@ -447,7 +500,7 @@ func (m *memRedactionStore) RedactItem(
 		return stored, history.ErrRedacted
 	}
 
-	if err := job.CheckLogRedaction(hit.ref, hit.current, r.Cause); err != nil {
+	if err := job.CheckLogRedaction(hit.ref, hit.state, hit.current, r.Cause); err != nil {
 		return history.Redaction{}, err
 	}
 
@@ -555,6 +608,7 @@ func (m *memRedactionStore) shredLocked(item history.ItemRef, at time.Time) erro
 // current version of its step.
 type versionHit struct {
 	ref     *job.LogRef
+	state   job.State
 	current bool
 }
 
@@ -570,13 +624,15 @@ func (m *memRedactionStore) versionLocked(ns namespace.Name, id string) (version
 		for i := range j.Phases {
 			for k := range j.Phases[i].Steps {
 				if hit, ok := stepVersion(&j.Phases[i].Steps[k], id); ok {
+					hit.state = j.State
+
 					return hit, true
 				}
 			}
 		}
 	}
 
-	return versionHit{ref: nil, current: false}, false
+	return versionHit{ref: nil, state: "", current: false}, false
 }
 
 // versionAnyLocked returns the log version with the ID id of any job of any
@@ -589,21 +645,77 @@ func (m *memRedactionStore) versionAnyLocked(id string) (versionHit, bool) {
 		}
 	}
 
-	return versionHit{ref: nil, current: false}, false
+	return versionHit{ref: nil, state: "", current: false}, false
 }
 
 // stepVersion returns the version with the ID id of the step s, and false when
 // s holds no such version.
 func stepVersion(s *job.StepRecord, id string) (versionHit, bool) {
 	if s.Log != nil && s.Log.ID == id {
-		return versionHit{ref: s.Log, current: true}, true
+		return versionHit{ref: s.Log, state: "", current: true}, true
 	}
 
 	for e := range s.Earlier {
 		if s.Earlier[e].ID == id {
-			return versionHit{ref: &s.Earlier[e], current: false}, true
+			return versionHit{ref: &s.Earlier[e], state: "", current: false}, true
 		}
 	}
 
-	return versionHit{ref: nil, current: false}, false
+	return versionHit{ref: nil, state: "", current: false}, false
+}
+
+// eachItemLocked calls fn with each plan of an ended job, or with each log version
+// that a job names, that has no redaction. The caller holds the lock.
+func (m *memRedactionStore) eachItemLocked(
+	kind secret.ItemKind, fn func(ns namespace.Name, id string, expires time.Time),
+) {
+	if kind == secret.ItemKindJobLog {
+		m.eachLogLocked(fn)
+
+		return
+	}
+
+	for id := range m.planRows {
+		row := m.planRows[id]
+		if m.jobs[row.job].State.Terminal() && row.plan.RedactedAt.IsZero() {
+			fn(m.jobNS[row.job], id, row.plan.ExpiresAt)
+		}
+	}
+}
+
+// eachLogLocked calls fn with each log version that a job names and that has no
+// redaction. The caller holds the lock.
+func (m *memRedactionStore) eachLogLocked(fn func(ns namespace.Name, id string, expires time.Time)) {
+	for id := range m.jobs {
+		j := m.jobs[id]
+
+		for _, v := range versionsOf(&j) {
+			_, err := m.redactionOfLocked(job.LogItem(
+				history.Unit{Namespace: m.jobNS[id], Tool: "opentofu", ID: "unt-store"}, v.ID,
+			))
+			if err != nil {
+				fn(m.jobNS[id], v.ID, v.ExpiresAt)
+			}
+		}
+	}
+}
+
+// versionsOf returns the log versions that j names.
+func versionsOf(j *job.Job) []*job.LogRef {
+	var out []*job.LogRef
+
+	for i := range j.Phases {
+		for k := range j.Phases[i].Steps {
+			s := &j.Phases[i].Steps[k]
+			if s.Log != nil {
+				out = append(out, s.Log)
+			}
+
+			for e := range s.Earlier {
+				out = append(out, &s.Earlier[e])
+			}
+		}
+	}
+
+	return out
 }

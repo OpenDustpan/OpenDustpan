@@ -363,3 +363,32 @@ The server answers in this order:
    and redact the newer version in `log`.
 5. A server with no store for job logs answers 422 with the code
    `job.unsupported`. It writes nothing.
+
+## How long plans and logs stay
+
+Each stored plan and each log version records the end of its retention period
+when the server makes it. Two settings of the server give the period:
+
+| Setting | What it covers | Default |
+| --- | --- | --- |
+| `plan-retention` | Stored plans | `9600h` (400 days) |
+| `job-log-retention` | Log versions | `9600h` (400 days) |
+
+Read the effective value and its source with the
+[settings API](../reference/settings-api.md). A change applies to later plans and
+logs only.
+
+Each 10 minutes, the server looks for plans and log versions whose period ended,
+and redacts them. After that, the server refuses to show the content. The job, its
+phases and its approvals stay.
+
+- A plan stays until its job ends, also when its period ended before that.
+- One run redacts at most 1000 items. The next run redacts the rest.
+- Each redaction writes one audit entry with the action `unit:redact`, the subject
+  `housekeeping:history-retention` and the reason `retention period ended`.
+- A run that redacts or fails to redact an item writes one log line with the
+  counts `plans`, `logs`, `skipped` and `failed`.
+
+The redaction does not delete the encrypted bytes yet. The points in
+[What stays](#what-stays) apply. After a restore of an old backup, the server
+redacts the expired plans and logs again in its next runs.

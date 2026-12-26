@@ -605,7 +605,7 @@ func (m *memArtifacts) checkLocked(item history.ItemRef, c history.Cause) (*hist
 
 	if v, ok := m.logs[item]; ok && item.Kind == secret.ItemKindJobLog {
 		if v.mark == "" {
-			if err := job.CheckLogRedaction(&v.ref, v.current, c); err != nil {
+			if err := job.CheckLogRedaction(&v.ref, job.StateRunning, v.current, c); err != nil {
 				return nil, err
 			}
 		}
@@ -721,22 +721,34 @@ func TestRedactionRules(t *testing.T) {
 	logs := []struct {
 		name    string
 		v       job.LogRef
+		state   job.State
 		current bool
 		cause   history.Cause
 		want    error
 	}{
-		{"an older version on request", closed, false, history.CauseRequest, nil},
-		{"the current version on request", closed, true, history.CauseRequest, history.ErrLatest},
-		{"the current version at the end of retention", closed, true, history.CauseRetention, nil},
-		{"an open version on request", open, true, history.CauseRequest, history.ErrInProgress},
-		{"an open version at the end of retention", open, true, history.CauseRetention, history.ErrInProgress},
+		{"an older version on request", closed, job.StateSucceeded, false, history.CauseRequest, nil},
+		{"the current version on request", closed, job.StateSucceeded, true, history.CauseRequest, history.ErrLatest},
+		{"the current version at the end of retention", closed, job.StateRunning, true, history.CauseRetention, nil},
+		{"an open version on request", open, job.StateFailed, true, history.CauseRequest, history.ErrInProgress},
+		{
+			"an open version at the end of retention", open, job.StateRunning, true, history.CauseRetention,
+			history.ErrInProgress,
+		},
+		{
+			"an open version of an ended job at the end of retention",
+			open,
+			job.StateFailed,
+			true,
+			history.CauseRetention,
+			nil,
+		},
 	}
 
 	for _, tt := range logs {
 		t.Run("log: "+tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := job.CheckLogRedaction(&tt.v, tt.current, tt.cause); !errors.Is(err, tt.want) ||
+			if err := job.CheckLogRedaction(&tt.v, tt.state, tt.current, tt.cause); !errors.Is(err, tt.want) ||
 				(tt.want == nil && err != nil) {
 				t.Errorf("CheckLogRedaction() = %v, want %v", err, tt.want)
 			}

@@ -435,7 +435,7 @@ func (a *ArtifactStores) checkLogItem(ctx context.Context, r *history.Redaction)
 		return nil
 	}
 
-	return CheckLogRedaction(v, isCurrentLog(&j, r.Item.Item), r.Cause)
+	return CheckLogRedaction(v, j.State, isCurrentLog(&j, r.Item.Item), r.Cause)
 }
 
 // checkPlanItem applies CheckPlanRedaction to the plan that r names.

@@ -255,6 +255,7 @@ func createLog(ctx context.Context, tx Tx, j *job.Job, lc *logCreate) error {
 		Step:      lc.step,
 		Token:     lc.pc.Claim.Token,
 		CreatedMs: now.UnixMilli(),
+		ExpiresMs: log.ExpiresAt.UnixMilli(),
 	}
 	if insertErr := tx.InsertLog(ctx, lc.pc.Fence.Namespace, row); insertErr != nil {
 		return insertErr
@@ -457,6 +458,8 @@ func (s *Store) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 
 		return tx.InsertPlan(ctx, pc.Fence.Namespace, PlanRow{
 			ID: p.ID, Job: j.ID, Body: string(body), CreatedMs: p.CreatedAt.UnixMilli(),
+			// A reserve has no content. PutPlan sets the end of the period.
+			ExpiresMs: 0,
 		})
 	})
 	if err != nil {
@@ -513,7 +516,10 @@ func (s *Store) PutPlan(ctx context.Context, pc job.PhaseClaim, p job.PlanRef) (
 			return fmt.Errorf("encode plan %s: %w", plan.ID, err)
 		}
 
-		row := PlanRow{ID: plan.ID, Job: j.ID, Body: string(body), CreatedMs: plan.CreatedAt.UnixMilli()}
+		row := PlanRow{
+			ID: plan.ID, Job: j.ID, Body: string(body), CreatedMs: plan.CreatedAt.UnixMilli(),
+			ExpiresMs: plan.ExpiresAt.UnixMilli(),
+		}
 		if updateErr := tx.UpdatePlan(ctx, pc.Fence.Namespace, row); updateErr != nil {
 			return updateErr
 		}

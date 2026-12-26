@@ -52,8 +52,12 @@ func stagedPlanCases() []struct{ name, body string } {
 func insertPlanRow(t *testing.T, s *Store, body string) {
 	t.Helper()
 
-	_, err := s.conn.ExecContext(t.Context(), `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
-VALUES ('pln-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', ?, 1)`, body)
+	_, err := s.conn.ExecContext(
+		t.Context(),
+		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+VALUES ('pln-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', ?, 1, 0)`,
+		body,
+	)
 	if err != nil {
 		t.Fatalf("insert plan row: %v", err)
 	}
@@ -122,10 +126,10 @@ func TestCheckStagedJobArtifactsRefusesAMissingNamespace(t *testing.T) {
 	t.Parallel()
 
 	rows := map[string]string{
-		"a plan": `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
-VALUES ('pln-1', 'ns-gone', 'job-1', '{}', 1)`,
-		"a log version": `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-VALUES ('jlv-1', 'ns-gone', 'job-1', 0, 'plan', 1, 1)`,
+		"a plan": `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+VALUES ('pln-1', 'ns-gone', 'job-1', '{}', 1, 0)`,
+		"a log version": `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+VALUES ('jlv-1', 'ns-gone', 'job-1', 0, 'plan', 1, 1, 0)`,
 		"a chunk": `INSERT INTO job_log_chunks (log_id, seq, namespace_id, sha256, size, confirmed)
 VALUES ('jlv-1', 0, 'ns-gone', 'x', 1, 0)`,
 	}
@@ -223,8 +227,12 @@ VALUES ('%s', %d, (SELECT id FROM namespaces WHERE name = '%s'), '%s', %d, 1, '%
 			s := openInternalTemplated(t)
 			seedItemKey(t, s)
 			createOtherNamespace(t, s)
-			execWithoutKeys(t, s, `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-VALUES ('jlv-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', 0, 'plan', 1, 1)`)
+			execWithoutKeys(
+				t,
+				s,
+				`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+VALUES ('jlv-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', 0, 'plan', 1, 1, 0)`,
+			)
 			execWithoutKeys(t, s, tc.insert)
 
 			err := checkStagedJobArtifacts(t.Context(), s.conn)

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobexpiry"
+	"opendustpan.org/opendustpan/internal/jobexpiry/jobexpirytest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -17,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // redactionStoreFixture is one PostgreSQL store seen as the fixture of the
@@ -47,6 +50,53 @@ func TestRedactionStoreConformance(t *testing.T) {
 	})
 }
 
+func TestExpiryStoreConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	jobexpirytest.Run(t, func(t *testing.T) jobexpirytest.Fixture {
+		t.Helper()
+
+		s := open(t, base)
+
+		return &redactionStoreFixture{Store: s, jobs: s.Jobs()}
+	})
+}
+
+// TestBackupKeepsTheRetentionPeriods proves that the export and the restore of a
+// backup carry the end of the retention period of plans and log versions.
+func TestBackupKeepsTheRetentionPeriods(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	s := open(t, base)
+
+	jobexpirytest.RunBackup(t, &redactionStoreFixture{Store: s, jobs: s.Jobs()}, func(t *testing.T) {
+		t.Helper()
+
+		files, sum, descs := storetest.PortableFiles(t, s)
+
+		_, err := s.StagePortable(
+			t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+		)
+		if err != nil {
+			t.Fatalf("stage the portable backup: %v", err)
+		}
+
+		if err = s.ApplyStaging(t.Context()); err != nil {
+			t.Fatalf("apply the staged backup: %v", err)
+		}
+	})
+}
+
 // ReserveLogVersion implements job.RedactionStore.
 func (f *redactionStoreFixture) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
 	return f.jobs.ReserveLogVersion(ctx, p)
@@ -55,6 +105,11 @@ func (f *redactionStoreFixture) ReserveLogVersion(ctx context.Context, p job.Log
 // CommitLogVersion implements job.RedactionStore.
 func (f *redactionStoreFixture) CommitLogVersion(ctx context.Context, c job.LogVersionCommit) (job.LogRef, error) {
 	return f.jobs.CommitLogVersion(ctx, c)
+}
+
+// ListExpired implements jobexpiry.Store.
+func (f *redactionStoreFixture) ListExpired(ctx context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
+	return f.jobs.ListExpired(ctx, q)
 }
 
 // RedactItem implements job.RedactionStore.
@@ -105,9 +160,9 @@ func (f *redactionStoreFixture) SeedJob(t *testing.T, ns namespace.Name, id job.
 
 	for i := range versions {
 		insertErr := f.ExecForTest(ctx,
-			`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
-			 SELECT $1, n.id, $2, 0, 'plan', 1, 0 FROM namespaces AS n WHERE n.name = $3`,
-			versions[i].ID, string(id), ns.String())
+			`INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+			 SELECT $1, n.id, $2, 0, 'plan', 1, 0, $3 FROM namespaces AS n WHERE n.name = $4`,
+			versions[i].ID, string(id), versions[i].ExpiresAt.UnixMilli(), ns.String())
 		if insertErr != nil {
 			t.Fatalf("insert log row of %s: %v", versions[i].ID, insertErr)
 		}
@@ -201,9 +256,9 @@ func (f *redactionStoreFixture) SeedPlan(
 	}
 
 	insertErr := f.ExecForTest(ctx,
-		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
-		 SELECT $1, n.id, $2, $3, $4 FROM namespaces AS n WHERE n.name = $5`,
-		plan.ID, string(id), string(raw), plan.CreatedAt.UnixMilli(), ns.String())
+		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+		 SELECT $1, n.id, $2, $3, $4, $5 FROM namespaces AS n WHERE n.name = $6`,
+		plan.ID, string(id), string(raw), plan.CreatedAt.UnixMilli(), plan.ExpiresAt.UnixMilli(), ns.String())
 	if insertErr != nil {
 		t.Fatalf("insert plan row of %s: %v", plan.ID, insertErr)
 	}
@@ -310,6 +365,16 @@ func (f *redactionStoreFixture) AuditEntries(ctx context.Context, ns namespace.N
 	slices.SortFunc(out, func(a, b audit.Entry) int { return int(a.Sequence - b.Sequence) })
 
 	return out, nil
+}
+
+// EndJob implements jobexpirytest.Fixture.
+func (f *redactionStoreFixture) EndJob(t *testing.T, id job.ID) {
+	t.Helper()
+
+	err := f.ExecForTest(t.Context(), `UPDATE jobs SET state = $1 WHERE id = $2`, string(job.StateFailed), string(id))
+	if err != nil {
+		t.Fatalf("end the job %s: %v", id, err)
+	}
 }
 
 // makeUnitLive makes the unit of the seeded jobs live in the inventory of the

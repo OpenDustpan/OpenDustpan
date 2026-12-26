@@ -6913,36 +6913,68 @@ WHERE redaction_targets.ref = sqlc.arg(ref) AND redaction_targets.state = 'done'
 
 -- name: InsertJobPlan :exec
 -- The caller checks the fence and the claim in the same transaction.
-INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
+INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
 VALUES (
     sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(job_id),
-    sqlc.arg(body), sqlc.arg(created_at_ms)
+    sqlc.arg(body), sqlc.arg(created_at_ms), sqlc.arg(expires_at_ms)
 );
 
 -- name: UpdateJobPlanBody :exec
 -- The caller checks the fence and the claim in the same transaction.
-UPDATE job_plans SET body = sqlc.arg(body)
+UPDATE job_plans SET body = sqlc.arg(body), expires_at_ms = sqlc.arg(expires_at_ms)
 WHERE job_plans.id = sqlc.arg(id) AND job_plans.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
 -- name: GetJobPlan :one
-SELECT p.id, p.job_id, p.body, p.created_at_ms
+SELECT p.id, p.job_id, p.body, p.created_at_ms, p.expires_at_ms
 FROM job_plans AS p
 JOIN namespaces AS n ON n.id = p.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND p.id = sqlc.arg(id);
 
 -- name: InsertJobLog :exec
 -- The caller checks the fence and the claim in the same transaction.
-INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms)
+INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
 VALUES (
     sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(job_id),
-    sqlc.arg(phase), sqlc.arg(step), sqlc.arg(token), sqlc.arg(created_at_ms)
+    sqlc.arg(phase), sqlc.arg(step), sqlc.arg(token), sqlc.arg(created_at_ms), sqlc.arg(expires_at_ms)
 );
 
+-- name: SetJobLogExpiry :execrows
+-- The caller checks the fence in the same transaction.
+UPDATE job_logs SET expires_at_ms = sqlc.arg(expires_at_ms)
+WHERE job_logs.id = sqlc.arg(id) AND job_logs.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
 -- name: GetJobLog :one
-SELECT l.id, l.job_id, l.phase, l.step, l.token, l.created_at_ms
+SELECT l.id, l.job_id, l.phase, l.step, l.token, l.created_at_ms, l.expires_at_ms
 FROM job_logs AS l
 JOIN namespaces AS n ON n.id = l.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND l.id = sqlc.arg(id);
+
+-- name: ListExpiredJobLogs :many
+-- The log versions of one namespace whose retention period ended, in the order
+-- of the end and then of the ID, after the place of the caller.
+SELECT l.id, l.expires_at_ms
+FROM job_logs AS l
+JOIN namespaces AS n ON n.id = l.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND l.expires_at_ms > 0 AND l.expires_at_ms <= sqlc.arg(now_ms)
+  AND (l.expires_at_ms > sqlc.arg(after_ms)
+      OR (l.expires_at_ms = sqlc.arg(after_ms) AND l.id > sqlc.arg(after_id)))
+ORDER BY l.expires_at_ms, l.id
+LIMIT sqlc.arg(row_limit);
+
+-- name: ListExpiredJobPlans :many
+-- The plans of one namespace whose retention period ended and whose job ended,
+-- in the order of the end of the period and then of the ID, after the place of
+-- the caller.
+SELECT p.id, p.expires_at_ms
+FROM job_plans AS p
+JOIN namespaces AS n ON n.id = p.namespace_id
+JOIN jobs AS j ON j.id = p.job_id AND j.namespace_id = p.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND p.expires_at_ms > 0 AND p.expires_at_ms <= sqlc.arg(now_ms)
+  AND (p.expires_at_ms > sqlc.arg(after_ms)
+      OR (p.expires_at_ms = sqlc.arg(after_ms) AND p.id > sqlc.arg(after_id)))
+  AND j.state IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+ORDER BY p.expires_at_ms, p.id
+LIMIT sqlc.arg(row_limit);
 
 -- name: InsertJobLogChunk :exec
 -- The write transaction of the namespace serializes the reserves of a chunk,
