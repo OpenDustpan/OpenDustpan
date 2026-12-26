@@ -10,7 +10,7 @@ Changes:
 
 Changed by:
 
-- ADR 474 extends decision 4: the held address set is a hold with a scope, and a refresh job of the server passes it.
+- ADR 474 extends decision 4: a runner job holds the whole unit until a later change builds the held address set.
 
 ## Context
 

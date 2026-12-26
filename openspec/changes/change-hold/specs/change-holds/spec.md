@@ -16,7 +16,7 @@ The server SHALL store a change hold on the unit ID in the transaction that reco
 
 ### Requirement: End of a change hold
 
-The server SHALL end a change hold only for a signed result of the phase before the end of its lease, for the release by a person, or, for a hold on an address set, for a refresh job of the unit that succeeded.
+The server SHALL end a change hold only for a signed result of the phase before the end of its lease or for the release by a person.
 
 #### Scenario: Success in time
 
@@ -51,26 +51,16 @@ The server SHALL end a change hold only for a signed result of the phase before 
 #### Scenario: Apply with a claim only
 
 - **WHEN** the apply held only an apply claim, and the claim ended
-- **THEN** the hold stays open on the address set of the claim, stops each new claim that overlaps it and names the ended claim, and lets a claim go on that shares no address with it
+- **THEN** the hold stays open and stops the next claim
 
-#### Scenario: Incomplete address set
+#### Scenario: Drift check
 
-- **WHEN** the address set of such an apply is not known or not complete
-- **THEN** the hold is on the whole unit
-
-#### Scenario: Refresh job
-
-- **WHEN** a refresh job of the unit succeeds
-- **THEN** a hold on an address set ends with an audit entry, and a hold on the whole unit stays
-
-#### Scenario: False refresh
-
-- **WHEN** a job of another operation, or a person on their own machine, writes the state of a unit with a hold on an address set and says that it is a refresh
-- **THEN** the server refuses the write and the hold stays
+- **WHEN** a drift check of a held unit succeeds
+- **THEN** the hold stays open
 
 ### Requirement: Writes on a held unit
 
-The server SHALL refuse each new state lock, each new apply claim that the hold covers, each state write without a lock, each start of a changing Pulumi update and each delete of a unit while a hold blocks it, in the transaction of that write.
+The server SHALL refuse each new state lock, each new apply claim, each state write without a lock, each start of a changing Pulumi update and each delete of a unit while a hold blocks it, in the transaction of that write.
 
 #### Scenario: Each write path
 
@@ -105,11 +95,11 @@ The server SHALL refuse each new state lock, each new apply claim that the hold 
 #### Scenario: Concurrent applies
 
 - **WHEN** two applies hold claims that share nothing, and one of them ends with no confirmed end
-- **THEN** the other one saves its state, and no new claim that overlaps the lost one starts
+- **THEN** the other one saves its state, and no new claim starts
 
 ### Requirement: Release of a change hold
 
-The server SHALL release a change hold only for a person who gives a reason and names the jobs of the holds, with `unit:write-forced` for a hold on the whole unit and `unit:manage` for a hold on an address set.
+The server SHALL release a change hold only for a person with `unit:write-forced` who gives a reason and names the jobs of the holds.
 
 #### Scenario: Release
 
@@ -118,7 +108,7 @@ The server SHALL release a change hold only for a person who gives a reason and 
 
 #### Scenario: Old file after the release
 
-- **WHEN** a person released a hold on the whole workspace, and a caller uploads a state file from before the release
+- **WHEN** a person released the hold of a workspace, and a caller uploads a state file from before the release
 - **THEN** the server refuses the upload, because the release wrote a state version with a new lineage
 
 #### Scenario: Caller that is not a person
@@ -128,13 +118,18 @@ The server SHALL release a change hold only for a person who gives a reason and 
 
 #### Scenario: Missing action
 
-- **WHEN** a person without the action of the scope sends the release, for example with only `unit:manage` for a hold on the whole unit
+- **WHEN** a person without `unit:write-forced` sends the release, for example with only `unit:manage`
 - **THEN** the server answers 403, keeps the hold and writes an audit entry with the outcome denied
 
 #### Scenario: Another hold
 
 - **WHEN** the open holds are not the ones that the request names
 - **THEN** the server answers 409 and changes nothing
+
+#### Scenario: Another holder
+
+- **WHEN** another apply has a live claim or a state lock on the held unit
+- **THEN** the server refuses the release with 409, names that holder and changes nothing
 
 #### Scenario: Unlock of a tool
 

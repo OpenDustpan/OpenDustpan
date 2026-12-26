@@ -5,7 +5,7 @@ Status: accepted · 2026-12-26. Every decision is of the lead. The owner decisio
 Changes:
 
 - Extends ADR 439 decisions 1 and 16: a stored hold on the unit is the fence, and a restore keeps it and its release.
-- Extends ADR 368 decision 4: the held address set is a hold with a scope, and one kind of refresh job passes it.
+- Extends ADR 368 decision 4: the held address set is a hold with a scope, which a later change builds.
 - Extends ADR 28 decision 6: one more route releases a hold, because the tools cannot send a reason.
 
 ## Context
@@ -29,21 +29,23 @@ them run no code at all, for example when the only runner dies.
    The hold stays after a step with no end record, a step that a signal ended, a step whose process the
    launcher lost, and a result that says that the lease was lost. This is a reading of ADR 439 decision 1.
 3. **Two scopes (lead, 2026-12-26).** Both owner decisions apply as they are written.
-   - The apply held the state lock: the scope is the whole unit. The release needs `unit:write-forced`
+   - The apply held the state lock: the hold is on the whole unit. The release needs `unit:write-forced`
      (ADR 439 decision 16).
-   - The apply held only an apply claim: the scope is the address set of the claim. An apply claim that
-     shares no address with it goes on. A person with `unit:manage` or the end of a refresh job releases it
-     (ADR 368 decision 4).
-   - The address set is not known or not complete: the scope is the whole unit.
+   - The apply held only an apply claim: the hold is on the address set of the claim. An apply claim that
+     shares no address with it goes on (ADR 368 decision 4).
+   - The address set is not known or not complete: the hold is on the whole unit. A set that a caller sent and
+     that the server did not derive from the stored plan is not known.
    - For each scope, the outcome of the job is unknown, and the alert and the banners of ADR 439 decision 15
      apply.
-4. **A write that locks the whole unit (lead, 2026-12-26).** It overlaps each hold, so the server refuses it.
-   The only exception is the state write of a refresh job that the server started, for a hold on an address
-   set. A refresh that a person runs on their own machine does not pass. The server reads the kind of the
-   job from its own record, never from the request.
+4. **The order of the build (lead, 2026-12-26).** The first change holds the whole unit in each case. The
+   reason is that the server takes each address set from the caller today. A later change adds the hold on an address set, its
+   release with `unit:manage` and its end by a refresh job. Then only the writes of a refresh job that the
+   server started pass that hold. The server reads the kind of the job from its own record. A plan-only
+   refresh writes no state, so it never ends a hold.
 5. **The release (lead, 2026-12-26).** Only a person releases a hold, with a reason and an audit entry. A job
    token never does. The release of a hold on the whole unit also does what a force-unlock does, with the
-   new lineage of ADR 44 decision 1.
+   new lineage of ADR 44 decision 1. The server refuses it while another holder has a state lock or a live apply
+   claim, because the new lineage would refuse the last upload of that holder.
 6. **One more release route (lead, 2026-12-26).** ADR 28 decision 6 says that the server adds no other
    force-release route. `tofu force-unlock` and `pulumi cancel` cannot send a reason, and an apply claim
    leaves no lock that they could release. So the server has one tool-neutral route. On a held unit, both
@@ -55,14 +57,18 @@ them run no code at all, for example when the only runner dies.
 ## Not decided here
 
 - **A state that a tool could not save.** A tool can end with an exit code of its own and leave a file
-  `errored.tfstate`. The question is with the owner. The hold can take a second cause.
+  `errored.tfstate`. ADR 439 ends the fence at the signed result, and ADR 368 decision 4 holds the address set
+  after an apply claim with no final upload. The question is with the owner. The hold can take a second cause.
+- **The claim of the local wrapper.** ADR 368 decision 4 covers it too. It has no job and no recorded start. No
+  change builds its hold yet.
 - **A refresh that finds too little.** A refresh reads only the resources that are in the state. It does not
   find a resource that the lost apply made, and it still ends a hold on an address set. ADR 368 decision 4
   (owner) says so. The documentation names this case.
 
 ## Consequences
 
-- One lost apply that held the state lock stops each change of its unit until a person acts.
+- One lost apply stops each change of its unit until a person acts. Until the later change, this applies also
+  to applies that share no address with it.
 - An end that nobody thought of leaves the hold in place. The mistake is a hold too much, and never one too few.
 - A tool that returns an exit code from 129 to 159 by itself keeps the hold, because the server reads it as a
   signal.

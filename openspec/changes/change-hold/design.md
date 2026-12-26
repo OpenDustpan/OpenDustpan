@@ -14,10 +14,10 @@ the change, and one path of the job ends it. So an end that nobody thought of le
 | Each other end: `leaseLost`, release, takeover, reconcile, the end of a canceled phase | the same, when the path passes there | set `opened_at` and the reason |
 | The lease ends, or the job is damaged, and nothing else runs | none | the row blocks by itself (see below); the periodic step opens it |
 | The release by a person | its own | set `ended_at`, with the end `released`, the person and the reason; an audit entry |
-| The end of a refresh job that succeeded, for the scope of a claim only | the end of the job | set `ended_at`, with the end `refreshed` and the job; an audit entry |
 
 The row is never deleted while the unit exists. So a restore can tell a released hold from one that this
-installation never saw. A purge of the unit deletes its rows.
+installation never saw. A purge of the unit deletes its rows, so a backup from before the purge can bring a
+released hold back. That is the strict side, and the docs page says it.
 
 A step ended by itself when its end record has an exit code that is not -1 and not 129 to 159.
 
@@ -27,21 +27,8 @@ The request of a cancel does not open the hold. The phase can still end with a s
 `effects`. `job.reconcile` does not see a job whose lease ended while no runner polls for it: its query
 returns only operations that ended or do not exist. So a schedule `change-hold.open` reads the table, and
 opens each row whose job is not live. It writes the audit entry and the notification. The hold blocks
-before this step too.
-
-## The scope
-
-The recorded start writes the scope. The transaction reads the state lock and the live claims of the job:
-
-| The job holds | Scope |
-| --- | --- |
-| the state lock, or an update of a stack | the whole unit |
-| only a live claim with a complete address set | that address set, copied into the row |
-| nothing yet, a set that is not complete, or a claim that the server cannot decode | the whole unit |
-
-When the job takes the state lock later, the transaction of the lock widens the scope to the whole unit.
-The scope never becomes smaller. A tool that locks and writes with only a claim gets no real lock, so its
-scope stays the address set.
+before this step too. The step acts as the server principal of `job.reconcile`, with the same stored grant.
+The implementer checks that this grant exists, else the change adds one that a person can list.
 
 ## When a row blocks
 
@@ -50,10 +37,7 @@ One function answers, in the transaction of the write:
 > A row with `ended_at` never blocks. Of the others, a row whose job is not live is **open**. A job is live
 > while the lease of the operation in the row is live and `opened_at` is not set.
 >
-> An open row with the scope of the whole unit blocks each write of the table below. An open row with an
-> address set blocks the same writes, with two exceptions: a new claim that shares no address with the set,
-> by the overlap rule of the claims, and the state write of a refresh job of the unit that the server started.
-> The server reads the operation from the stored job, never from the request.
+> An open row blocks each write of the table below, for each holder.
 >
 > A row whose job is live blocks each other holder too, with one exception: a new claim, while the job
 > holds a live apply claim. Then the overlap rule of the claims decides.
@@ -87,7 +71,7 @@ A dispatched job has no way back to the queue. When its claim is refused, the cl
 back, and the job expires as it does today. The reason of the job names the hold.
 
 A move to another collection keeps the unit ID and the hold, so it goes on. A plan, a preview and each
-read go on. A refresh job writes state, so it waits for a hold on the whole unit.
+read go on. A drift check has only a plan phase: it goes on, and it never ends a hold.
 
 One table test has a row for each path and for both stores. The table has
 also the paths that go on, with the value "allowed". A second test reads `stategate.CheckedPaths` and
@@ -102,16 +86,13 @@ before it passes.
 
 `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release`
 
-- The action follows the scope: `unit:write-forced` when one of the holds is on the whole unit, else
-  `unit:manage`. The route declares `unit:read` and the service checks the action for the holds that it
-  reads in the transaction.
-- For the whole unit, it uses the path of the force-unlock of today, and ends the open holds in the last transaction of that
+- It uses the path of the force-unlock of today, and ends the open holds in the last transaction of that
   path. So the state gets a version with a new lineage, and an old saved plan or state file is refused. The
-  version is written also when the job left no state lock.
-- For an address set, it changes no state version, because other applies can run at the same time.
+  path of today writes no version when no lock exists, so this part needs new code.
 - For a client-encrypted state, the forced-write switch must be on, as for a force-unlock.
 - For a stack, it ends the update that the job left as running, and invalidates its lease.
-- A state lock of another holder stays.
+- While another holder has a state lock or a live apply claim, the release answers 409 and names that holder.
+  A new lineage would refuse the last upload of that holder, and its state would be lost.
 - `tofu force-unlock` sends no reason. On a unit with an open hold it answers 409 and names the command
   of the release. The force-unlock route of the TFE-compatible API with a reason does the same as the
   release route. The HTTP backend has no field for a reason, so it always gets the 409.
@@ -131,10 +112,11 @@ before it passes.
 | `operation_id`, `claim_token` | the durable operation and the claim that recorded the start; they give the lease when the job is missing |
 | `started_at_ms` | the time of the recorded start |
 | `opened_at_ms`, `open_code` | the time when the hold opened and its reason code, or NULL |
-| `scope`, `addresses` | `unit` or `addresses`, and the address set |
-| `ended_at_ms`, `end_kind`, `ended_by`, `end_reason` | the end: `confirmed`, `released` or `refreshed`; the person or the job; the reason |
+| `ended_at_ms`, `end_kind`, `ended_by`, `end_reason` | the end: `confirmed` or `released`; the person; the reason |
 
-The row must survive the job and its claims, so it has no foreign key to them.
+The row must survive the job and its claims, so it has no foreign key to them. It has none to the unit or the
+namespace either, because a restore can keep a row whose unit the backup does not hold. The change that adds
+the scope adds the address set and the ID of the claim.
 
 **Reason codes of the opening:** `lease-ended`, `lease-lost-reported`, `step-not-ended`, `given-back`,
 `canceled`, `reconciled`, `restored`.
@@ -145,11 +127,12 @@ The row must survive the job and its claims, so it has no foreign key to them.
 | --- | --- | --- |
 | 204 | | released |
 | 400 | `invalid-body` | no reason, no job, an unknown field |
-| 403 | `forbidden` | the action of the scope is missing; or the caller is not a person |
+| 403 | `forbidden` | no `unit:write-forced`; or the caller is not a person |
 | 404 | `lock.target-not-found` | the unit does not exist, or the caller cannot read it |
 | 409 | `change-hold.changed` | the open holds are not the ones of the request |
 | 409 | `change-hold.none` | the unit has no hold that did not end |
 | 409 | the code of the force-unlock | the forced-write switch is off for a client-encrypted state |
+| 409 | `change-hold.in-use` | another holder has a state lock or a live apply claim; the text names it |
 | 409 | `change-hold.job-runs` | the job of the hold is still live; the text names the cancel |
 
 **Refused write:** 409 `change-hold.held`. The Pulumi CLI and OpenTofu show the text. It names the unit,
@@ -182,8 +165,8 @@ itself needs no change.
 
 Each layer refuses alone. One hostile table for each layer:
 
-1. **HTTP.** The body is strict and the reason is checked. The caller needs `unit:read` on the unit.
-2. **Service.** It checks the action of the scope. Only the kind person passes. A job token, a service, a workload and an agent get a denial
+1. **HTTP.** The body is strict, the reason is checked, the action is `unit:write-forced` on the unit.
+2. **Service.** Only the kind person passes. A job token, a service, a workload and an agent get a denial
    with an audit entry, also when a grant gives them the action.
 3. **Store.** The release compares the jobs again and refuses a live job. Each write path reads the rows in
    its transaction.
@@ -191,24 +174,29 @@ Each layer refuses alone. One hostile table for each layer:
    too.
 
 A report of a runner can open a hold. It can end one only with the signed result of the phase that made the
-row, and the server compares that result with the step records. A refresh job ends only a hold with an
-address set.
+row, and the server compares that result with the step records.
 
 ## A restore
 
-The table is in the backup. The transaction of the swap sees the rows of the installation (`previous`) and
-the rows of the backup (`live`). It writes the result into `live`:
+The table is in the backup, in `backup.Tables` and not in `ControlTables`, because a control table is replaced
+as a whole. The transaction of the swap merges the rows of the installation and the rows of the backup:
 
 | Key of the row | Result |
 | --- | --- |
 | the installation has it, open, ended or live | the row of the installation |
 | only the backup has it | the row of the backup |
 
-After it, no job of either side is live, so a row that did not end is open. The swap sets `opened_at` with the
-code `restored`. A hold of a unit that the backup does not hold stays as a row. It blocks nothing, and it
-applies again when a later restore brings the unit back. The result of the restore lists the held units.
-
-A restore of a namespace into the same installation follows the same table.
+- PostgreSQL: the merge runs before the drop of the schema of the installation. SQLite: the staged file
+  becomes the store, and the installation is attached to it. The merge writes into the staged file.
+- After the swap, no job of either side is live. So the swap opens each row that did not end, with the code
+  `restored`.
+- A hold of a unit that the backup does not hold stays as a row. It blocks nothing, and it applies again when a
+  later restore brings the unit back.
+- The namespace of a kept row comes from the restored unit when that unit exists, because a namespace with the
+  same name can have another ID.
+- The result of the restore lists the held units.
+- A portable backup from before this table has no file for it, and the restore refuses it as damaged today. No
+  release shipped such a backup. The docs page of the restore names the refusal.
 
 ## Work of other sessions
 
@@ -216,7 +204,6 @@ A restore of a namespace into the same installation follows the same table.
   phase. During the wait, no runner gets the phase, else the next poll ends the window.
 - The claim of the whole workspace at the take can come before or after this change. The rule "covered"
   reads the claims, whoever made them.
-- ADR 474 records the scope, the restore, the exception for a refresh job and the release route, each with
-  the tag "(lead)".
+- ADR 474 records these rules, each with the tag "(lead)".
 - `operation-lifecycle` tasks 1.8, 1.18, 1.22, 1.23 and 1.25 move here in part. Its tasks file names this
   change at each of them.
