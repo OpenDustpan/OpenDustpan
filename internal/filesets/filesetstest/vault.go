@@ -514,8 +514,7 @@ func vaultChangedRecord(t *testing.T, w *world) {
 	}{
 		"manifest of another file set": {func(r *filesets.Record) { r.Manifest = other.Manifest }, secret.ErrDecrypt},
 		"manifest of another unit":     {func(r *filesets.Record) { r.Manifest = twin.Manifest }, secret.ErrDecrypt},
-		"hash of the tar file":         {func(r *filesets.Record) { r.Tar.SHA256 = hashA }, filesets.ErrCorrupt},
-		"size of the tar file":         {func(r *filesets.Record) { r.Tar.Size++ }, filesets.ErrCorrupt},
+		"size of the tar file":         {func(r *filesets.Record) { r.TarSize++ }, filesets.ErrCorrupt},
 		"name of the tar file": {func(r *filesets.Record) {
 			r.Stored.Attempt = "../" + other.Stored.Attempt
 		}, filesets.ErrInvalid},
@@ -552,10 +551,11 @@ func (s plainSealer) OpenStream(context.Context, secret.Scope, []byte, io.Reader
 func vaultWrongManifest(t *testing.T, w *world) {
 	t.Helper()
 
-	rec := w.mustPut(t, w.unit(unitOne), convert(t, planSecret))
+	first := convert(t, planSecret)
+	rec := w.mustPut(t, w.unit(unitOne), first)
 	other := convertAs(t, planSecret, "2")
 
-	if other.set.Digest() == rec.Ref.Digest || other.set.TarSHA256() != rec.Tar.SHA256 {
+	if other.set.Digest() == rec.Ref.Digest || other.set.TarSHA256() != first.set.TarSHA256() {
 		t.Fatal("the two file sets do not differ in the digest only")
 	}
 
@@ -603,7 +603,7 @@ type openStore struct{ filesets.Store }
 func (openStore) Reserve(_ context.Context, r filesets.Reserve, _ namespace.Fence) (filesets.Record, error) {
 	var rec filesets.Record
 
-	rec.Ref, rec.Tar = r.Ref, r.Tar
+	rec.Ref, rec.TarSize = r.Ref, r.TarSize
 
 	return rec, nil
 }

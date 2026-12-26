@@ -1635,7 +1635,6 @@ CREATE TABLE file_sets (
     unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
     item           TEXT    NOT NULL CHECK (length(item) = 64 AND item NOT GLOB '*[^0-9a-f]*'),
     manifest       BLOB    NOT NULL CHECK (length(manifest) BETWEEN 1 AND 16777216),
-    tar_sha256     TEXT    NOT NULL CHECK (length(tar_sha256) = 64 AND tar_sha256 NOT GLOB '*[^0-9a-f]*'),
     tar_size       INTEGER NOT NULL CHECK (tar_size >= 1),
     item_key_id    TEXT    NOT NULL CHECK (item_key_id <> ''),
     created_by     TEXT    NOT NULL CHECK (created_by <> ''),

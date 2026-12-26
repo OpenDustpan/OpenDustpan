@@ -39,7 +39,7 @@ FROM file_sets AS f LEFT JOIN item_keys AS k ON k.namespace_id = f.namespace_id 
 func checkStagedFileSets(ctx context.Context, conn *sql.DB) error {
 	return eachStaged(ctx, conn, stagedQuery{
 		what: "file sets",
-		sql: `SELECT n.name, f.tool, f.unit_id, f.item, f.manifest, f.tar_sha256, f.tar_size, f.item_key_id,
+		sql: `SELECT n.name, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
 	f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
 FROM file_sets AS f LEFT JOIN namespaces AS n ON n.id = f.namespace_id`,
 	}, func(rows *sql.Rows) error {
@@ -48,7 +48,7 @@ FROM file_sets AS f LEFT JOIN namespaces AS n ON n.id = f.namespace_id`,
 			ns  sql.NullString
 		)
 
-		err := rows.Scan(&ns, &row.Tool, &row.UnitID, &row.Item, &row.Manifest, &row.TarSha256, &row.TarSize,
+		err := rows.Scan(&ns, &row.Tool, &row.UnitID, &row.Item, &row.Manifest, &row.TarSize,
 			&row.ItemKeyID, &row.CreatedBy, &row.CreatedAtMs, &row.TarBlob, &row.StoredSize, &row.StoredMd5,
 			&row.RedactedAtMs)
 		if err != nil {

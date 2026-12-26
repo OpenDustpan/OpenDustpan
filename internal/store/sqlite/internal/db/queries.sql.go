@@ -8575,7 +8575,7 @@ func (q *Queries) GetFailoverVersion(ctx context.Context, name string) (int64, e
 }
 
 const getFileSet = `-- name: GetFileSet :one
-SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_sha256, f.tar_size, f.item_key_id,
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
        f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
 FROM file_sets AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
@@ -8596,7 +8596,6 @@ type GetFileSetRow struct {
 	UnitID       string
 	Item         string
 	Manifest     []byte
-	TarSha256    string
 	TarSize      int64
 	ItemKeyID    string
 	CreatedBy    string
@@ -8621,7 +8620,6 @@ func (q *Queries) GetFileSet(ctx context.Context, arg GetFileSetParams) (GetFile
 		&i.UnitID,
 		&i.Item,
 		&i.Manifest,
-		&i.TarSha256,
 		&i.TarSize,
 		&i.ItemKeyID,
 		&i.CreatedBy,
@@ -15116,12 +15114,12 @@ func (q *Queries) InsertDurableStep(ctx context.Context, arg InsertDurableStepPa
 
 const insertFileSet = `-- name: InsertFileSet :exec
 INSERT INTO file_sets (
-    namespace_id, tool, unit_id, item, manifest, tar_sha256, tar_size, item_key_id, created_by, created_at_ms
+    namespace_id, tool, unit_id, item, manifest, tar_size, item_key_id, created_by, created_at_ms
 )
 VALUES (
     (SELECT n.id FROM namespaces AS n WHERE n.name = ?1),
-    ?2, ?3, ?4, ?5, ?6,
-    ?7, ?8, ?9, ?10
+    ?2, ?3, ?4, ?5,
+    ?6, ?7, ?8, ?9
 )
 `
 
@@ -15131,7 +15129,6 @@ type InsertFileSetParams struct {
 	UnitID      string
 	Item        string
 	Manifest    []byte
-	TarSha256   string
 	TarSize     int64
 	ItemKeyID   string
 	CreatedBy   string
@@ -15146,7 +15143,6 @@ func (q *Queries) InsertFileSet(ctx context.Context, arg InsertFileSetParams) er
 		arg.UnitID,
 		arg.Item,
 		arg.Manifest,
-		arg.TarSha256,
 		arg.TarSize,
 		arg.ItemKeyID,
 		arg.CreatedBy,

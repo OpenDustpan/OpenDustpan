@@ -52,7 +52,7 @@ func checkStagedFileSets(ctx context.Context, pool pgQuerier, staging string) er
 	}
 
 	rows, err := statementOf(
-		`SELECT n.name, f.tool, f.unit_id, f.item, f.manifest, f.tar_sha256, f.tar_size, f.item_key_id,
+		`SELECT n.name, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
 	f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms FROM `+stagingTable(staging, "file_sets")+` AS f LEFT JOIN `+
 			stagingTable(staging, "namespaces")+` AS n ON n.id = f.namespace_id`,
 	).query(ctx, pool)
@@ -68,7 +68,7 @@ func checkStagedFileSets(ctx context.Context, pool pgQuerier, staging string) er
 			ns  *string
 		)
 
-		scanErr := rows.Scan(&ns, &row.Tool, &row.UnitID, &row.Item, &row.Manifest, &row.TarSha256, &row.TarSize,
+		scanErr := rows.Scan(&ns, &row.Tool, &row.UnitID, &row.Item, &row.Manifest, &row.TarSize,
 			&row.ItemKeyID, &row.CreatedBy, &row.CreatedAtMs, &row.TarBlob, &row.StoredSize, &row.StoredMd5,
 			&row.RedactedAtMs)
 		if scanErr != nil {

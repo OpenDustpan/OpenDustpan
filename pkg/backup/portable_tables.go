@@ -580,7 +580,6 @@ func portableSpec() []PortableTable {
 				{Name: portColUnitID, Kind: KindText},
 				{Name: portColItem, Kind: KindText},
 				{Name: "manifest", Kind: KindBytes},
-				{Name: "tar_sha256", Kind: KindText},
 				{Name: "tar_size", Kind: KindInteger},
 				{Name: "item_key_id", Kind: KindText},
 				{Name: portColCreatedBy, Kind: KindText},

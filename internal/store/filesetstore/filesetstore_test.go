@@ -14,7 +14,7 @@ func goodRow() filesetstore.Row {
 
 	return filesetstore.Row{
 		Namespace: "acme", Tool: "opentofu", UnitID: "ws-one", Item: hash, Manifest: []byte("sealed"),
-		TarSha256: hash, TarSize: 9, ItemKeyID: string(secret.NewItemKeyID()), CreatedBy: "alice", CreatedAtMs: 1,
+		TarSize: 9, ItemKeyID: string(secret.NewItemKeyID()), CreatedBy: "alice", CreatedAtMs: 1,
 		TarBlob: "tar-a", StoredSize: 9, StoredMd5: []byte(strings.Repeat("m", 16)), RedactedAtMs: 0,
 	}
 }

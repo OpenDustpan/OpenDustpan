@@ -76,7 +76,7 @@ func (w *world) ref(unit, hash string) filesets.Ref {
 func (w *world) reserve() filesets.Reserve {
 	return filesets.Reserve{
 		CreatedAt: now(), NewKey: newKey, Ref: w.ref(unitOne, hashA), CreatedBy: uploader,
-		Tar: filesets.Tar{SHA256: hashB, Size: 3}, Manifest: []byte("sealed manifest"),
+		TarSize: 3, Manifest: []byte("sealed manifest"),
 	}
 }
 
@@ -114,7 +114,7 @@ func storeRoundTrip(t *testing.T, w *world) {
 
 	want := filesets.Record{
 		CreatedAt: r.CreatedAt, RedactedAt: time.Time{}, Ref: r.Ref, CreatedBy: r.CreatedBy, ItemKey: rec.ItemKey,
-		Tar: r.Tar, Stored: filesets.Stored{Attempt: "", Digest: blob.Digest{Size: 0, MD5: [16]byte{}}},
+		TarSize: r.TarSize, Stored: filesets.Stored{Attempt: "", Digest: blob.Digest{Size: 0, MD5: [16]byte{}}},
 		Manifest: r.Manifest,
 	}
 	if !reflect.DeepEqual(rec, want) {
@@ -162,9 +162,8 @@ func storeHostileReserve(t *testing.T, w *world) {
 		"creator, too long":   func(r *filesets.Reserve) { r.CreatedBy = strings.Repeat("a", 1025) },
 		"no time":             func(r *filesets.Reserve) { r.CreatedAt = time.Time{} },
 		"time with a part":    func(r *filesets.Reserve) { r.CreatedAt = now().Add(time.Microsecond) },
-		"tar, no hash":        func(r *filesets.Reserve) { r.Tar.SHA256 = "" },
-		"tar, size 0":         func(r *filesets.Reserve) { r.Tar.Size = 0 },
-		"tar, negative size":  func(r *filesets.Reserve) { r.Tar.Size = -1 },
+		"tar, size 0":         func(r *filesets.Reserve) { r.TarSize = 0 },
+		"tar, negative size":  func(r *filesets.Reserve) { r.TarSize = -1 },
 		"no manifest":         func(r *filesets.Reserve) { r.Manifest = nil },
 		"manifest, too large": func(r *filesets.Reserve) { r.Manifest = make([]byte, filesets.MaxSealedManifest+1) },
 		"no key function":     func(r *filesets.Reserve) { r.NewKey = nil },

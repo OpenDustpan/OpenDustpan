@@ -40,7 +40,6 @@ func SchemaViolations() map[string]string {
 		"short item":           `UPDATE file_sets SET item = 'aa'`,
 		"item, upper case":     `UPDATE file_sets SET item = upper(item)`,
 		"no manifest":          `UPDATE file_sets SET manifest = substr(manifest, 1, 0)`,
-		"short tar hash":       `UPDATE file_sets SET tar_sha256 = 'aa'`,
 		"tar size 0":           `UPDATE file_sets SET tar_size = 0`,
 		"no item key":          `UPDATE file_sets SET item_key_id = ''`,
 		"no creator":           `UPDATE file_sets SET created_by = ''`,

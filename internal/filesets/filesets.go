@@ -96,14 +96,6 @@ func RefOf(item history.ItemRef) (Ref, error) {
 	return Ref{Unit: item.Unit, Digest: digestPrefix + item.Item}, nil
 }
 
-// Tar pins the plain bytes of the tar file. Two uploads of the same files have
-// the same tar file and two digests.
-type Tar struct {
-	// SHA256 is in lowercase hex.
-	SHA256 string
-	Size   int64
-}
-
 // Stored names the sealed tar file in the blob store. Each write makes a blob
 // of its own, so a write never changes a blob that a record names.
 type Stored struct {
@@ -124,7 +116,10 @@ type Record struct {
 	CreatedBy string
 	// ItemKey is the item key that seals the tar file.
 	ItemKey secret.ItemKeyID
-	Tar     Tar
+	// TarSize is the size of the plain tar file. Its hash is only in the sealed
+	// manifest: a hash in plain text lets a reader of the database test guesses
+	// of a short secret in a file.
+	TarSize int64
 	Stored  Stored
 	// Manifest is the sealed manifest.
 	Manifest []byte
@@ -146,7 +141,7 @@ type Reserve struct {
 	NewKey    NewItemKeyFunc
 	Ref       Ref
 	CreatedBy string
-	Tar       Tar
+	TarSize   int64
 	// Manifest is the sealed manifest.
 	Manifest []byte
 }
@@ -158,8 +153,14 @@ func (r *Reserve) Validate() error {
 	}
 
 	rec := Record{
-		CreatedAt: r.CreatedAt, RedactedAt: time.Time{}, Ref: r.Ref, CreatedBy: r.CreatedBy, ItemKey: "",
-		Tar: r.Tar, Stored: Stored{Attempt: "", Digest: blob.Digest{Size: 0, MD5: [16]byte{}}}, Manifest: r.Manifest,
+		CreatedAt:  r.CreatedAt,
+		RedactedAt: time.Time{},
+		Ref:        r.Ref,
+		CreatedBy:  r.CreatedBy,
+		ItemKey:    "",
+		TarSize:    r.TarSize,
+		Stored:     Stored{Attempt: "", Digest: blob.Digest{Size: 0, MD5: [16]byte{}}},
+		Manifest:   r.Manifest,
 	}
 
 	return rec.Validate()
@@ -177,8 +178,8 @@ func (r *Record) Validate() error {
 		return fmt.Errorf("%w: a file set has a creator of 1 to %d bytes", ErrInvalid, maxSubject)
 	case !validTime(r.CreatedAt):
 		return fmt.Errorf("%w: a file set has a time in full milliseconds", ErrInvalid)
-	case !validHash(r.Tar.SHA256) || r.Tar.Size < 1 || r.Tar.Size > maxTarSize:
-		return fmt.Errorf("%w: a file set has the hash and the size of its tar file", ErrInvalid)
+	case r.TarSize < 1 || r.TarSize > maxTarSize:
+		return fmt.Errorf("%w: a file set has the size of its tar file", ErrInvalid)
 	case len(r.Manifest) == 0 || len(r.Manifest) > MaxSealedManifest:
 		return fmt.Errorf("%w: a sealed manifest has 1 to %d bytes", ErrInvalid, MaxSealedManifest)
 	default:

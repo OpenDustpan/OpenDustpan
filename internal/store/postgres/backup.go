@@ -2690,7 +2690,7 @@ func pgCopyRemoteRunTables() []pgCopyTable {
 		{
 			table: "file_sets",
 			columns: []string{
-				pgColNamespaceID, pgColTool, pgColUnitID, pgColItem, "manifest", "tar_sha256", "tar_size",
+				pgColNamespaceID, pgColTool, pgColUnitID, pgColItem, "manifest", "tar_size",
 				"item_key_id", pgColCreatedBy, pgColCreatedAtMs, "tar_blob", "stored_size", "stored_md5",
 				"redacted_at_ms",
 			},

@@ -383,7 +383,6 @@ type FileSet struct {
 	UnitID       string
 	Item         string
 	Manifest     []byte
-	TarSha256    string
 	TarSize      int64
 	ItemKeyID    string
 	CreatedBy    string

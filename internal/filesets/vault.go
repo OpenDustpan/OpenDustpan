@@ -118,7 +118,7 @@ func (v *Vault) Put(ctx context.Context, p Put, fence namespace.Fence) (Record, 
 
 	rec, err := v.cfg.Store.Reserve(ctx, Reserve{
 		CreatedAt: v.cfg.Now().UTC().Truncate(time.Millisecond), NewKey: v.cfg.Items.NewItemKey, Ref: ref,
-		CreatedBy: p.By, Tar: Tar{SHA256: p.Set.TarSHA256(), Size: p.Set.TarSize()}, Manifest: manifest,
+		CreatedBy: p.By, TarSize: p.Set.TarSize(), Manifest: manifest,
 	}, fence)
 	if err != nil {
 		return rec, fmt.Errorf("reserve file set: %w", err)
@@ -128,7 +128,7 @@ func (v *Vault) Put(ctx context.Context, p Put, fence namespace.Fence) (Record, 
 		return rec, nil
 	}
 
-	return v.writeTar(ctx, ns, &rec, p.Tar, fence)
+	return v.writeTar(ctx, ns, &rec, &p, fence)
 }
 
 // Open returns the file set of ref and its plain tar file. The caller
@@ -299,7 +299,7 @@ func hideKey(err error, key blob.Key) error {
 // writeTar seals and stores the tar file of the reserved record rec, and
 // commits it.
 func (v *Vault) writeTar(
-	ctx context.Context, ns namespace.ID, rec *Record, tar io.Reader, fence namespace.Fence,
+	ctx context.Context, ns namespace.ID, rec *Record, p *Put, fence namespace.Fence,
 ) (Record, error) {
 	attempt := NewAttempt()
 
@@ -308,7 +308,7 @@ func (v *Vault) writeTar(
 		return Record{}, err
 	}
 
-	stored, err := v.sealTar(ctx, ns, at, rec, tar)
+	stored, err := v.sealTar(ctx, ns, at, p)
 	if err != nil {
 		// No record names the blob: only the commit below writes its name.
 		return Record{}, errors.Join(err, v.remove(ctx, ns, at))
@@ -343,11 +343,11 @@ func refused(err error) bool {
 }
 
 // sealTar writes the sealed tar file and returns its size and its MD5. It
-// returns ErrCorrupt when the plain bytes do not match the record.
+// returns ErrCorrupt when the plain bytes do not match the manifest.
 func (v *Vault) sealTar(
-	ctx context.Context, ns namespace.ID, at tarAt, rec *Record, tar io.Reader,
+	ctx context.Context, ns namespace.ID, at tarAt, p *Put,
 ) (blob.Digest, error) {
-	item, err := rec.Ref.Item().KeyRef()
+	item, err := (Ref{Unit: p.Unit, Digest: p.Set.Digest()}).Item().KeyRef()
 	if err != nil {
 		return blob.Digest{}, fmt.Errorf("item key of file set: %w", err)
 	}
@@ -358,7 +358,7 @@ func (v *Vault) sealTar(
 
 	// One byte above the size shows a tar file that is too long, and the read
 	// stops there.
-	plain := io.TeeReader(io.LimitReader(tar, rec.Tar.Size+1), io.MultiWriter(hash, &size))
+	plain := io.TeeReader(io.LimitReader(p.Tar, p.Set.TarSize()+1), io.MultiWriter(hash, &size))
 
 	sealed, err := v.cfg.Items.SealContent(ctx, item, tarBinding(at.key), plain)
 	if err != nil {
@@ -371,7 +371,7 @@ func (v *Vault) sealTar(
 		return blob.Digest{}, fmt.Errorf("store file set: %w", err)
 	}
 
-	if int64(size) != rec.Tar.Size || hex.EncodeToString(hash.Sum(nil)) != rec.Tar.SHA256 {
+	if int64(size) != p.Set.TarSize() || hex.EncodeToString(hash.Sum(nil)) != p.Set.TarSHA256() {
 		return blob.Digest{}, fmt.Errorf("%w: the tar file does not match the manifest", ErrCorrupt)
 	}
 
@@ -460,7 +460,7 @@ func (v *Vault) openManifest(ctx context.Context, rec *Record, l fileset.Limits)
 
 	// Defense in depth: the launcher compares the tar file with the manifest.
 	// This check stays so that a changed row never starts a job.
-	if set.TarSize() != rec.Tar.Size || set.TarSHA256() != rec.Tar.SHA256 {
+	if set.TarSize() != rec.TarSize {
 		return nil, fmt.Errorf("%w: the record names another tar file than the manifest", ErrCorrupt)
 	}
 

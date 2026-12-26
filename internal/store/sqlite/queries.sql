@@ -6833,7 +6833,7 @@ WHERE drift_results.unit_id = sqlc.arg(unit_id)
   AND drift_results.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
 -- name: GetFileSet :one
-SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_sha256, f.tar_size, f.item_key_id,
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_size, f.item_key_id,
        f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
 FROM file_sets AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
@@ -6843,11 +6843,11 @@ WHERE n.name = sqlc.arg(namespace) AND f.tool = sqlc.arg(tool) AND f.unit_id = s
 -- name: InsertFileSet :exec
 -- The caller checks the fence and the unit in the same transaction.
 INSERT INTO file_sets (
-    namespace_id, tool, unit_id, item, manifest, tar_sha256, tar_size, item_key_id, created_by, created_at_ms
+    namespace_id, tool, unit_id, item, manifest, tar_size, item_key_id, created_by, created_at_ms
 )
 VALUES (
     (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)),
-    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(item), sqlc.arg(manifest), sqlc.arg(tar_sha256),
+    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(item), sqlc.arg(manifest),
     sqlc.arg(tar_size), sqlc.arg(item_key_id), sqlc.arg(created_by), sqlc.arg(created_at_ms)
 );
 

@@ -33,7 +33,6 @@ type Row struct {
 	UnitID       string
 	Item         string
 	Manifest     []byte
-	TarSha256    string
 	TarSize      int64
 	ItemKeyID    string
 	CreatedBy    string
@@ -127,7 +126,7 @@ func reserve(ctx context.Context, tx Tx, r *filesets.Reserve, fence namespace.Fe
 
 	row := Row{
 		Namespace: r.Ref.Unit.Namespace.String(), Tool: r.Ref.Unit.Tool, UnitID: r.Ref.Unit.ID, Item: ref.Item,
-		Manifest: r.Manifest, TarSha256: r.Tar.SHA256, TarSize: r.Tar.Size, ItemKeyID: string(key.ID),
+		Manifest: r.Manifest, TarSize: r.TarSize, ItemKeyID: string(key.ID),
 		CreatedBy: r.CreatedBy, CreatedAtMs: r.CreatedAt.UnixMilli(), TarBlob: "", StoredSize: 0,
 		StoredMd5: []byte{}, RedactedAtMs: 0,
 	}
@@ -357,7 +356,7 @@ func Decode(r *Row) (filesets.Record, error) {
 
 	rec := filesets.Record{
 		CreatedAt: time.UnixMilli(r.CreatedAtMs).UTC(), RedactedAt: time.Time{}, Ref: ref, CreatedBy: r.CreatedBy,
-		ItemKey: key, Tar: filesets.Tar{SHA256: r.TarSha256, Size: r.TarSize},
+		ItemKey: key, TarSize: r.TarSize,
 		Stored:   filesets.Stored{Attempt: r.TarBlob, Digest: blob.Digest{Size: r.StoredSize, MD5: [md5.Size]byte{}}},
 		Manifest: r.Manifest,
 	}

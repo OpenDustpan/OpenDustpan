@@ -86,7 +86,7 @@ func (t *jobTx) FileSet(ctx context.Context, item history.ItemRef) (filesetstore
 func (t *jobTx) InsertFileSet(ctx context.Context, r *filesetstore.Row) error {
 	err := t.q.InsertFileSet(ctx, db.InsertFileSetParams{
 		Namespace: r.Namespace, Tool: r.Tool, UnitID: r.UnitID, Item: r.Item, Manifest: r.Manifest,
-		TarSha256: r.TarSha256, TarSize: r.TarSize, ItemKeyID: r.ItemKeyID, CreatedBy: r.CreatedBy,
+		TarSize: r.TarSize, ItemKeyID: r.ItemKeyID, CreatedBy: r.CreatedBy,
 		CreatedAtMs: r.CreatedAtMs,
 	})
 	if err != nil {

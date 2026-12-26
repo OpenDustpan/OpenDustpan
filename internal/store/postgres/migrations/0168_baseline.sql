@@ -344,7 +344,6 @@ CREATE TABLE file_sets (
     unit_id text NOT NULL,
     item text NOT NULL,
     manifest bytea NOT NULL,
-    tar_sha256 text NOT NULL,
     tar_size bigint NOT NULL,
     item_key_id text NOT NULL,
     created_by text NOT NULL,
@@ -360,7 +359,6 @@ CREATE TABLE file_sets (
     CONSTRAINT file_sets_redacted_at_ms_check CHECK (((redacted_at_ms >= 0) AND ((tar_blob <> ''::text) OR (redacted_at_ms = 0)))),
     CONSTRAINT file_sets_stored_md5_check CHECK ((octet_length(stored_md5) = CASE WHEN (tar_blob = ''::text) THEN 0 ELSE 16 END)),
     CONSTRAINT file_sets_stored_size_check CHECK (((tar_blob = ''::text) = (stored_size = 0))),
-    CONSTRAINT file_sets_tar_sha256_check CHECK ((tar_sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT file_sets_tar_size_check CHECK ((tar_size >= 1)),
     CONSTRAINT file_sets_tool_check CHECK ((tool <> ''::text)),
     CONSTRAINT file_sets_unit_id_check CHECK ((unit_id <> ''::text))
