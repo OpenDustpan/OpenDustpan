@@ -29,8 +29,8 @@ func (f DeliveryRetention) Check(t *testing.T) {
  INSERT INTO follows_deliveries
  SELECT 'ns-a','jobs','src','v'||i,'target','user','started','','',0,'job'||i,'worker','',3,4,1,0,'',0,0 FROM seq`)
 	f.Seed(`INSERT INTO triggers (namespace_id,id,unit_tool,unit_id,kind,preset,cron,source_namespace,
- source_tool,source_unit_id,enabled,last_saver_subject,last_saver_id,created_at_ms,updated_at_ms)
- SELECT namespace_id,trigger_id,'pulumi','target','follows','','','acme','pulumi','src',0,'principal','saver',1,1
+ source_tool,source_unit_id,paths,enabled,last_saver_subject,last_saver_id,created_at_ms,updated_at_ms)
+ SELECT namespace_id,trigger_id,'pulumi','target','follows','','','acme','pulumi','src','',0,'principal','saver',1,1
  FROM (SELECT 'ns-a' AS namespace_id,'live' AS trigger_id UNION ALL SELECT 'ns-b','gone'
        UNION ALL SELECT 'ns-a','jobs' UNION ALL SELECT 'ns-a','waiting') AS t`)
 	f.checkRows(t)
@@ -114,8 +114,8 @@ func (f DeliveryRetention) checkBounds(t *testing.T) {
 	// Older protected rows must not consume the limit.
 	f.Seed(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<150)
  INSERT INTO triggers (namespace_id,id,unit_tool,unit_id,kind,preset,cron,source_namespace,
- source_tool,source_unit_id,enabled,last_saver_subject,last_saver_id,created_at_ms,updated_at_ms)
- SELECT 'ns-a','keep'||i,'pulumi','target','follows','','','acme','pulumi','src',1,'principal','saver',1,1 FROM seq`)
+ source_tool,source_unit_id,paths,enabled,last_saver_subject,last_saver_id,created_at_ms,updated_at_ms)
+ SELECT 'ns-a','keep'||i,'pulumi','target','follows','','','acme','pulumi','src','',1,'principal','saver',1,1 FROM seq`)
 	f.Seed(`INSERT INTO follows_deliveries
  SELECT namespace_id,id,'src','first','target','user','expired','','',0,'','','',1,2,1,0,'',0,0
  FROM triggers WHERE namespace_id='ns-a' AND id LIKE 'keep%'`)
