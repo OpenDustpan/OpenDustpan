@@ -81,8 +81,12 @@ func testAlertCommitsTogether(t *testing.T, h AlertHarness) {
 	ss := newSession("ses-1", "prn-1", at(5))
 	n := alertOf("a1", "break-glass.used/ses-1")
 
-	if err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n); err != nil {
-		t.Fatalf("create with alert = %v", err)
+	// The answer holds the stored generation, also when the session names none.
+	ss.Generation = 0
+
+	stored, err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n)
+	if err != nil || stored.Generation != 1 {
+		t.Fatalf("create with alert = generation %d, %v; want 1", stored.Generation, err)
 	}
 
 	if got := mustGet(t, h.Store); got.ID != "ses-1" {
@@ -106,7 +110,7 @@ func testAlertRolledBackWithSession(t *testing.T, h AlertHarness) {
 	mustSession(t, h.Store, first, digest(1))
 
 	second := newSession("ses-2", "prn-1", at(6))
-	err := h.Alerts.CreateSessionWithAlert(
+	_, err := h.Alerts.CreateSessionWithAlert(
 		t.Context(), second, digest(1), entry(second.ID, second.CreatedAt), alertOf("a2", "break-glass.used/ses-2"),
 	)
 	wantErr(t, "a taken digest", err, session.ErrAlreadyExists)
@@ -117,7 +121,7 @@ func testAlertRolledBackWithSession(t *testing.T, h AlertHarness) {
 
 	// A person who does not exist gets no session and no alert either.
 	ghost := newSession("ses-3", "prn-none", at(7))
-	err = h.Alerts.CreateSessionWithAlert(
+	_, err = h.Alerts.CreateSessionWithAlert(
 		t.Context(), ghost, digest(3), entry(ghost.ID, ghost.CreatedAt), alertOf("a3", "break-glass.used/ses-3"),
 	)
 	wantErr(t, "an unknown principal", err, session.ErrPrincipalNotFound)
@@ -138,7 +142,7 @@ func testAlertInvalid(t *testing.T, h AlertHarness) {
 	n := alertOf("a1", "break-glass.used/ses-1")
 	n.Summary = ""
 
-	err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n)
+	_, err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n)
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("create with an invalid alert = %v, want %v", err, notify.ErrInvalid)
 	}
@@ -159,7 +163,7 @@ func testAlertOtherScope(t *testing.T, h AlertHarness) {
 	n := alertOf("a1", "break-glass.used/ses-1")
 	n.Scope = notify.NewNamespaceScope(namespace.ID("ns-other"), namespace.Name("other"))
 
-	err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n)
+	_, err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n)
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("create with an alert of another scope = %v, want %v", err, notify.ErrInvalid)
 	}

@@ -263,6 +263,23 @@ func TestCompletePasskeyChangedGeneration(t *testing.T) {
 	}
 }
 
+// TestCompletePasskeyNoGeneration checks that a state with no generation, which
+// only a faulty store gives, starts no session.
+func TestCompletePasskeyNoGeneration(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+
+	_, err := passkeyService(t, w, stateOf(localOwner(), 0)).CompletePasskey(t.Context(), passkeyRequest())
+	if !signinsvc.IsRefusal(err) || len(w.startEntries) != 0 {
+		t.Fatalf("CompletePasskey() = %v with %d starts, want a refusal and none", err, len(w.startEntries))
+	}
+
+	if len(w.entries) != 1 || reasonOf(&w.entries[0]) != signinsvc.ReasonGenerationChanged {
+		t.Errorf("entries = %+v, want one refusal", w.entries)
+	}
+}
+
 // breakGlassOwner is a break-glass account.
 func breakGlassOwner() session.Owner {
 	o := localOwner()

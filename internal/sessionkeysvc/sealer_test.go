@@ -124,6 +124,21 @@ func TestSealer(t *testing.T) {
 		is(t, err, session.ErrInvalid)
 	})
 
+	t.Run("a seal with no session generation", func(t *testing.T) {
+		t.Parallel()
+
+		h := sessionkeytest.NewRingHarness(t)
+		c := access(h.Clock.Now())
+		c.Generation = 0
+
+		v, err := h.Ring.Sealer().SealAccess(t.Context(), c)
+		is(t, err, session.ErrInvalid)
+
+		if v != "" {
+			t.Fatal("the sealer answered a cookie value with the error")
+		}
+	})
+
 	t.Run("an expiry over the lifetime", func(t *testing.T) {
 		t.Parallel()
 

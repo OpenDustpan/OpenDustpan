@@ -43,7 +43,13 @@ func revSeed(t *testing.T, s *Store) string {
 	}
 
 	digest := sha256.Sum256([]byte("race"))
-	if err := s.CreateSession(ctx, ss, digest, storetest.ServerChange(at, session.FullRef(p.ID, ss.ID))); err != nil {
+	_, err := s.CreateSession(
+		ctx,
+		ss,
+		digest,
+		storetest.ServerChange(at, session.FullRef(p.ID, ss.ID)),
+	)
+	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 

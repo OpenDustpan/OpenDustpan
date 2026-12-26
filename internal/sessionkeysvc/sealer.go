@@ -313,7 +313,8 @@ type RingSealer struct {
 }
 
 // SealAccess implements Sealer. It returns ErrInvalid for an expiry that is
-// not after the time of issue, or that is more than AccessLifetime after it.
+// not after the time of issue, or that is more than AccessLifetime after it, and
+// for claims with no session generation.
 func (s RingSealer) SealAccess(ctx context.Context, c session.AccessClaims) (string, error) {
 	if c.IssuedAt.IsZero() || !c.ExpiresAt.After(c.IssuedAt) || c.ExpiresAt.Sub(c.IssuedAt) > session.AccessLifetime {
 		return "", fmt.Errorf(
@@ -321,6 +322,14 @@ func (s RingSealer) SealAccess(ctx context.Context, c session.AccessClaims) (str
 			session.ErrInvalid,
 			session.AccessLifetime,
 		)
+	}
+
+	// Defense in depth: the start of a session refuses a session with no
+	// generation. This check stays so that a caller with claims from another
+	// source gets no cookie, and the log names the cause. It does not rely on
+	// the start.
+	if c.Generation == 0 {
+		return "", fmt.Errorf("%w: an access cookie needs the session generation of its session", session.ErrInvalid)
 	}
 
 	return s.r.seal(ctx, session.AccessCookie, wireAccess{

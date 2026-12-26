@@ -228,7 +228,7 @@ func createKeepSession(t *testing.T, ports keepAccessPorts) {
 
 	entry := ServerChange(now(), "session:ses-keep")
 
-	if err := ports.sessions.CreateSession(ctx, ses, keepSessionDigest(1), entry); err != nil {
+	if _, err := ports.sessions.CreateSession(ctx, ses, keepSessionDigest(1), entry); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 
@@ -1269,7 +1269,7 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 
 	digest := session.Digest(sha256.Sum256([]byte("live-only session")))
 
-	if err := ports.sessions.CreateSession(ctx, ses, digest, ServerChange(at, "session:ses-live-only")); err != nil {
+	if _, err := ports.sessions.CreateSession(ctx, ses, digest, ServerChange(at, "session:ses-live-only")); err != nil {
 		t.Fatalf("create live-only session: %v", err)
 	}
 

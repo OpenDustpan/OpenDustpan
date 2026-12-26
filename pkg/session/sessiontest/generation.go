@@ -3,6 +3,7 @@ package sessiontest
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -39,7 +40,7 @@ func testGenerationRules(t *testing.T, s Store) {
 		ss := newSession(tc.id, "prn-1", at(5))
 		ss.Generation = tc.generation
 
-		err := s.CreateSession(ctx, ss, digest(tc.digest), entry(ss.ID, ss.CreatedAt))
+		_, err := s.CreateSession(ctx, ss, digest(tc.digest), entry(ss.ID, ss.CreatedAt))
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("%s: create = %v, want %v", tc.name, err, tc.want)
 		}
@@ -84,5 +85,55 @@ func wantGenerationOne(t *testing.T, s Store, name, id string, d session.Digest)
 
 	if m.Session.Generation != 1 || m.Generation != 1 {
 		t.Fatalf("%s: lookup generations = %d and %d, want 1 and 1", name, m.Session.Generation, m.Generation)
+	}
+}
+
+// testStartAnswersGeneration proves that Start answers the session that the store
+// holds: with the stored generation of the person, also when the sign-in names
+// none, and also after a change of the generation. The access cookie of the
+// sign-in carries the generation of this answer.
+func testStartAnswersGeneration(t *testing.T, s StateStore) {
+	t.Helper()
+	mustPerson(t, s, "prn-1")
+	mustCreateProvider(t, s, newProviderConfig("corp"))
+
+	sessions, err := session.NewSessions(session.SessionsConfig{
+		Store: s, Providers: s, Inactivity: nil, Now: func() time.Time { return at(5) },
+	})
+	if err != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+
+	checkStartedGeneration(t, s, sessions, 1)
+
+	_, err = s.BumpGeneration(t.Context(), "prn-1", session.BumpDirectory, 0, bumpEntry("prn-1", at(6)))
+	if err != nil {
+		t.Fatalf("bump: %v", err)
+	}
+
+	checkStartedGeneration(t, s, sessions, 2)
+}
+
+// checkStartedGeneration starts sessions of prn-1, whose stored generation is want.
+func checkStartedGeneration(t *testing.T, s StateStore, sessions *session.Sessions, want uint64) {
+	t.Helper()
+
+	for _, tc := range []struct {
+		generation uint64
+		stored     bool
+	}{{0, false}, {0, true}, {want, false}} {
+		got, _, err := sessions.Start(t.Context(), entry("ses-1", at(5)), session.Start{
+			AuthTime: at(5), PrincipalID: "prn-1", Provider: "corp", SourceIP: "192.0.2.1", UserAgent: "test",
+			Generation: tc.generation, Stored: tc.stored, Alert: nil,
+		})
+		if err != nil {
+			t.Fatalf("start with %+v: %v", tc, err)
+		}
+
+		held, err := s.GetSession(t.Context(), got.ID)
+		if err != nil || got.Generation != want || held.Generation != want {
+			t.Errorf("start with %+v = generation %d, the store holds %d, %v; want %d", tc, got.Generation,
+				held.Generation, err, want)
+		}
 	}
 }

@@ -24,7 +24,12 @@ type Store interface {
 	// the digest is taken, ErrPrincipalNotFound when the principal
 	// s.PrincipalID does not exist, was deleted or is not a person, and
 	// ErrPrincipalDisabled when it is disabled.
-	CreateSession(ctx context.Context, s Session, d Digest, e audit.Entry) error
+	//
+	// It returns the session that it stored: s with the session generation of
+	// its principal, which is never 0. A generation of 0 in s takes the stored
+	// generation in this write, and another generation that is not the stored
+	// one returns ErrGenerationChanged.
+	CreateSession(ctx context.Context, s Session, d Digest, e audit.Entry) (Session, error)
 	// GetSession returns the session with the ID id, or ErrNotFound.
 	GetSession(ctx context.Context, id string) (Session, error)
 	// GetSessionByDigest returns the session whose secret has the digest

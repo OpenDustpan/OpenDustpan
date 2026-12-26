@@ -27,8 +27,10 @@ func accessCookieOf(rec *httptest.ResponseRecorder) *http.Cookie {
 }
 
 // wantAccessCookie fails t unless rec sets the access cookie with the
-// attributes of a console cookie and a life of session.AccessLifetime.
-func wantAccessCookie(t *testing.T, what string, rec *httptest.ResponseRecorder) *http.Cookie {
+// attributes of a console cookie and a life of session.AccessLifetime, and with
+// the session generation 1 or more. A cookie with no generation proves no fresh
+// step to a verdict on a job.
+func wantAccessCookie(t *testing.T, h testHandler, what string, rec *httptest.ResponseRecorder) *http.Cookie {
 	t.Helper()
 
 	c := accessCookieOf(rec)
@@ -39,6 +41,16 @@ func wantAccessCookie(t *testing.T, what string, rec *httptest.ResponseRecorder)
 	if c.Path != "/" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Domain != "" ||
 		c.MaxAge != int(session.AccessLifetime/time.Second) {
 		t.Fatalf("%s: access cookie = %+v, want Path /, Secure, HttpOnly, Strict, no Domain, 300 seconds", what, c)
+	}
+
+	// The zero time opens a cookie of each clock.
+	if claims, err := h.jar.sealer.OpenAccess(t.Context(), c.Value, time.Time{}); err != nil || claims.Generation == 0 {
+		t.Errorf(
+			"%s: access cookie with the generation %d, %v; want the stored generation",
+			what,
+			claims.Generation,
+			err,
+		)
 	}
 
 	return c
@@ -104,7 +116,7 @@ func TestSignInSetsAccessCookie(t *testing.T) {
 	rec := ssoSignIn(t, e)
 
 	sess := cookieOf(rec, "__Host-dustpan_session")
-	access := wantAccessCookie(t, "SSO callback", rec)
+	access := wantAccessCookie(t, e.handler, "SSO callback", rec)
 
 	_, fact := readFresh(t, e.handler, sess, access)
 	if fact.FreshKind != string(session.FreshSSO) || fact.FreshAt == nil {
@@ -154,7 +166,7 @@ func TestReissueKeepsFreshAt(t *testing.T) {
 	rec := ssoSignIn(t, e)
 
 	sess := cookieOf(rec, "__Host-dustpan_session")
-	access := wantAccessCookie(t, "SSO callback", rec)
+	access := wantAccessCookie(t, e.handler, "SSO callback", rec)
 
 	_, before := readFresh(t, e.handler, sess, access)
 
@@ -166,7 +178,7 @@ func TestReissueKeepsFreshAt(t *testing.T) {
 	e.clock.Add(session.AccessLifetime - 30*time.Second)
 
 	near, _ := readFresh(t, e.handler, sess, access)
-	next := wantAccessCookie(t, "re-issue", near)
+	next := wantAccessCookie(t, e.handler, "re-issue", near)
 
 	e.clock.Add(time.Minute)
 
@@ -187,8 +199,8 @@ func TestReissueOnlyAcceptedCookie(t *testing.T) {
 	second := ssoSignIn(t, e)
 
 	sessA := cookieOf(first, "__Host-dustpan_session")
-	accessA := wantAccessCookie(t, "first sign-in", first)
-	accessB := wantAccessCookie(t, "second sign-in", second)
+	accessA := wantAccessCookie(t, e.handler, "first sign-in", first)
+	accessB := wantAccessCookie(t, e.handler, "second sign-in", second)
 
 	e.clock.Add(session.AccessLifetime - 30*time.Second)
 
@@ -231,7 +243,7 @@ func TestSSOAuthTimeHostile(t *testing.T) {
 
 	rec := ssoSignIn(t, e)
 
-	sess, access := cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, "old SSO", rec)
+	sess, access := cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, e.handler, "old SSO", rec)
 
 	_, fact := readFresh(t, e.handler, sess, access)
 	if fact.FreshKind != "" || fact.FreshAt != nil {
@@ -262,7 +274,12 @@ func TestSSOWithNoAuthTime(t *testing.T) {
 
 	rec := ssoSignIn(t, e)
 
-	_, fact := readFresh(t, e.handler, cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, "SSO", rec))
+	_, fact := readFresh(
+		t,
+		e.handler,
+		cookieOf(rec, "__Host-dustpan_session"),
+		wantAccessCookie(t, e.handler, "SSO", rec),
+	)
 	if fact.FreshKind != "" || fact.FreshAt != nil {
 		t.Fatalf("fact of an SSO sign-in with no time = %+v, want none", fact)
 	}

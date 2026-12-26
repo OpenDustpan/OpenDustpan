@@ -150,14 +150,6 @@ func TestBindFact(t *testing.T) {
 	if got.Kind != session.FreshPasskey || !got.At.Equal(now) || !got.MFAAt.Equal(now) {
 		t.Fatalf("BindFact = %+v, want the passkey fact of the sign-in", got)
 	}
-
-	// A session that a store gave the generation 0 at the sign-in still binds.
-	zero := s
-	zero.Generation = 0
-
-	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(s), now); got.Kind != session.FreshSSO {
-		t.Fatalf("BindFact with no generation in the claims = %+v, want the SSO fact", got)
-	}
 }
 
 // TestBindFactHostile sends each mismatch straight to the binding: each one
@@ -184,9 +176,29 @@ func TestBindFactHostile(t *testing.T) {
 
 			return now
 		},
+		"no generation in the claims": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.Generation = 0
+
+			return now
+		},
+		"no generation on both sides": func(c *session.AccessClaims, m *session.Match) time.Time {
+			c.Generation, m.Generation, m.Session.Generation = 0, 0, 0
+
+			return now
+		},
 		"an older generation": func(_ *session.AccessClaims, m *session.Match) time.Time {
 			m.Generation = 4
 			m.Session.Generation = 4
+
+			return now
+		},
+		"a stored session of another generation": func(_ *session.AccessClaims, m *session.Match) time.Time {
+			m.Session.Generation = 4
+
+			return now
+		},
+		"a person of another generation": func(_ *session.AccessClaims, m *session.Match) time.Time {
+			m.Generation = 4
 
 			return now
 		},

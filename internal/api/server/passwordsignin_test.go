@@ -166,8 +166,15 @@ func TestLDAPRouteSignsAPersonIn(t *testing.T) {
 	checkBrowserCookie(t, apiserver.SessionCookie, cookie, http.SameSiteStrictMode)
 
 	// The password of a directory is a password alone.
-	if _, fact := readFresh(t, e.handler, cookie, wantAccessCookie(t, "LDAP sign-in", rec)); fact.FreshKind !=
-		string(session.FreshPassword) || fact.FreshAt == nil {
+	_, fact := readFresh(
+		t,
+		e.handler,
+		cookie,
+		wantAccessCookie(t, e.handler, "LDAP sign-in", rec),
+	)
+	if fact.FreshKind !=
+		string(session.FreshPassword) ||
+		fact.FreshAt == nil {
 		t.Fatalf("fact = %+v, want the kind password", fact)
 	}
 

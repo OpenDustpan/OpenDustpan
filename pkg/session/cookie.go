@@ -420,7 +420,8 @@ type PendingClaims struct {
 // the session: the caller does.
 type Sealer interface {
 	// SealAccess returns the value of an access cookie with c, sealed with
-	// the newest key version.
+	// the newest key version. It returns ErrInvalid for claims with no session
+	// generation: such a cookie would prove no fresh step to a verdict.
 	SealAccess(ctx context.Context, c AccessClaims) (string, error)
 	// OpenAccess returns the claims of the access cookie raw at now.
 	OpenAccess(ctx context.Context, raw string, now time.Time) (AccessClaims, error)

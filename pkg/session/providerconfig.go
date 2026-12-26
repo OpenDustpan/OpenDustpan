@@ -538,7 +538,7 @@ type ProviderSessionStore interface {
 	// ends it. It returns ErrProviderNotFound when the provider is gone and
 	// ErrProviderDisabled when it is disabled, and then changes nothing.
 	// Else it returns the errors of Store.CreateSession.
-	CreateProviderSession(ctx context.Context, s Session, d Digest, e audit.Entry) error
+	CreateProviderSession(ctx context.Context, s Session, d Digest, e audit.Entry) (Session, error)
 }
 
 // ChangeSessionsEnded is the key of the audit change that counts the

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -76,5 +77,40 @@ func TestAuthenticateRefusesAnotherGeneration(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// forgetfulStore stores each session and answers it with no session generation, as
+// a faulty adapter would.
+type forgetfulStore struct {
+	*sqlite.Store
+}
+
+func (f forgetfulStore) CreateSession(
+	ctx context.Context, s session.Session, d session.Digest, e audit.Entry,
+) (session.Session, error) {
+	stored, err := f.Store.CreateSession(ctx, s, d, e)
+	stored.Generation = 0
+
+	return stored, err
+}
+
+// TestStartRefusesAStoreWithNoGeneration proves that Start gives no session and no
+// secret when the store does not answer the session generation.
+func TestStartRefusesAStoreWithNoGeneration(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+
+	svc, err := session.NewSessions(session.SessionsConfig{
+		Store: forgetfulStore{Store: f.store}, Providers: nil, Inactivity: nil, Now: f.clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("sessions: %v", err)
+	}
+
+	sess, secret, err := svc.Start(t.Context(), signInEntry(), startInput(f.clock.Now()))
+	if err == nil || sess.ID != "" || secret.Reveal() != (session.Secret{}).Reveal() {
+		t.Fatalf("start = %+v, %v; want an error and no session", sess, err)
 	}
 }

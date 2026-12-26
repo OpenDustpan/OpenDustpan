@@ -137,7 +137,7 @@ func testProviderSessionNeedsEnabled(t *testing.T, s Store) {
 	first := newSession("ses-first", "prn-alice", at(6))
 	first.Provider = "corp"
 
-	if err := s.CreateProviderSession(ctx, first, digest(1), entry(first.ID, at(6))); err != nil {
+	if _, err := s.CreateProviderSession(ctx, first, digest(1), entry(first.ID, at(6))); err != nil {
 		t.Fatalf("session of an enabled provider: %v", err)
 	}
 
@@ -151,7 +151,7 @@ func testProviderSessionNeedsEnabled(t *testing.T, s Store) {
 	late := newSession("ses-late", "prn-alice", at(8))
 	late.Provider = "corp"
 
-	err := s.CreateProviderSession(ctx, late, digest(2), entry(late.ID, at(8)))
+	_, err := s.CreateProviderSession(ctx, late, digest(2), entry(late.ID, at(8)))
 	if !errors.Is(err, session.ErrProviderDisabled) {
 		t.Fatalf("session of a disabled provider = %v, want ErrProviderDisabled", err)
 	}
@@ -159,7 +159,7 @@ func testProviderSessionNeedsEnabled(t *testing.T, s Store) {
 	gone := newSession("ses-gone", "prn-alice", at(8))
 	gone.Provider = "gone"
 
-	err = s.CreateProviderSession(ctx, gone, digest(3), entry(gone.ID, at(8)))
+	_, err = s.CreateProviderSession(ctx, gone, digest(3), entry(gone.ID, at(8)))
 	if !errors.Is(err, session.ErrProviderNotFound) {
 		t.Fatalf("session of an unknown provider = %v, want ErrProviderNotFound", err)
 	}

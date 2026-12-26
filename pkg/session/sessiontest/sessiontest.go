@@ -207,7 +207,7 @@ func mustPerson(t *testing.T, s Store, id string) {
 func mustSession(t *testing.T, s Store, ss session.Session, d session.Digest) {
 	t.Helper()
 
-	if err := s.CreateSession(t.Context(), ss, d, entry(ss.ID, ss.CreatedAt)); err != nil {
+	if _, err := s.CreateSession(t.Context(), ss, d, entry(ss.ID, ss.CreatedAt)); err != nil {
 		t.Fatalf("create session %q: %v", ss.ID, err)
 	}
 }
@@ -303,7 +303,7 @@ func testInvalidSession(t *testing.T, s Store) {
 		ss := newSession("ses-1", "prn-1", at(5))
 		change(&ss)
 
-		err := s.CreateSession(t.Context(), ss, digest(1), entry("ses-1", at(5)))
+		_, err := s.CreateSession(t.Context(), ss, digest(1), entry("ses-1", at(5)))
 		wantErr(t, "create with "+name, err, session.ErrInvalid)
 	}
 
@@ -329,7 +329,7 @@ func testPrincipalRules(t *testing.T, s Store) {
 
 	for i, id := range []string{"prn-missing", "prn-gone", "prn-svc", "prn-agent"} {
 		ss := newSession("ses-"+strconv.Itoa(i), id, at(5))
-		err := s.CreateSession(ctx, ss, digest(i), entry(ss.ID, at(5)))
+		_, err := s.CreateSession(ctx, ss, digest(i), entry(ss.ID, at(5)))
 		wantErr(t, "session of "+id, err, session.ErrPrincipalNotFound)
 	}
 }
@@ -340,10 +340,15 @@ func testDuplicate(t *testing.T, s Store) {
 	mustPerson(t, s, "prn-1")
 	mustSession(t, s, newSession("ses-1", "prn-1", at(5)), digest(1))
 
-	err := s.CreateSession(t.Context(), newSession("ses-1", "prn-1", at(6)), digest(2), entry("ses-1", at(6)))
+	got, err := s.CreateSession(t.Context(), newSession("ses-1", "prn-1", at(6)), digest(2), entry("ses-1", at(6)))
 	wantErr(t, "duplicate ID", err, session.ErrAlreadyExists)
 
-	err = s.CreateSession(t.Context(), newSession("ses-2", "prn-1", at(6)), digest(1), entry("ses-2", at(6)))
+	var none session.Session
+	if got != none {
+		t.Errorf("a refused create returned %+v, want no session", got)
+	}
+
+	_, err = s.CreateSession(t.Context(), newSession("ses-2", "prn-1", at(6)), digest(1), entry("ses-2", at(6)))
 	wantErr(t, "duplicate digest", err, session.ErrAlreadyExists)
 }
 
@@ -407,7 +412,7 @@ func testDisabledOwner(t *testing.T, s Store) {
 		t.Fatalf("owner disabled at = %s, want the sweep time %s", m.Owner.DisabledAt, res.At)
 	}
 
-	err = s.CreateSession(ctx, newSession("ses-2", "prn-1", now), digest(2), entry("ses-2", now))
+	_, err = s.CreateSession(ctx, newSession("ses-2", "prn-1", now), digest(2), entry("ses-2", now))
 	wantErr(t, "session of a disabled principal", err, session.ErrPrincipalDisabled)
 }
 
@@ -553,7 +558,7 @@ func testRefusedEntryChangesNothing(t *testing.T, s Store) {
 
 	mustPerson(t, s, "prn-1")
 
-	err := s.CreateSession(ctx, newSession("ses-x", "prn-1", at(5)), digest(9), refused("ses-x", at(5)))
+	_, err := s.CreateSession(ctx, newSession("ses-x", "prn-1", at(5)), digest(9), refused("ses-x", at(5)))
 	wantErr(t, "create with a refused entry", err, audit.ErrInvalidEntry)
 
 	_, err = s.GetSession(ctx, "ses-x")
@@ -823,7 +828,7 @@ func testSessionUseKeepsDisable(t *testing.T, s Store) {
 			m.Owner.DisabledAt, first.At)
 	}
 
-	err = s.CreateSession(ctx, newSession("ses-2", "prn-1", recent), digest(2), entry("ses-2", recent))
+	_, err = s.CreateSession(ctx, newSession("ses-2", "prn-1", recent), digest(2), entry("ses-2", recent))
 	wantErr(t, "session of a disabled person after a session use", err, session.ErrPrincipalDisabled)
 
 	// The token lookup shows the recent use as activity, and still the

@@ -203,7 +203,7 @@ func completePendingIn(
 		return mfa.Pending{}, err
 	}
 
-	if sessionErr := insertSession(ctx, q, ss, sd); sessionErr != nil {
+	if _, sessionErr := insertSession(ctx, q, ss, sd); sessionErr != nil {
 		if isSessionRefusal(sessionErr) {
 			return mfa.Pending{}, refusal{sessionErr}
 		}

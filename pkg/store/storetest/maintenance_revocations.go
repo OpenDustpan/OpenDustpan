@@ -296,7 +296,7 @@ func revMustSession(t *testing.T, s RevocationStore, id, principalID string, n i
 
 	e := revEntry(session.FullRef(principalID, id), created)
 
-	if err := s.CreateSession(t.Context(), ss, revDigest(n), e); err != nil {
+	if _, err := s.CreateSession(t.Context(), ss, revDigest(n), e); err != nil {
 		t.Fatalf("create session %q: %v", id, err)
 	}
 }
@@ -1150,12 +1150,14 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 					Generation: 1,
 				}
 
-				return s.CreateSession(
+				_, err := s.CreateSession(
 					t.Context(),
 					ss,
 					revDigest(100),
 					revEntry(session.FullRef(revPerson, "ses-new"), revAt(20)),
 				)
+
+				return err
 			},
 		},
 		{

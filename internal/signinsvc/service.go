@@ -573,6 +573,12 @@ func checkLocal(req *LocalRequest) string {
 	case req.PrincipalID == "" || a.PrincipalID != req.PrincipalID || a.Subject != req.UserID:
 		// The Assertion must name the person of the record.
 		return ReasonAssertion
+	case req.Generation == 0:
+		// Defense in depth: the record of the password never gives the generation 0. A start with 0
+		// takes the generation of now and does not compare, so a change of the
+		// credentials after the check would be missed. This check stays so that a
+		// faulty reader cannot start such a session. It does not rely on it.
+		return ReasonGenerationChanged
 	default:
 		return ""
 	}
