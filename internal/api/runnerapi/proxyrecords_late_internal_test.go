@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -26,6 +28,14 @@ func (endedSessions) LateProxySession(_ context.Context, id string) (runner.Late
 	late.Session.ID, late.Session.Kind, late.Session.Runner, late.Job = id, runner.SessionKindProxy, "rnr-1", "job-1"
 
 	return late, nil
+}
+
+func (endedSessions) EndedSession(_ context.Context, id string) (runner.EndedSession, error) {
+	var ended runner.EndedSession
+
+	ended.ID, ended.Kind, ended.Job = id, runner.SessionKindProxy, "job-1"
+
+	return ended, nil
 }
 
 // TestLookupSessionGivesTheLateSessionToOneRoute asks for the ended session on each route,
@@ -143,6 +153,73 @@ func TestRecordsPhaseOfALateSession(t *testing.T) {
 
 		if err == nil && sp.claim.Job != "job-1" {
 			t.Errorf("%s: claim = %+v, want the job of the session", name, sp.claim)
+		}
+	}
+}
+
+// restoredJobs knows one job, which a restore ended.
+type restoredJobs struct{ removed bool }
+
+func (s restoredJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
+	var j job.Job
+
+	if s.removed {
+		return j, job.ErrNotFound
+	}
+
+	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	j.ID, j.State, j.StateChangedAt = id, job.StateFailed, at
+	j.Spec.Operation, j.Spec.Executor = job.OperationApply, job.ExecutorRunner
+	j.Restored = &job.RestoreMark{Restore: "rst-aaaaaaaaaaaaaaaaaaaa", At: at, State: job.StateRunning}
+
+	return j, nil
+}
+
+// TestLatePhaseOfARestoredJob proves that the last records of a job proxy are
+// refused with the reason of the restore, with no help from the store.
+//
+// Guards under test: afterRestore in latePhaseOf, and the refusal of phaseOf that
+// recordsPhase keeps.
+func TestLatePhaseOfARestoredJob(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		removed bool
+		// late is true when the check of the session found the end of the phase.
+		late bool
+		want error
+	}{
+		"a job that a restore ended, late session":                    {false, true, job.ErrRestored},
+		"a job that a restore removed, late session":                  {true, true, errJobGone},
+		"a job that a restore ended after the check of the session":   {false, false, job.ErrRestored},
+		"a job that a restore removed after the check of the session": {true, false, errJobGone},
+	} {
+		h, c := bareCall(runner.SessionKindProxy)
+		h.handoffs, h.operations = endedSessions{SessionStore: nil}, endedOperations{Store: nil}
+		h.members, h.pools = oneMember{MemberStore: nil}, onePool{PoolStore: nil}
+		h.jobs = restoredJobs{removed: tt.removed}
+
+		if tt.late {
+			late, lateErr := endedSessions{SessionStore: nil}.LateProxySession(t.Context(), "rps-1")
+			if lateErr != nil {
+				t.Fatal(lateErr)
+			}
+
+			c.late = &late
+		}
+
+		service, err := namespace.NewService(namespace.Config{
+			Store: homeNamespaces{Store: nil, home: "here"}, Now: nil, Installation: "here",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h.namespaces = service
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+
+		if _, _, err = h.recordsPhase(r, c); !errors.Is(err, tt.want) || !errors.Is(err, runner.ErrClaimLost) {
+			t.Errorf("%s: recordsPhase = %v, want %v and a lost claim", name, err, tt.want)
 		}
 	}
 }

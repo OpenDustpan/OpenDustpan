@@ -682,6 +682,11 @@ func checkProxyLogs(t *testing.T, store jobEndStore, c *seededJob, got *job.Job)
 		if !l.EndedAt.Equal(got.StateChangedAt) || l.Log != nil && !l.Log.ClosedAt.Equal(got.StateChangedAt) {
 			t.Errorf("%s: proxy log %+v, version %+v; want both ended at %s", c.name, l, l.Log, got.StateChangedAt)
 		}
+
+		// A log whose phase a claim ended takes late records. This one takes none.
+		if l.EndedPhase {
+			t.Errorf("%s: proxy log %+v takes late records after the restore, want none", c.name, l)
+		}
 	}
 
 	listing, err := store.List(t.Context(), c.ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
