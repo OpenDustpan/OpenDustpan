@@ -104,6 +104,12 @@ func New(cfg Config) (*Dispatcher, error) {
 	return &Dispatcher{cfg: cfg}, nil
 }
 
+// maxScopeErrors is the number of failed scopes that one round names.
+const maxScopeErrors = 5
+
+// errMoreScopes reports the number of failed scopes that a round does not name.
+var errMoreScopes = errors.New("more scopes failed")
+
 var errDependency = errors.New("missing dependency")
 
 func errMissing(what string) error {
@@ -114,7 +120,7 @@ func errMissing(what string) error {
 // round that was running when ctx ended.
 func (d *Dispatcher) Run(ctx context.Context) {
 	for {
-		if err := d.RunOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		if err := d.RunOnce(ctx); err != nil {
 			d.cfg.Logger.WarnContext(ctx, "notify dispatcher round failed", slog.String("error", err.Error()))
 		}
 
@@ -126,13 +132,57 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce does one route round and one deliver round.
+// RunOnce does one route round and one deliver round. An error of the route
+// round does not stop the deliver round: the deliveries that wait are not part
+// of it. RunOnce returns the errors of both rounds. A cancel error after the
+// end of ctx is a normal stop, so RunOnce leaves it out.
 func (d *Dispatcher) RunOnce(ctx context.Context) error {
-	if err := d.routeRound(ctx); err != nil {
-		return err
+	return errors.Join(d.routeRound(ctx), d.deliverRound(ctx))
+}
+
+// eachScope calls do for each scope. An error of one scope ends the work of
+// that scope only, so a failure in one namespace never stops the notifications
+// of another one. eachScope returns the errors of the first maxScopeErrors
+// failed scopes, each with the name of its scope, and the number of the other
+// failed scopes, so one log line stays short. It starts no scope after ctx ends.
+func eachScope(ctx context.Context, scopes []notify.Scope, do func(context.Context, notify.Scope) error) error {
+	var errs []error
+
+	more := 0
+
+	for _, scope := range scopes {
+		if ctx.Err() != nil {
+			break
+		}
+
+		err := unlessStopped(ctx, do(ctx, scope))
+
+		switch {
+		case err == nil || skipScope(err):
+		case len(errs) < maxScopeErrors:
+			errs = append(errs, fmt.Errorf("scope %s: %w", scope, err))
+		default:
+			more++
+		}
 	}
 
-	return d.deliverRound(ctx)
+	if more > 0 {
+		errs = append(errs, fmt.Errorf("%w: %d", errMoreScopes, more))
+	}
+
+	return errors.Join(errs...)
+}
+
+// unlessStopped returns err, or nil when err only says that ctx was canceled.
+// A cancel error while ctx still runs is a real error. Each call gets the error
+// of one scope or of one list, never a joined error of the round: a cancel in
+// one scope must not hide the error of another one.
+func unlessStopped(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return nil
+	}
+
+	return err
 }
 
 // skipScope reports whether err only means that this installation does not
