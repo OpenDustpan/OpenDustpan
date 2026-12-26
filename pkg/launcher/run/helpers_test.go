@@ -554,7 +554,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 	cfg := &run.Config{
 		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil, StepUser: nil},
 		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
-		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
+		Logger: slog.New(slog.NewTextHandler(messages, nil)), LogMask: nil,
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),
