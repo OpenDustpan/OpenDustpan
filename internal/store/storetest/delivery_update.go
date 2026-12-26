@@ -40,14 +40,14 @@ func (f DeliveryDue) CheckClaimWrite(t *testing.T, tx ClaimTx) {
 	)
 	r := DueRow{
 		NamespaceID:    "ns-claim",
-		TriggerID:      "trigger",
-		SourceUnitID:   "src",
+		TriggerID:      triggerName,
+		SourceUnitID:   sourceUnit,
 		VersionID:      "v",
-		TargetUnitID:   "dst",
-		RunAsID:        "svc",
+		TargetUnitID:   targetUnit,
+		RunAsID:        runAsService,
 		Outcome:        deliveryPending,
 		Reason:         "job.limit",
-		LimitName:      "namespace",
+		LimitName:      namespaceName,
 		LimitValue:     limit,
 		JobID:          "",
 		StartedBy:      "",
@@ -132,7 +132,7 @@ func checkClaimConditions(t *testing.T, r DueRow, write ClaimWrite) {
 	}{
 		{"namespace", func(old *DueRow) { old.NamespaceID = "ns-remote" }},
 		{"trigger", func(old *DueRow) { old.TriggerID = other }},
-		{"version", func(old *DueRow) { old.VersionID = other }},
+		{versionName, func(old *DueRow) { old.VersionID = other }},
 		{"nonpending", func(old *DueRow) { old.VersionID = endedVersion }},
 		{"source", func(old *DueRow) { old.SourceUnitID = other }},
 		{"target", func(old *DueRow) { old.TargetUnitID = other }},
