@@ -182,7 +182,9 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 
 	entries := e.serverEntries(t)
 	for i := range entries {
-		if strings.HasPrefix(entries[i].Reason, "a stored sign-in provider is damaged") {
+		// The reason names the effect on the password sign-in too.
+		if strings.HasPrefix(entries[i].Reason,
+			"a stored sign-in provider is damaged, signs nobody in and does not keep the password sign-in off: ") {
 			reports++
 
 			if !strings.Contains(entries[i].Reason, "iap: ") || strings.Contains(entries[i].Reason, "edge") {

@@ -366,6 +366,7 @@ func TestPasswordSignInSwitch(t *testing.T) {
 	cases := []switchCase{
 		{name: "default without SSO", value: "", sso: false, want: true, source: localusersvc.SourceDefault},
 		{name: "default with SSO", value: "", sso: true, want: false, source: localusersvc.SourceDefault},
+		{name: "set on without SSO", value: "true", sso: false, want: true, source: localusersvc.SourceSet},
 		{name: "set off", value: "false", sso: false, want: false, source: localusersvc.SourceSet},
 		{name: "set on with SSO", value: "true", sso: true, want: true, source: localusersvc.SourceSet},
 	}
@@ -409,6 +410,12 @@ func checkSwitch(t *testing.T, tc switchCase) {
 	}
 
 	if want {
+		// Next to an identity provider the sign-in needs a second factor, which
+		// another test proves.
+		if _, err = f.svc.SignIn(t.Context(), base(""), "alice", goodPassword); err != nil && !sso {
+			t.Fatalf("sign in = %v, want no error", err)
+		}
+
 		return
 	}
 
