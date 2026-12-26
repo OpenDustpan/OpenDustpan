@@ -306,23 +306,30 @@ type lastingWrite struct {
 	viaGroup bool
 }
 
+// keepersID is the group that gives the first administrator the role.
+const keepersID = "grp-keepers"
+
+// claimWrite returns a write that runs in the transaction of a group claim
+// sync.
+func claimWrite(
+	write func(ctx context.Context, tx groupclaims.Tx) error,
+) func(*testing.T, LastingAdministratorHarness) error {
+	return func(t *testing.T, h LastingAdministratorHarness) error {
+		t.Helper()
+
+		e := storetest.ServerChange(caseTime(), "group:"+keepersID)
+
+		return h.ClaimTx(t.Context(), e, func(tx groupclaims.Tx) error {
+			return write(t.Context(), tx)
+		})
+	}
+}
+
 // lastingWrites returns each write that takes a site administrator in the
 // store, but for the writes of a break-glass account, which
 // lastingBreakGlassWrites returns.
 func lastingWrites() []lastingWrite {
-	const group = "grp-keepers"
-
-	claim := func(write func(ctx context.Context, tx groupclaims.Tx) error) func(*testing.T, LastingAdministratorHarness) error {
-		return func(t *testing.T, h LastingAdministratorHarness) error {
-			t.Helper()
-
-			e := storetest.ServerChange(caseTime(), "group:"+group)
-
-			return h.ClaimTx(t.Context(), e, func(tx groupclaims.Tx) error {
-				return write(t.Context(), tx)
-			})
-		}
-	}
+	const group = keepersID
 
 	return []lastingWrite{
 		{name: "disable of a principal", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
@@ -367,14 +374,14 @@ func lastingWrites() []lastingWrite {
 				storetest.ServerChange(caseTime(), principal.MemberRef(group, keeperID)),
 			)
 		}},
-		{name: "end of a membership by a group claim", viaGroup: true, run: claim(
+		{name: "end of a membership by a group claim", viaGroup: true, run: claimWrite(
 			func(ctx context.Context, tx groupclaims.Tx) error {
 				_, err := tx.EndMember(ctx, group, keeperID, caseTime())
 
 				return err
 			},
 		)},
-		{name: "suspension of a membership by a group claim", viaGroup: true, run: claim(
+		{name: "suspension of a membership by a group claim", viaGroup: true, run: claimWrite(
 			func(ctx context.Context, tx groupclaims.Tx) error {
 				_, err := tx.SuspendMember(ctx, group, keeperID, caseTime())
 
