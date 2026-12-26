@@ -100,9 +100,10 @@ func (c *socketConn) finishConnect(ctx context.Context) error {
 // waitConnected waits until the connect of c ends, or until ctx ends.
 func (c *socketConn) waitConnected(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, func() {
-		// A deadline that passed ends the wait. A file that takes none is closed.
-		if err := c.SetDeadline(time.Unix(1, 0)); err != nil {
-			_ = c.Close() //nolint:errcheck // The wait reports the error of ctx.
+		// A deadline that passed ends the wait. A file that takes none is closed. The
+		// wait reports the error of ctx, so an error here changes nothing.
+		if c.SetDeadline(time.Unix(1, 0)) != nil && c.Close() != nil {
+			return
 		}
 	})
 
