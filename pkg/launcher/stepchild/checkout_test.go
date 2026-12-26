@@ -17,7 +17,7 @@ import (
 func checkoutInput(dir string) stepchild.CheckoutInput {
 	return stepchild.CheckoutInput{
 		Commit: strings.Repeat("1", 40), Format: "sha1", PackSHA256: strings.Repeat("2", 64), PackSize: 4,
-		Limits: stepchild.DefaultCheckoutLimits(), Millis: 60_000, Directory: dir, Code: "",
+		Limits: stepchild.DefaultCheckoutLimits(), Millis: 60_000, Directory: dir, Code: "", Outputs: nil,
 	}
 }
 
@@ -82,6 +82,14 @@ func TestCheckoutInput(t *testing.T) {
 			"a time above the limit",
 			encode(func(in *stepchild.CheckoutInput) { in.Millis = stepchild.MaxCheckout.Milliseconds() + 1 }),
 			"the time is not",
+		},
+		{
+			"an output out of the code", encode(func(in *stepchild.CheckoutInput) { in.Outputs = []string{"plan", "../plan"} }),
+			"not a clean local path",
+		},
+		{
+			"an output that is not clean", encode(func(in *stepchild.CheckoutInput) { in.Outputs = []string{"a//plan"} }),
+			"not a clean local path",
 		},
 		{
 			"a relative directory", encode(func(in *stepchild.CheckoutInput) { in.Directory = "checkout" }),

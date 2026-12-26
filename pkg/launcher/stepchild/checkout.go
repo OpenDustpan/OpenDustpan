@@ -50,6 +50,9 @@ const (
 // ErrNoCode reports a commit with no files in the directory of the code location.
 var ErrNoCode = errors.New("the directory of the code location is not in the source")
 
+// ErrOutputTaken reports a commit with an entry at the path of an output of the plan.
+var ErrOutputTaken = errors.New("the code has an entry at the path of an output of the plan")
+
 // errEmptyCode is the cause for a directory with no entry.
 var errEmptyCode = errors.New("the directory has no files, and the files of a submodule are not in the source")
 
@@ -93,6 +96,9 @@ type CheckoutInput struct {
 	Directory string `json:"directory"`
 	// Code is the directory of the code location in the commit. Empty is the top.
 	Code string `json:"code"`
+	// Outputs are the paths below Code at which the steps of a plan phase write their
+	// outputs. The commit must have no entry there.
+	Outputs []string `json:"outputs,omitempty"`
 }
 
 // EncodeCheckout returns the document that the operation checkout reads.
@@ -231,8 +237,8 @@ func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
 		return none, fmt.Errorf("%w: the directory is not a clean absolute path", ErrCheckout)
 	}
 
-	if input.Code != "" && !filepath.IsLocal(input.Code) {
-		return none, fmt.Errorf("%w: the directory of the code location is not a local path", ErrCheckout)
+	if err := checkCodePaths(&input); err != nil {
+		return none, err
 	}
 
 	if !withinDefault(input.Limits) {
@@ -240,6 +246,24 @@ func readCheckoutInput(r io.Reader) (CheckoutInput, error) {
 	}
 
 	return input, nil
+}
+
+// checkCodePaths checks the paths of input that are in the commit.
+//
+// Defense in depth: the server and the launcher check these paths too; this check stays so
+// that no path of a wrong caller leaves the checkout.
+func checkCodePaths(input *CheckoutInput) error {
+	if input.Code != "" && !filepath.IsLocal(input.Code) {
+		return fmt.Errorf("%w: the directory of the code location is not a local path", ErrCheckout)
+	}
+
+	for _, path := range input.Outputs {
+		if !filepath.IsLocal(path) || filepath.Clean(path) != path {
+			return fmt.Errorf("%w: the path of an output is not a clean local path", ErrCheckout)
+		}
+	}
+
+	return nil
 }
 
 // withinDefault reports whether each limit of l is above 0 and at most the
@@ -333,6 +357,10 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 		err = findCode(root, cmp.Or(input.Code, "."))
 	}
 
+	for i := 0; err == nil && i < len(input.Outputs); i++ {
+		err = outputFree(root, input.Code, input.Outputs[i])
+	}
+
 	return closeRoot(root, err)
 }
 
@@ -357,13 +385,45 @@ func findCode(root *os.Root, dir string) error {
 	return nil
 }
 
+// outputFree returns ErrOutputTaken when the commit has an entry at path below the
+// directory code of the checkout in root. A directory above the output is allowed. A link
+// or a file there is refused: the commit would choose with it which file becomes the plan,
+// also when the link leads to a place that does not exist yet.
+func outputFree(root *os.Root, code, path string) error {
+	at := code
+
+	for part := range strings.SplitSeq(path, "/") {
+		at = filepath.Join(at, part)
+
+		info, err := root.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("look for an entry at %q: %w", at, pathCause(err))
+		}
+
+		if !info.IsDir() {
+			return fmt.Errorf("%w: delete or rename %q in the repository", ErrOutputTaken, at)
+		}
+	}
+
+	return fmt.Errorf("%w: delete or rename %q in the repository", ErrOutputTaken, at)
+}
+
 // noCode returns ErrNoCode with the directory of the code location and the cause. The
 // reason goes to the page of the job, so it has no path of the launcher and no name of a
 // system call.
 func noCode(dir string, cause error) error {
-	if at, ok := errors.AsType[*fs.PathError](cause); ok {
-		cause = at.Err
+	return fmt.Errorf("%w: %q: %w", ErrNoCode, dir, pathCause(cause))
+}
+
+// pathCause returns the cause of a path error, with no path and no system call.
+func pathCause(err error) error {
+	if at, ok := errors.AsType[*fs.PathError](err); ok {
+		return at.Err
 	}
 
-	return fmt.Errorf("%w: %q: %w", ErrNoCode, dir, cause)
+	return err
 }

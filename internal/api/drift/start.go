@@ -120,8 +120,9 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
 		if reason, ok := refusalReason(err); ok {
+			action, object := refusal.StartTarget(err, identity.ActionUnitRunPlan, t.obj)
 			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: identity.ActionUnitRunPlan, Object: t.obj, Reason: reason, ReasonWithin: nil, Window: 0,
+				Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
 			})
 		}
 
@@ -172,7 +173,8 @@ func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 
 	// The pool and the code location decide which hosts run which code. The
 	// body may name them, and the job service then checks the extra actions:
-	// namespace:manage-runners for a pool and unit:define-steps for a location.
+	// namespace:manage-runners for a pool, unit:define-steps for a location and
+	// namespace:use-git-host-connection for the connection of a location.
 	if b.Pool != nil {
 		req.Pool = *b.Pool
 	}

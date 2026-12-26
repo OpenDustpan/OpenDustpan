@@ -68,6 +68,20 @@ The launcher SHALL write regular files, executable files and symbolic links with
 - **WHEN** the launcher writes a commit with nested directories, an executable file, a symbolic link and an empty file
 - **THEN** the files, the modes and the links equal those of a git checkout, and no `.git` exists
 
+### Requirement: The commit does not choose the plan of a phase
+
+In a plan phase, the launcher SHALL refuse a commit that has an entry at the path of an output that a step declares, or a file or a symbolic link at a directory above that path and below the directory of the code location. The reason SHALL name the entry and say how to correct it.
+
+#### Scenario: An old plan file in the repository
+
+- **WHEN** a commit has the file `tfplan`, and a step of the plan phase declares the output `tfplan`
+- **THEN** the phase ends as failed with exit code 68, no step starts, and the server stores no plan
+
+#### Scenario: A link that leads to nothing yet
+
+- **WHEN** a commit has a link at the path of an output, and the target of the link does not exist
+- **THEN** the phase ends as failed with exit code 68, and no step starts
+
 ### Requirement: The checkout ends with its claim
 
 The launcher SHALL renew its claim during the download and the checkout. It SHALL stop both when the claim is lost or the job is canceled.
