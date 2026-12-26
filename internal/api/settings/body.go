@@ -231,7 +231,7 @@ func stepsOf(in []stepBody) ([]job.Step, error) {
 		}
 
 		for _, o := range s.Outputs {
-			step.Outputs = append(step.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			step.Outputs = append(step.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: nil})
 		}
 
 		out = append(out, step)

@@ -349,6 +349,7 @@ func storeImport(t *testing.T, f fixture, name, target, doc string) {
 		CreatedAt: p.UpdatedAt.Add(time.Second),
 		Reason:    "",
 		Reads:     []profile.ID{tp.ID},
+		Units:     nil,
 		Retracted: nil,
 	}
 	e := audit.Entry{

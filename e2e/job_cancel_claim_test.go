@@ -131,9 +131,9 @@ func holdCancelClaim(
 ) (protocol.Work, <-chan error) {
 	t.Helper()
 	loop, err := client.New(client.Config{
-		Server: env.URL, Transport: rec, RunnerID: rn.id, Key: rn.key, NextKey: nil, Keys: nil,
+		Server: env.URL, Transport: rec, RunnerID: rn.id, Key: rn.key, NextKey: nil, Keys: nil, Concurrency: 0,
 		Release: loopRelease, Lease: rn.lease, Wait: loopPollWait,
-		Ticker: loopTicker, Now: nil, Random: nil, Logger: slog.New(slog.DiscardHandler),
+		BeforePoll: nil, Ticker: loopTicker, Now: nil, Random: nil, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal("create the runner loop")
@@ -217,7 +217,7 @@ func sendClaimRelease(ctx context.Context, t *testing.T, rn loopRunner, rec *loo
 	c := session.Client{Server: rec.inner.base, Transport: rec.inner, Release: loopRelease, Now: nil, StepUser: nil}
 	resp, err := c.Signed(ctx, rn.key, rn.id, &session.Request{
 		Method: http.MethodPost, Path: strings.Replace(protocol.PathClaimRelease, "{operation}", rel.operation, 1),
-		Body: []byte(rel.body), Header: nil,
+		Body: []byte(rel.body), Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		t.Fatal("send the claim release")

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -136,7 +137,7 @@ func decodeStateOutputs(raw *string) ([]byte, error) {
 
 // readCreateBody reads a state version create body, bounded by
 // maxStateCreateBytes. An oversized body answers 413, an unreadable one 422.
-func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) ([]byte, bool) {
 	body, err := io.ReadAll(
 		io.LimitReader(http.MaxBytesReader(w, r.Body, maxStateCreateBytes), maxStateCreateBytes+1),
 	)
@@ -147,7 +148,7 @@ func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request) ([]byte
 				w,
 				fmt.Errorf("%w: body over %d bytes", workspace.ErrTooLarge, maxStateCreateBytes),
 			)
-		} else {
+		} else if !h.refuseLate(w, r, lease) {
 			h.writeError(r.Context(), w, errInvalidBody)
 		}
 
@@ -176,14 +177,14 @@ func (h *Handler) createStateVersion(
 ) {
 	ctx := r.Context()
 
-	release, ok := h.hold(w, r, bodygate.Reservation(r, maxStateCreateBytes))
+	lease, ok := h.hold(w, r, p.Subject, bodygate.Reservation(r, maxStateCreateBytes))
 	if !ok {
 		return
 	}
 
-	defer release()
+	defer lease.Release()
 
-	body, ok := h.readCreateBody(w, r)
+	body, ok := h.readCreateBody(w, r, lease)
 	if !ok {
 		return
 	}
@@ -363,7 +364,7 @@ func (h *Handler) declareGates(
 // lockCallerContext returns ctx with the job and the stored token of p, so
 // that the workspace service checks the binding of the lock again.
 func lockCallerContext(ctx context.Context, p identity.Principal) context.Context {
-	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobMark()), p.TokenID)
 }
 
 // refuseLockOfOtherToken answers 409 with the lock conflict, and writes the
@@ -382,7 +383,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r, p, obj)
-	h.writeClassError(r.Context(), w, lockConflict(ws.ID, ws.Lock.Holder))
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, holdername.Name(r.Context(), ws.Lock.Holder, ws.Lock.JobID)))
 
 	return true
 }
@@ -409,11 +410,17 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
 // refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject rule applies to them.
+// stores no token and no job, for a caller with no job, give false: the subject rule applies to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {
@@ -496,7 +503,7 @@ func (h *Handler) uploadState(
 
 	id := workspace.StateVersionID(r.PathValue("id"))
 
-	ns, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
+	owner, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
 	if checkErr != nil {
 		if errors.Is(checkErr, workspace.ErrUploadDenied) {
 			h.writeCapabilityDenial(w, r, "upload capability check failed", checkErr)
@@ -509,23 +516,27 @@ func (h *Handler) uploadState(
 	}
 
 	if h.addressGate != nil {
-		if gateErr := h.addressGate.CheckAddress(ctx, ns); gateErr != nil {
+		if gateErr := h.addressGate.CheckAddress(ctx, owner.Namespace); gateErr != nil {
 			h.writeError(ctx, w, gateErr)
 
 			return
 		}
 	}
 
-	release, ok := h.holdLease(w, r, bodygate.StreamReservation(r))
+	lease, ok := h.hold(w, r, owner.Holder, bodygate.StreamReservation(r))
 	if !ok {
 		return
 	}
 
-	defer release.Release()
+	defer lease.Release()
 
-	ctx = workspace.WithBudget(ctx, release)
+	ctx = workspace.WithBudget(ctx, lease)
 
 	if _, err := h.workspaces.MergeStateUpload(ctx, id, tok, r.Body); err != nil {
+		if h.refuseLate(w, r, lease) {
+			return
+		}
+
 		h.writeUploadError(w, r, id, err)
 
 		return
@@ -580,8 +591,9 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// A manual lock that came after an unlocked declare stops its upload.
 		code, reason = errcode.StateVersionUploadLocked, tofuunit.ReasonManualLock
 		action = identity.ActionUnitWriteUnlocked
-	case errors.Is(cause, workspace.ErrUploadDenied):
-		// A verified capability refusal: code and reason keep their values.
+	case errors.Is(cause, workspace.ErrUploadDenied), errors.Is(cause, workspace.ErrJobWrite):
+		// A verified capability refusal, or a job that ended or was canceled after
+		// it declared the version: code and reason keep their values.
 	default:
 		h.writeError(ctx, w, cause)
 		return
@@ -696,7 +708,7 @@ func (h *Handler) uploadJSONState(
 
 	id := workspace.StateVersionID(r.PathValue("id"))
 
-	ns, checkErr := h.workspaces.CheckJSONRenderingUpload(ctx, id, tok)
+	owner, checkErr := h.workspaces.CheckJSONRenderingUpload(ctx, id, tok)
 	if checkErr != nil {
 		h.writeError(ctx, w, checkErr)
 
@@ -704,22 +716,26 @@ func (h *Handler) uploadJSONState(
 	}
 
 	if h.addressGate != nil {
-		if gateErr := h.addressGate.CheckAddress(ctx, ns); gateErr != nil {
+		if gateErr := h.addressGate.CheckAddress(ctx, owner.Namespace); gateErr != nil {
 			h.writeError(ctx, w, gateErr)
 
 			return
 		}
 	}
 
-	release, ok := h.hold(w, r, bodygate.Reservation(r, h.maxState))
+	lease, ok := h.hold(w, r, owner.Holder, bodygate.Reservation(r, h.maxState))
 	if !ok {
 		return
 	}
 
-	defer release()
+	defer lease.Release()
 
 	discardErr := h.workspaces.DiscardJSONRendering(ctx, id, tok, r.Body)
 	if discardErr != nil {
+		if h.refuseLate(w, r, lease) {
+			return
+		}
+
 		h.writeError(ctx, w, discardErr)
 
 		return
