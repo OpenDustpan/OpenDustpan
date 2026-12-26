@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -187,6 +189,58 @@ func TestMoveOutOfALockedCollection(t *testing.T) {
 
 			checkMoveCase(t, tc, f, f.move(t, "new"))
 		})
+	}
+}
+
+// failManageAuthz fails the unit:manage check with err and allows the rest.
+type failManageAuthz struct {
+	identity.Authorizer
+
+	err error
+}
+
+func (a failManageAuthz) Authorize(
+	_ context.Context, _ identity.Principal, action identity.Action, _ identity.Object,
+) error {
+	if action == identity.ActionUnitManage {
+		return a.err
+	}
+
+	return nil
+}
+
+// TestMoveOutWhenTheAuthorizerFails proves that a move out of a locked
+// collection does not go on when the Authorizer fails, and that the audit entry
+// tells an outage from another error.
+func TestMoveOutWhenTheAuthorizerFails(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err    error
+		status int
+		reason string
+	}{
+		{errCoveringDown, http.StatusInternalServerError, refusal.ReasonFailed},
+		{namespace.ErrUnavailable, http.StatusServiceUnavailable, refusal.ReasonStoreLost},
+	} {
+		old := manuallock.CollectionTarget(collection.Ref{Namespace: "acme", Name: "old"})
+		store := coveringLocks{memLocks: newMemLocks(), lock: lockOf(old), err: nil}
+		authz := failManageAuthz{Authorizer: objectDenier{action: "", object: ""}, err: tc.err}
+		f := newMoveFixtureFull(t, authz, allowMoves{}, nil, lockService(t, store, authz))
+
+		if rec := f.move(t, "new"); rec.Code != tc.status || f.store.members[f.unitRef] != "old" {
+			t.Fatalf("status = %d, collection %s, want %d and no move: %s",
+				rec.Code, f.store.members[f.unitRef], tc.status, rec.Body.String())
+		}
+
+		f.audit.mu.Lock()
+		denied := append([]audit.Entry(nil), f.audit.entries...)
+		f.audit.mu.Unlock()
+
+		if len(denied) != 1 || denied[0].Outcome != audit.OutcomeDenied ||
+			!strings.HasPrefix(denied[0].Reason, tc.reason) {
+			t.Fatalf("denied audit entries = %+v, want one with reason %q", denied, tc.reason)
+		}
 	}
 }
 

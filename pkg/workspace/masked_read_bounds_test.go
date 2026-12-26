@@ -9,6 +9,7 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -406,11 +407,20 @@ func (n naiveStates) GetWorkspaceStateVersion(
 func serviceOverStore(t *testing.T, f fixture, states workspace.StateStore) *workspace.Service {
 	t.Helper()
 
+	return loggedServiceOverStore(t, f, states, nil)
+}
+
+// loggedServiceOverStore is serviceOverStore with the logger of the service.
+func loggedServiceOverStore(
+	t *testing.T, f fixture, states workspace.StateStore, logger *slog.Logger,
+) *workspace.Service {
+	t.Helper()
+
 	svc, err := workspace.NewService(workspace.Config{
 		BlobSweep: workspacetest.BlobSweep(t),
 		BlobGuard: nil, OnDeleteWait: nil, ManualLocks: nil, JobWrites: nil,
 		Workspaces: f.store, States: states, Blobs: f.blobs, Namespaces: f.namespaces,
-		OutOfScope: f.refusals, Sealer: f.secrets, Logger: nil,
+		OutOfScope: f.refusals, Sealer: f.secrets, Logger: logger,
 		Now:           func() time.Time { return *f.now },
 		MaxStateBytes: 4 << 20, MaxPendingVersions: 0, Retention: 0,
 	})

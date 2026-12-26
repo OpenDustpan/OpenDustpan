@@ -357,7 +357,7 @@ func approvalRefusalReason(err error) (string, bool) {
 	case errors.Is(err, job.ErrAuthorizerFailed):
 		// Before identity.ErrDenied: the error wraps both. A failed authorizer
 		// is not a refusal of policy.
-		return refusal.ReasonFailed, true
+		return refusal.FailureReason(err), true
 	case errors.Is(err, identity.ErrDenied):
 		return refusal.ReasonPolicy, true
 	case errors.Is(err, job.ErrAgentDenied):

@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -1509,7 +1510,8 @@ var errBrokenAuthorizer = errors.New("authorizer broken")
 // the point-of-use check start with.
 const (
 	reasonDenied      = "the principal does not hold namespace:manage-freezes"
-	reasonAuthzFailed = "the authorizer failed for namespace:manage-freezes"
+	reasonAuthzFailed = refusal.ReasonFailed
+	reasonOutage      = refusal.ReasonStoreLost
 )
 
 // freezeWriteCase is one write that reaches the handler of a freeze write
@@ -1521,6 +1523,7 @@ type freezeWriteCase struct {
 	open   bool
 	fail   error
 	reason string
+	status int
 }
 
 // A route row that loses its action must not open the freeze writes: the
@@ -1533,13 +1536,24 @@ func TestFreezeWritesCheckTheActionAgainInTheHandler(t *testing.T) {
 
 	end := freezesURL + "/current/end"
 	cases := []freezeWriteCase{
-		{"create is denied", freezesURL, `{"reason":"release week"}`, false, nil, reasonDenied},
-		{"end is denied", end, "", true, nil, reasonDenied},
+		{"create is denied", freezesURL, `{"reason":"release week"}`, false, nil, reasonDenied, http.StatusForbidden},
+		{"end is denied", end, "", true, nil, reasonDenied, http.StatusForbidden},
 		{
 			"create with a failed authorizer", freezesURL, `{"reason":"release week"}`, false,
-			errBrokenAuthorizer, reasonAuthzFailed,
+			errBrokenAuthorizer, reasonAuthzFailed, http.StatusForbidden,
 		},
-		{"end with a failed authorizer", end, "", true, errBrokenAuthorizer, reasonAuthzFailed},
+		{
+			"create with a lost store", freezesURL, `{"reason":"release week"}`, false,
+			fmt.Errorf("read the grants: %w", namespace.ErrUnavailable), reasonOutage, http.StatusServiceUnavailable,
+		},
+		{
+			"end with a lost store", end, "", true,
+			fmt.Errorf("read the grants: %w", namespace.ErrUnavailable), reasonOutage, http.StatusServiceUnavailable,
+		},
+		{
+			"end with a failed authorizer", end, "", true, errBrokenAuthorizer, reasonAuthzFailed,
+			http.StatusForbidden,
+		},
 	}
 
 	for _, c := range cases {
@@ -1571,8 +1585,8 @@ func checkFreezeWriteRefused(t *testing.T, c freezeWriteCase) {
 	before, entriesBefore := len(f.freezes.freezes), len(f.freezes.entries)
 
 	rec := freezeRequest(t, f.h, http.MethodPost, c.url, c.body)
-	if rec.Code < 400 {
-		t.Fatalf("%s = %d %s, want a refusal", c.name, rec.Code, rec.Body.String())
+	if rec.Code != c.status || (rec.Header().Get("Retry-After") != "") != (c.status == http.StatusServiceUnavailable) {
+		t.Fatalf("%s = %d %s, want %d", c.name, rec.Code, rec.Body.String(), c.status)
 	}
 
 	if len(f.freezes.freezes) != before || len(f.freezes.entries) != entriesBefore {

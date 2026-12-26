@@ -160,7 +160,7 @@ func newSecretFixtureWithGate(t *testing.T, authz identity.Authorizer, maxBatch 
 	}
 
 	secrets, err := secret.NewService(secret.Config{
-		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}},
+		Keys:          &memSecretKeys{keys: map[secret.Scope]secret.WrappedKey{}, mu: sync.Mutex{}, getErr: nil},
 		Wrapper:       wrapper,
 		Namespaces:    namespaces,
 		Now:           nil,

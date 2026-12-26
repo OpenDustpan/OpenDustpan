@@ -1,13 +1,17 @@
 package tofuhttp_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -89,6 +93,65 @@ func TestUnlockedWriteFailsClosed(t *testing.T) {
 				t.Fatalf("answer %q names the cause", rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestUnlockedWriteWithALostStore proves that a store that does not answer the
+// read of the state is an outage and not a refusal: the write answers 503 with
+// Retry-After, and the state never reaches the store. The audit entry names the
+// outage, also after a refusal of a gate in the same window.
+func TestUnlockedWriteWithALostStore(t *testing.T) {
+	t.Parallel()
+
+	for _, refusedBefore := range []bool{false, true} {
+		g := newGuardedHandler(t, newFakeGuard(gate.ResultAllow, nil))
+		want := 1
+
+		if refusedBefore {
+			g.guard.err = &gate.RefusalError{
+				Err: gate.ErrDenied, Record: "gdr-test", Messages: []string{"no writes today"}, Job: nil,
+			}
+			want = 2
+
+			rec := do(g.h, http.MethodPost, unitPath, unlockedState, bearer(adminToken))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("a refusal of a gate: status %d, want 403: %s", rec.Code, rec.Body.String())
+			}
+		}
+
+		g.units.changeErr = fmt.Errorf("read the state: %w", namespace.ErrUnavailable)
+
+		rec := do(g.h, http.MethodPost, unitPath, unlockedState, bearer(adminToken))
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("status %d, Retry-After %q, want 503 with a time: %s",
+				rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
+
+		if g.units.reached() != 0 {
+			t.Fatalf("the write reached the store %d times, want 0", g.units.reached())
+		}
+
+		checkOutageEntry(t, g.audit, want)
+	}
+}
+
+// checkOutageEntry checks that the audit log holds want entries, and that the
+// last one names the outage.
+func checkOutageEntry(t *testing.T, entries *testAudit, want int) {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit entries: %v", err)
+	}
+
+	if len(listing.Entries) != want {
+		t.Fatalf("audit entries = %+v, want %d", listing.Entries, want)
+	}
+
+	last := listing.Entries[want-1]
+	if last.Outcome != audit.OutcomeDenied || !strings.HasPrefix(last.Reason, stategate.StoreLostReason) {
+		t.Fatalf("entry = %+v, want denied with the reason %q", last, stategate.StoreLostReason)
 	}
 }
 

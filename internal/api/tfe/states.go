@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -422,8 +423,8 @@ func (h *Handler) readStateVersion(
 // content. The CLI sends its token, so this is a normal authorized route,
 // not a capability. It writes one audit entry before it sends a byte, of the
 // kind reveal for a person and tool-operation for any other caller. A failed
-// append answers 500 with no content, so a download without its entry never
-// reaches the CLI.
+// append answers no content, so a download without its entry never reaches the
+// CLI. The status is 503 when the store did not answer, else 500.
 func (h *Handler) downloadState(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -451,7 +452,7 @@ func (h *Handler) downloadState(
 
 	if err := h.appendDownloadAudit(r, p, obj, sv.ID.String()); err != nil {
 		h.failAudit(ctx)
-		h.writeInternal(ctx, w)
+		h.writeError(ctx, w, problem.AuditLost(err))
 
 		return
 	}
@@ -603,8 +604,8 @@ func (h *Handler) readCurrentOutputs(
 // unit:read-secrets for a sensitive output. The read of an older state version
 // needs unit:read, and unit:read-secrets for a sensitive output. A sensitive output writes one audit entry of
 // the kind tool-operation with the value path of the output before it
-// answers: a failed append answers 500 with no value (ADR 41 decision 5). A
-// non-sensitive output writes no entry.
+// answers: a failed append answers no value, with 503 when the store did not
+// answer, else 500. A non-sensitive output writes no entry.
 func (h *Handler) readStateOutput(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -658,7 +659,7 @@ func (h *Handler) readStateOutput(
 		if output.Attributes.Sensitive {
 			if err := h.appendToolOperationAudit(r, p, obj, sv.ID.String(), "/outputs/"+name); err != nil {
 				h.failAudit(ctx)
-				h.writeInternal(ctx, w)
+				h.writeError(ctx, w, problem.AuditLost(err))
 
 				return
 			}

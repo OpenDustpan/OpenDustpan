@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -86,7 +87,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 
-	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
+	allow, err := h.allowance(ctx, c, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -113,6 +114,22 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// allowance returns the overrides that the caller may use on ws. When the store
+// does not answer the check of an override action, it writes the audit entry of
+// the outage and returns the error.
+func (h *Handler) allowance(
+	ctx context.Context, c call, ws workspace.Workspace, obj identity.Object,
+) (namespace.Overrides, error) {
+	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
+	if err != nil {
+		h.rules().RecordOverrideRefusal(ctx, c.request, c.principal, obj, err)
+
+		return namespace.Overrides{}, err
+	}
+
+	return allow, nil
 }
 
 // writeBody runs the checks of a state write before the transaction, and
@@ -412,17 +429,15 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	if !h.rules().Permits(ctx, c.principal, identity.ActionUnitWriteForced, obj) {
-		h.writeError(
-			ctx,
-			w,
-			fmt.Errorf("%w: force-unlock needs %s", identity.ErrDenied, identity.ActionUnitWriteForced),
-		)
+	// The guard writes the audit entry of a refusal and of an outage. A denial
+	// answers 403, an outage 503 and any other error 500.
+	if err = h.guard.Authorize(ctx, r, c.principal, identity.ActionUnitWriteForced, obj); err != nil {
+		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
+	allow, err := h.allowance(ctx, c, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
