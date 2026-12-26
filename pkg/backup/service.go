@@ -621,6 +621,22 @@ func (s *Service) ReadManifest(ctx context.Context, id ID) (Manifest, error) {
 	return manifest, nil
 }
 
+// NotHeld returns the blobs that the data of the backup of manifest names and
+// that the backup holds no copy of, because the backup found them missing or
+// damaged: the counts, the first keys and the first files. Only a backup before
+// a restore can have such blobs. The findings of any other backup are empty.
+// For a backup of another schema version, the files have no names.
+func (s *Service) NotHeld(ctx context.Context, manifest Manifest) (BlobFindings, error) {
+	found, err := namedFindings(ctx, s.target, manifest)
+	if errors.Is(err, errTableShape) {
+		// A backup of another schema version has other columns, and only the
+		// restore refuses it. The keys and their IDs are still true.
+		return unnamedFindings(manifest), nil
+	}
+
+	return found, err
+}
+
 // PreserveAfterRestore re-records rec after a restore swap replaced the live
 // data with a staged snapshot that predates it (ADR 38 decision 9). The
 // backup objects already sit in the target; only the registry row went away
@@ -1208,17 +1224,14 @@ func (s *Service) backup(ctx context.Context, run backupRun) error {
 		return err
 	}
 
-	// The registry file check reads each named file after the copy and stops
-	// the backup when its bytes do not match the SHA-256 content key, so the
-	// manifest never names a file that the target copy does not hold.
-	if shaErr := s.verifyRegistryFiles(ctx, ordered, exported.sum.RegistryFiles); shaErr != nil {
-		return shaErr
-	}
-
 	if len(damaged) > 0 {
+		// The order puts a lost state first.
+		first := orderedLiveFiles(damaged)[0]
+
 		s.logger.WarnContext(ctx, "backup before a restore found live blobs that are missing or damaged",
 			slog.String("backup", id.String()), slog.Int("blobs", len(damaged)),
-			slog.String("first", truncateKey(damaged[0].Key)))
+			slog.String("first", first.Key), slog.String("kind", string(first.Kind)),
+			slog.String("state", string(first.State)))
 	}
 
 	return s.writeManifest(ctx, manifestInput{
@@ -1513,29 +1526,31 @@ func registryFileCopyError(entries map[string]RegistryFileEntry, key string, cau
 	return fmt.Errorf("registry file of release %q version %q: %w", e.Release, e.Version, cause)
 }
 
-// verifyRegistryFiles streams each registry file of the backup from the live
-// store and stops the backup when the bytes do not match the SHA-256 content
-// key that the file key names. The error names the release, the version and
-// the key, so the operator finds the release that names the file. The check
-// runs after the copy, so a backup never writes a manifest that names a file
-// whose bytes it did not check.
-func (s *Service) verifyRegistryFiles(
-	ctx context.Context, refs []BlobRef, registryFiles map[string][]RegistryFileEntry,
-) error {
-	entries := registryFileEntries(registryFiles)
+// checkCopiedRegistryFile checks the live bytes of ref, a registry file that
+// the backup copied to dest, against the SHA-256 content key that its key
+// names. It runs right after the copy, so a manifest never names a registry
+// file whose bytes the backup did not check. Bytes that do not match are
+// damage of the live blob: the function deletes the copy, unless the target
+// held the key before, so that no later backup keeps it as its first copy. Any
+// other blob passes.
+func (s *Service) checkCopiedRegistryFile(ctx context.Context, dest blob.Key, ref BlobRef, copied copyResult) error {
+	hash, ok := registryFileSHAOfKey(ref.Key)
+	if !ok {
+		return nil
+	}
 
-	for _, ref := range refs {
-		hash, ok := registryFileSHAOfKey(ref.Key)
-		if !ok {
-			continue
-		}
+	err := s.checkRegistryFileSHA(ctx, ref, hash)
+	if err == nil || !errors.Is(err, ErrCorrupt) {
+		return err
+	}
 
-		if err := s.checkRegistryFileSHA(ctx, ref, hash); err != nil {
-			return registryFileCopyError(entries, ref.Key, err)
+	if !copied.kept {
+		if delErr := s.target.Delete(ctx, dest); delErr != nil {
+			return errors.Join(err, fmt.Errorf("delete bad copy of blob %q: %w", ref.Key, delErr))
 		}
 	}
 
-	return nil
+	return mismatchDamage(ref, ReasonChecksum, err)
 }
 
 // checkRegistryFileSHA streams the live blob of ref and reports an error that
@@ -1868,6 +1883,10 @@ func (s *Service) copyPlainBlob(
 		return ManifestBlob{}, damage
 	}
 
+	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied); shaErr != nil {
+		return ManifestBlob{}, shaErr
+	}
+
 	return ManifestBlob{
 		Key:    ref.Key,
 		Size:   ref.Size,
@@ -1908,6 +1927,12 @@ func (s *Service) copySealedBlob(
 	copied, err := s.streamCopy(ctx, dest, source, ref)
 	if err != nil {
 		return ManifestBlob{}, err
+	}
+
+	// No server seals a registry file. The check stays so that a row that says
+	// it is sealed cannot skip the check of its content key.
+	if shaErr := s.checkCopiedRegistryFile(ctx, dest, ref, copied); shaErr != nil {
+		return ManifestBlob{}, shaErr
 	}
 
 	return ManifestBlob{
@@ -2476,13 +2501,23 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w", id, err)
 	}
 
-	if err := validDamaged(manifest.Damaged); err != nil {
-		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
-	}
-
-	if err := damagedOnce(manifest); err != nil {
+	if err := checkDamagedList(manifest); err != nil {
 		return Manifest{}, fmt.Errorf("backup %s has a corrupt manifest: %w: %w", id, err, ErrCorrupt)
 	}
 
 	return manifest, nil
+}
+
+// checkDamagedList checks the damaged list of manifest: the form of each entry,
+// that no key is in both lists, and that each registry file has its release.
+func checkDamagedList(manifest Manifest) error {
+	if err := validDamaged(manifest.Damaged); err != nil {
+		return err
+	}
+
+	if err := damagedOnce(manifest); err != nil {
+		return err
+	}
+
+	return checkDamagedRegistryFiles(manifest)
 }

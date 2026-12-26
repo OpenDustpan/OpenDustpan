@@ -49,11 +49,11 @@ func recordJob() *job.Job {
 	apply.Phase, apply.ChangesResources = job.PhaseApply, true
 
 	return &job.Job{
-		ID:             "job-1",
-		NamespaceID:    "",
-		State:          job.StateRunning,
-		Current:        0,
-		Wait:           job.WaitNone,
+		ID:          "job-1",
+		NamespaceID: "",
+		State:       job.StateRunning,
+		Current:     0,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		StartedBy:      "",
 		Source:         "",
