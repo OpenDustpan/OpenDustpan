@@ -138,6 +138,11 @@ func hostileCases() []hostileCase {
 			step.ChangesResources = true
 			s.Steps = []job.Step{step}
 		}},
+		{"step with a program for an output", func(s *unitsettings.Settings) {
+			step := planStep(nil)
+			step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "", Args: []string{"tofu", "show"}}}
+			s.Steps = []job.Step{step}
+		}},
 		{"step with a credential variable", func(s *unitsettings.Settings) {
 			s.Steps = []job.Step{planStep(map[string]string{"AWS_SECRET_ACCESS_KEY": "x"})}
 		}},
@@ -304,7 +309,7 @@ func TestMarshalParseRoundTrip(t *testing.T) {
 	s := validSettings(t)
 	step := planStep(map[string]string{"A": "b"})
 	step.Dir, step.Timeout = "x", 5*time.Second
-	step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "p.json"}}
+	step.Outputs = []job.Output{{Kind: job.OutputPlanDisplay, Path: "p.json", Args: nil}}
 	s.Steps = []job.Step{step}
 
 	doc, err := unitsettings.Marshal(&s)
