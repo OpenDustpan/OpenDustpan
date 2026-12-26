@@ -35,33 +35,38 @@ type referenceDenialError struct{ denied *DeniedError }
 func (*referenceDenialError) Error() string   { return identity.ErrDenied.Error() + ": " + errNoUnit }
 func (e *referenceDenialError) Unwrap() error { return e.denied }
 
-// A direct start binds the principal before the planner reads settings.
+// Direct and follows starts bind the principal before the planner reads settings.
 // An empty ID can be a valid result, so keep the binding separately.
 type startOrigin struct {
 	source    SourceKind
 	starterID string
 	bound     bool
+	follows   *followsAdmission
 }
 
-func (s *service) startOrigin(
+func (s *service) bindStarter(
 	ctx context.Context,
 	a Actor,
-	source SourceKind,
 	unit identity.Object,
 	req *StartRequest,
-) (startOrigin, error) {
+	origin *startOrigin,
+) error {
 	if err := s.authorizeFields(ctx, a, unit, req); err != nil {
-		return startOrigin{}, err
+		return err
 	}
-	origin := startOrigin{source: source, starterID: "", bound: directStart(source, req)}
+	if f := origin.follows; f != nil {
+		origin.bound = true
+		origin.starterID = f.Expected.RunAsID
+		return nil
+	}
 	if origin.bound {
 		id, err := s.starterIDOf(ctx, a)
 		if err != nil {
-			return startOrigin{}, err
+			return err
 		}
 		origin.starterID = id
 	}
-	return origin, nil
+	return nil
 }
 
 // Other sources keep the principal lookup at creation.
@@ -84,6 +89,13 @@ func (s *service) checkStartWrite(ctx context.Context, a Actor, req *StartReques
 	needs, err := StartRequirements(j.Spec, req.BreakGlass)
 	if err != nil {
 		return err
+	}
+	if f := origin.follows; f != nil {
+		needs = append(needs, RequestRequirements(req, j.Spec.Unit)...)
+		if err = s.authorizeAll(ctx, a, needs); err != nil {
+			return s.followsRefusal(ctx, f, err)
+		}
+		return s.verifyFollows(ctx, a, f)
 	}
 	id, err := s.starterIDOf(ctx, a)
 	if err != nil {

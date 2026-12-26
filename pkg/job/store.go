@@ -219,12 +219,13 @@ type defaultStore interface {
 	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
 	// and ErrInvalid for an incompatible gate or no increase.
 	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
-	// HoldDefaults keeps the queued job at WaitApprovalDefaults and appends
-	// e, the denied entry of the recheck, in one transaction. It changes no
-	// gate and no approval. It returns ErrConflict for a stale job or a job
-	// that is not queued, ErrNotFound outside the fence, and ErrInvalid for
-	// an entry that is not a denied entry of the job.
-	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// Hold keeps the queued job at the wait h and appends e, the denied entry of
+	// the refused dispatch, in one transaction. It changes no gate and no
+	// approval. It returns ErrConflict for a stale job or a job that is not
+	// queued, ErrNotFound outside the fence, and ErrInvalid for a wait that is
+	// not valid (WaitHold.Validate) or an entry that is not a denied entry of
+	// the job.
+	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements
@@ -459,9 +460,8 @@ type StartRequest struct {
 	BreakGlass *BreakGlass
 	// Trigger names the run trigger that starts the job. Only a feature of the
 	// server sets it: the REST API of jobs never does. The job keeps it.
-	// Source tells how the trigger started the job: a manual fire keeps the
-	// source of the caller, and any other start by a trigger is the start of
-	// the namespace service principal.
+	// The generic start methods accept only a manual fire. The reference
+	// alone cannot authorize an automatic start or select its service.
 	Trigger *TriggerRef
 	// Channel is where the request came from, for the audit entry.
 	Channel audit.Channel

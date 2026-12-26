@@ -64,7 +64,9 @@ func privateDSN(t *testing.T, path string) string {
 	return dsn
 }
 
-func sqliteDriver(t *testing.T, dsn string) driver.Driver {
+// sqliteConnector answers the connector of the driver for dsn, with no layer of
+// the store.
+func sqliteConnector(t *testing.T, dsn string) driver.Connector {
 	t.Helper()
 
 	probe, err := sql.Open("sqlite3", dsn)
@@ -72,7 +74,15 @@ func sqliteDriver(t *testing.T, dsn string) driver.Driver {
 
 	defer func() { requireNoError(t, "close probe", probe.Close()) }()
 
-	return probe.Driver()
+	drv, ok := probe.Driver().(driver.DriverContext)
+	if !ok {
+		t.Fatalf("driver is a %T, want a driver.DriverContext", probe.Driver())
+	}
+
+	connector, err := drv.OpenConnector(dsn)
+	requireNoError(t, "open connector", err)
+
+	return connector
 }
 
 // requireOpenAndPrivate writes to db, so that SQLite makes all its files, and
@@ -102,7 +112,7 @@ func TestPrivateVFSMakesPrivateFiles(t *testing.T) {
 	path := writeDatabaseStub(t)
 	dsn := privateDSN(t, path)
 
-	requireOpenAndPrivate(t, sql.OpenDB(driverConnector{inner: sqliteDriver(t, dsn), dsn: dsn}), path)
+	requireOpenAndPrivate(t, sql.OpenDB(sqliteConnector(t, dsn)), path)
 }
 
 func TestConnectWhenTheLastConnectionDeletesTheSidecarFiles(t *testing.T) {
@@ -112,9 +122,7 @@ func TestConnectWhenTheLastConnectionDeletesTheSidecarFiles(t *testing.T) {
 	dsn := privateDSN(t, path)
 
 	requireOpenAndPrivate(t, sql.OpenDB(privateConnector{
-		inner: removingConnector{
-			Connector: driverConnector{inner: sqliteDriver(t, dsn), dsn: dsn}, path: path,
-		},
+		inner:  removingConnector{Connector: sqliteConnector(t, dsn), path: path},
 		dbPath: path, policy: refuseWide, makeSidecars: true, logger: nil,
 	}), path)
 }

@@ -496,7 +496,8 @@ func openStagedFirstPass(path string, live widePolicy) (*sql.DB, error) {
 }
 
 // openStaged opens the staged file at path with one pooled connection whose
-// transactions begin in the mode txlock.
+// transactions begin in the mode txlock. The driver translates its errors, as
+// for the connection of the store.
 //
 // SQLite opens each file of the connection through the private VFS, so the
 // rollback journal of the staged file is private to the owner. The attached
@@ -538,7 +539,7 @@ func openStaged(path, txlock string, live widePolicy) (*sql.DB, error) {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	conn, err := sql.Open("sqlite3", dsn)
+	conn, err := openGuarded(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
 	}

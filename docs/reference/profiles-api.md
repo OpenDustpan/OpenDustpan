@@ -89,21 +89,111 @@ A revision holds one YAML document. The top-level keys are
 | `$sealed` | A sealed secret. Only the server writes it. |
 | `$final` | `true` or `false` |
 | `$neverStore` | `true` or `false`. It needs `$secret` or `$sealed`. |
+| `$access` | `read` or `write`. It needs `$secret` or `$sealed`. See [Access of a secret](#access-of-a-secret). |
+| `$allowUntrustedPreviews` | `true` only. It needs `$access: read`. See [Flags](#flags). |
+| `$allowReviewUnitApplies` | `true` only. It needs `$access: write`. See [Flags](#flags). |
+| `$id` | The stable ID of the entry. Only the server makes it. |
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-A key under `values` is never empty. A document has no `!!binary` value: write
+A key under `values` is never empty. A map in a list or in
+a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
-`$secret`. Comments and the order of keys stay, and the spacing can change.
+`$secret` or an entry with no ID. Each value and the order of keys stay. The
+spacing and the quotes can change, and a folded text (`>`) becomes a literal text
+(`|`). Comments stay, but one in an empty map or list, or beside a tag with no
+value, can go, and one in a nested list can move. The server refuses a text that it
+cannot write again with the same values, for example a `|+` text at the end of
+`values` with a comment after it. Write such a text in double quotes.
 
-A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
-levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
-has at most 1,000 profiles. An answer with status 422 names the limit.
+A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
+reads `#b` as a comment, so the server refuses the save. Write a secret that holds
+` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. Outside
+quotes and `|`, a line that starts with `#` is a comment and stays in the stored
+text. So write a secret of more than one line in double quotes or after `|`.
+
+A document has at most 256 KiB, with the IDs that the server adds. It has at most
+4,096 leaves in `values`, a depth of 32 levels, 64 provider blocks, 16 rotator
+blocks and 32 imports. The path of a value, its keys with a dot between them, has at
+most 512 bytes. A namespace has at most 1,000 profiles. An answer with status 422
+names the limit. For a path, it also gives the line and the start of the path.
+
+### Access of a secret
+
+`$access` says which jobs can get a static secret:
+
+| `$access` | The read of a revision shows | Who can get it |
+| --- | --- | --- |
+| `read` | `read` | A plan |
+| `write` | `write` | An apply |
+| No key | `read+write (default)` | A plan and an apply |
+
+No job opens a profile yet, so today `$access` is a record only. It does not
+limit a person: a person with `profile:open` sees every secret.
+
+When a profile has a `write` secret and a secret with no access, the read of a
+revision has a warning, for example `3 entries have no access. Plans receive
+them.`
+
+### Flags
+
+A flag lets a secret go to a job that would not get it:
+
+| Flag | Where | What it allows |
+| --- | --- | --- |
+| `$allowUntrustedPreviews: true` | A secret with `$access: read` | The plan of an untrusted ref gets the secret |
+| `allowUntrustedPreviews: true` | A block of `providers` | The plan of an untrusted ref uses the login |
+| `$allowReviewUnitApplies: true` | A secret with `$access: write` | The applies of a review unit get the secret |
+
+No job opens a profile yet, so today a flag is a record only.
+
+The server judges nothing about the secret. Before you set a flag, make sure
+that the code of a stranger can hold the secret.
+
+These changes need `profile:manage` as well as `profile:write`. Of the built-in
+roles, `admin`, `account-administrator` and `site-administrator` hold both:
+
+- You set or clear a flag, or save a document without an entry or a block that
+  had one.
+- You put a `$sealed` text into an entry with a flag, and the entry did not hold
+  that text before. A new `$secret` needs no `profile:manage`.
+- You change a block with a flag, or a value that the block reads.
+
+The rule applies to a create, a save, a rollback and a tag move. Without the
+action, the answer is 403 with the error code
+`profile.flag-change-needs-manage`. The audit log has one entry for each flag
+that a change sets or clears, and an entry with the outcome `denied` for each
+refusal.
+
+A block with a flag reads only values of its own document. The save answers 400
+when an input reads an import, another block, `$env`, a value that the document
+does not hold or a secret with `$access: write`, directly or through other
+expressions. It also answers 400 when an expression reads a later one: move the
+other one up. The save reads the names `providers`, `rotators`, `imports`,
+`profiles` and `context` in a quoted text of the block as reads too.
+
+### IDs of entries and login blocks
+
+A save writes an ID into each entry map that has none, as `$id`, and into each
+block of `providers`, as `id`. The ID starts with `ent-`. A plain value with no
+entry map has none.
+
+Keep the `$id` line when you rename or move an entry: the ID then stays. An
+entry with no `$id` is a new entry, also when it has the name of an earlier
+entry. A rollback brings back the IDs of the earlier revision.
+
+An ID that the newest revision does not hold, or that a document holds two
+times, answers 400. Save the entry with no ID, and the server makes one. So a document
+that you copy to another profile must have no IDs.
+
+The read of a revision gives `id`, `access` and the two flags for each entry. It
+gives `loginBlocks` with the `name`, the `id` and the flag of each block of
+`providers`, and `warnings` with a `kind` and a `message`.
 
 ## Exports
 
@@ -301,10 +391,27 @@ exists. A session that ended answers 404. A forged ID answers 404.
 A change of a provider block, a rotator block, `imports` or `exports`
 changes where secrets go. So does a change of a value that a block or an
 export reads, directly or through other expressions. The exports are
-`variables`, `files`, `pulumi`, `opentofu` and `proxy`. Such a save needs
-`profile:open` as
-well as `profile:write`. Without it, the answer is 403 with the error code
+`variables`, `files`, `pulumi`, `opentofu` and `proxy`. So does another
+order of such expressions, because an expression reads only the ones before it.
+Such a save needs `profile:open` as well as `profile:write`. Without it, the answer is 403 with the error code
 `profile.routing-change-needs-open` and the list of the blocks and paths.
+
+A stored secret is bound to its entry. A `$sealed` text is a routing change when
+the revision before does not hold the same text with the same `$id` and the same
+`$access`. So these actions need `profile:open` too:
+
+- A save that changes `$access`, or that has a `$sealed` text with no `$id`.
+- The first change of a profile that has a secret and no IDs.
+- A rollback or a tag move to another value of a secret.
+- A new tag on a revision with a secret.
+- A retract that moves a tag to another value, another ID or another access of a
+  secret.
+
+A new `$secret` needs only `profile:write` when no block and no export reads it.
+A block that gets the `id` of another block is a routing change.
+
+If you edit a document in Git, read the profile again after the save and keep the
+`$id` lines. When the refusal names a `$sealed` value with no `$id`, do the same.
 
 The server decides this from the text of the two documents. It reports too
 much rather than too little: an index that the server cannot compute counts
@@ -616,6 +723,7 @@ errors, `errorCode`.
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
 | 428 | A write with no `If-Match` |
+| 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 
 ## Backups and deletes
 
