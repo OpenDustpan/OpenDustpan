@@ -2,6 +2,7 @@ package jobstore
 
 import (
 	"context"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -11,23 +12,47 @@ import (
 // HoldDefaults keeps the queued job at job.WaitApprovalDefaults and appends
 // the denied entry e in one transaction. It changes no gate and no approval.
 func (s *Store) HoldDefaults(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
-	return s.hold(ctx, expected, job.WaitApprovalDefaults, fence, e)
-}
-
-// HoldPlan keeps the queued job at job.WaitPlanGates and appends the denied
-// entry e in one transaction. It changes no gate, no approval and no decision.
-func (s *Store) HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
-	return s.hold(ctx, expected, job.WaitPlanGates, fence, e)
-}
-
-// hold sets the wait reason of the queued job and appends e.
-func (s *Store) hold(
-	ctx context.Context, expected *job.Job, wait job.WaitReason, fence namespace.Fence, e audit.Entry,
-) error {
 	if invalidHoldEntry(expected, e) {
 		return job.ErrInvalid
 	}
 
+	return s.changeQueued(ctx, expected, fence, e, func(_ Tx, cur *job.Job, _ time.Time) (bool, error) {
+		cur.Wait = job.WaitApprovalDefaults
+
+		return true, nil
+	})
+}
+
+// HoldPlan keeps the queued job at job.WaitPlanGates and appends the denied
+// entry e in one transaction. A job that has this wait stays as it is, with no
+// new entry. It returns job.ErrUnitGone and job.ErrPlanStale as the dispatch
+// does, so that such a job does not wait for the gates.
+func (s *Store) HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error {
+	if invalidHoldEntry(expected, e) {
+		return job.ErrInvalid
+	}
+
+	return s.changeQueued(ctx, expected, fence, e, func(tx Tx, cur *job.Job, _ time.Time) (bool, error) {
+		if err := checkStoredPlan(ctx, tx, cur); err != nil {
+			return false, err
+		}
+
+		held := cur.Wait == job.WaitPlanGates
+		cur.Wait = job.WaitPlanGates
+
+		return !held, nil
+	})
+}
+
+// queuedEdit changes the queued job cur at the time now. It reports false when
+// there is nothing to write.
+type queuedEdit func(tx Tx, cur *job.Job, now time.Time) (bool, error)
+
+// changeQueued makes edit on the queued job expected and appends e, in one
+// transaction. An edit with nothing to write appends nothing.
+func (s *Store) changeQueued(
+	ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry, edit queuedEdit,
+) error {
 	entries := []audit.Entry{e}
 	if err := checkEntries(entries, fence); err != nil {
 		return err
@@ -46,16 +71,20 @@ func (s *Store) hold(
 			return job.ErrConflict
 		}
 
-		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
-			return unitErr
-		}
-
 		now, err := tx.Now(ctx)
 		if err != nil {
 			return err
 		}
 
-		cur.Wait = wait
+		write, err := edit(tx, &cur, now)
+		if err != nil || !write {
+			return err
+		}
+
+		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
+			return unitErr
+		}
+
 		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
 		cur.Version++
 

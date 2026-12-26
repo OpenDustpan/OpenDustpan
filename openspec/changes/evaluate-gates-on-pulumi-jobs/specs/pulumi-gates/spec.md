@@ -117,7 +117,7 @@ When a job stores its plan, the server SHALL evaluate change.planned before the 
 - **THEN** the change returns to approval wait
 
 #### Scenario: No decision, no apply
-- **WHEN** the gates give no decision for the stored plan, for example because no part of the server evaluates them, they return an error, or they decide another plan
+- **WHEN** the gates give no decision for the stored plan, for example because no part of the server evaluates them, they return an error or a warn, or they decide another plan
 - **THEN** the job stays queued with the wait `plan-gates`, the audit log gets a denied entry, no apply phase starts, and the server asks the gates again at its next check
 
 #### Scenario: One decision for each plan
@@ -126,7 +126,7 @@ When a job stores its plan, the server SHALL evaluate change.planned before the 
 
 #### Scenario: Stored apply with no decision
 - **WHEN** a job that a restore or another version stored has a dispatched apply phase with no allowing decision for its plan
-- **THEN** the claim of the phase is refused and no runner gets it
+- **THEN** the claim ends the phase as failed with a denied audit entry, and no runner gets it
 
 ### Requirement: Apply before Pulumi update
 

@@ -55,16 +55,16 @@ func (run *reconcileRun) decidePlan(ctx context.Context, j *Job) (bool, error) {
 // askPlanGates asks the gates for the decision of the plan of j, stores it and
 // reads j again. It reports whether the decision is stored.
 func (run *reconcileRun) askPlanGates(ctx context.Context, j *Job) (bool, error) {
-	store, ok := run.r.cfg.Store.(planDecisionStore)
-	if !ok || run.r.cfg.DecidePlan == nil {
-		return false, run.holdPlan(ctx, j, errNoPlanGates)
-	}
-
-	// The evaluation writes a decision record, so the principal of the
-	// reconcile needs its action before the gates run.
+	// The evaluation writes a decision record and a hold changes the job, so the
+	// principal of the reconcile needs its action before both.
 	allowed, err := run.allowed(ctx, j)
 	if err != nil || !allowed {
 		return false, err
+	}
+
+	store, ok := run.r.cfg.Store.(planDecisionStore)
+	if !ok || run.r.cfg.DecidePlan == nil {
+		return false, run.holdPlan(ctx, j, errNoPlanGates)
 	}
 
 	fence, err := run.fence(ctx, j.Spec.Unit.Namespace())
@@ -104,12 +104,7 @@ func (run *reconcileRun) storePlanDecision(
 	}
 
 	if err := store.DecidePlan(ctx, j, *d, fence, e); err != nil {
-		var c Change
-
-		c.Event = EventNeedApproval
-		_, err = run.afterApply(ctx, j, &c, err)
-
-		return false, err
+		return false, run.afterPlanWrite(ctx, j, err)
 	}
 
 	fresh, err := run.r.cfg.Store.Get(ctx, j.ID)
@@ -124,10 +119,22 @@ func (run *reconcileRun) storePlanDecision(
 	return true, nil
 }
 
+// afterPlanWrite handles the error of a write of the plan decision or of its
+// wait as the error of a dispatch: a stale plan plans again, and a job whose
+// unit is gone ends.
+func (run *reconcileRun) afterPlanWrite(ctx context.Context, j *Job, err error) error {
+	var c Change
+
+	c.Event = EventDispatch
+	_, err = run.afterApply(ctx, j, &c, err)
+
+	return err
+}
+
 // holdPlan keeps the queued job j because nothing decided its plan. The cause
-// goes to the log only: it can hold more text than an audit reason allows.
+// goes to the log only: it can hold more text than an audit reason allows. The
+// store writes one entry for each wait and not one for each run.
 func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) error {
-	run.res.Waiting++
 	run.r.cfg.Log.WarnContext(ctx, "job reconcile has no gate decision for a stored plan",
 		slog.String("job", string(j.ID)), slog.String("error", cause.Error()))
 
@@ -141,21 +148,22 @@ func (run *reconcileRun) holdPlan(ctx context.Context, j *Job, cause error) erro
 	e := run.entry(j, identity.ActionJobReconcile, "the gates did not decide the stored plan")
 	e.Outcome = audit.OutcomeDenied
 
-	// The job document shows the wait. A job that already shows it gets the
-	// entry only.
-	if store, ok := run.r.cfg.Store.(planDecisionStore); ok && j.Wait != WaitPlanGates {
-		err = store.HoldPlan(ctx, j, fence, e)
-		if err == nil {
-			return nil
+	store, ok := run.r.cfg.Store.(planDecisionStore)
+	if !ok {
+		run.res.Waiting++
+
+		if err := run.r.denier.DenyStart(ctx, fence, e); err != nil {
+			return fmt.Errorf("record the refusal of an undecided plan: %w", err)
 		}
 
-		run.r.cfg.Log.WarnContext(ctx, "job reconcile could not show the wait for the plan gates",
-			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
+		return nil
 	}
 
-	if err := run.r.denier.DenyStart(ctx, fence, e); err != nil {
-		return fmt.Errorf("record the refusal of an undecided plan: %w", err)
+	if err := store.HoldPlan(ctx, j, fence, e); err != nil {
+		return run.afterPlanWrite(ctx, j, err)
 	}
+
+	run.res.Waiting++
 
 	return nil
 }

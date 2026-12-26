@@ -1045,19 +1045,24 @@ func (m *memDB) RequireDefaults(
 }
 
 func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
-	return m.hold(q, f, e, func(cur *job.Job) error {
+	return m.hold(q, f, e, func(cur *job.Job) (bool, error) {
 		cur.Wait = job.WaitApprovalDefaults
 
-		return nil
+		return true, nil
 	})
 }
 
 // HoldPlan implements the plan decision store of the suite.
 func (m *memDB) HoldPlan(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
-	return m.hold(q, f, e, func(cur *job.Job) error {
+	return m.hold(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		held := cur.Wait == job.WaitPlanGates
 		cur.Wait = job.WaitPlanGates
 
-		return nil
+		return !held, nil
 	})
 }
 
@@ -1076,23 +1081,59 @@ func (m *memDB) DecidePlan(
 
 	e.Outcome = audit.OutcomeDenied
 
-	return m.hold(q, f, e, func(cur *job.Job) error {
+	return m.hold(q, f, e, func(cur *job.Job) (bool, error) {
 		if err := job.QueuedPlanDecision(cur, &d); err != nil {
-			return err
+			return false, err
+		}
+
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
 		}
 
 		d.At = time.Now().UTC()
 		cur.Phases[cur.Current].Decision = &d
 		cur.Wait = job.WaitNone
 
-		return nil
+		return true, nil
 	}, want)
+}
+
+// checkStoredPlan checks the unit and the plan of j before a write of the plan
+// decision or of its wait. The caller holds m.mu.
+func (m *memDB) checkStoredPlan(j *job.Job) error {
+	if !job.NeedsPlanDecision(j) {
+		return job.ErrInvalid
+	}
+
+	if _, ok := m.units[j.Spec.Unit.UnitID()]; !ok {
+		return job.ErrUnitGone
+	}
+
+	if err := job.CheckPlan(j.Phases[j.Current-1].Plan, nil, "", time.Time{}); err != nil {
+		return fmt.Errorf("check the stored plan: %w", err)
+	}
+
+	return nil
+}
+
+// lookupQueued returns the stored job of the queued copy q. The caller holds m.mu.
+func (m *memDB) lookupQueued(q *job.Job, ns namespace.Name) (*job.Job, error) {
+	cur, ok := m.lookup(q.ID)
+	if !ok || cur.Spec.Unit.Namespace() != ns {
+		return nil, job.ErrNotFound
+	}
+
+	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
+		return nil, job.ErrConflict
+	}
+
+	return cur, nil
 }
 
 // hold makes the change edit of the queued job q and appends e. A value of
 // outcome replaces the outcome of the entry that it stores.
 func (m *memDB) hold(
-	q *job.Job, f namespace.Fence, e audit.Entry, edit func(*job.Job) error, outcome ...audit.Outcome,
+	q *job.Job, f namespace.Fence, e audit.Entry, edit func(*job.Job) (bool, error), outcome ...audit.Outcome,
 ) error {
 	if !holdEntryOf(q, &e) {
 		return job.ErrInvalid
@@ -1105,17 +1146,14 @@ func (m *memDB) hold(
 	if err := m.checkFence(f); err != nil {
 		return err
 	}
-	cur, ok := m.lookup(q.ID)
-	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
-		return job.ErrNotFound
-	}
-	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
-		return job.ErrConflict
+	cur, err := m.lookupQueued(q, f.Namespace)
+	if err != nil {
+		return err
 	}
 	if m.failAudit {
 		return errAuditAppend
 	}
-	if err := edit(cur); err != nil {
+	if write, err := edit(cur); err != nil || !write {
 		return err
 	}
 	for _, o := range outcome {
@@ -1908,4 +1946,22 @@ func holdEntryOf(q *job.Job, e *audit.Entry) bool {
 func staleQueued(cur, q *job.Job) bool {
 	return cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
 		cur.NamespaceID != q.NamespaceID || cur.Spec.Unit != q.Spec.Unit
+}
+
+// TestMemClaimNeedsDecision sends an apply phase with no decision directly to the
+// claim of the reference adapter, as if the dispatch did not refuse it.
+func TestMemClaimNeedsDecision(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j job.Job
+		c job.Change
+	)
+
+	j.Current, j.Phases = 1, make([]job.Phase, 2)
+	j.Phases[0].Kind, j.Phases[1].Kind = job.PhasePlan, job.PhaseApply
+
+	if err := claimChange(&j, &c, time.Now()); !errors.Is(err, job.ErrPlanUndecided) || j.Phases[1].Claims != 0 {
+		t.Fatalf("claim = %v with %d claims, want ErrPlanUndecided and no claim", err, j.Phases[1].Claims)
+	}
 }

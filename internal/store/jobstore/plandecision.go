@@ -2,6 +2,8 @@ package jobstore
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -10,7 +12,8 @@ import (
 )
 
 // DecidePlan stores the decision d of the gates for the plan of the queued job
-// and appends e in one transaction. It does not change the state of the job.
+// and appends e in one transaction. It does not change the state of the job. It
+// returns job.ErrUnitGone and job.ErrPlanStale as the dispatch does.
 func (s *Store) DecidePlan(
 	ctx context.Context, expected *job.Job, d job.PlanDecision, fence namespace.Fence, e audit.Entry,
 ) error {
@@ -18,50 +21,57 @@ func (s *Store) DecidePlan(
 		return job.ErrInvalid
 	}
 
-	entries := []audit.Entry{e}
-	if err := checkEntries(entries, fence); err != nil {
-		return err
-	}
-
-	return s.run.Write(ctx, fence, func(tx Tx) error {
-		cur, err := loadJob(ctx, tx, expected.ID, fence.Namespace)
-		if err != nil {
-			return err
-		}
-
-		if staleDefaultJob(&cur, expected) || cur.State != job.StateQueued {
-			return job.ErrConflict
-		}
-
-		if unitErr := checkUnitNamespace(ctx, tx, &cur, fence.Namespace); unitErr != nil {
-			return unitErr
-		}
-
+	return s.changeQueued(ctx, expected, fence, e, func(tx Tx, cur *job.Job, now time.Time) (bool, error) {
 		// Defense in depth: the reconcile gives the decision of the plan that it
 		// read. This check on the locked row stays so that a decision for another
 		// plan, or a second decision, never replaces the first one. It does not
 		// rely on the reconcile.
-		if checkErr := job.QueuedPlanDecision(&cur, &d); checkErr != nil {
-			return checkErr
+		if err := job.QueuedPlanDecision(cur, &d); err != nil {
+			return false, err
 		}
 
-		now, err := tx.Now(ctx)
-		if err != nil {
-			return err
+		if err := checkStoredPlan(ctx, tx, cur); err != nil {
+			return false, err
 		}
 
 		d.At = now
 		cur.Phases[cur.Current].Decision = &d
 		cur.Wait = job.WaitNone
-		cur.UpdatedAt = nextUpdateAt(now, cur.UpdatedAt)
-		cur.Version++
 
-		if updateErr := update(ctx, tx, &cur, expected.Version); updateErr != nil {
-			return updateErr
-		}
-
-		return tx.AppendAudit(ctx, entries)
+		return true, nil
 	})
+}
+
+// checkStoredPlan returns job.ErrUnitGone when the unit of j is not in the
+// inventory, and the error of job.CheckPlan for a plan that read another state
+// version than the current one or that was redacted. The dispatch checks the age
+// of the plan.
+func checkStoredPlan(ctx context.Context, tx Tx, j *job.Job) error {
+	if !job.NeedsPlanDecision(j) {
+		return fmt.Errorf("%w: the job waits for no plan decision", job.ErrInvalid)
+	}
+
+	unit := j.Spec.Unit
+
+	_, found, err := tx.UnitNamespace(ctx, unit.UnitID())
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		return fmt.Errorf("check the stored plan: %w", job.ErrUnitGone)
+	}
+
+	current, err := tx.StateVersion(ctx, unit.Namespace(), unit.UnitID())
+	if err != nil {
+		return err
+	}
+
+	if err := job.CheckPlan(j.Phases[j.Current-1].Plan, nil, current, time.Time{}); err != nil {
+		return fmt.Errorf("check the stored plan: %w", err)
+	}
+
+	return nil
 }
 
 // invalidDecisionEntry reports whether e is not the entry of the decision d

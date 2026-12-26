@@ -23,8 +23,9 @@ type PlanDecision struct {
 	// Record is the ID of the decision record. The record holds the facts, the
 	// gates and their messages.
 	Record gate.RecordID
-	// Result is gate.ResultAllow, gate.ResultWarn or gate.ResultDeny. A warn
-	// lets the apply phase go on, and the record holds the warnings.
+	// Result is gate.ResultAllow or gate.ResultDeny. A warn needs a person who
+	// starts the apply, and open approvals need the approvals. The job cannot
+	// record either of them, so both are no decision, and the job waits.
 	Result gate.Result
 	// Plan is the plan that the gates decided. A decision never holds for
 	// another plan.
@@ -35,7 +36,7 @@ type PlanDecision struct {
 
 // Validate returns an error that wraps ErrInvalid for a decision that a store
 // must not keep: no valid record ID, a result that does not decide, or no plan.
-// A decision that asks for approvals does not decide yet, so it is not valid.
+// A warn and open approvals need a person, so they do not decide yet.
 func (d *PlanDecision) Validate() error {
 	if d == nil {
 		return fmt.Errorf("%w: no plan decision", ErrInvalid)
@@ -49,13 +50,12 @@ func (d *PlanDecision) Validate() error {
 		return fmt.Errorf("%w: the plan decision %s names no plan", ErrInvalid, d.Record)
 	}
 
-	//nolint:exhaustive // An allowlist: each other result decides nothing.
-	switch d.Result {
-	case gate.ResultAllow, gate.ResultWarn, gate.ResultDeny:
-		return nil
-	default:
+	// An allowlist: each other result decides nothing.
+	if d.Result != gate.ResultAllow && d.Result != gate.ResultDeny {
 		return fmt.Errorf("%w: the plan decision %s has the result %q", ErrInvalid, d.Record, d.Result)
 	}
+
+	return nil
 }
 
 // NeedsPlanDecision reports whether the current phase of j is an apply phase
@@ -112,7 +112,9 @@ func QueuedPlanDecision(j *Job, d *PlanDecision) error {
 		return fmt.Errorf("%w: the decision %s is for another plan than job %s has", ErrInvalid, d.Record, j.ID)
 	}
 
-	if old := j.Phases[j.Current].Decision; old != nil && old.Plan == d.Plan {
+	// A stored decision that is not valid, for example one of another version,
+	// decides nothing, so a new decision can replace it.
+	if old := j.Phases[j.Current].Decision; old != nil && old.Plan == d.Plan && old.Validate() == nil {
 		return fmt.Errorf("%w: the plan of job %s has the decision %s", ErrInvalid, j.ID, old.Record)
 	}
 

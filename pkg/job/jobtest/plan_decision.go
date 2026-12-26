@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -37,6 +38,11 @@ func planDecisionCases() []suiteCase {
 		{"the reconcile ends a job whose plan a gate denied", testReconcileDenied},
 		{"the reconcile holds an apply that no gate decided", testReconcileUndecided},
 		{"the reconcile ends a job whose unit is gone at the gates", testReconcileGatesUnitGone},
+		{"a plan decision and a hold refuse a unit that is gone", testPlanWritesUnitGone},
+		{"a plan decision and a hold refuse a stale plan", testPlanWritesStale},
+		{"the reconcile plans again before the gates decide a stale plan", testReconcileStaleBeforeGates},
+		{"the reconcile asks no gate and holds nothing without its action", testReconcileGatesDenied},
+		{"a claim ends an apply phase that no gate decided", testClaimEndsUndecided},
 	}
 }
 
@@ -68,13 +74,13 @@ func gatesFail(err error) planGates {
 	}
 }
 
-// undecided stores an apply job that waits to dispatch its apply phase, whose
-// plan has the decision d. A nil d is a plan that the gates did not decide.
-func undecided(t *testing.T, h Harness, f fixture, d *job.PlanDecision) job.Job {
+// undecided stores an apply job that waits to dispatch its apply phase, and
+// whose plan the gates did not decide.
+func undecided(t *testing.T, h Harness, f fixture) job.Job {
 	t.Helper()
 
 	j := jobWithPlan(f, "", time.Now())
-	j.Phases[1].Decision = d
+	j.Phases[1].Decision = nil
 
 	return storedJob(t, h, f, j)
 }
@@ -111,7 +117,7 @@ func planFixture(t *testing.T, h Harness) planRig {
 		t.Fatal("the job store keeps no plan decision")
 	}
 
-	q := undecided(t, h, f, nil)
+	q := undecided(t, h, f)
 	e := entry(f.unit, identity.ActionJobReconcile)
 	e.JobID, e.ObjectID = string(q.ID), f.unit.UnitID()
 	e.Reason = job.ReconcileName + ": the gates decided the plan"
@@ -160,7 +166,8 @@ func testDispatchNeedsDecision(t *testing.T, h Harness) {
 		{"error", gate.ResultError, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
 		{"unknown result", "ALLOW", func(*job.PlanDecision) {}, job.ErrPlanUndecided},
 		{"no record", gate.ResultAllow, func(d *job.PlanDecision) { d.Record = "" }, job.ErrPlanUndecided},
-		{"warn", gate.ResultWarn, func(*job.PlanDecision) {}, nil},
+		{"warn", gate.ResultWarn, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
+		{"allow", gate.ResultAllow, func(*job.PlanDecision) {}, nil},
 	} {
 		j := jobWithPlan(f, "", time.Now())
 		j.Phases[1].Decision = nil
@@ -235,6 +242,7 @@ func testDecidePlanInvalid(t *testing.T, h Harness) {
 		{"no record", func(d *job.PlanDecision, _ *audit.Entry) { d.Record = "" }},
 		{"hostile record", func(d *job.PlanDecision, _ *audit.Entry) { d.Record = "gdr-a\nb" }},
 		{"open approvals", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultAwaitingApproval }},
+		{"warn", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultWarn }},
 		{"deny with a success entry", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultDeny }},
 		{"allow with a denied entry", func(_ *job.PlanDecision, e *audit.Entry) { e.Outcome = audit.OutcomeDenied }},
 		{"entry of another job", func(_ *job.PlanDecision, e *audit.Entry) { e.JobID = recheckOther }},
@@ -471,7 +479,7 @@ func testReconcileUndecided(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	q := undecided(t, h, f, nil)
+	q := undecided(t, h, f)
 
 	otherPlan := func(_ context.Context, j *job.Job, _ namespace.Fence) (job.PlanDecision, error) {
 		d := decisionFor(j, gate.ResultAllow)
@@ -481,17 +489,19 @@ func testReconcileUndecided(t *testing.T, h Harness) {
 	}
 
 	for i, gates := range []planGates{
-		nil, gatesFail(context.DeadlineExceeded), gatesWith(gate.ResultAwaitingApproval), otherPlan,
+		nil, gatesFail(context.DeadlineExceeded), gatesWith(gate.ResultAwaitingApproval),
+		gatesWith(gate.ResultWarn), otherPlan,
 	} {
 		if res := reconcilePlans(t, h, gates); res.Waiting != 1 || res.Dispatched != 0 {
 			t.Fatalf("reconcile %d = %+v, want one waiting job", i, res)
 		}
 
 		checkPlanWait(t, h, q.ID, job.WaitPlanGates)
-		checkHoldDenials(t, h, f, q.ID, i+1)
+		// The wait has one entry, also after many runs.
+		checkHoldDenials(t, h, f, q.ID, 1)
 	}
 
-	if res := reconcilePlans(t, h, gatesWith(gate.ResultWarn)); res.Dispatched != 1 {
+	if res := reconcilePlans(t, h, gatesWith(gate.ResultAllow)); res.Dispatched != 1 {
 		t.Fatalf("reconcile after a decision = %+v, want one dispatch", res)
 	}
 }
@@ -500,7 +510,7 @@ func testReconcileGatesUnitGone(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	q := undecided(t, h, f, nil)
+	q := undecided(t, h, f)
 
 	gone := gatesFail(job.ErrUnitGone)
 	if res := reconcilePlans(t, h, gone); res.Ended != 1 {
@@ -510,5 +520,162 @@ func testReconcileGatesUnitGone(t *testing.T, h Harness) {
 	got, err := h.Jobs.Get(t.Context(), q.ID)
 	if err != nil || got.State != job.StateFailed || got.Reason != job.ReasonUnitGone {
 		t.Fatalf("job = %s, reason %q, %v; want failed, the unit is gone", got.State, got.Reason, err)
+	}
+}
+
+func testPlanWritesUnitGone(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	if err := h.Domain.RemoveUnit(t.Context(), x.f.fence, x.f.unit); err != nil {
+		t.Fatal(err)
+	}
+
+	checkPlanWrites(t, h, &x, job.ErrUnitGone)
+
+	// With no gates the job ends too, and it does not wait.
+	if res := reconcilePlans(t, h, nil); res.Ended != 1 || res.Waiting != 0 {
+		t.Fatalf("reconcile = %+v, want one ended job", res)
+	}
+}
+
+func testPlanWritesStale(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	x.q = redactedPlan(t, h, x.f)
+	x.e.JobID = string(x.q.ID)
+
+	checkPlanWrites(t, h, &x, job.ErrPlanStale)
+}
+
+// redactedPlan stores a job that waits for the decision of a plan that was
+// redacted, so the plan is stale.
+func redactedPlan(t *testing.T, h Harness, f fixture) job.Job {
+	t.Helper()
+
+	j := jobWithPlan(f, "", time.Now())
+	j.Phases[0].Plan.RedactedAt = time.Now()
+	j.Phases[1].Decision = nil
+
+	return storedJob(t, h, f, j)
+}
+
+// checkPlanWrites fails t unless each write of the plan of x returns want and
+// changes nothing.
+func checkPlanWrites(t *testing.T, h Harness, x *planRig, want error) {
+	t.Helper()
+
+	err := x.store.DecidePlan(t.Context(), &x.q, decisionFor(&x.q, gate.ResultAllow), x.f.fence, x.e)
+	if !errors.Is(err, want) {
+		t.Fatalf("DecidePlan = %v, want %v", err, want)
+	}
+
+	hold := x.e
+	hold.Outcome = audit.OutcomeDenied
+
+	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, hold); !errors.Is(err, want) {
+		t.Fatalf("HoldPlan = %v, want %v", err, want)
+	}
+
+	checkHoldUnchanged(t, h, &x.q)
+}
+
+func testReconcileStaleBeforeGates(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	// A deny of a stale plan does not end the job: the job plans again.
+	for name, gates := range map[string]planGates{"no gates": nil, "deny": gatesWith(gate.ResultDeny)} {
+		q := redactedPlan(t, h, f)
+
+		if res := reconcilePlans(t, h, gates); res.Replanned != 1 || res.Ended != 0 {
+			t.Fatalf("%s: reconcile = %+v, want one replan", name, res)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), q.ID)
+		if err != nil || got.State != job.StateQueued || got.Current != 0 {
+			t.Fatalf("%s: job = %s at phase %d, %v; want queued at the plan phase", name, got.State, got.Current, err)
+		}
+
+		apply(t, h, f, change(&got, job.EventCancel))
+	}
+}
+
+func testReconcileGatesDenied(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	q := undecided(t, h, f)
+	asked := false
+
+	for _, gates := range []planGates{nil, func(
+		_ context.Context, j *job.Job, _ namespace.Fence,
+	) (job.PlanDecision, error) {
+		asked = true
+
+		return decisionFor(j, gate.ResultAllow), nil
+	}} {
+		cfg := reconcilerConfig(t, h, h.Jobs)
+		cfg.DecidePlan = gates
+		cfg.Authorizer = denyReconciles{AllowAll: AllowAll{}}
+
+		r, err := job.NewReconciler(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res, err := r.Reconcile(t.Context()); err != nil || res.Failed != 1 {
+			t.Fatalf("Reconcile = %+v, %v; want one failed job", res, err)
+		}
+	}
+
+	if asked {
+		t.Fatal("the reconcile asked the gates without its action")
+	}
+
+	checkHoldUnchanged(t, h, &q)
+}
+
+// denyReconciles is an authorizer that denies each action.
+type denyReconciles struct{ AllowAll }
+
+// Authorize implements identity.Authorizer.
+func (denyReconciles) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return identity.ErrDenied
+}
+
+// lostDecision is a job store whose reads have no plan decision, as a job that
+// another version stored.
+type lostDecision struct{ job.Store }
+
+// Get implements job.Store.
+func (s lostDecision) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := s.Store.Get(ctx, id)
+	for i := range j.Phases {
+		j.Phases[i].Decision = nil
+	}
+
+	return j, err
+}
+
+func testClaimEndsUndecided(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := planned(t, h, f, "", time.Now())
+	apply(t, h, f, dispatch(&j))
+
+	c := job.NewClaimer(lostDecision{Store: h.Jobs}, h.Durable, h.Namespaces, NoGates{})
+
+	_, err := c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+	if !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim = %v, want ErrNoWork", err)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil || got.State != job.StateFailed || !strings.Contains(got.Reason, job.ErrPlanUndecided.Error()) {
+		t.Fatalf("job = %s, reason %q, %v; want failed because no gate decided", got.State, got.Reason, err)
 	}
 }

@@ -195,7 +195,8 @@ type ReconcileResult struct {
 	// phase, because their plan was stale.
 	Replanned int
 	// Waiting counts the queued jobs that the run left queued, because the
-	// defaults cannot be checked, the unit is busy, a freeze is active or a manual lock covers the unit.
+	// defaults cannot be checked, the gates did not decide the plan, the unit is
+	// busy, a freeze is active or a manual lock covers the unit.
 	Waiting int
 	// Skipped counts the jobs that a concurrent change or a stale fence kept
 	// the run from changing. The next tick sees them again.
