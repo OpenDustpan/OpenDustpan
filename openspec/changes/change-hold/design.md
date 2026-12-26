@@ -85,6 +85,11 @@ The manual lock is the pattern: its readers sit in the same transactions. The ho
 table. A manual lock has one row for each object, its holder can remove it, and a phase that started
 before it passes.
 
+## An apply that stored no state
+
+When a signed result ends the hold, and the job stored no state version after the recorded start of the step,
+the reason of the job gets the text "no state was stored after the apply". No hold stays.
+
 ## The release
 
 `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/change-hold/release`
@@ -101,8 +106,8 @@ before it passes.
   the hold after it. The text of `change-hold.in-use` names this command. A live claim needs no such way out:
   it ends with its lease or its job.
 - `tofu force-unlock` sends no reason. On a unit with an open hold it answers 409 and names the command
-  of the release. The force-unlock route of the TFE-compatible API with a reason does the same as the
-  release route. The HTTP backend has no field for a reason, so it always gets the 409.
+  of the release. When the lock is of the job of the hold, or no lock exists, the force-unlock route of the
+  TFE-compatible API with a reason does the same as the release route. The HTTP backend has no field for a reason, so it always gets the 409.
 - `pulumi cancel` answers 409 on a stack with an open hold. A normal update keeps its rule.
 - The caller names the jobs whose holds were seen. When the list differs from the stored rows, the
   answer is 409 and nothing changes. So nobody releases a hold that they did not see.

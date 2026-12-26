@@ -28,6 +28,11 @@ The server SHALL end a change hold only for a signed result of the phase before 
 - **WHEN** the server accepts the signed failure of the phase, and each changing step that began ended with an exit code of its own process
 - **THEN** the hold ends, and a next apply can start
 
+#### Scenario: No state after the apply
+
+- **WHEN** the signed result ends the hold, and the job stored no state version after the step began
+- **THEN** the reason of the job says "no state was stored after the apply"
+
 #### Scenario: Lost lease
 
 - **WHEN** the finish says that the launcher lost its lease, whatever result it reports, while the claim is live on the server

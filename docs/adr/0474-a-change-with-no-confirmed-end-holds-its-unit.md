@@ -5,7 +5,7 @@ Status: accepted · 2026-12-26. Every decision is of the lead. The owner decisio
 Changes:
 
 - Extends ADR 439 decisions 1 and 16: a stored hold on the unit is the fence, and a restore keeps it and its release.
-- Extends ADR 368 decision 4: the held address set is a hold with a scope, which a later change builds.
+- Extends ADR 368 decision 4: the held address set is a hold with a scope, and the whole unit is an interim state.
 - Extends ADR 28 decision 6: one more route releases a hold, because the tools cannot send a reason.
 
 ## Context
@@ -37,11 +37,11 @@ them run no code at all, for example when the only runner dies.
      that the server did not derive from the stored plan is not known.
    - For each scope, the outcome of the job is unknown, and the alert and the banners of ADR 439 decision 15
      apply.
-4. **The order of the build (lead, 2026-12-26).** The first change holds the whole unit in each case. The
-   reason is that the server takes each address set from the caller today. A later change adds the hold on an address set, its
-   release with `unit:manage` and its end by a refresh job. Then only the writes of a refresh job that the
-   server started pass that hold. The server reads the kind of the job from its own record. A plan-only
-   refresh writes no state, so it never ends a hold.
+4. **The interim state (lead, 2026-12-26).** ADR 368 decision 4 does not change. The first change holds the whole
+   unit for each runner job, and each release needs `unit:write-forced`. The reason is that the server takes each
+   address set from the caller today. The change `openspec/changes/change-hold-address-set` ends this state: it
+   adds the hold on an address set, its release with `unit:manage` and its end by a refresh job. Milestone 8
+   needs that change, and the first release does not. A plan-only refresh never ends a hold.
 5. **The release (lead, 2026-12-26).** Only a person releases a hold, with a reason and an audit entry. A job
    token never does. The release of a hold on the whole unit also does what a force-unlock does, with the
    new lineage of ADR 44 decision 1. The server refuses it while another holder has a state lock or a live apply

@@ -10,7 +10,7 @@ Changes:
 
 Changed by:
 
-- ADR 474 extends decision 4: a runner job holds the whole unit until a later change builds the held address set.
+- ADR 474 extends decision 4: a runner job holds the whole unit in the interim, until the server knows the address set.
 
 ## Context
 

@@ -42,6 +42,7 @@ Out of scope:
   4). It needs an address set that the server derives from the stored plan, as (read only)
   `openspec/changes/claim-register-uses-closure-check/proposal.md` reads it. No refresh job that writes state
   can start today: the only refresh that the server starts is a drift check, and it has only a plan.
+  The change `change-hold-address-set` has it.
 - The claim of the local wrapper. It has no job, so the server has no recorded start.
 
 - The late window: a result that arrives after the lease, until the stored deadline (ADR 439
@@ -114,4 +115,5 @@ from the text of the owner decisions that it names.
 **A neighbor that this change does not decide.** A tool can end with an exit code of its own and fail to
 save its state, for example with a file `errored.tfstate`. ADR 439 decision 1 ends the fence at the signed
 result. ADR 368 decision 4 keeps the address set held after an apply claim with no final upload. The case
-belongs to the open owner question on unsaved state (#6107).
+belongs to the open owner question on unsaved state (#6107). Until the answer, it does not end in silence: the
+reason of the job says "no state was stored after the apply".
