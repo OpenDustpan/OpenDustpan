@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/startsignal"
@@ -444,7 +445,12 @@ func (s *Store) CreateNamespaceRecording(ctx context.Context, ns namespace.Names
 			return err
 		}
 
-		if _, _, err := appendConditionalAuditEntry(ctx, q, rec); err != nil {
+		locked, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
+			return err
+		}
+
+		if _, _, err := appendConditionalAuditEntry(ctx, locked, rec); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
@@ -485,16 +491,18 @@ func (s *Store) SetOverridesRecording(
 		return err
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
-		return setOverridesRecording(ctx, q, name, ov, e)
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return setOverridesRecording(ctx, locked, name, ov, e)
 	})
 }
 
 // setOverridesRecording writes ov to the row of the namespace called name and
 // appends e with the changes. It writes nothing when the row already holds ov.
 func setOverridesRecording(
-	ctx context.Context, q *db.Queries, name namespace.Name, ov namespace.Overrides, e audit.Entry,
+	ctx context.Context, locked auditlock.Tx, name namespace.Name, ov namespace.Overrides, e audit.Entry,
 ) error {
+	q := locked.Queries()
+
 	row, err := q.GetNamespace(ctx, name.String())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return namespace.ErrNotFound
@@ -528,7 +536,7 @@ func setOverridesRecording(
 	// The entry is a copy, but its changes share the array of the caller.
 	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(old, ov)...)
 
-	if _, err := appendAuditEntry(ctx, q, e); err != nil {
+	if _, err := appendAuditEntry(ctx, locked, e); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}
 
@@ -554,8 +562,8 @@ func (s *Store) ListNamespaces(ctx context.Context) ([]namespace.Namespace, erro
 // stack_tags table, keyed by the new stack ID. The inventory entry is written
 // in the same transaction.
 func (s *Store) CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error {
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return createStackRows(ctx, q, st, causeOfCreate(fence))
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return createStackRows(ctx, locked, st, causeOfCreate(fence))
 	})
 }
 
@@ -578,8 +586,10 @@ func (s *Store) CreateStackPlaced(
 	// stack that it writes, whatever the caller set.
 	e.ObjectID = st.ID.String()
 
-	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
-		if err := createStackRows(ctx, q, st, causeOfEntry(fence, e)); err != nil {
+	return s.inLockedFencedAuditedTxWith(ctx, fence, &e, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		if err := createStackRows(ctx, locked, st, causeOfEntry(fence, e)); err != nil {
 			return err
 		}
 
@@ -604,7 +614,9 @@ func placementMove(st stack.Stack, p stack.Placement) collection.Move {
 
 // createStackRows inserts the stack, its tags and its inventory entry in the
 // transaction of q.
-func createStackRows(ctx context.Context, q *db.Queries, st stack.Stack, cause unitCause) error {
+func createStackRows(ctx context.Context, locked auditlock.Tx, st stack.Stack, cause unitCause) error {
+	q := locked.Queries()
+
 	// Defense in depth: the handler and the service check the tags too. This
 	// check stays so that a new caller of the store cannot write a tag value
 	// that one dialect refuses or stores in another way than the other
@@ -639,7 +651,7 @@ func createStackRows(ctx context.Context, q *db.Queries, st stack.Stack, cause u
 	}
 
 	// The first rule of the new stack commits with the stack, or neither does.
-	return writeNewUnitRule(ctx, q, newUnit{
+	return writeNewUnitRule(ctx, locked, newUnit{
 		At: st.CreatedAt, Namespace: st.Ref.Namespace, Tool: inventoryTool, Name: stackUnitName(st.Ref), ID: row.ID,
 		Cause: cause,
 	})
@@ -709,7 +721,9 @@ func (s *Store) UpdateStackTags(
 		return err
 	}
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		id, err := q.GetStackID(ctx, db.GetStackIDParams{
 			Namespace: ref.Namespace.String(),
 			Project:   ref.Project.String(),
@@ -736,7 +750,7 @@ func (s *Store) UpdateStackTags(
 			return err
 		}
 
-		if err := replaceStackTags(ctx, q, id, u, entries); err != nil {
+		if err := replaceStackTags(ctx, locked, id, u, entries); err != nil {
 			return err
 		}
 
@@ -766,7 +780,15 @@ func stackTags(ctx context.Context, q *db.Queries, id string) (map[string]string
 
 // replaceStackTags replaces the tag rows of the stack ID with u.Tags, stamps
 // the stack and appends the entries of the update, in the transaction of q.
-func replaceStackTags(ctx context.Context, q *db.Queries, id string, u stack.TagUpdate, entries []audit.Entry) error {
+func replaceStackTags(
+	ctx context.Context,
+	locked auditlock.Tx,
+	id string,
+	u stack.TagUpdate,
+	entries []audit.Entry,
+) error {
+	q := locked.Queries()
+
 	if err := q.DeleteStackTags(ctx, id); err != nil {
 		return fmt.Errorf("delete stack tags: %w", err)
 	}
@@ -784,7 +806,7 @@ func replaceStackTags(ctx context.Context, q *db.Queries, id string, u stack.Tag
 	}
 
 	for i := range entries {
-		if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, entries[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}

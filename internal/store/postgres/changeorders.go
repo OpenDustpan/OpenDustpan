@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/store/changeorderstore"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
@@ -21,13 +22,16 @@ var _ changeorder.Store = (*Store)(nil)
 // changeOrderTx is the changeorderstore.Tx of one PostgreSQL transaction.
 type changeOrderTx struct {
 	q *db.Queries
+	// locked is the audit lock of a write, and the zero value in a read, which
+	// appends nothing.
+	locked auditlock.Tx
 	// lock makes NamespaceID take the lock of the change order creates of
 	// the namespace for the rest of the transaction, so two creates count
 	// the open change orders one after the other.
 	lock bool
 }
 
-var _ changeorderstore.Tx = changeOrderTx{q: nil, lock: false}
+var _ changeorderstore.Tx = changeOrderTx{q: nil, locked: auditlock.Tx{}, lock: false}
 
 func (t changeOrderTx) NamespaceID(ctx context.Context, name namespace.Name) (string, error) {
 	if t.lock {
@@ -197,7 +201,7 @@ func changeOrderWriteError(err error) error {
 }
 
 func (t changeOrderTx) Append(ctx context.Context, e audit.Entry) error {
-	_, err := appendAuditEntry(ctx, t.q, e)
+	_, err := appendAuditEntry(ctx, t.locked, e)
 
 	return err
 }
@@ -213,8 +217,10 @@ func (s *Store) CreateChangeOrder(
 		return changeorder.Order{}, err
 	}
 
-	err := s.inFencedTx(ctx, w.Fence, func(q *db.Queries) error {
-		if err := changeorderstore.Create(ctx, changeOrderTx{q: q, lock: true}, o, w); err != nil {
+	err := s.inFencedUpdateTx(ctx, w.Fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
+		if err := changeorderstore.Create(ctx, changeOrderTx{q: q, locked: locked, lock: true}, o, w); err != nil {
 			return err
 		}
 
@@ -236,7 +242,7 @@ func (s *Store) GetChangeOrder(ctx context.Context, id changeorder.ID) (changeor
 	err := s.inSnapshotTx(ctx, func(q *db.Queries) error {
 		var err error
 
-		o, err = changeorderstore.Get(ctx, changeOrderTx{q: q, lock: false}, id)
+		o, err = changeorderstore.Get(ctx, changeOrderTx{q: q, locked: auditlock.Tx{}, lock: false}, id)
 
 		return err
 	})
@@ -254,7 +260,7 @@ func (s *Store) ListChangeOrders(ctx context.Context, q changeorder.Filter) (cha
 	err := s.inSnapshotTx(ctx, func(dq *db.Queries) error {
 		var err error
 
-		page, err = changeorderstore.List(ctx, changeOrderTx{q: dq, lock: false}, q)
+		page, err = changeorderstore.List(ctx, changeOrderTx{q: dq, locked: auditlock.Tx{}, lock: false}, q)
 
 		return err
 	})
@@ -290,10 +296,12 @@ func (s *Store) endChangeOrder(
 
 	var out changeorder.Order
 
-	err := s.inFencedTx(ctx, w.Fence, func(q *db.Queries) error {
+	err := s.inFencedUpdateTx(ctx, w.Fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		var err error
 
-		out, err = changeorderstore.End(ctx, changeOrderTx{q: q, lock: false}, id, w, change)
+		out, err = changeorderstore.End(ctx, changeOrderTx{q: q, locked: locked, lock: false}, id, w, change)
 		if err != nil {
 			return err
 		}

@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -47,9 +48,9 @@ func (s *Store) Runners() *Runners {
 }
 
 // appendRunnerAudit appends the entries e in order.
-func appendRunnerAudit(ctx context.Context, q *db.Queries, e []audit.Entry) error {
+func appendRunnerAudit(ctx context.Context, locked auditlock.Tx, e []audit.Entry) error {
 	for i := range e {
-		if _, err := appendAuditEntry(ctx, q, e[i]); err != nil {
+		if _, err := appendAuditEntry(ctx, locked, e[i]); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 	}
@@ -504,7 +505,9 @@ func (r *Runners) Join(
 
 	// The entries come from the result, so the transaction appends them
 	// after fn, and the fence check and the audit validation run in it.
-	err := r.store.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	err := r.store.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		joined, err := join(ctx, q, j, fence)
 		if err != nil {
 			return err
@@ -522,7 +525,7 @@ func (r *Runners) Join(
 			}
 		}
 
-		if stepErr := appendRunnerAudit(ctx, q, e); stepErr != nil {
+		if stepErr := appendRunnerAudit(ctx, locked, e); stepErr != nil {
 			return stepErr
 		}
 
@@ -1671,7 +1674,9 @@ func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id s
 	if _, ok := idempotency.CompletionFrom(ctx); !ok {
 		return nil
 	}
-	return r.store.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.store.inControlFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
 		if err != nil {
 			return fmt.Errorf("select namespace ID: %w", err)
@@ -1688,8 +1693,10 @@ func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id s
 }
 
 // finishRunnerControl stores the empty answer after the audit append.
-func finishRunnerControl(ctx context.Context, q *db.Queries, e []audit.Entry) error {
-	if err := appendRunnerAudit(ctx, q, e); err != nil {
+func finishRunnerControl(ctx context.Context, locked auditlock.Tx, e []audit.Entry) error {
+	q := locked.Queries()
+
+	if err := appendRunnerAudit(ctx, locked, e); err != nil {
 		return err
 	}
 	return finishCompletion(ctx, q, nil)
@@ -1711,7 +1718,8 @@ func (r *Runners) inRevokingRunnerTx(
 			return err
 		}
 
-		if err := checkFenceForUpdate(ctx, q, fence); err != nil {
+		locked, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
 			return err
 		}
 
@@ -1725,9 +1733,9 @@ func (r *Runners) inRevokingRunnerTx(
 		}
 
 		if rev.kind == maintenance.RevokedRunner {
-			return finishRunnerControl(ctx, q, e)
+			return finishRunnerControl(ctx, locked, e)
 		}
-		return appendRunnerAudit(ctx, q, e)
+		return appendRunnerAudit(ctx, locked, e)
 	})
 }
 
@@ -1742,13 +1750,15 @@ func (r *Runners) inRunnerTx(
 // inRunnerWrite is inRunnerTx with the last step of the transaction as finish,
 // which appends the entries e.
 func (r *Runners) inRunnerWrite(ctx context.Context, fence namespace.Fence, e []audit.Entry,
-	finish func(context.Context, *db.Queries, []audit.Entry) error, fn func(q *db.Queries, nsID string) error,
+	finish func(context.Context, auditlock.Tx, []audit.Entry) error, fn func(q *db.Queries, nsID string) error,
 ) error {
 	if err := validRunnerEntries(fence, e); err != nil {
 		return err
 	}
 
-	return r.store.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.store.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
 		if err != nil {
 			return fmt.Errorf("select namespace ID: %w", err)
@@ -1758,6 +1768,6 @@ func (r *Runners) inRunnerWrite(ctx context.Context, fence namespace.Fence, e []
 			return fnErr
 		}
 
-		return finish(ctx, q, e)
+		return finish(ctx, locked, e)
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/registrystore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -70,7 +71,9 @@ func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence 
 		return fmt.Errorf("%w: entry names %q, fence names %q", audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
 	}
 
-	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		result, repeat, pubErr := publishRegistryRelease(ctx, q, rel, archives, storedFiles)
 		if pubErr != nil {
 			return pubErr
@@ -81,7 +84,7 @@ func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence 
 		// the stored release: the first publisher and time, as the live answer
 		// of the repeat shows them.
 		if !repeat {
-			if _, auditErr := appendAuditEntry(ctx, q, e); auditErr != nil {
+			if _, auditErr := appendAuditEntry(ctx, locked, e); auditErr != nil {
 				return fmt.Errorf("append audit entry: %w", auditErr)
 			}
 		}
@@ -226,7 +229,9 @@ func (r registryStore) FlagProviderFile(
 		return err
 	}
 	addr, version := ref.Address, ref.Version
-	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+	return r.s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		row, err := q.GetRegistryRelease(ctx, db.GetRegistryReleaseParams{
 			Namespace: addr.Namespace.String(),
 			Kind:      string(addr.Kind),
@@ -258,7 +263,7 @@ func (r registryStore) FlagProviderFile(
 		if changed == 0 {
 			return nil
 		}
-		if _, err = appendAuditEntry(ctx, q, e); err != nil {
+		if _, err = appendAuditEntry(ctx, locked, e); err != nil {
 			return fmt.Errorf("append the file flag audit entry: %w", err)
 		}
 		return nil

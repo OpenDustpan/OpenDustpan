@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -505,13 +506,15 @@ func (s *Store) inAuditedWrite(
 	// The store appends the last entry after fn, so fn appends the others.
 	last := es[len(es)-1]
 
-	return s.inFencedAuditedTx(ctx, fence, &last, func(q *db.Queries) error {
+	return s.inFencedAuditedTxWith(ctx, fence, &last, func(locked auditlock.Tx) error {
+		q := locked.Queries()
+
 		if err := fn(q); err != nil {
 			return err
 		}
 
 		for n := range len(es) - 1 {
-			if _, err := appendAuditEntry(ctx, q, es[n]); err != nil {
+			if _, err := appendAuditEntry(ctx, locked, es[n]); err != nil {
 				return fmt.Errorf("append audit entry: %w", err)
 			}
 		}
