@@ -73,8 +73,12 @@ The server SHALL give a value of an expression only to an access that each secre
 - **THEN** the profile API shows the access `write` for `x`, and the merged tree of an open has the access `write` and the secret mark for `x`
 
 #### Scenario: Expression reads an import
-- **WHEN** an expression reads a value that the document does not hold
+- **WHEN** an expression reads a value that the document does not hold, or a map with a later expression
 - **THEN** the read of the revision shows the access `unknown`, and the merged tree of an open has the computed access
+
+#### Scenario: Expression that computes null
+- **WHEN** an expression that reads a write secret computes null, and another expression looks if its key is there
+- **THEN** the merged tree of an open has the access `write` and the secret mark for the second value
 
 #### Scenario: Expression reads both
 - **WHEN** an expression reads a read secret and a write secret

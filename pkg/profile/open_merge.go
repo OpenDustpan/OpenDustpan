@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 )
 
 // newProfileTree returns an empty open tree.
-func newProfileTree() *profileTree { return &profileTree{leaves: nil, byKey: map[string]int{}} }
+func newProfileTree() *profileTree {
+	return &profileTree{leaves: nil, byKey: map[string]int{}, gone: map[string]mergeLeaf{}}
+}
 
 // set stores leaf, replacing the leaf at its key.
 func (t *profileTree) set(leaf mergeLeaf) {
@@ -45,6 +49,11 @@ func (t *profileTree) remove(key string) {
 // fails with ErrFinal, which names the path and both profiles. current names
 // the profile that merges, for the error.
 func (t *profileTree) merge(src *profileTree, current Profile) error {
+	// In order, so that each open gives the same marks.
+	for _, key := range slices.Sorted(maps.Keys(src.gone)) {
+		t.touch(src.gone[key])
+	}
+
 	for _, leaf := range src.leaves {
 		if leaf.value == nil {
 			if err := t.removeLeaf(leaf, current); err != nil {
@@ -59,70 +68,127 @@ func (t *profileTree) merge(src *profileTree, current Profile) error {
 		}
 	}
 
+	// Again, because a leaf of src can hide a record of its own tree.
+	for _, leaf := range src.gone {
+		t.record(leaf)
+	}
+
 	return nil
 }
 
 // replaceLeaf sets leaf, invalidating the subtree below it and the scalar or
 // list above it. A final value in the way fails.
 func (t *profileTree) replaceLeaf(leaf mergeLeaf, current Profile) error {
-	for _, old := range t.leaves {
-		if !coversLeaf(old.key, leaf.key) && !coversLeaf(leaf.key, old.key) {
-			continue
-		}
-
-		if old.final && old.from != current.ID {
-			return finalError(leaf.key, old, current)
-		}
+	hidden := append(t.under(leaf.key), t.above(leaf.key)...)
+	if err := t.checkFinal(leaf.key, hidden, current); err != nil {
+		return err
 	}
 
-	t.invalidateBelow(leaf.key)
-	t.invalidateAbove(leaf.key)
+	t.forget(leaf)
+	t.removeAll(hidden, leaf.key)
 	t.set(leaf)
 
 	return nil
 }
 
-// removeLeaf removes the subtree at the key of leaf. A final value in the
-// subtree fails.
+// removeLeaf removes the subtree at the key of leaf. A final value in the subtree, or
+// above it, fails.
 func (t *profileTree) removeLeaf(leaf mergeLeaf, current Profile) error {
-	for _, old := range t.leaves {
-		if !coversLeaf(leaf.key, old.key) {
-			continue
-		}
-
-		if old.final && old.from != current.ID {
-			return finalError(leaf.key, old, current)
-		}
+	under := t.under(leaf.key)
+	if err := t.checkFinal(leaf.key, append(t.above(leaf.key), under...), current); err != nil {
+		return err
 	}
 
-	t.invalidateBelow(leaf.key)
+	t.removeAll(under, "")
+
+	// The key goes away, whatever an expression at or under it computed. A value above
+	// the key stays, so an expression above it still counts.
+	maps.DeleteFunc(t.gone, func(key string, _ mergeLeaf) bool { return atOrUnder(leaf.key, key) })
 
 	return nil
 }
 
-// coversLeaf reports whether key names old itself or a leaf under it: equal,
-// below with a dot, or old below key with a dot (an ancestor scalar).
-func coversLeaf(key, old string) bool {
-	return key == old || strings.HasPrefix(old, key+".") || strings.HasPrefix(key, old+".")
+// checkFinal fails when one of the leaves at keys is a final value of another profile.
+func (t *profileTree) checkFinal(key string, keys []string, current Profile) error {
+	for _, k := range keys {
+		if old := t.leaves[t.byKey[k]]; old.final && old.from != current.ID {
+			return finalError(key, old, current)
+		}
+	}
+
+	return nil
 }
 
-// invalidateBelow removes the leaf at key and every leaf under it.
-func (t *profileTree) invalidateBelow(key string) {
-	for _, old := range append([]mergeLeaf(nil), t.leaves...) {
-		if old.key == key || strings.HasPrefix(old.key, key+".") {
-			t.remove(old.key)
+// under returns the keys of the leaves at and under key. No leaf is under another one,
+// so a leaf at key is the only one.
+func (t *profileTree) under(key string) []string {
+	if _, ok := t.byKey[key]; ok {
+		return []string{key}
+	}
+
+	var out []string
+
+	for i := range t.leaves {
+		if atOrUnder(key, t.leaves[i].key) {
+			out = append(out, t.leaves[i].key)
+		}
+	}
+
+	return out
+}
+
+// above returns the keys of the leaves above key: a scalar or a list, never a map.
+func (t *profileTree) above(key string) []string {
+	var out []string
+
+	for parent := range parents(key) {
+		if _, ok := t.byKey[parent]; ok {
+			out = append(out, parent)
+		}
+	}
+
+	return out
+}
+
+// removeAll removes the leaves at keys, apart from the one at keep.
+func (t *profileTree) removeAll(keys []string, keep string) {
+	for _, key := range keys {
+		if key != keep {
+			t.remove(key)
 		}
 	}
 }
 
-// invalidateAbove removes every ancestor scalar or list of key: an ancestor
-// leaf is a scalar or a list, never a map, so a map below it replaces it.
-func (t *profileTree) invalidateAbove(key string) {
-	for _, old := range append([]mergeLeaf(nil), t.leaves...) {
-		if old.key != key && strings.HasPrefix(key, old.key+".") {
-			t.remove(old.key)
+// parents returns each key above key. A dot inside a segment has a backslash before it,
+// and no key ends in one backslash, so a cut there names no key.
+func parents(key string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := range len(key) {
+			if key[i] == '.' && !yield(key[:i]) {
+				return
+			}
 		}
 	}
+}
+
+// forget updates the marks of the keys that leaf changes, before leaf goes into t.
+//
+// A plain leaf is there whatever the secrets are, and it hides each value at and under
+// its key. A leaf with marks can be a null for another value of its secret, and then
+// other values are there. So it leaves the same record as a null: see keepMarks.
+func (t *profileTree) forget(leaf mergeLeaf) {
+	if leaf.marks() != (leafMarks{secret: false, never: false, reach: everyJob()}) {
+		t.keepMarks(leaf)
+
+		return
+	}
+
+	maps.DeleteFunc(t.gone, func(key string, _ mergeLeaf) bool { return atOrUnder(leaf.key, key) })
+}
+
+// atOrUnder reports whether key is parent or a key under it.
+func atOrUnder(parent, key string) bool {
+	return key == parent || len(key) > len(parent) && key[len(parent)] == '.' && strings.HasPrefix(key, parent)
 }
 
 // finalError names the refusal of a final value.
@@ -150,35 +216,38 @@ func (r *openResolver) computeTemplates(
 		leaf := tmpl.leaf
 		leaf.value, leaf.secret, leaf.never = got.value, leaf.secret || got.secret || got.never,
 			leaf.never || got.never
+		leaf.reach = leaf.reach.and(got.reach)
 
-		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}}
+		computed := &profileTree{leaves: []mergeLeaf{leaf}, byKey: map[string]int{leaf.key: 0}, gone: nil}
 		if err := merged.merge(computed, p); err != nil {
 			return err
+		}
+
+		// After the merge, which forgets each earlier null of the key.
+		if leaf.value == nil {
+			merged.keepMarks(leaf)
 		}
 	}
 
 	return nil
 }
 
-// templateResult is the computed value of one template with the secret and
-// never-store marks of the paths that it read.
+// templateResult is the computed value of one template with the marks of the paths
+// that it read.
 type templateResult struct {
-	value  any
-	secret bool
-	never  bool
+	leafMarks
+
+	value any
 }
 
 // computeTemplate computes one template against tree and answers the value
-// with the secret and never-store marks of the paths that it reads.
+// with the marks of the paths that it reads.
 func (r *openResolver) computeTemplate(
 	ctx context.Context, p Profile, tree *profileTree, tmpl templateLeaf,
 ) (templateResult, error) {
 	values := tree.toMap()
 
-	var (
-		secret bool
-		never  bool
-	)
+	marks := leafMarks{secret: false, never: false, reach: everyJob()}
 
 	eval := func(inner string) (any, error) {
 		reads, err := r.svc.evaluator.Reads(inner)
@@ -197,8 +266,7 @@ func (r *openResolver) computeTemplate(
 				)
 			}
 
-			marks := tree.marksOf(ref)
-			secret, never = secret || marks.secret, never || marks.never
+			marks = marks.and(tree.marksOf(ref))
 		}
 
 		// The expression sees only the paths whose marks count above. So a
@@ -221,7 +289,7 @@ func (r *openResolver) computeTemplate(
 		return templateResult{}, err
 	}
 
-	return templateResult{value: value, secret: secret, never: never}, nil
+	return templateResult{leafMarks: marks, value: value}, nil
 }
 
 // evalError is the error of the open for the error err of an expression at the
@@ -358,25 +426,93 @@ func valuesAt(values map[string]any, reads [][]string) map[string]any {
 type leafMarks struct {
 	secret bool
 	never  bool
+	reach  reach
 }
 
-// marksOf answers the secret and never-store marks of the leaves at, under or
-// above ref: an expression that reads a secret feeds a secret result. A leaf
-// above ref is a computed map or list that ref reads a part of.
+// and returns the marks of a value that is made from a value of m and a value of o.
+func (m leafMarks) and(o leafMarks) leafMarks {
+	return leafMarks{secret: m.secret || o.secret, never: m.never || o.never, reach: m.reach.and(o.reach)}
+}
+
+// marksOf answers the marks of the leaves at, under or above ref: an expression that
+// reads a secret feeds a secret result. A leaf above ref is a computed map or list
+// that ref reads a part of.
 func (t *profileTree) marksOf(ref []string) leafMarks {
-	var marks leafMarks
+	marks := leafMarks{secret: false, never: false, reach: everyJob()}
 
-	prefix := strings.Join(ref, "\x00")
-
-	for _, leaf := range t.leaves {
-		joined := strings.Join(leaf.segments, "\x00")
-		if len(ref) == 0 || joined == prefix ||
-			strings.HasPrefix(joined, prefix+"\x00") || strings.HasPrefix(prefix, joined+"\x00") {
-			marks.secret, marks.never = marks.secret || leaf.secret, marks.never || leaf.never
+	add := func(leaf mergeLeaf) {
+		shared := min(len(ref), len(leaf.segments))
+		if slices.Equal(ref[:shared], leaf.segments[:shared]) {
+			marks = marks.and(leaf.marks())
 		}
 	}
 
+	for _, leaf := range t.leaves {
+		// This leaf gives the whole value at ref, so the other marks tell nothing.
+		if len(leaf.segments) <= len(ref) && slices.Equal(leaf.segments, ref[:len(leaf.segments)]) {
+			return leaf.marks()
+		}
+		add(leaf)
+	}
+
+	for _, leaf := range t.gone {
+		add(leaf)
+	}
+
 	return marks
+}
+
+// marks returns the marks of one leaf.
+func (l mergeLeaf) marks() leafMarks {
+	return leafMarks{secret: l.secret, never: l.never, reach: l.reach}
+}
+
+// with returns l with the marks m too.
+func (l mergeLeaf) with(m leafMarks) mergeLeaf {
+	both := l.marks().and(m)
+	l.secret, l.never, l.reach = both.secret, both.never, both.reach
+
+	return l
+}
+
+// keepMarks adds the marks of leaf to each key whose value depends on the value of leaf.
+// The value can be a null or not, so the marks of a map can say more than the document
+// needs, and never less.
+func (t *profileTree) keepMarks(leaf mergeLeaf) {
+	t.touch(leaf)
+	t.record(leaf)
+}
+
+// touch adds the marks of leaf to the values at, under and above its key. With a null in
+// the place of leaf, they are there, and else leaf replaces them. So their presence tells
+// something about leaf.
+func (t *profileTree) touch(leaf mergeLeaf) {
+	for parent := range parents(leaf.key) {
+		if old, ok := t.gone[parent]; ok {
+			t.gone[parent] = old.with(leaf.marks())
+		}
+	}
+
+	for _, key := range t.under(leaf.key) {
+		t.leaves[t.byKey[key]] = t.leaves[t.byKey[key]].with(leaf.marks())
+	}
+
+	for _, key := range t.above(leaf.key) {
+		old := t.leaves[t.byKey[key]].with(leaf.marks())
+		t.leaves[t.byKey[key]] = old
+
+		// leaf removes the value above it, so the key of that value needs a record.
+		t.record(old)
+	}
+}
+
+// record keeps the marks of leaf at its key, also when the tree has no value there.
+func (t *profileTree) record(leaf mergeLeaf) {
+	if old, ok := t.gone[leaf.key]; ok {
+		leaf = leaf.with(old.marks())
+	}
+
+	t.gone[leaf.key] = leaf
 }
 
 // toMap rebuilds the nested values of the tree.

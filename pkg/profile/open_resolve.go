@@ -59,6 +59,9 @@ type mergeLeaf struct {
 	value    any
 	secret   bool
 	never    bool
+	// reach says which jobs can get the value. A leaf has no flag: a flag counts
+	// only in the document that holds it.
+	reach    reach
 	final    bool
 	from     ID
 	fromName Name
@@ -69,6 +72,11 @@ type mergeLeaf struct {
 type profileTree struct {
 	leaves []mergeLeaf
 	byKey  map[string]int
+	// gone holds the marks of each key whose presence depends on a secret, also when the
+	// tree has no value there. An expression can see that a key is not there, so the
+	// marks count for a read of a map above it. The key of the map keeps it small when
+	// many profiles import one.
+	gone map[string]mergeLeaf
 }
 
 // newOpenResolver checks the actor, the ref, the paths, the consumer and the
@@ -471,8 +479,15 @@ func (r *openResolver) ownLeaves(
 
 	for _, l := range doc.leaves {
 		leaf := mergeLeaf{
-			segments: splitJoined(l.entry.Path), key: l.entry.Path, value: nil, secret: l.entry.Secret,
-			never: l.entry.NeverStore, final: l.entry.Final, from: p.ID, fromName: p.Name,
+			segments: splitJoined(l.entry.Path),
+			key:      l.entry.Path,
+			value:    nil,
+			secret:   l.entry.Secret,
+			never:    l.entry.NeverStore,
+			reach:    reachOf(l.entry.Access),
+			final:    l.entry.Final,
+			from:     p.ID,
+			fromName: p.Name,
 		}
 
 		if l.entry.Secret {
