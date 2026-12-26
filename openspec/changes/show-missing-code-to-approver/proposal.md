@@ -1,5 +1,5 @@
 ---
-version: 4
+version: 5
 ---
 
 Issue: #6273. It depends on the change `give-runner-jobs-their-code` (#5569).
@@ -48,9 +48,9 @@ Out of scope:
 ## ADR check
 
 - **ADR 135, The source pipeline.** Decisions 2 and 6 are owner-tagged. Changed by ADR 199 (extends decision 1), ADR 213 (extends decision 6), ADR 220 (decision 9), ADR 222 and ADR 226 (decision 6: the name "source filter") and ADR 441 (decision 2: the start key). Quote, decision 6: "Without it, the checkout holds the empty directory of the gitlink or the pointer file as it is." The change keeps this and shows it. Quote, decision 2: "reads the submodules and the Git LFS pointers of the commit from the pack, gets the allowed ones (decision 6)". That is the work of the fetch, and #1994 keeps it open. No decision says who tells the person about content that is not there. Conflict: none.
-- **ADR 131, The runner protocol.** Not owner-tagged as a whole. Changed by ADR 139 (extends decision 6) and ADR 439 (decision 9). Quote: "two releases of skew between the server and a runner". A new required report would break a launcher of an earlier release. No release exists yet, and ADR 73 lets the protocol change until 1.0, so no launcher in this window lacks the report. Conflict: none.
-- **ADR 102, Job plans and logs.** Changed by ADR 190, 194, 210, 220, 299, 307, 353, 378 and 452. None of them changes decision 11. The change adds no part to a plan and does not change its hash. Quote, decision 11: "One fenced transaction marks the item redacted, shreds its item key, appends the record to the `history.RedactionLog` and writes the audit entry." The path of a submodule is not content of the plan. It comes from the commit, as the directory in the location of the job does, and it stays in the job row as that directory stays. Conflict: none.
-- **ADR 151, Redaction.** Quote, decision 11: "A redaction destroys the content of one old". The record is not in the content of a history item, so the rule for backups does not cover it. The proposal says this plainly, and the docs say it too. Conflict: none.
+- **ADR 131, The runner protocol.** The owner decided the quoted text on 17 October 2026. Changed by ADR 139 (extends decision 6) and ADR 439 (decision 9). Quote: "two releases of skew between the server and a runner". A new required report would break a launcher of an earlier release. No release exists yet, and ADR 73 lets the protocol change until 1.0, so no launcher in this window lacks the report. Conflict: none.
+- **ADR 102, Job plans and logs.** Changed by ADR 190, 194, 210, 220, 299, 307, 353, 378 and 452. None of them changes decision 11. The change adds no part to a plan and does not change its hash. Quote, decision 11: "One fenced transaction marks the item redacted, shreds its item key, appends the record to the `history.RedactionLog` and writes the audit entry." The path of a submodule is not content of the plan. It comes from the commit, as the directory in the location of the job does. This is a reading of the decision, and the lead tells the owner about it. Conflict: none.
+- **ADR 151, Redaction.** Changed by ADR 154, 210, 217, 220, 384 and 420. Quote, decision 11: "A redaction destroys the content of one old". The record is not in the content of a history item, so the rule for backups does not cover it. So the job row and the backups keep the paths, also after a redaction of the plan or of the job log. The docs say it. Conflict: none.
 
 ## Open questions
 

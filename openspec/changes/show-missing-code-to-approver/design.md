@@ -6,13 +6,13 @@ The result document gets the record in place of its lines of text.
 
 ## The form of a path
 
-The step child makes one form, and nobody after it changes the text:
+The step child makes one form, and the API gives it with no change:
 
 1. A path of more than 200 bytes keeps its first and its last 100 bytes.
 2. Each kept part goes through `strconv.QuoteToASCII`, without the outer quotes.
 3. The characters `\...` join the two parts. No escape of Go starts with `\.`, so a cut path cannot look like a whole one.
 
-So the text has printable ASCII only. It is always escaped, so a path with a backslash cannot look like the escape of another path. One byte gives at most 4 characters, so the text has at most 804 bytes. JSON writes a backslash as two characters, so 50 paths have at most 51,000 bytes, and the document stays below its limit of 64 KiB. The body of the finish has a limit of 4 MiB.
+So the text has printable ASCII only. It is always escaped, so a path with a backslash cannot look like the escape of another path. One byte gives at most 4 characters, so the text has at most 804 bytes. The encoder of the child writes `<`, `>` and `&` as 6 bytes, so a document with 50 paths has at most about 62,000 bytes. That is below its limit of 65,536 bytes, with little room: a new field of the document needs a new calculation. The body of the finish has a limit of 4 MiB.
 
 A hostile commit can choose each path, and it cannot make the report invalid.
 
@@ -25,6 +25,7 @@ A hostile commit can choose each path, and it cannot make the report invalid.
 | Plan, success, with a commit | absent | The server ends the phase as failed, with the reason of the proposal, and answers 400. |
 | Plan, success, with a commit | present | stored with its paths |
 | Plan, success, no commit | present | 400, nothing stored |
+| Each other end, no commit | present | 400, nothing stored |
 | Each other end, with a commit | present or absent | the counts are stored, or no record |
 
 An invalid report gets 400 and stores nothing. The launcher ends with the exit code for an outcome that the server does not have, and the claim lapses, as for each other refused finish.
@@ -43,11 +44,17 @@ The launcher and its report are input from outside the process.
 
 The audit entry of a refusal has the action `runner.finish.refused`, the namespace as its object, the job, the claim, and one of the fixed reasons `missing-code-invalid` and `missing-code-absent`. It never has a path.
 
+## The order of the errors
+
+1. A holder whose claim was replaced gets `ErrClaimLost`, before each check of the report.
+2. The step records come next. A success that they do not support gives `ErrUnprovenSuccess`, as today, also when the report is absent.
+3. Then `ErrNoCodeReport`. The handler ends the phase as failed under the same claim. When that end works, it answers 400. When it gives an error, the handler answers with that error: 409 `claim-lost` for a lost claim, and the usual answer for an error of the store, so that the launcher tries again.
+
 ## Storage
 
 The record is part of the phase in the job row. It has no table and no column of its own. A phase from before this change has no record.
 
-The replan of a job removes the record with the plan. The redaction of a plan does not remove it: the plan summary and the reveal answer 410, so no answer shows the paths. The record ends with the job.
+The replan of a job removes the record with the plan. The redaction of a plan does not remove it: the plan summary and the reveal answer 410, so no answer shows the paths. The job row and the backups keep them for as long as they keep the job. The job log has the same paths, and a redaction of the log does not remove them from the plan summary.
 
 ## Contract
 
@@ -80,7 +87,7 @@ func (m MissingCode) Submodules() int
 func (m MissingCode) LargeFiles() int
 func (m MissingCode) Entries() []MissingEntry
 
-// ErrNoCodeReport reports a success of a plan phase of a job with a commit, with no report.
+// ErrNoCodeReport wraps ErrInvalid. It reports a success of a plan phase of a job with a commit, with no report.
 var ErrNoCodeReport error
 
 // CheckCodeReport returns ErrNoCodeReport, ErrInvalid for a report of a job with no commit, or nil.
@@ -89,7 +96,7 @@ func CheckCodeReport(j *Job, phase int, o Outcome) error
 
 `Outcome.MissingCode` and `Phase.MissingCode` are `*MissingCode`. `Claimer.Finish` can also return `ErrNoCodeReport`.
 
-Job answer, `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`, for each phase, always present:
+Job answer, `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`, for each phase but a deliver phase. A deliver phase runs in the server with no checkout, so it has no such field. The field is in each answer that has the phases of a job: the job, the list of jobs, and the answers to a start and to an action:
 
 ```json
 "missingCode": {"status": "reported", "submodules": 1, "largeFiles": 1}
@@ -115,4 +122,10 @@ The plan can be wrong. It can propose to delete resources that the missing code 
   large-file data/zones.json
 ```
 
-With more than 50, the last line is `  and 10 more`.
+With more than 50, the last line is `  and 10 more`. The command writes a path with `nameText`, which puts a path with an escape or a cut in quotes and escapes it again:
+
+```text
+  submodule "a\\nb"
+```
+
+For the other statuses it prints one line: "The job had no code from Git." or "The launcher did not report if the code was complete." It prints the second line also when the answer has no `missingCode` or an unknown status. An answer with the status `reported` and an absent or negative count gives the error for an answer that the command cannot read.

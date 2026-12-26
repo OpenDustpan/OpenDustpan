@@ -16,6 +16,10 @@ When a launcher ends a phase after its checkout, it SHALL report the number of s
 - **WHEN** a launcher ends a plan phase of a job with a commit with success, and the report is absent
 - **THEN** the server answers 400 `invalid`, the job is failed with a reason that tells to update the launcher, and the audit log has an entry with the reason `missing-code-absent`.
 
+#### Scenario: A success with no report under a lost claim
+- **WHEN** another claim replaced the claim of that launcher
+- **THEN** the server answers 409 `claim-lost`, and the phase does not change.
+
 #### Scenario: A hostile report
 - **WHEN** a report has a negative count, 51 paths, more paths of a kind than its count, an unknown kind, or a path that is not printable ASCII
 - **THEN** the server answers 400 `invalid`, stores nothing and writes an audit entry with the reason `missing-code-invalid` and no path.
@@ -43,6 +47,14 @@ The job answer SHALL give the status of the report and the counts for each phase
 #### Scenario: A job with no code from Git
 - **WHEN** a plan job has no commit
 - **THEN** the status is `no-commit`, and `opendustpan job plan` says that the job had no code from Git.
+
+#### Scenario: A write-back job
+- **WHEN** a person reads a job with a deliver phase
+- **THEN** that phase has no field for missing code.
+
+#### Scenario: An answer that the command does not know
+- **WHEN** the plan summary has no field for missing code, or an unknown status
+- **THEN** `opendustpan job plan` says that the launcher did not report if the code was complete.
 
 #### Scenario: No report
 - **WHEN** the plan is from before this change
