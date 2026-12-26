@@ -197,7 +197,7 @@ The fire writes every column of the row again, except the primary key: the sourc
 
 A try that is planned more than 61 minutes ahead is due at once. This is the rule of the change `add-schedule-triggers-due-claim` for the shared `Claim` and `DueNamespaces`. No wait is longer than the claim and 60 minutes, so only a clock that moved back or a damaged row gives such a time. A damaged time therefore cannot hide a row: `Claim` takes the row for a try when it validates, and refuses it when it does not. The rule is also in `trigger.ID.ClaimDelivery`, which today finds no work before the stored time, and in each statement that selects, claims, refuses or expires a due row.
 
-After the clock moved back, a claim or a wait can store a next try before the publication time. This is no damage. So `Damaged` and `ClaimDelivery` accept a next try above 0 and below the present upper bound, and no longer compare it with the publication time. Do not raise the next try to the publication time, because the row would then be due again at once.
+After the clock moved back, a claim or a wait can store a next try before the publication time. This is no damage. So, for a pending row, `Damaged` and `ClaimDelivery` accept a next try above 0 and below the present upper bound, and no longer compare it with the publication time. A row that ended has 0. Do not raise the next try to the publication time, because the row would then be due again at once.
 
 The fire starts one plan, for the trigger in the path. It never starts the other followers.
 
