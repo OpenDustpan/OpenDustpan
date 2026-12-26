@@ -148,6 +148,8 @@ type faults struct {
 	expiry      time.Time
 	// oversize is the number of bytes that a pull request answer adds.
 	oversize int
+	// busyCommits is the number of the next commit calls that answer 503.
+	busyCommits int
 }
 
 // faultResponse answers a request with the fault that a test turned on, and
@@ -195,6 +197,15 @@ func (f *Fake) Unavailable(retryAfter time.Duration) func() {
 		func(x *faults) { x.unavailable, x.retryAfter = true, retryAfter },
 		func(x *faults) { x.unavailable, x.retryAfter = false, 0 },
 	)
+}
+
+// BusyCommits makes the fake answer 503 to the next n calls of the mutation
+// createCommitOnBranch, which then make no commit. Each other call works.
+func (f *Fake) BusyCommits(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.faults.busyCommits = n
 }
 
 // Respond makes the fake answer each call with status and headers, with no

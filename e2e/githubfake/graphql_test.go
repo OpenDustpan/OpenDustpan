@@ -3,9 +3,12 @@ package githubfake_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/e2e/githubfake"
 )
 
 type gqlOut struct {
@@ -87,6 +90,42 @@ func TestCreateCommitOnBranch(t *testing.T) {
 		http.StatusNotFound,
 	)
 	wantStatus(t, c.do(http.MethodGet, "/repos/acme/infra/contents/new.txt?ref=main", f.UserToken(), ""), http.StatusOK)
+}
+
+// TestBusyCommits answers 503 to one commit call. The next call makes the commit,
+// and Files gives its files.
+func TestBusyCommits(t *testing.T) {
+	t.Parallel()
+
+	f, first := newFake(t)
+	c := newClient(t, f)
+	body := mutation(t, "main", first.ID, "new.txt", "new")
+
+	f.BusyCommits(1)
+	wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), body), http.StatusServiceUnavailable)
+
+	if head, err := f.Head("acme/infra", "main"); err != nil || head.ID != first.ID {
+		t.Fatalf("head = %+v, %v; want no commit of the busy call", head, err)
+	}
+
+	wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), body), http.StatusOK)
+
+	files, err := f.Files("acme/infra", "main")
+	if err != nil || string(files["new.txt"]) != "new" {
+		t.Fatalf("files = %q, %v; want new.txt of the commit", files, err)
+	}
+
+	if _, found := files["stacks/stage.yaml"]; found {
+		t.Fatal("the files have one that the commit deleted")
+	}
+
+	if _, err = f.Files("acme/infra", "gone"); !errors.Is(err, githubfake.ErrNoRef) {
+		t.Fatalf("the files of no branch = %v, want ErrNoRef", err)
+	}
+
+	if _, err = f.Files("acme/gone", "main"); !errors.Is(err, githubfake.ErrNoRepo) {
+		t.Fatalf("the files of no repository = %v, want ErrNoRepo", err)
+	}
 }
 
 func TestCreateCommitOnBranchErrors(t *testing.T) {
