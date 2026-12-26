@@ -453,7 +453,7 @@ func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 			}
 
 			_, err = st.fenceStagedFile(ctx, path, st.path, keep,
-				func(context.Context, *sql.Tx, int64) error { return nil })
+				func(context.Context, *sql.Tx, backup.KeepAccessResult) error { return nil })
 
 			return err
 		}},
