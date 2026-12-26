@@ -236,6 +236,7 @@ const (
 	ErrorCodeJobNoRequirement                      ErrorCode = "job.no-requirement"
 	ErrorCodeJobNotAwaitingApproval                ErrorCode = "job.not-awaiting-approval"
 	ErrorCodeJobNotFound                           ErrorCode = "job.not-found"
+	ErrorCodeJobPersonNeeded                       ErrorCode = "job.person-needed"
 	ErrorCodeJobPlanChanged                        ErrorCode = "job.plan-changed"
 	ErrorCodeJobPlanNotAvailable                   ErrorCode = "job.plan-not-available"
 	ErrorCodeJobPlanRedacted                       ErrorCode = "job.plan-redacted"

@@ -124,7 +124,7 @@ func (s *service) storePlanStart(ctx context.Context, a Actor, j *Job, record ga
 	e.JobID = string(j.ID)
 
 	start := PlanStart{Decision: record, Subject: a.Principal.Subject, PrincipalID: principalID, At: time.Time{}}
-	if err := store.StartPlan(ctx, j, start, fence, e); err != nil {
+	if err = store.StartPlan(ctx, j, start, fence, e); err != nil {
 		return Job{}, fmt.Errorf("start after a warn: %w", err)
 	}
 

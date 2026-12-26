@@ -4984,6 +4984,7 @@ func pkg/job.PlanPartKey(id pkg/job.ID, plan string, k pkg/job.OutputKind) (pkg/
 func pkg/job.PolicyGates(kinds []pkg/job.PhaseKind, d pkg/job.Decision) [][]pkg/job.Gate
 func pkg/job.QueuedDefaults(j *pkg/job.Job, defaults []pkg/job.Gate) ([]pkg/job.Gate, bool, error)
 func pkg/job.QueuedPlanDecision(j *pkg/job.Job, d *pkg/job.PlanDecision) error
+func pkg/job.QueuedPlanStart(j *pkg/job.Job, record pkg/gate.RecordID) error
 func pkg/job.RefusedReason(last pkg/job.ReleaseReason) string
 func pkg/job.RequestRequirements(req *pkg/job.StartRequest, unit pkg/identity.Object) []pkg/job.Requirement
 func pkg/job.RunnerKind(pool string) pkg/durable.Kind
@@ -6862,12 +6863,13 @@ type pkg/job.PhaseKind string
 type pkg/job.PhaseOperations interface{Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error)}
 type pkg/job.PlanBinding struct{Plan string; DisplaySHA256 string; ApplySHA256 string; StateVersion string}
 type pkg/job.PlanCommitPart struct{Kind pkg/job.OutputKind; Size int64; SHA256 string}
-type pkg/job.PlanDecision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Plan pkg/job.PlanBinding; At time.Time}
+type pkg/job.PlanDecision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Plan pkg/job.PlanBinding; At time.Time; Start *pkg/job.PlanStart}
 type pkg/job.PlanHolder string
 type pkg/job.PlanPart struct{Kind pkg/job.OutputKind; Size int64; SHA256 string; Secret bool; StoredSize int64; StoredMD5 string}
 type pkg/job.PlanPartRef struct{Namespace pkg/namespace.ID; Job pkg/job.ID; Plan string; Kind pkg/job.OutputKind}
 type pkg/job.PlanRecorder interface{BeginPlan(ctx context.Context, c pkg/job.PhaseClaim) (pkg/job.PlanRef, error); CommitPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanCommitPart) (pkg/job.PlanRef, error); PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, plainSHA256 string) error}
 type pkg/job.PlanRef struct{ID string; ItemKey pkg/secret.ItemKeyID; StateVersion string; Parts []pkg/job.PlanPart; CreatedAt time.Time; ExpiresAt time.Time; RedactedAt time.Time}
+type pkg/job.PlanStart struct{Decision pkg/gate.RecordID; Subject string; PrincipalID string; At time.Time}
 type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
@@ -6885,7 +6887,7 @@ type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, v pkg/job.Verification, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
-type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
+type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error); StartAfterWarn(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, record pkg/gate.RecordID) (pkg/job.Job, error)}
 type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
@@ -8686,6 +8688,7 @@ var pkg/job.ErrNoPlan error
 var pkg/job.ErrNoRequirement error
 var pkg/job.ErrNotFound error
 var pkg/job.ErrNotRequester error
+var pkg/job.ErrPersonNeeded error
 var pkg/job.ErrPlanChanged error
 var pkg/job.ErrPlanCredential error
 var pkg/job.ErrPlanDenied error

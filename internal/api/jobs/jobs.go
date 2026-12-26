@@ -417,8 +417,6 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobGateEnforced), true
-	case errors.Is(err, job.ErrPersonNeeded):
-		return problem.Refused(err, http.StatusForbidden, errcode.JobPersonNeeded), true
 	case errors.Is(err, job.ErrAgentDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobAgentDenied), true
 	case errors.Is(err, errWrongState):
@@ -431,12 +429,15 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
+// classifyJobHold maps a freeze, a limit, a Git host and a start that needs a
+// person: each holds a job back. An error
 // that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
+	case errors.Is(err, job.ErrPersonNeeded):
+		return problem.Refused(err, http.StatusForbidden, errcode.JobPersonNeeded), true
 	case errors.Is(err, job.ErrLimit):
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
 	}

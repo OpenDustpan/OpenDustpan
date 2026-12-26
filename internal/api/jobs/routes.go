@@ -155,6 +155,7 @@ func (h *Handler) buildRoutes() []Route {
 	// Without a job service the server starts no job, so it serves no route
 	// that would only answer an error.
 	if h.starter != nil {
+		routes = append(routes, h.personRoutes()...)
 		routes = append(routes, Route{
 			Method: http.MethodPost, Path: jobsPath, Scope: ScopeAuthorized, Reads: nil, Actions: nil, Filters: nil,
 			Writes: startActions(),
@@ -179,29 +180,6 @@ func (h *Handler) buildRoutes() []Route {
 			Filters: nil, Writes: nil,
 			IdempotencyKey: false, ETag: true, ServesDamaged: true, Resolve: h.resolveJob, Serve: h.cancelJob,
 		}, Route{
-			// The start action of the job depends on its operation and executor, so
-			// the service picks it after it read the job. It checks job:read and
-			// that action again, the state, the requester, the fresh step and the
-			// plan.
-			Method: http.MethodPost, Path: confirmationsPath, Scope: ScopeAuthorized,
-			Reads: []identity.Action{identity.ActionJobRead}, Actions: nil, Filters: nil,
-			Writes: []identity.Action{
-				identity.ActionUnitRunPlan, identity.ActionUnitRunApply, identity.ActionUnitRunDestroy,
-				identity.ActionUnitWriteBack,
-			},
-			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.confirmJob,
-		}, Route{
-			// The service picks the start action after it read the job, as for a
-			// confirmation. It checks job:read and that action again, the person, the
-			// state and the decision.
-			Method: http.MethodPost, Path: applyStartsPath, Scope: ScopeAuthorized,
-			Reads: []identity.Action{identity.ActionJobRead}, Actions: nil, Filters: nil,
-			Writes: []identity.Action{
-				identity.ActionUnitRunPlan, identity.ActionUnitRunApply, identity.ActionUnitRunDestroy,
-				identity.ActionUnitWriteBack,
-			},
-			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.startApply,
-		}, Route{
 			// The service checks job:read and unit:redact on the unit again, and the
 			// log version.
 			Method: http.MethodPost, Path: redactPath, Scope: ScopeAuthorized,
@@ -221,6 +199,37 @@ func (h *Handler) buildRoutes() []Route {
 	}
 
 	return routes
+}
+
+// personRoutes returns the routes with which a person lets a waiting job go on: the
+// confirmation of the requester and the start after a warn of the gates.
+func (h *Handler) personRoutes() []Route {
+	writes := []identity.Action{
+		identity.ActionUnitRunPlan, identity.ActionUnitRunApply, identity.ActionUnitRunDestroy,
+		identity.ActionUnitWriteBack,
+	}
+
+	return []Route{
+		{
+			// The start action of the job depends on its operation and executor, so
+			// the service picks it after it read the job. It checks job:read and
+			// that action again, the state, the requester, the fresh step and the
+			// plan.
+			Method: http.MethodPost, Path: confirmationsPath, Scope: ScopeAuthorized,
+			Reads: []identity.Action{identity.ActionJobRead}, Actions: nil, Filters: nil,
+			Writes:         writes,
+			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.confirmJob,
+		},
+		{
+			// The service picks the start action after it read the job, as for a
+			// confirmation. It checks job:read and that action again, the person, the
+			// state and the decision.
+			Method: http.MethodPost, Path: applyStartsPath, Scope: ScopeAuthorized,
+			Reads: []identity.Action{identity.ActionJobRead}, Actions: nil, Filters: nil,
+			Writes:         writes,
+			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.startApply,
+		},
+	}
 }
 
 // freezeRoutes returns the rows of the freeze routes. Their objects are the

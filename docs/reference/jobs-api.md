@@ -30,6 +30,7 @@ access token or a console session.
 | `POST /namespaces/{namespace}/jobs` | `namespace:read` on the namespace, and the action for the operation on the stack or workspace in the body | The new job, with status 201 |
 | `GET /namespaces/{namespace}/jobs/{job_id}/edits` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and one of `job:approve` and `unit:write-back` on it | The old and the new values of the edits |
 | `POST /namespaces/{namespace}/jobs/{job_id}/approvals` | `namespace:read` on the namespace, and `job:read` and `job:approve` on the stack or workspace of the job | The job after the verdict, with status 201 |
+| `POST /namespaces/{namespace}/jobs/{job_id}/apply-starts` | `namespace:read` on the namespace, and `job:read` and the start action of the job on the stack or workspace of the job | The job after the start, with status 201 |
 | `GET /namespaces/{namespace}/jobs` | `namespace:read` on the namespace. The server also checks `job:read` on the stack or workspace of each job | A page of jobs, newest first |
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
@@ -385,6 +386,43 @@ The answer is the job document with status 201 and the header `ETag`.
 | 413 | `request.body-too-large` | The body has more than 16 KiB |
 | 422 | `job.invalid` | The verdict is not `approve` or `reject`, the comment is not valid, or a text of `planBinding` is too long |
 
+## Start an apply after a warn
+
+When a gate gives the result `warn` for a stored plan, the job waits with
+`plan-gates`. A person reads the plan and the decision, and then starts the
+apply:
+
+```sh
+curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"decision":"gdr-4kd9q2m7xw1ztr8bnhyc"}' \
+  "$DUSTPAN_URL/api/dustpan/v1/namespaces/acme/jobs/job-4kd9q2m7xw1ztr8bnhyc/apply-starts"
+```
+
+`decision` is the `record` of the `decision` of the apply phase. The caller needs
+the action that starts such a job: `unit:run-apply`, or `unit:run-destroy` for a
+destroy. The field `startAction` names it. The person who started the job can
+start the apply too.
+
+Only a person can do this, with a console session or an access token of their
+own. A service, an agent, a job and a CI token cannot.
+
+The start does not replace an approval. A job with approvals waits for them after
+the start. The start holds for this plan only: when the job plans again, the gates
+decide the new plan, and the start is gone. The audit log names the person and the
+decision record.
+
+| Status | Code | Reason |
+| --- | --- | --- |
+| 403 | `access.denied` | The caller lacks the start action on the unit |
+| 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them |
+| 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
+| 409 | `job.wrong-state` | The job does not wait for a person after a `warn`, or it ended |
+| 409 | `job.plan-changed` | The job has another decision now: read the job again |
+| 409 | `job.plan-stale` | The state changed after the plan, or the server redacted the plan |
+| 409 | `job.conflict` | The job changed while the request ran: read the job again |
+| 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 422 | `job.invalid` | `decision` is not the ID of a decision record |
+
 ## List jobs
 
 `GET /namespaces/{namespace}/jobs` answers a page of the jobs of the namespace,
@@ -620,7 +658,7 @@ schedule.
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
-| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked`, `approval-defaults` or `plan-gates`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. `plan-gates` means that no gate decision lets the apply of the stored plan start. The apply phase does not start. The `decision` of the apply phase names the decision record that says why. After a `warn` or `awaiting-approval` the job waits, because the server cannot continue such a job yet. Cancel it, or change the program and start a new job. After an `error` the server asks the gates again after 10 minutes. With no `decision` it asks them at its next check. That does not help when the principal that started the job is deleted, disabled, replaced or an agent. It also does not help when the job names no credential that the gates know. `waitsFor` and the audit entry of the job then say so. Start a new job. The field is not there when nothing holds the job. |
+| `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked`, `approval-defaults` or `plan-gates`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. `plan-gates` means that no gate decision lets the apply of the stored plan start. The apply phase does not start. The `decision` of the apply phase names the decision record that says why. After a `warn` the job waits for a person who [starts the apply](#start-an-apply-after-a-warn). After `awaiting-approval` it waits, because the server cannot continue such a job yet. Cancel it, or change the program and start a new job. After an `error` the server asks the gates again after 10 minutes. With no `decision` it asks them at its next check. That does not help when the principal that started the job is deleted, disabled, replaced or an agent. It also does not help when the job names no credential that the gates know. `waitsFor` and the audit entry of the job then say so. Start a new job. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. For `plan-gates` it is `starter` when the gates cannot get the principal that started the job, and `credential` when they do not know the credential of the start. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
@@ -669,7 +707,7 @@ the item key of a plan or of a log.
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
-| `decision` | For an apply phase after a plan phase: the decision of the gates of `change.planned` for the stored plan. `record` is the ID of the decision record, `result` is `allow`, `warn`, `awaiting-approval`, `deny` or `error`, and `at` is the time. After an `error`, `nextEvaluationAt` is the first time at which the server asks the gates again. The field is not there before the first decision. The read of one job also gives `gates`, each gate in `enforce` mode that matched or failed, and `cause`, why no gate decided. Each gate has `id`, `policy` (its scope and its ID), `version`, `outcome`, `failed` and `message`. These two need `namespace:read-gates` on the namespace, and the list of jobs never has them. |
+| `decision` | For an apply phase after a plan phase: the decision of the gates of `change.planned` for the stored plan. `record` is the ID of the decision record, `result` is `allow`, `warn`, `awaiting-approval`, `deny` or `error`, and `at` is the time. After an `error`, `nextEvaluationAt` is the first time at which the server asks the gates again. While the job waits for a person after a `warn`, `startAction` is the action that this person needs on the stack or workspace. After the start, `start` has the `subject`, the `principalID` and the time `at` of the start. The field is not there before the first decision. The read of one job also gives `gates`, each gate in `enforce` mode that matched or failed, and `cause`, why no gate decided. Each gate has `id`, `policy` (its scope and its ID), `version`, `outcome`, `failed` and `message`. These two need `namespace:read-gates` on the namespace, and the list of jobs never has them. |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 
 The document holds the metadata of plans and logs. It never holds their

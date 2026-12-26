@@ -199,15 +199,8 @@ func TestStartAfterWarnStoreFault(t *testing.T) {
 	r, store := warnRig(t, personID(), nil)
 	store.err = errDriver
 
-	if _, err := r.svc.StartAfterWarn(
-		t.Context(),
-		actorOf("carol"),
-		approveID,
-		warnRecord,
-	); !errors.Is(
-		err,
-		errDriver,
-	) {
+	_, err := r.svc.StartAfterWarn(t.Context(), actorOf("carol"), approveID, warnRecord)
+	if !errors.Is(err, errDriver) {
 		t.Fatalf("StartAfterWarn = %v, want the store fault", err)
 	}
 }

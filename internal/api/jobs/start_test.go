@@ -149,13 +149,12 @@ func TestStartRouteIsDeclared(t *testing.T) {
 		t.Fatalf("POST with no token = %d, want 401", rec.Code)
 	}
 
+	declared := []string{"", "/approvals", "/apply-starts", "/cancel", "/confirmations", "/log-redactions"}
+
 	for _, pattern := range with.RegisteredPatterns() {
-		if strings.HasPrefix(pattern, "POST") && pattern != "POST "+jobsURLPattern &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/apply-starts" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/approvals" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/cancel" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/confirmations" &&
-			pattern != "POST "+jobsURLPattern+"/{job_id}/log-redactions" {
+		path, isPost := strings.CutPrefix(pattern, "POST "+jobsURLPattern)
+		if strings.HasPrefix(pattern, "POST") &&
+			(!isPost || !slices.Contains(declared, strings.TrimPrefix(path, "/{job_id}"))) {
 			t.Errorf("served pattern %q is not the declared route", pattern)
 		}
 	}
