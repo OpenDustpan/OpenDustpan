@@ -1,7 +1,7 @@
 ## 0. Decisions
 
 - [x] 0.1 Get the answers to the open questions of `proposal.md`, and write them there.
-- [ ] 0.3 Write the ADR with the scope, the restore and the release route, each with the tag "(lead)". Check: `make adr-index` and `make docs-lint` pass.
+- [x] 0.3 Write ADR 474 with the scope, the restore and the release route, each with the tag "(lead)". Check: `make adr-index` and `make docs-lint` pass.
 - [ ] 0.2 Get an independent security review of `design.md`, with the table of the write paths compared with the code.
 
 ## 1. Store and domain
@@ -15,6 +15,7 @@
 - [ ] 1.7 SECURITY. Keep the hold after a success in which a changing step has the exit code -1 or 137. Check: a phase with a step that may fail.
 - [ ] 1.8 SECURITY. Add the scope. Check: a claim that overlaps an open address set fails and names the ended claim, a disjoint claim passes, a normal lock fails, an incomplete set holds the whole unit, and a later state lock widens the scope.
 - [ ] 1.9 End a hold with an address set at the end of a refresh job that succeeded. Check: a hold on the whole unit stays, a refresh that fails ends nothing, and a test shows that a refresh does not find a resource outside the state.
+- [ ] 1.11 SECURITY. The exception for a refresh job. Check: only a job that the server started with the operation refresh passes, only for a hold on an address set, and only for its own state write. A job of another operation that names itself a refresh, and a refresh from a person's machine, are refused.
 - [ ] 1.10 SECURITY. Restore. Check on both stores: a hold set after the backup stays, a released one stays released, a new installation gets the holds of the backup, and the result lists the units.
 
 ## 2. Release and report

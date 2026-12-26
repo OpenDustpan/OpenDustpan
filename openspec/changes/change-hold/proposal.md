@@ -82,7 +82,7 @@ Out of scope:
   route. It agrees. Decision 4: the release of a client-encrypted state also needs the forced-write switch.
   It agrees: the release keeps this check.
 - **ADR 28** decision 6, changed by ADR 239 and ADR 439: "The server adds no other force-release route."
-  The release route is a new one, so the ADR of this change changes that decision. See question 4.
+  The release route is a new one, so ADR 474 extends that decision. See question 4.
 - **ADR 100** decisions 7, 9 and 14, changed by ADR 439: the outcome is unknown and not failed. It
   agrees: `state` stays `failed`, and a separate field has the outcome, as `operation-lifecycle` says.
 - **ADR 362**: a stored reference uses the stable ID. It agrees: the key is the unit ID.
@@ -101,7 +101,7 @@ from the text of the owner decisions that it names.
 | 1. Does a signed failure in time hold the unit? | No, when each changing step that began has an end record with an exit code of its own process. ADR 439 decision 1 says that the fence ends when the signed result arrives. A step with no end record, a step that a signal ended, a step whose process the launcher lost, and `leaseLost` keep the hold. The same rule applies to a success, because a step that may fail can be killed in a phase that succeeds. |
 | 2. What does a restore do with a hold? | It keeps the live holds, because only a person ends a hold (ADR 439 decision 16). The holds of the backup come in only when the installation has no row for them, for example a new installation. A hold that a person released stays released, so the release is stored on the row. The result of the restore lists the held units. |
 | 3. Which rule applies to a runner job that held only a claim? | Each owner decision as it is written. ADR 439 applies when the apply held the state lock, and ADR 368 decision 4 when it held only a claim. The hold has a scope, and the scope gives the rule of the release. |
-| 4. Is a new release route allowed? | Yes. ADR 28 decision 6 says "The server adds no other force-release route" and has no owner tag. ADR 368 decision 4 needs a route that no tool has. The ADR of this change records it as a change of ADR 28. |
+| 4. Is a new release route allowed? | Yes. ADR 28 decision 6 says "The server adds no other force-release route" and has no owner tag. ADR 368 decision 4 needs a route that no tool has. The owner delegated that decision, so ADR 474 (lead) extends it. |
 
 **A neighbor that this change does not decide.** A tool can end with an exit code of its own and fail to
 save its state, for example with a file `errored.tfstate`. That case belongs to the open owner question on

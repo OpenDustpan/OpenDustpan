@@ -52,7 +52,8 @@ One function answers, in the transaction of the write:
 >
 > An open row with the scope of the whole unit blocks each write of the table below. An open row with an
 > address set blocks the same writes, with two exceptions: a new claim that shares no address with the set,
-> by the overlap rule of the claims, and a refresh job of the unit.
+> by the overlap rule of the claims, and the state write of a refresh job of the unit that the server started.
+> The server reads the operation from the stored job, never from the request.
 >
 > A row whose job is live blocks each other holder too, with one exception: a new claim, while the job
 > holds a live apply claim. Then the overlap rule of the claims decides.
@@ -215,6 +216,7 @@ A restore of a namespace into the same installation follows the same table.
   phase. During the wait, no runner gets the phase, else the next poll ends the window.
 - The claim of the whole workspace at the take can come before or after this change. The rule "covered"
   reads the claims, whoever made them.
-- An ADR records the scope, the restore and the release route, with the tag "(lead)" on each of them.
+- ADR 474 records the scope, the restore, the exception for a refresh job and the release route, each with
+  the tag "(lead)".
 - `operation-lifecycle` tasks 1.8, 1.18, 1.22, 1.23 and 1.25 move here in part. Its tasks file names this
   change at each of them.

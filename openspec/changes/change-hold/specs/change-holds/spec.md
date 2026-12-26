@@ -63,6 +63,11 @@ The server SHALL end a change hold only for a signed result of the phase before 
 - **WHEN** a refresh job of the unit succeeds
 - **THEN** a hold on an address set ends with an audit entry, and a hold on the whole unit stays
 
+#### Scenario: False refresh
+
+- **WHEN** a job of another operation, or a person on their own machine, writes the state of a unit with a hold on an address set and says that it is a refresh
+- **THEN** the server refuses the write and the hold stays
+
 ### Requirement: Writes on a held unit
 
 The server SHALL refuse each new state lock, each new apply claim that the hold covers, each state write without a lock, each start of a changing Pulumi update and each delete of a unit while a hold blocks it, in the transaction of that write.

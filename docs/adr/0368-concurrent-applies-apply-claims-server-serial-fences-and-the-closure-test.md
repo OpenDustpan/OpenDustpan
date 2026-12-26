@@ -8,6 +8,10 @@ Changes:
 - Changes ADR 299 decision 19: a closure test replaces the rule that a replacement is never disjoint.
 - Extends ADR 302 decision 6: answers the points of the RFC, except one principal for each job on the TFE-compatible path.
 
+Changed by:
+
+- ADR 474 extends decision 4: the held address set is a hold with a scope, and a refresh job of the server passes it.
+
 ## Context
 
 ADR 302 decision 6 (owner) asks for an RFC before the code of milestone 8.
