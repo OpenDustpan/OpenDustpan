@@ -22851,7 +22851,7 @@ type ListJobPlanIDsParams struct {
 }
 
 // The ID of each plan row of one job: a stored plan, a plan that a replan
-// cleared and a reserved plan. The sweep of the artifact blobs keeps every
+// or a later claim cleared and a reserved plan. The sweep of the artifact blobs keeps every
 // part of each of these plans.
 func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listJobPlanIDs, arg.Namespace, arg.JobID)
@@ -33016,6 +33016,53 @@ func (q *Queries) SubjectsOfEnabledCaller(ctx context.Context, subject string) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const supersedeFollowsDeliveries = `-- name: SupersedeFollowsDeliveries :execrows
+UPDATE follows_deliveries
+SET outcome = 'superseded', newer_version_id = $1,
+    ended_at_ms = $2, next_attempt_ms = 0, claim_id = '',
+    reason = '', limit_name = '', limit_value = 0, started_by = ''
+WHERE namespace_id = (
+    SELECT n.id FROM namespaces AS n
+    JOIN unit_state AS u ON u.namespace_id = n.id
+    WHERE n.name = $3 AND n.failover_version = $4
+      AND u.unit_id = $5 AND u.unit_id <> ''
+      AND u.final_version_id = $1 AND u.final_version_id <> ''
+      AND u.version_id = u.final_version_id AND u.final_at_ms = $2
+)
+  AND source_unit_id = $5
+  AND outcome = 'pending' AND version_id <> $1
+`
+
+type SupersedeFollowsDeliveriesParams struct {
+	NewerVersionID string
+	EndedAtMs      int64
+	Namespace      string
+	FenceVersion   int64
+	SourceUnitID   string
+}
+
+// Run right after the write of the final version to unit_state, in the same
+// fenced transaction, and before the statements that close waiting jobs. So the
+// delivery rows are locked before the job rows. ended_at_ms is the final_at_ms
+// that unit_state holds now. Zero rows can also mean that the publication does
+// not match.
+// Defense in depth: match that publication, not just the caller's source ID.
+// Version IDs establish identity, even when the clock moved backwards.
+// Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
+func (q *Queries) SupersedeFollowsDeliveries(ctx context.Context, arg SupersedeFollowsDeliveriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeFollowsDeliveries,
+		arg.NewerVersionID,
+		arg.EndedAtMs,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.SourceUnitID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const suspendGroupMember = `-- name: SuspendGroupMember :execrows
