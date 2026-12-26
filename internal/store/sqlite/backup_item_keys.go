@@ -176,9 +176,12 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 // Defense in depth: the sweep of the expired items reads the record of an item too, so a
 // row with an end that is too early redacts nothing. This check stays because a row with
 // no end or a late one would keep the content with no trace.
+//
+// Only the first row of each job carries the body, so a job with many logs is read once.
 func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
-	rows, err := statementOf(`SELECT l.id, l.expires_at_ms, j.id, j.body FROM job_logs AS l
-JOIN jobs AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id ORDER BY j.id`).query(ctx, conn)
+	rows, err := statementOf(`SELECT l.id, l.expires_at_ms, j.id,
+CASE WHEN ROW_NUMBER() OVER (PARTITION BY j.id ORDER BY l.id) = 1 THEN j.body ELSE '' END FROM job_logs AS l
+JOIN jobs AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id ORDER BY j.id, l.id`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
 	}

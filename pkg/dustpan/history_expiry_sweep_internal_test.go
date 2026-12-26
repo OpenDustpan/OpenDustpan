@@ -234,7 +234,9 @@ func TestNewServerRunsTheHistoryExpirySweep(t *testing.T) {
 // fakeExpiry is the ports of a sweep with items in memory. Expire removes an item
 // from the list, unless fail holds an error for it.
 type fakeExpiry struct {
-	items   map[namespace.Name][]jobexpiry.Item
+	items map[namespace.Name][]jobexpiry.Item
+	// logs are the log versions of the namespace acme. The other items are plans.
+	logs    []jobexpiry.Item
 	fail    map[string]error
 	ends    map[string]time.Time
 	expired []string
@@ -243,15 +245,16 @@ type fakeExpiry struct {
 	tries []string
 }
 
-// ListExpired implements jobexpiry.Store. Each item is a plan.
+// ListExpired implements jobexpiry.Store.
 func (f *fakeExpiry) ListExpired(_ context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
-	if q.Kind != secret.ItemKindPlan {
-		return nil, nil
+	items := f.items[q.Namespace]
+	if q.Kind == secret.ItemKindJobLog {
+		items = f.logs
 	}
 
 	var out []jobexpiry.Item
 
-	for _, item := range f.items[q.Namespace] {
+	for _, item := range items {
 		if item.ID > q.After.ID && len(out) < q.Limit && !slices.Contains(f.expired, item.ID) {
 			out = append(out, item)
 		}
@@ -279,10 +282,18 @@ func (f *fakeExpiry) Plan(_ context.Context, ns namespace.Name, id string) (job.
 }
 
 // Log implements expiredRecords.
-func (*fakeExpiry) Log(context.Context, namespace.Name, string) (job.ArtifactRecord, error) {
-	var none job.ArtifactRecord
+func (f *fakeExpiry) Log(ctx context.Context, ns namespace.Name, id string) (job.ArtifactRecord, error) {
+	rec, err := f.Plan(ctx, ns, id)
+	if err != nil {
+		return rec, err
+	}
 
-	return none, job.ErrNotFound
+	var log job.LogRef
+
+	log.ID, log.ExpiresAt = id, f.ends[id]
+	rec.Plan, rec.Log = nil, &log
+
+	return rec, nil
 }
 
 // Expire implements itemExpirer.
@@ -307,7 +318,7 @@ func fakeExpiryClock() time.Time { return time.Date(2031, time.March, 4, 5, 6, 7
 // plans ids, and its ports.
 func newFakeExpiry(maxPerRun int, acme, beta []string) (*historyExpirySweeper, *fakeExpiry) {
 	f := &fakeExpiry{
-		items: map[namespace.Name][]jobexpiry.Item{}, fail: map[string]error{}, ends: map[string]time.Time{},
+		items: map[namespace.Name][]jobexpiry.Item{}, logs: nil, fail: map[string]error{}, ends: map[string]time.Time{},
 		expired: nil, units: map[string]string{}, tries: nil,
 	}
 	list := make([]namespace.Namespace, 0, 2)
@@ -477,6 +488,51 @@ func TestHistoryExpirySweepPassesFailingItems(t *testing.T) {
 
 	if !slices.Equal(ports.expired, []string{"a3"}) {
 		t.Fatalf("redacted = %v, want a3", ports.expired)
+	}
+}
+
+// TestHistoryExpirySweepReachesTheLogs proves that plans that fail or that refuse the
+// principal in every run never stop the logs of their namespace.
+func TestHistoryExpirySweepReachesTheLogs(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		err       error
+		plans     int
+		maxPerRun int
+	}{
+		"the plans use the bound":              {errReadFailed, 4, 4},
+		"the plans use the bound two times":    {errReadFailed, 8, 4},
+		"the plans use the number of refusals": {identity.ErrDenied, historyExpiryMaxDenied, 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			plans := make([]string, 0, tt.plans)
+			for i := range tt.plans {
+				plans = append(plans, fmt.Sprintf("a%02d", i))
+			}
+
+			sweeper, ports := newFakeExpiry(tt.maxPerRun, plans, nil)
+			for _, id := range append(plans, "l1") {
+				ports.fail[id] = tt.err
+			}
+
+			for _, id := range []string{"l1", "l2"} {
+				ports.logs = append(ports.logs, jobexpiry.Item{ID: id, ExpiresMs: 1})
+				ports.ends[id], ports.units[id] = fakeExpiryClock(), "unt-"+id
+			}
+
+			for range 8 {
+				if _, err := sweeper.sweepOnce(t.Context()); err != nil {
+					t.Fatalf("sweepOnce = %v", err)
+				}
+			}
+
+			if !slices.Equal(ports.expired, []string{"l2"}) {
+				t.Fatalf("redacted = %v, want the log l2", ports.expired)
+			}
+		})
 	}
 }
 

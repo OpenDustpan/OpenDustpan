@@ -198,13 +198,17 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 // Defense in depth: the sweep of the expired items reads the record of an item too, so a
 // row with an end that is too early redacts nothing. This check stays because a row with
 // no end or a late one would keep the content with no trace.
+//
+// Only the first row of each job carries the body, so a job with many logs is read once.
 func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string) error {
 	if err := checkStagingIdent(staging); err != nil {
 		return err
 	}
 
-	query := "SELECT l.id, l.expires_at_ms, j.id, j.body FROM " + stagingTable(staging, "job_logs") + " AS l JOIN " +
-		stagingTable(staging, "jobs") + " AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id ORDER BY j.id"
+	query := "SELECT l.id, l.expires_at_ms, j.id, CASE WHEN ROW_NUMBER() OVER " +
+		"(PARTITION BY j.id ORDER BY l.id) = 1 THEN j.body ELSE '' END FROM " + stagingTable(staging, "job_logs") + " AS l JOIN " +
+		stagingTable(staging, "jobs") + " AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id " +
+		"ORDER BY j.id, l.id"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {

@@ -176,7 +176,8 @@ request and the branch stay. The job then says so in the field `cleanup`.
 retention period ended. It holds the role `housekeeping-history-retention` in each
 namespace, with the action `unit:redact`. When you revoke its grant, the plans and
 the logs of the namespace stay readable after their period. Each run that finds
-such an item then writes one audit entry with the outcome `denied`. See
+such an item then writes an audit entry with the outcome `denied` for each stack or
+workspace that refused it, at most 11 in each namespace. See
 [How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
 
 The sweep of inactive tokens, the expiry of temporary administrators and the

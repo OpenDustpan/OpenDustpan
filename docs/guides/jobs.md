@@ -389,9 +389,15 @@ phases and its approvals stay.
 - A run that finds an item writes one log line with the counts `plans`, `logs`,
   `skipped` and `failed`. Each item that fails also writes a warning.
 - When the server may not redact the items of a stack or workspace, it writes one
-  denied entry for it in each run, and goes on with the others. The cause is a grant
-  that `housekeeping:history-retention` lost, or the IP allowlist of the namespace.
-  Those plans and logs stay until you repair the cause.
+  denied entry for it in each run, and goes on with the others. After more than 10
+  refusals in a namespace, the run goes to the next namespace. The cause can be a
+  grant that `housekeeping:history-retention` lost.
+
+**The retention does not work in a namespace with an active IP allowlist.** The
+server has no client address for its own runs, so the allowlist refuses them. The
+plans and logs of that namespace stay readable after their period. The denied
+entries and the count `failed` show it. While the list is active, redact those
+items by hand.
 
 The redaction does not delete the encrypted bytes yet. The points in
 [What stays](#what-stays) apply. After a restore of an old backup, the server

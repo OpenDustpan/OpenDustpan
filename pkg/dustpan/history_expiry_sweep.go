@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,6 +95,8 @@ type historyExpiryRun struct {
 	res *historyExpiryResult
 	// denied holds the IDs of the units that refused the principal in this run.
 	denied map[string]struct{}
+	// kinds are the kinds of the items, in the order of this run.
+	kinds []secret.ItemKind
 }
 
 // historyExpiryResult is the record of one run: the output of its step.
@@ -210,12 +213,22 @@ func (h *historyExpirySweeper) sweepOnce(ctx context.Context) (historyExpiryResu
 
 	// Each run starts at the next namespace of the list, so that a namespace with
 	// many items cannot use the whole budget of every run.
-	start := int((h.cursor.Add(1) - 1) % int64(len(list)))
+	run := h.cursor.Add(1) - 1
+	start := int(run % int64(len(list)))
+
+	// The kind that goes first changes after each round of the namespaces. So neither
+	// kind can use the bound or the refusals of every run before the other kind.
+	kinds := []secret.ItemKind{secret.ItemKindPlan, secret.ItemKindJobLog}
+	if (run/int64(len(list)))%int64(len(kinds)) == 1 {
+		slices.Reverse(kinds)
+	}
+
 	now := h.now().UTC()
 
 	for k := range list {
 		h.sweepNamespace(ctx, &historyExpiryRun{
 			now: now, ns: &list[(start+k)%len(list)], res: &res, denied: map[string]struct{}{},
+			kinds: kinds,
 		})
 
 		if ctx.Err() != nil {
@@ -235,10 +248,10 @@ func (h *historyExpirySweeper) sweepOnce(ctx context.Context) (historyExpiryResu
 // tried returns the number of items that the run tried.
 func (r *historyExpiryResult) tried() int { return r.Plans + r.Logs + r.Skipped + r.Failed }
 
-// sweepNamespace redacts the expired plans and then the expired log versions of
-// the namespace of run.
+// sweepNamespace redacts the expired plans and the expired log versions of the
+// namespace of run.
 func (h *historyExpirySweeper) sweepNamespace(ctx context.Context, run *historyExpiryRun) {
-	for _, kind := range []secret.ItemKind{secret.ItemKindPlan, secret.ItemKindJobLog} {
+	for _, kind := range run.kinds {
 		if err := h.sweepKind(ctx, run, kind); err != nil {
 			run.res.Failed++
 
@@ -275,11 +288,15 @@ func (h *historyExpirySweeper) sweepKind(ctx context.Context, run *historyExpiry
 				return nil
 			}
 
-			if err := h.expireItem(ctx, run, kind, item); err != nil {
-				return err
+			err := h.expireItem(ctx, run, kind, item)
+			// A denied item has its entry, so the next run goes on after it too.
+			if err == nil || errors.Is(err, identity.ErrDenied) {
+				h.places[place] = item
 			}
 
-			h.places[place] = item
+			if err != nil {
+				return err
+			}
 		}
 
 		if len(items) < q.Limit {
