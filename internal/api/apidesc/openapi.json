@@ -5404,6 +5404,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "earlierAttempts": {
+            "items": {
+              "$ref": "#/components/schemas/JobPhaseAttempt"
+            },
+            "type": "array"
+          },
           "executor": {
             "type": "string"
           },
@@ -5449,6 +5455,49 @@
           "gates",
           "kind",
           "refusals",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "JobPhaseAttempt": {
+        "properties": {
+          "claims": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "executor": {
+            "type": "string"
+          },
+          "finishedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "replacedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stateVersion": {
+            "type": "string"
+          },
+          "steps": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "claims",
+          "reason",
+          "replacedAt",
           "steps"
         ],
         "type": "object"

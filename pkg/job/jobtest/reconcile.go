@@ -209,6 +209,10 @@ func testStateChangedAt(t *testing.T, h Harness) {
 	stale := planned(t, h, f, "", time.Now())
 	again := apply(t, h, f, change(&stale, job.EventReplan))
 
+	if p := again.Phases[0]; len(p.Earlier) != 1 || p.Earlier[0].Claims != stale.Phases[0].Claims {
+		t.Fatalf("plan phase after a replan = %+v, want the record of the attempt before", p)
+	}
+
 	if !again.StateChangedAt.Equal(stale.StateChangedAt) || !again.UpdatedAt.After(stale.UpdatedAt) {
 		t.Fatalf("replan of a queued job: state change time %v then %v, update time %v then %v; want the state "+
 			"change time kept and the update time moved", stale.StateChangedAt, again.StateChangedAt,

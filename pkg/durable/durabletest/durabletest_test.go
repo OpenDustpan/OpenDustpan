@@ -33,6 +33,47 @@ func TestMemStore(t *testing.T) {
 	})
 }
 
+// TestMemRestartEndsTheAvoidance proves that an owner that the run before avoided can
+// claim the operation after Restart.
+func TestMemRestartEndsTheAvoidance(t *testing.T) {
+	t.Parallel()
+
+	const kind durable.Kind = "job.runner.restart"
+
+	mem := durabletest.NewMem()
+	store := mem.Store()
+
+	_, _, err := store.Start(t.Context(), durable.StartRequest{Key: "restart/0", Kind: kind, Version: 1, Input: nil})
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	claim := func(owner string) durable.Claim {
+		t.Helper()
+
+		op, err := store.Claim(t.Context(), durable.ClaimRequest{
+			Owner: owner, Kinds: []durable.Kind{kind}, MaxVersions: nil, Lease: time.Hour, TakeCanceled: false,
+		})
+		if err != nil {
+			t.Fatalf("Claim of %s = %v", owner, err)
+		}
+
+		return op.Claim
+	}
+
+	avoid := durable.Avoidance{Owners: []string{"runner-1"}, For: time.Hour}
+	if err := store.ReleaseAvoiding(t.Context(), claim("runner-1"), avoid); err != nil {
+		t.Fatalf("ReleaseAvoiding = %v", err)
+	}
+
+	done := claim("runner-2")
+	if err := errors.Join(store.Complete(t.Context(), done), mem.Restart(done.Operation)); err != nil {
+		t.Fatalf("complete and restart = %v", err)
+	}
+
+	claim("runner-1")
+}
+
 func TestMemSchedules(t *testing.T) {
 	t.Parallel()
 

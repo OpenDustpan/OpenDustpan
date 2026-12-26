@@ -708,7 +708,10 @@ func testReplanAfterRefusal(t *testing.T, h RecorderHarness) {
 		t.Fatalf("dispatch of the apply phase after a state write = %v, want ErrPlanStale", err)
 	}
 
-	back := apply(t, h.Harness, f, change(&cur, job.EventReplan))
+	replan := change(&cur, job.EventReplan)
+	replan.Reason = staleReason
+
+	back := apply(t, h.Harness, f, replan)
 	if n := len(back.Phases[0].Refusals); n != 0 {
 		t.Fatalf("refusals after a replan = %d, want none", n)
 	}
@@ -743,7 +746,10 @@ func testPlanRunsAgain(t *testing.T, h RecorderHarness) {
 			t.Fatalf("dispatch of the apply phase after a state write = %v, want ErrPlanStale", err)
 		}
 
-		back := apply(t, h.Harness, f, change(&cur, job.EventReplan))
+		replan := change(&cur, job.EventReplan)
+		replan.Reason = staleReason
+
+		back := apply(t, h.Harness, f, replan)
 		if p := back.Phases[0]; len(p.Refusals) != 0 || !p.StartedAt.IsZero() || !p.FinishedAt.IsZero() {
 			t.Fatalf("plan phase after a replan = %+v, want no refusal, no start and no end", p)
 		}
@@ -766,6 +772,8 @@ func testPlanRunsAgain(t *testing.T, h RecorderHarness) {
 		first = next
 	}
 
+	checkAttempts(t, h, j.ID, replans)
+
 	cur := jobOf(t, h.Harness, j.ID)
 	if n := len(cur.Phases[0].Steps); n != replans+1 {
 		t.Fatalf("records of the plan phase = %d, want one of each run", n)
@@ -776,6 +784,56 @@ func testPlanRunsAgain(t *testing.T, h RecorderHarness) {
 		t.Fatalf("job = %s at phase %d, want the apply phase dispatched", moved.State, moved.Current)
 	}
 }
+
+// checkAttempts checks that the plan phase of the job id keeps the record of each of
+// the want attempts that a replan ended, and that each record names its own
+// plan, which still reads.
+func checkAttempts(t *testing.T, h RecorderHarness, id job.ID, want int) {
+	t.Helper()
+
+	cur := jobOf(t, h.Harness, id)
+
+	p := cur.Phases[0]
+	if len(p.Earlier) != want {
+		t.Fatalf("earlier attempts = %d, want %d", len(p.Earlier), want)
+	}
+
+	seen := map[string]bool{p.Plan.ID: true}
+
+	for i := range p.Earlier {
+		a := &p.Earlier[i]
+		checkAttempt(t, a, i+1, p.Earlier[0].Claims)
+
+		if seen[a.Plan] {
+			t.Fatalf("attempt %d names the plan %q of another attempt", i, a.Plan)
+		}
+
+		seen[a.Plan] = true
+
+		assertPart(t, h, a.Plan, job.OutputPlanDisplay, displayJSON)
+	}
+
+	if p.StartedAt.Before(p.Earlier[want-1].ReplacedAt) {
+		t.Fatalf("start of the attempt that goes on = %v, want a time after the replan", p.StartedAt)
+	}
+}
+
+// checkAttempt checks the record a of the attempt with the number n, from 1. Each
+// attempt has the same number of claims and one step record.
+func checkAttempt(t *testing.T, a *job.PhaseAttempt, n, claims int) {
+	t.Helper()
+
+	if a.Claims != n*claims || a.Steps != n || a.Executor == "" || a.StateVersion == "" || a.Reason != staleReason {
+		t.Fatalf("attempt %d = %+v, want its own claims, steps, runner, state version and reason", n, *a)
+	}
+
+	if a.StartedAt.IsZero() || a.FinishedAt.Before(a.StartedAt) || a.ReplacedAt.Before(a.FinishedAt) {
+		t.Fatalf("times of attempt %d = %+v, want the start, the end and the replan in order", n, *a)
+	}
+}
+
+// staleReason is the reason of each replan of testPlanRunsAgain.
+const staleReason = "the state of the unit changed"
 
 // freshDispatch returns the dispatch of j with the default plan age.
 func freshDispatch(j *job.Job) job.Change {

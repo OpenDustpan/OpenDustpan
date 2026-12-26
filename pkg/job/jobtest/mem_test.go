@@ -1594,13 +1594,17 @@ func claimChange(next *job.Job, c *job.Change, now time.Time) error {
 
 // replanChange moves the job back to the plan phase before the current
 // phase.
-func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
+func replanChange(next *job.Job, c *job.Change, now time.Time) error {
 	if next.Current == 0 || next.Phases[next.Current-1].Kind != job.PhasePlan {
 		return fmt.Errorf("%w: no plan phase before phase %d", job.ErrInvalid, next.Current)
 	}
 
 	next.Phases[next.Current].Approvals = nil
 	next.Current--
+
+	p := &next.Phases[next.Current]
+	p.Earlier = append(slices.Clone(p.Earlier), p.Attempt(c.Reason, now))
+
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
@@ -1644,6 +1648,7 @@ func copyJob(j *job.Job) job.Job {
 
 	for i := range out.Phases {
 		out.Phases[i].Steps = slices.Clone(out.Phases[i].Steps)
+		out.Phases[i].Earlier = slices.Clone(out.Phases[i].Earlier)
 
 		for k := range out.Phases[i].Steps {
 			if l := out.Phases[i].Steps[k].Log; l != nil {

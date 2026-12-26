@@ -671,6 +671,7 @@ the item key of a plan or of a log.
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
+| `earlierAttempts` | The attempts of a plan phase that a stale plan ended, the oldest first. The field is not there when the phase did not run again. An attempt has `executor`, `stateVersion`, `plan` (the ID of its plan), `startedAt`, `finishedAt`, `reason` (why the job planned again), `replacedAt` (when it did so), `claims` and `steps`. The stored plan can be gone after its retention ends. `claims` and `steps` are totals from the first attempt to the end of this one. The `steps` list of the phase holds the records of all attempts in order. If `steps` is 2 and then 4, the third and the fourth record belong to the second attempt. The other fields of the phase describe the attempt that goes on. Until its first claim, `executor` still names the runner of the attempt before. |
 
 The document holds the metadata of plans and logs. It never holds their
 content.

@@ -134,6 +134,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[phaseResponse]("JobPhase"),
 	apidesc.Named[refusalResponse]("JobRefusal"),
 	apidesc.Named[stepRecordResponse]("JobStepRecord"),
+	apidesc.Named[phaseAttemptResponse]("JobPhaseAttempt"),
 	apidesc.Named[logRef]("JobLog"),
 	apidesc.Named[runAsResponse]("JobRunAs"),
 	apidesc.Named[planResponse]("JobPlan"),

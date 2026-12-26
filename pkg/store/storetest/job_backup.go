@@ -68,7 +68,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 			Phases: []job.Phase{{
 				Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 				Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: nil,
+				Refusals: nil, Earlier: nil,
 			}},
 			Current: 0, StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
 			Intent: nil, Cleanup: nil,
