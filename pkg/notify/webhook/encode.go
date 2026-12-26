@@ -61,10 +61,12 @@ func Encode(n notify.Notification) ([]byte, error) {
 		Severity:      n.Severity.String(),
 		Summary:       n.Summary,
 		Links:         links,
-		Attributes:    post.Attributes(n.Type, n.Attributes),
-		DedupeKey:     n.DedupeKey,
-		At:            n.At.UnixMilli(),
-		Sequence:      n.Sequence,
+		// Defense in depth: the dispatcher removes the private attributes
+		// before it calls a sender. This filter does not rely on it.
+		Attributes: post.Attributes(n.Type, n.Attributes),
+		DedupeKey:  n.DedupeKey,
+		At:         n.At.UnixMilli(),
+		Sequence:   n.Sequence,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode notification: %w", err)

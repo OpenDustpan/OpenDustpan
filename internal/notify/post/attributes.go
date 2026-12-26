@@ -6,6 +6,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
+const (
+	// DeliveryDelayed identifies a notice of a delayed follows delivery.
+	DeliveryDelayed notify.Type = "trigger.delivery-delayed"
+	// SourceUnitID names the attribute that only the reader needs.
+	SourceUnitID = "sourceUnitId"
+)
+
 // Attributes returns a copy for a sink. The reader needs the source ID to
 // check access to both units. Only the target belongs in the outage notice.
 // An empty map keeps the webhook field an object even when no keys remain.
@@ -17,8 +24,8 @@ func Attributes(kind notify.Type, stored map[string]string) map[string]string {
 	attrs := make(map[string]string, len(stored))
 	maps.Copy(attrs, stored)
 
-	if kind == "trigger.delivery-delayed" {
-		delete(attrs, "sourceUnitId")
+	if kind == DeliveryDelayed {
+		delete(attrs, SourceUnitID)
 	}
 
 	return attrs
