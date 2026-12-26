@@ -105,10 +105,13 @@ func newPlanJob(unit identity.Object) *job.Job {
 	}
 
 	j := job.Job{
-		ID:             job.ID(ident.NewID(job.IDPrefix)),
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
 		NamespaceID:    "",
 		State:          job.StateQueued,
 		Wait:           job.WaitNone,
+		WaitsFor:       "",
 		Reason:         "",
 		Current:        0,
 		StartedBy:      "al",

@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"io"
+	"slices"
 	"strconv"
 	"time"
 
@@ -170,10 +171,10 @@ type Claimer interface {
 	// a cancel, the job ends canceled when no change began, and failed when
 	// one began: a release after a change never ends canceled.
 	//
-	// The reason tells why the runner gives the phase back. The reasons
-	// ReleaseStepUserRefused, ReleaseLauncherExit and ReleaseOperationPodRefused add 1 to Phase.Refusals
-	// in the same transaction, and the third one fails the phase. An unknown
-	// reason returns ErrInvalid and releases nothing.
+	// The reason tells why the runner gives the phase back. A reason that
+	// counts (ReleaseReason.Counts) adds 1 to Phase.Refusals in the same
+	// transaction, and the third one fails the phase with RefusedReason. An
+	// unknown reason returns ErrInvalid and releases nothing.
 	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
 	// Finish ends the phase with o, and moves the job by the state machine:
 	// to the next phase, to succeeded or to failed. A phase that fails
@@ -205,22 +206,47 @@ const (
 	// ReleaseOperationPodRefused is a release because the coordinator refused
 	// the pod of an operation of the claim.
 	ReleaseOperationPodRefused ReleaseReason = "operation-pod-refused"
+	// ReleaseImagePullFailed is a release because the coordinator could not get
+	// the image of the claim.
+	ReleaseImagePullFailed ReleaseReason = "image-pull-failed"
+	// ReleaseSandboxStartFailed is a release because the sandbox of the claim did
+	// not start.
+	ReleaseSandboxStartFailed ReleaseReason = "sandbox-start-failed"
+	// ReleaseWorkRefused is a release because the coordinator does not accept the
+	// work of the claim.
+	ReleaseWorkRefused ReleaseReason = "work-refused"
 )
 
 // MaxRefusals is the count of refusals of one phase that fails the phase.
 const MaxRefusals = 3
 
-// ReasonRefused is the reason of a phase that the runner refused MaxRefusals
-// times.
+// ReasonRefused is the start of the reason of a phase that the runner refused
+// MaxRefusals times. RefusedReason gives the whole reason.
 const ReasonRefused = "the runner refused this phase 3 times."
+
+// RefusedReason returns the reason of a phase that the runner refused MaxRefusals
+// times, the last time with the reason last. A reason that does not count is not in
+// the text.
+func RefusedReason(last ReleaseReason) string {
+	// Defense in depth: Release checks the reason too. This check stays so that no
+	// text of a runner reaches the reason of a job.
+	if !last.Counts() {
+		return ReasonRefused
+	}
+
+	return ReasonRefused + " The last reason is " + string(last) + "."
+}
 
 // Counts reports whether the reason adds 1 to Phase.Refusals. It is false for
 // ReleaseGiveBack and for an unknown reason.
 func (r ReleaseReason) Counts() bool {
-	return r == ReleaseStepUserRefused || r == ReleaseLauncherExit || r == ReleaseOperationPodRefused
+	return slices.Contains([]ReleaseReason{
+		ReleaseStepUserRefused, ReleaseLauncherExit, ReleaseOperationPodRefused, ReleaseImagePullFailed,
+		ReleaseSandboxStartFailed, ReleaseWorkRefused,
+	}, r)
 }
 
-// Valid reports whether r is one of the three reasons.
+// Valid reports whether r is one of the reasons of Claimer.Release.
 func (r ReleaseReason) Valid() bool {
 	return r == ReleaseGiveBack || r.Counts()
 }

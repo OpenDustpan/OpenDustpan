@@ -797,7 +797,9 @@ func TestChannelOfTheRequest(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", http.NoBody)
 			if tc.session {
-				req = req.WithContext(sessionauth.WithSession(req.Context()))
+				req = req.WithContext(
+					sessionauth.WithSession(req.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+				)
 			}
 
 			if tc.header != "" {

@@ -26,8 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/claimcond"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -99,11 +99,11 @@ const (
 	// MaxConditions is the most conditions of one rule.
 	MaxConditions = 16
 	// MaxValues is the most values of one condition.
-	MaxValues = 32
+	MaxValues = claimcond.MaxValues
 	// MaxValueLength is the longest value of a condition, in bytes.
-	MaxValueLength = 512
+	MaxValueLength = claimcond.MaxValueLength
 	// MaxClaimLength is the longest claim name of a condition, in bytes.
-	MaxClaimLength = 64
+	MaxClaimLength = claimcond.MaxClaimLength
 	// MaxStaticKeysBytes is the largest JWKS that a rule holds.
 	MaxStaticKeysBytes = 64 << 10
 	// MaxBundleBytes is the largest trust bundle that a save accepts, in
@@ -582,13 +582,6 @@ func CheckBundleRef(bundle string) error {
 	return BundleID(bundle).Validate()
 }
 
-// reservedClaims are the claims that the exchange checks on its own. A
-// condition cannot name them: a condition on them would give a second, weaker
-// rule for the same check.
-func reservedClaims() []string {
-	return []string{"iss", "aud", "exp", "nbf", "iat", "jti"}
-}
-
 // Validate returns ErrInvalid when r does not hold usable values. It checks
 // the form of each field. It does not check that the principal exists: the
 // service checks that.
@@ -709,7 +702,7 @@ func ValidateConditions(cs []Condition) error {
 	for i := range cs {
 		c := &cs[i]
 
-		if err := checkClaimName(c.Claim); err != nil {
+		if err := claimcond.CheckName(ErrInvalid, c.Claim); err != nil {
 			return err
 		}
 
@@ -722,7 +715,7 @@ func ValidateConditions(cs []Condition) error {
 			hasSubject = true
 		}
 
-		if err := checkValues(c); err != nil {
+		if err := claimcond.CheckValues(ErrInvalid, c.Claim, c.Values); err != nil {
 			return err
 		}
 	}
@@ -734,74 +727,11 @@ func ValidateConditions(cs []Condition) error {
 	return nil
 }
 
-// checkClaimName returns ErrInvalid for a claim name that a condition cannot
-// name.
-func checkClaimName(name string) error {
-	if name == "" || len(name) > MaxClaimLength {
-		return fmt.Errorf("%w: a claim name is 1 to %d characters", ErrInvalid, MaxClaimLength)
-	}
-
-	for _, c := range []byte(name) {
-		if !claimNameByte(c) {
-			return fmt.Errorf("%w: the claim name %s: use only ASCII letters, digits, '_', '-', '.' and ':' in it",
-				ErrInvalid, ident.Echo(name))
-		}
-	}
-
-	if slices.Contains(reservedClaims(), name) {
-		return fmt.Errorf("%w: the claim %q is checked by the exchange, so a condition cannot name it",
-			ErrInvalid, name)
-	}
-
-	return nil
-}
-
-// claimNameByte reports whether c can be in a claim name.
-func claimNameByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-		c == '_' || c == '-' || c == '.' || c == ':'
-}
-
-// checkValues returns ErrInvalid for the values of c that a condition cannot
-// hold.
-func checkValues(c *Condition) error {
-	if len(c.Values) == 0 || len(c.Values) > MaxValues {
-		return fmt.Errorf("%w: the condition on %q holds 1 to %d values", ErrInvalid, c.Claim, MaxValues)
-	}
-
-	for i, v := range c.Values {
-		if err := checkText("value of "+c.Claim, v, MaxValueLength); err != nil {
-			return err
-		}
-
-		if slices.Contains(c.Values[:i], v) {
-			return fmt.Errorf("%w: the condition on %q holds the value %s twice", ErrInvalid, c.Claim, ident.Echo(v))
-		}
-	}
-
-	return nil
-}
-
 // checkText returns ErrInvalid when s is empty, longer than maxLen bytes, not
 // UTF-8, or holds a control or format character or white space at the start
 // or the end.
 func checkText(field, s string, maxLen int) error {
-	switch {
-	case s == "":
-		return fmt.Errorf("%w: missing %s", ErrInvalid, field)
-	case len(s) > maxLen:
-		return fmt.Errorf("%w: the %s is longer than %d bytes", ErrInvalid, field, maxLen)
-	case !utf8.ValidString(s):
-		return fmt.Errorf("%w: the %s is not UTF-8", ErrInvalid, field)
-	case strings.TrimSpace(s) != s:
-		return fmt.Errorf("%w: the %s starts or ends with white space", ErrInvalid, field)
-	}
-
-	if r, found := ident.FirstHidden(s); found {
-		return fmt.Errorf("%w: the %s holds the control, format or separator character %U", ErrInvalid, field, r)
-	}
-
-	return nil
+	return claimcond.CheckText(ErrInvalid, field, s, maxLen)
 }
 
 // SortConditions returns a copy of cs in the order of their claim names, with
