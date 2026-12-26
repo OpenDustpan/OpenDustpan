@@ -379,6 +379,7 @@ const (
 	ErrorCodeProfileLimit                          ErrorCode = "profile.limit"
 	ErrorCodeProfileNeverStore                     ErrorCode = "profile.never-store"
 	ErrorCodeProfileNotFound                       ErrorCode = "profile.not-found"
+	ErrorCodeProfileObjectNotFound                 ErrorCode = "profile.object-not-found"
 	ErrorCodeProfileProvider                       ErrorCode = "profile.provider"
 	ErrorCodeProfileReference                      ErrorCode = "profile.reference"
 	ErrorCodeProfileRoutingChangeNeedsOpen         ErrorCode = "profile.routing-change-needs-open"

@@ -43,6 +43,10 @@ var unitKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 // and checks no grant. It returns ErrInvalid, with the path of the input.
 // ParseDocument does not know the namespace, so it does not call this.
 func (d *Document) unitSources(ns namespace.Name) ([]UnitRead, error) {
+	if err := d.checkUse(); err != nil {
+		return nil, err
+	}
+
 	var out []UnitRead
 
 	for _, b := range d.unitBlocks() {
@@ -61,31 +65,22 @@ func (d *Document) unitSources(ns namespace.Name) ([]UnitRead, error) {
 	return out, nil
 }
 
-// unitKeys returns the block and the key of each source that d names, in their
-// order and with no unit. It checks no input, so it also reads the text of an
-// old revision.
-func (d *Document) unitKeys() []UnitRead {
-	var out []UnitRead
+// checkUse refuses a block whose use holds an expression. The save finds the
+// blocks that read outputs from the text of use, so an expression would hide one.
+func (d *Document) checkUse() error {
+	blocks := mapGet(d.root, topProviders)
+	if blocks == nil {
+		return nil
+	}
 
-	for _, b := range d.unitBlocks() {
-		with := mapGet(b.node, blockWith)
-		if with == nil {
-			continue
-		}
-
-		units := mapGet(with, withUnits)
-		if units == nil || units.Kind != yaml.MappingNode {
-			continue
-		}
-
-		for i := 0; i < len(units.Content); i += pairSize {
-			out = append(out, UnitRead{Block: b.name, Key: units.Content[i].Value, Unit: identity.Object{}})
+	for i := 0; i < len(blocks.Content); i += pairSize {
+		if use := useOf(blocks.Content[i+1]); use != nil && holdsTemplate(use.Value) {
+			return fmt.Errorf("%w: %s.%s.%s must be plain text: an expression is not allowed here",
+				ErrInvalid, topProviders, blockName(blocks.Content[i].Value), blockUse)
 		}
 	}
 
-	slices.SortFunc(out, func(a, b UnitRead) int { return compareUnits(&a, &b) })
-
-	return out
+	return nil
 }
 
 // unitBlock is a provider block that reads the outputs of units.

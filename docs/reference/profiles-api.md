@@ -381,10 +381,18 @@ revision, and can hold a reason:
 The answer is 201 with the profile and the new revision, as for a save. The
 audit entry holds the change `rollback to` with the revision.
 
+For a block with `use: outputs/opendustpan`, a rollback needs
+`unit:read-outputs` on each stack and workspace that the revision reads. This
+includes a deleted one, because a restore can bring it back. The rollback
+skips one that is purged. The new revision reads the same stacks and
+workspaces as the old one, also when another one has the name now.
+
 | Answer | When |
 | --- | --- |
 | 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
+| 400 `profile.invalid` | A block with `use: outputs/opendustpan` that a save refuses, or that has no stored stack or workspace. Save the text as a new revision |
+| 403 `access.denied` | The caller lacks `unit:read-outputs` on a stack or a workspace of a block. The message starts with the place in the document. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
 

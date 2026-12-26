@@ -233,11 +233,21 @@ func profileErrors(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// keepDenied answers the one class of the profile API that wraps a denial and
-// keeps its own code: a refused change of the routing of a profile.
+// keepDenied answers the two classes of the profile API that wrap a denial and
+// have their own answer: a refused change of the routing of a profile, and a
+// source that the caller cannot read. The answer for a source has its place in
+// the document and never the name of the stack or workspace, which can be
+// another one now.
 func keepDenied(err error) (problem.Problem, bool) {
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
+	}
+
+	if source, ok := errors.AsType[*profile.SourceError](err); ok &&
+		errcode.Forbidden(err) == errcode.AccessDenied {
+		return problem.New(http.StatusForbidden, errcode.AccessDenied,
+			source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
+				" on this stack or workspace"), true
 	}
 
 	return problem.Pass()

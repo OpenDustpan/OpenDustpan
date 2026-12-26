@@ -9,7 +9,6 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
@@ -32,11 +31,15 @@ type memUnits struct {
 }
 
 func (u memUnits) Unit(_ context.Context, ref identity.Object) (identity.Object, error) {
-	return u.find(func(o identity.Object) bool { return o.String() == ref.String() })
+	return u.find(func(o identity.Object) bool {
+		return o.String() == ref.String() && !u.m.deletedUnits[o.UnitID()]
+	})
 }
 
-func (u memUnits) UnitByID(_ context.Context, ns namespace.Name, id string) (identity.Object, error) {
-	return u.find(func(o identity.Object) bool { return o.UnitID() == id && o.Namespace() == ns })
+func (u memUnits) StoredUnit(_ context.Context, stored identity.Object) (identity.Object, error) {
+	return u.find(func(o identity.Object) bool {
+		return o.UnitID() == stored.UnitID() && o.Namespace() == stored.Namespace() && o.Tool() == stored.Tool()
+	})
 }
 
 func (u memUnits) find(match func(identity.Object) bool) (identity.Object, error) {
@@ -353,8 +356,8 @@ func TestSaveUnitOutputsHidesASource(t *testing.T) {
 	}
 }
 
-// TestUnitOutputsRefusalNeedsItsEntry shows that the answer of a refusal also
-// has the error of an audit log that takes no entry.
+// TestUnitOutputsRefusalNeedsItsEntry shows that a refusal with no audit entry
+// answers as a fault of the audit log, and not as the refusal.
 func TestUnitOutputsRefusalNeedsItsEntry(t *testing.T) {
 	t.Parallel()
 
@@ -362,8 +365,8 @@ func TestUnitOutputsRefusalNeedsItsEntry(t *testing.T) {
 	f.m.failAppend = true
 
 	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, profile.ErrUnknownObject) || !errors.Is(err, errAppend) {
-		t.Errorf("error = %v, want ErrUnknownObject and the error of the audit log", err)
+	if !errors.Is(err, errAppend) || errors.Is(err, profile.ErrUnknownObject) {
+		t.Errorf("error = %v, want only the error of the audit log", err)
 	}
 }
 
@@ -442,6 +445,19 @@ func TestRollbackUnitOutputs(t *testing.T) {
 			},
 			want: nil, outcome: "",
 		},
+		"a deleted source that the person can read": {
+			setup: func(t *testing.T, f *sourceFixture) {
+				t.Helper()
+				f.allow(networkRef, outputReads)
+				f.m.deleteUnit(t, f.network)
+			},
+			want: nil, outcome: "",
+		},
+		"a deleted source with no unit:read-outputs": {
+			// A restore brings it back with its ID.
+			setup: func(t *testing.T, f *sourceFixture) { t.Helper(); f.m.deleteUnit(t, f.network) },
+			want:  identity.ErrDenied, outcome: audit.OutcomeDenied,
+		},
 		"a source with a new name": {
 			// The person can read the old name, and not the unit that had it.
 			setup: func(t *testing.T, f *sourceFixture) {
@@ -514,18 +530,69 @@ func TestRollbackRefusesATextWithNoSource(t *testing.T) {
 		doc   string
 		units []profile.UnitRead
 	}{
-		"no source":        {unitReadOf(goodUnit, "[a]"), nil},
-		"one of two":       {unitsOf(bothSources), []profile.UnitRead{{Block: "net", Key: "net", Unit: f.network}}},
-		"another key":      {unitReadOf(goodUnit, "[a]"), []profile.UnitRead{{Block: "net", Key: "Core", Unit: f.network}}},
-		"another block":    {unitReadOf(goodUnit, "[a]"), []profile.UnitRead{{Block: "x", Key: "core", Unit: f.network}}},
-		"no block":         {importDoc(), []profile.UnitRead{core}},
-		"another provider": {strings.ReplaceAll(unitReadOf(goodUnit, "[a]"), "outputs/", "login/"), []profile.UnitRead{core}},
+		"another unit":             {unitReadOf(goodUnit, "[a]"), []profile.UnitRead{{Block: "net", Key: "core", Unit: f.app}}},
+		"units from an expression": {blockOf("use: outputs/opendustpan", `with: { units: "${values.u}" }`), nil},
+		"with from an expression":  {blockOf("use: outputs/opendustpan", `with: "${values.u}"`), nil},
+		"units as a list":          {blockOf("use: outputs/opendustpan", "with: { units: [a] }"), nil},
+		"no with":                  {blockOf("use: outputs/opendustpan"), nil},
+		"a flag on the block": {
+			blockOf("use: outputs/opendustpan", "allowUntrustedPreviews: true", "with: { units: "+bothSources+" }"), nil,
+		},
+		"use from an expression": {blockOf(`use: "${'outputs/opendustpan'}"`), nil},
+		"no source":              {unitReadOf(goodUnit, "[a]"), nil},
+		"one of two":             {unitsOf(bothSources), []profile.UnitRead{{Block: "net", Key: "net", Unit: f.network}}},
+		"another key":            {unitReadOf(goodUnit, "[a]"), []profile.UnitRead{{Block: "net", Key: "Core", Unit: f.network}}},
+		"another block":          {unitReadOf(goodUnit, "[a]"), []profile.UnitRead{{Block: "x", Key: "core", Unit: f.network}}},
+		"no block":               {importDoc(), []profile.UnitRead{core}},
+		"another provider":       {strings.ReplaceAll(unitReadOf(goodUnit, "[a]"), "outputs/", "login/"), []profile.UnitRead{core}},
 	} {
 		old := f.storeRevision(t, tc.doc, tc.units...)
 		newest := f.storeRevision(t, importDoc())
 
+		before := len(f.m.entries[f.ns])
 		if _, err := f.rollback(t, newest, old); !errors.Is(err, profile.ErrInvalid) {
 			t.Errorf("%s: rollback error = %v, want ErrInvalid", name, err)
 		}
+
+		if n := len(f.m.entries[f.ns]); n != before+1 || lastEntry(t, f.openFixture).Outcome != audit.OutcomeFailure {
+			t.Errorf("%s: %d new audit entries, want one with the outcome failure", name, n-before)
+		}
+	}
+}
+
+// blockOf returns a document with one block of the lines.
+func blockOf(lines ...string) string {
+	return "schemaVersion: 1\nproviders:\n  net:\n    " + strings.Join(lines, "\n    ") + "\n"
+}
+
+// TestSaveRefusesAnExpressionInUse shows that a save finds each block that reads
+// outputs: an expression in use would hide one.
+func TestSaveRefusesAnExpressionInUse(t *testing.T) {
+	t.Parallel()
+
+	f := newSourceFixture(t)
+
+	_, err := saveAs(t, f.openFixture, "author", "app", blockOf(`use: "${'outputs/opendustpan'}"`))
+	if !errors.Is(err, profile.ErrInvalid) || !strings.Contains(err.Error(), "providers.net.use") {
+		t.Errorf("save error = %v, want ErrInvalid with the path providers.net.use", err)
+	}
+}
+
+// TestRollbackChecksEachSource denies one source of two at a time.
+func TestRollbackChecksEachSource(t *testing.T) {
+	t.Parallel()
+
+	for denied, allowed := range map[string]string{networkRef: appRef, appRef: networkRef} {
+		f := newSourceFixture(t)
+		f.allow(allowed, outputReads)
+
+		old := f.storeRevision(t, unitsOf(bothSources),
+			profile.UnitRead{Block: "net", Key: "App", Unit: f.app},
+			profile.UnitRead{Block: "net", Key: "net", Unit: f.network})
+		newest := f.storeRevision(t, importDoc())
+
+		before := len(f.m.entries[f.ns])
+		_, err := f.rollback(t, newest, old)
+		f.check(t, err, before, refusal{err: identity.ErrDenied, outcome: audit.OutcomeDenied, source: denied})
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -93,6 +94,9 @@ type profileInputs struct {
 	// units finds the stacks and workspaces that a block names, or is nil:
 	// then a save of such a block fails.
 	units job.UnitResolver
+	// deletedUnits finds the deleted ones, or is nil: then a rollback to a
+	// source that is not live fails.
+	deletedUnits inventory.DeletedReader
 }
 
 // newProfileHandler builds the profile API, or returns nil when no profile
@@ -172,7 +176,7 @@ func newProfileService(in profileInputs) (*profile.Service, error) {
 
 	opts := []profile.Option{profile.WithFreshPolicy(in.fresh)}
 	if in.units != nil {
-		opts = append(opts, profile.WithUnits(profileUnits{units: in.units}))
+		opts = append(opts, profile.WithUnits(profileUnits{units: in.units, deleted: in.deletedUnits}))
 	}
 
 	profiles, err := profile.NewService(profile.Config{

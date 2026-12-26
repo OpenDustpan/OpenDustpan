@@ -32,9 +32,10 @@ type unitResolver interface {
 	// Unit answers the live unit of ref with its stable ID. ErrUnknownObject for a
 	// reference that no unit has.
 	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
-	// UnitByID answers the live unit of ns with the stable ID id, under its name of now, for
-	// a rollback. ErrUnknownObject for an unknown ID and for a unit of another namespace.
-	UnitByID(ctx context.Context, ns namespace.Name, id string) (identity.Object, error)
+	// StoredUnit answers the unit of a stored source by its namespace, tool and stable ID, under
+	// its name of now, for a rollback. It also finds a deleted unit, because a restore brings it
+	// back with its ID. ErrUnknownObject only after the purge.
+	StoredUnit(ctx context.Context, stored identity.Object) (identity.Object, error)
 }
 
 // Blocks runs provider blocks for the profile service. pkg/profile/provider imports

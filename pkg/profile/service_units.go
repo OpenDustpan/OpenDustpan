@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -12,23 +13,38 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// unitResolver finds the stacks and workspaces that the blocks of a profile
-// read. It finds live ones only.
-type unitResolver interface {
-	// Unit returns the reference ref with its stable ID. It ignores an ID
-	// that ref has. ErrUnknownObject for a reference that no unit has.
-	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
-	// UnitByID returns the unit of ns with the stable ID id, under its name of
-	// now. ErrUnknownObject for an ID that no unit has and for the ID of a
-	// unit of another namespace.
-	UnitByID(ctx context.Context, ns namespace.Name, id string) (identity.Object, error)
+// SourceError reports a write of a profile whose caller lacks
+// unit:read-outputs on a stack or a workspace that a block reads. Path is the
+// place in the document. It wraps identity.ErrDenied.
+type SourceError struct {
+	Path string
+
+	err error
 }
 
-// WithUnits sets the finder of the stacks and workspaces of the blocks. It
-// finds live ones only. Unit gives a reference its stable ID, and UnitByID
-// finds a stable ID in one namespace. Each returns ErrUnknownObject when there
-// is none. With no finder, or a nil one, a write of a profile with such a
-// block fails with ErrProvider.
+// Error implements error.
+func (e *SourceError) Error() string { return e.err.Error() }
+
+// Unwrap returns the error of the check.
+func (e *SourceError) Unwrap() error { return e.err }
+
+// unitResolver finds the stacks and workspaces that the blocks of a profile
+// read.
+type unitResolver interface {
+	// Unit returns the live unit of ref with its stable ID. It ignores an ID
+	// that ref has. ErrUnknownObject for a reference that no live unit has.
+	Unit(ctx context.Context, ref identity.Object) (identity.Object, error)
+	// StoredUnit returns the unit with the namespace, the tool and the stable
+	// ID of stored, under its name of now. It also finds a deleted unit that a
+	// restore can bring back. ErrUnknownObject only when no such unit is left.
+	StoredUnit(ctx context.Context, stored identity.Object) (identity.Object, error)
+}
+
+// WithUnits sets the finder of the stacks and workspaces of the blocks. Unit
+// gives the reference of a live one its stable ID. StoredUnit finds a stored
+// one by its stable ID, also after a delete that a restore can undo. Each
+// returns ErrUnknownObject when there is none. With no finder, or a nil one, a
+// write of a profile with such a block fails with ErrProvider.
 func WithUnits(r unitResolver) Option {
 	return func(o *options) { o.units = r }
 }
@@ -50,7 +66,7 @@ func (s *Service) resolveUnits(ctx context.Context, a *Actor, job unitsJob, name
 	}
 
 	if s.units == nil {
-		return nil, errNoUnits()
+		return nil, s.refuseUnits(ctx, a, job, nil, errNoUnits())
 	}
 
 	out := slices.Clone(named)
@@ -120,17 +136,26 @@ func (s *Service) requireOutputs(ctx context.Context, a *Actor, unit identity.Ob
 }
 
 // checkStoredUnits checks the sources of the stored revision old, which a
-// rollback brings back. The caller needs unit:read-outputs on each source that
-// exists, by its stable ID. A source that is gone passes, because there is
-// nothing to read. It returns ErrInvalid when the revision does not hold one
-// source for each key of its blocks: then nobody checked the names in its text.
+// rollback brings back. The caller needs unit:read-outputs on each source, by
+// its stable ID, also on a deleted one, because a restore brings it back with
+// its ID. A source that is purged passes: nothing can read it again. It returns
+// ErrInvalid when the text has an input that a save refuses, or when the
+// revision does not hold the source that each key of its text names: then
+// nobody checked the names in its text. Each refusal writes an audit entry.
 func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, old base) error {
-	if !slices.EqualFunc(old.doc.unitKeys(), old.units, func(k, u UnitRead) bool { return compareUnits(&k, &u) == 0 }) {
-		return fmt.Errorf(
+	named, err := old.doc.unitSources(job.ns)
+	if err != nil {
+		return s.refuseUnits(ctx, a, job, nil, err)
+	}
+
+	slices.SortFunc(named, func(a, b UnitRead) int { return compareUnits(&a, &b) })
+
+	if !slices.EqualFunc(named, old.units, sameSource) {
+		return s.refuseUnits(ctx, a, job, nil, fmt.Errorf(
 			"%w: the revision does not hold the source of each block of %s: save its text as a new revision",
 			ErrInvalid,
 			useUnitOutputs,
-		)
+		))
 	}
 
 	if len(old.units) == 0 {
@@ -138,7 +163,7 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 	}
 
 	if s.units == nil {
-		return errNoUnits()
+		return s.refuseUnits(ctx, a, job, nil, errNoUnits())
 	}
 
 	checked := map[string]bool{}
@@ -151,7 +176,7 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 
 		checked[u.Unit.UnitID()] = true
 
-		unit, err := s.units.UnitByID(ctx, job.ns, u.Unit.UnitID())
+		unit, err := s.units.StoredUnit(ctx, u.Unit)
 		if errors.Is(err, ErrUnknownObject) {
 			continue
 		}
@@ -168,26 +193,45 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 	return nil
 }
 
-// refuseUnit writes the audit entry of a write that the check of the source u
-// refused, and returns err with the path of u. The entry names the source as
-// the profile names it, and never an output. If the entry cannot be written,
-// the answer holds both errors.
-func (s *Service) refuseUnit(ctx context.Context, a *Actor, job unitsJob, u *UnitRead, err error) error {
-	err = fmt.Errorf("%s.%s.%s.%s.%s: %s: %w", topProviders, blockName(u.Block), blockWith, withUnits, u.Key,
-		ident.Echo(u.Unit.String()), err)
+// sameSource reports whether u is the source that the text names as named. The
+// name of u is that of the save.
+func sameSource(named, u UnitRead) bool {
+	return compareUnits(&named, &u) == 0 && named.Unit.String() == u.Unit.String()
+}
 
+// refuseUnit writes the audit entry of a write that the check of the source u
+// refused, and returns err with the path of u.
+func (s *Service) refuseUnit(ctx context.Context, a *Actor, job unitsJob, u *UnitRead, err error) error {
+	path := strings.Join([]string{topProviders, blockName(u.Block), blockWith, withUnits, u.Key}, ".")
+	err = fmt.Errorf("%s: %s: %w", path, ident.Echo(u.Unit.String()), err)
+
+	if errors.Is(err, identity.ErrDenied) {
+		err = &SourceError{Path: path, err: err}
+	}
+
+	return s.refuseUnits(ctx, a, job, u, err)
+}
+
+// refuseUnits writes the audit entry of a write that a check of the sources
+// refused, and returns err. The entry names the source u as the profile names
+// it, or no source for a nil u, and never an output. If the entry cannot be
+// written, the error is that of the write of the entry. It holds err as text
+// only, so the fault never answers as a refusal.
+func (s *Service) refuseUnits(ctx context.Context, a *Actor, job unitsJob, u *UnitRead, err error) error {
 	fence, fenceErr := s.fence(ctx, job.ns)
 	if fenceErr != nil {
-		return errors.Join(err, fenceErr)
+		return fmt.Errorf("record refused write of %s (%s): %w", job.name, err.Error(), fenceErr)
 	}
 
 	e := s.entry(a, record{
 		ns: job.ns, action: identity.ActionUnitReadOutputs, id: job.id, name: job.name, rev: 0,
 		kind: audit.KindChange, reason: "",
 	})
-	e.Changes = append(e.Changes, audit.Change{
-		Key: "source", Old: nil, New: u.Unit.String(), Layer: "", TakesEffect: "",
-	})
+	if u != nil {
+		e.Changes = append(e.Changes, audit.Change{
+			Key: "source", Old: nil, New: u.Unit.String(), Layer: "", TakesEffect: "",
+		})
+	}
 
 	e.Outcome = audit.OutcomeFailure
 	if errors.Is(err, identity.ErrDenied) || errors.Is(err, ErrUnknownObject) {
@@ -195,7 +239,7 @@ func (s *Service) refuseUnit(ctx context.Context, a *Actor, job unitsJob, u *Uni
 	}
 
 	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused write of %s: %w", job.name, appendErr))
+		return fmt.Errorf("record refused write of %s (%s): %w", job.name, err.Error(), appendErr)
 	}
 
 	return err
