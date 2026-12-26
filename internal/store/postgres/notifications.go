@@ -1523,6 +1523,7 @@ func (k NotificationStore) CountBefore(
 func (k NotificationStore) Redeliver(
 	ctx context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
 ) error {
+	base := e
 	w := scopedWrite{scope: deliveryScope(id), mismatch: notify.ErrNotFound, label: "delivery " + id, entry: &e}
 
 	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
@@ -1561,6 +1562,8 @@ func (k NotificationStore) Redeliver(
 				notify.ErrConflict,
 			)
 		}
+
+		e = notifystore.RedeliveryEntry(base, d)
 
 		return finishCompletion(ctx, q, id)
 	})

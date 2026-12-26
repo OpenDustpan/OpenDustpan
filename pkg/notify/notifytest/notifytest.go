@@ -776,6 +776,13 @@ func testRedeliver(t *testing.T, h Harness) {
 		t.Fatalf("Redeliver: %v", err)
 	}
 
+	entries := entriesOf(t, h)
+	last := entries[len(entries)-1]
+
+	if len(last.Changes) != 1 || last.Changes[0].Key != "sink" || last.Changes[0].New != "snk-1" {
+		t.Fatalf("changes of the entry of Redeliver = %+v, want the sink snk-1", last.Changes)
+	}
+
 	got := claim(t, h, fence, now().Add(time.Minute), 10)
 	if len(got) != 1 || got[0].Attempts != 0 || got[0].State != notify.DeliveryPending {
 		t.Fatalf("Claim after Redeliver = %+v, want one pending with no attempts", got)

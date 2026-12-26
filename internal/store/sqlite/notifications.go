@@ -1508,6 +1508,7 @@ func (k NotificationStore) Redeliver(
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
+	base := e
 	w := scopedWrite{scope: deliveryScope(id), mismatch: notify.ErrNotFound, label: "delivery " + id, entry: &e}
 
 	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
@@ -1546,6 +1547,8 @@ func (k NotificationStore) Redeliver(
 				notify.ErrConflict,
 			)
 		}
+
+		e = notifystore.RedeliveryEntry(base, d)
 
 		return finishCompletion(ctx, q, id)
 	})

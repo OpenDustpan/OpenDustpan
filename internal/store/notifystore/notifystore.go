@@ -320,6 +320,17 @@ type DeliveryRow struct {
 	Version        int64
 }
 
+// RedeliveryEntry returns e, the audit entry of a redelivery of d, with the
+// stable ID of the sink that d goes to. The ID comes from the stored delivery
+// and not from the request.
+func RedeliveryEntry(e audit.Entry, d notify.Delivery) audit.Entry {
+	e.Changes = append(slices.Clone(e.Changes), audit.Change{
+		Key: "sink", Old: nil, New: d.Sink, Layer: "", TakesEffect: "",
+	})
+
+	return e
+}
+
 // FenceDenial returns the denial entry of a write in scope that the store
 // refused because the fence names another ID than the scope of the row. The
 // entry names the actor, the action and the object of e, the audit entry of
