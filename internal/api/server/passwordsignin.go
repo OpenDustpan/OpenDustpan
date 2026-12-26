@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -32,6 +33,7 @@ const tagSignIn = "sign-in"
 func directorySignInOperationLabels() map[string]apidesc.Label {
 	return map[string]apidesc.Label{
 		apidesc.Pattern(http.MethodPost, directorySignInPath): apidesc.Name("signInWithProviderPassword", tagSignIn).
+			WithStatus(http.StatusAccepted, http.StatusNoContent).
 			WithBodies(apidesc.Typed[passwordSignInRequest]("PasswordSignInRequest"), apidesc.NoBody),
 	}
 }
@@ -220,8 +222,9 @@ func (h *Handler) directorySignInRoutes() []Route {
 
 // providerPasswordSignIn signs a browser in with a user name and a password at
 // the directory of the provider of the path. It answers 204 with the session
-// cookie. Each refusal spends one unit of the password budget of the source
-// address and answers 401 with one text, whatever the reason: so the answer
+// cookie, or 202 with the pending cookie when the person needs a second factor.
+// Each refusal spends one unit of the password budget of the source address and
+// answers 401 with one text, whatever the reason: so the answer
 // does not tell that a user or a provider exists, or that a person is locked
 // or disabled. A directory that does not answer gets 503.
 func (h *Handler) providerPasswordSignIn(
@@ -292,6 +295,12 @@ func (h *Handler) providerPasswordSignIn(
 		return
 	}
 
+	if res.Pending.Needed {
+		h.answerPending(w, res.Pending)
+
+		return
+	}
+
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
 	h.setAccessCookie(ctx, w, &res.Session, sessionauth.SignInPassword)
 	w.WriteHeader(http.StatusNoContent)
@@ -300,6 +309,14 @@ func (h *Handler) providerPasswordSignIn(
 // answerPasswordError answers the error of a password sign-in. A refusal has
 // its audit entry already.
 func (h *Handler) answerPasswordError(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, mfa.ErrUnavailable) {
+		// The gate of the second factor could not decide: no session, and the
+		// person caused nothing.
+		h.writeError(ctx, w, errSecondFactorUnavailable)
+
+		return
+	}
+
 	if !signinsvc.IsRefusal(err) {
 		h.writeError(ctx, w, err)
 

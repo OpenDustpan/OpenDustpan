@@ -41,11 +41,14 @@ func (h *Handler) stepVerdict(
 		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
 
+	requireForAll, err := h.requiresFactor(ctx)
+	if err != nil {
+		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
+	}
+
 	facts := sessionauth.StepFacts{
 		Owner: caller.Match.Owner.Kind, Method: method, HasFactor: true, SSOProviderExists: true,
-		// The installation has no setting for mfa.requireForAll yet, so its
-		// effective value is the default of the MFA policy.
-		RequireForAll: mfa.DefaultPolicy().RequireForAll,
+		RequireForAll: requireForAll,
 	}
 
 	// With a factor and an SSO provider, a password never counts. So a fact
@@ -114,10 +117,36 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 	return sessionauth.StepMethodOwnFactor, nil
 }
 
-// hasFactor reports whether the person of caller has enrolled a factor.
-// Passkeys are the only factor that the server enrolls now. With no passkey
-// service, the person cannot enroll one.
+// requiresFactor reports whether each person needs a factor: mfa.enabled and
+// mfa.requireForAll are both on. While built-in MFA is off, requireForAll asks
+// for nothing, else nobody could enroll the first factor. An error of the read
+// refuses the step.
+func (h *Handler) requiresFactor(ctx context.Context) (bool, error) {
+	if h.signIn.mfa == nil {
+		return mfa.DefaultPolicy().RequireForAll, nil
+	}
+
+	p, err := h.signIn.mfa.Policy(ctx)
+	if err != nil {
+		return true, fmt.Errorf("read the MFA policy: %w", err)
+	}
+
+	return p.Enabled && p.RequireForAll, nil
+}
+
+// hasFactor reports whether the person of caller has a factor. The gate of the
+// second factor knows each kind. Without it, passkeys are the only kind, and
+// with no passkey service the person cannot enroll one.
 func (h *Handler) hasFactor(r *http.Request, caller *sessionCaller) (bool, error) {
+	if h.signIn.secondFactor != nil {
+		has, err := h.signIn.secondFactor.HasFactor(r.Context(), caller.Match.Owner.ID)
+		if err != nil {
+			return false, fmt.Errorf("read the factors of the person: %w", err)
+		}
+
+		return has, nil
+	}
+
 	if h.passkeys == nil {
 		return false, nil
 	}

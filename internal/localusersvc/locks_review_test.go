@@ -242,6 +242,7 @@ func (f *fixture) demoService(t *testing.T, kind installation.Kind) *localusersv
 		Kind:       kind,
 		Now:        nil,
 		Subjects:   f.store,
+		MFA:        nil,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
@@ -489,6 +490,7 @@ func (f *fixture) serviceWithSubjects(t *testing.T, subjects localusersvc.Subjec
 		Audit: f.store, Locks: f.store, Keys: f.store, Settings: f.settings,
 		SSO: func(context.Context) (bool, error) { return false, nil }, Reach: f.storeReach(),
 		Kind: installation.KindProduction, Now: nil, Subjects: subjects,
+		MFA: nil,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

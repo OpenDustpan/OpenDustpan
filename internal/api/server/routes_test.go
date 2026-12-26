@@ -424,8 +424,9 @@ func newServiceBackedHandlerAt(
 					Stored:      false,
 				},
 			},
-			DevCode:  devCode,
-			DevAdmin: bootstrapAdmin,
+			DevCode:      devCode,
+			DevAdmin:     bootstrapAdmin,
+			SecondFactor: nil, MFA: nil,
 		}, ConsoleSignIn: consolesignin.Stored,
 		CheckpointEpochs:   fakeEpochs{},
 		DenialLimiter:      nil,
@@ -2263,6 +2264,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 		Subjects: st,
 		Kind:     installation.KindProduction,
 		Now:      nil,
+		MFA:      nil,
 	})
 	if err != nil {
 		t.Fatalf("local user service: %v", err)

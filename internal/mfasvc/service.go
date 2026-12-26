@@ -55,6 +55,9 @@ const (
 // the service found.
 const unknownObject = "passkey:unknown"
 
+// causeKey is the key of the change that names the cause of a refusal.
+const causeKey = "cause"
+
 // Object returns the audit object of the passkey id.
 func Object(id string) string {
 	return "passkey:" + id
@@ -1116,7 +1119,7 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	}
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	// A client that goes away cannot stop the entry of its own refusal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denyTimeout)

@@ -117,7 +117,8 @@ type lockKeys struct {
 // A lock on either key stops the sign-in before a password reaches the
 // directory. The name of a count is the keyed digest of the provider ID, the
 // kind of the key and the value. The service clears the counts of both keys
-// only after the session started. It then does the steps of Complete.
+// only after the session started. When the person needs a second factor, the
+// gate of the second factor clears them. It then does the steps of Complete.
 //
 // It returns a *RefusedError for a sign-in that it refuses, after it wrote the
 // audit entry. A locked name, a locked person, an unknown user and a wrong
@@ -166,15 +167,24 @@ func (s *Service) CompletePassword(ctx context.Context, req *PasswordRequest) (R
 		}
 	}
 
-	res, err := s.Complete(
+	subject := gate.lockKeys()
+
+	res, err := s.finishMethod(
 		ctx,
 		&Request{verifiedPerson: "", MethodErr: methodErr, Entry: req.Entry, Provider: req.Provider, Assertion: a},
+		[]session.FailureCount{{Name: name.name, Source: name.sub}, {Name: subject.name, Source: subject.sub}},
 	)
 	if err != nil {
 		return none, err
 	}
 
-	s.clearCounts(ctx, req.Provider.ID, name, gate.lockKeys())
+	// A pending sign-in is not a full sign-in: the second factor clears the
+	// counts.
+	if res.Pending.Needed {
+		return res, nil
+	}
+
+	s.clearCounts(ctx, req.Provider.ID, name, subject)
 
 	return res, nil
 }

@@ -327,6 +327,11 @@ type settings struct {
 	// audit and Pulumi APIs. newAdapters sets it before it builds them; nil
 	// means no console sign-in.
 	sessionCookies *sessionauth.Checker
+	// mfaLockoutAllowed lets the settings take mfa.requireForAll, and
+	// mfa.enabled with a password sign-in that is set to "true". No option of
+	// the package sets it: only a test does, to drive the gate. False, the zero
+	// value, refuses both.
+	mfaLockoutAllowed bool
 	// consoleSignIn is the condition that decides whether the server has a
 	// console sign-in. newAdapters sets it with sessionCookies. Empty before
 	// that, which is off.
@@ -809,6 +814,8 @@ type Server struct {
 	// signInPath is what the start needs to check that a sign-in path
 	// remains when the static layer turns the password sign-in off.
 	signInPath signInPathStart
+	// storedSettings is what the start needs to check the stored settings.
+	storedSettings storedSettingsStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
@@ -946,6 +953,7 @@ func defaultSettings() *settings {
 		claimTiming:                 claimTiming{lease: 0, every: 0},
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
+		mfaLockoutAllowed:           false,
 		consoleSignIn:               "",
 		version:                     "",
 		maxCheckpointBytes:          0,
@@ -1365,8 +1373,8 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
-		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
-		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
+		components: cfg.components, nameLocks: nameLocksOf(cfg), storedSettings: newStoredSettingsStart(cfg),
+		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery, closeBuiltin: nil,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}

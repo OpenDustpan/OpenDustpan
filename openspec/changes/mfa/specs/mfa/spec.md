@@ -16,6 +16,18 @@ While built-in MFA is on, the server SHALL create a pending sign-in and no sessi
 - **WHEN** an SSO provider exists, the password sign-in is on, built-in MFA is on, require MFA is off, and a person gives a correct password
 - **THEN** the server answers 202, creates a pending sign-in and issues no session
 
+#### Scenario: A change that would lock a local user out
+- **WHEN** a change of the settings, in any order, leaves `mfa.enabled` on and `signIn.localPassword.enabled` at `"true"`, and the database did not hold both values before
+- **THEN** the server answers 400 with the reason and changes nothing
+
+#### Scenario: The static layer would lock a local user out
+- **WHEN** the static layer sets one of the two settings, and both are then `"true"`
+- **THEN** the server does not start and gives the reason
+
+#### Scenario: A stored value that the server does not read
+- **WHEN** the server starts with a stored `mfa.requireForAll` of `true`
+- **THEN** it writes one warning to the log, and the settings API shows the value `false` with the reason in `ignoredReason`
+
 ### Requirement: sso-no-added-step
 
 When a person signs in through an SSO provider, the server SHALL issue the session with no built-in second factor.
@@ -86,10 +98,13 @@ The server SHALL take the second factor of a pending sign-in on one route, POST 
 
 - `method` `totp`: the field `code` holds 6 digits.
 - `method` `recovery-code`: the field `code` holds one recovery code.
-- `method` `passkey-options`: no other field. The answer is 200 with the request options of an assertion ceremony that is bound to the pending sign-in.
 - `method` `passkey`: the field `response` holds the response of the authenticator.
 
-The 401 answer is {"code": 401, "message": "The second factor is not valid. Run `opendustpan status` and sign in again."}. The route is public. A request with no pending cookie, an expired pending sign-in, a lock of the factors, an unknown method, or a field that the method does not name gets the 401 answer. Each failure spends one unit of the sign-in budget of the source address, and each refusal appends an audit entry.
+POST /api/dustpan/v1/sign-in/second-factor/passkey-options takes the pending cookie and no body. It SHALL answer 200 with the request options of an assertion ceremony that is bound to the pending sign-in. It has the same checks, the same 401 answer and the same budget, and each call also spends one unit of the budget of the passkey starts.
+
+A store that cannot answer gives 503 with the code `mfa.unavailable`, issues no session and spends no budget.
+
+The 401 answer is {"code": 401, "message": "The second factor is not valid. Run `opendustpan status` and sign in again."}. The routes are public. A request with no pending cookie, an expired pending sign-in, a lock of the factors, an unknown method, or a field that the method does not name gets the 401 answer. Each failure spends one unit of the sign-in budget of the source address, and each refusal appends an audit entry.
 
 #### Scenario: Valid TOTP code
 - **WHEN** a person gives a valid TOTP code with a pending cookie

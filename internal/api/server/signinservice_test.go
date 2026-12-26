@@ -29,6 +29,8 @@ func newTestSignInService(
 		Groups:         nil,
 		Removals:       nil,
 		States:         st,
+		SecondFactor:   nil,
+		NextToSSO:      nil,
 		Locks:          st,
 		NameKeys:       st,
 		Logger:         slog.New(slog.DiscardHandler),

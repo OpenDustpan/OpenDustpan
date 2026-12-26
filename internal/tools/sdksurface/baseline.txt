@@ -907,6 +907,7 @@ pkg/session: Credentials is not reachable
 pkg/session: Digest is not reachable
 pkg/session: EndReason is not reachable
 pkg/session: Factor is not reachable
+pkg/session: FailureCount is not reachable
 pkg/session: ForgeClaims is not reachable
 pkg/session: ForgeToken is not reachable
 pkg/session: FreshKind is not reachable

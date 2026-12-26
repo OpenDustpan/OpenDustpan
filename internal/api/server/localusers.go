@@ -36,6 +36,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -489,9 +490,12 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 		return
 	}
 
-	base := signInEntry(r, passwordSignInAuditActor, session.ActionSignIn)
-
-	in, err := h.localUsers.SignIn(ctx, base, req.UserName, req.Password)
+	in, err := h.localUsers.SignIn(
+		ctx,
+		signInEntry(r, passwordSignInAuditActor, session.ActionSignIn),
+		req.UserName,
+		req.Password,
+	)
 	if err != nil {
 		if errors.Is(err, localuser.ErrSignInFailed) {
 			h.failPassword(ctx)
@@ -504,6 +508,21 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 
 	res, ok := h.completeLocal(w, r, in)
 	if !ok {
+		return
+	}
+
+	h.answerPassword(ctx, w, in, &res)
+}
+
+// answerPassword answers a good password: 202 with the pending cookie when the
+// person needs a second factor, else 204 with the session cookie. The counts of
+// the name stay until the end of the full sign-in.
+func (h *Handler) answerPassword(
+	ctx context.Context, w http.ResponseWriter, in localusersvc.SignedIn, res *signinsvc.Result,
+) {
+	if res.Pending.Needed {
+		h.answerPending(w, res.Pending)
+
 		return
 	}
 
@@ -527,6 +546,7 @@ func (h *Handler) completeLocal(
 	res, err := h.signIn.service.CompleteLocal(ctx, &signinsvc.LocalRequest{
 		Entry: signInEntry(r, "", session.ActionSignIn), PrincipalID: in.PrincipalID, UserID: in.UserID,
 		Assertion: in.Assertion, Generation: in.SessionGeneration, ChangeRequired: in.ChangeRequired,
+		Counts: in.Counts(), SecondFactorRequired: in.SecondFactorRequired,
 	})
 	if err == nil {
 		return res, true
@@ -537,6 +557,10 @@ func (h *Handler) completeLocal(
 		h.writeError(ctx, w, localUserError(localuser.ErrSignInFailed))
 
 		return res, false
+	}
+
+	if errors.Is(err, mfa.ErrUnavailable) {
+		err = errSecondFactorUnavailable
 	}
 
 	h.writeError(ctx, w, err)

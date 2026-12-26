@@ -166,6 +166,7 @@ func (g *gateFixture) first(t *testing.T, id string) *mfasvc.FirstFactor {
 	return &mfasvc.FirstFactor{
 		AuthTime: g.clock.now(), PersonID: id, Provider: session.LocalProviderID,
 		Generation: st.Generation, SSOProviderExists: false, LocalPasswordSet: false,
+		Counts: nil,
 	}
 }
 
@@ -561,7 +562,7 @@ func TestSealedClaimsAloneGiveNoFullSession(t *testing.T) {
 		g.cfg.Sealer = fixedClaims{StateSealer: g.cfg.Sealer, claims: session.PendingClaims{
 			CreatedAt: at, ExpiresAt: at.Add(mfa.PendingLifetime), AuthTime: at, PrincipalID: alice,
 			Provider: session.LocalProviderID, Restriction: tc.restriction, Generation: tc.generation,
-			RefreshKey: session.Thumbprint{},
+			RefreshKey: session.Thumbprint{}, Counts: nil,
 		}}
 		g.rebuild(t)
 		g.wantRefused(t, name, "any", mfasvc.SecondFactorTOTP, g.code())

@@ -467,6 +467,7 @@ func (s *Service) clearCurrent(ctx context.Context, a Actor, object string, keys
 			Names: nil, Groups: nil, Factors: nil, EmailVerified: false, GroupsPresent: false, AuthTimeKnown: false,
 		},
 		PrincipalID: "", UserID: "", locks: keys, SessionGeneration: 0, ChangeRequired: false,
+		SecondFactorRequired: false,
 	})
 	if err == nil {
 		return

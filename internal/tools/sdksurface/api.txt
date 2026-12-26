@@ -7748,6 +7748,7 @@ type pkg/session.Digest [32]byte
 type pkg/session.EndReason string
 type pkg/session.EndedByTimeError struct{Subject string; Status pkg/session.Status}
 type pkg/session.Factor string
+type pkg/session.FailureCount struct{Name string; Source string}
 type pkg/session.ForgeClaims struct{ExpiresAt time.Time; ConnectionID string; ForgeUserID string; SignInID string; KeyID string; Generation uint64; Token pkg/session.ForgeToken}
 type pkg/session.ForgeToken struct{}
 type pkg/session.FreshKind string
@@ -7763,7 +7764,7 @@ type pkg/session.OAuthSettings struct{AuthorizationURL string; TokenURL string; 
 type pkg/session.Owner struct{ActiveAt time.Time; DisabledAt time.Time; ID string; Subject string; DisplayName string; Kind pkg/principal.Kind; BreakGlass bool}
 type pkg/session.Password struct{}
 type pkg/session.PasswordMethod interface{Kind() pkg/session.MethodKind; Verify(ctx context.Context, c pkg/session.Credentials, gate pkg/session.BindGate) (pkg/session.Assertion, error)}
-type pkg/session.PendingClaims struct{CreatedAt time.Time; ExpiresAt time.Time; AuthTime time.Time; PrincipalID string; Provider string; Restriction pkg/session.Restriction; Generation uint64; RefreshKey pkg/session.Thumbprint}
+type pkg/session.PendingClaims struct{CreatedAt time.Time; ExpiresAt time.Time; AuthTime time.Time; PrincipalID string; Provider string; Restriction pkg/session.Restriction; Generation uint64; RefreshKey pkg/session.Thumbprint; Counts []pkg/session.FailureCount}
 type pkg/session.PendingRedirect struct{StartedAt time.Time; ProviderID string; State string; Nonce string; Verifier string; RequestID string; PrincipalID string; SignInID string; Fresh bool}
 type pkg/session.Policies struct{}
 type pkg/session.Policy struct{UpdatedAt time.Time; Limits pkg/session.Limits; FreshAuth time.Duration; FreshAuthDefault bool}
@@ -7845,7 +7846,7 @@ type pkg/setting.Declaration struct{Key string; Level pkg/setting.Level; Kind pk
 type pkg/setting.Edit struct{Key string; Value string; Delete bool}
 type pkg/setting.FreshStep uint8
 type pkg/setting.Guard interface{CheckChange(ctx context.Context, tx pkg/setting.Tx, scope pkg/setting.Scope, after pkg/setting.Resource) error}
-type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
+type pkg/setting.Item struct{Key string; Level pkg/setting.Level; Kind pkg/setting.Kind; Value string; Default string; Source pkg/setting.Source; Locked bool; LockedBy string; DatabaseValue string; HasDatabaseValue bool; Ignored string; Shadowed bool; Apply pkg/setting.Apply; Secret bool; Set bool; Database bool; ReducesSecurity bool; Doc string}
 type pkg/setting.KeyError struct{Err error; Key string; Reason string; Source pkg/setting.Source; By string}
 type pkg/setting.Kind string
 type pkg/setting.Level string

@@ -22,6 +22,9 @@ import (
 
 // Audit actions of the second factor of a sign-in.
 const (
+	// ActionSecondFactorAsked is a correct password that gave a pending sign-in
+	// and no session.
+	ActionSecondFactorAsked = "sign-in.second-factor-asked"
 	// ActionSecondFactorRefused is a second factor that gave no session.
 	ActionSecondFactorRefused = "sign-in.second-factor-refused"
 	// ActionRecoveryCodeUsed is the use of a recovery code.
@@ -146,7 +149,10 @@ type FirstFactor struct {
 	Provider string
 	// Generation is the session generation that the read of the password
 	// returned.
-	Generation        uint64
+	Generation uint64
+	// Counts are the failure counts of the password. The gate clears them after
+	// the session is stored: only the end of the full sign-in clears a count.
+	Counts            []session.FailureCount
 	SSOProviderExists bool
 	LocalPasswordSet  bool
 }
@@ -175,7 +181,7 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 		return none, nil
 	}
 
-	has, err := g.hasFactor(ctx, f.PersonID)
+	has, err := g.HasFactor(ctx, f.PersonID)
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the factors cannot be read", err)
 	}
@@ -192,9 +198,19 @@ func (g *Gate) Begin(ctx context.Context, base audit.Entry, f *FirstFactor) (Pen
 	cookie, err := g.cfg.Sealer.SealPending(ctx, session.PendingClaims{
 		CreatedAt: at, ExpiresAt: expires, AuthTime: f.AuthTime, PrincipalID: f.PersonID, Provider: f.Provider,
 		Restriction: session.RestrictionNone, Generation: f.Generation, RefreshKey: session.Thumbprint{},
+		Counts: f.Counts,
 	})
 	if err != nil {
 		return none, g.unavailable(ctx, base, f.PersonID, "the pending cookie cannot be sealed", err)
+	}
+
+	// The person sees who has the password: a correct password with no second
+	// factor after it leaves this entry.
+	asked := g.entry(base, f.PersonID, ActionSecondFactorAsked, audit.OutcomeSuccess, "correct password")
+	asked.Changes = append(asked.Changes, base.Changes...)
+
+	if _, err := g.cfg.Audit.AppendServer(ctx, asked); err != nil {
+		return none, fmt.Errorf("%w: append the entry of the pending sign-in: %w", mfa.ErrUnavailable, err)
 	}
 
 	return PendingSignIn{ExpiresAt: expires, Cookie: cookie, Needed: true}, nil
@@ -246,6 +262,8 @@ type SecondFactorSignIn struct {
 	Session session.Session
 	Secret  session.Secret
 	Method  mfa.FirstMethod
+	// Factor is the second factor that the person gave.
+	Factor SecondFactor
 }
 
 // Finish checks the second factor of the pending sign-in of cookie and gives
@@ -279,10 +297,10 @@ func (g *Gate) Finish(
 	return g.complete(ctx, base, &o, owner, answer.Method)
 }
 
-// hasFactor reports whether the person has a passkey or an active TOTP factor.
+// HasFactor reports whether the person has a passkey or an active TOTP factor.
 // A suspended passkey and a disabled TOTP factor count: a factor that stops
 // working must never make a password enough.
-func (g *Gate) hasFactor(ctx context.Context, personID string) (bool, error) {
+func (g *Gate) HasFactor(ctx context.Context, personID string) (bool, error) {
 	keys, err := g.cfg.Store.Passkeys(ctx, personID)
 	if err != nil {
 		return false, fmt.Errorf("read the passkeys: %w", err)
@@ -364,8 +382,9 @@ func (g *Gate) count(ctx context.Context, base audit.Entry, person string) error
 }
 
 // lockEvents returns the records of a lock: the entries, and the alert to the
-// person and to the administrators. The person needs it, because each attempt
-// comes after a correct password.
+// administrators and to the person. The person needs it, because each attempt
+// comes after a correct password. The server cannot deliver a notification to
+// one person yet, so the administrators get it.
 func (g *Gate) lockEvents(base audit.Entry, person string) *authgate.LockEvents {
 	const cause = "wrong second factors after a correct password"
 
@@ -526,14 +545,9 @@ func (g *Gate) complete(
 		return none, g.unavailable(ctx, base, person, "the session cannot be stored", err)
 	}
 
-	// A failed clear leaves the count, which is the safe direction, so the
-	// sign-in still succeeds.
-	if err := g.cfg.Locks.ClearNameFailures(ctx, authgate.ScopeFactor, person, ""); err != nil {
-		g.cfg.Log.WarnContext(ctx, "the count of the second factors was not cleared",
-			slog.String("error", err.Error()))
-	}
+	g.clearCounts(ctx, person, o.claims.Counts)
 
-	return SecondFactorSignIn{Session: sess, Secret: secret, Method: method}, nil
+	return SecondFactorSignIn{Session: sess, Secret: secret, Method: method, Factor: factor}, nil
 }
 
 // methodOf returns the first method of a sign-in of the provider. A password
@@ -546,6 +560,30 @@ func methodOf(provider string) mfa.FirstMethod {
 	return mfa.FirstLDAP
 }
 
+// clearCounts clears the count of the second factors of the person and the
+// failure counts of the password, after the session is stored. A failed clear
+// leaves the count, which is the safe direction, so the sign-in still
+// succeeds.
+func (g *Gate) clearCounts(ctx context.Context, person string, counts []session.FailureCount) {
+	type key struct{ scope, name, sub string }
+
+	keys := []key{{authgate.ScopeFactor, person, ""}}
+
+	for _, c := range counts {
+		if c.Name != "" {
+			keys = append(keys,
+				key{authgate.ScopePassword, c.Name, c.Source}, key{authgate.ScopePasswordName, c.Name, ""})
+		}
+	}
+
+	for _, k := range keys {
+		if err := g.cfg.Locks.ClearNameFailures(ctx, k.scope, k.name, k.sub); err != nil {
+			g.cfg.Log.WarnContext(ctx, "a count of a sign-in was not cleared",
+				slog.String("scope", k.scope), slog.String("error", err.Error()))
+		}
+	}
+}
+
 // entry returns the entry of action about the person, with the cause.
 func (g *Gate) entry(base audit.Entry, person, action string, outcome audit.Outcome, cause string) audit.Entry {
 	e := base
@@ -555,7 +593,7 @@ func (g *Gate) entry(base audit.Entry, person, action string, outcome audit.Outc
 	e.Outcome = outcome
 	e.Action = action
 	e.Object = unknownPerson
-	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+	e.Changes = []audit.Change{{Key: causeKey, Old: nil, New: cause, Layer: "", TakesEffect: ""}}
 
 	if person != "" {
 		e.Object = principal.Ref(person)

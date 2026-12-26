@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -143,6 +144,12 @@ type SignIn struct {
 	// PasskeyLimiter is the per-address budget of the failed responses of a
 	// passkey sign-in. Nil mounts no passkey sign-in route.
 	PasskeyLimiter SignInLimiter
+	// SecondFactor turns a pending sign-in into a session. Nil mounts no
+	// second-factor route: the server has no built-in MFA.
+	SecondFactor SecondFactorService
+	// MFA reads the policy of built-in MFA for the fresh step. Nil means the
+	// default policy.
+	MFA mfa.PolicySource
 	// DevCode is the one-time code of opendustpan dev. With it, the handler
 	// mounts the route that signs a browser in as the dev administrator.
 	// Nil mounts no such route.
@@ -182,6 +189,8 @@ type signInState struct {
 	passkeySignIn   PasskeySignInService
 	passkeyBegins   SignInLimiter
 	passkeyFailures SignInLimiter
+	secondFactor    SecondFactorService
+	mfa             mfa.PolicySource
 	stored          StoredProviders
 	admin           *session.ProviderAdmin
 	providers       map[string]SignInProvider
@@ -281,6 +290,8 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passkeys:      cfg.Passkeys,
 		passkeySignIn: cfg.PasskeySignIn, passkeyBegins: cfg.PasskeyBeginLimiter,
 		passkeyFailures:   cfg.PasskeyLimiter,
+		secondFactor:      cfg.SecondFactor,
+		mfa:               cfg.MFA,
 		stored:            cfg.Stored,
 		admin:             cfg.Admin,
 		providers:         providers,

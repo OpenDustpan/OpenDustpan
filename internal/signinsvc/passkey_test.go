@@ -79,6 +79,7 @@ func passkeyService(t *testing.T, w *world, st *stateWorld) *signinsvc.Service {
 		NameKeys:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		OnAuditFailure: func() { w.auditFailed++ },
+		SecondFactor:   nil, NextToSSO: nil,
 	})
 	if err != nil {
 		t.Fatalf("New() = %v", err)
@@ -253,7 +254,15 @@ func TestCompletePasskeyFailsClosedWithoutStates(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld()
-	svc := w.service(t)
+
+	svc, err := signinsvc.New(signinsvc.Config{
+		Principals: w, Disabler: w, Generations: w, Sessions: w, Audit: w, TempAdmins: w, Groups: nil, Removals: nil,
+		States: nil, SecondFactor: nil, NextToSSO: nil, Locks: nil, NameKeys: nil, Logger: slog.New(w.logs),
+		OnAuditFailure: nil,
+	})
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
 
 	if _, err := svc.CompletePasskey(t.Context(), passkeyRequest()); !signinsvc.IsRefusal(err) {
 		t.Fatalf("CompletePasskey() = %v, want a refusal", err)

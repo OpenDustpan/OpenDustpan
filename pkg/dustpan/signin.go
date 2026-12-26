@@ -127,7 +127,6 @@ func newSignIn(
 	}
 
 	base := resolver.String()
-
 	origin, err := signInOrigin(base)
 	if err != nil {
 		return nil, err
@@ -144,21 +143,21 @@ func newSignIn(
 	}
 
 	in := &serverapi.SignIn{
-		Service:           nil,
-		Sessions:          sessions,
-		Limiter:           nil,
-		Stored:            nil,
-		Admin:             nil,
-		Providers:         providers,
-		PasswordProviders: nil, Origins: append(
-			[]string{origin},
-			cfg.allowedOrigins...,
-		),
+		Service:             nil,
+		Sessions:            sessions,
+		Limiter:             nil,
+		Stored:              nil,
+		Admin:               nil,
+		Providers:           providers,
+		PasswordProviders:   nil,
+		Origins:             append([]string{origin}, cfg.allowedOrigins...),
 		PasswordLimiter:     nil,
 		Passkeys:            nil,
 		PasskeySignIn:       nil,
 		PasskeyBeginLimiter: nil,
 		PasskeyLimiter:      nil,
+		SecondFactor:        nil,
+		MFA:                 nil,
 		DevCode:             nil,
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),

@@ -302,6 +302,7 @@ const (
 	ErrorCodeMfaPasskeyNotFound                    ErrorCode = "mfa.passkey-not-found"
 	ErrorCodeMfaPasskeySuspended                   ErrorCode = "mfa.passkey-suspended"
 	ErrorCodeMfaRateLimited                        ErrorCode = "mfa.rate-limited"
+	ErrorCodeMfaSecondFactorFailed                 ErrorCode = "mfa.second-factor-failed"
 	ErrorCodeMfaSessionRequired                    ErrorCode = "mfa.session-required"
 	ErrorCodeMfaSignInFailed                       ErrorCode = "mfa.sign-in-failed"
 	ErrorCodeMfaUnavailable                        ErrorCode = "mfa.unavailable"
