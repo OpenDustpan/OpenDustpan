@@ -40,10 +40,16 @@ func (s *source) Token(ctx context.Context, _ string, _ time.Duration) (profile.
 	return s.token, s.err
 }
 
+func noOrigin() provider.Origin {
+	var o provider.Origin
+
+	return o
+}
+
 func environment(s *source) providertest.Env {
 	return providertest.Env{
 		Inputs: provider.Value{oidc.InputAudience: {Value: audience, Secret: false}},
-		Tokens: s, Secrets: []string{marker},
+		Tokens: s, Origin: noOrigin(), Secrets: []string{marker},
 	}
 }
 
@@ -58,7 +64,7 @@ func TestRunProviderConformance(t *testing.T) {
 
 	providertest.RunProvider(t, &providertest.Harness{
 		New: func(*testing.T) provider.Provider { return oidc.New(clock) },
-		Now: clock, Audience: audience,
+		Now: clock, Audience: audience, NeedsOrigin: false,
 		Valid: func(*testing.T) providertest.Env {
 			return environment(&source{token: token, err: nil, slow: false})
 		},
@@ -159,7 +165,7 @@ func testSecretInput(t *testing.T) {
 			}
 
 			block := provider.Block{
-				Name: "lookup", Use: "secrets/echo", Login: "", Timeout: 0,
+				Name: "lookup", Use: "secrets/echo", Login: "", Timeout: 0, Origin: noOrigin(),
 				Inputs: provider.Value{"key": {Value: marker, Secret: tc.secret}},
 			}
 			out, err := registry.Run(

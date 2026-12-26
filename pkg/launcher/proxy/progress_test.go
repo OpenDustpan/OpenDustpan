@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -614,4 +615,65 @@ func sendSlowly(t *testing.T, w io.Writer) {
 
 		pause(t, time.Minute)
 	}
+}
+
+// TestAnswerThatTheClientEnds checks the end of an answer after its body gave an error.
+// Only the cancellation by the client, after all bytes came, is a complete answer.
+//
+// Guard under test: the three conditions of answerReader.Read.
+func TestAnswerThatTheClientEnds(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		body string
+		size int64
+		err  error
+		want error
+	}{
+		{"all bytes", "body", 4, context.Canceled, nil},
+		{"no bytes of an empty answer", "", 0, context.Canceled, nil},
+		{"a short answer", "body", 5, context.Canceled, context.Canceled},
+		{"no size", "body", -1, context.Canceled, context.Canceled},
+		{"all bytes and a failure of the host", "body", 4, io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := io.MultiReader(strings.NewReader(tt.body), iotest.ErrReader(tt.err))
+
+			r, stop := proxy.AnswerReaderForTest(io.NopCloser(body), tt.size, time.Minute)
+			defer stop()
+
+			got, err := io.ReadAll(r)
+			if string(got) != tt.body || !errors.Is(err, tt.want) {
+				t.Errorf("the answer = %q, %v; want %q, %v", got, err, tt.body, tt.want)
+			}
+		})
+	}
+}
+
+// TestAnswerThatTheWatchEnds checks that an answer with all bytes does not look
+// complete when the watch ended the request.
+//
+// Guard under test: the check of the watch in answerReader.Read.
+func TestAnswerThatTheWatchEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		body := io.MultiReader(strings.NewReader("body"), iotest.ErrReader(context.Canceled))
+
+		r, stop := proxy.AnswerReaderForTest(io.NopCloser(body), 4, slowIdle)
+		defer stop()
+
+		if _, err := io.ReadFull(r, make([]byte, 4)); err != nil {
+			t.Fatal(err)
+		}
+
+		pause(t, 2*slowIdle)
+
+		if _, err := r.Read(make([]byte, 1)); !errors.Is(err, context.Canceled) {
+			t.Errorf("the end of the answer = %v, want the error of its body", err)
+		}
+	})
 }

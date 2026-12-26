@@ -267,11 +267,6 @@ func (m *memArtifacts) GetNamespace(_ context.Context, name namespace.Name) (nam
 	return ns, nil
 }
 
-// SetOverrides implements namespace.Store. The suite does not use it.
-func (m *memArtifacts) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ListNamespaces implements namespace.Store. The suite does not use it.
 func (m *memArtifacts) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	return nil, nil

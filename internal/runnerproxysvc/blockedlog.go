@@ -12,7 +12,6 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
-	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // ErrNoLog is the error for a job proxy that has no job log to write to.
@@ -260,19 +259,25 @@ func safePathWith(path string, canon func(string) (string, bool)) string {
 	return path
 }
 
-// knownReasons are the fixed reasons that a blocked line may carry.
+// knownReasons are the fixed reasons that a blocked line may carry: the reasons of the
+// proxy and of the coordinator, and each code of openReasons.
 func knownReasons() []proxy.Reason {
-	return []proxy.Reason{
+	fixed := []proxy.Reason{
 		proxy.ReasonBadTarget, proxy.ReasonBadRequest, proxy.ReasonNoRuleHost, proxy.ReasonNoRuleMatched,
 		proxy.ReasonPathNotCanonical, proxy.ReasonAuthOverHTTP, proxy.ReasonHostMismatch,
 		proxy.ReasonModeNotAllowed, proxy.ReasonGuardRefused, proxy.ReasonResolveFailed,
 		proxy.ReasonDialFailed, proxy.ReasonTLSVersion, proxy.ReasonUpstreamFailed, proxy.ReasonAuthUnavailable,
 		proxy.ReasonAuthInResponse, proxy.ReasonEncodedResponse, proxy.ReasonBodyTooLarge,
-		proxy.ReasonTooBusy, proxy.ReasonTimeout, proxy.ReasonRecordsUnavailable, ReasonSessionRefused,
-		ReasonStartFailed, ReasonProxyLost, ReasonUnavailable, proxy.Reason(protocol.ErrorRulesNotRenderable),
-		proxy.Reason(protocol.ErrorClaimLost), proxy.Reason(protocol.ErrorBadProof),
-		proxy.Reason(protocol.ErrorWrongSessionKind),
+		proxy.ReasonTooBusy, proxy.ReasonTimeout, proxy.ReasonRecordsUnavailable, ReasonSessionRefused, ReasonStartFailed, ReasonProxyLost, ReasonUnavailable, }
+
+	codes := openReasons()
+	known := append(make([]proxy.Reason, 0, len(fixed)+len(codes)), fixed...)
+
+	for _, code := range codes {
+		known = append(known, proxy.Reason(code))
 	}
+
+	return known
 }
 
 // safeReason returns reason when it is in the fixed list.
