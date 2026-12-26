@@ -119,6 +119,48 @@ func checkRouteShape(t *testing.T, pattern string, route triggers.Route) {
 	}
 }
 
+// checkTriggerRoutes lists every allowed route independently of the handler.
+// The schedule tick has no HTTP route, even for a signed-in caller.
+func checkTriggerRoutes(t *testing.T, routes map[string]triggers.Route) {
+	t.Helper()
+
+	const collection = "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers"
+	const item = collection + "/{trigger_id}"
+
+	wantReads := []identity.Action{identity.ActionUnitRead}
+	wantActions := map[string][]identity.Action{
+		"GET " + collection:      nil,
+		"POST " + collection:     {identity.ActionUnitManage, identity.ActionUnitRunPlan},
+		"GET " + item:            nil,
+		"PUT " + item:            {identity.ActionUnitManage, identity.ActionUnitRunPlan},
+		"DELETE " + item:         {identity.ActionUnitManage},
+		"POST " + item + "/fire": {identity.ActionUnitRunPlan},
+	}
+
+	for pattern, route := range routes {
+		actions, ok := wantActions[pattern]
+		if !ok {
+			t.Errorf("unexpected trigger route %q", pattern)
+
+			continue
+		}
+
+		if !slices.Equal(route.Reads, wantReads) {
+			t.Errorf("route %q reads = %v, want %v", pattern, route.Reads, wantReads)
+		}
+
+		if !slices.Equal(route.Actions, actions) {
+			t.Errorf("route %q actions = %v, want %v", pattern, route.Actions, actions)
+		}
+	}
+
+	for pattern := range wantActions {
+		if _, ok := routes[pattern]; !ok {
+			t.Errorf("missing trigger route %q", pattern)
+		}
+	}
+}
+
 // TestRoutesDeclareActions walks every route and fails for a route with no
 // scope, no read action or no resolver, and for a write route with no action.
 // It checks both directions: every served pattern has a table row, and every
@@ -139,6 +181,8 @@ func TestRoutesDeclareActions(t *testing.T) {
 
 		checkRouteShape(t, pattern, route)
 	}
+
+	checkTriggerRoutes(t, byPattern)
 
 	for _, pattern := range handler.RegisteredPatterns() {
 		if _, ok := byPattern[pattern]; !ok {

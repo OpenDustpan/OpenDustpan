@@ -502,7 +502,7 @@ func IsDevSubject(s string) bool {
 
 // LocalSubjectPrefix starts the subject of each local user: "local:" and
 // the ID of the local user record, which never changes. Only
-// Service.CreateLocalPerson makes a principal with such a subject:
+// Service.NewLocalPerson builds a principal with such a subject:
 // ValidateSubject refuses each other subject that starts with it, so no
 // identity provider and no API call can take the principal of a local user.
 const LocalSubjectPrefix = "local:"
@@ -657,10 +657,10 @@ func (p Principal) Validate() error {
 	return p.validateFields()
 }
 
-// validateLocalPerson is Validate for the person of a local user: it
+// ValidateLocalPerson is Validate for the person of a local user: it
 // accepts only the subject LocalSubjectPrefix and the ID of the record, in
 // lowercase, for a person.
-func (p Principal) validateLocalPerson(userID string) error {
+func (p Principal) ValidateLocalPerson(userID string) error {
 	if userID == "" || p.Subject != LocalSubjectPrefix+userID {
 		return fmt.Errorf("%w: %q is not the subject of the local user %q", ErrReservedSubject, p.Subject, userID)
 	}

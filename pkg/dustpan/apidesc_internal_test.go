@@ -115,6 +115,7 @@ func goodOperation() apidesc.Operation {
 		IdempotencyKey:  false,
 		IfMatch:         false,
 		IfMatchRequired: false,
+		CreateOnly:      false,
 		ETag:            false,
 		Query:           nil,
 		Statuses:        []int{200},
