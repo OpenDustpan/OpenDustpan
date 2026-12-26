@@ -331,8 +331,12 @@ func ClassifySignIn(rules []Rule, p Principal, try Attempt) (Decision, error) {
 		return d, err
 	}
 
-	if i := slices.IndexFunc(rules, func(r Rule) bool { return r.f.Glob.Matches(try.Username) }); i >= 0 {
-		d.passed = rules[i].f.ID
+	for _, r := range rules {
+		if r.f.Glob.Matches(try.Username) {
+			d.passed = r.f.ID
+
+			break
+		}
 	}
 
 	return d, nil
