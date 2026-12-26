@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/planread"
 	"opendustpan.org/opendustpan/internal/plansummary"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -18,8 +19,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// readLimit is the longest time of the read of one plan. A blob store that does
-// not answer must not hold the reconcile of the other jobs.
+// readLimit is the longest time of the read of one plan, with each try. The reconcile
+// reads the plans one after the other, so a blob store that does not answer holds the
+// other jobs for this time.
 const readLimit = time.Minute
 
 // A short fault of a store must not end a job, so the read has readTries tries inside
@@ -152,12 +154,8 @@ func (p *Producer) read(ctx context.Context, c gate.Change, unit identity.Object
 	var none gate.PlanFacts
 
 	j, err := p.jobs.Get(ctx, job.ID(c.Ref.ID))
-	if errors.Is(err, job.ErrNotFound) {
-		return none, fmt.Errorf("%w: the job is gone: %w", ErrUnknown, err)
-	}
-
 	if err != nil {
-		return none, fmt.Errorf("read the job: %w", err)
+		return none, jobError(err)
 	}
 
 	// Defense in depth: the caller builds the change from the record of the job, and
@@ -229,14 +227,33 @@ func (p *Producer) summarize(
 	return summary, nil
 }
 
+// jobError returns err as an error that matches ErrUnknown when a new try gives the
+// same error.
+func jobError(err error) error {
+	switch {
+	case errors.Is(err, job.ErrNotFound):
+		return fmt.Errorf("%w: the job is gone: %w", ErrUnknown, err)
+	case errors.Is(err, job.ErrDamaged):
+		return fmt.Errorf("%w: the stored job is damaged: %w", ErrUnknown, err)
+	default:
+		return fmt.Errorf("read the job: %w", err)
+	}
+}
+
 // partError returns err as an error that matches ErrUnknown when the content of the
-// plan is gone or damaged, because no later read can give it.
+// plan is gone or damaged, or when the server cannot or may not open it, because a new
+// try gives the same error.
 func partError(err error) error {
 	switch {
 	case errors.Is(err, job.ErrNotFound), errors.Is(err, secret.ErrShredded):
 		return fmt.Errorf("%w: its content is deleted: %w", ErrUnknown, err)
-	case errors.Is(err, secret.ErrDecrypt):
+	case errors.Is(err, secret.ErrDecrypt), errors.Is(err, job.ErrDamaged):
 		return fmt.Errorf("%w: its content is damaged: %w", ErrUnknown, err)
+	case errors.Is(err, secret.ErrKeyNotFound), errors.Is(err, secret.ErrKeyNotConfigured),
+		errors.Is(err, secret.ErrWrapperMismatch):
+		return fmt.Errorf("%w: the server has no key for its content: %w", ErrUnknown, err)
+	case errors.Is(err, blob.ErrOutOfScope), errors.Is(err, job.ErrInvalid):
+		return fmt.Errorf("%w: the server refused to open its content: %w", ErrUnknown, err)
 	default:
 		return fmt.Errorf("read the content of the plan: %w", err)
 	}

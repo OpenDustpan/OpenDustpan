@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
 	"opendustpan.org/opendustpan/internal/tofuplan"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/gatetest"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -409,12 +410,22 @@ func unknownPlans() map[string]hostileCase {
 		"not a plan": hostileText(`{"format_version":"1.2"}`),
 		"errored":    hostileText(strings.Replace(whole, `{`, `{"errored":true,`, 1)),
 
-		"content deleted":  refusedOpen(fmt.Errorf("part: %w", job.ErrNotFound), planfacts.ErrUnknown),
-		"key shredded":     refusedOpen(secret.ErrShredded, planfacts.ErrUnknown),
-		"store fault":      refusedOpen(errFault, errFault),
-		"damaged":          brokenRead(failingRead(secret.ErrDecrypt), nil, planfacts.ErrUnknown),
-		"read fault":       brokenRead(failingRead(errFault), nil, errFault),
-		"fault at the end": brokenRead(func() io.Reader { return strings.NewReader(whole) }, errFault, errFault),
+		"content deleted":              refusedOpen(fmt.Errorf("part: %w", job.ErrNotFound), planfacts.ErrUnknown),
+		"key shredded":                 refusedOpen(secret.ErrShredded, planfacts.ErrUnknown),
+		"store fault":                  refusedOpen(errFault, errFault),
+		"no key":                       refusedOpen(secret.ErrKeyNotFound, planfacts.ErrUnknown),
+		"no configured key":            refusedOpen(secret.ErrKeyNotConfigured, planfacts.ErrUnknown),
+		"key of another server":        refusedOpen(secret.ErrWrapperMismatch, planfacts.ErrUnknown),
+		"content of another namespace": refusedOpen(blob.ErrOutOfScope, planfacts.ErrUnknown),
+		"plan ID that is not valid":    refusedOpen(job.ErrInvalid, planfacts.ErrUnknown),
+		"damaged row":                  refusedOpen(job.ErrDamaged, planfacts.ErrUnknown),
+		"damaged":                      brokenRead(failingRead(secret.ErrDecrypt), nil, planfacts.ErrUnknown),
+		"read fault":                   brokenRead(failingRead(errFault), nil, errFault),
+		"fault at the end": brokenRead(
+			func() io.Reader { return strings.NewReader(whole) },
+			errFault,
+			errFault,
+		),
 	}
 }
 
@@ -555,22 +566,26 @@ func TestProduceErrorHoldsNoTextOfThePlan(t *testing.T) {
 	}
 }
 
-// TestProduceJobIsGone proves that a job that does not exist is not a fault of a store.
+// TestProduceJobIsGone proves that a job that does not exist, or whose row is damaged,
+// is not a fault of a store.
 func TestProduceJobIsGone(t *testing.T) {
 	t.Parallel()
 
-	gone := jobsFunc(func(context.Context, job.ID) (job.Job, error) {
-		var none job.Job
+	for _, fault := range []error{job.ErrNotFound, job.ErrDamaged} {
+		gone := jobsFunc(func(context.Context, job.ID) (job.Job, error) {
+			var none job.Job
 
-		return none, job.ErrNotFound
-	})
+			return none, fault
+		})
 
-	var f gate.Facts
+		var f gate.Facts
 
-	err := newProducer(t, gone, text("")).
-		Produce(t.Context(), changeOf(unitOf(t, "opentofu", "acme", "ws-1")), 0, &f)
-	if !errors.Is(err, planfacts.ErrUnknown) || errors.Is(err, gate.ErrFactsNoAnswer) {
-		t.Fatalf("Produce() = %v, want ErrUnknown and not ErrFactsNoAnswer", err)
+		unit := unitOf(t, "opentofu", "acme", "ws-1")
+
+		err := newProducer(t, gone, text("")).Produce(t.Context(), changeOf(unit), 0, &f)
+		if !errors.Is(err, planfacts.ErrUnknown) || errors.Is(err, gate.ErrFactsNoAnswer) {
+			t.Fatalf("Produce() = %v for %v, want ErrUnknown and not ErrFactsNoAnswer", err, fault)
+		}
 	}
 }
 
@@ -636,7 +651,10 @@ func TestProduceLimitsTheTime(t *testing.T) {
 	unit := unitOf(t, "opentofu", "acme", "ws-1")
 
 	synctest.Test(t, func(t *testing.T) {
+		tries := 0
 		silent := partsFunc(func(ctx context.Context, _ string, _ job.OutputKind) (io.ReadCloser, error) {
+			tries++
+
 			<-ctx.Done()
 
 			return nil, ctx.Err()
@@ -646,6 +664,32 @@ func TestProduceLimitsTheTime(t *testing.T) {
 
 		start := time.Now()
 		err := newProducer(t, holding(plannedJob(unit)), silent).Produce(t.Context(), changeOf(unit), 0, &f)
+
+		if took := time.Since(start); !errors.Is(err, gate.ErrFactsNoAnswer) || took != time.Minute || tries != 1 {
+			t.Errorf(
+				"Produce() = %v after %v and %d tries, want ErrFactsNoAnswer after one minute and 1",
+				err,
+				took,
+				tries,
+			)
+		}
+	})
+
+	// A store that is slow and then fails gets one minute for all tries, not for each.
+	synctest.Test(t, func(t *testing.T) {
+		slow := partsFunc(func(ctx context.Context, _ string, _ job.OutputKind) (io.ReadCloser, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(40 * time.Second):
+				return nil, errFault
+			}
+		})
+
+		var f gate.Facts
+
+		start := time.Now()
+		err := newProducer(t, holding(plannedJob(unit)), slow).Produce(t.Context(), changeOf(unit), 0, &f)
 
 		if took := time.Since(start); !errors.Is(err, gate.ErrFactsNoAnswer) || took != time.Minute {
 			t.Errorf("Produce() = %v after %v, want ErrFactsNoAnswer after one minute", err, took)
