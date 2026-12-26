@@ -62,6 +62,16 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 	return out
 }
 
+// jobProxyAllowEntry covers the route that reads the records of the job proxy.
+func jobProxyAllowEntry() AllowEntry {
+	return AllowEntry{
+		Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records",
+		CoveringTest: "TestJobProxyRecords",
+		Reason: "Console and client route: no CLI calls it. The steps of TestJobProxyRecords call it " +
+			"through the API after a phase with a proxy session.",
+	}
+}
+
 // jobAllowEntries covers the routes that start, list and read a job, record the
 // approvals of a job, and read its log. No CLI calls
 // them: the console and the clients of the API do. The harness steps of
@@ -97,12 +107,7 @@ func jobAllowEntries() []AllowEntry {
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}",
 			CoveringTest: test, Reason: why,
 		},
-		{
-			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records",
-			CoveringTest: "TestJobProxyRecords",
-			Reason: "Console and client route: no CLI calls it. The steps of TestJobProxyRecords call it " +
-				"through the API after a phase with a proxy session.",
-		},
+		jobProxyAllowEntry(),
 		{
 			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}",
 			CoveringTest: test, Reason: why,
