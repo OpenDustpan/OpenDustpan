@@ -50,6 +50,8 @@ jobs:
           - { package: ./internal/source, target: FuzzLFSEndpoint }
           - { package: ./internal/source, target: FuzzParsePointer }
           - { package: ./internal/source, target: FuzzLargeFileKey }
+          - { package: ./internal/source/fileset, target: FuzzConvert }
+          - { package: ./internal/source/fileset, target: FuzzRead }
           - { package: ./pkg/runner, target: FuzzGitCredentialsValidate }
           - { package: ./pkg/launcher, target: FuzzGitConfig }
     steps:
@@ -75,7 +77,7 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/fuzz"
           printf '%s\n' "$FUZZ_PACKAGE" > "$RUNNER_TEMP/fuzz/package"
-          go test -run='^$' -fuzz="^${FUZZ_TARGET}\$" -fuzztime="$FUZZ_TIME" "$FUZZ_PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz/log.txt"
+          go test -run='^$' -fuzz="^${FUZZ_TARGET}\$" -fuzztime="$FUZZ_TIME" -fuzzminimizetime=20x "$FUZZ_PACKAGE" 2>&1 | tee "$RUNNER_TEMP/fuzz/log.txt"
       # go test writes the failing input to testdata/fuzz/<target>/ of the
       # package. The artifact holds it, the package and the log.
       - name: Collect the failing input
