@@ -148,8 +148,69 @@ func TestADeliveryIsAChange(t *testing.T) {
 
 	j.Delivery = new(DeliveryResult)
 
+	if ev, _ := j.afterRelease(EventRelease, ""); ev != EventDelivered {
+		t.Fatalf("event with a delivery = %s, want %s", ev, EventDelivered)
+	}
+
+	// The delivery of another phase does not end this one as delivered.
+	j.Phases[0].Kind = PhaseApply
+
 	if ev, why := j.afterRelease(EventRelease, ""); ev != EventPhaseFailed || why == "" {
-		t.Fatalf("event with a delivery = %s, %q; want %s with a reason", ev, why, EventPhaseFailed)
+		t.Fatalf("event in another phase = %s, %q; want %s with a reason", ev, why, EventPhaseFailed)
+	}
+
+	j.State, j.Phases[0].Kind = StateRunning, PhaseDeliver
+
+	if ev, _ := j.failedPhase("stopped"); ev != EventPhaseFailed {
+		t.Fatalf("failed phase with no cancel = %s, want %s", ev, EventPhaseFailed)
+	}
+}
+
+// TestDeliveryUnknown checks that the reason names what to search for, and that it never
+// says that the commit or the review request exists.
+func TestDeliveryUnknown(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		delivery  Delivery
+		intent    bool
+		delivered bool
+		step      string
+		want      string
+	}{
+		{"direct push", DeliveryDirectPush, true, false, WriteBackStepCommit, `"Dustpan-Job: job-1"`},
+		{"direct push that did not begin", DeliveryDirectPush, false, false, "", ""},
+		{"direct push with a delivery", DeliveryDirectPush, true, true, WriteBackStepCommit, ""},
+		{"open of a review request", DeliveryReviewRequest, true, false, WriteBackStepReview, `"dustpan/job-1"`},
+		{"commit of a review request", DeliveryReviewRequest, true, false, WriteBackStepCommit, ""},
+		{"review request with a delivery", DeliveryReviewRequest, true, true, WriteBackStepReview, ""},
+		{"review request with no intent", DeliveryReviewRequest, false, false, WriteBackStepReview, ""},
+		{"no delivery", "", true, false, WriteBackStepReview, ""},
+	} {
+		var (
+			j  Job
+			ph Phase
+			r  StepRecord
+		)
+
+		r.Name = tc.step
+		ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+		j.ID, j.State, j.Phases, j.Spec.Delivery = "job-1", StateCanceling, []Phase{ph}, tc.delivery
+
+		if tc.intent {
+			j.Intent = &DeliveryIntent{Branch: "dustpan/job-1", Changes: "sha256:c0ffee"}
+		}
+
+		if tc.delivered {
+			j.Delivery = new(DeliveryResult)
+		}
+
+		got := j.deliveryUnknown()
+		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) ||
+			got != "" && !strings.Contains(got, "It is not known") {
+			t.Errorf("%s: deliveryUnknown() = %q, want a text with %q", tc.name, got, tc.want)
+		}
 	}
 }
 

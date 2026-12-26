@@ -207,7 +207,8 @@ func TestAfterOperationEndedDuringAPush(t *testing.T) {
 		j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
 
 		ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
-		if err != nil || ev != job.EventPhaseFailed || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
+		if err != nil || ev != job.EventPhaseFailed || !strings.Contains(reason, "It is not known") ||
+			!strings.Contains(reason, `"Dustpan-Job: job-1"`) {
 			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
 		}
 	}

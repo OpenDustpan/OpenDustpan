@@ -151,30 +151,49 @@ func testDamagedCancelKeepsOperation(t *testing.T, h Harness) {
 
 // testDeliveredFinishCancel checks a deliver phase that finishes during a
 // cancel. The commit cannot be undone, so the job waits for the state version,
-// and its operation ends canceled.
+// and its operation ends canceled. The end of the phase does not change that: the executor
+// can also report a failure, give back its claim or lose it after the delivery.
 func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushLost} {
+		checkDeliveredCancel(t, h, end)
+	}
+}
+
+// checkDeliveredCancel checks a job that recorded its delivery during a cancel and whose
+// phase then ends with end.
+func checkDeliveredCancel(t *testing.T, h RecorderHarness, end pushEnd) {
 	t.Helper()
 
 	f := setUp(t, h.Harness)
 	a := openDeliver(t, h, f)
 
-	cancelWithReason(t, h.Harness, f, a.Claim.Job)
+	// A cancel refuses a new lease, so the claim that expires gets its short lease before it.
+	if end != pushLost {
+		cancelWithReason(t, h.Harness, f, a.Claim.Job)
+	}
 
 	if err := h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryDirectPush)); err != nil {
-		t.Fatalf("Delivered during a cancel = %v", err)
+		t.Fatalf("%s: Delivered = %v", end, err)
 	}
 
-	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
-		t.Fatalf("Finish of a deliver phase during a cancel = %v", err)
+	if end == pushLost {
+		shorten(t, h.Harness, a)
+		cancelWithReason(t, h.Harness, f, a.Claim.Job)
 	}
+
+	endPush(t, h, a, end)
 
 	// The commit is in git, so the job does not say that somebody canceled it.
-	if got := jobOf(t, h.Harness, a.Claim.Job); got.State != job.StateAwaitingState || got.Reason != "" {
-		t.Fatalf("job after a delivery during a cancel = %s, %q; want awaiting-state with no reason", got.State,
-			got.Reason)
+	got := jobOf(t, h.Harness, a.Claim.Job)
+	if got.State != job.StateAwaitingState || got.Reason != "" || got.Delivery == nil ||
+		got.Delivery.Commit != commitDef {
+		t.Fatalf("%s: job after a delivery during a cancel = %s, %q, %+v; want awaiting-state with the commit "+
+			"and no reason", end, got.State, got.Reason, got.Delivery)
 	}
 
 	if op := opState(t, h.Harness, a.Claim); op.State != durable.StateCanceled {
-		t.Fatalf("operation of the deliver phase = %s, want canceled", op.State)
+		t.Fatalf("%s: operation of the deliver phase = %s, want canceled", end, op.State)
 	}
 }

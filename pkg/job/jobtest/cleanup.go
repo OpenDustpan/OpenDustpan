@@ -197,10 +197,11 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 
 	for _, tc := range []canceledPush{
-		{"push-given-back", job.DeliveryDirectPush, true, false, true},
-		{"push-lost", job.DeliveryDirectPush, true, true, true},
-		{"push-not-begun", job.DeliveryDirectPush, false, false, false},
-		{"review-request", job.DeliveryReviewRequest, true, false, false},
+		{"push-given-back", job.DeliveryDirectPush, true, pushGivenBack, true},
+		{"push-lost", job.DeliveryDirectPush, true, pushLost, true},
+		{"push-failed", job.DeliveryDirectPush, true, pushFailed, true},
+		{"push-not-begun", job.DeliveryDirectPush, false, pushGivenBack, false},
+		{"review-request", job.DeliveryReviewRequest, true, pushGivenBack, false},
 	} {
 		j := tc.cancel(t, h, f)
 
@@ -219,13 +220,50 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 }
 
 // canceledPush is one job of testCanceledPush. begin tells whether its commit
-// began, and lost whether the claim expired and was not given back.
+// began, and end how the executor ended the phase.
 type canceledPush struct {
 	name     string
 	delivery job.Delivery
 	begin    bool
-	lost     bool
+	end      pushEnd
 	want     bool
+}
+
+// pushEnd is how the executor of a canceledPush ends its phase.
+type pushEnd string
+
+const (
+	pushGivenBack pushEnd = "given back"
+	pushLost      pushEnd = "lost"
+	pushFailed    pushEnd = "failed"
+	pushDone      pushEnd = "succeeded"
+)
+
+// endPush ends the deliver phase of a, whose job is canceling, with end. The claim of a
+// lost push must be short already.
+func endPush(t *testing.T, h RecorderHarness, a *job.Assignment, end pushEnd) {
+	t.Helper()
+
+	var err error
+
+	switch end {
+	case pushLost:
+		expired(t, a.Claim)
+
+		// One claim ends the canceled phase. A poll until a deadline can return
+		// the error of the deadline.
+		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of a lost push after the cancel")
+	case pushGivenBack:
+		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack)
+	case pushFailed:
+		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "stopped"})
+	case pushDone:
+		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	}
+
+	if err != nil {
+		t.Fatalf("end of a push that is %s = %v", end, err)
+	}
 }
 
 // cancel runs the job until its cancel ended the phase, and returns it.
@@ -246,21 +284,13 @@ func (tc *canceledPush) cancel(t *testing.T, h RecorderHarness, f fixture) job.J
 		}
 	}
 
-	if tc.lost {
+	if tc.end == pushLost {
 		shorten(t, h.Harness, a)
 	}
 
 	cancelJob(t, h.Harness, f, a.Claim.Job)
 
-	if tc.lost {
-		expired(t, a.Claim)
-
-		// One claim ends the canceled phase. A poll until a deadline can return
-		// the error of the deadline.
-		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of "+tc.name+" after the cancel")
-	} else if err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
-		t.Fatalf("%s: Release = %v", tc.name, err)
-	}
+	endPush(t, h, a, tc.end)
 
 	return jobOf(t, h.Harness, a.Claim.Job)
 }

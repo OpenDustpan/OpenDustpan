@@ -173,10 +173,15 @@ func (j *Job) ownBranchStep(name string) bool {
 // with no takeover, from the result ev and why of AfterLostClaim. A canceling job takes a
 // stricter rule: its state canceled says that nothing changed, so a direct push that began and a
 // step that the job does not have fail the phase too. A running job waits for the next
-// claim, which looks for the commit.
+// claim, which looks for the commit. A recorded delivery is what happened, so the job then
+// waits for the state version.
 func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 	if ev == EventPhaseFailed || j.State != StateCanceling {
 		return ev, why
+	}
+
+	if j.deliveredNow() {
+		return EventDelivered, ""
 	}
 
 	name, ok := j.recordedChange()
@@ -184,12 +189,33 @@ func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 		return ev, why
 	}
 
-	if j.pushUnknown() {
-		return EventPhaseFailed, reasonPushUnknown(j.ID)
+	if unknown := j.deliveryUnknown(); unknown != "" {
+		return EventPhaseFailed, unknown
 	}
 
 	return EventPhaseFailed, fmt.Sprintf("the executor stopped after it began step %q, which can have made a "+
 		"change: read the state of the unit and its repository before you start a new job", name)
+}
+
+// failedPhase returns the event and the reason of a phase of j that its executor reports
+// as failed with message. A stopped tool reports a failure too. So a cancel before any
+// change is what happened, and the job ends canceled. A recorded delivery is what happened
+// too. The durable operation keeps the message.
+func (j *Job) failedPhase(message string) (Event, string) {
+	switch {
+	case j.State != StateCanceling:
+		return EventPhaseFailed, message
+	case j.deliveredNow():
+		return EventDelivered, ""
+	case !j.ChangeBegan():
+		return EventRelease, message
+	}
+
+	if unknown := j.deliveryUnknown(); unknown != "" {
+		return EventPhaseFailed, unknown
+	}
+
+	return EventPhaseFailed, message
 }
 
 // stepNamed returns the step called name, and false when steps has none.
@@ -214,7 +240,8 @@ const ReasonRestored = "restored"
 //   - Dispatched: EventPhaseFailed. No executor saw the phase.
 //   - Running: EventPhaseFailed, because its operation cannot run again.
 //   - Canceling: EventPhaseFailed when AfterLostClaim or Job.afterRelease finds a change
-//     that began under any claim. Else EventRelease, which ends the job canceled.
+//     that began under any claim. EventDelivered when the phase recorded its delivery.
+//     Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
 // began. It returns ErrTransition for a job in another state.
@@ -243,6 +270,8 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	switch {
 	case ev == EventPhaseFailed:
 		return ev, why, nil
+	case ev == EventDelivered:
+		return ev, "the job recorded its delivery before the cancel ended the phase", nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:

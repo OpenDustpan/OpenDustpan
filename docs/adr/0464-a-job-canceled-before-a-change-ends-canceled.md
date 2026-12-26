@@ -32,9 +32,11 @@ as canceled".
 
 ## Decision
 
-1. **The end of a canceled job (owner, 2026-12-22).** A job that a person cancels
-   before it changes anything ends `canceled`. When a change began, the job still
-   ends `failed`.
+1. **The end of a canceled job.** A job that a person cancels before it changes
+   anything ends `canceled` (owner, 2026-12-22). The question was: "Should a job you
+   cancel before it changes anything end as "canceled" instead of "failed"?" The
+   answer: "Yes, show as canceled". When a change began, the job still ends `failed`,
+   as ADR 100 decision 7 says.
 2. **The server decides.** It uses its own record of the cancel and its own
    records of the steps. It never uses what the executor says about a change. So
    an older launcher gets the right end too.
@@ -42,25 +44,32 @@ as canceled".
    change began:
    - A step that changes resources began, in this phase or an earlier one.
    - The record names a step that the job does not have.
-   - A direct push began, or the job has a record of a delivery. Its commit can be
-     on the branch of a person. The reason names the trailer to search for. The
-     commit of a review request does not count when the executor gives back its
-     claim or loses it: it is only on the branch of the job. The server then
-     cleans up that branch, and the job shows if the branch stays. When the open of
-     the review request began, it counts, because a person can merge it at once.
+   - A direct push began and the job has no record of its delivery. The commit can
+     be on the branch of a person. The reason says that this is not known, and names
+     the trailer to search for.
+   - The open of a review request began and the job has no record of its delivery. A
+     person can merge the request at once. The reason says that it is not known if
+     the request exists or is merged, and names its branch.
    - The executor reports the failure of a deliver phase, or of another phase that
      can change resources, with no record of a step.
 
    The rules also apply to a last phase that succeeds. With no change, the job
    ends `canceled`. With a change, it ends `succeeded`, as before.
 
-   The first three rules also apply when the executor gives back its claim or loses
-   it.
+   The first four rules also apply when the executor gives back its claim or loses
+   it. The commit of a review request does not count then: it is only on the branch
+   of the job. The server cleans up that branch, and the job shows if the branch
+   stays.
+
+   A record of a delivery tells what happened. When the deliver phase recorded its
+   delivery, the job goes to `awaiting-state` and names the commit, however the
+   phase ends. It ends `succeeded` when the state version arrives.
 4. **The reason names the person.** The reason of the job says who canceled it, the
    time and the reason that the person gave. A second cancel does not replace it.
    The durable operation keeps the message of the executor.
 
-Decisions 2 to 4 are the rules that carry out decision 1.
+Decisions 2 to 4 are the rules that carry out decision 1. The lead session made
+them. They are not words of the owner.
 
 ## Consequences
 
@@ -69,8 +78,10 @@ Decisions 2 to 4 are the rules that carry out decision 1.
 - A tool can fail by itself in the time between the cancel and the stop. When no
   change began, the job reads `canceled`. The message of the tool is in the job
   log and in the durable operation.
-- A deliver phase that fails during a cancel still ends the job `failed`. Its
-  commit can be in git although the phase failed, and no step says so.
+- A deliver phase that fails during a cancel with no record of a delivery ends the
+  job `failed`. Its commit can be in git although the phase failed.
+- A direct push that surely did not reach the branch also ends `failed`, because the
+  server has no record that says so. A lookup of the trailer could tell.
 - An apply job that a person cancels before the first step of its apply phase can
   read `failed`, because decision 3 cannot tell "no step began" from "no record".
   It reads `failed` only when the executor reports the phase as failed. When the
