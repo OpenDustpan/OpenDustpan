@@ -95,3 +95,120 @@ func TestJobDeclareAuditsTheRefusalOfTheService(t *testing.T) {
 
 	checkDenied(t, entries, identity.ActionUnitWrite)
 }
+
+// refuseForceUnlock makes w refuse each force-unlock, because the job may not write
+// state. job gets the job that the context names.
+func refuseForceUnlock(w lockedByWorkspaces, job *string) {
+	w.onForce = func(ctx context.Context) error {
+		*job = workspace.JobFrom(ctx)
+
+		return fmt.Errorf("force-unlock: %w", workspace.ErrJobWrite)
+	}
+}
+
+// TestJobForceUnlockAuditsTheRefusalOfTheService makes the workspace service
+// refuse the force-unlock of a job while the authorizer and the guard allow it.
+// The call names the job to the service, answers 403 and writes one denied
+// unit:write-forced entry.
+func TestJobForceUnlockAuditsTheRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	var job string
+
+	held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: "job-b"}
+	entries := newTestAudit()
+	refuseForceUnlock(held, &job)
+
+	h := newTwoTokenHandlerWithAudit(t, held, newFakeGuard(nil), entries)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		"/api/v2/workspaces/ws-test123/actions/force-unlock", http.NoBody)
+	req.Header.Set("Authorization", "Bearer token-job-a")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden || job != "job-a" {
+		t.Fatalf("force-unlock answers %d for the job %q, want 403 for job-a: %s", rec.Code, job, rec.Body)
+	}
+
+	checkDenied(t, entries, identity.ActionUnitWriteForced)
+}
+
+// jobSeen is a workspace port that records the job that the context of a declare,
+// an unlock or a force-unlock names, and refuses the call.
+type jobSeen struct {
+	lockedByWorkspaces
+
+	job *string
+}
+
+func (s jobSeen) BeginStateInCollection(
+	ctx context.Context, _ workspace.ID, _ string, _ workspace.NewState, _ workspace.Authority,
+) (workspace.PendingState, error) {
+	*s.job = workspace.JobFrom(ctx)
+
+	var none workspace.PendingState
+
+	return none, fmt.Errorf("new state: %w", workspace.ErrJobWrite)
+}
+
+func (s jobSeen) Unlock(ctx context.Context, _ workspace.ID, _ string) (workspace.Workspace, error) {
+	*s.job = workspace.JobFrom(ctx)
+
+	var none workspace.Workspace
+
+	return none, fmt.Errorf("unlock: %w", workspace.ErrJobWrite)
+}
+
+// TestServiceSeesEachJobMark declares state, unlocks and force-unlocks as a
+// principal with only one mark of a job token, while the authorizer and the guard
+// allow it. The service gets a job that no job has, so it does not take the caller
+// for a person. A restore takes its context from the same function as a declare.
+func TestServiceSeesEachJobMark(t *testing.T) {
+	t.Parallel()
+
+	const actions = "/api/v2/workspaces/ws-test123/actions/"
+
+	for _, caller := range []string{"token-only-job-id", "token-only-job-credential"} {
+		for name, newRequest := range map[string]func(t *testing.T) *http.Request{
+			"declare": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+			},
+			"unlock": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"unlock", http.NoBody)
+			},
+			"force-unlock": func(t *testing.T) *http.Request {
+				t.Helper()
+
+				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"force-unlock", http.NoBody)
+			},
+		} {
+			t.Run(caller+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				var job string
+
+				held := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "", jobID: ""}
+				refuseForceUnlock(held, &job)
+
+				port := jobSeen{lockedByWorkspaces: held, job: &job}
+				h := newTwoTokenHandlerWithAudit(t, port, newFakeGuard(nil), newTestAudit())
+
+				req := newRequest(t)
+				req.Header.Set("Authorization", "Bearer "+caller)
+
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+
+				if rec.Code != http.StatusForbidden || job != "invalid-job-token" {
+					t.Fatalf("answer = %d for the job %q, want 403 for the invalid mark: %s", rec.Code, job, rec.Body)
+				}
+			})
+		}
+	}
+}
