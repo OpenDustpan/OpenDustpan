@@ -684,6 +684,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  integer NOT NULL DEFAULT 0
 );
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BYTEA NOT NULL CHECK (length(ciphertext) > 0)
+);
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -1317,6 +1322,15 @@ CREATE TABLE placement_rules (
     CONSTRAINT placement_rules_position_check CHECK (("position" >= 1))
 );
 
+CREATE TABLE plan_upload_attempts (
+    attempt_id   TEXT NOT NULL PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    display_key  TEXT NOT NULL UNIQUE,
+    apply_key    TEXT NOT NULL UNIQUE,
+    created_at_ms BIGINT NOT NULL CHECK (created_at_ms > 0)
+);
+
 CREATE TABLE principal_groups (
     id text NOT NULL,
     name text NOT NULL,
@@ -1399,6 +1413,18 @@ CREATE TABLE profile_retractions (
     retracted_by text NOT NULL,
     retracted_at_ms bigint NOT NULL,
     CONSTRAINT profile_retractions_check CHECK (((replacement <> number) AND (reason <> ''::text) AND (retracted_by <> ''::text)))
+);
+
+CREATE TABLE profile_revision_units (
+    namespace_id text NOT NULL,
+    profile_id text NOT NULL,
+    number bigint NOT NULL,
+    block text NOT NULL,
+    unit_key text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    unit_name text NOT NULL,
+    CONSTRAINT profile_revision_units_check CHECK (((block <> ''::text) AND (unit_key <> ''::text) AND (tool <> ''::text) AND (unit_id <> ''::text) AND (unit_name <> ''::text)))
 );
 
 CREATE TABLE profile_revisions (
@@ -1548,6 +1574,15 @@ CREATE TABLE redaction_targets (
     CONSTRAINT redaction_targets_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT redaction_targets_last_try_at_ms_check CHECK ((last_try_at_ms >= 0)),
     CONSTRAINT redaction_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
+);
+
+CREATE TABLE registry_blob_holds (
+    namespace_id text NOT NULL,
+    sha256 text NOT NULL,
+    holder text NOT NULL,
+    purpose text NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT registry_blob_holds_purpose_check CHECK ((purpose = ANY (ARRAY['publish'::text, 'delete'::text])))
 );
 
 CREATE TABLE registry_keys (
@@ -1810,7 +1845,6 @@ CREATE TABLE sign_in_providers (
     authorization_url text DEFAULT ''::text NOT NULL,
     token_url text DEFAULT ''::text NOT NULL,
     userinfo_url text DEFAULT ''::text NOT NULL,
-    subject_claim text DEFAULT ''::text NOT NULL,
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,
@@ -1930,6 +1964,7 @@ CREATE TABLE triggers (
     source_namespace text NOT NULL,
     source_tool text NOT NULL,
     source_unit_id text NOT NULL,
+    paths text NOT NULL,
     enabled bigint NOT NULL,
     last_saver_subject text NOT NULL,
     last_saver_id text NOT NULL,
@@ -2592,6 +2627,9 @@ ALTER TABLE ONLY profile_references
 ALTER TABLE ONLY profile_retractions
     ADD CONSTRAINT profile_retractions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
+ALTER TABLE ONLY profile_revision_units
+    ADD CONSTRAINT profile_revision_units_pkey PRIMARY KEY (namespace_id, profile_id, number, block, unit_key);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_pkey PRIMARY KEY (namespace_id, profile_id, number);
 
@@ -2615,6 +2653,9 @@ ALTER TABLE ONLY quota_reservation_keys
 
 ALTER TABLE ONLY quota_reservations
     ADD CONSTRAINT quota_reservations_pkey PRIMARY KEY (namespace_id, id);
+
+ALTER TABLE ONLY registry_blob_holds
+    ADD CONSTRAINT registry_blob_holds_pkey PRIMARY KEY (namespace_id, sha256, holder);
 
 ALTER TABLE ONLY registry_keys
     ADD CONSTRAINT registry_keys_pkey PRIMARY KEY (namespace_id, fingerprint);
@@ -3250,6 +3291,9 @@ ALTER TABLE ONLY profile_retractions
 ALTER TABLE ONLY profile_retractions
     ADD CONSTRAINT profile_retractions_namespace_id_profile_id_replacement_fkey FOREIGN KEY (namespace_id, profile_id, replacement) REFERENCES profile_revisions(namespace_id, profile_id, number);
 
+ALTER TABLE ONLY profile_revision_units
+    ADD CONSTRAINT profile_revision_units_namespace_id_profile_id_number_fkey FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions(namespace_id, profile_id, number);
+
 ALTER TABLE ONLY profile_revisions
     ADD CONSTRAINT profile_revisions_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
 
@@ -3276,6 +3320,9 @@ ALTER TABLE ONLY redaction_targets
 
 ALTER TABLE ONLY redactions
     ADD CONSTRAINT redactions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY registry_blob_holds
+    ADD CONSTRAINT registry_blob_holds_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY registry_keys
     ADD CONSTRAINT registry_keys_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
