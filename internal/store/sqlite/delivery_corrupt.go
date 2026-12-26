@@ -54,6 +54,8 @@ func refuseCorruptDelivery(
 // statement skips such a row. An aged row would then stay the oldest one and
 // stop the other deliveries of its namespace. So call this before
 // ClaimDelivery, in the same transaction and under the namespace audit lock.
+// The caller must roll back on each error, because the row can then be ended
+// with no audit entry.
 func refuseBadHistory(
 	ctx context.Context,
 	q *db.Queries,

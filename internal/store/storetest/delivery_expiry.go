@@ -216,6 +216,7 @@ func (f DeliveryTerminal) CheckBadHistory(t *testing.T) {
 		f.insert(good)
 		f.want(t, bad)
 		before := f.Count("SELECT count(*) FROM audit_entries")
+		f.rollback(t, fence, bad, before)
 		if err := f.End(fence, fence, nil, DueNow); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
