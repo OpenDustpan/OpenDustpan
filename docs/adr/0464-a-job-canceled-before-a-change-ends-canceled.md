@@ -44,8 +44,10 @@ as canceled".
    - The record names a step that the job does not have.
    - A direct push began, or the job has a record of a delivery. Its commit can be
      on the branch of a person. The reason names the trailer to search for. The
-     steps of a review request do not count when the executor gives back its claim
-     or loses it: they write only the branch of the job, and the server removes it.
+     commit of a review request does not count when the executor gives back its
+     claim or loses it: it is only on the branch of the job. The server starts the
+     cleanup of that branch, and the job shows if the branch stays. When the open of
+     the review request began, a person can have merged it, so it counts.
    - The executor reports the failure of a deliver phase, or of another phase that
      can change resources, with no record of a step.
 

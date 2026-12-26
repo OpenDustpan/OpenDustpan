@@ -189,8 +189,8 @@ func testBeginCommitRefused(t *testing.T, h RecorderHarness) {
 
 // testCanceledPush cancels write-back jobs whose deliver phase ends with no
 // record of a delivery. Only a direct push that began ends failed, and has the
-// reason with the trailer. The branch of a review request is a branch of the
-// job, which the server removes, so that job ends canceled.
+// reason with the trailer. The commit of a review request is only on the
+// branch of the job, and the server starts its cleanup, so that job ends canceled.
 func testCanceledPush(t *testing.T, h RecorderHarness) {
 	t.Helper()
 

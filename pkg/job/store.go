@@ -66,7 +66,8 @@ const (
 	// it ends the operation canceled, as EndRelease does. So for the last
 	// phase of a job during a cancel, the event (EventLastPhaseDone) ends the
 	// job succeeded, because the change happened, and the durable record of
-	// the operation says canceled.
+	// the operation says canceled. With no change the event is EventPhaseDone, and
+	// the job ends canceled too.
 	EndComplete EndKind = "complete"
 	// EndFail ends the attempt with OperationEnd.Failure, as
 	// durable.Store.Fail does.
