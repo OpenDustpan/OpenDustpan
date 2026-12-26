@@ -1152,6 +1152,7 @@ const pkg/job.MaxSubstitutions untyped int = 100
 const pkg/job.MaxSweptKeys untyped int = 1000
 const pkg/job.MaxTriggerIDBytes untyped int = 64
 const pkg/job.MaxTriggerSaverBytes untyped int = 255
+const pkg/job.MaxUnmatchedPositions untyped int = 10
 const pkg/job.OperationApply pkg/job.Operation = "apply"
 const pkg/job.OperationDestroy pkg/job.Operation = "destroy"
 const pkg/job.OperationPlan pkg/job.Operation = "plan"
@@ -2976,6 +2977,8 @@ func (*pkg/job.Spec).WithRequiredLabels(labels map[string]string) (pkg/job.Spec,
 func (*pkg/job.StartRefusalError).Error() string
 func (*pkg/job.StartRefusalError).Unwrap() error
 func (*pkg/job.TriggerRef).Validate() error
+func (*pkg/job.UnmatchedError).Error() string
+func (*pkg/job.UnmatchedError).Unwrap() error
 func (*pkg/jobtoken.Service).Authenticate(ctx context.Context, secret string) (pkg/identity.Principal, pkg/identity.Object, error)
 func (*pkg/jobtoken.Service).AuthenticateToken(ctx context.Context, raw string) (pkg/identity.Principal, error)
 func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueRequest) (pkg/jobtoken.Secret, error)
@@ -6824,6 +6827,7 @@ type pkg/job.TriggerRef struct{ID string; Saver string}
 type pkg/job.UnitOwner struct{PrincipalID string; GroupName string}
 type pkg/job.UnitOwnerReader interface{UnitOwners(ctx context.Context, unit pkg/identity.Object, scope pkg/gate.Scope) ([]pkg/job.UnitOwner, error)}
 type pkg/job.UnitResolver interface{Unit(ctx context.Context, ref pkg/identity.Object) (pkg/identity.Object, error); UnitByID(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/identity.Object, error)}
+type pkg/job.UnmatchedError struct{Positions []int; Unmatched int; Sent int}
 type pkg/job.Verdict string
 type pkg/job.Verification string
 type pkg/job.WaitReason string
@@ -8589,6 +8593,7 @@ var pkg/job.ErrNoPlan error
 var pkg/job.ErrNoRequirement error
 var pkg/job.ErrNotFound error
 var pkg/job.ErrNotRequester error
+var pkg/job.ErrOtherRedaction error
 var pkg/job.ErrPlanChanged error
 var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error

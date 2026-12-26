@@ -315,6 +315,10 @@ The answer has these fields:
 | `redactedVersion` | The ID of the log version that you redacted. |
 | `matches` | The number of matches that the server replaced. |
 
+With this answer, the server replaced each text that you sent, in every place.
+The new version can still hold a text that is part of the marker `[redacted]`,
+for example when you send `red` or `[redacted]` as the match.
+
 ### Read the log
 
 Read the log of the phase, `plan`, `apply` or `deliver`. The new version
@@ -359,3 +363,17 @@ The server answers in this order:
    and redact the newer version in `log`.
 5. A server with no store for job logs answers 422 with the code
    `job.unsupported`. It writes nothing.
+6. A `match` that is not in the log answers 400 with the code
+   `job.log-match-not-found`. The error names the position of the substitution,
+   for example "substitution 2 of 2", and never its text. The log does not
+   change, also when other matches are in it. Read the log again and send only
+   text that it holds.
+7. An error 500 can leave a new version while the old version stays readable.
+   The new version shows in `log`, and the old one shows under `earlier` with
+   `redacted` as `false`. Send the same request again to finish the redaction.
+8. If you send other matches for the old version after such an error, the server
+   redacts the old version and answers 409 with the code
+   `job.log-other-redaction`. It does not replace your matches in the new version. Read the log again, choose
+   the text from what it shows now, and send a new redaction for the version in
+   `log`. For example, when the first request replaced `abc` and you want to
+   replace `abcdef`, the log shows `[redacted]def`. Send that text.
