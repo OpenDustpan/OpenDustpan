@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -29,42 +30,55 @@ func TestUploadErrorKeepsTheRefusal(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		err, want error
+		kept      bool // The cause stays in the chain for the log.
 	}{
-		"fence":              {namespace.ErrFenced, namespace.ErrFenced},
-		"namespace":          {namespace.ErrNotFound, namespace.ErrNotFound},
-		"workspace":          {workspace.ErrNotFound, workspace.ErrNotFound},
-		"invalid":            {jobstore.ErrInvalidUpload, jobstore.ErrInvalidUpload},
-		"missing":            {jobstore.ErrUploadMissing, jobstore.ErrUploadMissing},
-		"taken":              {jobstore.ErrUploadTaken, jobstore.ErrUploadTaken},
-		"maintenance":        {maintenance.ErrInMaintenance, maintenance.ErrInMaintenance},
-		"installation state": {maintenance.ErrUnavailable, maintenance.ErrUnavailable},
-		"old binary":         {minimum, minimum},
-		"canceled":           {context.Canceled, context.Canceled},
-		"deadline":           {context.DeadlineExceeded, context.DeadlineExceeded},
-		"slow database":      {storeerr.New(storeerr.Busy, errDriver), namespace.ErrUnavailable},
-		"no connection":      {storeerr.New(storeerr.ConnectionFailed, errDriver), namespace.ErrUnreachable},
-		"other":              {errDriver, jobstore.ErrUploadStore},
+		"fence":              {namespace.ErrFenced, namespace.ErrFenced, false},
+		"namespace":          {namespace.ErrNotFound, namespace.ErrNotFound, false},
+		"workspace":          {workspace.ErrNotFound, workspace.ErrNotFound, false},
+		"invalid":            {jobstore.ErrInvalidUpload, jobstore.ErrInvalidUpload, false},
+		"missing":            {jobstore.ErrUploadMissing, jobstore.ErrUploadMissing, false},
+		"taken":              {jobstore.ErrUploadTaken, jobstore.ErrUploadTaken, false},
+		"maintenance":        {maintenance.ErrInMaintenance, maintenance.ErrInMaintenance, false},
+		"installation state": {maintenance.ErrUnavailable, maintenance.ErrUnavailable, false},
+		"old binary":         {minimum, minimum, false},
+		"canceled":           {context.Canceled, context.Canceled, false},
+		"deadline":           {context.DeadlineExceeded, context.DeadlineExceeded, false},
+		"slow database":      {storeerr.New(storeerr.Busy, errDriver), namespace.ErrUnavailable, true},
+		"no connection":      {storeerr.New(storeerr.ConnectionFailed, errDriver), namespace.ErrUnreachable, true},
+		"other":              {errDriver, jobstore.ErrUploadStore, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			got := jobstore.UploadError(fmt.Errorf("driver-canary: %w", errors.Join(tc.err, errDriver)))
-			if !errors.Is(got, tc.want) || errors.Is(got, errDriver) {
+			if !errors.Is(got, tc.want) || strings.Contains(got.Error(), errDriver.Error()) {
 				t.Fatalf("UploadError = %v, want %v", got, tc.want)
 			}
 
-			if name == "no connection" && !errors.Is(got, namespace.ErrUnavailable) {
-				t.Errorf("UploadError = %v, want it to wrap ErrUnavailable", got)
-			}
-
-			if name == "slow database" && errors.Is(got, namespace.ErrUnreachable) {
-				t.Errorf("UploadError = %v, want no ErrUnreachable", got)
+			if tc.kept != errors.Is(got, errDriver) {
+				t.Errorf("UploadError keeps the cause: %t, want %t", !tc.kept, tc.kept)
 			}
 		})
 	}
 
 	if err := jobstore.UploadError(nil); err != nil {
 		t.Errorf("UploadError(nil) = %v", err)
+	}
+}
+
+// TestUploadErrorTellsSlowFromUnreachable checks that background work can wait
+// for a database that it cannot reach, and count a slow one as a failure.
+func TestUploadErrorTellsSlowFromUnreachable(t *testing.T) {
+	t.Parallel()
+
+	lost := jobstore.UploadError(storeerr.New(storeerr.ConnectionFailed, errDriver))
+	if !errors.Is(lost, namespace.ErrUnavailable) || !errors.Is(lost, namespace.ErrUnreachable) {
+		t.Errorf("lost connection = %v, want ErrUnavailable and ErrUnreachable", lost)
+	}
+
+	slow := jobstore.UploadError(storeerr.New(storeerr.Busy, errDriver))
+	if !errors.Is(slow, namespace.ErrUnavailable) || errors.Is(slow, namespace.ErrUnreachable) {
+		t.Errorf("slow database = %v, want ErrUnavailable only", slow)
 	}
 }
 

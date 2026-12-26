@@ -3,10 +3,10 @@ package jobstore
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
 
 	"opendustpan.org/opendustpan/internal/store/schema"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -24,9 +24,6 @@ var (
 	// ErrUploadStore reports a statement that failed for another reason than a
 	// database that does not answer. It hides the text of the driver.
 	ErrUploadStore = errors.New("cannot use the plan upload attempt store")
-
-	// errUploadUnreachable wraps ErrUnavailable too, as the error of the store does.
-	errUploadUnreachable = fmt.Errorf("%w: %w", namespace.ErrUnavailable, namespace.ErrUnreachable)
 
 	uploadID = regexp.MustCompile("^upload-[a-z2-7]{20}$")
 )
@@ -61,11 +58,20 @@ func (a UploadAttempt) Valid() bool {
 		a.ApplyKey.String() == prefix+string(job.OutputPlanApply)
 }
 
-// UploadError returns an error that holds no driver text. It keeps each refusal
-// that a caller must tell apart: the fence, the scope, maintenance mode, a
-// binary below the minimum version, a canceled request and a database that does
-// not answer. Each other error becomes ErrUploadStore, so that a fault of the
-// store does not look like a database that is down.
+// faultError is a statement that failed for a reason that no caller can act
+// on. Its text is fixed. It keeps the error of the driver for the log, as
+// storeerr.Error does.
+type faultError struct{ cause error }
+
+func (e *faultError) Error() string { return ErrUploadStore.Error() }
+
+func (e *faultError) Unwrap() []error { return []error{ErrUploadStore, e.cause} }
+
+// UploadError returns an error whose text holds no driver text. It keeps each
+// refusal that a caller must tell apart: the fence, the scope, maintenance mode,
+// a binary below the minimum version, a canceled request and a database that
+// does not answer. Each other error becomes ErrUploadStore, so that a fault of
+// the store does not look like a database that is down.
 func UploadError(err error) error {
 	if err == nil {
 		return nil
@@ -85,17 +91,16 @@ func UploadError(err error) error {
 		return minimum
 	}
 
-	// ErrUnreachable comes before ErrUnavailable, because background work waits
-	// for a database that it cannot reach and counts each other failure.
-	if errors.Is(err, namespace.ErrUnreachable) {
-		return errUploadUnreachable
+	// The text of this error is the class of the failure, never driver text.
+	if unavailable, ok := errors.AsType[*storeerr.Error](err); ok {
+		return unavailable
 	}
 
-	for _, known := range []error{namespace.ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
+	for _, known := range []error{context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, known) {
 			return known
 		}
 	}
 
-	return ErrUploadStore
+	return &faultError{cause: err}
 }
