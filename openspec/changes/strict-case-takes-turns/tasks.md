@@ -20,7 +20,7 @@
 ## 3. The upload and the history
 
 - [x] 3.1 Commit the state of a strict claim in the NEW file `pkg/workspace/claim_strict_upload.go` (NEW tests `TestStrictUploadHostile` and `TestStrictUploadRefusesAnotherCurrent`). Check: the tests send an ended claim, an older base, another lineage, a wrong serial and a managed change outside the claim. Removal test: the same tests. Denial entry: `TestDirectWriteDuringStrictClaim` reads the audit entry of a refusal by the merge.
-- [x] 3.2 Refuse another write with 423 while a strict claim is live, with the holder and the case, in the service and in the finalize of each store. Check: NEW test `TestDirectWriteDuringStrictClaim` in `internal/api/tfe`, and the claim finalize suite on both stores. Removal test and denial entry: the same test.
+- [x] 3.2 Refuse another write with 423 while a strict claim is live, with the holder and the case (an upload gets a fixed text that names neither), in the service and in the finalize of each store. Check: NEW test `TestDirectWriteDuringStrictClaim` in `internal/api/tfe`, and the claim finalize suite on both stores. Removal test and denial entry: the same test.
 - [x] 3.3 Name the case in the history. Check: NEW test `TestStrictHistoryNamesCase` in `internal/api/tfe`.
 
 ## 4. Definition of done
