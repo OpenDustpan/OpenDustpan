@@ -88,6 +88,20 @@ func (w *storedExpiry) entries(t *testing.T) []audit.Entry {
 	return slices.DeleteFunc(page.Entries, func(e audit.Entry) bool { return e.Subject != historyExpirySubject })
 }
 
+// wantUnreadable checks that nobody can open the log.
+func (w *storedExpiry) wantUnreadable(t *testing.T) {
+	t.Helper()
+
+	reads, ok, err := newJobArtifactStore(w.env.svc, w.env.cfg)
+	if err != nil || !ok || reads == nil {
+		t.Fatalf("artifact store = %v, %v", ok, err)
+	}
+
+	if content, openErr := reads.OpenLog(t.Context(), w.env.ns.Name, artifactRouteLog); openErr == nil {
+		t.Fatalf("OpenLog after the sweep gave content, want an error (close: %v)", content.Close())
+	}
+}
+
 // sweep runs the sweep once and checks its result.
 func (w *storedExpiry) sweep(t *testing.T, want historyExpiryResult) {
 	t.Helper()
@@ -124,15 +138,7 @@ func TestHistoryExpirySweepRedactsAnExpiredLog(t *testing.T) {
 		t.Fatalf("audit entries = %+v, want one redaction of the log at the end of its period", entries)
 	}
 
-	reads, ok, err := newJobArtifactStore(w.env.svc, w.env.cfg)
-	if err != nil || !ok {
-		t.Fatalf("artifact store = %v, %v", ok, err)
-	}
-
-	if content, openErr := reads.OpenLog(t.Context(), w.env.ns.Name, artifactRouteLog); openErr == nil {
-		t.Fatalf("OpenLog after the sweep gave content, want an error (close: %v)", content.Close())
-	}
-
+	w.wantUnreadable(t)
 	w.sweep(t, historyExpiryResult{Plans: 0, Logs: 0, Skipped: 0, Failed: 0})
 
 	if got := len(w.entries(t)); got != 1 {
