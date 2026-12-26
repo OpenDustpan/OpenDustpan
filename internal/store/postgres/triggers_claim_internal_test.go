@@ -117,7 +117,7 @@ func TestTriggerWritesReadTheClockOfTheDatabase(t *testing.T) {
 		Source:    graph.Unit{Namespace: "", Tool: "", ID: ""},
 		Enabled:   true,
 		LastSaver: "user:ada",
-		RunAsID:   "", LastSaverID: "prn-user:ada",
+		RunAsID:   "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 	}
 
 	putErr := s.Triggers().Put(t.Context(), tr, fence, triggerAuditEntry())
