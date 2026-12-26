@@ -4,7 +4,7 @@ Status: accepted · 2026-10-20. Records decisions 24.1, 24.3 and 6.1 of the owne
 
 Changes:
 
-- Extends ADR 226 decision 4: `source.kind` gets the value `trigger`.
+- Extends ADR 226 decision 4: `source.kind` gets the value `trigger`. This is a consequence of the start of a job by a trigger, not a new decision.
 
 Changed by:
 
