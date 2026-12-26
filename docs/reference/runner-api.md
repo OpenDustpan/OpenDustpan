@@ -198,7 +198,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen`. With `sessionOpen`, the server renews nothing and there is no `lease` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -301,7 +301,8 @@ renewal uses the new lease and answers it, and the loop uses it from then on. A
 renewal with a lease that is not from 30 to 600 seconds stops the work of its
 claim. If the answer with a shorter lease gets lost, the loop goes on with the
 old lease until the next answer, so the work can run after the claim ends on the
-server. The launcher uses the new lease in the same way.
+server. The launcher also takes the new lease from each renewal. Its rules for the
+end of the lease are in the [launcher reference](launcher.md).
 
 When a heartbeat gets a refusal that the protocol does not have, for example an
 error page of a proxy, or an answer that is too large, the loop takes no more work. The running claims end first, and then the

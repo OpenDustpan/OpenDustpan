@@ -73,7 +73,8 @@ func (s *sessionEnv) checkLease(t *testing.T, name string, resp protocol.RenewRe
 		t.Fatalf("get the operation: %v", err)
 	}
 
-	if left := time.Until(op.Claim.ExpiresAt); left > runner.MinLease+time.Minute {
+	// The margin is far below the difference between the two leases of the test.
+	if left := time.Until(op.Claim.ExpiresAt); left > runner.MinLease+10*time.Second {
 		t.Errorf("%s: the claim ends in %v, want about %v", name, left, runner.MinLease)
 	}
 }

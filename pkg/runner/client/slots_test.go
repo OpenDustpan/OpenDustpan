@@ -851,7 +851,7 @@ func TestLoopLeavesTheWorkOfAnOpenSession(t *testing.T) {
 
 				a, err := ok(protocol.RenewResponse{
 					ExpiresAt:   testNow().Add(time.Minute),
-					Lease:       protocol.FromStd(runner.DefaultLease),
+					Lease:       0,
 					Canceled:    false,
 					SessionOpen: true,
 				}).send()
