@@ -135,7 +135,7 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
-	if err = h.openProxyLog(ctx, &sp, sess.ID, assignment.RulesDigest); err != nil {
+	if err = h.openLogForRules(ctx, &sp, sess.ID, &assignment); err != nil {
 		h.writeError(ctx, w, err)
 
 		return

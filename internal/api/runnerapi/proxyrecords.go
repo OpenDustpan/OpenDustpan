@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/proxysessionsvc"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -32,6 +34,8 @@ const (
 	recordsRefusedOrder   = "out-of-order"
 	recordsRefusedHash    = "hash-mismatch"
 	recordsRefusedLog     = "log-refused"
+	recordsRefusedLate    = "late"
+	recordsRefusedMark    = "end-mark"
 )
 
 // digestPrefix is the prefix of the digest of the proxy rules in an answer.
@@ -55,6 +59,18 @@ func invalidRecords(reason, message string) *recordsRefusalError {
 	return &recordsRefusalError{
 		reason: reason, status: http.StatusBadRequest, code: protocol.ErrorInvalid, message: message,
 	}
+}
+
+// openLogForRules opens the proxy log of a claim with a proxy rule. A claim with no proxy
+// rule starts no job proxy, so nothing would end its log.
+func (h *Handler) openLogForRules(
+	ctx context.Context, sp *sessionPhase, session string, assignment *proxysessionsvc.Assignment,
+) error {
+	if len(assignment.Rules) == 0 {
+		return nil
+	}
+
+	return h.openProxyLog(ctx, sp, session, assignment.RulesDigest)
 }
 
 // openProxyLog opens the proxy log of the proxy session in the phase of sp.
@@ -94,7 +110,7 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 		return
 	}
 
-	sp, err := h.phaseOf(r, &c.session)
+	sp, late, err := h.recordsPhase(r, c)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -110,12 +126,22 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 
 	h.noteRunner(ctx, c.session.Runner, in.ignored)
 
-	err = h.recorder.AppendProxyRecords(ctx, sp.claim, job.ProxyAppend{
-		Session: c.session.ID, Seq: in.seq, Batch: in.batch,
-		MaxChunks: protocol.MaxProxyRecordBatches, MaxBytes: protocol.MaxProxyRecordBytes,
-	})
+	if in.mark != nil {
+		err = h.recorder.MarkProxyLog(ctx, sp.claim, c.session.ID, *in.mark)
+	} else {
+		err = h.recorder.AppendProxyRecords(ctx, sp.claim, job.ProxyAppend{
+			Session: c.session.ID, Seq: in.seq, Batch: in.batch,
+			MaxChunks: protocol.MaxProxyRecordBatches, MaxBytes: protocol.MaxProxyRecordBytes,
+		})
+	}
+
 	if err != nil {
-		if refused = recordsRefusalOf(err, in.seq); refused != nil {
+		refusalOf := recordsRefusalOf
+		if late {
+			refusalOf = lateRefusalOf
+		}
+
+		if refused = refusalOf(err, in.seq); refused != nil {
 			h.refuseProxyRecords(w, r, c, &sp, refused)
 
 			return
@@ -129,21 +155,87 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// recordsInput is a batch that readProxyRecords accepted.
-type recordsInput struct {
-	batch proxyrecord.RecordBatch
+// recordsPhase returns the phase that the records of c belong to, and whether the phase
+// ended before. The phase can also end between the check of the session and this call.
+func (h *Handler) recordsPhase(r *http.Request, c *call) (sessionPhase, bool, error) {
+	late := c.late
+
+	if late == nil {
+		sp, err := h.phaseOf(r, &c.session)
+		if err == nil || !errors.Is(err, runner.ErrClaimLost) {
+			return sp, false, err
+		}
+
+		found, lateErr := h.handoffs.LateProxySession(r.Context(), c.session.ID)
+		if lateErr != nil {
+			return sessionPhase{}, false, fmt.Errorf("select late session: %w", lateErr)
+		}
+
+		late = &found
+	}
+
+	sp, err := h.latePhaseOf(r, late)
+
+	return sp, true, err
+}
+
+// latePhaseOf is phaseOf for a proxy session whose claim ended its operation. It
+// checks no claim: the store checks who writes and how long after the end, in the
+// transaction of the write.
+func (h *Handler) latePhaseOf(r *http.Request, late *runner.LateSession) (sessionPhase, error) {
+	var none sessionPhase
+
+	// A sweep has no job, so it has no records.
+	if late.Job == "" {
+		return none, runner.ErrClaimLost
+	}
+
+	sess, ctx := &late.Session, r.Context()
+
+	rn, err := h.members.Runner(ctx, sess.Runner)
+	if err != nil {
+		return none, fmt.Errorf("select runner: %w", err)
+	}
+
+	pool, err := h.pools.Pool(ctx, rn.Pool)
+	if err != nil {
+		return none, fmt.Errorf("select pool: %w", err)
+	}
+
+	fence, err := h.fenceOf(r, rn.Namespace)
+	if err != nil {
+		return none, err
+	}
+
+	// The session keeps no operation, because its claim ended.
+	var op durable.Operation
+
+	claim := durable.Claim{
+		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
+	}
+
+	return sessionPhase{
+		claim: job.PhaseClaim{Job: job.ID(late.Job), Phase: late.Phase, Claim: claim, Fence: fence},
+		op:    op, pool: pool, sweep: false,
+	}, nil
+}
+
+// proxyBatch is a request of a job proxy: a batch of records, or the end mark.
+type proxyBatch struct {
 	seq   int
+	batch proxyrecord.RecordBatch
+	mark  *job.ProxyLogMark
 	// ignored is the number of the fields of the body that the server does not know.
 	ignored int
 }
 
 // readProxyRecords checks the number and the body of a batch.
-func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusalError) {
-	var none recordsInput
+func readProxyRecords(number string, body []byte) (proxyBatch, *recordsRefusalError) {
+	var none proxyBatch
 
 	// The canonical form only: "+1" and "01" are not other names of batch 1.
 	seq, err := strconv.Atoi(number)
-	if err != nil || seq < 0 || seq >= protocol.MaxProxyRecordBatches || strconv.Itoa(seq) != number {
+	if err != nil || seq < 0 || seq > protocol.MaxProxyRecordBatches || strconv.Itoa(seq) != number {
 		return none, invalidRecords(recordsRefusedNumber,
 			fmt.Sprintf("the number of a batch of proxy records is 0 to %d", protocol.MaxProxyRecordBatches-1))
 	}
@@ -153,12 +245,22 @@ func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusal
 			fmt.Sprintf("a batch of proxy records has at most %d bytes", protocol.MaxProxyRecordsBody))
 	}
 
-	req := recordsBody{Records: nil}
+	req := recordsBody{Records: nil, Last: nil}
 	// A field that the server does not know is not in req, so no record and no log gets it.
 	ignored, err := decodeBody(body, &req)
 	if err != nil {
 		// The text of a decode error can hold a part of the body.
 		return none, invalidRecords(recordsRefusedDecode, "the batch of proxy records is not valid JSON of its form")
+	}
+
+	if req.Last != nil {
+		return readProxyMark(seq, &req, ignored)
+	}
+
+	// The end mark of a full log is the only request with this number.
+	if seq == protocol.MaxProxyRecordBatches {
+		return none, invalidRecords(recordsRefusedNumber,
+			fmt.Sprintf("the number of a batch of proxy records is 0 to %d", protocol.MaxProxyRecordBatches-1))
 	}
 
 	// Defense in depth: NewRecordBatch has the same limit. This check stays so
@@ -179,12 +281,36 @@ func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusal
 		return none, invalidRecords(recordsRefusedContent, err.Error())
 	}
 
-	return recordsInput{batch: batch, seq: seq, ignored: ignored}, nil
+	return proxyBatch{seq: seq, batch: batch, mark: nil, ignored: ignored}, nil
+}
+
+// readProxyMark checks the end mark of req, a request with the number seq.
+func readProxyMark(seq int, req *recordsBody, ignored int) (proxyBatch, *recordsRefusalError) {
+	var none proxyBatch
+
+	// An absent list can be a list under a misspelled name, so its records would be lost.
+	if req.Records == nil || len(req.Records) != 0 {
+		return none, invalidRecords(recordsRefusedMark, "an end mark needs an empty list of proxy records")
+	}
+
+	// A missing or misspelled number must not read as 0, which says that the records
+	// are complete.
+	if req.Last.Missing == nil {
+		return none, invalidRecords(recordsRefusedMark, "an end mark needs the number of the missing records")
+	}
+
+	// The number of the mark is the number of the batches before it. The recorder
+	// checks the two numbers.
+	return proxyBatch{
+		seq: seq, batch: none.batch, mark: &job.ProxyLogMark{Batches: seq, Missing: *req.Last.Missing},
+		ignored: ignored,
+	}, nil
 }
 
 // recordsBody is protocol.ProxyRecordsRequest as the server reads it.
 type recordsBody struct {
-	Records []recordBody `json:"records"`
+	Records []recordBody               `json:"records"`
+	Last    *protocol.ProxyRecordsLast `json:"last"`
 }
 
 // recordBody is protocol.ProxyRecord as the server reads it. The server ignores a field that
@@ -238,6 +364,19 @@ func recordsOf(in []recordBody) ([]proxyrecord.Record, bool) {
 	return out, true
 }
 
+// lateRefusalOf is recordsRefusalOf for a batch after the end of the phase. A lost claim
+// is a refusal there: the time for the last records passed.
+func lateRefusalOf(err error, seq int) *recordsRefusalError {
+	if errors.Is(err, job.ErrClaimLost) {
+		return &recordsRefusalError{
+			reason: recordsRefusedLate, status: http.StatusConflict, code: protocol.ErrorClaimLost,
+			message: "the phase ended, and the time for its last proxy records passed",
+		}
+	}
+
+	return recordsRefusalOf(err, seq)
+}
+
 // recordsRefusalOf returns the refusal of the batch seq by the recorder, or nil
 // for an error that is not a refusal of the batch, for example a lost claim.
 func recordsRefusalOf(err error, seq int) *recordsRefusalError {
@@ -254,6 +393,13 @@ func recordsRefusalOf(err error, seq int) *recordsRefusalError {
 		return &recordsRefusalError{
 			reason: recordsRefusedHash, status: http.StatusConflict, code: protocol.ErrorConflict,
 			message: fmt.Sprintf("batch %d has other records", seq),
+		}
+	}
+
+	if errors.Is(err, job.ErrLateRequest) {
+		return &recordsRefusalError{
+			reason: recordsRefusedLate, status: http.StatusBadRequest, code: protocol.ErrorRequestAfterEnd,
+			message: "a request of the batch started after the end of the phase",
 		}
 	}
 

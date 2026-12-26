@@ -522,8 +522,10 @@ func (p *Proxy) begin(w http.ResponseWriter) bool {
 			return true
 		}
 
-		p.wg.Done()
+		defer p.wg.Done()
 	}
+
+	p.queue.miss()
 
 	// The error is one of a few fixed texts.
 	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: "+err.Error())
@@ -590,11 +592,16 @@ func (p *Proxy) finish(rec *Record, to peer) {
 // note queues an extra record when a slot is free. It is for an event that
 // ends a connection, so a missing record cannot let a request pass.
 func (p *Proxy) note(rec *Record) {
-	if p.queue.reserve(1) == nil {
+	err := p.queue.reserve(1)
+	if err == nil {
 		rec.Time = p.cfg.Now()
 		cleanRecord(rec)
 		p.queue.put(queued{rec: *rec, to: toHost, size: 0})
+
+		return
 	}
+
+	p.queue.miss()
 }
 
 // cleanRecord empties a method, a host or a path that a record must not hold, before

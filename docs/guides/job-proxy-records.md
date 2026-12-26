@@ -50,7 +50,8 @@ The answer has one record for each request, in the order of the requests:
      "reason": "no-rule-host", "end": "recorded", "status": 403, "bytes": 0}
   ],
   "last": 2,
-  "more": false
+  "more": false,
+  "completeness": {"state": "complete", "missing": 0}
 }
 ```
 
@@ -73,6 +74,26 @@ proxy added. It holds the whole path. If a path has a secret, for example the UR
 of a webhook, the record shows the secret to each person who can read the job log.
 The redaction of a job log does not change the records. Replace such a secret with
 a new one.
+
+## See if records are missing
+
+`completeness` says if the server has each record of the phase. The job shows the
+same value as `proxyRecords` in each phase with a job proxy.
+
+| `state` | What it means |
+| --- | --- |
+| `complete` | Each job proxy of the phase said that it sent all its records. |
+| `not-complete` | The connection records are not complete, or a runner that ran a step opened no log for them. `missing` is the number of missing records, or `null` when it is not known. |
+| `pending` | The phase runs, or it ended less than about 30 seconds ago. The job proxy can still send records. |
+
+After the end of a phase, the server takes the last records for 30 seconds. It
+takes them only from the job proxy that ended the phase, and only for requests
+that started before the end. The audit log has one entry with the reason
+`proxy-records-late` for each of these batches.
+
+If the clock of a runner is ahead of the clock of the database, the time of a
+last request can be after the end of the phase. The server then refuses its
+record, and the job can show `not-complete` with 1 missing.
 
 ## Read the next page
 
@@ -101,10 +122,8 @@ machine dies. They also do not have:
 - A request that got 503 because the buffer of the proxy was full, and a
   connection that did not send the session credential of its claim. They reach no
   host.
-- A request just before the end of the phase, when the phase ended before the
-  server got its record. A step can do this on purpose. So the records do not
-  prove that a phase sent no other request. The log of the coordinator has the
-  number of these records.
+- A request whose record did not reach the server in 30 seconds after the end of
+  the phase. The state is then `not-complete`.
 - After the server refused the records for good, for example because the log of
   the phase is full, each request of a step gets 503 and has no record, also a
   request to the OpenDustpan server. The job log has the line

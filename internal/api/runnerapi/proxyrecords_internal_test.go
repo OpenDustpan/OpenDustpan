@@ -99,7 +99,7 @@ func TestReadProxyRecordsBeforeTheConversion(t *testing.T) {
 	t.Parallel()
 
 	body, err := json.Marshal(protocol.ProxyRecordsRequest{
-		Records: make([]protocol.ProxyRecord, protocol.MaxProxyRecords+1),
+		Records: make([]protocol.ProxyRecord, protocol.MaxProxyRecords+1), Last: nil,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestReadProxyRecordsTakesTheProtocolType(t *testing.T) {
 	body, err := json.Marshal(protocol.ProxyRecordsRequest{Records: []protocol.ProxyRecord{{
 		ID: 1, Part: "end", Time: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC), Operation: "plan",
 		Mode: "", Method: "", Host: "", Path: "", Rule: "", Reason: "", Status: 0, Bytes: 0,
-	}}})
+	}}, Last: nil})
 	if err != nil {
 		t.Fatal(err)
 	}

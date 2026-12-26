@@ -28,7 +28,8 @@ func (b endingBody) Read(p []byte) (int, error) {
 
 func (endingBody) Close() error { return nil }
 
-// relayed runs relay over an answer with the length size and the body, and
+// relayed runs relay over an answer with the length size and the body, with the reader that
+// exchange gives an answer with no scan, and
 // returns the reason of its record and whether it aborted the handler. The end of
 // ctx is the end of the request of the client.
 func relayed(ctx context.Context, t *testing.T, size int64, body endingBody) (Reason, bool) {
@@ -39,10 +40,10 @@ func relayed(ctx context.Context, t *testing.T, size int64, body endingBody) (Re
 		rec  Record
 	)
 
-	resp.StatusCode, resp.ContentLength, resp.Body = http.StatusOK, size, body
-
 	_, moves := watch(ctx, time.Minute)
 	defer moves.stop()
+
+	resp.StatusCode, resp.ContentLength, resp.Body = http.StatusOK, size, moves.answer(body, size)
 
 	w := &statusWriter{ResponseWriter: httptest.NewRecorder(), status: 0, n: 0}
 	aborted := false
@@ -59,7 +60,7 @@ func relayed(ctx context.Context, t *testing.T, size int64, body endingBody) (Re
 // TestRelayOfAWholeAnswer checks the record of an answer whose client leaves at
 // the last byte: the read of the host then ends with the end of the request.
 //
-// Guard under test: the check of the length in relay.
+// Guard under test: the check of the length in answerReader.
 func TestRelayOfAWholeAnswer(t *testing.T) {
 	t.Parallel()
 

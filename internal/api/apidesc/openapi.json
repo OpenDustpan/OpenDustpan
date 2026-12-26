@@ -5442,6 +5442,9 @@
           "plan": {
             "$ref": "#/components/schemas/JobPlan"
           },
+          "proxyRecords": {
+            "$ref": "#/components/schemas/RecordsCompleteness"
+          },
           "startedAt": {
             "format": "date-time",
             "type": "string"
@@ -5845,6 +5848,16 @@
             "format": "int64",
             "type": "integer"
           },
+          "completeness": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordsCompleteness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "last": {
             "format": "int64",
             "type": "integer"
@@ -5871,6 +5884,7 @@
         },
         "required": [
           "allowed",
+          "completeness",
           "last",
           "more",
           "proxied",
@@ -9172,6 +9186,25 @@
         },
         "required": [
           "values"
+        ],
+        "type": "object"
+      },
+      "RecordsCompleteness": {
+        "properties": {
+          "missing": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "missing",
+          "state"
         ],
         "type": "object"
       },
