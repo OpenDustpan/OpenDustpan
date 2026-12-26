@@ -4195,6 +4195,9 @@ func (pkg/outputshare.AttachmentRef).IsZero() bool
 func (pkg/outputshare.AttachmentRef).Validate() error
 func (pkg/outputshare.Consumer).String() string
 func (pkg/outputshare.Consumer).Validate() error
+func (pkg/outputshare.Decision).Limited() bool
+func (pkg/outputshare.Decision).Shared() iter.Seq2[string, []pkg/outputshare.ID]
+func (pkg/outputshare.Decision).Shares(name string) bool
 func (pkg/outputshare.Default).Validate() error
 func (pkg/outputshare.ID).Validate() error
 func (pkg/outputshare.Placement).Validate() error
@@ -5409,6 +5412,8 @@ func pkg/objectcontext/objectcontexttest.Run(t *testing.T, newHarness pkg/object
 func pkg/outputshare.AllPlain() pkg/outputshare.Selection
 func pkg/outputshare.EachPlain(secret []string) (pkg/outputshare.Selection, error)
 func pkg/outputshare.OnlyNamed(plain []string, secret []string) (pkg/outputshare.Selection, error)
+func pkg/outputshare.SharedBy(kind pkg/outputshare.ReadKind, rules []pkg/outputshare.Rule, loaded []pkg/outputshare.OutputName) pkg/outputshare.Decision
+func pkg/outputshare.Unfiltered(kind pkg/outputshare.ReadKind, secrets bool) pkg/outputshare.Decision
 func pkg/outputshare.ValidStableID(s string) bool
 func pkg/outputshare/outputsharetest.ChangeBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
 func pkg/outputshare/outputsharetest.CheckBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
@@ -5519,6 +5524,7 @@ func pkg/profile.CheckMove(m pkg/profile.KeyMove) error
 func pkg/profile.CheckOpenPath(path string) error
 func pkg/profile.CheckReads(self pkg/profile.ID, reads []pkg/profile.ID) error
 func pkg/profile.CheckRestoreReads(doc []byte, reads []pkg/profile.ID, live func(pkg/profile.Name) (pkg/profile.ID, error)) error
+func pkg/profile.CheckUnits(ns pkg/namespace.Name, units []pkg/profile.UnitRead) error
 func pkg/profile.ClaimsSupported() []string
 func pkg/profile.DefaultIssuerSettings(ns pkg/namespace.Name) pkg/profile.IssuerSettings
 func pkg/profile.DefaultSubjectTemplate() []string
@@ -7056,7 +7062,7 @@ type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, v pkg/job.Verification, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard; DispatchQueued func(id pkg/job.ID) error}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; DeletedLimits func(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, ns pkg/namespace.Name, unitID string) error; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; Owners pkg/job.UnitOwnerReader; GroupNames pkg/job.GroupNames; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard; DispatchQueued func(id pkg/job.ID) error}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -7461,7 +7467,7 @@ type pkg/outputshare.Attachment struct{ID string; Object pkg/identity.Object; Pr
 type pkg/outputshare.AttachmentRef struct{Attachment string; Profile string; Block string; Revision int}
 type pkg/outputshare.Attachments interface{Attachment(ctx context.Context, ns pkg/namespace.Name, job string, ref pkg/outputshare.AttachmentRef) (pkg/outputshare.Attachment, error)}
 type pkg/outputshare.Change struct{Producer pkg/identity.Object; ID pkg/outputshare.ID; Version int64; Shares pkg/outputshare.Selection}
-type pkg/outputshare.Checker interface{CheckRead(ctx context.Context, req pkg/outputshare.ReadRequest) (pkg/outputshare.Decision, error)}
+type pkg/outputshare.Checker interface{CheckRead(ctx context.Context, req *pkg/outputshare.ReadRequest) (pkg/outputshare.Decision, error)}
 type pkg/outputshare.Consumer struct{Kind pkg/outputshare.ConsumerKind; Namespace pkg/namespace.Name; ID string}
 type pkg/outputshare.ConsumerKind string
 type pkg/outputshare.Decision struct{Kind pkg/outputshare.ReadKind; Rules []pkg/outputshare.ID; Secrets bool}
@@ -7473,7 +7479,7 @@ type pkg/outputshare.OutputName struct{Name string; Secret bool}
 type pkg/outputshare.Outputs interface{Outputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)}
 type pkg/outputshare.Placement struct{Unit pkg/identity.Object; Collection pkg/identity.Object}
 type pkg/outputshare.ReadKind string
-type pkg/outputshare.ReadRequest struct{Caller pkg/identity.Principal; Producer pkg/outputshare.Placement; Attachment pkg/outputshare.AttachmentRef; Latest string; Secrets bool}
+type pkg/outputshare.ReadRequest struct{Caller pkg/identity.Principal; Producer pkg/outputshare.Placement; Attachment pkg/outputshare.AttachmentRef; Latest string; Secrets bool; Loaded []pkg/outputshare.OutputName; Single bool}
 type pkg/outputshare.Rule struct{CreatedAt time.Time; ID pkg/outputshare.ID; CreatedBy string; Producer pkg/identity.Object; Consumer pkg/outputshare.Consumer; Shares pkg/outputshare.Selection; Version int64}
 type pkg/outputshare.Selection struct{}
 type pkg/outputshare.Settings interface{SetSetting(ctx context.Context, ns pkg/namespace.Name, d pkg/outputshare.Default, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Setting(ctx context.Context, ns pkg/namespace.Name) (pkg/outputshare.Default, error)}
@@ -7634,7 +7640,7 @@ type pkg/profile.Referrer struct{ID pkg/profile.ID; Name pkg/profile.Name; Revis
 type pkg/profile.Removal struct{IfLatest int; Reason string}
 type pkg/profile.Retract struct{Namespace pkg/namespace.Name; Profile pkg/profile.ID; Number int; Latest int; Tags []pkg/profile.TagName; Record pkg/profile.Retraction}
 type pkg/profile.Retraction struct{Replacement int; Reason string; By string; At time.Time}
-type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID; Retracted *pkg/profile.Retraction}
+type pkg/profile.Revision struct{Profile pkg/profile.ID; Number int; Document []byte; SHA256 string; Author string; CreatedAt time.Time; Reason string; Reads []pkg/profile.ID; Units []pkg/profile.UnitRead; Retracted *pkg/profile.Retraction}
 type pkg/profile.RevisionPage struct{Before int; Limit int}
 type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Referrer, error); Retract(ctx context.Context, r pkg/profile.Retract, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Revision(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, at pkg/profile.At) (pkg/profile.Revision, error); Revisions(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID, before int, limit int) ([]pkg/profile.Revision, error); Save(ctx context.Context, at pkg/profile.Anchor, r pkg/profile.Revision, fence pkg/namespace.Fence, e []pkg/audit.Entry) (pkg/profile.Profile, error)}
 type pkg/profile.RotationKind string
@@ -7659,13 +7665,14 @@ type pkg/profile.TagName string
 type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.TagMove, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Tags(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Tag, error)}
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
+type pkg/profile.UnitRead struct{Block string; Key string; Unit pkg/identity.Object}
 type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Blocks []pkg/profile.Entry; Secrets map[string]string}
 type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
 type pkg/profile/profiletest.IssuerFactory func(t *testing.T) pkg/profile/profiletest.IssuerStore
 type pkg/profile/profiletest.IssuerStore struct{Issuer pkg/profile.IssuerStore; Namespaces pkg/namespace.Store}
-type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); LabelCollation func(t *testing.T)}
+type pkg/profile/profiletest.Store struct{Profiles pkg/profile.Store; Namespaces pkg/namespace.Store; Audit pkg/audit.Store; Records pkg/idempotency.Store; Sessions pkg/profile.Sessions; Keys pkg/secret.KeyStore; Remnants func(t *testing.T, ns pkg/namespace.Name, id pkg/profile.ID) int; RenameTag func(t *testing.T, id pkg/profile.ID, from string, to string); SetStoredLabel func(t *testing.T, id pkg/profile.ID, key string, newKey string, newValue string); NewUnit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; DeleteUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); Collation func(t *testing.T)}
 type pkg/profile/provider.Adapters struct{Providers []pkg/profile/provider.Provider; Rotators []pkg/profile/provider.Rotator}
 type pkg/profile/provider.Block struct{Name string; Use string; Inputs pkg/profile/provider.Value; Login string; Timeout time.Duration; Origin pkg/profile/provider.Origin}
 type pkg/profile/provider.BlockError struct{Err error; Block string; Use string; Message string}
@@ -8875,6 +8882,7 @@ var pkg/job.ErrHashMismatch error
 var pkg/job.ErrInvalid error
 var pkg/job.ErrKeyConflict error
 var pkg/job.ErrLimit error
+var pkg/job.ErrLimitsUnknown error
 var pkg/job.ErrLocked error
 var pkg/job.ErrLogDiffers error
 var pkg/job.ErrNoActiveFreeze error

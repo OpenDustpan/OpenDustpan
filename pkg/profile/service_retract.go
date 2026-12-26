@@ -31,14 +31,14 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	doc, err := s.openableDocument(ctx, p, to)
+	old, err := s.openable(ctx, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
 	// The stored text can be older than a rule for new texts. The caller may not have
 	// profile:read, so the answer names no part of the document.
-	if doc.checkNewText(p.Namespace) != nil {
+	if old.doc.checkNewText(p.Namespace) != nil {
 		return Profile{}, Revision{}, fmt.Errorf(
 			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
 			ErrInvalid,
@@ -49,14 +49,17 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 	reads, err := s.resolveReads(
 		ctx,
 		a,
-		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads},
 	)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
 	return s.commit(ctx, a, p, pending{
-		prev: prev.doc, doc: doc, reason: a.By.Reason, reads: reads,
+		prev: prev.doc, doc: old.doc, reason: a.By.Reason, reads: reads,
+		// The stored IDs, and not the names in the text: a new stack or workspace
+		// with an old name is not the source that this revision had.
+		units:    old.units,
 		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 		rollback: true,
 	})
@@ -111,7 +114,7 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	if len(moving) > 0 {
 		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openableDocument(ctx, p, replacement)
+		_, err = s.openable(ctx, p, replacement)
 	}
 
 	if err != nil {

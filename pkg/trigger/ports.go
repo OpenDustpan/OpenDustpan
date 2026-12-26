@@ -138,7 +138,8 @@ type Store interface {
 	//   - ErrDisabled for a trigger that is off,
 	//   - ErrNotFound for an unknown trigger,
 	//   - ErrInvalid when c fails Validate, when the trigger is not a valid
-	//     schedule trigger, and when c.Slot is not a time that its schedule gives,
+	//     schedule trigger, or when the stored next slot or c.Slot is not
+	//     a slot of that schedule,
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than c.Namespace,
 	//   - audit.ErrInvalidEntry for an entry that fails Validate or names
@@ -253,6 +254,8 @@ type Dispatcher interface {
 	// So check for ErrVersionMismatch before ErrRunAs. The text holds trigger
 	// IDs and can hold driver text: write it to the server log only, never to
 	// an answer. A replay of the event audits each denial again.
+	// When a check could not run, the outcome matches both ErrRunAs and
+	// job.ErrCheckUnavailable. So check for job.ErrCheckUnavailable first.
 	// Automatic starts return ErrRunAs even with a valid service until the
 	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)
