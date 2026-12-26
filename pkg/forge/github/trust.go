@@ -2,7 +2,6 @@ package github
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -141,7 +140,7 @@ func (f *gitHub) tokenLogin(ctx context.Context) (string, error) {
 // listCommits checks it with forge.ValidateCommitID before any commit gets
 // here, so it holds only hex digits.
 func untrusted(c listedCommit, reason string) error {
-	return fmt.Errorf("%w: the commit %s %s", forge.ErrUntrustedCommit, c.SHA, reason)
+	return &forge.UntrustedCommitError{Commit: c.SHA, Check: reason}
 }
 
 // trustedCommit returns nil when the connection made c, and an error that

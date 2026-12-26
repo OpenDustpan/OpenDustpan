@@ -29,7 +29,10 @@ type AccessTokenRow struct {
 }
 
 // FromAccessTokenRow converts a row into a domain token. A row of a kind that
-// the domain does not know gives accesstoken.ErrUnknownKind and no token.
+// the domain does not know gives accesstoken.ErrUnknownKind and no token. A row
+// whose IP allowlist does not decode gives accesstoken.IPAllowlistError and the
+// token with an unreadable list, which contains no address. Only the lookup by
+// digest reads that token, to refuse an ended token with its own reason.
 func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 	if !accesstoken.Kind(row.Kind).Valid() {
 		return accesstoken.Token{}, &accesstoken.UnknownKindError{
@@ -46,15 +49,7 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		return accesstoken.Token{}, fmt.Errorf("access token %q: %w", row.ID, accesstoken.ErrInvalidMakerID)
 	}
 
-	if len(row.IPAllowlist) > ipallow.MaxListBytes {
-		return accesstoken.Token{}, &accesstoken.IPAllowlistError{TokenID: row.ID}
-	}
-	list, err := ipallow.DecodeList(row.IPAllowlist)
-	if err != nil {
-		return accesstoken.Token{}, &accesstoken.IPAllowlistError{TokenID: row.ID}
-	}
-
-	return accesstoken.Token{
+	tok := accesstoken.Token{
 		CreatedAt:   FromMillis(row.CreatedAtMs),
 		ExpiresAt:   FromMillis(row.ExpiresAtMs),
 		LastUsedAt:  FromOptionalMillis(row.LastUsedAtMs),
@@ -67,7 +62,18 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		ReplacedBy:  row.ReplacedBy,
 		CreatedBy:   row.CreatedBy,
 		MakerID:     row.MakerID,
-	}.WithIPAllowlist(list), nil
+	}
+
+	if len(row.IPAllowlist) > ipallow.MaxListBytes {
+		return tok.WithUnreadableIPAllowlist(), &accesstoken.IPAllowlistError{TokenID: row.ID}
+	}
+
+	list, err := ipallow.DecodeList(row.IPAllowlist)
+	if err != nil {
+		return tok.WithUnreadableIPAllowlist(), &accesstoken.IPAllowlistError{TokenID: row.ID}
+	}
+
+	return tok.WithIPAllowlist(list), nil
 }
 
 // TokenListChange holds the proposed list and the restriction on the write.

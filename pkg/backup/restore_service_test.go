@@ -101,6 +101,10 @@ type restoreServiceLive struct {
 	kept       int
 	bumped     int
 	keepingErr error
+	// keptChecks counts the CheckKeptAccess calls, and keptCheckErr is their
+	// answer.
+	keptChecks   int
+	keptCheckErr error
 	// applyErr is the error of ApplyStaging, to test a refusal by the swap.
 	applyErr error
 	// swapHook runs at the start of each ApplyRestoreArea call with the number
@@ -2060,6 +2064,116 @@ func TestRestoreKeepAccessMismatchFailsTheRestore(t *testing.T) {
 	}
 }
 
+// TestRestoreKeptAccessCheckRunsBeforeAnyChange proves that a mismatch of the
+// kept access rows stops the check-only run and the full run with one text,
+// before maintenance mode, the backup of the live data and the swap, and that
+// a restore that replaces the access tables does not make the check.
+func TestRestoreKeptAccessCheckRunsBeforeAnyChange(t *testing.T) {
+	t.Parallel()
+
+	mismatch := &backup.AccessMismatchError{
+		Namespaces: []backup.NamespaceMismatchError{{Name: "acme", LiveID: "ns-new", BackupID: "ns-old"}},
+		Objects:    nil,
+	}
+
+	cases := []struct {
+		name            string
+		setting         string
+		checkOnly, keep bool
+		wantFailed      bool
+		wantChecks      int
+	}{
+		{
+			name: "check only, access replaced by the setting", setting: "true", checkOnly: true, keep: true,
+			wantFailed: false, wantChecks: 0,
+		},
+		{
+			name: "full, access replaced by the setting", setting: "true", checkOnly: false, keep: true,
+			wantFailed: false, wantChecks: 0,
+		},
+		{
+			name: "check only, access kept", setting: "false", checkOnly: true, keep: true,
+			wantFailed: true, wantChecks: 1,
+		},
+		{
+			name: "full, access kept", setting: "false", checkOnly: false, keep: true,
+			wantFailed: true, wantChecks: 1,
+		},
+		{
+			name: "check only, access replaced", setting: "false", checkOnly: true, keep: false,
+			wantFailed: false, wantChecks: 0,
+		},
+		{
+			name: "full, access replaced", setting: "false", checkOnly: false, keep: false,
+			wantFailed: false, wantChecks: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			box := &settingBox{mu: sync.Mutex{}, text: tc.setting}
+			setup := newRestoreServiceSetupWith(t, func(cfg *backup.RestoreConfig) { cfg.AccessSetting = box.read })
+			setup.live.keptCheckErr = fmt.Errorf("compare: %w", mismatch)
+
+			id := backup.MintRestoreID()
+			req := backup.RestoreRequest{
+				BackupID: setup.id, PreBackupID: "", CheckOnly: tc.checkOnly, Force: false, RequestedBy: "tester",
+				KeepAccessTables: tc.keep,
+			}
+
+			if err := setup.service.Start(t.Context(), id, req); err != nil {
+				t.Fatalf("start restore: %v", err)
+			}
+
+			row := waitRestoreEnd(t, setup.regs, id)
+
+			if checks := setup.live.keptCheckCount(); checks != tc.wantChecks {
+				t.Errorf("checks of the kept access rows = %d, want %d", checks, tc.wantChecks)
+			}
+
+			if tc.wantFailed {
+				mustRefuseUnchanged(t, setup, id, mismatch.Error())
+			} else if row.State != backup.RestoreSucceeded {
+				t.Fatalf("restore = %q (%q), want succeeded", row.State, row.Error)
+			}
+		})
+	}
+}
+
+// mustRefuseUnchanged fails unless the restore id failed with text before it
+// entered maintenance mode, made a backup or swapped.
+func mustRefuseUnchanged(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID, text string) {
+	t.Helper()
+
+	row := waitRestoreEnd(t, setup.regs, id)
+	if row.State != backup.RestoreFailed || row.Error != text {
+		t.Fatalf("restore = %q with %q, want failed with %q", row.State, row.Error, text)
+	}
+
+	setup.live.mu.Lock()
+	entered := setup.live.entered[id]
+	setup.live.mu.Unlock()
+
+	last := setup.live.devSnapshot().appends
+	if len(last) == 0 {
+		t.Fatal("the refused restore wrote no audit entry")
+	}
+
+	entry := last[len(last)-1]
+	if entry.Outcome != audit.OutcomeDenied || !strings.Contains(entry.Reason, "current access tables") ||
+		!strings.Contains(entry.Reason, "read the restore for the namespaces") ||
+		strings.Contains(entry.Reason+entry.Object, "acme") {
+		t.Errorf("last audit entry = %+v, want denied with a reason that names no namespace", entry)
+	}
+
+	if applied := setup.live.counts().applied; entered || row.PreBackupID != "" || applied != 0 {
+		t.Errorf("entered maintenance = %t, pre-backup = %q, applied = %d; want no change",
+			entered, row.PreBackupID, applied)
+	}
+}
+
 // TestRestoreKeepAccessChecksTheKey proves that a restore that keeps the
 // access tables still runs the key-encryption key check on the backup: a
 // key that does not open the backup, and a backup whose installation keys
@@ -2157,6 +2271,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		kept:          0,
 		bumped:        0,
 		keepingErr:    nil,
+		keptChecks:    0,
+		keptCheckErr:  nil,
 		applyErr:      nil,
 		swapHook:      nil,
 		cleanupErr:    nil,
