@@ -1,6 +1,8 @@
 package cedargo_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +41,13 @@ func TestNeededGroups(t *testing.T) {
 		},
 		"unless with two late forms": {
 			"", `(context.source.kind == "schedule" || !context.plan.available) && !context.plan.available`, planOnly,
+		},
+		"unless with a condition that is never true": {
+			"", `if context.source.protected && context.plan.available then false else !context.plan.available`, planOnly,
+		},
+		"a whole group": {
+			"context.plan.available && (if context.source.protected then context.plan else context.plan).destroy > 0",
+			"", planOnly,
 		},
 		"unless if": {
 			"", `if context.source.kind == "schedule" then !context.plan.available else !context.plan.available`, planOnly,
@@ -162,5 +171,89 @@ func TestAnalysisOfUnknownFactsEnds(t *testing.T) {
 				t.Fatalf("the analysis of %d levels did not end", depth)
 			}
 		})
+	}
+}
+
+// TestUncheckedNamesOnlyUnknownGroups has a gate that puts whole groups in an if. The
+// cost is known, so the answer names the plan only.
+func TestUncheckedNamesOnlyUnknownGroups(t *testing.T) {
+	t.Parallel()
+
+	const whole = "(if context.cost.available then context.plan else context.plan)"
+
+	for _, condition := range []string{
+		"context.plan.available && " + whole + ".destroy > 0",
+		"(context.cost.available || context.plan.available) && " + whole + ".available",
+	} {
+		answers, err := cedargo.New().Evaluate(t.Context(), knownCost(condition), []gate.Request{costRequest()})
+		if err != nil || len(answers) != 1 {
+			t.Fatalf("Evaluate(%s) = %v, %v", condition, answers, err)
+		}
+
+		if got := answers[0].Unchecked[knownCostID()]; !slices.Equal(got, []gate.Group{gate.GroupPlan}) {
+			t.Errorf("unchecked groups of %s = %v, want the plan", condition, got)
+		}
+	}
+}
+
+// endingContext is a context that ends after its error was read left times.
+type endingContext struct{ left int }
+
+func (*endingContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (*endingContext) Done() <-chan struct{} { return nil }
+
+func (*endingContext) Value(any) any { return nil }
+
+func (c *endingContext) Err() error {
+	c.left--
+	if c.left < 0 {
+		return context.Canceled
+	}
+
+	return nil
+}
+
+// TestEvaluateStopsBetweenTwoGates proves that the search for unchecked facts ends with
+// the context. Evaluate reads the context two times before that search.
+func TestEvaluateStopsBetweenTwoGates(t *testing.T) {
+	t.Parallel()
+
+	ctx := &endingContext{left: 2}
+
+	_, err := cedargo.New().Evaluate(ctx, knownCost("context.plan.available"), []gate.Request{costRequest()})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "did not check") {
+		t.Fatalf("Evaluate() = %v, want the end of the context in the search", err)
+	}
+}
+
+func plannedVersion() gate.SchemaVersion {
+	return gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0}
+}
+
+func knownCostID() gate.PolicyID {
+	return gate.PolicyID{Scope: gate.NamespaceScope("acme"), ID: "g"}
+}
+
+// knownCost returns a policy set with one gate.
+func knownCost(condition string) gate.PolicySet {
+	return gate.PolicySet{
+		Schema: gate.Schema{Version: plannedVersion(), PathSets: nil},
+		Policies: []gate.Policy{{
+			ID: knownCostID(), Version: 1, Kind: gate.PolicyGate, Point: gate.PointChangePlanned,
+			Condition: condition, Unless: "", Text: "",
+		}},
+	}
+}
+
+// costRequest returns a request with a known cost and an unknown plan.
+func costRequest() gate.Request {
+	var facts gate.Facts
+
+	facts.Schema, facts.Cost.Available = plannedVersion(), true
+
+	return gate.Request{
+		ID: "r", Principal: "ada", Groups: nil, Action: string(gate.PointChangePlanned),
+		Resource: identity.NamespaceObject("acme"), Facts: &facts, Access: nil,
 	}
 }

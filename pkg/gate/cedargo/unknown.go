@@ -35,18 +35,13 @@ func (e *Engine) NeededGroups(ctx context.Context, schema gate.Schema, p gate.Po
 	return groupsNeeded(p.Point, c)
 }
 
-// groupsRead returns the groups with a flag of which p reads the flag or another fact.
+// groupsRead returns the groups with a flag that p names, also as a whole group.
 func groupsRead(p *xast.Policy) []gate.Group {
 	var out []gate.Group
 
 	for _, c := range p.Conditions {
 		xast.Inspect(xast.NewNode(c.Body), func(n xast.IsNode) bool {
-			acc, ok := n.(xast.NodeTypeAccess)
-			if !ok {
-				return true
-			}
-
-			if g, ok := contextGroup(acc.Arg); ok && g.HasAvailable() && !slices.Contains(out, g) {
+			if g, ok := contextGroup(n); ok && g.HasAvailable() && !slices.Contains(out, g) {
 				out = append(out, g)
 			}
 
@@ -212,8 +207,9 @@ func openGroups(
 	}
 
 	// The partial evaluation removes each part that a known fact decides, so a group that
-	// is only in such a part is not in rest.
-	return groupsRead(rest)
+	// is only in such a part is not in rest. It can keep a known group next to an unknown
+	// one, and the note must not name that.
+	return slices.DeleteFunc(groupsRead(rest), func(g gate.Group) bool { return !slices.Contains(unknown, g) })
 }
 
 // available reports whether the flag of the group g in ctx is true.
