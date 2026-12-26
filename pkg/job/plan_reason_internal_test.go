@@ -23,13 +23,13 @@ func TestUndecidedPlan(t *testing.T) {
 	}
 
 	held := fmt.Errorf("%w: warn, decision record gdr-1", ErrPlanHeld)
-	if holder, got := undecidedPlan(held); holder != "" || !strings.Contains(got, "gdr-1") {
+	holder, got := undecidedPlan(held)
+	if holder != "" || !strings.Contains(got, "gdr-1") {
 		t.Errorf("reason of a held plan = %q, want the record", got)
 	}
 
-	if holder, got := undecidedPlan(
-		fmt.Errorf("%w: %s", ErrConflict, hostile),
-	); holder != "" ||
+	holder, got = undecidedPlan(fmt.Errorf("%w: %s", ErrConflict, hostile))
+	if holder != "" ||
 		strings.Contains(got, hostile) {
 		t.Errorf("reason of another error = %q", got)
 	}
