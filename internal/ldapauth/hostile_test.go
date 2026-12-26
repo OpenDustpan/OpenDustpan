@@ -100,6 +100,7 @@ func TestNewMethodRefusesASettingThatIsNotValid(t *testing.T) {
 		},
 		"a negative timeout":       func(c *ldapauth.Config) { c.ConnectTimeout = -1 },
 		"the local provider":       func(c *ldapauth.Config) { c.ProviderID = session.LocalProviderID },
+		"a reserved provider":      func(c *ldapauth.Config) { c.ProviderID = "housekeeping" },
 		"no switch":                func(c *ldapauth.Config) { c.Enabled = nil },
 		"no plain-transport check": func(c *ldapauth.Config) { c.AllowPlain = nil },
 		"a disabled rule with no attribute": func(c *ldapauth.Config) {

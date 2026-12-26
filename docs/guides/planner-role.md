@@ -28,7 +28,7 @@ The role does not hold these actions:
 
 ## Pulumi jobs
 
-A Pulumi job has no stored plan. Its preview is in the step log. A planner
+This version starts no Pulumi jobs yet. When a Pulumi job stores no plan, its preview is in the step log. A planner
 reads the preview through the step log with `job:read-logs`.
 
 ## Secrets in a plan job

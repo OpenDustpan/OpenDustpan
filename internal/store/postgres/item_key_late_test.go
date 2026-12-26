@@ -36,7 +36,15 @@ func TestLateItemKeyCommits(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	storetest.RunLateItemKeyCommits(t, func(t *testing.T) storetest.LateKeyRig {
+	// The database ends a late transaction on its own clock, so the cases run on
+	// the real one.
+	realTime := func(t *testing.T, test func(t *testing.T)) {
+		t.Helper()
+
+		test(t)
+	}
+
+	storetest.RunLateItemKeyCommits(t, realTime, func(t *testing.T) storetest.LateKeyRig {
 		t.Helper()
 
 		s := open(t, base)

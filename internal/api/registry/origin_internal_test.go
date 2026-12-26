@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -41,7 +42,9 @@ func TestCallerChannel(t *testing.T) {
 
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/x", http.NoBody)
 			if tc.session {
-				r = r.WithContext(sessionauth.WithSession(r.Context()))
+				r = r.WithContext(
+					sessionauth.WithSession(r.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+				)
 			}
 
 			if tc.header != "" {

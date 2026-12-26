@@ -218,6 +218,59 @@ func TestPathSetRoutesRefusals(t *testing.T) {
 	}
 }
 
+// TestPathSetCreateOnlyPut proves that If-None-Match: * makes a new path set and
+// never replaces one, and that a form that the server does not take changes
+// nothing. A precondition that the server ignored would hide that the caller
+// asked for something else.
+func TestPathSetCreateOnlyPut(t *testing.T) {
+	t.Parallel()
+
+	const target = gateBase + "acme/path-sets/once"
+
+	st, h := newGateHandler(t, adminGates())
+
+	none := preconditions{noneMatch: nil, match: nil}
+	version := preconditions{noneMatch: []string{`"1"`}, match: nil}
+	both := preconditions{noneMatch: []string{"*"}, match: []string{`"1"`}}
+	zero := preconditions{noneMatch: []string{"*"}, match: []string{`"0"`}}
+
+	for _, tt := range []struct {
+		name   string
+		pre    preconditions
+		status int
+		code   string
+	}{
+		{"a version before the path set exists", version, http.StatusBadRequest, errcode.RequestIfNoneMatchInvalid},
+		{"both headers before the path set exists", zero, http.StatusBadRequest, errcode.RequestIfNoneMatchInvalid},
+		{"a new path set", onlyCreate(), http.StatusOK, ""},
+		{"a path set that exists", onlyCreate(), http.StatusPreconditionFailed, errcode.GateObjectExists},
+		{"both headers", both, http.StatusBadRequest, errcode.RequestIfNoneMatchInvalid},
+		{"no header", none, http.StatusPreconditionRequired, errcode.RequestPreconditionRequired},
+	} {
+		rec := putPrecondition(t, h, target, docsSetDoc, tt.pre)
+		if rec.Code != tt.status {
+			t.Fatalf("%s: status = %d, want %d: %s", tt.name, rec.Code, tt.status, rec.Body)
+		}
+
+		if tt.code != "" {
+			wantCode(t, rec, tt.code)
+
+			// The newest entry is the first one.
+			entries := listNamespaceEntries(t, st, "acme")
+			if len(entries) == 0 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Reason != tt.code {
+				t.Errorf("%s: entries = %+v, want a denied one first with %s", tt.name, entries, tt.code)
+			}
+		}
+	}
+
+	read := serveGate(t, h, gateCall{http.MethodGet, target, "", ""})
+	wantStatus(t, read, http.StatusOK)
+
+	if got := read.Header().Get("ETag"); got != `"1"` {
+		t.Errorf("ETag after the refused puts = %s, want version 1", got)
+	}
+}
+
 // checkOneRefusalEntry checks that entries hold no path set change and one
 // entry of a refused write, with outcome and the manage action.
 func checkOneRefusalEntry(t *testing.T, entries []audit.Entry, outcome audit.Outcome) {

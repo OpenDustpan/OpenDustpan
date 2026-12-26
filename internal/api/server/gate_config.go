@@ -104,6 +104,20 @@ var errIfMatchInvalid = &codedError{
 	message: `If-Match must be one stored version in quotes, for example "1"`,
 }
 
+// errIfNoneMatchInvalid answers an If-None-Match header that is not *, and a
+// request with both preconditions.
+var errIfNoneMatchInvalid = &codedError{
+	status: http.StatusBadRequest, code: errcode.RequestIfNoneMatchInvalid, args: nil,
+	message: "If-None-Match must be *, and a request must not have If-Match too",
+}
+
+// errGateObjectExists answers a create-only write of an object that exists.
+var errGateObjectExists = &codedError{
+	status: http.StatusPreconditionFailed, code: errcode.GateObjectExists, args: nil,
+	message: "the object exists, and If-None-Match: * only makes a new one: read it, " +
+		"or repeat the request with If-Match to replace it",
+}
+
 // approversBody is the approvers of a default or a rule on the wire.
 //
 // Contract: never remove or rename these fields. The console reads only this
@@ -280,6 +294,23 @@ func ifMatch(r *http.Request) (int64, bool, error) {
 	return v, true, nil
 }
 
+// createOnly reports whether the request has the header If-None-Match: *, which
+// makes an object and never replaces one. Each other value, a second value and
+// an If-Match beside it are errIfNoneMatchInvalid: a precondition that the
+// server does not understand must never be ignored.
+func createOnly(r *http.Request) (bool, error) {
+	values := apidesc.HeaderValues(r, "If-None-Match")
+	if len(values) == 0 {
+		return false, nil
+	}
+
+	if len(values) > 1 || values[0] != "*" || len(apidesc.HeaderValues(r, "If-Match")) > 0 {
+		return false, errIfNoneMatchInvalid
+	}
+
+	return true, nil
+}
+
 func etag(version int64) string {
 	return `"` + strconv.FormatInt(version, 10) + `"`
 }
@@ -384,7 +415,7 @@ func (h *Handler) writeApprovalDefault(
 		return
 	}
 
-	prev, err := h.expectedVersion(r, func() (int64, error) {
+	want, err := h.expectedVersion(r, func() (int64, error) {
 		d, getErr := h.gates.ApprovalDefault(ctx, scope)
 
 		return d.Version, getErr
@@ -400,9 +431,9 @@ func (h *Handler) writeApprovalDefault(
 		Unless: "", Reads: nil,
 	}
 
-	stored, err := h.gates.PutApprovalDefault(ctx, d, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutApprovalDefault(ctx, d, want.prev, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, h.approversAnswer(ctx, p, d.Approvers, err))
+		h.writeError(ctx, w, h.approversAnswer(ctx, p, d.Approvers, want.failure(err)))
 
 		return
 	}
@@ -581,7 +612,7 @@ func (h *Handler) writeApprovalRule(
 		return
 	}
 
-	prev, err := h.expectedVersion(r, func() (int64, error) {
+	want, err := h.expectedVersion(r, func() (int64, error) {
 		cur, getErr := h.gates.ApprovalRule(ctx, rule.Scope, id)
 
 		return cur.Version, getErr
@@ -592,9 +623,9 @@ func (h *Handler) writeApprovalRule(
 		return
 	}
 
-	stored, err := h.gates.PutApprovalRule(ctx, rule, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutApprovalRule(ctx, rule, want.prev, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, h.approversAnswer(ctx, p, rule.Approvers, err))
+		h.writeError(ctx, w, h.approversAnswer(ctx, p, rule.Approvers, want.failure(err)))
 
 		return
 	}
@@ -653,23 +684,55 @@ func (h *Handler) removeApprovalRule(
 	})
 }
 
-// expectedVersion returns the version that a put replaces: the If-Match
-// version, else the stored version, else 0 for an object that does not exist.
-func (h *Handler) expectedVersion(r *http.Request, stored func() (int64, error)) (int64, error) {
+// putVersion is what a put expects of the stored object.
+type putVersion struct {
+	// prev is the version that the put replaces, or 0 for a new object.
+	prev int64
+	// create tells that the request only makes a new object.
+	create bool
+}
+
+// failure returns the error of the write for the answer. A conflict of a
+// create-only put means that the object exists.
+func (v putVersion) failure(err error) error {
+	if v.create && errors.Is(err, gate.ErrConflict) {
+		return errGateObjectExists
+	}
+
+	return err
+}
+
+// expectedVersion returns what a put expects of the stored object: with
+// If-None-Match: * no object, with If-Match that version, else the stored
+// version, and version 0 for an object that does not exist.
+//
+// The read here only gives an early answer. The store compares the version in
+// the transaction of the write, so another request that makes the object
+// between the read and the write also gives errGateObjectExists.
+func (h *Handler) expectedVersion(r *http.Request, stored func() (int64, error)) (putVersion, error) {
+	var none putVersion
+
+	create, err := createOnly(r)
+	if err != nil {
+		return none, err
+	}
+
 	v, sent, err := ifMatch(r)
 	if err != nil || sent {
-		return v, err
+		return putVersion{prev: v, create: false}, err
 	}
 
 	cur, err := stored()
 
 	switch {
+	case err == nil && create:
+		return none, errGateObjectExists
 	case err == nil:
-		return cur, nil
+		return putVersion{prev: cur, create: false}, nil
 	case errors.Is(err, gate.ErrNotFound):
-		return 0, nil
+		return putVersion{prev: 0, create: create}, nil
 	default:
-		return 0, err
+		return none, err
 	}
 }
 

@@ -102,8 +102,8 @@ func (h *Handler) readPathSet(w http.ResponseWriter, r *http.Request, _ identity
 }
 
 // writePathSet serves PUT {scope}/path-sets/{id}. It answers 200 with the
-// stored path set. A new path set takes no If-Match, or the version 0. A
-// replace needs the version that it replaces.
+// stored path set. A new path set takes no If-Match, the version 0, or
+// If-None-Match: *. A replace needs the version that it replaces.
 func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
@@ -127,7 +127,7 @@ func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	prev, sent, err := pathSetVersion(r)
+	want, sent, err := pathSetVersion(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -136,16 +136,16 @@ func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identit
 
 	set := gate.PathSet{Scope: scope, ID: id, Version: 0, Globs: in.Globs}
 
-	stored, err := h.gates.PutPathSet(ctx, set, prev, in.Reason, gateEntry(r, p, obj))
+	stored, err := h.gates.PutPathSet(ctx, set, want.prev, in.Reason, gateEntry(r, p, obj))
 	if err != nil {
-		// A write that sent another version answers as a gate does. The store
-		// compares the version in the transaction of the write, so a race gets
-		// the same answers.
+		// A write that sent another version, or that only makes a new object,
+		// answers as a gate does. The store compares the version in the
+		// transaction of the write, so a race gets the same answers.
 		if !sent && errors.Is(err, gate.ErrConflict) {
 			err = errPathSetVersionRequired
 		}
 
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, want.failure(err))
 
 		return
 	}
@@ -195,12 +195,19 @@ func (h *Handler) removePathSet(w http.ResponseWriter, r *http.Request, p identi
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// pathSetVersion returns the version that a put replaces, and whether the
-// request sent it. The version 0 means that the path set must be new.
-func pathSetVersion(r *http.Request) (int64, bool, error) {
-	if apidesc.Header(r, "If-Match") == noVersion {
-		return 0, true, nil
+// pathSetVersion returns what a put expects of the stored path set, and whether
+// the request said it. The version 0 means that the path set must be new.
+func pathSetVersion(r *http.Request) (putVersion, bool, error) {
+	create, err := createOnly(r)
+	if err != nil || create {
+		return putVersion{prev: 0, create: create}, create, err
 	}
 
-	return ifMatch(r)
+	if apidesc.Header(r, "If-Match") == noVersion {
+		return putVersion{prev: 0, create: false}, true, nil
+	}
+
+	v, sent, err := ifMatch(r)
+
+	return putVersion{prev: v, create: false}, sent, err
 }

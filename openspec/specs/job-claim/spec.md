@@ -1,7 +1,7 @@
 # job-claim Specification
 
 ## Purpose
-Define how the durable claimer reports the operations that one claim skips past its bound. The skip count goes to an observer, and the server shows it as a counter on the metrics route. A claim that gives a phase back after a read error writes a denied audit entry, with a count, through the shared denial limiter.
+Define how the durable claimer reports the operations that one claim skips past its bound. The skip count goes to an observer, and the server shows it as a counter on the metrics route. A claim that gives a phase back after an error of a store writes a denied audit entry, with a count, through the shared denial limiter.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ When operations exceed the poll bound of 64, the server SHALL count each skipped
 
 ### Requirement: give-back-audit
 
-When a claim gives a phase back after a read error of the job, of the namespace fence or of the gates, the server SHALL write one denied audit entry for each job, cause and window, through the shared denial limiter. The entry SHALL carry the count of the give-backs that it stands for, and no give-back SHALL leave the count: a count whose entry fails to append SHALL stay for a later entry, and the flush at shutdown SHALL write the counts that no entry carries.
+When a claim gives a phase back after a read error of the job, of the namespace fence or of the gates, or after a failed write of the claim or of the end of the phase, the server SHALL write one denied audit entry for each job, cause and window, through the shared denial limiter. The entry SHALL carry the count of the give-backs that it stands for, and no give-back SHALL leave the count: a count whose entry fails to append SHALL stay for a later entry, and the flush at shutdown SHALL write the counts that no entry carries.
 
 #### Scenario: One give-back
 - **WHEN** a claim gives a phase back after a read error

@@ -28,6 +28,14 @@ func WithTokenAddress(ctx context.Context, addr netip.Addr, enabled bool) contex
 }
 
 func checkTokenAddress(ctx context.Context, t Token) error {
+	// Defense in depth: the store returns an error with such a token, and the
+	// service refuses it. This check stays so that a caller that drops the error
+	// cannot read the missing list as "every address". It does not rely on
+	// either of them.
+	if t.unreadableIPAllowlist {
+		return &AddressDeniedError{TokenID: t.ID}
+	}
+
 	if t.ipAllowlist.IsEmpty() {
 		return nil
 	}
