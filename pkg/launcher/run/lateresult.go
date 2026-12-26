@@ -30,7 +30,7 @@ const (
 // endLost ends a phase whose claim is lost. When a step that changes resources
 // began, it first reports the result of the phase: without it, nobody knows if
 // the change was complete. The report never gives the claim back. It says that
-// the launcher lost the lease, so that the server keeps the lock.
+// the launcher lost the lease, so that a server can hold the unit for a person.
 //
 // The caller ended each step, or could not end it after the kill signal: such a
 // step gives a failure. No other call of the session goes out.

@@ -47,8 +47,8 @@ little later. In both cases the apply claim of the job ends.
 - ADR 439 decision 6: the deadline is 15 minutes after the end of the lease. It agrees. The
   launcher counts from its own end of the lease, which is a few seconds earlier.
 - ADR 439 decision 16.2 (owner): "the state lock stays held until a person examines the
-  infrastructure and releases it." It agrees. The field `leaseLost` lets the server keep the
-  lock also when the claim is still live there, because the answer to a renewal got lost.
+  infrastructure and releases it." It agrees. The field `leaseLost` will let the server keep
+  the lock also when the claim is still live there, because the answer to a renewal got lost.
 - ADR 133 decision 11 (owner): "The session lives as long as the claim." Changed by: ADR 439
   changes decision 11, one signed finish until the stored deadline. It agrees: no other call
   goes out after the loss.
@@ -62,8 +62,8 @@ none
 
 Questions considered:
 
-- Can a launcher that lies gain something with `leaseLost`? No. The field only makes the server
+- Can a launcher that lies gain something with `leaseLost`? No. The field can only make the server
   stricter.
 - Can the launcher report a success after the loss? Yes, when each step ended with success before
-  the loss. The server still keeps the hold.
+  the loss. The server part of ADR 439 will keep the hold then too.
 - Does the launcher need the deadline of the server? No. A refusal ends the tries.

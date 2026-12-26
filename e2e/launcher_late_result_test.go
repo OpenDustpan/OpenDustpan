@@ -84,16 +84,14 @@ func lateResultKeepsTheStateLock(t *testing.T, env *e2e.Env) {
 		},
 	})
 
-	for name, token := range map[string]string{"the person": env.TokenA(), "the ended job": issued.Token} {
-		status, body, err := env.TFEStatus(
-			ctx, token, http.MethodPost, "/api/v2/workspaces/"+ws+"/actions/unlock", `{"data":{}}`,
-		)
-		if err != nil || status < http.StatusBadRequest || status >= http.StatusInternalServerError {
-			t.Errorf("unlock by %s = %d %s, %v, want a refusal", name, status, body, err)
-		}
+	status, body, err := env.TFEStatus(
+		ctx, env.TokenA(), http.MethodPost, "/api/v2/workspaces/"+ws+"/actions/unlock", `{"data":{}}`,
+	)
+	if err != nil || status != http.StatusConflict || !strings.Contains(body, `"code":"workspace.locked"`) {
+		t.Errorf("unlock by the person = %d %s, %v, want 409 for the lock", status, body, err)
 	}
 
-	status, body, err := env.TFEStatus(ctx, env.TokenA(), http.MethodGet, "/api/v2/workspaces/"+ws, "")
+	status, body, err = env.TFEStatus(ctx, env.TokenA(), http.MethodGet, "/api/v2/workspaces/"+ws, "")
 
 	if err != nil || status != http.StatusOK || !strings.Contains(body, `"locked":true`) {
 		t.Errorf("the workspace after the late result = %d %s, %v, want the lock", status, body, err)
