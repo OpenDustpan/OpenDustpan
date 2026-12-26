@@ -165,22 +165,13 @@ func TestADamagedProviderSignsNobodyIn(t *testing.T) {
 	}
 }
 
-// TestADamagedProviderIsVisible proves that the API marks the damaged provider,
-// that the server writes one audit entry for it and not one for each request,
-// and that an administrator can delete it.
-func TestADamagedProviderIsVisible(t *testing.T) {
-	t.Parallel()
-
-	e := newDamagedEnv(t, unreadableProxies)
-
-	for range 3 {
-		e.open(t, strangerConn, "", http.Header{})
-		e.clock.Add(11 * time.Second)
-	}
+// damageReports returns the number of the reports of the damaged provider iap in
+// entries. It checks that each names iap alone and gives a way in.
+func damageReports(t *testing.T, entries []audit.Entry) int {
+	t.Helper()
 
 	reports := 0
 
-	entries := e.serverEntries(t)
 	for i := range entries {
 		if strings.HasPrefix(entries[i].Reason, "a stored sign-in provider is damaged and signs nobody in: iap: ") {
 			reports++
@@ -200,6 +191,23 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 		}
 	}
 
+	return reports
+}
+
+// TestADamagedProviderIsVisible proves that the API marks the damaged provider,
+// that the server writes one audit entry for it and not one for each request,
+// and that an administrator can delete it.
+func TestADamagedProviderIsVisible(t *testing.T) {
+	t.Parallel()
+
+	e := newDamagedEnv(t, unreadableProxies)
+
+	for range 3 {
+		e.open(t, strangerConn, "", http.Header{})
+		e.clock.Add(11 * time.Second)
+	}
+
+	reports := damageReports(t, e.serverEntries(t))
 	if reports != 1 {
 		t.Errorf("the audit log has %d entries for the damaged provider, want 1", reports)
 	}
