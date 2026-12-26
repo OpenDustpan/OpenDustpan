@@ -171,6 +171,10 @@ type Input struct {
 // It refuses the kind agent: the model connect request makes that record,
 // with its sponsors.
 func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, err
+	}
+
 	// Defense in depth: the HTTP create route of the principals refuses the
 	// kind agent too, and a later model connect request makes the agent
 	// record with its sponsors. This check stays so that a caller that skips
@@ -387,6 +391,10 @@ type Change struct {
 func (s *Service) UpdatePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, c Change,
 ) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Principal{}, err
+	}
+
 	p, err := s.store.GetPrincipal(ctx, id)
 	if err != nil {
 		return Principal{}, fmt.Errorf("update principal %q: %w", id, err)
@@ -414,6 +422,10 @@ func (s *Service) UpdatePrincipal(
 // break-glass account. The delete of a principal of a namespace goes to the
 // audit log of the namespace, with its fence.
 func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	p, err := s.loadGuardedPrincipal(ctx, caller, id, "delete principal")
 	if err != nil {
 		return err
@@ -454,6 +466,10 @@ func (s *Service) DeletePrincipal(ctx context.Context, e audit.Entry, caller ide
 func (s *Service) EnablePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if _, err := s.loadGuardedPrincipal(ctx, caller, id, "enable principal"); err != nil {
 		return err
 	}
@@ -482,6 +498,10 @@ func (s *Service) EnablePrincipal(
 func (s *Service) DisablePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	p, err := s.loadGuardedPrincipal(ctx, caller, id, "disable principal")
 	if err != nil {
 		return err
@@ -511,6 +531,10 @@ type GroupInput struct {
 
 // CreateGroup validates and stores a new group, with the entry e.
 func (s *Service) CreateGroup(ctx context.Context, e audit.Entry, in GroupInput) (Group, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Group{}, err
+	}
+
 	at := s.Now()
 	g := Group{
 		CreatedAt:                at,
@@ -583,6 +607,10 @@ type GroupUpdate struct {
 func (s *Service) UpdateGroup(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string, c GroupUpdate,
 ) (Group, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Group{}, err
+	}
+
 	g, err := s.store.GetGroup(ctx, id)
 	if err != nil {
 		return Group{}, fmt.Errorf("update group %q: %w", id, err)
@@ -640,6 +668,10 @@ const (
 // entry e. The store revokes its grants in the same transaction, so the
 // Guard checks that caller holds every action that they give.
 func (s *Service) DeleteGroup(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := s.checkGroup(ctx, caller, id, "", GroupChangeDelete); err != nil {
 		return fmt.Errorf("delete group %q: %w", id, err)
 	}
@@ -672,6 +704,10 @@ func (s *Service) DeleteGroup(ctx context.Context, e audit.Entry, caller identit
 func (s *Service) AddMember(
 	ctx context.Context, e audit.Entry, caller identity.Principal, groupID, principalID string,
 ) (Membership, error) {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return Membership{}, err
+	}
+
 	if err := s.checkGroup(ctx, caller, groupID, "", GroupChangeAddMember); err != nil {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
 	}
@@ -736,6 +772,10 @@ func (s *Service) AddMember(
 func (s *Service) RemoveMember(
 	ctx context.Context, e audit.Entry, caller identity.Principal, groupID, principalID string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := s.checkGroup(ctx, caller, groupID, "", GroupChangeRemoveMember); err != nil {
 		return fmt.Errorf("remove principal %q from group %q: %w", principalID, groupID, err)
 	}
@@ -911,6 +951,10 @@ func (s *Service) NewLocalPerson(userID, displayName string) (Principal, error) 
 func (s *Service) SignInDevAdministrator(
 	ctx context.Context, e audit.Entry, displayName string,
 ) (Principal, bool, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, false, err
+	}
+
 	in := SignInInput{Subject: DevAdminSubject, Source: SourceLocal, Names: []string{displayName}, Create: true}
 
 	return s.signIn(ctx, e, in, Principal.validateDevAdministrator)

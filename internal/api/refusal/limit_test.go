@@ -354,6 +354,46 @@ func TestEachJobHasItsOwnDeniedEntry(t *testing.T) {
 	}
 }
 
+// TestRecorderRefusesAnAccessChangeOfAJob asks for each action that a job token
+// never gets, with an Authorizer that allows everything. The recorder refuses the
+// job alone, and the denied entry names it. A person passes.
+func TestRecorderRefusesAnAccessChangeOfAJob(t *testing.T) {
+	t.Parallel()
+
+	job := person("bo@example.com")
+	job.JobID, job.Credential = "job-1", identity.CredentialJobToken
+
+	for _, action := range identity.JobTokenNeverActions() {
+		store := newFakeStore(nil)
+
+		rec, err := refusal.New(
+			fakeAuthorizer{err: nil},
+			store,
+			fakeNamespaces{},
+			slog.New(slog.DiscardHandler),
+			func() {},
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		obj, req := identity.NamespaceObject("team"), request(t, "/api/server/grants")
+
+		if err = rec.Authorize(t.Context(), req, person("bo@example.com"), action, obj); err != nil {
+			t.Errorf("%s as a person = %v, want nil", action, err)
+		}
+
+		if err = rec.Authorize(t.Context(), req, job, action, obj); !errors.Is(err, identity.ErrJobTokenPhase) {
+			t.Errorf("%s as a job = %v, want ErrJobTokenPhase", action, err)
+		}
+
+		if len(store.entries) != 1 || store.entries[0].JobID != "job-1" ||
+			store.entries[0].Outcome != audit.OutcomeDenied {
+			t.Errorf("%s: entries = %+v, want one denied entry of the job", action, store.entries)
+		}
+	}
+}
+
 func deny(
 	t *testing.T, rec *refusal.Recorder, req *http.Request, p identity.Principal, obj identity.Object,
 ) {
