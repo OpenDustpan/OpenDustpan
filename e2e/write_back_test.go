@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,6 +41,8 @@ type writeBackTool struct {
 	project func(t *testing.T, env *e2e.Env)
 	// plan and apply are the arguments of the CLI.
 	plan, apply []string
+	// reportsCommit is true when the CLI reports the commit of its checkout.
+	reportsCommit bool
 }
 
 func writeBackTofu() writeBackTool {
@@ -69,8 +72,9 @@ output "size" {
 `, env.Host(), e2e.Namespace, e2e.Workspace))
 			env.Step(t.Context(), t, step("write-back: init", nil, "init", "-input=false", "-no-color"))
 		},
-		plan:  []string{"plan", "-input=false", "-no-color"},
-		apply: []string{"apply", "-input=false", "-auto-approve", "-no-color"},
+		plan:          []string{"plan", "-input=false", "-no-color"},
+		apply:         []string{"apply", "-input=false", "-auto-approve", "-no-color"},
+		reportsCommit: false,
 	}
 }
 
@@ -89,8 +93,9 @@ func writeBackPulumi() writeBackTool {
 				"config:\n  size:\n    type: string\noutputs:\n  size: ${size}\n")
 			env.Step(t.Context(), t, step("write-back: stack init", nil, "stack", "init", qualified, "--no-select"))
 		},
-		plan:  []string{"preview", "--non-interactive", "--diff", "--stack", qualified},
-		apply: []string{"up", "--yes", "--non-interactive", "--skip-preview", "--stack", qualified},
+		plan:          []string{"preview", "--non-interactive", "--diff", "--stack", qualified},
+		apply:         []string{"up", "--yes", "--non-interactive", "--skip-preview", "--stack", qualified},
+		reportsCommit: true,
 	}
 }
 
@@ -199,7 +204,8 @@ func runWriteBack(t *testing.T, tool writeBackTool, cli e2e.Install, store e2e.S
 }
 
 // checkout copies the config file at ref from the repository into the project, as a
-// checkout does.
+// checkout does. The Git directory has only the ID of the commit, which the Pulumi CLI
+// reports to the server.
 func (s *writeBackScenario) checkout(t *testing.T, ref string) {
 	t.Helper()
 
@@ -208,7 +214,22 @@ func (s *writeBackScenario) checkout(t *testing.T, ref string) {
 		t.Fatalf("read the config file at %s: %v", ref, err)
 	}
 
-	s.host.env.WriteFile(t, filepath.Join(s.host.env.ProjectDir(), s.file), string(content))
+	head, err := s.host.fake.Events().Head(writeBackRepo, ref)
+	if err != nil {
+		t.Fatalf("read the head of %s: %v", ref, err)
+	}
+
+	dir := s.host.env.ProjectDir()
+	s.host.env.WriteFile(t, filepath.Join(dir, s.file), string(content))
+
+	for _, name := range []string{"objects", "refs"} {
+		if err = os.MkdirAll(filepath.Join(dir, ".git", name), 0o700); err != nil {
+			t.Fatalf("make the Git directory: %v", err)
+		}
+	}
+
+	s.host.env.WriteFile(t, filepath.Join(dir, ".git", "HEAD"), head.ID+"\n")
+	s.host.env.WriteFile(t, filepath.Join(dir, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n")
 }
 
 func (s *writeBackScenario) deploys(t *testing.T) {

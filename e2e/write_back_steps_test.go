@@ -30,6 +30,10 @@ type writeBackJob struct {
 	State    string            `json:"state"`
 	Reason   string            `json:"reason"`
 	Delivery writeBackDelivery `json:"delivery"`
+	// The verification, with the rule that answered or the reason.
+	Verification       string `json:"verification"`
+	VerifiedBy         string `json:"verifiedBy"`
+	VerificationReason string `json:"verificationReason"`
 }
 
 type writeBackDelivery struct {
@@ -157,7 +161,7 @@ func (s *writeBackScenario) waitFor(t *testing.T, id, state string, done func(j 
 			return job
 		}
 
-		if realRunEnded(job.State) {
+		if job.State != state && realRunEnded(job.State) {
 			t.Fatalf("the job ended %s (%s), want %s", job.State, job.Reason, state)
 		}
 
@@ -166,6 +170,28 @@ func (s *writeBackScenario) waitFor(t *testing.T, id, state string, done func(j 
 		case <-limit.C:
 			t.Fatalf("the job is %s after %v, want %s: %s", job.State, writeBackLimit, state, body)
 		}
+	}
+}
+
+// verified waits for the verification of the job. The Pulumi CLI reports the commit of its
+// checkout, so the rule answers. The OpenTofu CLI reports none.
+func (s *writeBackScenario) verified(t *testing.T, id, rule string) {
+	t.Helper()
+
+	job := s.waitFor(t, id, writeBackDone, func(j *writeBackJob) bool { return j.Verification != "pending" })
+
+	want := writeBackJob{
+		ID: "", State: "", Reason: "", Delivery: job.Delivery,
+		Verification: "unverified", VerifiedBy: "", VerificationReason: "the state version names no commit",
+	}
+	if s.reportsCommit {
+		want.Verification, want.VerifiedBy, want.VerificationReason = "verified", rule, ""
+	}
+
+	if job.Verification != want.Verification || job.VerifiedBy != want.VerifiedBy ||
+		job.VerificationReason != want.VerificationReason {
+		t.Fatalf("verification = %q by %q (%s), want %q by %q (%s)", job.Verification, job.VerifiedBy,
+			job.VerificationReason, want.Verification, want.VerifiedBy, want.VerificationReason)
 	}
 }
 
@@ -304,7 +330,8 @@ func (s *writeBackScenario) editThroughReview(t *testing.T) {
 
 	s.planShows(t, "large")
 	s.deploys(t)
-	s.waitFor(t, id, writeBackDone, anyJob)
+	// The fake keeps only the first parent of a merge, as a squash does.
+	s.verified(t, id, "merge-commit")
 }
 
 // closeRejects closes the pull request with no merge.
@@ -337,7 +364,7 @@ func (s *writeBackScenario) editDirectly(t *testing.T) {
 
 	s.planShows(t, "huge")
 	s.deploys(t)
-	s.waitFor(t, id, writeBackDone, anyJob)
+	s.verified(t, id, "delivered-commit")
 }
 
 // lostAnswerMakesOneCommit makes GitHub take the push and lose its answer. The server
@@ -375,7 +402,7 @@ func (s *writeBackScenario) lostAnswerMakesOneCommit(t *testing.T) {
 
 	s.planShows(t, "medium")
 	s.deploys(t)
-	s.waitFor(t, id, writeBackDone, anyJob)
+	s.verified(t, id, "delivered-commit")
 }
 
 // refusalFailsTheJob protects the branch, so GitHub refuses the push.
