@@ -86,7 +86,11 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
 	case errors.Is(err, job.ErrAuthStale):
-		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, destroyFreshMessage), true
+		stale := staleStepOf(err)
+		p := problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, stale.message)
+		p.Reauthenticate = stale.path
+
+		return p, true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):
@@ -156,7 +160,7 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	err = h.checkDestroyFresh(actor, t, verdict, step)
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, approvalStepError(err, t))
 
 		return
 	}
@@ -168,7 +172,7 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	j, err := h.starter.Approve(ctx, actor, t.job.ID, verdict, bound, body.Comment)
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, approvalStepError(err, t))
 
 		return
 	}
@@ -281,11 +285,6 @@ func (h *Handler) authorizeReject(
 
 	return false
 }
-
-// The refusal names the sign-in path and the ways to enroll a first factor.
-// It contains no request data or authentication detail.
-const destroyFreshMessage = "Destroy approval needs a fresh step. Sign in at /api/server/sign-in/{provider}?fresh=1. " +
-	"With no factor, open the factor enrollment page. Use an email code, a Git host key, or an administrator code."
 
 // checkApproveBody is the check of the body at the boundary. It uses an
 // allowlist for the verdict, the rules of the audit reason for the comment,
