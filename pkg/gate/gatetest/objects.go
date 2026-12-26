@@ -149,7 +149,7 @@ func sample[T gate.Object](t *testing.T, scope gate.Scope, id gate.ID, salt stri
 			Outcome: gate.OutcomeDeny, Message: "no destroy " + salt, Mode: gate.ModeEvaluate,
 			OnError: gate.OnErrorFail, Final: false,
 			CheckedWith: gate.CheckedWith{Engine: "test/1", Schema: gate.SchemaVersion{
-				Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0,
+				Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1,
 			}},
 			State: "", Reads: nil,
 		}

@@ -138,7 +138,7 @@ const (
 // of each field. A condition that reads a field of such a group must also
 // read the flag.
 func (g Group) HasAvailable() bool {
-	return g == GroupPlan || g == GroupCost || g == GroupBudget || g == GroupDrift ||
+	return g == GroupChange || g == GroupPlan || g == GroupCost || g == GroupBudget || g == GroupDrift ||
 		g == GroupResourcePolicy || g == GroupQuota || g == GroupDependents ||
 		g == GroupPaths || g == GroupState
 }
@@ -279,14 +279,14 @@ func (f Facts) MarshalJSON() ([]byte, error) {
 func factGroups(f *Facts) map[Group]any {
 	u, c, p, e := f.Unit, f.Change, f.Plan, f.ExternalChecks
 	u.Labels = set(u.Labels)
-	c.InputKeys, c.SecretKeys, c.TruncatedKeys, c.Paths = set(c.InputKeys), set(c.SecretKeys),
-		set(c.TruncatedKeys), set(c.Paths)
+	c.InputKeys, c.SecretKeys, c.TruncatedKeys = set(c.InputKeys), set(c.SecretKeys), set(c.TruncatedKeys)
 	p.ResourceTypes = set(p.ResourceTypes)
 	e.Passed, e.Failed, e.Pending, e.TimedOut = set(e.Passed), set(e.Failed), set(e.Pending), set(e.TimedOut)
 
 	q, d, paths, st, prof := f.Quota, f.Dependents, f.Paths, f.State, f.Profile
 	q.Exceeded = set(q.Exceeded)
 	d.Units = set(d.Units)
+	paths.Changed = set(paths.Changed)
 	paths.Touches, paths.Only = record(paths.Touches), record(paths.Only)
 	st.Removed = set(st.Removed)
 	prof.ImportsAdded = set(prof.ImportsAdded)
@@ -351,12 +351,14 @@ type OperationFacts struct {
 }
 
 // ChangeFacts is the group change. It holds the keys of the inputs, never
-// a value.
+// a value. Available is false when the server does not know which inputs the
+// change edits, for example for a runner job that applies a commit. The sets are
+// then empty, and an empty set does not mean that no input changes.
 type ChangeFacts struct {
+	Available     bool     `json:"available"`
 	InputKeys     []string `json:"inputKeys"`
 	SecretKeys    []string `json:"secretKeys"`
 	TruncatedKeys []string `json:"truncatedKeys"`
-	Paths         []string `json:"paths"`
 }
 
 // PlanFacts is the group plan. At state.write, Available is always false.
@@ -434,11 +436,13 @@ type DependentFacts struct {
 	Units []string `json:"units"`
 }
 
-// PathFacts is the group paths. Touches and Only hold one entry for each
+// PathFacts is the group paths. Changed holds the changed paths. Available is
+// false when the server does not know them. Touches and Only hold one entry for each
 // path set that holds for the unit, by path set ID. Go computes them
 // before any truncation.
 type PathFacts struct {
 	Available bool        `json:"available"`
+	Changed   []string    `json:"changed"`
 	Touches   map[ID]bool `json:"touches"`
 	Only      map[ID]bool `json:"only"`
 }

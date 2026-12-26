@@ -29,7 +29,8 @@ func TestConformance(t *testing.T) {
 }
 
 // TestRunsEachLinkedCase checks that the suite runs each case that is not
-// for an external adapter, so a new case cannot go without a runner.
+// for an external adapter, so a new case cannot go without a runner. It also
+// checks that each runner has a case, because the suite skips a runner with none.
 func TestRunsEachLinkedCase(t *testing.T) {
 	t.Parallel()
 
@@ -46,6 +47,12 @@ func TestRunsEachLinkedCase(t *testing.T) {
 		if !runnable[c.Name] {
 			t.Errorf("case %s has no runner", c.Name)
 		}
+
+		delete(runnable, c.Name)
+	}
+
+	for name := range runnable {
+		t.Errorf("runner %s has no case, so the suite does not run it", name)
 	}
 }
 
@@ -91,7 +98,7 @@ func TestRefusedPolicyIsCached(t *testing.T) {
 
 	e := newEngine(t)
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: nil,
 	}
 	p := gate.Policy{
@@ -145,7 +152,7 @@ func TestCheckGateText(t *testing.T) {
 	}
 
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: nil,
 	}
 
@@ -187,7 +194,7 @@ func TestParseErrorPointsIntoTheText(t *testing.T) {
 	}
 
 	schema := gate.Schema{
-		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Version:  gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: nil,
 	}
 

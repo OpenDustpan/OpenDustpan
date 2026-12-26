@@ -73,8 +73,16 @@ const (
 		` when { context.principal.kind == "agent" };`
 )
 
+// schemaOf returns the fact schema of a decision point at the version that the
+// service asks for.
 func schemaOf(subject string, sets ...gate.ID) gate.Schema {
-	return gate.Schema{Version: gate.SchemaVersion{Subject: subject, Major: 1, Minor: 0}, PathSets: sets}
+	minor := 0
+	changePoints := []gate.DecisionPoint{gate.PointChangePropose, gate.PointChangePlanned, gate.PointChangeApply}
+	if slices.Contains(changePoints, gate.DecisionPoint(subject)) {
+		minor = 1
+	}
+
+	return gate.Schema{Version: gate.SchemaVersion{Subject: subject, Major: 1, Minor: minor}, PathSets: sets}
 }
 
 func gatePolicy(id gate.PolicyID, point gate.DecisionPoint, condition, unless string) gate.Policy {
@@ -97,7 +105,7 @@ func limitPolicy(id gate.PolicyID, text string) gate.Policy {
 // that destroys 2 resources and a cost delta of 15000 cents.
 func plannedFacts(mutate func(*gate.Facts)) *gate.Facts {
 	f := new(gate.Facts)
-	f.Schema = gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0}
+	f.Schema = gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1}
 	f.Principal = gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession}
 	f.Operation = gate.OperationFacts{Kind: gate.OperationApply}
 	f.Plan = gate.PlanFacts{Available: true, Add: 1, Change: 0, Replace: 0, Destroy: 2, ResourceTypes: nil}
@@ -398,13 +406,13 @@ func runPathSetAttributes(t *testing.T, e gate.Engine) {
 	)}}
 	only := plannedFacts(func(f *gate.Facts) {
 		f.Paths = gate.PathFacts{
-			Available: true, Touches: map[gate.ID]bool{"network": true, "docs": false},
+			Available: true, Changed: nil, Touches: map[gate.ID]bool{"network": true, "docs": false},
 			Only: map[gate.ID]bool{"network": true, "docs": false},
 		}
 	})
 	mixed := plannedFacts(func(f *gate.Facts) {
 		f.Paths = gate.PathFacts{
-			Available: true, Touches: map[gate.ID]bool{"network": true, "docs": true},
+			Available: true, Changed: nil, Touches: map[gate.ID]bool{"network": true, "docs": true},
 			Only: map[gate.ID]bool{"network": false, "docs": false},
 		}
 	})
@@ -676,12 +684,38 @@ func runCheckRefusesUnreadAvailable(t *testing.T, e gate.Engine) {
 	fx := newFixtures()
 	planned := plannedSchema()
 
-	checkRefused(
-		t,
-		e,
-		planned,
-		gatePolicy(pid(fx.acme, "cost-no-flag"), pointPlanned, "context.cost.deltaMonthly > 10000", ""),
-	)
+	for _, condition := range []string{
+		"context.cost.deltaMonthly > 10000",
+		`context.change.inputKeys.contains("cidr")`,
+		`!context.change.secretKeys.contains("password")`,
+		"!context.change.truncatedKeys.isEmpty()",
+		`context.paths.changed.contains("main.tf")`,
+		// The whole context hides which fact the condition reads.
+		`{"a": context}.a.change.inputKeys.contains("cidr")`,
+		`(if true then context else context).change.inputKeys.contains("cidr")`,
+		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`,
+		"context == context",
+		// A read of the whole group reads each field of it.
+		"context.change.available && context.paths == context.paths",
+		// The flag of another group does not count.
+		`context.paths.available && context.change.inputKeys.contains("cidr")`,
+		`context.change.available && context.paths.changed.contains("main.tf")`,
+	} {
+		checkRefused(t, e, planned, gatePolicy(pid(fx.acme, "no-flag"), pointPlanned, condition, ""))
+	}
+}
+
+// runCheckRefusesWholeContext checks the two places that the condition of a gate
+// does not cover: the unless clause and an access limit.
+func runCheckRefusesWholeContext(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	fx := newFixtures()
+
+	checkRefused(t, e, plannedSchema(), gatePolicy(pid(fx.acme, "unless"), pointPlanned, "true",
+		`{"a": context}["a"]["cost"]["deltaMonthly"] > 10000`))
+	checkRefused(t, e, accessSchema(), limitPolicy(pid(fx.acme, "limit"),
+		`forbid (principal, action, resource) when { {"a": context}.a.principal.credential == "job-token" };`))
 }
 
 func runCheckRefusesTypeError(t *testing.T, e gate.Engine) {
@@ -780,6 +814,7 @@ func engineRunners() map[string]engineRunner {
 		"canceled-context":                      runCanceledContext,
 		"check-accepts-valid":                   runCheckAcceptsValid,
 		"check-refuses-permit-limit":            runCheckRefusesPermitLimit,
+		"check-refuses-whole-context":           runCheckRefusesWholeContext,
 		"check-refuses-second-policy":           runCheckRefusesSecondPolicy,
 		"check-refuses-action":                  runCheckRefusesAction,
 		"check-refuses-unknown-attribute":       runCheckRefusesUnknownAttribute,

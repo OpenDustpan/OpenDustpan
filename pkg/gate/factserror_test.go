@@ -57,9 +57,11 @@ func (hostileUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error
 // isWeb reports whether the unit at index i of c is the unit web.
 func isWeb(c gate.Change, i int) bool { return strings.HasSuffix(c.Units[i].String(), "/web") }
 
-// failingWebProducer makes the facts of each unit of the change but web.
+// failingWebProducer makes the external checks of each unit of the change but
+// web. That group has no flag for facts that are not known, so its failure
+// refuses the change.
 func failingWebProducer() fakeProducer {
-	return fakeProducer{group: gate.GroupChange, fill: func(c gate.Change, i int, _ *gate.Facts) error {
+	return fakeProducer{group: gate.GroupExternalChecks, fill: func(c gate.Change, i int, _ *gate.Facts) error {
 		if isWeb(c, i) {
 			return errProducer
 		}
@@ -156,16 +158,12 @@ func noFactsCases(t *testing.T) map[string]noFactsCase {
 			units: known, configErr: nil, sameID: true, bothFail: false, producers: []gate.Producer{changeProducer()},
 			wantErr: gate.ErrRuleFailed, web: gate.CausePathSets, other: gate.CauseAnotherUnit,
 		},
-		"no producer": {
-			units: known, configErr: nil, sameID: false, bothFail: true, producers: nil,
-			wantErr: gate.ErrUnavailable, web: gate.CauseNoProducer, other: gate.CauseAnotherUnit,
-		},
 		"producer failed": {
 			units:     known,
 			configErr: nil,
 			sameID:    false,
 			bothFail:  false,
-			producers: []gate.Producer{failingWebProducer()},
+			producers: []gate.Producer{changeProducer(), failingWebProducer()},
 			wantErr:   gate.ErrUnavailable,
 			web:       gate.CauseProducerFailed,
 			other:     gate.CauseAnotherUnit,
@@ -332,7 +330,7 @@ func TestChangePlannedWithoutFactsLogsTheError(t *testing.T) {
 func TestChangePlannedWithoutFactsAndRecord(t *testing.T) {
 	t.Parallel()
 
-	e := newPlannedEnv(t, nil)
+	e := newPlannedEnv(t, nil, failingWebProducer())
 	c := e.change(t, "web")
 	c.Fence.FailoverVersion++
 

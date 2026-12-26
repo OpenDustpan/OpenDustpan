@@ -62,8 +62,8 @@ If no changed path list exists, then the server SHALL return path facts with ava
 
 ### Requirement: Truncated paths
 
-If change.paths was truncated, then the server SHALL return path facts with available false.
+If the list of changed paths is incomplete before the server computes the path facts, then the server SHALL return path facts with available false. If a size limit of the document empties `paths.changed` after that, then the server SHALL keep `paths.touches` and `paths.only`, because the server computed them from the complete list.
 
 #### Scenario: Truncated list
-- **WHEN** change.paths was truncated before fact computation
+- **WHEN** the list of changed paths was truncated before fact computation
 - **THEN** the path facts carry available false

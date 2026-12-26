@@ -41,7 +41,7 @@ func (p fakeProducer) Produce(_ context.Context, c gate.Change, unit int, f *gat
 // changeProducer gives the keys as input keys to each unit.
 func changeProducer(keys ...string) fakeProducer {
 	return fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
-		f.Change.InputKeys = keys
+		f.Change.Available, f.Change.InputKeys = true, keys
 
 		return nil
 	}}
@@ -50,7 +50,7 @@ func changeProducer(keys ...string) fakeProducer {
 // pathProducer says that each path set of the unit is touched.
 func pathProducer() fakeProducer {
 	return fakeProducer{group: gate.GroupPaths, fill: func(c gate.Change, _ int, f *gate.Facts) error {
-		f.Paths = gate.PathFacts{Available: true, Touches: map[gate.ID]bool{}, Only: map[gate.ID]bool{}}
+		f.Paths = gate.PathFacts{Available: true, Changed: nil, Touches: map[gate.ID]bool{}, Only: map[gate.ID]bool{}}
 		for i := range c.PathSets {
 			f.Paths.Touches[c.PathSets[i].ID] = true
 			f.Paths.Only[c.PathSets[i].ID] = false
@@ -69,11 +69,21 @@ func planProducer(destroy int64) fakeProducer {
 	}}
 }
 
+// unknownKeysProducer gives keys and says that they are not known.
+func unknownKeysProducer() fakeProducer {
+	return fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
+		f.Change.InputKeys = []string{"stale"}
+
+		return nil
+	}}
+}
+
 // failingProducer writes a partial value and fails.
 func failingProducer(group gate.Group) fakeProducer {
 	return fakeProducer{group: group, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
 		f.Plan.Available, f.Plan.Destroy = true, 99
-		f.Change.InputKeys = []string{"partial"}
+		f.Change.Available, f.Change.InputKeys = true, []string{"partial"}
+		f.Paths.Available, f.Paths.Changed = true, []string{"partial.tf"}
 
 		return errProducer
 	}}
@@ -167,7 +177,7 @@ func (e plannedEnv) putPlannedGate(t *testing.T, g swGate) {
 		CheckedWith: gate.CheckedWith{
 			Engine: cedargo.New().
 				Version(),
-			Schema: gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+			Schema: gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		},
 	}
 
@@ -337,8 +347,8 @@ func TestChangePlannedRecordHoldsTheFacts(t *testing.T) {
 
 	rec := e.onlyRecord(t)
 	if rec.Change != (gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-1"}) || rec.Subject != "alice" ||
-		rec.Schema.String() != "change.planned/1.0" {
-		t.Fatalf("record = %+v, want job-1 of alice with the schema change.planned/1.0", rec)
+		rec.Schema.String() != "change.planned/1.1" {
+		t.Fatalf("record = %+v, want job-1 of alice with the schema change.planned/1.1", rec)
 	}
 
 	want := []gate.PathSetVersion{{Scope: gate.NamespaceScope("acme"), ID: "network", Version: 1}}
@@ -365,9 +375,9 @@ func checkRecordedFacts(t *testing.T, f *gate.Facts) {
 			`"upstreamUnit":""}`,
 		gate.GroupUnit:           `{"tool":"opentofu","collection":"team","labels":["env=prod"]}`,
 		gate.GroupOperation:      `{"kind":"apply"}`,
-		gate.GroupChange:         `{"inputKeys":["region"],"secretKeys":[],"truncatedKeys":[],"paths":[]}`,
+		gate.GroupChange:         `{"available":true,"inputKeys":["region"],"secretKeys":[],"truncatedKeys":[]}`,
 		gate.GroupPlan:           `{"available":true,"add":0,"change":0,"replace":0,"destroy":2,"resourceTypes":[]}`,
-		gate.GroupPaths:          `{"available":true,"touches":{"network":true},"only":{"network":false}}`,
+		gate.GroupPaths:          `{"available":true,"changed":[],"touches":{"network":true},"only":{"network":false}}`,
 		gate.GroupCost:           `{"available":false,"deltaMonthly":0,"totalMonthly":0,"currency":""}`,
 		gate.GroupQuota:          `{"available":false,"maxPercentUsed":0,"exceeded":[]}`,
 		gate.GroupDependents:     `{"available":false,"count":0,"units":[]}`,
@@ -441,7 +451,12 @@ func TestChangePlannedProducerFails(t *testing.T) {
 	// An extra entry, and a missing one, mean another list of path sets.
 	badPaths := func(ids ...gate.ID) gate.Producer {
 		return fakeProducer{group: gate.GroupPaths, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
-			f.Paths = gate.PathFacts{Available: true, Touches: map[gate.ID]bool{}, Only: map[gate.ID]bool{}}
+			f.Paths = gate.PathFacts{
+				Available: true,
+				Changed:   nil,
+				Touches:   map[gate.ID]bool{},
+				Only:      map[gate.ID]bool{},
+			}
 			for _, id := range ids {
 				f.Paths.Touches[id], f.Paths.Only[id] = true, true
 			}
@@ -476,7 +491,8 @@ func TestChangePlannedProducerFails(t *testing.T) {
 			checkProducerWarning(t, d, tc.group)
 
 			f := e.onlyRecord(t).Units[0].Facts
-			if f.Plan.Available || f.Plan.Destroy != 0 || len(f.Change.InputKeys) != 0 {
+			if f.Plan.Available || f.Plan.Destroy != 0 || len(f.Change.InputKeys) != 0 ||
+				f.Paths.Available || len(f.Paths.Changed) != 0 {
 				t.Fatalf("facts = %+v, want no partial value", f)
 			}
 
@@ -499,29 +515,168 @@ func checkProducerWarning(t *testing.T, d gate.Decision, group string) {
 	}
 }
 
-func TestChangePlannedNeedsTheChangeFacts(t *testing.T) {
+// TestChangePlannedWithoutTheInputKeys proves that a change whose input keys the
+// server does not know goes on, that the facts say so, and that a gate that names
+// the flag decides about it. A producer that fails gives a warning and no partial
+// value.
+func TestChangePlannedWithoutTheInputKeys(t *testing.T) {
 	t.Parallel()
 
-	for name, producers := range map[string][]gate.Producer{
-		"no producer":    nil,
-		"failing":        {failingProducer(gate.GroupChange)},
-		"another group":  {planProducer(0)},
-		"a nil producer": {nil},
+	for name, tc := range map[string]struct {
+		producers []gate.Producer
+		warnings  int
+	}{
+		"no producer":    {producers: nil, warnings: 0},
+		"a nil producer": {producers: []gate.Producer{nil}, warnings: 0},
+		"not known":      {producers: []gate.Producer{unknownKeysProducer()}, warnings: 0},
+		"failing":        {producers: []gate.Producer{failingProducer(gate.GroupChange)}, warnings: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newPlannedEnv(t, nil, producers...)
+			e := newPlannedEnv(t, nil, tc.producers...)
 
-			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
-			if !errors.Is(err, gate.ErrUnavailable) || strings.Contains(err.Error(), errProducer.Error()) {
-				t.Fatalf("Evaluate() = %v, want ErrUnavailable that hides the cause", err)
+			d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+			if err != nil {
+				t.Fatalf("Evaluate() = %v, want a decision", err)
 			}
 
-			if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
-				t.Fatalf("result = %s, want %s", rec.Result, gate.ResultError)
+			if len(d.Warnings) != tc.warnings || strings.Contains(strings.Join(d.Warnings, ""), errProducer.Error()) {
+				t.Fatalf("warnings = %q, want %d that hide the cause", d.Warnings, tc.warnings)
+			}
+
+			if f := e.onlyRecord(t).Units[0].Facts.Change; f.Available || len(f.InputKeys) != 0 {
+				t.Fatalf("change = %+v, want not available and no partial value", f)
 			}
 		})
+	}
+}
+
+// TestChangePlannedPathsNeedTheirProducer proves that the producer of the input
+// keys cannot put changed paths into the facts.
+func TestChangePlannedPathsNeedTheirProducer(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, nil, fakeProducer{
+		group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
+			f.Change.Available, f.Change.InputKeys = true, []string{"cidr"}
+			f.Paths.Changed = []string{"main.tf"}
+
+			return nil
+		},
+	})
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	if f := e.onlyRecord(t).Units[0].Facts; !f.Change.Available || f.Paths.Available || len(f.Paths.Changed) != 0 {
+		t.Fatalf("facts = %+v, want known keys and no paths", f)
+	}
+}
+
+// TestChangePointsSchema proves that the save and the evaluation of each point of
+// a change use the fact schema 1.1.
+func TestChangePointsSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, point := range []gate.DecisionPoint{
+		gate.PointChangePropose, gate.PointChangePlanned, gate.PointChangeApply,
+	} {
+		svc, _ := newObjectService(t, cedargo.New())
+		g := planGateAt(point)
+
+		saved, err := svc.PutGate(t.Context(), g, 0, "", callerEntry())
+		if err != nil {
+			t.Fatalf("%s: PutGate() = %v", point, err)
+		}
+
+		if v := saved.CheckedWith.Schema; v.Subject != string(point) || v.Major != 1 || v.Minor != 1 {
+			t.Errorf("%s: the gate was checked with %+v, want 1.1", point, v)
+		}
+	}
+}
+
+// planGateAt returns a gate at point that reads the input keys.
+func planGateAt(point gate.DecisionPoint) gate.Gate {
+	return gate.Gate{
+		Scope: gate.NamespaceScope("acme"), ID: "keys", Version: 0, DecisionPoint: point,
+		Condition: `!context.change.available || context.change.inputKeys.contains("cidr")`, Unless: "",
+		Outcome: gate.OutcomeDeny, Message: "no", Mode: gate.ModeEnforce, OnError: gate.OnErrorFail, Final: false,
+		CheckedWith: gate.CheckedWith{Engine: "", Schema: gate.SchemaVersion{Subject: "", Major: 0, Minor: 0}},
+		State:       "", Reads: nil,
+	}
+}
+
+// TestChangePlannedDropsUnknownPaths proves that a producer that gives paths and
+// says that they are not known leaves no path in the facts.
+func TestChangePlannedDropsUnknownPaths(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, nil, fakeProducer{
+		group: gate.GroupPaths, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
+			f.Paths.Changed = []string{"stale.tf"}
+			f.Paths.Touches = map[gate.ID]bool{"network": true}
+
+			return nil
+		},
+	})
+	e.putPathSet(t, atNamespace, "network")
+
+	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	if f := e.onlyRecord(t).Units[0].Facts.Paths; f.Available || len(f.Changed) != 0 || f.Touches["network"] {
+		t.Fatalf("paths = %+v, want not available, no path and no match", f)
+	}
+}
+
+// TestChangePlannedGateOnUnknownInputKeys proves that a gate that treats unknown
+// keys as a match denies, and that the same gate allows a change with other keys.
+func TestChangePlannedGateOnUnknownInputKeys(t *testing.T) {
+	t.Parallel()
+
+	const cidr = `!context.change.available || context.change.inputKeys.contains("cidr")`
+
+	for name, tc := range map[string]struct {
+		producers []gate.Producer
+		denied    bool
+	}{
+		"the keys are not known": {producers: nil, denied: true},
+		"the key changes":        {producers: []gate.Producer{changeProducer("cidr")}, denied: true},
+		"another key changes":    {producers: []gate.Producer{changeProducer("region")}, denied: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, nil, tc.producers...)
+			e.putPlannedGate(t, newSWGate(atUnit, "cidr", cidr, gate.OutcomeDeny, ""))
+
+			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+
+			if _, refused := errors.AsType[*gate.RefusalError](err); refused != tc.denied || (err != nil) != tc.denied {
+				t.Fatalf("Evaluate() = %v, want denied %t", err, tc.denied)
+			}
+		})
+	}
+}
+
+// TestChangePlannedNeedsTheExternalChecks proves that a failing producer of a
+// group with no flag stops the evaluation, because no fact could say that its
+// value is not known.
+func TestChangePlannedNeedsTheExternalChecks(t *testing.T) {
+	t.Parallel()
+
+	e := newPlannedEnv(t, nil, failingProducer(gate.GroupExternalChecks))
+
+	_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	if !errors.Is(err, gate.ErrUnavailable) || strings.Contains(err.Error(), errProducer.Error()) {
+		t.Fatalf("Evaluate() = %v, want ErrUnavailable that hides the cause", err)
+	}
+
+	if rec := e.onlyRecord(t); rec.Result != gate.ResultError {
+		t.Fatalf("result = %s, want %s", rec.Result, gate.ResultError)
 	}
 }
 
@@ -1145,11 +1300,20 @@ func TestChangePlannedTruncatesInOrder(t *testing.T) {
 		return out
 	}
 	change := fakeProducer{group: gate.GroupChange, fill: func(_ gate.Change, _ int, f *gate.Facts) error {
-		f.Change.InputKeys, f.Change.SecretKeys, f.Change.Paths = list(10), list(3000), list(4000)
+		f.Change.Available, f.Change.InputKeys, f.Change.SecretKeys = true, list(10), list(3000)
+		// The producer of another group cannot give the changed paths.
+		f.Paths.Changed = list(1)
 
 		return nil
 	}}
-	e := newPlannedEnv(t, nil, change, pathProducer())
+	paths := fakeProducer{group: gate.GroupPaths, fill: func(c gate.Change, i int, f *gate.Facts) error {
+		err := pathProducer().fill(c, i, f)
+		f.Paths.Changed = list(4000)
+		f.Paths.Only["network"] = true
+
+		return err
+	}}
+	e := newPlannedEnv(t, nil, change, paths)
 	e.putPathSet(t, atNamespace, "network")
 
 	if _, err := e.svc.Evaluate(t.Context(), e.change(t, "web")); err != nil {
@@ -1157,8 +1321,8 @@ func TestChangePlannedTruncatesInOrder(t *testing.T) {
 	}
 
 	f := e.onlyRecord(t).Units[0].Facts
-	if !slices.Equal(f.Document.Truncated, []string{"change.paths", "change.secretKeys"}) ||
-		len(f.Change.InputKeys) != 10 || !f.Paths.Touches["network"] {
+	if !slices.Equal(f.Document.Truncated, []string{"paths.changed", "change.secretKeys"}) ||
+		len(f.Change.InputKeys) != 10 || !f.Paths.Touches["network"] || !f.Paths.Only["network"] {
 		t.Fatalf("truncated = %q, want the two largest sets in order and the path facts kept", f.Document.Truncated)
 	}
 }

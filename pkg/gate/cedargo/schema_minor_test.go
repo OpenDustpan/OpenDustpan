@@ -56,6 +56,26 @@ func TestSchemaMinorPerSubject(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:    "change schema 1.1 is known",
+			schema:  schemaOf(string(gate.PointChangePlanned), 1),
+			wantErr: false,
+		},
+		{
+			name:    "change schema 1.0 is refused",
+			schema:  schemaOf(string(gate.PointChangePlanned), 0),
+			wantErr: true,
+		},
+		{
+			name:    "change.propose schema 1.1 is known",
+			schema:  schemaOf(string(gate.PointChangePropose), 1),
+			wantErr: false,
+		},
+		{
+			name:    "change.apply schema 1.1 is known",
+			schema:  schemaOf(string(gate.PointChangeApply), 1),
+			wantErr: false,
+		},
+		{
 			name:    "decision point schema 1.1 is refused",
 			schema:  schemaOf(string(gate.PointStateWrite), 1),
 			wantErr: true,

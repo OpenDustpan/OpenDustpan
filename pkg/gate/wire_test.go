@@ -61,7 +61,7 @@ func marshal(t *testing.T, v any) []byte {
 // each group of the decision point.
 func plannedFacts() gate.Facts {
 	return gate.Facts{
-		Schema:    gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Schema:    gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		Principal: gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession},
 		Source: gate.SourceFacts{
 			Kind: gate.SourceForge, Ref: "refs/heads/main", Protected: true, Commit: "9f2c", UpstreamUnit: "",
@@ -69,12 +69,12 @@ func plannedFacts() gate.Facts {
 		Unit:      gate.UnitFacts{Tool: "pulumi", Collection: "prod", Labels: []string{"team=web"}},
 		Operation: gate.OperationFacts{Kind: gate.OperationApply},
 		Change: gate.ChangeFacts{
+			Available: true,
 			InputKeys: []string{
 				"replicas",
 			},
 			SecretKeys:    nil,
 			TruncatedKeys: nil,
-			Paths:         []string{"modules/net/main.tf"},
 		},
 		Plan: gate.PlanFacts{
 			Available: true, Add: 2, Change: 1, Replace: 0, Destroy: 1, ResourceTypes: []string{"aws:s3/bucket:Bucket"},
@@ -91,7 +91,10 @@ func plannedFacts() gate.Facts {
 		Quota:      gate.QuotaFacts{Available: true, MaxPercentUsed: 40, Exceeded: nil},
 		Dependents: gate.DependentFacts{Available: true, Count: 1, Units: []string{"opentofu:acme/net"}},
 		Paths: gate.PathFacts{
-			Available: true, Touches: map[gate.ID]bool{"network": true}, Only: map[gate.ID]bool{"network": true},
+			Available: true,
+			Changed:   []string{"modules/net/main.tf"},
+			Touches:   map[gate.ID]bool{"network": true},
+			Only:      map[gate.ID]bool{"network": true},
 		},
 		Document: gate.DocumentFacts{Truncated: nil},
 		State:    gate.StateFacts{Available: true, Resources: 9, Removed: []string{"never sent"}},
@@ -135,7 +138,7 @@ func fullRecord(t *testing.T) gate.Record {
 	return gate.Record{
 		ID: "gdr-abcdefghij0123456789", Point: gate.PointChangePlanned,
 		Change: gate.ChangeRef{Kind: gate.ChangeJob, ID: "job-42"}, Namespace: "acme", At: at, Subject: "alice",
-		Schema:   gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 0},
+		Schema:   gate.SchemaVersion{Subject: string(gate.PointChangePlanned), Major: 1, Minor: 1},
 		PathSets: []gate.PathSetVersion{{Scope: acme, ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
 			Unit: unitRef(t), Facts: plannedFacts(), Digest: "5e1f",

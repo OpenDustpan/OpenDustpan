@@ -124,12 +124,12 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 		Namespace: ns,
 		At:        at,
 		Subject:   "bo@example.com",
-		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
+		Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 1},
 		PathSets:  []gate.PathSetVersion{{Scope: gate.NamespaceScope(ns), ID: "network", Version: 3}},
 		Units: []gate.UnitResult{{
 			Unit: mustUnitRef("opentofu", ns, "web"),
 			Facts: gate.Facts{
-				Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 0},
+				Schema:    gate.SchemaVersion{Subject: "change.apply", Major: 1, Minor: 1},
 				Principal: gate.PrincipalFacts{Kind: gate.PrincipalPerson, Credential: gate.CredentialSession},
 				Source: gate.SourceFacts{
 					Kind: "test", Ref: "", Protected: false, Commit: "", UpstreamUnit: "",
@@ -137,10 +137,10 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 				Unit:      gate.UnitFacts{Tool: "opentofu", Collection: "", Labels: []string{"env=prod"}},
 				Operation: gate.OperationFacts{Kind: gate.OperationApply},
 				Change: gate.ChangeFacts{
+					Available:     true,
 					InputKeys:     []string{"plan"},
 					SecretKeys:    []string{"password", "token"},
 					TruncatedKeys: nil,
-					Paths:         nil,
 				},
 				Plan: gate.PlanFacts{
 					Available:     false,
@@ -162,7 +162,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 				ExternalChecks: gate.ExternalCheckFacts{Passed: nil, Failed: nil, Pending: nil, TimedOut: nil},
 				Quota:          gate.QuotaFacts{Available: false, MaxPercentUsed: 0, Exceeded: nil},
 				Dependents:     gate.DependentFacts{Available: false, Count: 0, Units: nil},
-				Paths:          gate.PathFacts{Available: false, Touches: nil, Only: nil},
+				Paths:          gate.PathFacts{Available: false, Changed: nil, Touches: nil, Only: nil},
 				Document:       gate.DocumentFacts{Truncated: nil},
 				State:          gate.StateFacts{Available: false, Resources: 0, Removed: nil},
 				Profile: gate.ProfileFacts{

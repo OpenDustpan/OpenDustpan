@@ -16,6 +16,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 )
 
+// contextVariable is the name of the variable that holds the facts.
+const contextVariable = "context"
+
 // clauseTemplates parse one clause of a gate. The text of a gate is only
 // a parse input: the engine builds the policy from the parsed expressions.
 const (
@@ -75,6 +78,10 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 // independentOfState checks both clauses, including branches that short-circuit.
 // Stop at a read of the flag or of another group. A use of the whole context
 // or state record can read the contents indirectly.
+//
+// Defense in depth: checkReads refuses the whole context first. The check here
+// stays and does not rely on it, so that such a policy never counts as
+// independent of the state.
 func independentOfState(p *xast.Policy) bool {
 	independent := true
 	visit := func(n xast.IsNode) bool {
@@ -87,7 +94,7 @@ func independentOfState(p *xast.Policy) bool {
 				return false
 			}
 		}
-		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == "context" {
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
 			independent = false
 		}
 		return independent
@@ -271,9 +278,38 @@ func forEachNode(p *xast.Policy, fn func(xast.IsNode)) {
 // flag of the group itself, and the flag in the other clause does not count.
 func checkReads(p *xast.Policy) error {
 	for _, c := range p.Conditions {
+		if err := checkWholeContext(xast.NewNode(c.Body)); err != nil {
+			return err
+		}
+
 		if err := checkClauseReads(xast.NewNode(c.Body)); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// checkWholeContext refuses a use of context that does not name a group. A
+// condition that puts the whole context in a record, a set, a comparison or an if
+// can read a fact in a form that checkClauseReads does not see.
+func checkWholeContext(body xast.Node) error {
+	contexts, groups := 0, 0
+
+	xast.Inspect(body, func(n xast.IsNode) bool {
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
+			contexts++
+		}
+
+		if _, ok := contextGroup(n); ok {
+			groups++
+		}
+
+		return true
+	})
+
+	if contexts > groups {
+		return fmt.Errorf("%w: name one fact or group after context, for example context.principal", errPolicy)
 	}
 
 	return nil
@@ -343,7 +379,7 @@ func contextGroup(n xast.IsNode) (gate.Group, bool) {
 	}
 
 	v, ok := acc.Arg.(xast.NodeTypeVariable)
-	if !ok || v.Name != "context" {
+	if !ok || v.Name != contextVariable {
 		return "", false
 	}
 
