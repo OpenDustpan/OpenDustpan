@@ -915,6 +915,27 @@ func TestCreateRefusesAHostileFileVariable(t *testing.T) {
 	wantCode(t, "the refused create left a profile", f.do(t, get("reader", base+"/a")), http.StatusNotFound)
 }
 
+// TestCreateRefusesNeverStoreOnABlock proves that the author learns that the key has
+// no effect.
+func TestCreateRefusesNeverStoreOnABlock(t *testing.T) {
+	t.Parallel()
+
+	for _, group := range []string{"providers", "rotators"} {
+		f := newFixture(t)
+		doc := minimalDoc + group + ":\n  v: { use: login/vault, neverStore: true }\n"
+		got := f.do(
+			t,
+			send("admin", http.MethodPost, base, jsonString(t, map[string]string{"name": "a", "document": doc})),
+		)
+
+		wantCode(t, group, got, http.StatusBadRequest)
+
+		if !strings.Contains(got.body, group+".v.neverStore is not supported on this block yet") {
+			t.Errorf("%s: %s", group, got.body)
+		}
+	}
+}
+
 func TestIdempotencyKeyIsRefusedNotIgnored(t *testing.T) {
 	t.Parallel()
 

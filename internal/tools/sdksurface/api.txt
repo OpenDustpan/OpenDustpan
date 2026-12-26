@@ -363,6 +363,8 @@ const pkg/backup.TableSessions untyped string = "sessions"
 const pkg/backup.TableSignInFailures untyped string = "sign_in_failures"
 const pkg/backup.TableSignInProviders untyped string = "sign_in_providers"
 const pkg/backup.TableSignInRequests untyped string = "sign_in_requests"
+const pkg/backup.TableSourceSnapshotJobs untyped string = "source_snapshot_jobs"
+const pkg/backup.TableSourceSnapshots untyped string = "source_snapshots"
 const pkg/backup.TableStoreChecks untyped string = "store_checks"
 const pkg/backup.TableTOTPAttempts untyped string = "mfa_totp_attempts"
 const pkg/backup.TableTOTPFactors untyped string = "mfa_totp_factors"
@@ -1905,6 +1907,9 @@ const pkg/principal.SourceLocal pkg/principal.Source = "local"
 const pkg/principal.SourceOAuth pkg/principal.Source = "oauth"
 const pkg/principal.SourceOIDC pkg/principal.Source = "oidc"
 const pkg/principal.SourceSCIM pkg/principal.Source = "scim"
+const pkg/profile.AccessDefault untyped string = "read+write (default)"
+const pkg/profile.AccessRead untyped string = "read"
+const pkg/profile.AccessWrite untyped string = "write"
 const pkg/profile.ActiveKeyLifetime time.Duration = 7776000000000000
 const pkg/profile.ConsumerJobProxy pkg/profile.Consumer = "job-proxy"
 const pkg/profile.ConsumerLauncher pkg/profile.Consumer = "launcher"
@@ -1938,6 +1943,7 @@ const pkg/profile.MaxLabels untyped int = 32
 const pkg/profile.MaxLeaves untyped int = 4096
 const pkg/profile.MaxOpenDepth untyped int = 16
 const pkg/profile.MaxOpenRevisions untyped int = 64
+const pkg/profile.MaxPathBytes untyped int = 512
 const pkg/profile.MaxProfiles untyped int = 1000
 const pkg/profile.MaxProviderBlocks untyped int = 64
 const pkg/profile.MaxProxyExports untyped int = 64
@@ -2281,6 +2287,7 @@ const pkg/secret.ItemKeyBlobGracePeriod time.Duration = 3600000000000
 const pkg/secret.ItemKindJobLog pkg/secret.ItemKind = "job-log"
 const pkg/secret.ItemKindPlan pkg/secret.ItemKind = "plan"
 const pkg/secret.ItemKindState pkg/secret.ItemKind = "state"
+const pkg/secret.MaxBatchValues untyped int = 100000
 const pkg/secret.MaxItemKeyVersion untyped int = 1048576
 const pkg/secret.MaxWrappedItemKeyBytes untyped int = 4096
 const pkg/session.AccessCookie untyped string = "__Host-dustpan_access"
@@ -3214,9 +3221,11 @@ func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
 func (*pkg/profile.CopyCheck).Holds(issuerURL string, id pkg/profile.KeyID) bool
 func (*pkg/profile.Discovery).UnmarshalJSON(raw []byte) error
 func (*pkg/profile.Document).Entries() []pkg/profile.Entry
+func (*pkg/profile.Document).LoginBlocks() []pkg/profile.Entry
 func (*pkg/profile.Document).Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error)
 func (*pkg/profile.Document).Secrets() ([]pkg/profile.Secret, error)
 func (*pkg/profile.Document).Text() []byte
+func (*pkg/profile.Entry).EffectiveAccess() string
 func (*pkg/profile.InUseError).Error() string
 func (*pkg/profile.InUseError).Unwrap() error
 func (*pkg/profile.RoutingError).Error() string
@@ -4263,8 +4272,12 @@ func (pkg/tlspolicy.Policy).MinVersionFor(hostport string) uint16
 func (pkg/trigger.Applied).Validate() error
 func (pkg/trigger.Binding).Check(ctx context.Context, r pkg/access.ReachReads, t pkg/trigger.Trigger) error
 func (pkg/trigger.Claim).Validate() error
+func (pkg/trigger.ClaimedDelivery).Check(ns pkg/namespace.ID, current pkg/trigger.DeliveryClaimRow, nowMS int64) error
+func (pkg/trigger.ClaimedDelivery).RetryAtMS(ns pkg/namespace.ID, current pkg/trigger.DeliveryClaimRow, nowMS int64) (int64, error)
+func (pkg/trigger.ClaimedDelivery).Row() pkg/trigger.DeliveryClaimRow
 func (pkg/trigger.Frequency).Expression(unit pkg/graph.Unit) (string, error)
 func (pkg/trigger.Frequency).Validate() error
+func (pkg/trigger.ID).ClaimDelivery(ns pkg/namespace.ID, row pkg/trigger.DeliveryClaimRow, claimID string, nowMS int64) (pkg/trigger.ClaimedDelivery, error)
 func (pkg/trigger.ID).Validate() error
 func (pkg/trigger.Kind).Valid() bool
 func (pkg/trigger.Trigger).DeclaredEdge(updated time.Time) (pkg/graph.Edge, bool)
@@ -5378,6 +5391,7 @@ func pkg/profile.NewSession(p pkg/profile.SessionParams) (pkg/profile.Session, e
 func pkg/profile.NewSessionID() string
 func pkg/profile.NormalizeIssuer(raw string) string
 func pkg/profile.ObjectOf(ns pkg/namespace.Name, id pkg/profile.ID) (pkg/identity.Object, error)
+func pkg/profile.OpenAccessCount(entries []pkg/profile.Entry) int
 func pkg/profile.ParseDocument(text []byte) (*pkg/profile.Document, error)
 func pkg/profile.ParseID(s string) (pkg/profile.ID, error)
 func pkg/profile.ParseKeyID(s string) (pkg/profile.KeyID, error)
@@ -5828,6 +5842,7 @@ func pkg/trigger/triggertest.ActorOf(subject string) pkg/job.Actor
 func pkg/trigger/triggertest.NewDoubles() *pkg/trigger/triggertest.Doubles
 func pkg/trigger/triggertest.NewRecorder() *pkg/trigger/triggertest.Recorder
 func pkg/trigger/triggertest.Run(t *testing.T, newHarness pkg/trigger/triggertest.Factory)
+func pkg/trigger/triggertest.RunDeliveryClaims(t *testing.T, claim func(pkg/trigger.ID, pkg/namespace.ID, pkg/trigger.DeliveryClaimRow, string, int64) (pkg/trigger.ClaimedDelivery, error))
 func pkg/trigger/triggertest.SaverIDOf(subject string) string
 func pkg/trustrule.Algorithms() []string
 func pkg/trustrule.BundleRef(id pkg/trustrule.BundleID) string
@@ -6574,7 +6589,7 @@ type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLim
 type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
-type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
+type pkg/gate.UnitInfo struct{Current pkg/identity.Object; Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
@@ -7395,7 +7410,7 @@ type pkg/profile.DeletedPage struct{Next *pkg/profile.DeletedCursor; Profiles []
 type pkg/profile.Deletion struct{pkg/profile.Anchor; PurgeAfter time.Time}
 type pkg/profile.Discovery struct{Issuer string; JWKSURI string; ResponseTypesSupported []string; SubjectTypesSupported []string; IDTokenSigningAlgValuesSupported []string; ScopesSupported []string; ClaimsSupported []string}
 type pkg/profile.Document struct{}
-type pkg/profile.Entry struct{Path string; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
+type pkg/profile.Entry struct{Path string; ID string; Access string; AllowUntrustedPreviews bool; AllowReviewUnitApplies bool; Secret bool; Final bool; NeverStore bool; Description string; Kind string; Value any}
 type pkg/profile.Evaluation struct{Value any; Kind string}
 type pkg/profile.Evaluator interface{Eval(ctx context.Context, source string, values map[string]any) (pkg/profile.Evaluation, error); Reads(source string) ([][]string, error)}
 type pkg/profile.ExpiredCursor struct{PurgeAfter time.Time; Namespace pkg/namespace.Name; ID pkg/profile.ID}
@@ -7446,7 +7461,7 @@ type pkg/profile.RevisionStore interface{Referrers(ctx context.Context, ns pkg/n
 type pkg/profile.RotationKind string
 type pkg/profile.RotationOptions struct{Kind pkg/profile.RotationKind; Promote bool}
 type pkg/profile.RotationPlan struct{Moves []pkg/profile.KeyMove; NewActive bool; NewNext bool}
-type pkg/profile.RoutingError struct{Changes []string}
+type pkg/profile.RoutingError struct{Changes []string; MissingIDs []string}
 type pkg/profile.Sealer interface{Decrypt(ctx context.Context, scope pkg/secret.Scope, ciphertexts [][]byte) ([][]byte, error); Encrypt(ctx context.Context, scope pkg/secret.Scope, plaintexts [][]byte) ([][]byte, error)}
 type pkg/profile.Secret struct{Path string; Plain string; Sealed []byte}
 type pkg/profile.Service struct{}
@@ -7465,7 +7480,7 @@ type pkg/profile.TagName string
 type pkg/profile.TagStore interface{SetTag(ctx context.Context, m pkg/profile.TagMove, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; Tags(ctx context.Context, ns pkg/namespace.Name, id pkg/profile.ID) ([]pkg/profile.Tag, error)}
 type pkg/profile.Target struct{Namespace pkg/namespace.Name; Ref pkg/profile.Ref}
 type pkg/profile.Token struct{IssuedAt time.Time; ExpiresAt time.Time; Entry pkg/audit.Entry; Value string; ID string; Issuer string; Subject string; Audience string; KeyID pkg/profile.KeyID; Warnings []string}
-type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Secrets map[string]string}
+type pkg/profile.View struct{Profile pkg/profile.Profile; Revision pkg/profile.Revision; Entries []pkg/profile.Entry; Blocks []pkg/profile.Entry; Secrets map[string]string}
 type pkg/profile.Written struct{Revision *pkg/profile.Revision; Profile pkg/profile.Profile; Tag *pkg/profile.Tag; Labels []pkg/profile.Label}
 type pkg/profile/profiletest.Expect struct{Now time.Time; Issuer string; Audience string}
 type pkg/profile/profiletest.Factory func(t *testing.T) pkg/profile/profiletest.Store
@@ -8133,7 +8148,9 @@ type pkg/trigger.Applied struct{Unit pkg/graph.Unit; Version string}
 type pkg/trigger.AuditAppender interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
 type pkg/trigger.Binding struct{}
 type pkg/trigger.Claim struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Slot time.Time}
+type pkg/trigger.ClaimedDelivery struct{}
 type pkg/trigger.CycleError struct{Path []pkg/graph.Unit; Names map[pkg/graph.Unit]string; Readable map[pkg/graph.Unit]bool}
+type pkg/trigger.DeliveryClaimRow struct{NamespaceID pkg/namespace.ID; TriggerID pkg/trigger.ID; VersionID string; SourceUnitID string; TargetUnitID string; RunAsID string; Outcome string; PublishedAtMS int64; NextAttemptMS int64; AttemptCount int64; ClaimID string}
 type pkg/trigger.DeniedError struct{Action pkg/identity.Action; Object pkg/identity.Object; Cause error}
 type pkg/trigger.Dispatcher interface{Manual(ctx context.Context, actor pkg/job.Actor, req pkg/trigger.ManualRequest) (pkg/job.ID, error); Scheduled(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, slot time.Time) (pkg/job.ID, error); Upstream(ctx context.Context, applied pkg/trigger.Applied) ([]pkg/trigger.Outcome, error)}
 type pkg/trigger.DispatcherConfig struct{Follows pkg/trigger.runAsRecords; Store pkg/trigger.Store; Starter pkg/trigger.Starter; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Audit pkg/trigger.AuditAppender; Fences pkg/trigger.Fences; Versions pkg/trigger.Versions; Now func() time.Time}
@@ -8939,6 +8956,7 @@ var pkg/profile.ErrConflict error
 var pkg/profile.ErrDeletionProtected error
 var pkg/profile.ErrFileVariable error
 var pkg/profile.ErrFinal error
+var pkg/profile.ErrFlagChange error
 var pkg/profile.ErrFreshRequired error
 var pkg/profile.ErrImportCycle error
 var pkg/profile.ErrInUse error
@@ -9181,6 +9199,8 @@ var pkg/tempadmin.ErrSweepIncomplete error
 var pkg/tlspolicy.ErrBadKey error
 var pkg/tlspolicy.ErrVersionRefused error
 var pkg/trigger.ErrCycle error
+var pkg/trigger.ErrDeliveryExpired error
+var pkg/trigger.ErrDeliveryLost error
 var pkg/trigger.ErrDisabled error
 var pkg/trigger.ErrInvalid error
 var pkg/trigger.ErrNotDue error

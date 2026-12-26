@@ -35,8 +35,8 @@ const (
 	// one lease of 30 seconds from its start at least. The rest is a margin for
 	// the start of the first launcher.
 	realRunLeaseGap = 25 * time.Second
-	// realRunHangup is the longest time that a tool may run after its runner died. It is
-	// shorter than the lease, so the tool cannot end only because its claim ended.
+	// realRunHangup is the longest time that a tool may run after its runner died. A
+	// launcher that stays alive renews its claim, so its tool does not end by itself.
 	realRunHangup = 20 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
@@ -57,24 +57,48 @@ type realRunnerParts struct {
 	pool     string
 }
 
-func (p *realRunnerParts) join(name string) e2e.RunnerJoin {
-	return e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: p.pool, Name: name, Labels: nil, Isolation: ""}
+func (p *realRunnerParts) join(name string, labels map[string]string) e2e.RunnerJoin {
+	return e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: p.pool, Name: name, Labels: labels, Isolation: ""}
 }
 
+// realRunTool is what the cases know about one tool.
+type realRunTool struct {
+	tool e2e.Tool
+	// unit is the JSON object of the unit in the start of a job.
+	unit string
+	// prepare makes the unit on the server.
+	prepare func(t *testing.T, env *e2e.Env)
+	// file is the name of the file that holds the code of the unit.
+	file string
+	// code returns the code of the unit. The tool reads the held file from url.
+	code func(url string) string
+	// held returns the archive that the tool downloads during its first step.
+	held func(t *testing.T) []byte
+	// waiting is text that the tool writes to the log before the download ends.
+	waiting string
+	// step is the name of the step that downloads.
+	step string
+	// planned is the text of the log for a plan with the right result.
+	planned string
+}
+
+// startRealRunner starts a runner with a name and labels.
+type startRealRunner func(name string, labels map[string]string) realRunner
+
 // realRunnerKind returns a function that starts runners of one kind on env.
-type realRunnerKind func(t *testing.T, env *e2e.Env, parts *realRunnerParts) func(name string) realRunner
+type realRunnerKind func(t *testing.T, env *e2e.Env, parts *realRunnerParts) startRealRunner
 
 // machineRunners starts runners that the suite makes of the parts of the project.
-func machineRunners(t *testing.T, env *e2e.Env, parts *realRunnerParts) func(name string) realRunner {
+func machineRunners(t *testing.T, env *e2e.Env, parts *realRunnerParts) startRealRunner {
 	t.Helper()
 
-	return func(name string) realRunner {
+	return func(name string, labels map[string]string) realRunner {
 		return env.StartMachineRunner(t.Context(), t, e2e.MachineRunnerConfig{
 			Launcher:   func(args, env []string) *exec.Cmd { return process(parts.launcher, args, env) },
 			CLI:        parts.cli,
 			SecretsDir: memoryDir,
 			CodeDir:    parts.code,
-			Join:       parts.join(name),
+			Join:       parts.join(name, labels),
 		})
 	}
 }
@@ -88,32 +112,39 @@ func TestRealRunnerOpenTofuPlan(t *testing.T) {
 		t.Skip("the launcher needs Linux and " + memoryDir + " on tmpfs")
 	}
 
-	realRunnerTofuPlans(t, machineRunners)
+	realRunnerPlans(t, tofuRuns(), machineRunners)
 }
 
 // TestRunnerProgramOpenTofuPlan runs the same cases with the program dustpan-runner.
 func TestRunnerProgramOpenTofuPlan(t *testing.T) {
 	t.Parallel()
 
-	program := runnerProgram(t)
+	realRunnerPlans(t, tofuRuns(), programRunners(t, e2e.OpenTofu()))
+}
+
+// programRunners returns the kind of the program dustpan-runner for tool.
+func programRunners(t *testing.T, cliTool e2e.Tool) realRunnerKind {
+	t.Helper()
+
+	program := runnerProgram(t, cliTool)
 	tool := buildProgram(t, "runnertool", "opendustpan.org/opendustpan/e2e/runnertool")
 
-	realRunnerTofuPlans(t, func(t *testing.T, env *e2e.Env, parts *realRunnerParts) func(string) realRunner {
+	return func(t *testing.T, env *e2e.Env, parts *realRunnerParts) startRealRunner {
 		t.Helper()
 
 		image := env.ServeJobImage(t, e2e.JobImageConfig{CLI: parts.cli, Tool: tool, CodeDir: parts.code})
 
-		return func(name string) realRunner {
+		return func(name string, labels map[string]string) realRunner {
 			return env.StartRunnerProgram(t.Context(), t, e2e.RunnerProgramConfig{
-				Program: program, Launcher: parts.launcher, Image: image, Join: parts.join(name),
+				Program: program, Launcher: parts.launcher, Image: image, Join: parts.join(name, labels),
 			})
 		}
-	})
+	}
 }
 
 // runnerProgram returns the path of the program dustpan-runner. Without one, it
 // skips the test, or fails it when the program is required.
-func runnerProgram(t *testing.T) string {
+func runnerProgram(t *testing.T, tool e2e.Tool) string {
 	t.Helper()
 
 	path := os.Getenv(e2e.EnvRunnerProgram)
@@ -133,7 +164,6 @@ func runnerProgram(t *testing.T) string {
 		t.Fatalf("stores: %v", err)
 	}
 
-	tool := e2e.OpenTofu()
 	for _, label := range tool.Versions() {
 		for _, store := range stores {
 			writeReport(t, e2e.NotRun(tool.Name, label+"-runner-program", store, missing, true))
@@ -167,12 +197,12 @@ func checkRunnerProgram(t *testing.T, path string) string {
 	return resolved
 }
 
-// realRunnerTofuPlans runs plan jobs of the API with runners of one kind and with
-// each OpenTofu version of the matrix. It proves that the job log streams while the tool
+// realRunnerPlans runs plan jobs of the API with runners of one kind and with
+// each version of the tool in the matrix. It proves that the job log streams while the tool
 // runs, that a runner that dies during a job loses its claim and another
 // runner takes the job, and that a job whose label no runner has stays
-// queued while the runner does other work.
-func realRunnerTofuPlans(t *testing.T, kind realRunnerKind) {
+// queued while the runner does other work, and that a runner with the label takes it.
+func realRunnerPlans(t *testing.T, runs *realRunTool, kind realRunnerKind) {
 	t.Helper()
 
 	stores, err := e2e.Databases()
@@ -181,7 +211,7 @@ func realRunnerTofuPlans(t *testing.T, kind realRunnerKind) {
 	}
 
 	bin := buildLauncherBinary(t)
-	tool, fetcher := e2e.OpenTofu(), sharedFetcher(t)
+	tool, fetcher := runs.tool, sharedFetcher(t)
 
 	for _, label := range tool.Versions() {
 		t.Run(label, func(t *testing.T) {
@@ -199,59 +229,62 @@ func realRunnerTofuPlans(t *testing.T, kind realRunnerKind) {
 				t.Run(string(store), func(t *testing.T) {
 					t.Parallel()
 
-					env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, cli, store)
-					realRunnerTofuPlan(t, env, cli, bin, kind)
+					env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
+					realRunnerPlan(t, env, runs, &realRunnerParts{cli: cli, launcher: bin, code: "", pool: ""}, kind)
 				})
 			}
 		})
 	}
 }
 
-// realRunnerTofuPlan runs the steps on one server.
-func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string, kind realRunnerKind) {
+// realRunnerPlan runs the steps on one server. It sets the code and the pool of parts.
+func realRunnerPlan(t *testing.T, env *e2e.Env, runs *realRunTool, parts *realRunnerParts, kind realRunnerKind) {
 	t.Helper()
 
 	ctx := t.Context()
-	poolID := realRunSetup(t, env)
+	parts.pool = realRunSetup(t, env)
+	runs.prepare(t, env)
 	workspace := jobWorkspace(t, jobsUnit, readInventoryUnits(ctx, t, env, e2e.Namespace))
-	modules := newHeldModule(t)
 
-	start := kind(t, env, &realRunnerParts{cli: cli, launcher: bin, code: realRunCode(t, modules.url()), pool: poolID})
+	held := newHeldFile(t, runs.held(t))
+	parts.code = realRunCode(t, runs, held.server.URL)
+
+	start := kind(t, env, parts)
 
 	// The job that no runner can take starts first, so it is the oldest one
 	// in the queue for the rest of the test.
-	unmatched := realRunStart(t, env, `,"requiredLabels":{"gpu":"a100"}`)
-	first := start("host-1")
+	unmatched := realRunStart(t, env, runs.unit, `,"requiredLabels":{"gpu":"a100"}`)
+	first := start("host-1", nil)
 
-	jobID := realRunStart(t, env, "")
+	jobID := realRunStart(t, env, runs.unit, "")
 
-	// The module server holds its answer, so tofu init waits inside its step.
-	modules.waitForRequest(t, env, jobID)
+	// The server of the test holds the file, so the tool waits inside its first step.
+	held.waitForRequest(t, env, jobID)
 
 	stream := openLogStream(ctx, t, env, jobID, "")
 	defer closeStream(t, stream)
 
-	for !strings.Contains(stream.next(t).Text, "Initializing modules") {
-		continue // The launcher and tofu write other lines first.
+	for !strings.Contains(stream.next(t).Text, runs.waiting) {
+		continue // The launcher and the tool write other lines first.
 	}
 
 	realRunClaim(t, env, jobID, first.ID(), 1)
 	since := checkJobInventory(ctx, t, env, workspace, "running")
 	first.Kill()
-	// The dead runner leaves no tool behind: the connection of tofu ends while the
-	// module server still holds its answer.
-	modules.waitForHangup(t)
+	// The dead runner leaves no tool behind: the connection of the tool ends while
+	// the server of the test still holds the file.
+	held.waitForHangup(t)
 
-	second := start("host-2")
+	second := start("host-2", nil)
 
-	// Keep the module blocked until the server records the second init.
+	// Hold the file until the server records the first step of the second claim.
 	// A second HTTP request alone could be a retry from the first claim.
-	realRunWaitSecondInit(t, env, jobID)
+	realRunWaitSecondStep(t, env, jobID, runs.step)
 	realRunClaim(t, env, jobID, second.ID(), 2)
 	if checkJobInventory(ctx, t, env, workspace, "running") != since {
 		t.Fatal("runner takeover changed the start time of running")
 	}
-	modules.release()
+	held.release()
 
 	realRunWait(t, env, jobID)
 	checkJobInventory(ctx, t, env, workspace, "")
@@ -260,25 +293,14 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string,
 		t.Fatalf("the second runner ended with %v", err)
 	}
 
-	// The server counts the claims of the phase: the dead runner had the first.
-	doc := realRunRead(t, env, jobID)
-	if len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" || doc.Phases[0].Claims != 2 ||
-		doc.Phases[0].Executor != second.ID() {
-		t.Fatalf("phases = %+v, want one plan phase with two claims, the last of runner %s", doc.Phases, second.ID())
-	}
+	realRunTookOver(t, env, jobID, runs.step, second)
 
-	// The second runner polls from its start, so a short gap means that the
-	// server gave away a claim whose lease did not end. Both times come from the
-	// record of the server.
-	inits := realRunInits(&doc.Phases[0])
-	if len(inits) != 2 || inits[1].Sub(inits[0]) < realRunLeaseGap {
-		t.Fatalf("the init steps of the two claims began at %v, want a gap of %v", inits, realRunLeaseGap)
-	}
-
+	// The first two runners did all the other work, and the job still waits.
 	realRunWaitsForLabel(t, env, unmatched)
+	realRunTakesLabel(t, env, unmatched, start)
 
-	if log := realRunLog(t, env, jobID); !strings.Contains(log, "1 to add, 0 to change, 0 to destroy") {
-		t.Fatalf("the log of the plan phase holds no plan of one new resource:\n%s", log)
+	if log := realRunLog(t, env, jobID); !strings.Contains(log, runs.planned) {
+		t.Fatalf("the log of the plan phase does not hold %q:\n%s", runs.planned, log)
 	}
 }
 
@@ -314,6 +336,47 @@ func realRunWaitsForLabel(t *testing.T, env *e2e.Env, id string) {
 	}
 }
 
+// realRunTakesLabel starts a runner with the label gpu=a100 and fails if it does not
+// run the waiting job id.
+func realRunTakesLabel(t *testing.T, env *e2e.Env, id string, start startRealRunner) {
+	t.Helper()
+
+	labeled := start("host-3", map[string]string{"gpu": "a100"})
+
+	realRunWait(t, env, id)
+
+	if err := labeled.Stop(); err != nil {
+		t.Fatalf("the runner with the label ended with %v", err)
+	}
+
+	if doc := realRunRead(t, env, id); len(doc.Phases) != 1 || doc.Phases[0].Claims != 1 ||
+		doc.Phases[0].Executor != labeled.ID() {
+		t.Fatalf("phases = %+v, want one claim of the runner with the label, %s", doc.Phases, labeled.ID())
+	}
+}
+
+// realRunTookOver fails if the plan phase of the job id does not have two claims,
+// the last one of runner, with the lease of the first claim between them. step is the
+// name of the first step of a claim.
+func realRunTookOver(t *testing.T, env *e2e.Env, id, step string, runner realRunner) {
+	t.Helper()
+
+	// The server counts the claims of the phase: the dead runner had the first.
+	doc := realRunRead(t, env, id)
+	if len(doc.Phases) != 1 || doc.Phases[0].Kind != "plan" || doc.Phases[0].Claims != 2 ||
+		doc.Phases[0].Executor != runner.ID() {
+		t.Fatalf("phases = %+v, want one plan phase with two claims, the last of runner %s", doc.Phases, runner.ID())
+	}
+
+	// The second runner polls from its start, so a short gap means that the
+	// server gave away a claim whose lease did not end. Both times come from the
+	// record of the server.
+	firsts := realRunFirstSteps(&doc.Phases[0], step)
+	if len(firsts) != 2 || firsts[1].Sub(firsts[0]) < realRunLeaseGap {
+		t.Fatalf("the first steps of the two claims began at %v, want a gap of %v", firsts, realRunLeaseGap)
+	}
+}
+
 // realRunEnded reports whether state is a final state of a job.
 func realRunEnded(state string) bool {
 	return slices.Contains([]string{"succeeded", "failed", "canceled", "rejected", "expired"}, state)
@@ -338,9 +401,8 @@ func realRunLog(t *testing.T, env *e2e.Env, id string) string {
 	}
 }
 
-// realRunSetup makes the namespace, the person who starts the jobs, the
-// workspace and a pool that allows the isolation process, and returns the ID
-// of the pool.
+// realRunSetup makes the namespace, the person who starts the jobs and a
+// pool that allows the isolation process, and returns the ID of the pool.
 func realRunSetup(t *testing.T, env *e2e.Env) string {
 	t.Helper()
 
@@ -353,7 +415,6 @@ func realRunSetup(t *testing.T, env *e2e.Env) string {
 	}
 
 	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
-	createJobsWorkspace(t, env)
 
 	var poolID string
 
@@ -368,16 +429,17 @@ func realRunSetup(t *testing.T, env *e2e.Env) string {
 	return poolID
 }
 
-// realRunStart starts a plan job of the workspace and returns its ID. extra is
-// JSON text that goes after the fields of startBody.
-func realRunStart(t *testing.T, env *e2e.Env, extra string) string {
+// realRunStart starts a plan job of the unit and returns its ID. extra is JSON
+// text that goes after the other fields.
+func realRunStart(t *testing.T, env *e2e.Env, unit, extra string) string {
 	t.Helper()
 
 	var id string
 
 	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "real runner: start a plan job", Method: http.MethodPost, Path: jobsRoute,
-		Body: strings.TrimSuffix(startBody(jobsPool, "plan"), "}") + extra + "}",
+		Body: `{"unit":` + unit + `,"operation":"plan","pool":"` + jobsPool + `","reason":"e2e",` +
+			`"location":{"repository":"acme/infra","ref":"main","directory":"net"}` + extra + `}`,
 		Want: http.StatusCreated, Scheme: "token",
 		Check: func(body string) error { return decodeLoopID(body, &id) },
 	})
@@ -406,13 +468,13 @@ type realRunStep struct {
 	StartedAt time.Time `json:"startedAt"`
 }
 
-// realRunInits returns the start of each init step of the phase, the oldest
-// first.
-func realRunInits(phase *realRunPhase) []time.Time {
+// realRunFirstSteps returns the start of each step of the phase with the name
+// name, the oldest first.
+func realRunFirstSteps(phase *realRunPhase, name string) []time.Time {
 	var out []time.Time
 
 	for _, step := range phase.Steps {
-		if step.Name == "init" {
+		if step.Name == name {
 			out = append(out, step.StartedAt)
 		}
 	}
@@ -449,13 +511,13 @@ func realRunWait(t *testing.T, env *e2e.Env, id string) {
 	})
 }
 
-// realRunWaitSecondInit waits until the job id runs and its plan phase began a
-// second init step. It fails at once on a final state.
-func realRunWaitSecondInit(t *testing.T, env *e2e.Env, id string) {
+// realRunWaitSecondStep waits until the job id runs and its plan phase began the
+// step with the name step a second time. It fails at once on a final state.
+func realRunWaitSecondStep(t *testing.T, env *e2e.Env, id, step string) {
 	t.Helper()
 
-	realRunWaitFor(t, env, id, "a second init step", func(doc *realRunDoc) bool {
-		return doc.State == "running" && len(doc.Phases) == 1 && len(realRunInits(&doc.Phases[0])) == 2
+	realRunWaitFor(t, env, id, "a second "+step+" step", func(doc *realRunDoc) bool {
+		return doc.State == "running" && len(doc.Phases) == 1 && len(realRunFirstSteps(&doc.Phases[0], step)) == 2
 	})
 }
 
@@ -488,28 +550,43 @@ func realRunWaitFor(t *testing.T, env *e2e.Env, id, want string, reached func(*r
 	}
 }
 
-// realRunCode writes the code of the unit and returns its directory. The module
-// makes tofu init read moduleURL.
+// realRunCode writes the code of the unit and returns its directory. The tool
+// reads a file from heldURL.
 //
 // The code is at the root of the checkout: the directory of the code location
-// reaches the launcher only with a source snapshot, which the server does not
-// send yet. The code names no backend, so this test does not prove that a job
-// reads the state of its unit: the launcher gives no credentials to OpenTofu yet.
-func realRunCode(t *testing.T, moduleURL string) string {
+// reaches the launcher only with a source snapshot, which no job has yet.
+func realRunCode(t *testing.T, runs *realRunTool, heldURL string) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	config := fmt.Sprintf("module \"net\" {\n  source = %q\n}\n", moduleURL)
-
-	if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(config), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, runs.file), []byte(runs.code(heldURL)), 0o600); err != nil {
 		t.Fatalf("write the code: %v", err)
 	}
 
 	return dir
 }
 
-// heldModule serves one OpenTofu module. It holds each answer until release.
-type heldModule struct {
+// tofuRuns returns the cases of OpenTofu: tofu init downloads a module. The code
+// names no backend, so this test does not prove that a job reads the state of its
+// workspace.
+func tofuRuns() *realRunTool {
+	return &realRunTool{
+		tool:    e2e.OpenTofu(),
+		unit:    `{"tool":"opentofu","name":"` + jobsUnit + `"}`,
+		prepare: createJobsWorkspace,
+		file:    "main.tf",
+		code: func(url string) string {
+			return fmt.Sprintf("module \"net\" {\n  source = %q\n}\n", url+"/net.tar.gz")
+		},
+		held:    moduleArchive,
+		waiting: "Initializing modules",
+		step:    "init",
+		planned: "1 to add, 0 to change, 0 to destroy",
+	}
+}
+
+// heldFile serves one archive. It holds each answer until release.
+type heldFile struct {
 	server    *httptest.Server
 	requested chan struct{}
 	hungUp    chan struct{}
@@ -517,11 +594,10 @@ type heldModule struct {
 	once      sync.Once
 }
 
-func newHeldModule(t *testing.T) *heldModule {
+func newHeldFile(t *testing.T, archive []byte) *heldFile {
 	t.Helper()
 
-	archive := moduleArchive(t)
-	h := &heldModule{
+	h := &heldFile{
 		server:    nil,
 		requested: make(chan struct{}, 1),
 		hungUp:    make(chan struct{}, 1),
@@ -549,7 +625,7 @@ func newHeldModule(t *testing.T) *heldModule {
 		w.Header().Set("Content-Type", "application/gzip")
 
 		if _, err := w.Write(archive); err != nil {
-			t.Logf("send the module: %v", err)
+			t.Logf("send the file: %v", err)
 		}
 	}))
 
@@ -561,12 +637,10 @@ func newHeldModule(t *testing.T) *heldModule {
 	return h
 }
 
-func (h *heldModule) url() string { return h.server.URL + "/net.tar.gz" }
-
-func (h *heldModule) release() { h.once.Do(func() { close(h.open) }) }
+func (h *heldFile) release() { h.once.Do(func() { close(h.open) }) }
 
 // waitForHangup waits until the tool closes the connection of a held request.
-func (h *heldModule) waitForHangup(t *testing.T) {
+func (h *heldFile) waitForHangup(t *testing.T) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunHangup)
@@ -575,12 +649,12 @@ func (h *heldModule) waitForHangup(t *testing.T) {
 	select {
 	case <-h.hungUp:
 	case <-ctx.Done():
-		t.Fatalf("tofu still runs %v after the end of its runner", realRunHangup)
+		t.Fatalf("the tool still runs %v after the end of its runner", realRunHangup)
 	}
 }
 
-// waitForRequest waits until the tool of the job id asks for the module.
-func (h *heldModule) waitForRequest(t *testing.T, env *e2e.Env, id string) {
+// waitForRequest waits until the tool of the job id asks for the file.
+func (h *heldFile) waitForRequest(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), realRunLimit)
@@ -595,10 +669,10 @@ func (h *heldModule) waitForRequest(t *testing.T, env *e2e.Env, id string) {
 			return
 		case <-tick.C:
 			if state := realRunRead(t, env, id).State; realRunEnded(state) {
-				t.Fatalf("the job ended %s before tofu asked for the module:\n%s", state, realRunLog(t, env, id))
+				t.Fatalf("the job ended %s before the tool asked for the file:\n%s", state, realRunLog(t, env, id))
 			}
 		case <-ctx.Done():
-			t.Fatalf("no runner ran tofu init in %v", realRunLimit)
+			t.Fatalf("no tool asked for the file in %v", realRunLimit)
 		}
 	}
 }
