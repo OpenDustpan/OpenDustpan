@@ -125,6 +125,22 @@ func command(prog string, env []string, args ...string) *exec.Cmd {
 	}
 }
 
+// maxRuns is the limit of Repeat.
+const maxRuns = 20
+
+// Repeat calls run until it reports true, and reports whether it did. net/http
+// writes the line of EchoServer only when it reads the connection before the
+// process ends or uses the connection again, so one run can end with no line.
+func Repeat(run func() bool) bool {
+	for range maxRuns {
+		if run() {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Run runs bin with args and only the variables env, and returns its standard
 // error. A failure of the command itself is a result, and not a fault.
 func Run(t *testing.T, bin string, env []string, args ...string) string {

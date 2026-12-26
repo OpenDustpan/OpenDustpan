@@ -2,7 +2,9 @@ package dustpan
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/defaultlog"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // peerText stands for the bytes of a peer.
@@ -49,9 +52,9 @@ func TestTheLogOfTheHTTPServerShowsNoText(t *testing.T) {
 	}
 }
 
-// TestServeLoggedKeepsThePanic checks that a panic of a handler has a record with
+// TestStopPanicKeepsThePanic checks that a panic of a handler has a record with
 // the stack and the type, and not with the value, and that it stops the request.
-func TestServeLoggedKeepsThePanic(t *testing.T) {
+func TestStopPanicKeepsThePanic(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
@@ -61,6 +64,8 @@ func TestServeLoggedKeepsThePanic(t *testing.T) {
 		"text":  {peerText, true},
 		"error": {io.ErrUnexpectedEOF, true},
 		"abort": {http.ErrAbortHandler, false},
+		// net/http logs a wrapped one too.
+		"wrapped abort": {fmt.Errorf("stop: %w", http.ErrAbortHandler), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -83,33 +88,62 @@ func TestServeLoggedKeepsThePanic(t *testing.T) {
 	}
 }
 
-// panicOf serves one request whose handler panics with value, and returns the
-// panic that leaves serveLogged.
+// panicOf panics with value under stopPanic, and returns the panic that leaves it.
 func panicOf(t *testing.T, value any, log *slog.Logger) any {
 	t.Helper()
 
-	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(value) })
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	got := make(chan any, 1)
 
 	func() {
 		defer func() { got <- recover() }()
+		defer func() { stopPanic(t.Context(), log, recover()) }()
 
-		serveLogged(t.Context(), httptest.NewRecorder(), req, handler, log)
+		panic(value)
 	}()
 
 	return <-got
 }
 
-// TestARequestThatPanicsHasARecord checks that the handler of the server gives a
-// panic to serveLogged: the record has the ID that the answer header holds.
+// panicAuthenticator is an authenticator with a fault.
+type panicAuthenticator struct{ identity.Authenticator }
+
+func (panicAuthenticator) AuthenticateToken(context.Context, string) (identity.Principal, error) {
+	panic(peerText)
+}
+
+// TestARequestThatPanicsHasARecord checks a panic of the handler, and a panic of the
+// authenticator, which runs before it: the record has the ID that the answer header
+// holds.
+//
+// Guard under test: the place of the recover in withRequestLog.
 func TestARequestThatPanicsHasARecord(t *testing.T) {
 	t.Parallel()
 
-	var (
-		out     bytes.Buffer
+	var none, faulty requestCaller
+
+	faulty.authn = panicAuthenticator{Authenticator: nil}
+
+	for name, tc := range map[string]struct {
 		callers requestCaller
-		labels  labelSet
+		path    string
+	}{
+		"handler": {none, "/healthz"}, "authenticator": {faulty, "/api/user"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkPanicRecord(t, tc.callers, tc.path)
+		})
+	}
+}
+
+// checkPanicRecord sends a request that panics and checks its record.
+func checkPanicRecord(t *testing.T, callers requestCaller, path string) {
+	t.Helper()
+
+	var (
+		out    bytes.Buffer
+		labels labelSet
 	)
 
 	root := &rootMux{mux: http.NewServeMux(), patterns: nil, mounted: nil, labels: labels}
@@ -119,6 +153,8 @@ func TestARequestThatPanicsHasARecord(t *testing.T) {
 		requestMetrics{observed: nil, root: root, labels: nil},
 	)
 	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+	req.Header.Set("Authorization", "token fake")
 
 	func() {
 		defer func() {
@@ -127,7 +163,7 @@ func TestARequestThatPanicsHasARecord(t *testing.T) {
 			}
 		}()
 
-		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody))
+		handler.ServeHTTP(rec, req)
 	}()
 
 	id := strings.Join(rec.Header()[requestIDHeader], ",")

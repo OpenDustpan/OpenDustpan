@@ -4424,28 +4424,23 @@ func withRequestLog(
 	metered requestMetrics,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resolved := addr.resolver.Resolve(r)
-		ctx := clientip.WithAddr(r.Context(), resolved)
-
-		if addr.warns != nil {
-			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
-		}
-
 		id := newRequestID()
 		// A direct assignment keeps the header name of ADR 32. The key is already
 		// in canonical form, so http.Header reads it with Get.
 		w.Header()[requestIDHeader] = []string{id}
 
-		ctx = requestid.WithContext(ctx, id)
-		ctx = authgate.WithRequest(ctx, gateSource(resolved))
-		// The gate answers the adapter from memory, so the check of the durable
-		// claim must have its place before this first authentication.
-		ctx = jobclaim.WithRequest(ctx)
-		// The request log and the adapter resolve the token separately. The
-		// scope keeps one sign-in entry of a temporary administrator for
-		// the request.
-		ctx = tempadmin.WithSignInScope(ctx)
+		ctx := requestid.WithContext(r.Context(), id)
+		// Each step below can panic, for example the authenticator.
+		defer func() { stopPanic(ctx, logger, recover()) }()
 
+		resolved := addr.resolver.Resolve(r)
+		ctx = clientip.WithAddr(ctx, resolved)
+
+		if addr.warns != nil {
+			addr.warns.warnMissingHeader(ctx, r, resolved, addr.resolver, logger)
+		}
+
+		ctx = withSignInState(ctx, resolved)
 		r = r.WithContext(ctx)
 
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK, bytes: 0}
@@ -4466,7 +4461,7 @@ func withRequestLog(
 		start := time.Now()
 
 		if !admitted.refused {
-			serveLogged(ctx, wrapped, r, next, logger)
+			next.ServeHTTP(wrapped, r)
 		}
 
 		elapsed := time.Since(start)
@@ -4501,28 +4496,36 @@ func withRequestLog(
 	})
 }
 
-// serveLogged serves r with next. It logs a panic of next, with the stack and the
-// type of the value: the log of net/http shows no text, and the value can hold a
-// part of the request. Then it stops the request as net/http does after a panic.
-func serveLogged(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, next http.Handler, logger *slog.Logger,
-) {
-	defer func() {
-		v := recover()
-		if v == nil {
-			return
-		}
+// withSignInState returns ctx with the state that the authentications of one request
+// from addr share.
+func withSignInState(ctx context.Context, addr netip.Addr) context.Context {
+	ctx = authgate.WithRequest(ctx, gateSource(addr))
+	// The gate answers the adapter from memory, so the check of the durable
+	// claim must have its place before the first authentication.
+	ctx = jobclaim.WithRequest(ctx)
 
-		if err, ok := v.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
-			logger.ErrorContext(ctx, "a request handler panicked",
-				slog.String("request_id", requestid.FromContext(ctx)),
-				slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
-		}
+	// The request log and the adapter resolve the token separately. The scope
+	// keeps one sign-in entry of a temporary administrator for the request.
+	return tempadmin.WithSignInScope(ctx)
+}
 
-		panic(http.ErrAbortHandler)
-	}()
+// stopPanic logs v, the recovered value of a panic of the request of ctx, with the
+// stack and the type of the value: the log of net/http shows no text, and the value
+// can hold a part of the request. Then it stops the request as net/http does after a
+// panic. It does nothing for nil. As in net/http, only http.ErrAbortHandler itself
+// has no record: an error that wraps it has one.
+func stopPanic(ctx context.Context, logger *slog.Logger, v any) {
+	if v == nil {
+		return
+	}
 
-	next.ServeHTTP(w, r)
+	if v != any(http.ErrAbortHandler) {
+		logger.ErrorContext(ctx, "a request handler panicked",
+			slog.String("request_id", requestid.FromContext(ctx)),
+			slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
+	}
+
+	panic(http.ErrAbortHandler)
 }
 
 // logRoute answers the route label of the request log line: the matched

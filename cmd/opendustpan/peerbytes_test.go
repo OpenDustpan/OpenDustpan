@@ -2,7 +2,11 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,9 +30,65 @@ func TestACommandWritesNoBytesOfThePeer(t *testing.T) {
 		return http.StatusOK, `{"id":"` + id + `","state":"failed","error":"no target"}`
 	})
 
-	stderr := defaultlogtest.Run(t, defaultlogtest.Build(t), []string{"DUSTPAN_ADMIN_TOKEN=" + token},
-		"backup", "--server", url)
-	if strings.Contains(stderr, token) || !strings.Contains(stderr, defaultlog.Message) {
-		t.Errorf("standard error holds the token or no record of the line: %s", stderr)
+	bin := defaultlogtest.Build(t)
+
+	if !defaultlogtest.Repeat(func() bool {
+		stderr := defaultlogtest.Run(t, bin, []string{"DUSTPAN_ADMIN_TOKEN=" + token}, "backup", "--server", url)
+		if strings.Contains(stderr, token) {
+			t.Fatalf("standard error holds the token: %s", stderr)
+		}
+
+		return strings.Contains(stderr, defaultlog.Message)
+	}) {
+		t.Error("standard error holds no record of the line")
+	}
+}
+
+// TestTheServerSendsALibraryLineToItsSinks starts the built server with a file as
+// its only log sink and with an S3 store that sends the session token back after its
+// answer. The record of the library line is in the file, and not on standard error.
+//
+// Guard under test: the redirect of the default logger in the run of serve.
+func TestTheServerSendsALibraryLineToItsSinks(t *testing.T) {
+	t.Parallel()
+
+	dir, token := t.TempDir(), "fake-"+rand.Text()
+	sink, key := filepath.Join(dir, "server.log"), filepath.Join(dir, "key")
+
+	seed := make([]byte, 32)
+	_, _ = rand.Read(seed)
+
+	if err := os.WriteFile(key, []byte(base64.StdEncoding.EncodeToString(seed)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The store accepts a second conditional write, so the server refuses it and
+	// ends at its start.
+	url := defaultlogtest.EchoServer(t, func(string, string) (int, string) { return http.StatusOK, "" })
+
+	bin := defaultlogtest.Build(t)
+	variables := []string{
+		"DUSTPAN_ADMIN_TOKEN=fake-" + rand.Text() + rand.Text(), "AWS_ACCESS_KEY_ID=fake-id",
+		"AWS_SECRET_ACCESS_KEY=fake-key", "AWS_SESSION_TOKEN=" + token,
+	}
+
+	if !defaultlogtest.Repeat(func() bool {
+		stderr := defaultlogtest.Run(t, bin, variables,
+			"serve", "--database", "sqlite:"+filepath.Join(dir, "server.db"), "--listen", "127.0.0.1:0",
+			"--key-encryption-key-file", key, "--log-sink", "file:"+sink,
+			"--blob-store", "s3://bucket", "--s3-endpoint", url)
+
+		records, err := fs.ReadFile(os.DirFS(dir), "server.log")
+		if err != nil {
+			t.Fatalf("read the log sink: %v\n%s", err, stderr)
+		}
+
+		if strings.Contains(stderr, defaultlog.Message) || strings.Contains(stderr+string(records), token) {
+			t.Fatalf("the output holds the token, or standard error holds the record: %s\n%s", stderr, records)
+		}
+
+		return strings.Contains(string(records), defaultlog.Message)
+	}) {
+		t.Error("the sink holds no record of the line")
 	}
 }

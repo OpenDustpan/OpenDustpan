@@ -18,8 +18,16 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 	token := "fake-" + rand.Text()
 	url := defaultlogtest.EchoServer(t, func(string, string) (int, string) { return http.StatusCreated, "{}" })
 
-	stderr := defaultlogtest.Run(t, defaultlogtest.Build(t), []string{tokenEnvVar + "=" + token}, "-url", url)
-	if strings.Contains(stderr, token) || !strings.Contains(stderr, defaultlog.Message) {
-		t.Errorf("standard error holds the token or no record of the line: %s", stderr)
+	bin := defaultlogtest.Build(t)
+
+	if !defaultlogtest.Repeat(func() bool {
+		stderr := defaultlogtest.Run(t, bin, []string{tokenEnvVar + "=" + token}, "-url", url)
+		if strings.Contains(stderr, token) {
+			t.Fatalf("standard error holds the token: %s", stderr)
+		}
+
+		return strings.Contains(stderr, defaultlog.Message)
+	}) {
+		t.Error("standard error holds no record of the line")
 	}
 }
