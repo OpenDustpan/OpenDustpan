@@ -469,7 +469,7 @@ another backup.
 To get access back after a lock-out, a break-glass account signs in with a
 passkey and not with the password sign-in, so its console session can set the
 key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
-With no break-glass account, use [Host recovery](host-recovery.md).
+With no break-glass account, use [Nobody can sign in](nobody-can-sign-in.md).
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The

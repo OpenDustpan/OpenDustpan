@@ -3,9 +3,11 @@ package trigger
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -19,6 +21,9 @@ func (m *Manager) checkPool(ctx context.Context, c *saveCall, t *Trigger, obj id
 		return errTriggerPools
 	}
 	pools, err := m.pools.Pools(ctx, t.Unit.Namespace)
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return fmt.Errorf("%w: %w", errTriggerPools, namespace.ErrUnavailable)
+	}
 	if err != nil {
 		return errTriggerPools
 	}

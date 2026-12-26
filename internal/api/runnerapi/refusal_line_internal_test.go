@@ -90,6 +90,8 @@ func refusals() []refusalRow {
 		{errClaimTooLarge, protocol.ErrorUnprocessable, refusedLine, warn},
 		{workspace.ErrClaimInvalid, protocol.ErrorUnprocessable, refusedLine, warn},
 		{workspace.ErrClaimDeleted, protocol.ErrorGone, refusedLine, warn},
+		{errSourceNotReady, protocol.ErrorSourceNotReady, refusedLine, warn},
+		{sourceGone(errNoSnapshots), protocol.ErrorSourceFailed, refusedLine, warn},
 	}
 }
 
@@ -177,10 +179,8 @@ func refuse(ctx context.Context, t *testing.T, err error) (*httptest.ResponseRec
 func TestEachCodeHasARefusal(t *testing.T) {
 	t.Parallel()
 
-	// No server sends this code.
 	rows := refusals()
-	seen := make([]string, 0, len(rows)+1)
-	seen = append(seen, protocol.ErrorSourceNotReady)
+	seen := make([]string, 0, len(rows))
 
 	for _, tc := range rows {
 		seen = append(seen, tc.code)

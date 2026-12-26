@@ -3,6 +3,8 @@ package trigger_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,3 +114,34 @@ func TestScheduleReplaceChecksOwnerBeforePools(t *testing.T) {
 		})
 	}
 }
+
+// TestSchedulePoolOutage proves that a caller can tell a database that does not
+// answer from another failed read, and that neither one saves the trigger or
+// shows its cause.
+func TestSchedulePoolOutage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err    error
+		name   string
+		outage bool
+	}{
+		{name: "lost database", err: fmt.Errorf("private-canary: %w", namespace.ErrUnavailable), outage: true},
+		{name: "another failure", err: errPrivatePoolRead, outage: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newManagerRig(t)
+			r.pools.Err = tc.err
+			_, err := r.m.Create(t.Context(), person(ada), reqInfo(), scheduleInput("a"))
+			if err == nil || errors.Is(err, namespace.ErrUnavailable) != tc.outage ||
+				errors.Is(err, runner.ErrPoolRequired) || strings.Contains(err.Error(), "private-canary") {
+				t.Fatalf("create = %v, want an outage = %t without the cause", err, tc.outage)
+			}
+			if r.store.callCount() != 0 {
+				t.Fatal("a failed pool read saved the trigger")
+			}
+		})
+	}
+}
+
+var errPrivatePoolRead = errors.New("private-canary")

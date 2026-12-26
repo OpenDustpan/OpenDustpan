@@ -290,7 +290,7 @@ groups:
 ## Request log
 
 One middleware writes one line for each request.
-Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter` and, for a signed-in request, `subject`.
+Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter`, `client_ip` when the server knows the address and, for a signed-in request, `subject`.
 The route is the pattern only, never the path.
 Probe and metrics requests log at `debug`.
 `--log-level` (`DUSTPAN_LOG_LEVEL`) sets the level.
@@ -317,6 +317,21 @@ To find a runner that the server refuses for its release or its join token, look
 The actions `runner.request.refused` and `runner.join.refused` give the reason.
 `--log-level debug` also shows the line with the request ID.
 An answer with a status of 500 or more has the line `runner request failed`.
+
+### Find who fills the memory of large requests
+
+Many answers of `503` on the state and update routes can mean that a few accounts hold the memory budget of large request bodies.
+Two accounts that send slowly together can hold it for up to 5 minutes at a time.
+[Large request bodies](../reference/code-rules.md#large-request-bodies) gives the limits.
+
+1. In the request log, look for requests with a `duration_ms` of more than 60000 on the routes that answer `503` to others.
+   The server writes the line of a request at its end, so a request that still runs has no line yet.
+2. Read `subject` and `client_ip` of these lines.
+   A request with the token of an update or with an upload URL has no `subject`.
+   Then compare its `client_ip` with the lines that have a `subject`.
+3. If the requests are not honest, [disable the principal](principals-and-groups.md#disable-and-enable).
+   It then cannot sign in or use its tokens.
+   A request that already runs can continue until its limit of 5 minutes.
 
 ## Send the application log to other targets
 
