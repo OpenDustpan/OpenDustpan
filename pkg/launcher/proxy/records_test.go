@@ -1,20 +1,27 @@
 package proxy_test
 
 import (
+	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 )
 
@@ -29,15 +36,17 @@ func TestRecordsFullRefusesRequests(t *testing.T) {
 	e := newEnv(t, withBuffer(2))
 	e.sink.fail.Store(true)
 
-	// Two of them fill the buffer of two.
-	for i := range 2 {
-		if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
-			t.Fatalf("request %d: status %d, want 403", i, status)
-		}
+	// A request needs two free places and then keeps one.
+	if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", status)
 	}
 
-	if status := plainStatus(t, e, fullRequest); status != http.StatusServiceUnavailable {
-		t.Errorf("status %d, want 503 with a full buffer", status)
+	// Each of them gives back the place that it took: otherwise the proxy takes no
+	// request at the end of the test.
+	for range 3 {
+		if status := plainStatus(t, e, fullRequest); status != http.StatusServiceUnavailable {
+			t.Errorf("status %d, want 503 with a full buffer", status)
+		}
 	}
 
 	// A CONNECT is refused too, and nothing reaches the host.
@@ -54,7 +63,7 @@ func TestRecordsFullRefusesRequests(t *testing.T) {
 
 	e.sink.fail.Store(false)
 
-	for _, r := range e.sink.waitFor(t, 2) {
+	for _, r := range e.sink.waitFor(t, 1) {
 		if r.Job != "job-1" || r.Phase != "plan" || r.Unit != "acme/payments" || r.Operation != jobproxy.OperationPlan {
 			t.Errorf("record %+v lacks the job fields", r)
 		}
@@ -85,7 +94,7 @@ func TestRecordFields(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
-		"Job", "Phase", "Unit", "Operation", "Mode", "Method", "Host", "Path",
+		"ID", "Part", "Job", "Phase", "Unit", "Operation", "Mode", "Method", "Host", "Path",
 		"RuleID", "Allowed", "Reason", "Status", "Bytes", "Time",
 	}
 
@@ -219,6 +228,7 @@ func TestNewRefusesBadConfig(t *testing.T) {
 	bad := map[string]func(c *proxy.Config){
 		"operation": func(c *proxy.Config) { c.Operation = "deploy" },
 		"sink":      func(c *proxy.Config) { c.Records = nil },
+		"nil sink":  func(c *proxy.Config) { c.Records = append(c.Records, nil) },
 		"lifetime":  func(c *proxy.Config) { c.CALifetime = 0 },
 	}
 
@@ -351,5 +361,479 @@ func TestCAWithoutInspectHostIsConstrained(t *testing.T) {
 
 	if len(parseCA(t, p).PermittedDNSDomains) == 0 {
 		t.Error("a CA with no inspect host has no name constraint")
+	}
+}
+
+// TestRecordBeforeDial checks that the start of an allowed request is with the
+// sink before the job proxy connects to the host, and that its end follows when
+// the connect fails.
+//
+// Guard under test: the call of start before the dial.
+func TestRecordBeforeDial(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		rules  func(int) string
+		method string
+		starts int
+	}{
+		"tunnel": {tunnelRules, http.MethodConnect, 1},
+		// The CONNECT of mode inspect has its own record.
+		"inspect": {defaultRules, http.MethodGet, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				e      *env
+				before atomic.Bool
+			)
+
+			e = newEnv(t, withRules(tt.rules), func(o *options) {
+				o.edit = func(cfg proxy.Config) proxy.Config {
+					return proxy.WithPipeDial(cfg, func(context.Context) (net.Conn, error) {
+						before.Store(poll(t, func() bool { return len(e.sink.allStarts()) == tt.starts }))
+
+						return nil, proxy.ErrDialFailed
+					})
+				}
+			})
+
+			if tt.method == http.MethodConnect {
+				if _, _, status := e.connectRaw(t, testHost+":"+portOf(e)); status != http.StatusBadGateway {
+					t.Errorf("CONNECT = %d, want 502", status)
+				}
+			} else if rep := e.get(t, http1, "/v1/x"); rep.status != http.StatusBadGateway {
+				t.Errorf("GET = %d, want 502", rep.status)
+			}
+
+			if !before.Load() {
+				t.Error("the connect came before the start of the request was with the sink")
+			}
+
+			checkPair(t, e, tt.method)
+		})
+	}
+}
+
+// checkPair checks the start and the end of the request of the method.
+func checkPair(t *testing.T, e *env, method string) {
+	t.Helper()
+
+	starts := e.sink.allStarts()
+	start := starts[len(starts)-1]
+
+	if start.Method != method || start.Host != testHost || start.RuleID == "" || start.ID < 1 ||
+		!start.Allowed || start.Reason != proxy.ReasonNone || start.Status != 0 || start.Time.IsZero() {
+		t.Errorf("start = %+v, want an allowed %s with its rule and no result", start, method)
+	}
+
+	end := endOf(t, e, start.ID)
+	if end.Part != proxyrecord.PartEnd || !end.Allowed || end.Reason != proxy.ReasonDialFailed {
+		t.Errorf("end = %+v, want the end of an allowed request with the reason dial-failed", end)
+	}
+}
+
+// endOf waits for the part that ends the request id.
+func endOf(t *testing.T, e *env, id int64) proxy.Record {
+	t.Helper()
+
+	var end proxy.Record
+
+	if !poll(t, func() bool {
+		recs := e.sink.all()
+		for i := range recs {
+			if recs[i].ID == id {
+				end = recs[i]
+
+				return true
+			}
+		}
+
+		return false
+	}) {
+		t.Fatalf("no end for the request %d", id)
+	}
+
+	return end
+}
+
+// TestRefusedRequestHasOneRecord checks the parts and the IDs of refused
+// requests, and that such a request keeps one place in the buffer.
+//
+// Guard under test: the free of the second slot in finish. Without it, the
+// second request finds a full buffer.
+func TestRefusedRequestHasOneRecord(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, withBuffer(3))
+	e.sink.fail.Store(true)
+
+	for range 2 {
+		if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
+			t.Errorf("status %d, want 403", status)
+		}
+	}
+
+	e.sink.fail.Store(false)
+
+	for i, r := range e.sink.waitFor(t, 2) {
+		if r.Part != proxyrecord.PartRefused || r.Allowed || r.ID != int64(i+1) {
+			t.Errorf("record %d = %+v, want one refused part with the ID %d", i, r, i+1)
+		}
+	}
+
+	if got := e.sink.allStarts(); len(got) != 0 {
+		t.Errorf("starts = %+v, want none", got)
+	}
+}
+
+// TestRequestNeedsTwoSlots checks that a request with room for only one record
+// does not start: its end would have no place.
+//
+// Guard under test: slotsPerRequest in begin.
+func TestRequestNeedsTwoSlots(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, withBuffer(1))
+
+	if status := plainStatus(t, e, fullRequest); status != http.StatusServiceUnavailable {
+		t.Errorf("status %d, want 503", status)
+	}
+
+	if got := e.up.requests(); len(got) != 0 {
+		t.Errorf("the host got %d requests", len(got))
+	}
+}
+
+// serverHost makes the test host the server.
+func serverHost(o *options) {
+	o.edit = func(cfg proxy.Config) proxy.Config {
+		cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port}
+
+		return cfg
+	}
+}
+
+// TestServerDoesNotWait checks that records that wait do not hold back a CONNECT to the
+// server.
+func TestServerDoesNotWait(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, withRules(tunnelRules), serverHost)
+	e.sink.fail.Store(true)
+
+	if status := plainStatus(t, e, fullRequest); status != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", status)
+	}
+
+	if status := connectStatus(t, e); status != http.StatusOK {
+		t.Errorf("CONNECT to the server = %d with records that wait, want 200", status)
+	}
+
+	e.sink.fail.Store(false)
+	e.sink.waitFor(t, 1)
+}
+
+// TestServerConnectionHurriesTheRecords checks that a CONNECT to the server ends the
+// wait of a record.
+//
+// Guard under test: hurry in connect.
+func TestServerConnectionHurriesTheRecords(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const interval = time.Minute
+
+		e := newPipeEnv(t, withRules(tunnelRules), func(o *options) {
+			o.edit = func(cfg proxy.Config) proxy.Config {
+				cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port}
+				cfg.RecordInterval = interval
+
+				return cfg
+			}
+		})
+
+		// The first batch does not wait. The record of the second connection waits for
+		// the interval, or for the third connection.
+		for n, want := range []int{1, 1, 2} {
+			dialUnbound(t, e, e.up.pool)
+			synctest.Wait()
+
+			// The early batch can have the record of the third connection too.
+			if got := len(e.sink.allStarts()); got != want && (n < 2 || got < want) {
+				t.Errorf("%d starts with the sink after connection %d, want %d", got, n+1, want)
+			}
+		}
+	})
+}
+
+// TestFinalErrorStopsEachRequest checks that after a final error of the sink the job
+// proxy refuses each new request, also one to the server: no request passes without a
+// record.
+//
+// Guard under test: stopped in reserve.
+func TestFinalErrorStopsEachRequest(t *testing.T) {
+	t.Parallel()
+
+	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+		e := newEnv(t, withRules(tunnelRules), serverHost)
+		proxy.EndRecordsForTest(e.p, final)
+
+		if status := plainStatus(t, e, fullRequest); status != http.StatusServiceUnavailable {
+			t.Errorf("%v: a request to a host = %d, want 503", final, status)
+		}
+
+		if status := connectStatus(t, e); status != http.StatusServiceUnavailable {
+			t.Errorf("%v: CONNECT to the server = %d, want 503", final, status)
+		}
+	}
+}
+
+// TestServerSlots checks that tunnels to a host of the rules cannot take the slots of
+// the server, that the server has a limit of its own, and that another port of the
+// server is a host of the rules.
+//
+// Guards under test: slots, and the port in peerOf.
+func TestServerSlots(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		offset, hosts, servers, want int
+	}{
+		"no slot for hosts":         {0, 0, 1, http.StatusOK},
+		"no slot for the server":    {0, 1, 0, http.StatusServiceUnavailable},
+		"another port, no slot":     {1, 0, 1, http.StatusServiceUnavailable},
+		"another port, with a slot": {1, 1, 0, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t, withRules(tunnelRules), func(o *options) {
+				o.edit = func(cfg proxy.Config) proxy.Config {
+					cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port + tt.offset}
+
+					return cfg
+				}
+			})
+			proxy.TakeSlotsForTest(e.p, tt.hosts, tt.servers)
+
+			if status := connectStatus(t, e); status != tt.want {
+				t.Errorf("CONNECT = %d, want %d", status, tt.want)
+			}
+		})
+	}
+}
+
+// TestLongMethodIsNotKept checks that a record in the buffer does not hold a value that
+// a record must not have.
+//
+// Guard under test: cleanRecord in finish.
+func TestLongMethodIsNotKept(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	method := strings.Repeat("M", 20<<10)
+	c := dialRaw(t, e.addr)
+	send(t, c, method+" "+fullRequest+" HTTP/1.1\r\nHost: x.example\r\n\r\n")
+
+	if rep, _ := readReply(bufio.NewReader(c)); rep.status != http.StatusForbidden {
+		t.Errorf("status %d, want 403", rep.status)
+	}
+
+	if got := e.sink.waitFor(t, 1)[0]; got.Method != "" {
+		t.Errorf("the record has a method of %d bytes, want none", len(got.Method))
+	}
+}
+
+// TestFinalErrorAfterTheReserve checks that a request does not reach the host when
+// the sink gives its final error between the reserve and the start.
+//
+// Guards under test: the result of start in tunnel, in inspect and in exchange.
+func TestFinalErrorAfterTheReserve(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		rules func(int) string
+		// calls is the number of the time that comes with the final error.
+		calls int32
+		ask   func(t *testing.T, e *env) int
+	}{
+		"tunnel":  {tunnelRules, 1, connectStatus},
+		"inspect": {defaultRules, 1, connectStatus},
+		// The second time is that of the certificate for the host.
+		"a request in inspect": {defaultRules, 3, func(t *testing.T, e *env) int {
+			t.Helper()
+
+			return e.get(t, http1, "/v1/x").status
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+
+				e := endingEnv(t, tt.rules, tt.calls, &dials)
+
+				if status := tt.ask(t, e); status != http.StatusServiceUnavailable {
+					t.Errorf("status = %d, want 503", status)
+				}
+
+				if n := dials.Load(); n != 0 {
+					t.Errorf("%d connections to the host, want none", n)
+				}
+
+				// The refusal has no record on a sink that ended, so Close reports it.
+				if err := e.p.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+					t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
+				}
+			})
+		})
+	}
+}
+
+// endingEnv starts a job proxy whose sinks give their final error when the job proxy
+// reads the time for the call number calls. The time of a start is read just before
+// the start is queued. Call it only inside synctest.Test. It counts the connections to the host in dials.
+func endingEnv(t *testing.T, rules func(int) string, calls int32, dials *atomic.Int32) *env {
+	t.Helper()
+
+	var (
+		p     atomic.Pointer[proxy.Proxy]
+		count atomic.Int32
+	)
+
+	e := newPipeEnv(t, withRules(rules), func(o *options) {
+		o.edit = func(cfg proxy.Config) proxy.Config {
+			cfg.Now = func() time.Time {
+				if running := p.Load(); running != nil && count.Add(1) == calls {
+					proxy.EndRecordsForTest(running, proxy.ErrRecordsEnded)
+				}
+
+				// The clock of a test bubble starts at this time.
+				return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+			}
+
+			return proxy.WithPipeDial(cfg, func(context.Context) (net.Conn, error) {
+				dials.Add(1)
+
+				return nil, proxy.ErrDialFailed
+			})
+		}
+	})
+	p.Store(e.p)
+
+	return e
+}
+
+func connectStatus(t *testing.T, e *env) int {
+	t.Helper()
+
+	_, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+
+	return status
+}
+
+// TestCloseWaitsForTheRequests checks that Close ends a request that waits for its
+// host, that it keeps the record of that request, and that a later request gets
+// 503 and reaches no host.
+//
+// Guards under test: enter, and cancel and the wait in Close.
+func TestCloseWaitsForTheRequests(t *testing.T) {
+	t.Parallel()
+
+	dialing := make(chan struct{}, 2)
+	e := newEnv(t, func(o *options) {
+		o.edit = func(cfg proxy.Config) proxy.Config {
+			return proxy.WithPipeDial(cfg, func(ctx context.Context) (net.Conn, error) {
+				dialing <- struct{}{}
+				<-ctx.Done()
+				// Close comes before the end of the request without its wait.
+				pause(t, 50*time.Millisecond)
+
+				return nil, fmt.Errorf("dial: %w", ctx.Err())
+			})
+		}
+	})
+
+	target := testHost + ":" + portOf(e)
+	w := httptest.NewRecorder()
+	served := make(chan struct{})
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodConnect, target, http.NoBody)
+	r.RequestURI, r.Host = target, target
+
+	// The server does not see that the client is gone before it read the body, so only
+	// Close can end this request.
+	c, _ := e.rawTLS(t)
+	send(t, c, "GET /v1/x HTTP/1.1\r\n"+hostHeader(e)+"Content-Length: 5\r\n\r\n")
+	<-dialing
+
+	if err := e.p.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+
+	if got := e.sink.requestRecords(); len(got) != 1 || got[0].Part != proxyrecord.PartEnd {
+		t.Errorf("records after Close = %+v, want the end of the request", got)
+	}
+
+	go func() {
+		defer close(served)
+
+		e.p.ServeHTTP(w, r)
+	}()
+	<-served
+
+	if w.Code != http.StatusServiceUnavailable || len(dialing) != 0 {
+		t.Errorf("a request after Close = %d with %d connections, want 503 and none", w.Code, len(dialing))
+	}
+}
+
+// TestServerSlotLimit checks that the limit of connections to the server holds, and
+// that a connection that ended gives its slot back.
+//
+// Guards under test: MaxServerConnections in New, and release.
+func TestServerSlotLimit(t *testing.T) {
+	t.Parallel()
+
+	limits := noLimits()
+	limits.MaxServerConnections = 1
+
+	e := newEnv(t, withRules(tunnelRules), withLimits(limits), withConfig(func(cfg proxy.Config) proxy.Config {
+		cfg.Server = proxy.Server{Host: testHost, Port: cfg.Rendered.Rules()[0].Port}
+
+		return cfg
+	}))
+
+	first, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+	if status != http.StatusOK {
+		t.Fatalf("the first CONNECT = %d, want 200", status)
+	}
+
+	if status = connectStatus(t, e); status != http.StatusServiceUnavailable {
+		t.Errorf("a CONNECT over the limit = %d, want 503", status)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !poll(t, func() bool { return connectStatus(t, e) == http.StatusOK }) {
+		t.Error("the connection that ended keeps its slot")
+	}
+}
+
+// TestInspectNeedsASlot checks that a connection of mode inspect counts too.
+//
+// Guard under test: acquire in inspect.
+func TestInspectNeedsASlot(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	proxy.TakeSlotsForTest(e.p, 0, 1)
+
+	if status := connectStatus(t, e); status != http.StatusServiceUnavailable {
+		t.Errorf("CONNECT with no slot = %d, want 503", status)
 	}
 }

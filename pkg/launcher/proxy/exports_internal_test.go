@@ -130,6 +130,15 @@ func WithPipeDial(cfg Config, dial func(ctx context.Context) (net.Conn, error)) 
 	return cfg
 }
 
+// EndRecordsForTest gives each queue of p the final error err, as its sink does.
+func EndRecordsForTest(p *Proxy, err error) {
+	for _, q := range p.queue {
+		q.mu.Lock()
+		q.end(err)
+		q.mu.Unlock()
+	}
+}
+
 // MaxBodyReadForTest is the most bytes of a request body in one read.
 const MaxBodyReadForTest = maxBodyRead
 
@@ -150,3 +159,15 @@ func AnswerReaderForTest(r io.ReadCloser, size int64, idle time.Duration) (io.Re
 
 // NewIdleConnForTest returns c with the idle limit idle.
 func NewIdleConnForTest(c net.Conn, idle time.Duration) net.Conn { return newIdleConn(c, idle) }
+
+// TakeSlotsForTest leaves hosts free connection slots for the hosts of the rules and
+// servers for the server.
+func TakeSlotsForTest(p *Proxy, hosts, servers int) {
+	for len(p.sem) < cap(p.sem)-hosts {
+		p.sem <- struct{}{}
+	}
+
+	for len(p.serverSem) < cap(p.serverSem)-servers {
+		p.serverSem <- struct{}{}
+	}
+}

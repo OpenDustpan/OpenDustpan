@@ -57,6 +57,9 @@ type Request struct {
 	Path   string
 	Body   []byte
 	Header map[string]string
+	// NewConn makes the transport use a new connection for this request, and
+	// close it after the answer.
+	NewConn bool
 }
 
 // Response is the answer to a Request.
@@ -167,7 +170,9 @@ func (c *Client) Signed(
 		return nil, err
 	}
 
-	return c.Send(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	return c.Send(ctx, &Request{
+		Method: req.Method, Path: req.Path, Body: req.Body, Header: header, NewConn: req.NewConn,
+	})
 }
 
 // Send sends req with the release header and no proof. It returns an error
@@ -181,7 +186,9 @@ func (c *Client) Send(ctx context.Context, req *Request) (*Response, error) {
 
 	header[protocol.HeaderRelease] = c.Release
 
-	resp, err := c.Transport.Do(ctx, &Request{Method: req.Method, Path: req.Path, Body: req.Body, Header: header})
+	resp, err := c.Transport.Do(ctx, &Request{
+		Method: req.Method, Path: req.Path, Body: req.Body, Header: header, NewConn: req.NewConn,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnavailable, req.Method, req.Path, failedCall(err))
 	}
@@ -289,7 +296,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	tok := sha256.Sum256([]byte(handoff))
 
 	resp, err := c.Signed(ctx, priv, hex.EncodeToString(tok[:]),
-		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader()}, nil)
+		&Request{Method: methodPost, Path: protocol.PathSession, Body: body, Header: jsonHeader(), NewConn: false}, nil)
 	if err != nil {
 		return nil, withoutToken(err, handoff)
 	}
@@ -444,25 +451,20 @@ func withoutToken(err error, token string) error {
 // Post sends a signed POST of the session with a JSON body (nil sends
 // none) and returns the answer of any status.
 func (s *Session) Post(ctx context.Context, path string, body any) (*Response, error) {
-	var raw []byte
-
-	if body != nil {
-		var err error
-
-		if raw, err = json.Marshal(body); err != nil {
-			return nil, fmt.Errorf("encode the body of %s: %w", path, err)
-		}
-	}
-
-	return s.client.Signed(ctx, s.key, s.ID, &Request{Method: methodPost, Path: path, Body: raw, Header: jsonHeader()},
-		nil)
+	return s.send(ctx, path, body, false)
 }
 
 // Get sends a signed GET of the session, for example the read of a plan part,
 // and returns the answer of any status. The proof signs the hash of the empty
 // body.
 func (s *Session) Get(ctx context.Context, path string) (*Response, error) {
-	return s.client.Signed(ctx, s.key, s.ID, &Request{Method: methodGet, Path: path, Body: nil, Header: nil}, nil)
+	return s.client.Signed(
+		ctx,
+		s.key,
+		s.ID,
+		&Request{Method: methodGet, Path: path, Body: nil, Header: nil, NewConn: false},
+		nil,
+	)
 }
 
 // PutLogChunk uploads one chunk of a log and returns the answer of any
@@ -474,7 +476,7 @@ func (s *Session) PutLogChunk(ctx context.Context, path string, chunk []byte) (*
 		Method: methodPut,
 		Path:   path,
 		Body:   chunk,
-		Header: map[string]string{headerContentType: contentBytes},
+		Header: map[string]string{headerContentType: contentBytes}, NewConn: false,
 	}, sum[:])
 }
 
@@ -575,9 +577,38 @@ func (s *Session) PutLog(ctx context.Context, step string, seq int, chunk []byte
 	return nil
 }
 
-// Finish ends the phase with its outcome.
+// Finish ends the phase with its outcome. It uses a new connection: a new
+// connection makes a job proxy start a send of the records that wait, and the server
+// takes no record after the end of the phase. The connection does not wait for that
+// send.
 func (s *Session) Finish(ctx context.Context, f protocol.Finish) error {
-	return s.noContent(ctx, "finish the phase", protocol.PathSessionFinish, f)
+	resp, err := s.send(ctx, protocol.PathSessionFinish, f, true)
+	if err != nil {
+		return err
+	}
+
+	if err = check(resp, statusNoContent); err != nil {
+		return fmt.Errorf("finish the phase: %w", err)
+	}
+
+	return nil
+}
+
+// send is Post, on a new connection when newConn is true.
+func (s *Session) send(ctx context.Context, path string, body any, newConn bool) (*Response, error) {
+	var raw []byte
+
+	if body != nil {
+		var err error
+
+		if raw, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("encode the body of %s: %w", path, err)
+		}
+	}
+
+	return s.client.Signed(ctx, s.key, s.ID, &Request{
+		Method: methodPost, Path: path, Body: raw, Header: jsonHeader(), NewConn: newConn,
+	}, nil)
 }
 
 // noContent sends a signed POST and wants 204.

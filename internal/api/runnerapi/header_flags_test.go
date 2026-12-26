@@ -67,6 +67,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"POST " + protocol.PathClaimProxyHandoff:       noHeaders("{}"),
 		"POST " + protocol.PathProxySession:            noHeaders("{}"),
 		"POST " + protocol.PathProxyUpstreamCredential: noHeaders(""),
+		"POST " + protocol.PathProxyRecords:            noHeaders("{}"),
 	}
 
 	routes := newEnv(t).handler.Routes()

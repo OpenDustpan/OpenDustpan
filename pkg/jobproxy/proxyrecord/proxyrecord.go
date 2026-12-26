@@ -65,26 +65,27 @@ type RecordReason string
 
 // The reasons that the job proxy adds to the reasons of Match.
 const (
-	RecordReasonNone             RecordReason = ""
-	RecordReasonBadTarget        RecordReason = "bad-target"
-	RecordReasonBadRequest       RecordReason = "bad-request"
-	RecordReasonHostMismatch     RecordReason = "host-mismatch"
-	RecordReasonModeNotAllowed   RecordReason = "mode-not-allowed"
-	RecordReasonGuardRefused     RecordReason = "guard-refused"
-	RecordReasonResolveFailed    RecordReason = "resolve-failed"
-	RecordReasonDialFailed       RecordReason = "dial-failed"
-	RecordReasonTLSVersion       RecordReason = "tls-version-refused --tls12-destinations"
-	RecordReasonUpstreamFailed   RecordReason = "upstream-failed"
-	RecordReasonAuthUnavailable  RecordReason = "credential-unavailable"
-	RecordReasonAuthInResponse   RecordReason = "credential-in-response"
-	RecordReasonEncodedResponse  RecordReason = "encoded-response"
-	RecordReasonBodyTooLarge     RecordReason = "body-too-large"
-	RecordReasonTooBusy          RecordReason = "too-busy"
-	RecordReasonTimeout          RecordReason = "timeout"
-	RecordReasonNoRuleHost                    = RecordReason(jobproxy.ReasonNoRuleHost)
-	RecordReasonNoRuleMatched                 = RecordReason(jobproxy.ReasonNoRuleMatched)
-	RecordReasonPathNotCanonical              = RecordReason(jobproxy.ReasonPathNotCanonical)
-	RecordReasonAuthOverHTTP                  = RecordReason(jobproxy.ReasonPlainHTTPInjection)
+	RecordReasonNone               RecordReason = ""
+	RecordReasonBadTarget          RecordReason = "bad-target"
+	RecordReasonBadRequest         RecordReason = "bad-request"
+	RecordReasonHostMismatch       RecordReason = "host-mismatch"
+	RecordReasonModeNotAllowed     RecordReason = "mode-not-allowed"
+	RecordReasonGuardRefused       RecordReason = "guard-refused"
+	RecordReasonResolveFailed      RecordReason = "resolve-failed"
+	RecordReasonDialFailed         RecordReason = "dial-failed"
+	RecordReasonTLSVersion         RecordReason = "tls-version-refused --tls12-destinations"
+	RecordReasonUpstreamFailed     RecordReason = "upstream-failed"
+	RecordReasonAuthUnavailable    RecordReason = "credential-unavailable"
+	RecordReasonAuthInResponse     RecordReason = "credential-in-response"
+	RecordReasonEncodedResponse    RecordReason = "encoded-response"
+	RecordReasonBodyTooLarge       RecordReason = "body-too-large"
+	RecordReasonTooBusy            RecordReason = "too-busy"
+	RecordReasonTimeout            RecordReason = "timeout"
+	RecordReasonRecordsUnavailable RecordReason = "records-unavailable"
+	RecordReasonNoRuleHost                      = RecordReason(jobproxy.ReasonNoRuleHost)
+	RecordReasonNoRuleMatched                   = RecordReason(jobproxy.ReasonNoRuleMatched)
+	RecordReasonPathNotCanonical                = RecordReason(jobproxy.ReasonPathNotCanonical)
+	RecordReasonAuthOverHTTP                    = RecordReason(jobproxy.ReasonPlainHTTPInjection)
 )
 
 // Valid reports whether r is a known reason. The empty reason is known.
@@ -94,7 +95,8 @@ func (r RecordReason) Valid() bool {
 		RecordReasonModeNotAllowed, RecordReasonGuardRefused, RecordReasonResolveFailed, RecordReasonDialFailed,
 		RecordReasonTLSVersion, RecordReasonUpstreamFailed, RecordReasonAuthUnavailable, RecordReasonAuthInResponse,
 		RecordReasonEncodedResponse, RecordReasonBodyTooLarge, RecordReasonTooBusy, RecordReasonTimeout,
-		RecordReasonNoRuleHost, RecordReasonNoRuleMatched, RecordReasonPathNotCanonical, RecordReasonAuthOverHTTP:
+		RecordReasonNoRuleHost, RecordReasonNoRuleMatched, RecordReasonPathNotCanonical, RecordReasonAuthOverHTTP,
+		RecordReasonRecordsUnavailable:
 		return true
 	default:
 		return false

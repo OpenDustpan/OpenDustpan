@@ -21,6 +21,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -29,12 +30,14 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -56,9 +59,12 @@ const (
 	defaultResponseTimeout  = 60 * time.Second
 	defaultIdleTimeout      = 2 * time.Minute
 	defaultRetry            = time.Second
+	defaultInterval         = time.Second
 	defaultMaxHeaderBytes   = 32 << 10
 	defaultMaxRequestBody   = 256 << 20
 	defaultMaxConnections   = 256
+	defaultServerConns      = 64
+	defaultHalfClosed       = 10 * time.Second
 )
 
 // Limits are the size limits and the time limits of the job proxy. A zero
@@ -87,8 +93,14 @@ type Limits struct {
 	MaxHeaderBytes int
 	// MaxRequestBody is the largest request body.
 	MaxRequestBody int64
-	// MaxConnections is the largest number of tunnels and TLS ends.
+	// MaxConnections is the largest number of tunnels and TLS ends, without the
+	// ones to the server.
 	MaxConnections int
+	// MaxServerConnections is the largest number of tunnels and TLS ends to the
+	// server.
+	MaxServerConnections int
+	// HalfClosedTimeout is the idle limit of a tunnel after one of its sides ended.
+	HalfClosedTimeout time.Duration
 }
 
 // Config is the configuration of a job proxy.
@@ -112,13 +124,20 @@ type Config struct {
 	// SystemRoots are the roots for the server trust "system". Nil means the
 	// roots of the system.
 	SystemRoots *x509.CertPool
-	// Records takes the records. It is required.
-	Records Records
+	// Records are the sinks. Each one gets every record. One is required.
+	Records []Records
 	// RecordBuffer is the number of records to keep. The default is
-	// DefaultRecordBuffer.
+	// DefaultRecordBuffer. A request starts only when two places are free.
 	RecordBuffer int
 	// RecordRetry is the time between two tries of a failing sink.
 	RecordRetry time.Duration
+	// RecordInterval is the time between two batches, unless a batch is full. A
+	// CONNECT to the server makes it shorter.
+	RecordInterval time.Duration
+	// Server is the host of the OpenDustpan server. A CONNECT to it asks for a batch of
+	// the records that wait, and does not wait for the sink: the calls that end a phase
+	// go through it. Its zero value names no host.
+	Server Server
 	// Resolver resolves host names. Nil means net.DefaultResolver.
 	Resolver Resolver
 	// CALifetime is the lifetime of the CA of the claim. It is required.
@@ -131,6 +150,12 @@ type Config struct {
 
 	// dial is the connect function; tests replace it.
 	dial dialFunc
+}
+
+// Server is the host and the port of the OpenDustpan server.
+type Server struct {
+	Host string
+	Port int
 }
 
 // hostKey is a host and a port of a proxy rule.
@@ -146,11 +171,19 @@ type Proxy struct {
 	byHost map[hostKey]jobproxy.Mode
 	byID   map[string]jobproxy.RenderedRule
 	guard  *guardDialer
-	queue  *recordQueue
-	sem    chan struct{}
+	queue  recordQueues
+	// sem has the slots of the connections to the hosts of the rules, and serverSem
+	// the ones to the server. So tunnels to the hosts of the rules cannot take the
+	// place of the calls of the launcher. A step can still open connections to the
+	// server and use the slots of the server while it runs.
+	sem, serverSem chan struct{}
 
 	// closeErrors counts the failed closes of connections that ended.
 	closeErrors atomic.Int64
+	// ended closes when Close begins. It ends the context of every request.
+	ended chan struct{}
+	// requests counts the requests, for the IDs of their records.
+	requests atomic.Int64
 
 	mu         sync.Mutex
 	closed     bool
@@ -168,7 +201,7 @@ func New(cfg Config) (*Proxy, error) {
 	switch {
 	case !cfg.Operation.Valid():
 		return nil, fmt.Errorf("%w: the operation", ErrConfig)
-	case cfg.Records == nil:
+	case len(cfg.Records) == 0 || slices.Contains(cfg.Records, nil):
 		return nil, fmt.Errorf("%w: the record sink", ErrConfig)
 	case cfg.CALifetime <= 0:
 		return nil, fmt.Errorf("%w: the CA lifetime", ErrConfig)
@@ -201,6 +234,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 
 	return &Proxy{
+		ended:  make(chan struct{}),
 		cfg:    cfg,
 		ca:     c,
 		byHost: byHost,
@@ -208,15 +242,16 @@ func New(cfg Config) (*Proxy, error) {
 		guard: &guardDialer{
 			rules: cfg.Egress, resolver: cfg.Resolver, timeout: cfg.Limits.DialTimeout, dial: cfg.dial,
 		},
-		queue:       newRecordQueue(cfg.Records, cfg.RecordBuffer, cfg.RecordRetry),
+		queue:       newRecordQueues(cfg),
 		sem:         make(chan struct{}, cfg.Limits.MaxConnections),
-		closeErrors: atomic.Int64{},
-		mu:          sync.Mutex{},
-		closed:      false,
-		servers:     nil,
-		conns:       map[net.Conn]struct{}{},
-		transports:  map[string]*http.Transport{},
-		wg:          sync.WaitGroup{},
+		serverSem:   make(chan struct{}, cfg.Limits.MaxServerConnections),
+		closeErrors: atomic.Int64{}, requests: atomic.Int64{},
+		mu:         sync.Mutex{},
+		closed:     false,
+		servers:    nil,
+		conns:      map[net.Conn]struct{}{},
+		transports: map[string]*http.Transport{},
+		wg:         sync.WaitGroup{},
 	}, nil
 }
 
@@ -229,6 +264,7 @@ func withDefaults(cfg Config) Config {
 	l.DialTimeout = orDuration(l.DialTimeout, defaultDialTimeout)
 	l.ResponseHeaderTimeout = orDuration(l.ResponseHeaderTimeout, defaultResponseTimeout)
 	l.IdleTimeout = orDuration(l.IdleTimeout, defaultIdleTimeout)
+	l.HalfClosedTimeout = orDuration(l.HalfClosedTimeout, defaultHalfClosed)
 
 	if l.MaxHeaderBytes <= 0 {
 		l.MaxHeaderBytes = defaultMaxHeaderBytes
@@ -242,11 +278,16 @@ func withDefaults(cfg Config) Config {
 		l.MaxConnections = defaultMaxConnections
 	}
 
+	if l.MaxServerConnections <= 0 {
+		l.MaxServerConnections = defaultServerConns
+	}
+
 	if cfg.RecordBuffer <= 0 {
 		cfg.RecordBuffer = DefaultRecordBuffer
 	}
 
 	cfg.RecordRetry = orDuration(cfg.RecordRetry, defaultRetry)
+	cfg.RecordInterval = orDuration(cfg.RecordInterval, defaultInterval)
 
 	if cfg.Resolver == nil {
 		cfg.Resolver = net.DefaultResolver
@@ -315,6 +356,7 @@ func (p *Proxy) Close() error {
 		p.shut(c)
 	}
 
+	close(p.ended)
 	p.wg.Wait()
 
 	for _, t := range transports {
@@ -395,12 +437,32 @@ func (p *Proxy) shut(c io.Closer) {
 // newServer builds an http.Server with the limits.
 func (p *Proxy) newServer(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
+		Handler:           p.untilClose(h),
 		ReadHeaderTimeout: p.cfg.Limits.HeaderTimeout,
 		IdleTimeout:       p.cfg.Limits.IdleTimeout,
 		MaxHeaderBytes:    p.cfg.Limits.MaxHeaderBytes,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+}
+
+// untilClose returns h with a context that ends when Close begins. A server does not
+// end the context of a request whose body it did not read, and Close waits for the
+// request.
+func (p *Proxy) untilClose(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+
+		go func() {
+			select {
+			case <-p.ended:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // run runs an http.Server for h on l. Each connection of a client has the idle
@@ -427,50 +489,133 @@ func (p *Proxy) run(l net.Listener, h http.Handler) error {
 	return nil
 }
 
-// acquire takes one connection slot.
-func (p *Proxy) acquire() bool {
+// acquire takes one connection slot to the peer.
+func (p *Proxy) acquire(to peer) bool {
 	select {
-	case p.sem <- struct{}{}:
+	case p.slots(to) <- struct{}{}:
 		return true
 	default:
 		return false
 	}
 }
 
-// release gives back a connection slot.
-func (p *Proxy) release() { <-p.sem }
+// release gives back a connection slot to the peer.
+func (p *Proxy) release(to peer) { <-p.slots(to) }
 
-// begin reserves a slot for the record of a request. It returns false, and
-// answers 503, when the buffer of records is full: no request passes without
-// a record.
-func (p *Proxy) begin(w http.ResponseWriter) bool {
-	if p.queue.reserve() {
-		return true
+// slots returns the connection slots of the peer.
+func (p *Proxy) slots(to peer) chan struct{} {
+	if to == toServer {
+		return p.serverSem
 	}
 
-	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: the records are full")
+	return p.sem
+}
+
+// begin reserves the slots for the records of a request. It returns false, and
+// answers 503, when the job proxy is closed, when the buffer of records is full or
+// when the sink takes no more records: no request passes without a record. Each begin
+// that returns true needs one finish, and Close waits for it.
+func (p *Proxy) begin(w http.ResponseWriter) bool {
+	err := p.enter()
+	if err == nil {
+		if err = p.queue.reserve(slotsPerRequest); err == nil {
+			return true
+		}
+
+		p.wg.Done()
+	}
+
+	// The error is one of a few fixed texts.
+	refuse(w, http.StatusServiceUnavailable, "blocked by the job proxy: "+err.Error())
 
 	return false
 }
 
-// finish queues the record of a request.
-func (p *Proxy) finish(rec *Record) {
+// enter counts a request that Close waits for. It returns ErrClosed after Close.
+func (p *Proxy) enter() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return ErrClosed
+	}
+
+	p.wg.Add(1)
+
+	return nil
+}
+
+// peerOf returns toServer when key is the server.
+func (p *Proxy) peerOf(key hostKey) peer {
+	srv := p.cfg.Server
+	if srv.Host != "" && key.host == srv.Host && key.port == srv.Port {
+		return toServer
+	}
+
+	return toHost
+}
+
+// start queues the start of an allowed request. The caller calls it before it
+// connects to the host, so that a host never gets a request with no record. The
+// record of finish is then the end. It returns false when a sink stopped: the
+// caller then refuses the request.
+func (p *Proxy) start(rec *Record, to peer) bool {
+	cleanRecord(rec)
+	first := *rec
+	first.Allowed, first.Part, first.Time = true, proxyrecord.PartStart, p.cfg.Now()
+
+	if p.queue.start(queued{rec: first, to: to, size: 0}) != nil {
+		return false
+	}
+
+	rec.Allowed, rec.Part = true, proxyrecord.PartEnd
+
+	return true
+}
+
+// finish queues the last record of a request: the end of an allowed one, or the
+// only record of a refused one, which needs one slot less.
+func (p *Proxy) finish(rec *Record, to peer) {
 	rec.Time = p.cfg.Now()
-	p.queue.put(*rec)
+	cleanRecord(rec)
+	p.queue.put(queued{rec: *rec, to: to, size: 0})
+
+	if rec.Part == proxyrecord.PartRefused {
+		p.queue.free(1)
+	}
+
+	p.wg.Done()
 }
 
 // note queues an extra record when a slot is free. It is for an event that
 // ends a connection, so a missing record cannot let a request pass.
 func (p *Proxy) note(rec *Record) {
-	if p.queue.reserve() {
+	if p.queue.reserve(1) == nil {
 		rec.Time = p.cfg.Now()
-		p.queue.put(*rec)
+		cleanRecord(rec)
+		p.queue.put(queued{rec: *rec, to: toHost, size: 0})
 	}
 }
 
-// newRecord starts a record for a request.
+// cleanRecord empties a method, a host or a path that a record must not hold, before
+// the record is in the buffer. So a step cannot fill the memory or the batches with
+// long values. The copies keep no buffer of the request in memory.
+//
+// Defense in depth: the sink of the server cleans a record too. This call does not
+// rely on it.
+func cleanRecord(rec *Record) {
+	var c proxyrecord.Record
+
+	c.Method, c.Host, c.Path = rec.Method, rec.Host, rec.Path
+	c = c.Clean()
+
+	rec.Method, rec.Host, rec.Path = strings.Clone(c.Method), strings.Clone(c.Host), strings.Clone(c.Path)
+}
+
+// newRecord returns the record of a request that no rule allowed yet.
 func (p *Proxy) newRecord(method, host string, mode jobproxy.Mode) Record {
 	return Record{
+		ID: p.requests.Add(1), Part: proxyrecord.PartRefused,
 		Job: p.cfg.Job, Phase: p.cfg.Phase, Unit: p.cfg.Unit, Operation: p.cfg.Operation,
 		Mode: mode, Method: method, Host: host, Path: "", RuleID: "", Allowed: false,
 		Reason: ReasonNone, Status: 0, Bytes: 0, Time: time.Time{},

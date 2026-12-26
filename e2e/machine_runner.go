@@ -338,7 +338,7 @@ func (m *MachineRunner) handoff(ctx context.Context, operation string) (string, 
 	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
 
 	resp, err := m.runner.env.protocolClient().Signed(ctx, m.runner.priv, m.runner.id, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("ask for the handoff token: %w", err)

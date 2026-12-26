@@ -30,6 +30,7 @@ func TestLinkedDependencies(t *testing.T) {
 	allowedOwn := []string{
 		"opendustpan.org/opendustpan/pkg/launcher/proxy",
 		"opendustpan.org/opendustpan/pkg/jobproxy",
+		"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord",
 		"opendustpan.org/opendustpan/pkg/egress",
 		"opendustpan.org/opendustpan/pkg/tlspolicy",
 	}

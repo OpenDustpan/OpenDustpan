@@ -255,7 +255,7 @@ func (h *rtHarness) openSweepSession(client *session.Client, handoffToken string
 
 	sessResp, err := client.Signed(h.t.Context(), priv, subject, &session.Request{
 		Method: http.MethodPost, Path: protocol.PathSession, Body: rawReq,
-		Header: map[string]string{"Content-Type": "application/json"},
+		Header: map[string]string{"Content-Type": "application/json"}, NewConn: false,
 	}, nil)
 	if err != nil || sessResp.Status != http.StatusOK {
 		h.t.Fatalf("session exchange = %+v, %v, want 200", sessResp, err)
@@ -284,7 +284,7 @@ func (h *rtHarness) pollAndReportSweep(sweepID string) {
 
 	putResp, err := client.Signed(h.t.Context(), priv, sessionID, &session.Request{
 		Method: http.MethodPut, Path: protocol.PathSessionSweepReport, Body: report,
-		Header: map[string]string{"Content-Type": "application/octet-stream"},
+		Header: map[string]string{"Content-Type": "application/octet-stream"}, NewConn: false,
 	}, sum[:])
 	if err != nil {
 		h.t.Fatalf("upload report: %v", err)

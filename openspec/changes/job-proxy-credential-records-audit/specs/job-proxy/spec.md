@@ -14,11 +14,11 @@ Before the job proxy connects to the host of an allowed request, the job proxy S
 
 ### Requirement: A connection to the server starts a send
 
-A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records at once, and SHALL NOT wait for the answer of that send. The launcher SHALL open a new connection to end a phase.
+A CONNECT to the host of the OpenDustpan server SHALL start a send of the waiting records, and SHALL NOT wait for that send. The send SHALL start at once, or at most 250 ms after the last batch when such a CONNECT started that batch too. After an error of the server, the send SHALL wait for the next try. The launcher SHALL open a new connection to end a phase.
 
 #### Scenario: Waiting records at the end of the phase
 - **WHEN** records wait and the launcher opens the connection that ends the phase
-- **THEN** the job proxy sends the records at once and does not wait for the next interval
+- **THEN** the job proxy starts the send at once, or at most 250 ms after the last batch when a CONNECT to the server started that batch too
 
 #### Scenario: Server is slow to take records
 - **WHEN** the server does not answer a batch and the buffer has room
@@ -27,6 +27,10 @@ A CONNECT to the host of the OpenDustpan server SHALL start a send of the waitin
 #### Scenario: Records are lost at the end
 - **WHEN** the claim ends before the server took the last records
 - **THEN** the log of the coordinator names the number of lost records
+
+#### Scenario: Server refuses the records for good
+- **WHEN** the server gives a final refusal to a batch, for example because the log of the phase is full
+- **THEN** each next request gets 503, also a CONNECT to the server, and the job log has one line with the code of the refusal
 
 ### Requirement: Only the proxy session of the claim sends records
 

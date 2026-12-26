@@ -1298,6 +1298,7 @@ const pkg/jobproxy/proxyrecord.RecordReasonNoRuleHost pkg/jobproxy/proxyrecord.R
 const pkg/jobproxy/proxyrecord.RecordReasonNoRuleMatched pkg/jobproxy/proxyrecord.RecordReason = "no-rule-matched"
 const pkg/jobproxy/proxyrecord.RecordReasonNone pkg/jobproxy/proxyrecord.RecordReason = ""
 const pkg/jobproxy/proxyrecord.RecordReasonPathNotCanonical pkg/jobproxy/proxyrecord.RecordReason = "path-not-canonical"
+const pkg/jobproxy/proxyrecord.RecordReasonRecordsUnavailable pkg/jobproxy/proxyrecord.RecordReason = "records-unavailable"
 const pkg/jobproxy/proxyrecord.RecordReasonResolveFailed pkg/jobproxy/proxyrecord.RecordReason = "resolve-failed"
 const pkg/jobproxy/proxyrecord.RecordReasonTLSVersion pkg/jobproxy/proxyrecord.RecordReason = "tls-version-refused --tls12-destinations"
 const pkg/jobproxy/proxyrecord.RecordReasonTimeout pkg/jobproxy/proxyrecord.RecordReason = "timeout"
@@ -1443,6 +1444,7 @@ const pkg/launcher/proxy.ReasonNoRuleHost pkg/launcher/proxy.Reason = "no-rule-h
 const pkg/launcher/proxy.ReasonNoRuleMatched pkg/launcher/proxy.Reason = "no-rule-matched"
 const pkg/launcher/proxy.ReasonNone pkg/launcher/proxy.Reason = ""
 const pkg/launcher/proxy.ReasonPathNotCanonical pkg/launcher/proxy.Reason = "path-not-canonical"
+const pkg/launcher/proxy.ReasonRecordsUnavailable pkg/launcher/proxy.Reason = "records-unavailable"
 const pkg/launcher/proxy.ReasonResolveFailed pkg/launcher/proxy.Reason = "resolve-failed"
 const pkg/launcher/proxy.ReasonTLSVersion pkg/launcher/proxy.Reason = "tls-version-refused --tls12-destinations"
 const pkg/launcher/proxy.ReasonTimeout pkg/launcher/proxy.Reason = "timeout"
@@ -2265,6 +2267,10 @@ const pkg/runner/protocol.MaxLogChunksPerPhase untyped int = 100000
 const pkg/runner/protocol.MaxLogChunksPerStep untyped int = 20000
 const pkg/runner/protocol.MaxPlanParts untyped int = 8
 const pkg/runner/protocol.MaxPollWait time.Duration = 50000000000
+const pkg/runner/protocol.MaxProxyRecordBatches untyped int = 50000
+const pkg/runner/protocol.MaxProxyRecordBytes untyped int = 268435456
+const pkg/runner/protocol.MaxProxyRecords untyped int = 1000
+const pkg/runner/protocol.MaxProxyRecordsBody untyped int = 1048576
 const pkg/runner/protocol.MaxSessionLogChunk untyped int = 65536
 const pkg/runner/protocol.PathClaimHandoff untyped string = "/runner/v1/claims/{operation}/handoff"
 const pkg/runner/protocol.PathClaimProxyHandoff untyped string = "/runner/v1/claims/{operation}/proxy-handoff"
@@ -2273,6 +2279,7 @@ const pkg/runner/protocol.PathClaimRenew untyped string = "/runner/v1/claims/{op
 const pkg/runner/protocol.PathHeartbeat untyped string = "/runner/v1/heartbeat"
 const pkg/runner/protocol.PathJoin untyped string = "/runner/v1/join"
 const pkg/runner/protocol.PathPoll untyped string = "/runner/v1/poll"
+const pkg/runner/protocol.PathProxyRecords untyped string = "/runner/v1/proxy/session/records/{seq}"
 const pkg/runner/protocol.PathProxySession untyped string = "/runner/v1/proxy/session"
 const pkg/runner/protocol.PathProxyUpstreamCredential untyped string = "/runner/v1/proxy/session/upstream-credential"
 const pkg/runner/protocol.PathRotate untyped string = "/runner/v1/rotate"
@@ -7078,16 +7085,17 @@ type pkg/launcher/procwalk.HelperSystem struct{SetNoNewPrivs func() error; SetNo
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
 type pkg/launcher/procwalk.Sys interface{Open(pid int) (pkg/launcher/procwalk.Pidfd, error); StartTime(pid int) (uint64, error)}
 type pkg/launcher/procwalk.Walker struct{}
-type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
+type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records []pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; RecordInterval time.Duration; Server pkg/launcher/proxy.Server; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
 type pkg/launcher/proxy.Credential struct{Kind pkg/launcher/proxy.CredentialKind; Name string; Value string; User string; Password string; Certificate *crypto/tls.Certificate}
 type pkg/launcher/proxy.CredentialKind int
 type pkg/launcher/proxy.Credentials interface{Credential(name string) (pkg/launcher/proxy.Credential, error)}
-type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTimeout time.Duration; DialTimeout time.Duration; ResponseHeaderTimeout time.Duration; IdleTimeout time.Duration; MaxHeaderBytes int; MaxRequestBody int64; MaxConnections int}
+type pkg/launcher/proxy.Limits struct{HeaderTimeout time.Duration; HandshakeTimeout time.Duration; DialTimeout time.Duration; ResponseHeaderTimeout time.Duration; IdleTimeout time.Duration; MaxHeaderBytes int; MaxRequestBody int64; MaxConnections int; MaxServerConnections int; HalfClosedTimeout time.Duration}
 type pkg/launcher/proxy.Proxy struct{}
 type pkg/launcher/proxy.Reason string
-type pkg/launcher/proxy.Record struct{Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
-type pkg/launcher/proxy.Records interface{Write(rec pkg/launcher/proxy.Record) error}
+type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy/proxyrecord.RecordPart; Job string; Phase string; Unit string; Operation pkg/jobproxy.Operation; Mode pkg/jobproxy.Mode; Method string; Host string; Path string; RuleID string; Allowed bool; Reason pkg/launcher/proxy.Reason; Status int; Bytes int64; Time time.Time}
+type pkg/launcher/proxy.Records interface{Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
+type pkg/launcher/proxy.Server struct{Host string; Port int}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
 type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; LogMask *pkg/launcher/run.LogMask; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}
@@ -7098,7 +7106,7 @@ type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
 type pkg/launcher/session.Error struct{Status int; Code string; RetryAfter time.Duration}
-type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
+type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string; NewConn bool}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
 type pkg/launcher/session.SafeError interface{SafeText() string; error}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
@@ -7750,6 +7758,8 @@ type pkg/runner/protocol.PlanCommit struct{Parts []pkg/runner/protocol.PlanPart 
 type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""}
 type pkg/runner/protocol.PollRequest struct{Wait pkg/runner/protocol.Duration "json:\"wait\""; AssignmentVersion int "json:\"assignmentVersion\""}
 type pkg/runner/protocol.ProxyAssignment struct{Namespace string "json:\"namespace\""; Unit string "json:\"unit\""; Operation string "json:\"operation\""; Rules []pkg/runner/protocol.ProxyRule "json:\"rules\""; RulesDigest string "json:\"rulesDigest\""; ServerHost string "json:\"serverHost\""; AllowedRanges []string "json:\"allowedRanges\""; UpstreamURL string "json:\"upstreamURL\""}
+type pkg/runner/protocol.ProxyRecord struct{ID int64 "json:\"id\""; Part string "json:\"part\""; Time time.Time "json:\"time\""; Operation string "json:\"operation\""; Mode string "json:\"mode\""; Method string "json:\"method\""; Host string "json:\"host\""; Path string "json:\"path\""; Rule string "json:\"rule\""; Reason string "json:\"reason\""; Status int "json:\"status\""; Bytes int64 "json:\"bytes\""}
+type pkg/runner/protocol.ProxyRecordsRequest struct{Records []pkg/runner/protocol.ProxyRecord "json:\"records\""}
 type pkg/runner/protocol.ProxyRule struct{Scope string "json:\"scope\""; ID string "json:\"id\""; Operations []string "json:\"operations\""; Host string "json:\"host\""; Port int "json:\"port\""; Mode string "json:\"mode\""; Methods []string "json:\"methods\""; Paths []string "json:\"paths\""; Credential string "json:\"credential,omitempty\""; ClientCertificate string "json:\"clientCertificate,omitempty\""; ServerTrust string "json:\"serverTrust\""}
 type pkg/runner/protocol.ProxySessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Assignment pkg/runner/protocol.ProxyAssignment "json:\"assignment\""}
 type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; ExitCode *int "json:\"exitCode,omitempty\""; Refusal string "json:\"refusal,omitempty\""}
@@ -8830,12 +8840,16 @@ var pkg/launcher/procwalk.ErrIdentity error
 var pkg/launcher/proxy.ErrAuthInResponse error
 var pkg/launcher/proxy.ErrBadTarget error
 var pkg/launcher/proxy.ErrCA error
+var pkg/launcher/proxy.ErrClosed error
 var pkg/launcher/proxy.ErrConfig error
 var pkg/launcher/proxy.ErrCredential error
 var pkg/launcher/proxy.ErrDialFailed error
 var pkg/launcher/proxy.ErrEndpoint error
 var pkg/launcher/proxy.ErrGuardRefused error
+var pkg/launcher/proxy.ErrRecordsEnded error
+var pkg/launcher/proxy.ErrRecordsFull error
 var pkg/launcher/proxy.ErrRecordsLost error
+var pkg/launcher/proxy.ErrRecordsRefused error
 var pkg/launcher/proxy.ErrResolveFailed error
 var pkg/launcher/proxy.ErrServe error
 var pkg/launcher/run.ErrHandoffSandbox error

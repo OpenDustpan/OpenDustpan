@@ -1,0 +1,670 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
+)
+
+const (
+	queueRetry    = 3 * time.Second
+	queueInterval = time.Second
+)
+
+var errQueueSink = errors.New("the sink is down")
+
+// queueSink keeps the IDs of each batch and answers with err.
+type queueSink struct {
+	mu      sync.Mutex
+	err     error
+	batches [][]int64
+}
+
+func (s *queueSink) Write(recs []Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ids := make([]int64, 0, len(recs))
+	for i := range recs {
+		ids = append(ids, recs[i].ID)
+	}
+
+	s.batches = append(s.batches, ids)
+
+	return s.err
+}
+
+func (s *queueSink) answer(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.err = err
+}
+
+func (s *queueSink) got() [][]int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.batches)
+}
+
+// queueEnv is a queue in a synctest bubble with its sink.
+type queueEnv struct {
+	t    *testing.T
+	q    *recordQueue
+	sink *queueSink
+	last int64
+}
+
+func newQueueEnv(t *testing.T, size int, err error) *queueEnv {
+	t.Helper()
+
+	sink := &queueSink{mu: sync.Mutex{}, err: err, batches: nil}
+
+	return &queueEnv{
+		t: t, sink: sink, last: 0,
+		q: newRecordQueue(queueConfig{sink: sink, size: size, retry: queueRetry, interval: queueInterval}),
+	}
+}
+
+// put adds n records with the next IDs and the path, and lets the queue work.
+func (e *queueEnv) put(n int, path string) {
+	e.t.Helper()
+
+	for range n {
+		if err := e.q.reserve(1); err != nil {
+			e.t.Fatalf("reserve: %v", err)
+		}
+
+		e.last++
+		var r Record
+		r.ID, r.Path = e.last, path
+
+		e.q.put(queued{rec: r, to: toHost, size: 0})
+	}
+
+	synctest.Wait()
+}
+
+// wait moves the fake clock and lets the queue work.
+func (e *queueEnv) wait(d time.Duration) {
+	e.t.Helper()
+
+	ctx, cancel := context.WithTimeout(e.t.Context(), d)
+	defer cancel()
+
+	<-ctx.Done()
+	synctest.Wait()
+}
+
+// want checks the batches that the sink got.
+func (e *queueEnv) want(when string, batches ...[]int64) {
+	e.t.Helper()
+
+	if got := e.sink.got(); !slices.EqualFunc(got, batches, slices.Equal[[]int64]) {
+		e.t.Errorf("%s: batches = %v, want %v", when, got, batches)
+	}
+}
+
+// TestQueueKeepsTheBatchOnRetry checks that a batch that the sink did not take
+// comes again with the same records, after the retry time, also when new records
+// wait. The server compares a batch that it got before with the same number.
+//
+// Guard under test: held in recordQueue.
+func TestQueueKeepsTheBatchOnRetry(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, errQueueSink)
+
+		e.put(1, "/a")
+		e.put(2, "/b")
+		e.want("before the retry", []int64{1})
+
+		e.wait(queueRetry)
+		e.want("after the retry", []int64{1}, []int64{1})
+
+		e.sink.answer(nil)
+		e.wait(queueRetry)
+		e.wait(queueInterval)
+		e.want("after the sink is back", []int64{1}, []int64{1}, []int64{1}, []int64{2, 3})
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestQueueWaitsBetweenBatches checks that records collect for the interval, that
+// a full batch does not wait, and that a batch has a limit of records and of
+// bytes.
+func TestQueueWaitsBetweenBatches(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 5000, nil)
+
+		e.put(1, "/a")
+		e.put(2, "/a")
+		e.want("in the interval", []int64{1})
+		e.wait(queueInterval - time.Millisecond)
+		e.want("at the end of the interval", []int64{1})
+
+		e.put(proxyrecord.MaxBatchRecords, "/a")
+
+		got := e.sink.got()
+		if len(got) != 2 || len(got[1]) != proxyrecord.MaxBatchRecords {
+			t.Fatalf("%d batches with a full batch in the interval, want 2", len(got))
+		}
+
+		e.wait(queueInterval)
+
+		// Two paths of this length pass the limit of a batch together.
+		e.put(3, strings.Repeat("a", maxBatchBytes*2/3))
+		e.wait(3 * queueInterval)
+
+		for _, b := range e.sink.got()[3:] {
+			if len(b) != 1 {
+				t.Errorf("a batch has %d long records, want 1", len(b))
+			}
+		}
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestQueueFullByBytes checks that records that reach the limit of the bytes do not
+// wait for the interval: long paths must not fill the buffer.
+//
+// Guard under test: bytes in fills.
+func TestQueueFullByBytes(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+
+		e.put(1, "/a")
+		e.put(1, strings.Repeat("a", maxBatchBytes*2/3))
+		e.want("under the limit", []int64{1})
+		e.put(1, strings.Repeat("a", maxBatchBytes*2/3))
+		e.want("over the limit", []int64{1}, []int64{2})
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+
+		if e.q.bytes != 0 {
+			t.Errorf("%d bytes counted in an empty queue", e.q.bytes)
+		}
+	})
+}
+
+// TestQueueHurry checks that hurry does not wait for the sink, that the next batch
+// comes at once, and that one call makes only one early batch.
+//
+// Guards under test: soon in urgent, and the end of soon in next.
+func TestQueueHurry(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+
+		e.q.hurry()
+		e.put(1, "/a")
+		e.put(1, "/b")
+		e.want("with no call since the record", []int64{1})
+
+		e.q.hurry()
+		synctest.Wait()
+		e.want("after hurry", []int64{1}, []int64{2})
+
+		e.put(1, "/c")
+		e.wait(queueInterval - time.Millisecond)
+		e.want("before the end of the next interval", []int64{1}, []int64{2})
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestQueueRefused checks that a final error stops the queue: no other batch, no
+// place for a new request, and an error with the number of lost records at the close.
+func TestQueueRefused(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, ErrRecordsRefused)
+
+		e.put(1, "/a")
+		e.wait(10 * queueRetry)
+		e.want("after a final error", []int64{1})
+
+		if err := e.q.reserve(1); !errors.Is(err, ErrRecordsRefused) {
+			t.Errorf("reserve = %v, want %v", err, ErrRecordsRefused)
+		}
+
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.Contains(err.Error(), "confirm: 1\n") {
+			t.Errorf("close = %v, want %v with the number 1", err, ErrRecordsLost)
+		}
+
+		e.want("after the close", []int64{1})
+	})
+}
+
+// TestQueueFinalErrorLoss checks which records count as lost after a final error,
+// for a record that waits and for one that comes later.
+//
+// Guards under test: drop, and add after a final error.
+func TestQueueFinalErrorLoss(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		err  error
+		part proxyrecord.RecordPart
+		to   peer
+		lost bool
+	}{
+		"refused, a refusal":         {ErrRecordsRefused, proxyrecord.PartRefused, toHost, true},
+		"refused, an end":            {ErrRecordsRefused, proxyrecord.PartEnd, toHost, true},
+		"refused, the server":        {ErrRecordsRefused, proxyrecord.PartEnd, toServer, false},
+		"ended, a start":             {ErrRecordsEnded, proxyrecord.PartStart, toHost, true},
+		"ended, a refusal":           {ErrRecordsEnded, proxyrecord.PartRefused, toHost, true},
+		"ended, an end":              {ErrRecordsEnded, proxyrecord.PartEnd, toHost, false},
+		"ended, start to the server": {ErrRecordsEnded, proxyrecord.PartStart, toServer, false},
+	} {
+		// The record waits when the error comes, or comes after it.
+		for _, before := range []error{nil, tt.err} {
+			synctest.Test(t, func(t *testing.T) {
+				var r queued
+				r.rec.Part, r.to = tt.part, tt.to
+
+				err := closeAfterFinal(t, r, tt.err, before)
+				if errors.Is(err, ErrRecordsLost) != tt.lost || (err != nil) != tt.lost {
+					t.Errorf("%s: close = %v, want lost %t", name, err, tt.lost)
+				}
+			})
+		}
+	}
+}
+
+// closeAfterFinal gives a queue the record r and the final error of its sink, and
+// returns the error of its close. An error before comes before the record.
+func closeAfterFinal(t *testing.T, r queued, final, before error) error {
+	t.Helper()
+
+	e := newQueueEnv(t, 10, final)
+
+	if err := e.q.reserve(1); err != nil {
+		t.Fatalf("reserve = %v", err)
+	}
+
+	if before != nil {
+		e.q.mu.Lock()
+		e.q.end(before)
+		e.q.mu.Unlock()
+	}
+
+	e.q.put(r)
+	synctest.Wait()
+
+	if e.q.used != 0 {
+		t.Errorf("%d slots in use, want 0", e.q.used)
+	}
+
+	return e.q.close()
+}
+
+// TestQueueStops checks that a full buffer, a final error and a closed queue each stop
+// a new request.
+//
+// Guards under test: the size in reserve, and stopped.
+func TestQueueStops(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 2, errQueueSink)
+		e.put(2, "/a")
+
+		if err := e.q.reserve(1); !errors.Is(err, ErrRecordsFull) {
+			t.Errorf("reserve with a full buffer = %v, want %v", err, ErrRecordsFull)
+		}
+
+		e.sink.answer(ErrRecordsRefused)
+		e.wait(queueRetry)
+
+		if err := e.q.reserve(1); !errors.Is(err, ErrRecordsRefused) {
+			t.Errorf("reserve after a final error = %v, want %v", err, ErrRecordsRefused)
+		}
+
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+		}
+
+		if err := e.q.reserve(1); !errors.Is(err, ErrClosed) {
+			t.Errorf("reserve after close = %v, want %v", err, ErrClosed)
+		}
+	})
+}
+
+// TestQueuesAllOrNone checks that a request that one sink cannot take keeps no
+// slot and no start in the queue of another sink.
+//
+// Guards under test: the free in recordQueues.reserve, and stopped in start.
+func TestQueuesAllOrNone(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		wide, narrow := newQueueEnv(t, 10, nil), newQueueEnv(t, 1, nil)
+		qs := recordQueues{wide.q, narrow.q}
+
+		if err := qs.reserve(2); !errors.Is(err, ErrRecordsFull) || wide.q.used != 0 {
+			t.Errorf("reserve = %v with %d slots in use, want %v and none", err, wide.q.used, ErrRecordsFull)
+		}
+
+		if err := qs.reserve(1); err != nil {
+			t.Fatal(err)
+		}
+
+		narrow.q.mu.Lock()
+		narrow.q.end(ErrRecordsRefused)
+		narrow.q.mu.Unlock()
+
+		var r queued
+		if err := qs.start(r); !errors.Is(err, ErrRecordsRefused) {
+			t.Errorf("start = %v, want %v", err, ErrRecordsRefused)
+		}
+
+		synctest.Wait()
+
+		if got := wide.sink.got(); len(got) != 0 {
+			t.Errorf("the other sink got %v, want nothing", got)
+		}
+
+		if err := qs.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestQueueHurryGap checks that hurry does not make more than four batches in one
+// interval.
+//
+// Guard under test: gap in drain.
+func TestQueueHurryGap(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 100, nil)
+
+		const steps = 40
+
+		for range steps {
+			e.put(1, "/a")
+			e.q.hurry()
+			e.wait(queueInterval / steps)
+		}
+
+		// The first batch does not wait.
+		if got := len(e.sink.got()); got > flushGap+1 {
+			t.Errorf("%d batches in one interval, want at most %d", got, flushGap+1)
+		}
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestRecordBytes checks the count of the bytes of a record against its JSON form.
+func TestRecordBytes(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{
+		"/v1/items", strings.Repeat("/%3C", 512), strings.Repeat("&", 100), strings.Repeat("\"", 100),
+		strings.Repeat("\u2028", 100), strings.Repeat("\x00", 100), strings.Repeat("\xff", 100),
+	} {
+		raw, err := json.Marshal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := jsonBytes(path); got < len(raw)-2 {
+			t.Errorf("jsonBytes(%.10q...) = %d, want at least %d", path, got, len(raw)-2)
+		}
+	}
+
+	if got := jsonBytes("/v1/a-b_c.d~%3C"); got != 15 {
+		t.Errorf("jsonBytes of a usual path = %d, want 15", got)
+	}
+}
+
+// TestEnterAfterClose checks that no request starts after Close, which waits for the
+// requests one time.
+//
+// Guard under test: closed in enter. The closed queues refuse the request too.
+func TestEnterAfterClose(t *testing.T) {
+	t.Parallel()
+
+	p := new(Proxy)
+	p.closed = true
+
+	if err := p.enter(); !errors.Is(err, ErrClosed) {
+		t.Errorf("enter = %v, want %v", err, ErrClosed)
+	}
+}
+
+// TestQueueHurryAgain checks that a second early batch waits for a part of the
+// interval: a step can call hurry with each connection to the server.
+//
+// Guard under test: gap.
+func TestQueueHurryAgain(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+
+		e.put(1, "/a")
+
+		for range 2 {
+			e.put(1, "/b")
+			e.q.hurry()
+			synctest.Wait()
+		}
+
+		e.wait(queueInterval/flushGap - time.Millisecond)
+		e.want("in the gap", []int64{1}, []int64{2})
+		e.wait(time.Millisecond)
+		e.want("after the gap", []int64{1}, []int64{2}, []int64{3})
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// slowSink takes each batch after a time.
+type slowSink struct{ wait func() }
+
+func (s slowSink) Write([]Record) error {
+	s.wait()
+
+	return nil
+}
+
+// TestQueueCloseEnds checks that a slow sink does not hold the close for each batch
+// that is left, and that the error has the number of the records that stay.
+//
+// Guard under test: flushLimit in close.
+func TestQueueCloseEnds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const batches = 10
+
+		e := newQueueEnv(t, 5000, nil)
+		e.q.sink = slowSink{wait: func() { e.wait(flushLimit/2 + time.Second) }}
+
+		// Each record fills a batch.
+		for range batches {
+			if err := e.q.reserve(1); err != nil {
+				t.Fatal(err)
+			}
+
+			var r Record
+			r.Path = strings.Repeat("a", maxBatchBytes)
+			e.q.put(queued{rec: r, to: toHost, size: 0})
+		}
+
+		// Two writes of 16 seconds fit before the limit ends the close.
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.HasSuffix(err.Error(), ": 8") {
+			t.Errorf("close = %v, want %v with the number 8", err, ErrRecordsLost)
+		}
+	})
+}
+
+// recordProxy returns a job proxy with only its queue and its time.
+func recordProxy(q *recordQueue) *Proxy {
+	p := new(Proxy)
+	p.cfg.Now, p.queue = func() time.Time { return time.Time{} }, recordQueues{q}
+
+	return p
+}
+
+// TestNoteKeepsTheLimit checks that the extra record of a failed handshake needs a
+// free slot: a step can make such records with no end while the server is down.
+//
+// Guard under test: reserve in note.
+func TestNoteKeepsTheLimit(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 2, errQueueSink)
+		p := recordProxy(e.q)
+
+		for range 5 {
+			p.note(new(Record))
+		}
+
+		if got := e.q.left(); got != 2 {
+			t.Errorf("%d records in a buffer of 2", got)
+		}
+
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+			t.Errorf("close = %v, want %v", err, ErrRecordsLost)
+		}
+	})
+}
+
+// TestStartAndNoteCleanTheRecord checks that a value that a record must not have does
+// not get into the buffer.
+//
+// Guards under test: cleanRecord in start and in note.
+func TestStartAndNoteCleanTheRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, add := range map[string]func(p *Proxy, r *Record){
+		"start": func(p *Proxy, r *Record) { p.start(r, toHost) },
+		"note":  (*Proxy).note,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			// The sink takes nothing, so the record stays in the buffer.
+			e := newQueueEnv(t, 2, errQueueSink)
+
+			var r Record
+			r.Method = strings.Repeat("M", 20<<10)
+			add(recordProxy(e.q), &r)
+			synctest.Wait()
+
+			if got := e.q.waiting; len(got) != 1 || got[0].rec.Method != "" {
+				t.Errorf("%s: %d records, or a method that a record must not have", name, len(got))
+			}
+
+			if err := e.q.close(); !errors.Is(err, ErrRecordsLost) {
+				t.Errorf("%s: close = %v, want %v", name, err, ErrRecordsLost)
+			}
+		})
+	}
+}
+
+// after waits for d on the fake clock.
+func after(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+
+	<-ctx.Done()
+}
+
+// TestQueueHurryDuringABatch checks that hurry during the only batch does not let the
+// next record pass the interval.
+//
+// Guard under test: held in hurry.
+func TestQueueHurryDuringABatch(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const slow = 20 * time.Millisecond
+
+		var writes atomic.Int32
+
+		e := newQueueEnv(t, 10, nil)
+		e.q.sink = slowSink{wait: func() {
+			writes.Add(1)
+			after(t, slow)
+		}}
+
+		e.put(1, "/a")
+		e.q.hurry()
+		e.wait(slow)
+		e.put(1, "/b")
+
+		if got := writes.Load(); got != 1 {
+			t.Errorf("%d batches in the interval, want 1", got)
+		}
+
+		if err := e.q.close(); err != nil {
+			t.Errorf("close = %v", err)
+		}
+	})
+}
+
+// TestQueueCloseAfterALateRefusal checks that the close names the lost records when the
+// sink gives its final error after the time limit of the close.
+//
+// Guard under test: the order of the checks in close.
+func TestQueueCloseAfterALateRefusal(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		e := newQueueEnv(t, 10, nil)
+		e.q.sink = refusingSink{wait: func() { after(t, flushLimit+time.Second) }}
+
+		e.put(2, "/a")
+
+		if err := e.q.close(); !errors.Is(err, ErrRecordsLost) || !strings.Contains(err.Error(), "confirm: 2\n") {
+			t.Errorf("close = %v, want %v with the number 2", err, ErrRecordsLost)
+		}
+	})
+}
+
+// refusingSink refuses each batch for good after a time.
+type refusingSink struct{ wait func() }
+
+func (s refusingSink) Write([]Record) error {
+	s.wait()
+
+	return ErrRecordsRefused
+}

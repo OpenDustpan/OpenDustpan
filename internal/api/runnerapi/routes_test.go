@@ -39,6 +39,7 @@ func protocolPaths() map[string]identity.Action {
 		protocol.PathClaimProxyHandoff:       identity.ActionRunnerClaim,
 		protocol.PathProxySession:            identity.ActionRunnerClaim,
 		protocol.PathProxyUpstreamCredential: identity.ActionRunnerClaim,
+		protocol.PathProxyRecords:            identity.ActionRunnerClaim,
 	}
 }
 

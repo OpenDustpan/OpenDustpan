@@ -842,11 +842,42 @@ for the settings that the assignment carries.
 | --- | --- | --- |
 | `POST /proxy/session` | the proxy handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the proxy assignment |
 | `POST /proxy/session/upstream-credential` | none | the user name and the password of the upstream proxy |
+| `POST /proxy/session/records/{seq}` | a batch of the records of the job proxy | none (204) |
 
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
+
+The open of a proxy session also opens the proxy log of the claim. If the server
+cannot store that log, it opens no session.
+
+A batch of records has a number from 0 and the body `{"records": [...]}` with 1
+to 1,000 records and at most 1 MiB. A record has the fields `id`, `part`
+(`start`, `end` or `refused`), `time`, `operation`, `mode`, `method`, `host`,
+`path`, `rule`, `reason`, `status` and `bytes`. It has no query, no header and no
+body of the request. The path is complete, so a secret in a path, for example in
+the URL of a webhook, is in the record. All records of a batch have the operation
+of the job. A request has one `start` and one `end`, or one `refused`. If the job proxy sends a batch again with the same number
+and the same records, the server stores it once. The proxy log of one session has
+at most 50,000 batches and 256 MiB.
+
+The server refuses a whole batch and stores none of its records. For each refused
+batch, it writes an audit entry with the action `runner.proxy-records.refused` in
+the namespace of the pool. The entry names the reason, the claim and the job, and
+never holds a value of the batch. For one runner, the audit log keeps the first
+refusal of each window and counts the others in the next entry.
+
+| Reason | Cause | Answer |
+| --- | --- | --- |
+| `batch-number` | the number is not from 0 to 49,999 in its shortest form | `invalid` |
+| `body-too-large` | the body has more than 1 MiB | `invalid` |
+| `body-decode` | the body is not valid JSON, or has a field that the server does not know | `invalid` |
+| `record-invalid` | the batch has no record or more than 1,000, or a field of a record is not valid | `invalid` |
+| `log-cap` | the batch passes a limit of the proxy log | `invalid` |
+| `out-of-order` | the batch is not the next one | `invalid` |
+| `hash-mismatch` | a stored batch with the same number has other records | `conflict` |
+| `log-refused` | the proxy log of the session does not take the batch, for example because it belongs to another session | `invalid` |
 
 A runner with the isolation `process` cannot keep proxy rules. The server reads the
 stored isolation of the runner on the handoff path, on the session path and on the

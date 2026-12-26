@@ -11,12 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/callerror"
@@ -40,7 +42,7 @@ func TestTransport(t *testing.T) {
 
 	resp, err := tr.Do(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil,
-		Header: map[string]string{"Dustpan-Release": "0.0.1"},
+		Header: map[string]string{"Dustpan-Release": "0.0.1"}, NewConn: false,
 	})
 	if err != nil || resp.Status != http.StatusServiceUnavailable || resp.RetryAfter.Seconds() != 7 {
 		t.Fatalf("Do = %+v, %v; want 503 with a wait of 7s", resp, err)
@@ -56,7 +58,7 @@ func TestTransport(t *testing.T) {
 		"relative?token=fake-secret": notSent + `"relative"`,
 		"@evil/x":                    notSent + `"@evil/x"`,
 	} {
-		req := &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil}
+		req := &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil, NewConn: false}
 
 		resp, err := tr.Do(t.Context(), req)
 		if err == nil {
@@ -107,7 +109,7 @@ func TestStreamGivesSafeErrors(t *testing.T) {
 		"sink": {"/plan", failingSink{}, callerror.Unknown},
 	} {
 		resp, err := tr.Stream(t.Context(), &session.StreamRequest{
-			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil, NewConn: false},
 			Body:    nil, Size: 0, Sink: tc.sink, SinkMax: 3,
 		})
 		if err == nil {
@@ -128,7 +130,7 @@ func TestAnUploadNamesTheLocalFault(t *testing.T) {
 	t.Parallel()
 
 	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
-		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
 		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
 	})
 	if err == nil {
@@ -158,6 +160,7 @@ func TestStreamQuotesNoBrokenAnswer(t *testing.T) {
 		_, err = tr.Stream(t.Context(), &session.StreamRequest{
 			Request: session.Request{
 				Method: http.MethodPut, Path: "/plan", Body: nil, Header: map[string]string{"Proof": peer.Secret},
+				NewConn: false,
 			},
 			Body: strings.NewReader("a plan"), Size: 6, Sink: io.Discard, SinkMax: maxAnswer,
 		})
@@ -202,7 +205,7 @@ func TestRetryAfterCap(t *testing.T) {
 	for _, tc := range cases {
 		resp, err := tr.Do(t.Context(), &session.Request{
 			Method: http.MethodPost, Path: tc.path, Body: nil,
-			Header: map[string]string{"Dustpan-Release": "0.0.1"},
+			Header: map[string]string{"Dustpan-Release": "0.0.1"}, NewConn: false,
 		})
 		if err != nil {
 			t.Fatalf("Do(%q): %v", tc.path, err)
@@ -332,7 +335,7 @@ func TestTransportUploads(t *testing.T) {
 
 	for _, content := range []string{"", "a plan"} {
 		resp, serr := tr.Stream(t.Context(), &session.StreamRequest{
-			Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+			Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
 			Body:    strings.NewReader(content), Size: int64(len(content)), Sink: nil, SinkMax: 0,
 		})
 		if serr != nil || resp.Status != http.StatusNoContent ||
@@ -367,7 +370,7 @@ func TestTransportDownloads(t *testing.T) {
 		var sink bytes.Buffer
 
 		resp, serr := tr.Stream(t.Context(), &session.StreamRequest{
-			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil, NewConn: false},
 			Body:    nil, Size: 0, Sink: &sink, SinkMax: tc.limit,
 		})
 		if (serr == nil) != tc.ok || sink.String() != tc.sink {
@@ -386,7 +389,7 @@ func TestTransportDownloads(t *testing.T) {
 	var sink bytes.Buffer
 
 	resp, err := tr.Stream(t.Context(), &session.StreamRequest{
-		Request: session.Request{Method: http.MethodGet, Path: "/refused", Body: nil, Header: nil},
+		Request: session.Request{Method: http.MethodGet, Path: "/refused", Body: nil, Header: nil, NewConn: false},
 		Body:    nil, Size: 0, Sink: &sink, SinkMax: 100,
 	})
 	if err != nil || resp.Status != http.StatusConflict || string(resp.Body) != "refused" || sink.Len() != 0 {
@@ -530,7 +533,7 @@ func TestADeadConnectionIsReplaced(t *testing.T) {
 		defer cancel()
 
 		_, err := tr.Do(ctx, &session.Request{
-			Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil, Header: nil,
+			Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil, Header: nil, NewConn: false,
 		})
 
 		return err
@@ -549,4 +552,169 @@ func TestADeadConnectionIsReplaced(t *testing.T) {
 	if err := call(); err != nil {
 		t.Fatalf("the next call = %v, want a new connection", err)
 	}
+}
+
+// errStopHere ends a request before its dial.
+var errStopHere = errors.New("the test ends the request here")
+
+// timeLimit returns the time limit of the request that call sends through ht.
+func timeLimit(ht *http.Transport, call func() error) (time.Duration, error) {
+	limit := time.Duration(0)
+	proxy := ht.Proxy
+	ht.Proxy = func(r *http.Request) (*url.URL, error) {
+		if at, ok := r.Context().Deadline(); ok {
+			limit = time.Until(at)
+		}
+
+		return nil, errStopHere
+	}
+
+	defer func() { ht.Proxy = proxy }()
+
+	err := call()
+
+	return limit, err
+}
+
+// checkConnSettings checks that ht pings a silent connection and has the lowest TLS
+// version of the policy.
+func checkConnSettings(t *testing.T, name string, ht *http.Transport) {
+	t.Helper()
+
+	if h := ht.HTTP2; h == nil || h.SendPingTimeout != pingAfter || h.PingTimeout != pingTimeout {
+		t.Errorf("%s: HTTP/2 settings = %+v, want a ping", name, h)
+	}
+
+	if c := ht.TLSClientConfig; c == nil || c.MinVersion != tls.VersionTLS13 {
+		t.Errorf("%s: the lowest TLS version is not 1.3", name)
+	}
+}
+
+// TestTransportLimits checks that each client of the transport has a time limit, pings a
+// silent connection, and asks for the TLS version of the policy also for the connection to
+// the server after a CONNECT.
+func TestTransportLimits(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		tr, err := newTransport("https://dustpan.example.com", tlspolicy.Policy{})
+		if err != nil {
+			t.Fatalf("newTransport: %v", err)
+		}
+
+		do := func(newConn bool) func() error {
+			return func() error {
+				_, err := tr.Do(t.Context(), &session.Request{
+					Method: http.MethodPost, Path: "/x", Body: nil, Header: nil, NewConn: newConn,
+				})
+
+				return err
+			}
+		}
+		stream := func() error {
+			_, err := tr.Stream(t.Context(), &session.StreamRequest{
+				Request: session.Request{Method: http.MethodGet, Path: "/x", Body: nil, Header: nil, NewConn: false},
+				Body:    nil, Size: 0, Sink: nil, SinkMax: 0,
+			})
+
+			return err
+		}
+
+		for name, tc := range map[string]struct {
+			ht   *http.Transport
+			call func() error
+			want time.Duration
+		}{
+			"client": {tr.tr, do(false), callTimeout},
+			"once":   {tr.onceTr, do(true), callTimeout},
+			"stream": {tr.tr, stream, streamTimeout},
+		} {
+			if got, err := timeLimit(tc.ht, tc.call); got != tc.want || err == nil {
+				t.Errorf("%s: time limit = %s, %v, want %s and the error of the test", name, got, err, tc.want)
+			}
+
+			checkConnSettings(t, name, tc.ht)
+		}
+	})
+}
+
+// TestTransportNewConn checks that a request with NewConn makes a new CONNECT
+// through the job proxy, and that the next request does not use its connection.
+// A server with HTTP/2 shares one connection between requests, so it has a case
+// of its own.
+func TestTransportNewConn(t *testing.T) {
+	t.Parallel()
+
+	for name, h2 := range map[string]bool{"HTTP/1.1": false, "HTTP/2": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tr, conns := countingTransport(t, h2)
+
+			for i, step := range []struct {
+				newConn bool
+				want    int64
+			}{{false, 1}, {false, 1}, {true, 2}, {true, 3}, {false, 3}} {
+				resp, err := tr.Do(t.Context(), &session.Request{
+					Method: http.MethodPost, Path: "/x", Body: nil, Header: nil, NewConn: step.newConn,
+				})
+				if err != nil || resp.Status != http.StatusNoContent || conns.Load() != step.want {
+					t.Fatalf(
+						"request %d = %+v, %v after %d connections, want 204 after %d",
+						i,
+						resp,
+						err,
+						conns.Load(),
+						step.want,
+					)
+				}
+			}
+		})
+	}
+}
+
+// countingTransport returns a transport to a test server, and the number of
+// connections that the server got.
+func countingTransport(t *testing.T, h2 bool) (*httpTransport, *atomic.Int64) {
+	t.Helper()
+
+	conns := new(atomic.Int64)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.EnableHTTP2 = h2
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr.client = callerror.NewClient(trusting(t, tr.tr, srv), callTimeout)
+	tr.once = callerror.NewClient(trusting(t, tr.onceTr, srv), callTimeout)
+
+	return tr, conns
+}
+
+// trusting returns the transport of the client of srv, which trusts srv. It keeps the use of
+// connections of own.
+func trusting(t *testing.T, own *http.Transport, srv *httptest.Server) *http.Transport {
+	t.Helper()
+
+	of, ok := srv.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the transport of the test server has an unknown type")
+	}
+
+	out := of.Clone()
+	out.DisableKeepAlives = own.DisableKeepAlives
+
+	return out
 }

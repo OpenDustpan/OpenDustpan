@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerroute"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -82,11 +83,13 @@ func (e *OpenError) reason() string {
 	return string(ReasonUnavailable)
 }
 
-// Opened is the answer of the proxy session open: the assignment of the claim
-// and the credential of the upstream proxy of the pool, or nil.
+// Opened is the answer of the proxy session open: the assignment of the claim,
+// the credential of the upstream proxy of the pool, or nil, and the sender of the
+// records of the session.
 type Opened struct {
 	Assignment protocol.ProxyAssignment
 	Upstream   *protocol.UpstreamCredentialResponse
+	Records    RecordSender
 }
 
 // Opener opens the proxy session of a claim over the runner protocol (the
@@ -227,7 +230,7 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	spec.ProxySocket = sp.socket
 
 	if err = c.startSandbox(ctx, claim, &spec, ph); err != nil {
-		return nil, errors.Join(err, ph.stopProxy())
+		return nil, errors.Join(err, ph.stopProxy(ctx))
 	}
 
 	return ph, nil
@@ -260,6 +263,9 @@ func (c *Coordinator) checkClaim(ctx context.Context, claim *Claim, iso runner.I
 
 // msgReleaseFailed is the log message of a release that failed.
 const msgReleaseFailed = "the release of the claim failed, and the claim ends when its lease expires"
+
+// msgRecordsLost is the log message of records that did not get to the server.
+const msgRecordsLost = "the records of the job proxy are not complete"
 
 // releaseTimeout bounds the release of a claim. The release does not stop when
 // the context of the caller ends, so a canceled caller does not leave a claim
@@ -341,8 +347,12 @@ func (c *Coordinator) startProxy(
 		// The coordinator takes no TLS setting, so its job proxy uses the
 		// zero policy: TLS 1.3 for each upstream, with no exception. A caller
 		// that needs TLS 1.2 runs the proxy process with its TLS flags.
-		TLS:        tlspolicy.Policy{},
-		Assignment: opened.Assignment, Upstream: opened.Upstream, Log: log, Resolver: c.resolver,
+		TLS:              tlspolicy.Policy{},
+		Assignment:       opened.Assignment,
+		Upstream:         opened.Upstream,
+		Records:          opened.Records,
+		Log:              log,
+		Resolver:         c.resolver,
 		loopbackForTests: c.loopbackForTests,
 	}
 
@@ -404,10 +414,16 @@ func writeReason(log io.Writer, reason proxy.Reason) error {
 		return err
 	}
 
-	return bl.Write(proxy.Record{
-		Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: "", Host: "", Path: "",
-		RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
-	})
+	return bl.Write(coordinatorRecord(reason))
+}
+
+// coordinatorRecord returns a record that is of no request and has only the
+// reason.
+func coordinatorRecord(reason proxy.Reason) proxy.Record {
+	return proxy.Record{
+		ID: 0, Part: proxyrecord.PartRefused, Job: "", Phase: "", Unit: "", Operation: "", Mode: "", Method: "",
+		Host: "", Path: "", RuleID: "", Allowed: false, Reason: reason, Status: 0, Bytes: 0, Time: time.Time{},
+	}
 }
 
 // openReason returns the fixed reason for the error of the proxy session open.
@@ -540,7 +556,7 @@ func (p *Phase) Wait(ctx context.Context) (Outcome, error) {
 
 	select {
 	case r := <-exit:
-		stopErr := p.stopProxy()
+		stopErr := p.stopProxy(ctx)
 
 		if r.err != nil {
 			out := Outcome{ExitCode: -1, Failed: true, Reason: "", Released: false}
@@ -600,7 +616,9 @@ func (p *Phase) serve(credential string) {
 }
 
 // stopProxy stops the job proxy on purpose, after the sandbox ended.
-func (p *Phase) stopProxy() error {
+// The records show each request of the steps, so it logs the records that did not get to
+// the server, with their number.
+func (p *Phase) stopProxy(ctx context.Context) error {
 	if p.proxy == nil {
 		return nil
 	}
@@ -610,6 +628,12 @@ func (p *Phase) stopProxy() error {
 	err := closeProxy(p.proxy, p.listener)
 
 	<-p.done
+
+	if errors.Is(err, proxy.ErrRecordsLost) {
+		p.logger.ErrorContext(
+			ctx, msgRecordsLost, slog.String("operation", p.operation), slog.String("reason", err.Error()),
+		)
+	}
 
 	return err
 }
@@ -623,7 +647,7 @@ func (p *Phase) loseProxy(ctx context.Context, exit <-chan waitResult) (Outcome,
 
 	<-exit
 
-	stopErr := p.stopProxy()
+	stopErr := p.stopProxy(ctx)
 
 	out := Outcome{ExitCode: -1, Failed: true, Reason: ReasonProxyLost, Released: false}
 

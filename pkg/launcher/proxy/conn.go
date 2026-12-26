@@ -31,9 +31,9 @@ const directions = 2
 type idleConn struct {
 	net.Conn
 
-	idle time.Duration
-
 	mu sync.Mutex
+	// idle is the limit. shorten can change it.
+	idle time.Duration
 	// written is the time at which the last write began, or at which it wrote its
 	// last byte.
 	written time.Time
@@ -127,6 +127,23 @@ func (c *idleConn) CloseWrite() error {
 	return sameErr(c.Close())
 }
 
+// shorten makes the idle limit shorter, also for a read that waits now.
+func (c *idleConn) shorten(idle time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if idle >= c.idle {
+		return
+	}
+
+	c.idle = idle
+
+	// An error means that the connection is closed, and then no read waits.
+	if err := c.Conn.SetReadDeadline(earlier(time.Now().Add(idle), c.readEnd)); err != nil {
+		return
+	}
+}
+
 // wrote records that a write began, or that it wrote bytes.
 func (c *idleConn) wrote() {
 	c.mu.Lock()
@@ -209,6 +226,9 @@ func (c *bufConn) CloseWrite() error {
 	return sameErr(c.Close())
 }
 
+// shorten makes the idle limit of the connection below shorter.
+func (c *bufConn) shorten(idle time.Duration) { shorten(c.Conn, idle) }
+
 // notifyConn tells when it is closed.
 type notifyConn struct {
 	net.Conn
@@ -245,17 +265,23 @@ func (l *oneConnListener) Addr() net.Addr { return &net.TCPAddr{IP: nil, Port: 0
 
 // connect serves a CONNECT.
 func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
+	// Layer 1: the target. The raw request target is parsed, and the Host
+	// that the server derived from it must be the same text.
+	host, port, err := ParseConnectTarget(r.RequestURI)
+
+	to := toHost
+	if err == nil {
+		to = p.peerOf(hostKey{host: host, port: port})
+	}
+
 	if !p.begin(w) {
 		return
 	}
 
 	rec := p.newRecord(http.MethodConnect, "", "")
 
-	defer p.finish(&rec)
+	defer func() { p.finish(&rec, to) }()
 
-	// Layer 1: the target. The raw request target is parsed, and the Host
-	// that the server derived from it must be the same text.
-	host, port, err := ParseConnectTarget(r.RequestURI)
 	if err != nil || r.Host != r.RequestURI {
 		rec.Reason, rec.Status = ReasonBadTarget, http.StatusBadRequest
 		refuse(w, rec.Status, "blocked by the job proxy: the CONNECT target is not valid")
@@ -275,6 +301,11 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 
 	rec.Mode = mode
 
+	// The records that wait do not hold back the connection.
+	if to == toServer {
+		p.queue.hurry()
+	}
+
 	switch mode {
 	case jobproxy.ModeTunnel:
 		p.tunnel(w, r, &rec, hostKey{host: host, port: port})
@@ -287,6 +318,12 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		rec.Reason, rec.Status = ReasonModeNotAllowed, http.StatusForbidden
 		refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(host, port)+": the mode is not known")
 	}
+}
+
+// refuseRecords refuses a CONNECT when a sink of the records stopped.
+func refuseRecords(w http.ResponseWriter, rec *Record, key hostKey) {
+	rec.Reason, rec.Status = ReasonRecordsUnavailable, http.StatusServiceUnavailable
+	refuse(w, rec.Status, "blocked by the job proxy: CONNECT "+hostPort(key.host, key.port)+": "+string(rec.Reason))
 }
 
 // dialReason maps the error of a dial to a fixed reason and a status.
@@ -334,9 +371,6 @@ func (p *Proxy) hijack(w http.ResponseWriter) (net.Conn, bool) {
 
 // tunnel serves a CONNECT of mode tunnel.
 func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey) {
-	p.wg.Add(1)
-	defer p.wg.Done()
-
 	dec := jobproxy.Match(p.cfg.Rendered, jobproxy.Request{
 		Operation: p.cfg.Operation, Host: key.host, Port: key.port, Method: "", Path: "", PlainHTTP: false,
 	})
@@ -349,13 +383,19 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 
 	rec.RuleID = dec.RuleID
 
-	if !p.acquire() {
+	if !p.acquire(p.peerOf(key)) {
 		rec.Reason, rec.Status = ReasonTooBusy, http.StatusServiceUnavailable
 		refuse(w, rec.Status, "blocked by the job proxy: too many connections")
 
 		return
 	}
-	defer p.release()
+	defer p.release(p.peerOf(key))
+
+	if !p.start(rec, p.peerOf(key)) {
+		refuseRecords(w, rec, key)
+
+		return
+	}
 
 	// Layer: the outbound guard, before the 200.
 	up, err := p.guard.DialContext(r.Context(), key.host, key.port)
@@ -386,7 +426,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, rec *Record, key 
 	defer p.untrack(client)
 	defer p.untrack(upc)
 
-	rec.Allowed, rec.Status = true, http.StatusOK
+	rec.Status = http.StatusOK
 	rec.Bytes = p.pipe(client, upc)
 }
 
@@ -427,6 +467,11 @@ func (p *Proxy) pipe(a, b net.Conn) int64 {
 			p.shut(a)
 			p.shut(b)
 		}
+
+		// One side ended. The other one gets a shorter idle limit, so that a peer that
+		// never closes does not keep the slot of the tunnel.
+		shorten(a, p.cfg.Limits.HalfClosedTimeout)
+		shorten(b, p.cfg.Limits.HalfClosedTimeout)
 	}
 
 	p.shut(a)
@@ -435,16 +480,29 @@ func (p *Proxy) pipe(a, b net.Conn) int64 {
 	return total
 }
 
+// shorten sets the idle limit of c when c has one.
+func shorten(c net.Conn, idle time.Duration) {
+	if s, ok := c.(interface{ shorten(idle time.Duration) }); ok {
+		s.shorten(idle)
+	}
+}
+
 // inspect serves a CONNECT of mode inspect: it answers 200, ends the TLS of
 // the client with a leaf of the CA and serves the requests inside.
 func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key hostKey) {
-	if !p.acquire() {
+	if !p.acquire(p.peerOf(key)) {
 		rec.Reason, rec.Status = ReasonTooBusy, http.StatusServiceUnavailable
 		refuse(w, rec.Status, "blocked by the job proxy: too many connections")
 
 		return
 	}
-	defer p.release()
+	defer p.release(p.peerOf(key))
+
+	if !p.start(rec, p.peerOf(key)) {
+		refuseRecords(w, rec, key)
+
+		return
+	}
 
 	conn, ok := p.hijack(w)
 	if !ok {
@@ -453,10 +511,7 @@ func (p *Proxy) inspect(w http.ResponseWriter, r *http.Request, rec *Record, key
 		return
 	}
 
-	rec.Allowed, rec.Status = true, http.StatusOK
-
-	p.wg.Add(1)
-	defer p.wg.Done()
+	rec.Status = http.StatusOK
 
 	closed := make(chan struct{})
 	nc := &notifyConn{Conn: conn, once: &sync.Once{}, closed: closed}
@@ -546,12 +601,12 @@ func (p *Proxy) plain(w http.ResponseWriter, r *http.Request) {
 		}
 
 		refuse(w, rec.Status, "blocked by the job proxy: the request target is not valid")
-		p.finish(&rec)
+		p.finish(&rec, toHost)
 
 		return
 	}
 
-	// The reserved slot is passed on: forwardReserved must not reserve a second one.
+	// The reserved slots are passed on: forwardReserved must not reserve others.
 	p.forwardReserved(w, r, target{host: form.host, port: form.port, kind: kindPlain}, form.pathQuery)
 }
 

@@ -141,7 +141,7 @@ type outbound struct {
 }
 
 // forward serves one request that reached the proxy as t.kind. It reserves
-// the slot of the record first.
+// the slots of the records first.
 func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 	if !p.begin(w) {
 		return
@@ -150,14 +150,14 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, t target) {
 	p.forwardReserved(w, r, t, r.RequestURI)
 }
 
-// forwardReserved serves a request. The slot of its record is reserved.
+// forwardReserved serves a request. The slots of its records are reserved.
 func (p *Proxy) forwardReserved(rw http.ResponseWriter, r *http.Request, t target, pathQuery string) {
 	w := &statusWriter{ResponseWriter: rw, status: 0, n: 0}
 	rec := p.newRecord(r.Method, t.host, p.byHost[hostKey{host: t.host, port: t.port}])
 
 	defer func() {
 		rec.Status, rec.Bytes = w.status, w.n
-		p.finish(&rec)
+		p.finish(&rec, toHost)
 	}()
 
 	if ref := p.exchange(w, r, t, pathQuery, &rec); ref != nil {
@@ -180,8 +180,6 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return ref
 	}
 
-	rec.Allowed = true
-
 	if r.ContentLength > p.cfg.Limits.MaxRequestBody {
 		return newRefusal(http.StatusRequestEntityTooLarge, ReasonBodyTooLarge)
 	}
@@ -199,21 +197,15 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 	ctx, moves := watch(r.Context(), p.cfg.Limits.IdleTimeout)
 	defer moves.stop()
 
+	if !p.start(rec, toHost) {
+		return newRefusal(http.StatusServiceUnavailable, ReasonRecordsUnavailable)
+	}
+
 	out.req.Body = moves.reader(http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody))
 
 	resp, err := tr.RoundTrip(out.req.WithContext(ctx))
-	if err != nil && moves.stalled() {
-		return newRefusal(http.StatusGatewayTimeout, ReasonTimeout)
-	}
-
 	if err != nil {
-		if errors.Is(err, tlspolicy.ErrVersionRefused) {
-			rec.Host = ruleAddress(adm.rule)
-			return newRefusal(http.StatusBadGateway, ReasonTLSVersion)
-		}
-		reason, status := upstreamReason(err)
-
-		return newRefusal(status, reason)
+		return sendRefusal(err, moves, adm.rule, rec)
 	}
 	defer p.shut(resp.Body)
 
@@ -231,6 +223,23 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 	relay(w, resp, out.scan, rec, moves)
 
 	return nil
+}
+
+// sendRefusal returns the refusal for a request that got no answer because of err.
+func sendRefusal(err error, moves *progress, rule jobproxy.RenderedRule, rec *Record) *refusal {
+	if moves.stalled() {
+		return newRefusal(http.StatusGatewayTimeout, ReasonTimeout)
+	}
+
+	if errors.Is(err, tlspolicy.ErrVersionRefused) {
+		rec.Host = ruleAddress(rule)
+
+		return newRefusal(http.StatusBadGateway, ReasonTLSVersion)
+	}
+
+	reason, status := upstreamReason(err)
+
+	return newRefusal(status, reason)
 }
 
 // validQuery reports whether q has only printable ASCII bytes without space.
@@ -532,6 +541,14 @@ func relay(w *statusWriter, resp *http.Response, scan *scanner, rec *Record, mov
 
 		// The reader of moves gives no io.EOF for an answer that the watch cut.
 		if errors.Is(err, io.EOF) {
+			return
+		}
+
+		// A client can close its connection when it has the last byte. The end of
+		// its request can then come before the end of the body. The answer is whole
+		// all the same. A fault of the host, a time limit and a finding of the scan
+		// keep their reason.
+		if w.n == resp.ContentLength && moves.clientLeft() && !errors.Is(err, ErrAuthInResponse) {
 			return
 		}
 

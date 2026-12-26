@@ -133,7 +133,14 @@ func TestBoundDialUsesCheckedAddress(t *testing.T) {
 	a := assignment(tunnelRule(testHost, tg.port))
 	r := startLoopbackWith(
 		t,
-		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+		&runnerproxysvc.Config{
+			TLS:        tlspolicy.Policy{},
+			Assignment: a,
+			Upstream:   nil,
+			Records:    newSender(),
+			Log:        nil,
+			Resolver:   res,
+		},
 	)
 
 	c, _, status := r.connect(t, testHost+":"+strconv.Itoa(tg.port))
