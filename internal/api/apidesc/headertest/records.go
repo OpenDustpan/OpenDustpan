@@ -3,6 +3,7 @@ package headertest
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,13 +27,25 @@ const (
 // KeptRecords returns what the replay record keeps for each operation of the
 // API description that takes an Idempotency-Key. A test compares the list with
 // the description, so a new operation fails until its author reads its answer
-// and adds it here. Before you add an operation to the first or the second
-// list, make sure that its answer can hold no secret.
+// and adds it to a list below. Before you add an operation to emptyAnswers or
+// fullAnswers, make sure that its answer can hold no secret.
 func KeptRecords() map[string]Kept {
 	records := map[string]Kept{}
 
-	// These answer 204 with no body.
-	for _, id := range []string{
+	for _, id := range slices.Concat(emptyAnswers(), fullAnswers()) {
+		records[id] = KeptAnswer
+	}
+
+	for _, id := range objectIDAnswers() {
+		records[id] = KeptObjectID
+	}
+
+	return records
+}
+
+// emptyAnswers returns the operations that answer 204 with no body.
+func emptyAnswers() []string {
+	return []string{
 		"deleteAccessLimit",
 		"deleteApprovalDefault",
 		"deleteApprovalRule",
@@ -70,17 +83,20 @@ func KeptRecords() map[string]Kept {
 		"removeRegistryKey",
 		"resetUnitSettings",
 		"retireRunner",
-	} {
-		records[id] = KeptAnswer
 	}
+}
 
-	// The answers of these hold no secret that the server shows only once or
-	// never. They can hold free text of a user that a read shows too, for
-	// example a label, a reason or the value of an environment variable of a
-	// step. startJob and fireTrigger store no answer: the job holds the key, and
-	// the replay reads the job. A write of the gate configuration answers the stored
-	// object as the read of that object does: policy text, names and globs.
-	for _, id := range []string{
+// fullAnswers returns the operations whose answer the record keeps with its
+// body.
+//
+// The answers of these hold no secret that the server shows only once or
+// never. They can hold free text of a user that a read shows too, for
+// example a label, a reason or the value of an environment variable of a
+// step. startJob and fireTrigger store no answer: the job holds the key, and
+// the replay reads the job. A write of the gate configuration answers the stored
+// object as the read of that object does: policy text, names and globs.
+func fullAnswers() []string {
+	return []string{
 		"addRegistryKey",
 		"bulkLockUnits",
 		"bulkReplaceUnitSettings",
@@ -137,24 +153,21 @@ func KeptRecords() map[string]Kept {
 		"updateProfileLabels",
 		"updateProfileSettings",
 		"updateSettings",
-	} {
-		records[id] = KeptAnswer
 	}
+}
 
-	// The answers of these hold a signing key, a token or the values of a
-	// profile, except createView: a view belongs to one person, and it can hold
-	// a label value that names something private.
-	for _, id := range []string{
+// objectIDAnswers returns the operations whose answer the record does not keep.
+// The answers of these hold a signing key, a token or the values of a profile,
+// except createView: a view belongs to one person, and it can hold a label
+// value that names something private.
+func objectIDAnswers() []string {
+	return []string{
 		"createNotificationSink",
 		"createOwnToken",
 		"createView",
 		"openProfile",
 		"rotateOwnToken",
-	} {
-		records[id] = KeptObjectID
 	}
-
-	return records
 }
 
 // CheckRecord fails when the answers to two requests with one key do not match
