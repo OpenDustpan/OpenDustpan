@@ -26,10 +26,11 @@ import (
 func (h *Handler) writeStateRoutes() []Route {
 	return []Route{
 		{
-			Method:  http.MethodPost,
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.postState,
+			Method:    http.MethodPost,
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.postState,
 		},
 	}
 }
@@ -317,9 +318,9 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 // ws, the lock stores the token or the job that took it, and p is neither that
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
-// refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject and lock ID rules apply
-// to them.
+// refused too. A job is refused under a lock that stores no token and no job.
+// A free workspace, a lock of another subject and such a lock for a caller with
+// no job give false: the subject and lock ID rules apply to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
 	if !l.Locked() || l.Holder != p.Subject {
@@ -332,8 +333,10 @@ func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 		return true
 	}
 
-	if l.TokenID == "" && l.JobID == "" {
-		return false
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {
@@ -363,7 +366,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r.Context(), r, c, obj)
-	h.writeLocked(w, ws.Lock)
+	h.writeLocked(r.Context(), w, ws.Lock)
 
 	return true
 }
@@ -461,6 +464,28 @@ func (h *Handler) forceUnlockWorkspace(
 
 		return
 	}
+
+	h.releaseForced(w, r, c, &forcedRelease{obj: obj, ws: ws, expect: expect})
+}
+
+// forcedRelease is one force-unlock: the object of the unit, its workspace and
+// the lock that the release must end. The request has no state, so it reserves
+// no body.
+type forcedRelease struct {
+	obj    identity.Object
+	ws     workspace.Workspace
+	expect workspace.Lock
+}
+
+// releaseForced does the force-unlock of target for a caller that may do it. It still
+// names the job of the caller to the service, and records the refusal of a job by the
+// service.
+//
+// Defense in depth: the guard refuses each force-unlock by a job before this step.
+// These two parts do not rely on it.
+func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, target *forcedRelease) {
+	ctx := r.Context()
+	obj, ws, expect := target.obj, target.ws, target.expect
 
 	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
 	if err != nil {
