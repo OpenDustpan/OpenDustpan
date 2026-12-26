@@ -110,7 +110,7 @@ If no changed path list exists, then the server SHALL return path facts with ava
 
 #### Scenario: CLI write
 - **WHEN** a change has no changed path list
-- **THEN** the path facts carry available false and a built-in template that needs them refuses
+- **THEN** the path facts carry available false, and a gate on `!context.paths.available` matches
 
 ### Requirement: Truncated paths
 

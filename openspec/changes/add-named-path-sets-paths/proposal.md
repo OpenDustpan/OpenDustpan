@@ -35,7 +35,7 @@ Evidence for the claims above:
 - New routes, added by this change: list, get-one, PUT with If-Match and DELETE for path sets, at /api/dustpan/v1/namespaces/{namespace}/path-sets and /api/dustpan/v1/namespaces/{namespace}/path-sets/{id}, with matching routes at installation, collection and unit scope. Each route declares its authorization action and writes audit entries.
 - First PUT carries no If-Match and assigns version 1; an update with no If-Match gives 428; a stale version gives 409 `gate.version-conflict` (ADR 355 decision 2).
 - When the installation setting `freshAuthEnabled` is on, a write needs a fresh authentication (ADR 230 decision 2, ADR 385 decisions 2 and 3), so an access token cannot write a path set. The setting is off by default, and an access token with the grant can then write one.
-- The glob grammar has `*`, `?` and `**` as a whole segment. The server refuses the characters `\ [ ] { } !`, because they have different meanings in the glob dialects. A `?` matches such a character in a path.
+- The glob grammar has `*`, `?` and `**` as a whole segment. The server refuses the characters `\ [ ] { } !`, because they have different meanings in the glob dialects. A `?` matches such a character in a path, except the backslash: the server refuses a path that has one.
 - Server computation of paths.touches and paths.only from the changed paths of a change order.
 - Typed missing path facts with available false and fail-closed built-in templates.
 - Add the path sets to `docs/reference/gate-config-api.md`.
@@ -50,6 +50,7 @@ Out of scope:
 Depends on:
 
 - read-route-decision-records-change
+- evaluate-gates-on-pulumi-jobs, for the evaluation at `change.planned` that gives the changed paths to `computePathFacts` (task 4.3)
 
 Builds on (not a change):
 

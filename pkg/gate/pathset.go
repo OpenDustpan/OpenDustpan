@@ -24,7 +24,8 @@ const MaxPathSetBytes = 8 << 10
 
 // globRefused holds the characters that a glob does not take. Each one has a
 // special meaning in some glob dialect, so a glob that holds one would not mean
-// here what its author expects. A question mark matches such a character.
+// here what its author expects. A question mark matches such a character in a
+// path, but no path with a backslash is a clean path.
 const globRefused = `\[]{}!`
 
 // Validate returns an error that wraps ErrInvalid for a path set with an ID
@@ -81,9 +82,9 @@ func globProblem(g string) string {
 	case !utf8.ValidString(g):
 		return "is not valid UTF-8"
 	case hasControl(g):
-		return "holds a hidden character, for example a control character, or the character U+FFFD. Use ? to match it"
+		return "holds a hidden character, for example a control character, or the character U+FFFD"
 	case strings.ContainsAny(g, globRefused):
-		return `holds one of the characters \ [ ] { } !. Use ? to match one of them`
+		return `holds one of the characters \ [ ] { } !. Use ? to match one of [ ] { } !`
 	}
 
 	for segment := range strings.SplitSeq(g, "/") {

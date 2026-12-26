@@ -31,6 +31,8 @@ func ruleRunners() map[string]runner {
 		"path-set-of-final-gate-needs-reason": once(casePathSetOfFinalGate),
 		"ownership-path-sets-must-resolve":    once(caseOwnershipResolves),
 		"concurrent-shadow":                   once(caseConcurrentShadow),
+		"concurrent-path-set-shadow":          once(caseConcurrentPathSetShadow),
+		"concurrent-path-set-read-delete":     once(caseConcurrentPathSetReadDelete),
 	}
 }
 
@@ -554,9 +556,7 @@ func caseOwnershipResolves(t *testing.T, e *env) {
 func caseConcurrentShadow(t *testing.T, e *env) {
 	t.Helper()
 
-	const rounds = 12
-
-	for i := range rounds {
+	for i := range raceRounds {
 		id := gate.ID(fmt.Sprintf("race%d", i))
 		wide := e.gate(e.fx.acme, id, final)
 		narrow := e.gate(e.fx.webProd, id, nil)
@@ -586,6 +586,69 @@ func caseConcurrentShadow(t *testing.T, e *env) {
 				errs,
 			)
 		}
+	}
+}
+
+// raceRounds is the number of pairs that a case with two concurrent writes runs.
+const raceRounds = 12
+
+// wantOneOf fails the test unless exactly one of errs is nil and the other one
+// wraps gate.ErrInvalid.
+func wantOneOf(t *testing.T, round int, errs []error) {
+	t.Helper()
+
+	committed := 0
+
+	for _, err := range errs {
+		if err == nil {
+			committed++
+
+			continue
+		}
+
+		wantErr(t, fmt.Sprintf("round %d", round), err, gate.ErrInvalid)
+	}
+
+	if committed != 1 {
+		t.Fatalf("round %d: %d of the two writes committed, want 1 (%v)", round, committed, errs)
+	}
+}
+
+func caseConcurrentPathSetShadow(t *testing.T, e *env) {
+	t.Helper()
+
+	put := func(scope gate.Scope, id gate.ID) error {
+		p := sample[gate.PathSet](t, scope, id, "one")
+		_, err := e.h.Store.PathSets().Put(t.Context(), p, 0, e.acme, entry("acme"))
+
+		return err
+	}
+
+	for i := range raceRounds {
+		id := gate.ID(fmt.Sprintf("race%d", i))
+
+		wantOneOf(t, i, concurrently(
+			func() error { return put(e.fx.acme, id) },
+			func() error { return put(e.fx.webProd, id) },
+		))
+	}
+}
+
+func caseConcurrentPathSetReadDelete(t *testing.T, e *env) {
+	t.Helper()
+
+	for i := range raceRounds {
+		id := gate.ID(fmt.Sprintf("race%d", i))
+		v := e.mustPutPathSet(e.fx.acme, id)
+		g := e.gate(e.fx.webProd, id, func(g *gate.Gate) { g.Reads = []gate.ID{id} })
+
+		wantOneOf(t, i, concurrently(
+			func() error { _, err := e.putGate(g, 0); return err },
+			func() error {
+				return e.h.Store.PathSets().Delete(t.Context(),
+					gate.ObjectRef{Scope: e.fx.acme, ID: id, Version: v}, e.acme, entry("acme"))
+			},
+		))
 	}
 }
 

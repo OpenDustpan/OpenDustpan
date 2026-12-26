@@ -18,6 +18,9 @@ const pathSetNamespace = "pathsets"
 const (
 	pathSetNetworkDoc = `{"globs":["modules/net/**"]}`
 	pathSetDocsDoc    = `{"globs":["docs/**"]}`
+	pathSetGateDoc    = `{"decisionPoint":"change.planned",` +
+		`"condition":"!context.paths.available || context.paths.touches[\"network\"]",` +
+		`"outcome":"deny","message":"The network module is frozen"}`
 )
 
 // TestPathSetRoutes proves the path set routes of a namespace, a collection, a
@@ -104,6 +107,7 @@ func runPathSetRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	pathSetRefusals(ctx, t, env, base)
+	pathSetReader(ctx, t, env, base)
 }
 
 // pathSetStep is one request of a path set step, with its If-Match header and
@@ -220,6 +224,27 @@ func pathSetRefusals(ctx context.Context, t *testing.T, env *e2e.Env, base strin
 			http.MethodPut, base + "/collections/payments/path-sets/shared", pathSetDocsDoc, "",
 			invalid, "gate.invalid",
 		},
+	} {
+		pathSetCall(ctx, t, env, s)
+	}
+}
+
+// pathSetReader proves that a gate reads a stored path set only, and that the
+// server keeps a path set that a gate reads.
+func pathSetReader(ctx context.Context, t *testing.T, env *e2e.Env, base string) {
+	t.Helper()
+
+	set := base + "/path-sets/network"
+	reader := base + "/collections/payments/gates/network"
+	invalid := http.StatusUnprocessableEntity
+
+	for _, s := range []pathSetStep{
+		{http.MethodPut, reader, pathSetGateDoc, "", invalid, "does not resolve"},
+		{http.MethodPut, set, pathSetNetworkDoc, "", http.StatusOK, `"version":1`},
+		{http.MethodPut, reader, pathSetGateDoc, "", http.StatusOK, `"version":1`},
+		{http.MethodDelete, set, "", `"1"`, invalid, "used by"},
+		{http.MethodDelete, reader, "", "", http.StatusNoContent, ""},
+		{http.MethodDelete, set, "", `"1"`, http.StatusNoContent, ""},
 	} {
 		pathSetCall(ctx, t, env, s)
 	}
