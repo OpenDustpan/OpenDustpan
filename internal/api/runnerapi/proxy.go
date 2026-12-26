@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -34,6 +35,31 @@ func (h *Handler) proxyHandoff(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 
 	h.issueHandoff(w, r, c, runner.SessionKindProxy)
+}
+
+// checkProxyHandoff checks that the runner of c may get a proxy handoff token of
+// claim. A refusal writes a denied entry that names the runner.
+func (h *Handler) checkProxyHandoff(r *http.Request, c *call, claim durable.Claim) error {
+	pool, err := h.pools.Pool(r.Context(), c.runner.Pool)
+	if err != nil {
+		return fmt.Errorf("select pool: %w", err)
+	}
+
+	rule := runner.AuditRules()[runner.EventHandoffRefused]
+
+	var sess runner.Session
+
+	sess.Kind, sess.Runner = runner.SessionKindProxy, c.runner.ID
+	sess.Operation, sess.Token = string(claim.Operation), claim.Token
+
+	err = h.proxies.CheckHandoff(r.Context(), &proxysessionsvc.SessionRequest{
+		Session: sess, Pool: pool, Entry: h.entry(r, pool.Namespace, c.runner.ID, rule, h.now()),
+	})
+	if err != nil {
+		return fmt.Errorf("proxy handoff: %w", err)
+	}
+
+	return nil
 }
 
 // openProxySession exchanges a proxy handoff token for a proxy session and

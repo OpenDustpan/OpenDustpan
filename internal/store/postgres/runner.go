@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -842,7 +843,7 @@ func (r *Runners) RotateKey(
 func (r *Runners) SetDraining(
 	ctx context.Context, id string, draining bool, fence namespace.Fence, e []audit.Entry,
 ) error {
-	return r.inRunnerTx(ctx, fence, e, func(q *db.Queries, nsID string) error {
+	return r.inRunnerWrite(ctx, fence, e, finishRunnerControl, func(q *db.Queries, nsID string) error {
 		rn, err := loadRunnerOf(ctx, q, id, nsID)
 		if err != nil {
 			return err
@@ -891,7 +892,7 @@ func (r *Runners) Retire(
 		return nil
 	})
 	if errors.Is(err, errNoChange) {
-		return nil
+		return r.finishRetired(ctx, fence, id)
 	}
 
 	return err
@@ -1730,6 +1731,39 @@ func validRunnerEntries(fence namespace.Fence, e []audit.Entry) error {
 	return nil
 }
 
+// finishRetired runs after a no-op rolled back the provisional journal entry.
+// Defense in depth: it checks the fence, membership and retirement again in the
+// transaction that stores the answer. It does not rely on the checks of the
+// handler and of the first transaction, because a restore or a failover between
+// the transactions can change all three.
+func (r *Runners) finishRetired(ctx context.Context, fence namespace.Fence, id string) error {
+	if _, ok := idempotency.CompletionFrom(ctx); !ok {
+		return nil
+	}
+	return r.store.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		nsID, err := q.GetNamespaceID(ctx, fence.Namespace.String())
+		if err != nil {
+			return fmt.Errorf("select namespace ID: %w", err)
+		}
+		rn, err := loadRunnerOf(ctx, q, id, nsID)
+		if err != nil {
+			return err
+		}
+		if rn.RetiredAt.IsZero() {
+			return idempotency.ErrLost
+		}
+		return finishCompletion(ctx, q, nil)
+	})
+}
+
+// finishRunnerControl stores the empty answer after the audit append.
+func finishRunnerControl(ctx context.Context, q *db.Queries, e []audit.Entry) error {
+	if err := appendRunnerAudit(ctx, q, e); err != nil {
+		return err
+	}
+	return finishCompletion(ctx, q, nil)
+}
+
 // inRevokingRunnerTx is inRunnerTx on the control path, for a revocation: no
 // installation state check, and rev is journaled in maintenance mode. The
 // journal row comes from the first entry of e.
@@ -1759,6 +1793,9 @@ func (r *Runners) inRevokingRunnerTx(
 			return fnErr
 		}
 
+		if rev.kind == maintenance.RevokedRunner {
+			return finishRunnerControl(ctx, q, e)
+		}
 		return appendRunnerAudit(ctx, q, e)
 	})
 }
@@ -1767,6 +1804,14 @@ func (r *Runners) inRevokingRunnerTx(
 // audit entries e, so an error changes nothing.
 func (r *Runners) inRunnerTx(
 	ctx context.Context, fence namespace.Fence, e []audit.Entry, fn func(q *db.Queries, nsID string) error,
+) error {
+	return r.inRunnerWrite(ctx, fence, e, appendRunnerAudit, fn)
+}
+
+// inRunnerWrite is inRunnerTx with the last step of the transaction as finish,
+// which appends the entries e.
+func (r *Runners) inRunnerWrite(ctx context.Context, fence namespace.Fence, e []audit.Entry,
+	finish func(context.Context, *db.Queries, []audit.Entry) error, fn func(q *db.Queries, nsID string) error,
 ) error {
 	if err := validRunnerEntries(fence, e); err != nil {
 		return err
@@ -1782,6 +1827,6 @@ func (r *Runners) inRunnerTx(
 			return fnErr
 		}
 
-		return appendRunnerAudit(ctx, q, e)
+		return finish(ctx, q, e)
 	})
 }

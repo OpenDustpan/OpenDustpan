@@ -84,6 +84,9 @@ func jobProxySandboxRouteScenario(t *testing.T, env *e2e.Env) {
 		Want: http.StatusOK, Scheme: "token", Check: nil,
 	}, map[string]string{"Content-Type": "application/json"})
 
+	// Only a unit with proxy rules gets the upstream credential.
+	saveNamespaceProxyRule(t, env)
+
 	// The client of the runner protocol opens the proxy session of the claim:
 	// the proxy handoff token with the runner key, the session exchange, and
 	// the credential of the upstream proxy of the pool.

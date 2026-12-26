@@ -35,6 +35,13 @@ const (
 	callTimeout = 2 * time.Minute
 	// maxAnswer is the largest body of an answer that the launcher reads.
 	maxAnswer = protocol.MaxBody
+	// streamTimeout is the longest time of one upload or download of a plan
+	// part: 256 MiB at 300 KiB each second.
+	streamTimeout = 15 * time.Minute
+	// pingAfter and pingTimeout close an HTTP/2 connection that gives no answer.
+	// Together they are shorter than the limit of one renewal.
+	pingAfter   = 4 * time.Second
+	pingTimeout = 4 * time.Second
 )
 
 // httpTransport sends the requests of the session over HTTPS.
@@ -44,6 +51,8 @@ type httpTransport struct {
 	// once sends each request on a new connection, and closes it after the
 	// answer.
 	once *http.Client
+	// stream is client with streamTimeout.
+	stream *http.Client
 }
 
 // newTransport returns the transport to the server at base, an https URL.
@@ -64,17 +73,32 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
 
+	// Without the ping, the transport uses a dead HTTP/2 connection for each
+	// later call. Then no renewal arrives, and the launcher ends a step although
+	// the server is reachable on a new connection.
+	var http2 http.HTTP2Config
+	if tr.HTTP2 != nil {
+		http2 = *tr.HTTP2
+	}
+
+	http2.SendPingTimeout, http2.PingTimeout = pingAfter, pingTimeout
+	tr.HTTP2 = &http2
+
 	once := tr.Clone()
 	once.DisableKeepAlives = true
 	once.DialTLSContext = policyDialTLS(once, policy)
 
-	return &httpTransport{base: u, client: newClient(tr), once: newClient(once)}, nil
+	return &httpTransport{
+		base: u, client: newClient(tr, callTimeout), once: newClient(once, callTimeout),
+		stream: newClient(tr, streamTimeout),
+	}, nil
 }
 
-// newClient returns a client with the transport tr that follows no redirect.
-func newClient(tr http.RoundTripper) *http.Client {
+// newClient returns a client with the transport tr and the limit timeout for each call.
+// It follows no redirect.
+func newClient(tr http.RoundTripper, timeout time.Duration) *http.Client {
 	return &http.Client{
-		Transport: tr, Timeout: callTimeout, Jar: nil,
+		Transport: tr, Timeout: timeout, Jar: nil,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}
 }
@@ -117,6 +141,57 @@ func serverAddress(u *url.URL) string {
 
 // Do implements session.Transport.
 func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	client := t.client
+	if req.NewConn {
+		client = t.once
+	}
+
+	resp, err := t.send(ctx, client, req, bytes.NewReader(req.Body), int64(len(req.Body)))
+	if err != nil {
+		return nil, err
+	}
+
+	return readAnswer(resp)
+}
+
+// Stream implements session.StreamTransport.
+func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	resp, err := t.send(ctx, t.stream, &req.Request, req.Body, req.Size)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Sink == nil || resp.StatusCode != http.StatusOK {
+		return readAnswer(resp)
+	}
+
+	// The answer ends the copy at SinkMax bytes. One byte more shows a longer
+	// answer, and it never reaches the sink.
+	_, err = io.Copy(req.Sink, io.LimitReader(resp.Body, req.SinkMax))
+	if err == nil {
+		var extra int64
+
+		if extra, err = io.CopyN(io.Discard, resp.Body, 1); errors.Is(err, io.EOF) {
+			err = nil
+		}
+
+		if extra != 0 {
+			err = fmt.Errorf("%w: the answer has more than %d bytes", errTransport, req.SinkMax)
+		}
+	}
+
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
+		return nil, fmt.Errorf("read the answer: %w", err)
+	}
+
+	return &session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: retryAfter(resp.Header)}, nil
+}
+
+// send sends req with the body of size bytes through client. The body of req
+// itself is not sent.
+func (t *httpTransport) send(
+	ctx context.Context, client *http.Client, req *session.Request, body io.Reader, size int64,
+) (*http.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
 	// another host.
@@ -131,18 +206,21 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
 	}
 
-	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), bytes.NewReader(req.Body))
+	// A body with no byte must be http.NoBody: another reader with the length 0
+	// has an unknown length.
+	if size == 0 {
+		body = http.NoBody
+	}
+
+	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("build the request: %w", err)
 	}
 
+	hr.ContentLength = size
+
 	for k, v := range req.Header {
 		hr.Header.Set(k, v)
-	}
-
-	client := t.client
-	if req.NewConn {
-		client = t.once
 	}
 
 	resp, err := client.Do(hr)
@@ -153,6 +231,11 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 		)
 	}
 
+	return resp, nil
+}
+
+// readAnswer reads the body of resp into memory and closes it.
+func readAnswer(resp *http.Response) (*session.Response, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err = errors.Join(err, resp.Body.Close()); err != nil {
 		return nil, fmt.Errorf("read the answer: %w", err)
