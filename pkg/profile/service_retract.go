@@ -12,10 +12,11 @@ import (
 
 // Rollback saves the document of the revision to as a new revision on top of
 // the revision base that the caller read. It is a save: it needs
-// profile:write, the reads of the document must still resolve, and a routing
-// change against the newest revision also needs profile:open. It also needs
-// unit:read-outputs on each source of the revision to that still exists. A
-// refusal of each of them writes an audit entry with the outcome denied. The revision to
+// profile:write, and the reads of the document must still resolve. A routing
+// change against the newest revision also needs profile:open, a change of a flag
+// also needs profile:manage, and each source of the revision to that still
+// exists needs unit:read-outputs. A refusal of one of these three writes an
+// audit entry with the outcome denied. The revision to
 // must not be retracted and must not be the newest revision. The reason of the
 // new revision and of its audit entry is a.By.Reason.
 func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int) (Profile, Revision, error) {

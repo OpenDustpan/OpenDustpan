@@ -44,6 +44,11 @@ func TestSourceRefusalKeepsItsCause(t *testing.T) {
 			`{"message":"p: you need the action unit:read-outputs on this stack or workspace","code":403,` +
 				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
 		},
+		"a refused flag too": {
+			[]error{profile.ErrFlagChange, missing},
+			`{"message":"p: you need the action unit:read-outputs on this stack or workspace","code":403,` +
+				`"errorCode":"access.denied","errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}}`,
+		},
 		"an address": {
 			[]error{missing, ipallow.ErrAddressNotAllowed},
 			`{"message":"forbidden","code":403,"errorCode":"access.ip-not-allowed"}`,

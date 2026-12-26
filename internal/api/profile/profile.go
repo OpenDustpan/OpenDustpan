@@ -239,17 +239,18 @@ func profileErrors(err error) (problem.Problem, bool) {
 // has its place in the document and never the name of the stack or workspace,
 // which can be another one now.
 func keepDenied(err error) (problem.Problem, bool) {
+	// First, because the text of the whole error can name the source.
+	if source, ok := errors.AsType[*profile.SourceError](err); ok {
+		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
+			" on this stack or workspace")
+	}
+
 	if errors.Is(err, profile.ErrFlagChange) {
 		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, err.Error()), true
 	}
 
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
-	}
-
-	if source, ok := errors.AsType[*profile.SourceError](err); ok {
-		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
-			" on this stack or workspace")
 	}
 
 	return problem.Pass()
