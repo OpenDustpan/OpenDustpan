@@ -232,7 +232,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 				remove = remove.WithQuery(reason)
 			}
 
-			set := apidesc.Name("set"+name, res.tag).WithIfMatch().WithETag().On(sc.kind).
+			set := apidesc.Name("set"+name, res.tag).WithIfMatch().WithCreateOnly().WithETag().On(sc.kind).
 				WithBodies(res.itemBody, res.itemBody)
 			get := apidesc.Name("get"+name, res.tag).WithETag().On(sc.kind).WithBodies(apidesc.NoBody, res.itemBody)
 
@@ -479,8 +479,8 @@ func (h *Handler) gateObjectKey(r *http.Request, obj identity.Object) (gate.Scop
 
 // writeGate serves PUT {scope}/gates/{id}. It answers 200 with the stored gate.
 // With If-Match, the write replaces that version only. Without it, the write
-// replaces the stored gate, or creates it. The body names no ID: the path names
-// it.
+// replaces the stored gate, or creates it. With If-None-Match: *, it only
+// creates the gate. The body names no ID: the path names it.
 func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
@@ -506,7 +506,7 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 
 	g := gateFrom(scope, id, in)
 
-	prev, err := h.expectedVersion(r, func() (int64, error) {
+	want, err := h.expectedVersion(r, func() (int64, error) {
 		cur, getErr := h.gates.Gate(ctx, scope, id)
 
 		return cur.Version, getErr
@@ -536,9 +536,9 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 	entry := gateEntry(r, p, obj)
 	entry.Changes = gate.HeldLockChanges(g.ID, heldLockLines(held))
 
-	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, entry)
+	stored, err := h.gates.PutGate(ctx, g, want.prev, in.Reason, entry)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, want.failure(err))
 
 		return
 	}
@@ -683,7 +683,7 @@ func (h *Handler) writeAccessLimit(
 		return
 	}
 
-	prev, err := h.expectedVersion(r, func() (int64, error) {
+	want, err := h.expectedVersion(r, func() (int64, error) {
 		cur, getErr := h.gates.AccessLimit(ctx, scope, id)
 
 		return cur.Version, getErr
@@ -696,9 +696,9 @@ func (h *Handler) writeAccessLimit(
 
 	l := gate.AccessLimit{Scope: scope, ID: id, Version: 0, Policy: in.Policy}
 
-	stored, err := h.gates.PutAccessLimit(ctx, l, prev, p, gateEntry(r, p, obj))
+	stored, err := h.gates.PutAccessLimit(ctx, l, want.prev, p, gateEntry(r, p, obj))
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, want.failure(err))
 
 		return
 	}

@@ -300,7 +300,7 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 		return nil, nil //nolint:nilnil // No sign-in is a valid setup: the APIs take access tokens only.
 	}
 
-	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer)}
+	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer), sessionauth.WithStepMethods(in.StepMethod)}
 	if cfg.installationKind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(devRefusalAudit(cfg)))
 	}
