@@ -344,6 +344,9 @@ type HandoffResponse struct {
 // RenewResponse is the answer to a renewal of a claim.
 type RenewResponse struct {
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Lease is the lease that the renewal started. It is absent when the
+	// server did not renew the claim.
+	Lease Duration `json:"lease,omitempty"`
 	// Canceled is true when a cancel stops the work. The launcher sends
 	// SIGINT to the step, waits for its grace period, sends SIGKILL, and
 	// finishes the phase.
@@ -356,8 +359,8 @@ type RenewResponse struct {
 	SessionOpen bool `json:"sessionOpen,omitempty"`
 }
 
-// The reasons of a release that the server checks and records. Any other
-// reason is for people: the claim is released and no audit entry is written.
+// The reasons of a release that count as a refusal of the phase: the third one
+// fails the phase. Any other reason is for people, and does not count.
 const (
 	// ReleaseReasonStepUserRefused is a claim whose step user the coordinator
 	// refused. It has no exit code.
@@ -369,9 +372,19 @@ const (
 	// coordinator refused, before the create or before the handoff. It needs
 	// Refusal, and has no exit code.
 	ReleaseReasonOperationPodRefused = "operation-pod-refused"
+	// ReleaseReasonImagePullFailed is a claim whose image the coordinator could
+	// not get. It has no exit code.
+	ReleaseReasonImagePullFailed = "image-pull-failed"
+	// ReleaseReasonSandboxStartFailed is a claim whose sandbox did not start, so no
+	// launcher ran. It has no exit code.
+	ReleaseReasonSandboxStartFailed = "sandbox-start-failed"
+	// ReleaseReasonWorkRefused is a claim whose work the coordinator does not
+	// accept, for example an image that its host does not permit. It has no exit
+	// code.
+	ReleaseReasonWorkRefused = "work-refused"
 )
 
-// ReleaseRequest gives back a claim. Reason is for people, except the three
+// ReleaseRequest gives back a claim. Reason is for people, except the
 // values above. ExitCode is the exit code of the launcher, and only
 // ReleaseReasonLauncherExit takes it. Refusal is the refusal code of the pod
 // of an operation, and only ReleaseReasonOperationPodRefused takes it.

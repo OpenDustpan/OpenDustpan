@@ -198,7 +198,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -354,6 +354,9 @@ The server checks the `reason` of a release with an allowlist:
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
 | `operation-pod-refused` | none | Releases the claim, then writes the audit entry `claim-refused` with the change `refusal`. |
+| `image-pull-failed` | none | The coordinator could not get the image. The server does the same as for `step-user-refused`. |
+| `sandbox-start-failed` | none | The sandbox did not start, so no launcher ran. The server does the same as for `step-user-refused`. |
+| `work-refused` | none | The coordinator does not accept the work. The server does the same as for `step-user-refused`. |
 | Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
 
 The reason `operation-pod-refused` is for the pod of an operation. No user can
@@ -363,9 +366,10 @@ start a job in that pod yet, so no coordinator sends this reason. The field
 with this reason and no `refusal`, an unknown code or an `exitCode` gets 400
 `invalid`. A `refusal` with another reason gets 400 `invalid`. The claim stays.
 
-A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
-and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
-of a sweep pool takes no refusal reason and gets 400 `invalid`.
+A release with `launcher-exit` and no `exitCode` or another value gets 400
+`invalid`. An `exitCode` with another refusal reason gets 400 `invalid`. The
+claim stays. A claim of a sweep pool takes no refusal reason and gets 400
+`invalid`.
 
 Another reason is at most 256 bytes of UTF-8 text with only printable
 characters: no CR, LF, tab, other control character or format character. A
@@ -386,10 +390,12 @@ The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `released`, `failed` or `phase-failed`. If the append fails, the answer is an
 error and the release stays.
 
-Each release with one of the three refusal reasons adds 1 to the count of refusals of the
-phase. The third one fails the phase with the reason
-`the runner refused this phase 3 times.`, and the change `release` is
-`phase-failed`.
+Each release with a refusal reason, all rows of the table except the last, adds 1
+to the count of refusals of the phase. The third one fails the phase, and the
+change `release` is `phase-failed`. The reason of the job names the last refusal,
+for example `the runner refused this phase 3 times. The last reason is
+image-pull-failed.` Another reason does not count. Use it when the runner itself
+stops, for example `runner-stopping`.
 
 ## The job session
 
@@ -400,7 +406,7 @@ runner key cannot call them.
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /session` | the handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the assignment |
-| `POST /session/renew` | none | the new expiry, `canceled` |
+| `POST /session/renew` | none | the new expiry, the `lease` that starts, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |

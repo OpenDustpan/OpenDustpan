@@ -344,10 +344,10 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 		// A canceling job keeps its cancel: the release ends it canceled.
 		if j.State != StateCanceling && j.Phases[pc.Phase].Refusals+1 >= MaxRefusals && pe.event != EventPhaseFailed {
 			pe.event = EventPhaseFailed
-			pe.reason = ReasonRefused
+			pe.reason = RefusedReason(reason)
 			pe.operation = OperationEnd{
 				Claim: pc.Claim, Kind: EndFail, Refusal: true,
-				Failure: durable.Failure{Message: ReasonRefused, Final: true, RetryAfter: 0},
+				Failure: durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
 			}
 		}
 
