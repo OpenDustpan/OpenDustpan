@@ -77,7 +77,7 @@ func newJobTokenServer(
 
 	var st *sqlite.Store
 
-	srv, err := dustpan.NewServer(runnerOptions(t, issuerServerURL+"/", append([]func(st *sqlite.Store) dustpan.Option{
+	options := append([]func(st *sqlite.Store) dustpan.Option{
 		func(s *sqlite.Store) dustpan.Option {
 			st = s
 
@@ -90,7 +90,9 @@ func newJobTokenServer(
 				return job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)
 			})
 		},
-	}, extra...)...)...)
+	}, extra...)
+
+	srv, err := dustpan.NewServer(runnerOptionsOn(t, openSQLite(t), issuerServerURL+"/", options...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
