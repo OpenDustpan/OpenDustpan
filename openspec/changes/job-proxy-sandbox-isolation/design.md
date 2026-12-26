@@ -24,7 +24,7 @@ The coordinator gets a socket directory, not a host address. Only the unexported
 - `runner.SandboxSpec` gets the field `ProxySocket string`: the path on the host of the socket of the claim. Only the coordinator sets it, and it refuses a claim whose spec already has a value. It is empty for a claim with no proxy rules. An adapter mounts this socket and no other socket of the host.
 - `NewCoordinator(sb runner.Sandbox, op Opener, socketDir string, res proxy.Resolver) *Coordinator`. `Start` returns an error that wraps `ErrClaimFailed` and one of `ErrSocketDir` (a directory that is relative, missing, behind a link, not owned by the user of the runner, writable by other users, or below a parent that other users can change), `ErrOperationID` or `ErrSpecSocket`.
 - `runnerroute.ForwarderAddr` is `127.0.0.1:3128`, the address that the forwarder of each sandbox listens on.
-- `dustpan-launcher proxy --listen-socket <path>` and `dustpan-launcher forward --listen <address> --socket <path>`. Each mode writes one line with `addr=` when it is ready.
+- `dustpan-launcher proxy --listen-socket <path>`, `dustpan-launcher forward --listen <address> --socket <path>` and `dustpan-launcher forward --listen <address> --vsock-port <port>`. The port is a number from 1024 to 4294967294, and the forwarder connects only to the host (context ID 2). Each mode writes one line with `addr=` when it is ready.
 - `launcher.ParseProxyFlags(rest []string) (ProxyFlags, error)` and `launcher.ParseForwardFlags(rest []string) (ForwardFlags, error)` return `ErrUsage`.
 
 ## Risks

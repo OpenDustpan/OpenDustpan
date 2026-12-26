@@ -18,7 +18,9 @@ import (
 // runner, so each case uses the job token of a plan phase. On a workspace, the
 // token takes the lock of its plan and cannot force-unlock it. On a stack, the
 // token cannot import a checkpoint or restore a version. Each refusal answers
-// 403 with the code gate.denied.
+// 403. The force-unlock has the code access.denied, because the list of actions
+// of a job token refuses it first. The import and the restore have the code
+// gate.denied.
 func TestJobTokenStateWrite(t *testing.T) {
 	t.Parallel()
 
@@ -66,7 +68,7 @@ func jobTokenWorkspaceWrites(t *testing.T, env *e2e.Env) {
 	stateWriteAnswers(ctx, t, jobTokenCall{
 		name: "a force-unlock", token: issued.Token, method: http.MethodPost,
 		path: forceUnlockPath(wsID), body: "",
-		want: http.StatusForbidden, code: "gate.denied", tfe: true,
+		want: http.StatusForbidden, code: "access.denied", tfe: true,
 	}, env)
 }
 

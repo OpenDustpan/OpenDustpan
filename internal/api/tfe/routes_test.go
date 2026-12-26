@@ -516,16 +516,16 @@ func (stubWorkspaces) MergeStateUpload(
 // wrong one unless they override it.
 func (stubWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 // CheckJSONRenderingUpload allows every capability: route tests never reach
 // it with a wrong one unless they override it.
 func (stubWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 // DiscardJSONRendering denies every rendering upload: route tests never
@@ -1298,6 +1298,12 @@ func validateRoute(route tfe.Route, public map[string]bool) error {
 		return validatePublicRoute(route, public)
 	case tfe.ScopeAuthorized, tfe.ScopeDiscovery:
 		return validateAuthorizedRoute(route, public)
+	case tfe.ScopeStartupRead:
+		if route.Path != "/api/v2/organizations/{organization}/entitlement-set" {
+			return fmt.Errorf("%w: %q uses the scope of the start-up read", errInvalidRoute, route.Path)
+		}
+
+		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeConsole:
 		if route.Method+" "+route.Path != revealPattern() {
 			return fmt.Errorf("%w: %q uses the console scope", errInvalidRoute, route.Path)
@@ -1949,14 +1955,14 @@ func (errorWorkspaces) MergeStateUpload(
 
 func (errorWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (errorWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (errorWorkspaces) DiscardJSONRendering(
@@ -2156,7 +2162,7 @@ func checkRouteObject(t *testing.T, route tfe.Route) {
 		checkUploadRouteObject(t, route)
 
 		return
-	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery:
+	case tfe.ScopeAuthorized, tfe.ScopeConsole, tfe.ScopeDiscovery, tfe.ScopeStartupRead:
 		checkAuthorizedRouteObject(t, route)
 
 		return
