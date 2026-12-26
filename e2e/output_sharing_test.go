@@ -5,7 +5,9 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -504,7 +506,7 @@ func tofuProducerRoute(e *e2e.Entry, producerID string) (string, error) {
 
 // crossToolProgram is a Pulumi program that reads the outputs of the producer
 // workspace with the remote state reference of the terraform package. The
-// token is a test token of this run, and the step that runs it is redacted.
+// token is a test token of this run, and the step that runs it masks the token.
 func crossToolProgram(host, token string) string {
 	return "name: " + e2e.Project + "\nruntime: yaml\n" +
 		"variables:\n" +
@@ -541,14 +543,38 @@ func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archiv
 			e2e.TerraformPluginVersion, result.ExitCode, err)
 	}
 
+	installYAMLRuntime(ctx, t, env, pulumiCLI)
+
 	env.WritePulumiProject(t, crossToolProgram(env.Host(), env.TokenA()))
 	env.Step(ctx, t, step("share init cross-tool reader", nil, "stack", "init", reader, "--no-select"))
 	up := step("share up cross-tool reader",
 		checkTofuReadPath(env, "share up cross-tool reader", producerID),
 		"up", "--yes", "--non-interactive", "--stack", reader)
-	env.Step(ctx, t, redacted(withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true")))
+	env.StepMasked(ctx, t, withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true"), env.TokenA())
 	env.Step(ctx, t, step("share output cross-tool reader", contains(shareVPC),
 		"stack", "output", "--json", "--stack", reader))
+}
+
+// installYAMLRuntime installs the YAML language plugin when the archive of the
+// CLI does not have it. Newer CLIs download it at the first use, and the step
+// across tools turns that download off.
+func installYAMLRuntime(ctx context.Context, t *testing.T, env *e2e.Env, cli e2e.Install) {
+	t.Helper()
+
+	_, err := os.Stat(filepath.Join(cli.Dir, "pulumi-language-yaml"))
+	if err == nil {
+		return
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("look for the YAML language plugin of pulumi %s: %v", cli.Version, err)
+	}
+
+	result, err := env.Run(ctx, nil, "plugin", "install", "language", "yaml")
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("install the YAML language plugin for pulumi %s: exit %d, error %v\n%s",
+			cli.Version, result.ExitCode, err, result.Stderr)
+	}
 }
 
 // redacted returns s with its output hidden from the log and the report.
@@ -724,6 +750,7 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 	// The rule names no secret output, so the job does not get even the name.
 	want.secrets = nil
 	checkNeutralOutputs(t, got, want)
+	checkJobReadHidesSecret(t, env, token, unit+"/outputs")
 
 	prefix := sharingAPI + e2e.Namespace2 + "/units/"
 	checkHiddenProducer(ctx, t, env, token, []hiddenPair{
@@ -764,6 +791,43 @@ func seedSharedJob(t *testing.T, env *e2e.Env, producer string) sharedJob {
 	}
 
 	return job
+}
+
+// checkJobReadHidesSecret reads path with the job token. The headers of the
+// answer and the audit entry of the read name no secret output, and the job
+// cannot read the audit log.
+func checkJobReadHidesSecret(t *testing.T, env *e2e.Env, token, path string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	answer, err := env.ServerAPIHeadersAs(ctx, token, path)
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("read the outputs as the job: status %d, %v", answer.Status, err)
+	}
+
+	if headers := fmt.Sprint(answer.Header); strings.Contains(headers, "secret") {
+		t.Errorf("the headers name the secret output: %s", headers)
+	}
+
+	entries := readAuditEntries(ctx, t, env, e2e.Namespace)
+
+	i := slices.IndexFunc(entries, func(e auditListItem) bool {
+		return e.RequestID != "" && e.RequestID == answer.Header.Get("X-Request-ID")
+	})
+	if i < 0 {
+		t.Fatal("the read of the job has no audit entry")
+	}
+
+	entry := fmt.Sprintf("%+v", entries[i])
+	if entries[i].Outcome != "success" || !strings.Contains(entry, "greeting") || strings.Contains(entry, "secret") {
+		t.Errorf("audit entry = %s, want a success that names the plain output only", entry)
+	}
+
+	audit, err := env.ServerAPIHeadersAs(ctx, token, "/api/audit/entries?organization="+e2e.Namespace)
+	if err != nil || audit.Status != http.StatusForbidden {
+		t.Errorf("audit log as the job: status %d, %v, want 403", audit.Status, err)
+	}
 }
 
 // checkOutputDenialAudit reads the audit API through a console session.
@@ -2019,6 +2083,12 @@ func checkNeutralOutputs(t *testing.T, body string, want neutralWant) {
 
 	if strings.Contains(body, shareSecret) {
 		t.Fatalf("the outputs answer holds a secret value: %s", body)
+	}
+
+	// Without the mark of the plain outputs, the text has no trace of the output
+	// with the name "secret".
+	if len(want.secrets) == 0 && strings.Contains(strings.ReplaceAll(body, `"secret":false`, ""), "secret") {
+		t.Fatalf("the outputs answer names the secret output: %s", body)
 	}
 
 	// The checkpoint of the Pulumi CLI holds a secret as a ciphertext, and

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -605,16 +607,39 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 	if c.jobs == nil {
 		return false, nil
 	}
-	current, err := c.jobUnit(ctx, p)
-	if err != nil || current.Namespace() != u.Namespace() {
-		c.writeJobRefusal(
-			ctx,
-			p,
-			u.Namespace().String(),
-			u.UnitID(),
-			jobRefusal{check: outputshare.CheckCaller, cause: ""},
-		)
-		return false, outputshare.ErrUnknownProducer
+	j, err := c.liveJob(ctx, p)
+	if err != nil || j.Spec.Unit.Namespace() != u.Namespace() {
+		return c.refuseScope(ctx, p, u, "")
 	}
-	return current.UnitID() != u.UnitID(), nil
+	if j.Source == job.SourceTrigger {
+		// Defense in depth: the claim checked at authentication can change
+		// before the TFE route checks the grants of the starter. The check of
+		// the trigger start refuses this job later too.
+		if err := jobclaim.Recheck(ctx, p, j); err != nil {
+			return c.refuseScope(ctx, p, u, c.claimCause(ctx, p, err))
+		}
+	}
+	return j.Spec.Unit.UnitID() != u.UnitID(), nil
+}
+
+// refuseScope records the refusal of the scope check and hides the producer.
+func (c *Checker) refuseScope(
+	ctx context.Context, p identity.Principal, u identity.Object, cause triggerDenialError,
+) (bool, error) {
+	c.writeJobRefusal(ctx, p, u.Namespace().String(), u.UnitID(),
+		jobRefusal{check: outputshare.CheckCaller, cause: cause})
+	return false, outputshare.ErrUnknownProducer
+}
+
+// claimCause returns the class of a store failure, and no class for a lost
+// claim. It also logs the failure. A request that ended is not logged: the
+// caller can cause it.
+func (c *Checker) claimCause(ctx context.Context, p identity.Principal, err error) triggerDenialError {
+	if !errors.Is(err, jobclaim.ErrUnavailable) {
+		return ""
+	}
+	if ctx.Err() == nil {
+		c.logger.WarnContext(ctx, "check of the claim of a job could not complete", slog.String("job", p.JobTokenID()))
+	}
+	return errTriggerStore
 }
