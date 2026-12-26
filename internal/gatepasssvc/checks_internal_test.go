@@ -49,7 +49,7 @@ func TestCheckFreshNeedsASession(t *testing.T) {
 		t.Errorf("checkFresh(no session) = %v, want ErrSignInRequired", err)
 	}
 
-	ctx := sessionauth.WithSignIn(sessionauth.WithSession(t.Context()), in)
+	ctx := sessionauth.WithSession(t.Context(), in)
 	if err := svc.checkFresh(ctx); err != nil {
 		t.Errorf("checkFresh(a session) = %v, want nil", err)
 	}
