@@ -707,8 +707,9 @@ func (r *phaseRun) finish(ctx context.Context, f protocol.Finish, code launcher.
 // wait raises the wait, up to runner.MinLease: the shortest claim lease, so
 // one wait never outlasts a lease. The backoff of the next wait is unchanged.
 //
-// It is for a call that comes before the process of a step. A lost claim, a
-// cancel and a stop signal end the wait at once: that process does not start.
+// It is for a call that the end of the work makes useless: a call before the
+// process of a step, or the upload of a plan. A lost claim, a cancel and a stop
+// signal end the wait at once.
 func (r *phaseRun) retry(ctx context.Context, call func() error) error {
 	return r.retryUntil(ctx, r.cfg.Stop, r.endReason, call)
 }
