@@ -220,12 +220,8 @@ func checkDeliveredCancel(t *testing.T, h RecorderHarness, f fixture, tc deliver
 		t.Fatalf("%s: operation of the deliver phase = %s, want canceled", end, op.State)
 	}
 
-	if watched := followUp(
-		t,
-		h.Harness,
-		got.ID,
-		job.KindReviewWatch,
-	); watched != (tc.delivery == job.DeliveryReviewRequest) {
+	watched := followUp(t, h.Harness, got.ID, job.KindReviewWatch)
+	if watched != (tc.delivery == job.DeliveryReviewRequest) {
 		t.Fatalf("%s: the watch of the review request of a %s exists: %t", end, tc.delivery, watched)
 	}
 }

@@ -21,6 +21,7 @@ func cleanupCases() []recorderCase {
 		{"commit: an intent that is not valid, or a phase of a runner, is ErrInvalid", testBeginCommitInvalid},
 		{"commit: a lost claim, a stale fence and a cancel store no intent", testBeginCommitRefused},
 		{"commit: a cancel of a direct push that began says that the commit can exist", testCanceledPush},
+		{"commit: the reconcile ends a canceled push whose operation is lost", testReconcileLostPush},
 		{"cleanup: the result is stored with its audit entries, one time", testSetCleanup},
 		{"cleanup: a job with nothing to clean up is ErrInvalid", testSetCleanupInvalid},
 		{"cleanup: a stale fence and an entry of another namespace change nothing", testSetCleanupFenced},
@@ -266,6 +267,8 @@ func endPush(t *testing.T, h RecorderHarness, a *job.Assignment, end pushEnd) {
 		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "stopped"})
 	case pushDone:
 		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+	default:
+		t.Fatalf("the end %q of a push is not known", end)
 	}
 
 	if err != nil {
@@ -300,6 +303,61 @@ func (tc *canceledPush) cancel(t *testing.T, h RecorderHarness, f fixture) job.J
 	endPush(t, h, a, tc.end)
 
 	return jobOf(t, h.Harness, a.Claim.Job)
+}
+
+// longestBranch is the number of bytes of the longest branch name that a job takes.
+const longestBranch = 255
+
+// testReconcileLostPush checks the end of a canceling write-back job whose operation ended
+// with no change of the job. The branch has the longest name that a job takes, so the reason
+// is longer than the audit log takes, and the reconcile must cut it.
+func testReconcileLostPush(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+		want      job.State
+	}{
+		{"lost-review", false, job.StateFailed},
+		{"lost-delivery", true, job.StateAwaitingState},
+	} {
+		a := reviewClaim(t, h, f, tc.name)
+		intent := job.DeliveryIntent{Branch: strings.Repeat("a", longestBranch), Changes: "sha256:c0ffee"}
+
+		if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intent); err != nil {
+			t.Fatalf("%s: BeginCommit = %v", tc.name, err)
+		}
+
+		if tc.delivered {
+			err := h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryReviewRequest))
+			if err != nil {
+				t.Fatalf("%s: Delivered = %v", tc.name, err)
+			}
+		} else {
+			mustBegin(t, h, a, job.WriteBackStepReview)
+		}
+
+		cancelWithReason(t, h.Harness, f, a.Claim.Job)
+
+		if err := h.Durable.Release(t.Context(), a.Claim.Claim); err != nil {
+			t.Fatalf("%s: Release of the operation = %v", tc.name, err)
+		}
+
+		if res := runReconcile(t, h.Harness, 0); res.Ended != 1 || res.Failed != 0 {
+			t.Fatalf("%s: reconcile = %+v, want one ended job", tc.name, res)
+		}
+
+		if got := jobOf(t, h.Harness, a.Claim.Job); got.State != tc.want || (got.Reason == "") != tc.delivered {
+			t.Fatalf("%s: job = %s, %q, want %s", tc.name, got.State, got.Reason, tc.want)
+		}
+
+		if n := reconcileEntries(t, h.Harness, f, a.Claim.Job); n != 1 {
+			t.Fatalf("%s: %d audit entries of the reconcile, want 1", tc.name, n)
+		}
+	}
 }
 
 // failedCommit returns a write-back job that failed after the begin of its

@@ -389,6 +389,17 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 	}
 }
 
+// succeededPhase returns the event of a phase that succeeded with the event ev. When a
+// person canceled the job and nothing changed, the job ends canceled, also when its last
+// phase still finished. The phase keeps its plan.
+func (j *Job) succeededPhase(ev Event) Event {
+	if ev == EventLastPhaseDone && j.State == StateCanceling && !j.ChangeBegan() {
+		return EventPhaseDone
+	}
+
+	return ev
+}
+
 // Finish implements Claimer. It ends the claim with the context of
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
@@ -431,14 +442,8 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		}
 
 		if o.Succeeded {
-			// The person canceled the job and nothing changed, so the job ends canceled,
-			// also when its last phase still finished. The phase keeps its plan.
-			if ev == EventLastPhaseDone && j.State == StateCanceling && !j.ChangeBegan() {
-				ev = EventPhaseDone
-			}
-
 			return phaseEnd{
-				event: ev, reason: "", delivery: delivery, entries: nil,
+				event: j.succeededPhase(ev), reason: "", delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}

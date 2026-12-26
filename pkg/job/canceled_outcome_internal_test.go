@@ -153,7 +153,9 @@ func TestADeliveryIsAChange(t *testing.T) {
 		t.Fatalf("event with a delivery = %s, want %s", ev, EventDelivered)
 	}
 
-	if end := releaseEnd(&j, 0, durable.Claim{}).operation; end.Kind != EndComplete {
+	var claim durable.Claim
+
+	if end := releaseEnd(&j, 0, claim).operation; end.Kind != EndComplete {
 		t.Fatalf("end of the operation with a delivery = %s, want %s", end.Kind, EndComplete)
 	}
 
@@ -204,8 +206,6 @@ func TestFailedPhaseKeepsTheMessage(t *testing.T) {
 			t.Fatalf("the intent of the test is not valid: %v", err)
 		}
 
-		checkOrphanWhy(t, &j)
-
 		ev, why := j.failedPhase("the host\nrefused\u202e https://u:p@h" + strings.Repeat("é", 4*audit.MaxReasonLen))
 		if ev != EventPhaseFailed || !strings.Contains(why, tc.search) ||
 			!strings.Contains(why, "The executor said: the host?refused? https://redacted@h") {
@@ -214,25 +214,6 @@ func TestFailedPhaseKeepsTheMessage(t *testing.T) {
 
 		if n := utf8.RuneCountInString(why); n != audit.MaxReasonLen {
 			t.Errorf("%s: the reason has %d characters, want %d", tc.delivery, n, audit.MaxReasonLen)
-		}
-	}
-}
-
-// checkOrphanWhy checks that the audit log takes the reason of the end of the canceling job
-// j whose operation is lost. A text that it refuses would keep the job canceling.
-func checkOrphanWhy(t *testing.T, j *Job) {
-	t.Helper()
-
-	o := Orphan{Job: *j, Missing: true}
-
-	_, reason, err := AfterOperationEnded(&o)
-	if err != nil {
-		t.Fatalf("AfterOperationEnded = %v", err)
-	}
-
-	for _, r := range []string{reason, "", strings.Repeat("é", 4*audit.MaxReasonLen)} {
-		if why := orphanWhy(&o, r); why == "" || audit.ValidateReason(why) != nil {
-			t.Errorf("reason of the audit entry = %q, which the audit log refuses", why)
 		}
 	}
 }
