@@ -15,10 +15,10 @@
 #   minor version that the Kubernetes project supports. The ServiceMonitor
 #   kind is not in the core schemas, so kubeconform skips it and fetches no
 #   schema for it.
-# - kubeconform downloads each schema one time in a run, because the files
-#   share a cache. A failed download is not a fault of the chart. The script
-#   tries again two times in a run, and then stops with a message of its own.
-#   It never tries a refused output again.
+# - The files share a cache, so a later file does not download a schema again.
+#   A failed download is not a fault of the chart. The script tries again two
+#   times in a run, and then stops with a message of its own. It never tries a
+#   refused output again.
 #
 # `chart-lint.sh --selftest` tests the last step with stand-ins for helm and
 # kubeconform. It needs no tool and no network.
@@ -78,7 +78,7 @@ selftest() {
     return 1
   }
   down='stdin - Service a failed validation: failed downloading schema at https://host/v1.json: no route'
-  status='stdin - Service a failed validation: error while downloading schema at https://host/v1.json - received HTTP status 503'
+  status='stdin - Service a failed validation: error while downloading schema at https://host/v1.json - received HTTP status 403'
   cut='stdin - Service a failed validation: failed parsing schema from https://host/v1.json: unexpected EOF'
   bad='stdin - Service a is invalid: problem validating schema. Check JSON formatting: at /spec: got string, want object'
   unknown='stdin - Servise a failed validation: could not find schema for Servise'
@@ -114,6 +114,18 @@ $bad"
   expect "two failed downloads" 0 3 "Trying again" "$status" "$cut"
   expect "a refusal after a failed download" 1 2 "FAIL: kubeconform refused" "$down" "$bad"
   expect "no answer from the host" 1 3 "FAIL: kubeconform could not download a schema" "$down" "$down" "$down" "$down"
+
+  # The count of the tries is for the run, and the last failure ends the run.
+  rm -f "$work"/answer-*
+  echo 0 >"$work/calls"
+  for i in 1 3 5; do echo "$down" >"$work/answer-$i"; done
+  got=$(retries=2; for f in a b c; do check_output "$f" 1.37.0 2>&1 || :; done; echo "went on") || :
+  if [ "$(cat "$work/calls")" -ne 5 ] || printf '%s\n' "$got" | grep -qF "went on"; then
+    echo "selftest: the tries are not counted for the run:" >&2
+    printf '%s\n' "$got" >&2
+    exit 1
+  fi
+
   touch "$work/helm-fails"
   expect "helm fails" 1 0 "FAIL: helm template refused values.yaml"
   echo "chart-lint: selftest ok"
@@ -121,6 +133,7 @@ $bad"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 mkdir "$work/schemas"
 retries=2
 retry_wait=5
