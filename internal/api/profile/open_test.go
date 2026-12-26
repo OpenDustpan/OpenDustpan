@@ -186,6 +186,18 @@ func openRefusalRows() []openRefusalRow {
 			http.StatusUnprocessableEntity, errcode.ProfileNeverStore,
 		},
 		{
+			"never-store value and no paths, api",
+			"schemaVersion: 1\nvalues:\n  token: { $secret: hunter2, $neverStore: true }\n",
+			`{"consumer":"api"}`,
+			http.StatusUnprocessableEntity, errcode.ProfileNeverStore,
+		},
+		{
+			"never-store value and no paths, console",
+			"schemaVersion: 1\nvalues:\n  token: { $secret: hunter2, $neverStore: true }\n",
+			`{"consumer":"console"}`,
+			http.StatusUnprocessableEntity, errcode.ProfileNeverStore,
+		},
+		{
 			"final value",
 			"schemaVersion: 1\nvalues:\n  region: { $value: eu-west-1, $final: true }\n" +
 				"  other: { $value: x }\n",

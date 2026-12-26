@@ -550,88 +550,108 @@ func TestOpenExpressionsFailure(t *testing.T) {
 	}
 }
 
-func TestOpenNeverStore(t *testing.T) {
+// neverStoreDoc has one plain value, one never-store secret and a value that an
+// expression computes from it.
+const neverStoreDoc = "schemaVersion: 1\nvalues:\n  region: eu-west-1\n" +
+	"  token: { $secret: " + openSecret + ", $neverStore: true }\n" +
+	"  derived: ${values.token}\n"
+
+// TestOpenRefusesANeverStorePath opens a profile with never-store values, with and
+// without a list of paths. The error must name each asked path and no value.
+func TestOpenRefusesANeverStorePath(t *testing.T) {
 	t.Parallel()
 
-	doc := "schemaVersion: 1\nvalues:\n  region: eu-west-1\n" +
-		"  token: { $secret: " + openSecret + ", $neverStore: true }\n" +
-		"  derived: ${values.token}\n"
+	for name, tc := range map[string]struct {
+		paths    []string
+		consumer profile.OpenConsumer
+		want     string
+	}{
+		"no list, api":     {nil, profile.OpenConsumerAPI, `["derived" "token"]`},
+		"no list, console": {nil, profile.OpenConsumerConsole, `["derived" "token"]`},
+		"no list, pulumi":  {nil, profile.OpenConsumerPulumi, `["derived" "token"]`},
+		"asked":            {[]string{"region", "token"}, profile.OpenConsumerAPI, `["token"]`},
+		"computed":         {[]string{"derived"}, profile.OpenConsumerAPI, `["derived"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	t.Run("asked never-store path is refused", func(t *testing.T) {
-		t.Parallel()
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "root", neverStoreDoc)
 
-		fx := newOpenFixture(t)
+			_, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName("root"), paths: tc.paths, consumer: tc.consumer, duration: 0,
+			})
+			if !errors.Is(err, profile.ErrNeverStore) {
+				t.Fatalf("open error = %v, want ErrNeverStore", err)
+			}
 
-		createOpenProfile(t, fx, "root", doc)
+			if text := err.Error(); !strings.Contains(text, "never-store paths "+tc.want+": list the paths") ||
+				strings.Contains(text, openSecret) {
+				t.Errorf("open error = %q, want the paths %s, the next step and no value", text, tc.want)
+			}
 
-		_, err := openAs(
-			t,
-			fx,
-			"admin",
-			openSpec{
-				ref:      profile.RefByName("root"),
-				paths:    []string{"token"},
-				consumer: profile.OpenConsumerAPI,
-				duration: 0,
-			},
-		)
-		if !errors.Is(err, profile.ErrNeverStore) {
-			t.Fatalf("open error = %v, want ErrNeverStore", err)
-		}
+			if n := len(fx.m.sessions); n != 0 {
+				t.Errorf("sessions = %d, want 0", n)
+			}
 
-		if !strings.Contains(err.Error(), "token") {
-			t.Errorf("open error = %v, want the path", err)
-		}
+			entries := accessEntries(fx, fx.ns)
+			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeFailure {
+				t.Errorf("access entries = %+v, want one with the outcome failure", entries)
+			}
+		})
+	}
+}
 
-		if n := len(fx.m.sessions); n != 0 {
-			t.Errorf("sessions = %d, want 0", n)
-		}
+// TestOpenWithoutTheNeverStorePaths lists the other paths.
+func TestOpenWithoutTheNeverStorePaths(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", neverStoreDoc)
+
+	opened, err := openAs(t, fx, "admin", openSpec{
+		ref: profile.RefByName("root"), paths: []string{"region"}, consumer: profile.OpenConsumerAPI, duration: 0,
 	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
 
-	t.Run("computed never-store is refused", func(t *testing.T) {
-		t.Parallel()
+	data, err := fx.svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
 
-		fx := newOpenFixture(t)
+	if len(data.Values) != 1 || data.Values["region"] != "eu-west-1" {
+		t.Errorf("values = %v, want only region", data.Values)
+	}
+}
 
-		createOpenProfile(t, fx, "root", doc)
+// TestOpenLimitsTheNamesOfNeverStorePaths opens a profile with thousands of
+// never-store values. The error names the first ones and counts the rest.
+func TestOpenLimitsTheNamesOfNeverStorePaths(t *testing.T) {
+	t.Parallel()
 
-		_, err := openAs(
-			t,
-			fx,
-			"admin",
-			openSpec{
-				ref:      profile.RefByName("root"),
-				paths:    []string{"derived"},
-				consumer: profile.OpenConsumerAPI,
-				duration: 0,
-			},
-		)
-		if !errors.Is(err, profile.ErrNeverStore) {
-			t.Fatalf("open error = %v, want ErrNeverStore", err)
-		}
-	})
+	const values = 2000
 
-	t.Run("left out never-store succeeds without it", func(t *testing.T) {
-		t.Parallel()
+	var doc strings.Builder
 
-		fx := newOpenFixture(t)
+	doc.WriteString("schemaVersion: 1\nvalues:\n")
 
-		createOpenProfile(t, fx, "root", doc)
+	for n := range values {
+		fmt.Fprintf(&doc, "  k%04d: { $secret: x, $neverStore: true }\n", n)
+	}
 
-		_, data := openRef(t, fx)
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "root", doc.String())
 
-		if _, ok := data.Values["token"]; ok {
-			t.Error("session holds the never-store value")
-		}
+	_, err := openRoot(t, fx)
+	if !errors.Is(err, profile.ErrNeverStore) {
+		t.Fatalf("open error = %v, want ErrNeverStore", err)
+	}
 
-		if _, ok := data.Values["derived"]; ok {
-			t.Error("session holds the computed never-store value")
-		}
-
-		if data.Values["region"] != "eu-west-1" {
-			t.Errorf("values[region] = %v", data.Values["region"])
-		}
-	})
+	if text := err.Error(); !strings.Contains(text, `"k0019"] and 1980 more`) || strings.Contains(text, "k0020") {
+		t.Errorf("open error = %q, want 20 names and the count of the rest", text)
+	}
 }
 
 func TestOpenRefusalsProviderBlock(t *testing.T) {
