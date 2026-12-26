@@ -379,8 +379,8 @@ class `refused`.
 makes a stopped delivery pending again. Only a delivery in `delivered`,
 `abandoned` or `skipped` can be sent again, and only while its subscription is
 active, sends to the destination of the delivery, and has the principal of the
-delivery as `createdBy`. The audit entry of the call names the ID of the
-destination in the change `sink`.
+delivery as `createdBy`. The audit entry of an accepted call names the
+ID of the destination in the change `sink`.
 
 A delivery allows at most 15 manual redeliveries. The wait after each
 redelivery follows the retry schedule of the server: 30 seconds after the

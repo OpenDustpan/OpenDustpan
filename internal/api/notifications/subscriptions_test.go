@@ -735,6 +735,12 @@ func TestRedeliver(t *testing.T) {
 	wantCode(t, "redeliver", f.do(t, send("admin", http.MethodPost, deliveriesBase+"/"+done.ID+"/redeliver", "")),
 		http.StatusNoContent)
 
+	entries := f.entries(t)
+	if last := entries[len(entries)-1]; last.ObjectID != done.ID || len(last.Changes) != 1 ||
+		last.Changes[0].Key != "sink" || last.Changes[0].New != sub.Sink {
+		t.Errorf("the audit entry of the redelivery = %+v, want the delivery and its sink %s", last, sub.Sink)
+	}
+
 	history := decode[historyWire](t, f.do(t, get("admin", subscriptionsBase+"/"+sub.ID+"/deliveries")))
 
 	for _, d := range history.Deliveries {

@@ -219,11 +219,11 @@ func TestNotificationDeliveryRedeliverPredicates(t *testing.T) {
 		name         string
 		state        string
 		redeliveries int
-		want         int64
+		want         error
 	}{
-		{"a pending delivery", "pending", 0, 0},
-		{"a delivery at the limit", "done", notify.MaxAttempts, 0},
-		{"a delivery one below the limit", "done", notify.MaxAttempts - 1, 1},
+		{"a pending delivery", "pending", 0, notify.ErrConflict},
+		{"a delivery at the limit", "done", notify.MaxAttempts, notify.ErrConflict},
+		{"a delivery one below the limit", "done", notify.MaxAttempts - 1, nil},
 	}
 
 	for _, tc := range tests {
@@ -241,13 +241,9 @@ func TestNotificationDeliveryRedeliverPredicates(t *testing.T) {
 
 			// The helper of the adapter holds the limit argument, so a change of
 			// that argument to MaxAttempts+1 fails the "at the limit" case.
-			n, err := redeliverRow(t.Context(), s.queries, "dlv-1", notify.ServerScope())
-			if err != nil {
-				t.Fatalf("redeliver the delivery: %v", err)
-			}
-
-			if n != tc.want {
-				t.Fatalf("rows of the redeliver = %d, want %d", n, tc.want)
+			err = redeliverRow(t.Context(), s.queries, "dlv-1", notify.ServerScope())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("redeliver = %v, want %v", err, tc.want)
 			}
 		})
 	}

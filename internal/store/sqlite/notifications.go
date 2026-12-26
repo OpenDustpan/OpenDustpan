@@ -1535,38 +1535,37 @@ func (k NotificationStore) Redeliver(
 			return fmt.Errorf("redeliver %s: %w: the subscription no longer sends it", d.ID, notify.ErrConflict)
 		}
 
-		n, err := redeliverRow(ctx, q, id, scope)
-		if err != nil {
-			return fmt.Errorf("redeliver: %w", err)
+		if e, err = notifystore.RedeliveryEntry(base, d); err != nil {
+			return fmt.Errorf("redeliver %s: %w", id, err)
 		}
 
-		if n == 0 {
-			return fmt.Errorf(
-				"redeliver %s: %w: the delivery is pending or has no redeliveries left",
-				id,
-				notify.ErrConflict,
-			)
+		if rowErr := redeliverRow(ctx, q, id, scope); rowErr != nil {
+			return rowErr
 		}
-
-		e = notifystore.RedeliveryEntry(base, d)
 
 		return finishCompletion(ctx, q, id)
 	})
 }
 
-// redeliverRow runs the update of a redeliver of the delivery id in scope and
-// returns the count of rows that it changed. The update alone refuses a
-// delivery that is pending or that has MaxAttempts redeliveries. The caller has
-// checked this in Go too; the limit here stays as a second layer.
-func redeliverRow(ctx context.Context, q *db.Queries, id string, scope notify.Scope) (int64, error) {
+// redeliverRow runs the update of a redeliver of the delivery id in scope. The
+// update alone refuses a delivery that is pending or that has MaxAttempts
+// redeliveries, with notify.ErrConflict. The caller has checked this in Go too;
+// the limit here stays as a second layer.
+func redeliverRow(ctx context.Context, q *db.Queries, id string, scope notify.Scope) error {
 	n, err := q.RedeliverNotificationDelivery(ctx, db.RedeliverNotificationDeliveryParams{
 		ID: id, Scope: scope.ID().String(), MaxRedeliveries: notify.MaxAttempts,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("update delivery: %w", err)
+		return fmt.Errorf("redeliver: update delivery: %w", err)
 	}
 
-	return n, nil
+	if n == 0 {
+		return fmt.Errorf(
+			"redeliver %s: %w: the delivery is pending or has no redeliveries left", id, notify.ErrConflict,
+		)
+	}
+
+	return nil
 }
 
 // checkRedeliver returns the refusal of a redeliver of d at now, or nil. The
