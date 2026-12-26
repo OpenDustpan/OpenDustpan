@@ -205,8 +205,8 @@ func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
 			return nil
 		}
 
-		if err = checkStagedLogsOfJob(ctx, conn, jobID); err != nil {
-			return err
+		if jobErr := checkStagedLogsOfJob(ctx, conn, jobID); jobErr != nil {
+			return jobErr
 		}
 	}
 }

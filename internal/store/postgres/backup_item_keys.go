@@ -238,8 +238,8 @@ func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string)
 			return nil
 		}
 
-		if err = checkStagedLogsOfJob(ctx, pool, staging, jobID); err != nil {
-			return err
+		if jobErr := checkStagedLogsOfJob(ctx, pool, staging, jobID); jobErr != nil {
+			return jobErr
 		}
 	}
 }
