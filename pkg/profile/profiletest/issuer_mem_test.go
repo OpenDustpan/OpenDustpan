@@ -61,10 +61,6 @@ func (n memIssuerNamespaces) GetNamespace(_ context.Context, name namespace.Name
 	return ns, nil
 }
 
-func (memIssuerNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (memIssuerNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) {
 	return nil, nil
 }
