@@ -322,7 +322,7 @@ func TestPlanGatesFactsOfTheJob(t *testing.T) {
 
 	for source, want := range map[job.SourceKind]gate.SourceKind{
 		job.SourceAPI: "api", job.SourceAgent: "agent", job.SourceForge: "forge",
-		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule",
+		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule", job.SourceTrigger: "trigger",
 	} {
 		j := plannedJob(t)
 		j.Source = source

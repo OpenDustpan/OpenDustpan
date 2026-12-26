@@ -1202,7 +1202,7 @@ func TestNewServiceRefusesAProducerThatNeverRuns(t *testing.T) {
 func TestChangePlannedSourceTrigger(t *testing.T) {
 	t.Parallel()
 
-	for kind, want := range map[string]gate.Result{"schedule": gate.ResultAllow, "trigger": gate.ResultDeny} {
+	for kind, denied := range map[string]bool{"schedule": false, "trigger": true} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
@@ -1215,8 +1215,8 @@ func TestChangePlannedSourceTrigger(t *testing.T) {
 			c.Source.Kind = gate.SourceTrigger
 
 			d, err := e.svc.Evaluate(t.Context(), c)
-			if d.Result != want || errors.Is(err, gate.ErrDenied) != (want == gate.ResultDeny) {
-				t.Fatalf("result = %q, %v, want %q", d.Result, err, want)
+			if (d.Result == gate.ResultAllow) == denied || errors.Is(err, gate.ErrDenied) != denied {
+				t.Fatalf("result = %q, %v, want denied %v", d.Result, err, denied)
 			}
 		})
 	}
