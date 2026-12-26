@@ -136,7 +136,7 @@ func decodeStateOutputs(raw *string) ([]byte, error) {
 
 // readCreateBody reads a state version create body, bounded by
 // maxStateCreateBytes. An oversized body answers 413, an unreadable one 422.
-func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) ([]byte, bool) {
 	body, err := io.ReadAll(
 		io.LimitReader(http.MaxBytesReader(w, r.Body, maxStateCreateBytes), maxStateCreateBytes+1),
 	)
@@ -147,7 +147,7 @@ func (h *Handler) readCreateBody(w http.ResponseWriter, r *http.Request) ([]byte
 				w,
 				fmt.Errorf("%w: body over %d bytes", workspace.ErrTooLarge, maxStateCreateBytes),
 			)
-		} else {
+		} else if !h.refuseLate(w, r, lease) {
 			h.writeError(r.Context(), w, errInvalidBody)
 		}
 
@@ -176,14 +176,14 @@ func (h *Handler) createStateVersion(
 ) {
 	ctx := r.Context()
 
-	release, ok := h.hold(w, r, bodygate.Reservation(r, maxStateCreateBytes))
+	lease, ok := h.hold(w, r, p.Subject, bodygate.Reservation(r, maxStateCreateBytes))
 	if !ok {
 		return
 	}
 
-	defer release()
+	defer lease.Release()
 
-	body, ok := h.readCreateBody(w, r)
+	body, ok := h.readCreateBody(w, r, lease)
 	if !ok {
 		return
 	}
@@ -496,7 +496,7 @@ func (h *Handler) uploadState(
 
 	id := workspace.StateVersionID(r.PathValue("id"))
 
-	ns, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
+	owner, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
 	if checkErr != nil {
 		if errors.Is(checkErr, workspace.ErrUploadDenied) {
 			h.writeCapabilityDenial(w, r, "upload capability check failed", checkErr)
@@ -509,23 +509,27 @@ func (h *Handler) uploadState(
 	}
 
 	if h.addressGate != nil {
-		if gateErr := h.addressGate.CheckAddress(ctx, ns); gateErr != nil {
+		if gateErr := h.addressGate.CheckAddress(ctx, owner.Namespace); gateErr != nil {
 			h.writeError(ctx, w, gateErr)
 
 			return
 		}
 	}
 
-	release, ok := h.holdLease(w, r, bodygate.StreamReservation(r))
+	lease, ok := h.hold(w, r, owner.Holder, bodygate.StreamReservation(r))
 	if !ok {
 		return
 	}
 
-	defer release.Release()
+	defer lease.Release()
 
-	ctx = workspace.WithBudget(ctx, release)
+	ctx = workspace.WithBudget(ctx, lease)
 
 	if _, err := h.workspaces.MergeStateUpload(ctx, id, tok, r.Body); err != nil {
+		if h.refuseLate(w, r, lease) {
+			return
+		}
+
 		h.writeUploadError(w, r, id, err)
 
 		return
@@ -696,7 +700,7 @@ func (h *Handler) uploadJSONState(
 
 	id := workspace.StateVersionID(r.PathValue("id"))
 
-	ns, checkErr := h.workspaces.CheckJSONRenderingUpload(ctx, id, tok)
+	owner, checkErr := h.workspaces.CheckJSONRenderingUpload(ctx, id, tok)
 	if checkErr != nil {
 		h.writeError(ctx, w, checkErr)
 
@@ -704,22 +708,26 @@ func (h *Handler) uploadJSONState(
 	}
 
 	if h.addressGate != nil {
-		if gateErr := h.addressGate.CheckAddress(ctx, ns); gateErr != nil {
+		if gateErr := h.addressGate.CheckAddress(ctx, owner.Namespace); gateErr != nil {
 			h.writeError(ctx, w, gateErr)
 
 			return
 		}
 	}
 
-	release, ok := h.hold(w, r, bodygate.Reservation(r, h.maxState))
+	lease, ok := h.hold(w, r, owner.Holder, bodygate.Reservation(r, h.maxState))
 	if !ok {
 		return
 	}
 
-	defer release()
+	defer lease.Release()
 
 	discardErr := h.workspaces.DiscardJSONRendering(ctx, id, tok, r.Body)
 	if discardErr != nil {
+		if h.refuseLate(w, r, lease) {
+			return
+		}
+
 		h.writeError(ctx, w, discardErr)
 
 		return

@@ -1050,6 +1050,46 @@ func TestChangePlannedMessageShowsNoUnknownCount(t *testing.T) {
 	}
 }
 
+// TestChangePlannedUnknownPlanIsNotNoChanges proves that a gate which names the
+// unknown plan holds a change whose plan the server cannot read: with no producer of
+// the plan facts, with a producer that gives no plan, and with one that fails. A count
+// of 0 in such facts never reads as a plan with no changes.
+func TestChangePlannedUnknownPlanIsNotNoChanges(t *testing.T) {
+	t.Parallel()
+
+	noPlan := fakeProducer{group: gate.GroupPlan, fill: func(gate.Change, int, *gate.Facts) error { return nil }}
+
+	for name, producers := range map[string][]gate.Producer{
+		"no producer":      {changeProducer()},
+		"no plan":          {changeProducer(), noPlan},
+		"a failed reading": {changeProducer(), failingProducer(gate.GroupPlan)},
+	} {
+		for _, tc := range []struct {
+			condition string
+			outcome   gate.Outcome
+			want      gate.Result
+		}{
+			{"!context.plan.available", gate.OutcomeDeny, gate.ResultDeny},
+			{"!context.plan.available || context.plan.destroy > 0", gate.OutcomeDeny, gate.ResultDeny},
+			{
+				"!context.plan.available || context.plan.destroy > 0", gate.ApprovalOutcome("two-eyes"),
+				gate.ResultAwaitingApproval,
+			},
+		} {
+			t.Run(name+"/"+string(tc.want)+"/"+tc.condition, func(t *testing.T) {
+				t.Parallel()
+
+				e := newPlannedEnv(t, nil, producers...)
+				e.putRule(t, atNamespace, 2, "bob")
+				e.putPlannedGate(t, newSWGate(atUnit, "g", tc.condition, tc.outcome, ""))
+
+				d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+				checkPlannedOutcome(t, d, err, e.onlyRecord(t), tc.want)
+			})
+		}
+	}
+}
+
 // TestChangePlannedProducerCannotChangeTheInput has a producer that writes into
 // each slice that it gets.
 func TestChangePlannedProducerCannotChangeTheInput(t *testing.T) {
