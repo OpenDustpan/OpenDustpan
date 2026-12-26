@@ -44,6 +44,7 @@ func Run(t *testing.T, newFixture Factory) {
 		{name: "a plan of a job that has not ended is not listed", test: testExpiredPlanRunning},
 		{name: "a redacted plan is not listed", test: testExpiredPlanRedacted},
 		{name: "log versions are listed in the order of their end, in pages", test: testExpiredLogs},
+		{name: "a job proxy log is listed until its redaction", test: testExpiredProxyLog},
 		{name: "a redacted log version is not listed", test: testExpiredLogRedacted},
 		{name: "an open log version of an ended job is listed until its redaction", test: testExpiredLogOpen},
 		{name: "a new version is listed only after its commit", test: testExpiredLogReserved},
@@ -92,18 +93,26 @@ func RunDamagedBackup(
 
 	for name, tc := range map[string]struct {
 		endMs int64
+		proxy bool
 		want  error
 	}{
-		"the end of the record": {end, nil},
-		"no end":                {0, backup.ErrCorrupt},
-		"a late end":            {end + 1, backup.ErrCorrupt},
+		"the end of the record":    {end, false, nil},
+		"no end":                   {0, false, backup.ErrCorrupt},
+		"a late end":               {end + 1, false, backup.ErrCorrupt},
+		"a proxy log with its end": {end, true, nil},
+		"a proxy log with no end":  {0, true, backup.ErrCorrupt},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
 			createNamespace(t, f)
-			f.SeedJob(t, testNamespace, testJob, []job.LogRef{log})
+
+			if tc.proxy {
+				f.SeedProxyLog(t, testNamespace, testJob, log)
+			} else {
+				f.SeedJob(t, testNamespace, testJob, []job.LogRef{log})
+			}
 
 			if err := stage(t, f, log.ID, tc.endMs); !errors.Is(err, tc.want) {
 				t.Fatalf("stage = %v, want %v", err, tc.want)
@@ -331,6 +340,21 @@ func testExpiredLogs(t *testing.T, f Fixture) {
 	wantExpired(t, f, page)
 
 	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, second.ExpiresAt), second.ID)
+}
+
+func testExpiredProxyLog(t *testing.T, f Fixture) {
+	t.Helper()
+
+	fence := createNamespace(t, f)
+	log := closedVersion(versionOne, "")
+	f.SeedProxyLog(t, testNamespace, testJob, log)
+
+	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, log.ExpiresAt.Add(-time.Millisecond)))
+	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, log.ExpiresAt), log.ID)
+
+	expire(t, f, fence, job.LogItem(testUnit(), log.ID), log.ItemKey)
+
+	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, log.ExpiresAt))
 }
 
 func testExpiredLogRedacted(t *testing.T, f Fixture) {

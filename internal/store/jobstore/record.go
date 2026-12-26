@@ -130,6 +130,28 @@ func (s *Store) EndStep(
 	})
 }
 
+// OpenProxyLog implements job.RecordStore.
+func (s *Store) OpenProxyLog(ctx context.Context, pc job.PhaseClaim, o job.ProxyLogOpen) error {
+	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+		j, err := claimed(ctx, tx, pc)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		changed, err := job.OpenProxyLogRecord(&j, &pc, o, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		return save(ctx, tx, &j)
+	})
+}
+
 // ReserveLogChunk implements job.RecordStore.
 func (s *Store) ReserveLogChunk(
 	ctx context.Context, pc job.PhaseClaim, step string, c job.ChunkReserve, newLog *job.NewLog,
@@ -241,7 +263,9 @@ func createLog(ctx context.Context, tx Tx, j *job.Job, lc *logCreate) error {
 
 	log.ItemKey = key
 
-	job.CreateLogRecord(j, stepKey(lc.pc, lc.step), &log)
+	if createErr := job.CreateLogRecord(j, stepKey(lc.pc, lc.step), &log); createErr != nil {
+		return createErr
+	}
 
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -353,6 +377,10 @@ func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkCo
 	}
 
 	if changed {
+		if countErr := job.CountProxyRecords(&j, stepKey(pc, c.Step), c.Counts); countErr != nil {
+			return chunkOutcome{won: false, repeat: false}, countErr
+		}
+
 		if saveErr := save(ctx, tx, &j); saveErr != nil {
 			return chunkOutcome{won: false, repeat: false}, saveErr
 		}
@@ -783,6 +811,10 @@ func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 		return nil
 	}
 
+	if row.Step == job.ProxyLogStep {
+		return proxyLogOfRow(&j.Phases[row.Phase], row)
+	}
+
 	for i := range j.Phases[row.Phase].Steps {
 		r := &j.Phases[row.Phase].Steps[i]
 		if r.Name != row.Step || r.Token != row.Token {
@@ -799,6 +831,18 @@ func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 			if r.Earlier[e].ID == row.ID {
 				return &r.Earlier[e]
 			}
+		}
+	}
+
+	return nil
+}
+
+// proxyLogOfRow returns the log version of row in the proxy logs of p, or nil.
+func proxyLogOfRow(p *job.Phase, row *LogRow) *job.LogRef {
+	for i := range p.ProxyLogs {
+		l := &p.ProxyLogs[i]
+		if l.Token == row.Token && l.Log != nil && l.Log.ID == row.ID {
+			return l.Log
 		}
 	}
 
@@ -927,6 +971,12 @@ func ParseLogExpiries(body string) (LogExpiries, error) {
 	out := LogExpiries{}
 
 	for i := range b.Phases {
+		for k := range b.Phases[i].ProxyLogs {
+			if l := b.Phases[i].ProxyLogs[k].Log; l != nil {
+				out[l.ID] = expiryColumn(l.ExpiresAt, l.RedactedAt)
+			}
+		}
+
 		for k := range b.Phases[i].Steps {
 			step := &b.Phases[i].Steps[k]
 			if step.Log != nil {

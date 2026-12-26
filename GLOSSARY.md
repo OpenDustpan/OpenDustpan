@@ -321,6 +321,11 @@ _Avoid_: Lock conflict, merge conflict (that is of the code)
 The paths of a unit that a person declares in addition to the file closure that the server computes (ADR 299). They only add files. A unit whose closure is unknown stays pending until a person records an acceptance.
 _Avoid_: Watch paths, trigger paths
 
+**Paths filter**:
+The patterns of a `review-request-push` trigger that say which changed files matter to it (ADR 267 decision 19). A trigger with no filter of its own watches the working directory of the code location of its unit. The filter decides which push matters to the trigger. The declared paths add files to the file closure of a unit.
+_Avoid_: Declared paths (another idea), watch paths, path set
+_Copy says_: "paths".
+
 **Plan comment**:
 The one comment of the server on a review request, with a summary of the plan and a link (ADR 299). The server edits it in place. By default it holds counts and resource addresses, never a value. The full diff is opt-in.
 _Avoid_: Summary comment, plan output
@@ -732,7 +737,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. Access management on the installation includes a grant on the installation of an action that manages access, principals, tokens or trust rules in a namespace. They also include the operator family and the configuration of the identity provider and SCIM. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. A data role on the installation protects its group too, except a role that holds no other data actions than `viewer` and `auditor`. The identity provider cannot add members to it unless the group trusts the identity provider.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -1251,6 +1256,10 @@ _Avoid_: Strict mode (alone), admission mode, injection policy
 **Job proxy**:
 A proxy between one runner job and the network (ADR 327). It runs next to each job of a unit with proxy rules. A proxy rule must allow the host, the method and the path of a request. Else the job proxy refuses the request. Only the job proxy holds the key of the CA of the job. It applies the outbound guard to each rule host, also through an upstream proxy. How it adds a credential, so that the job never holds that credential, is a proposal (RFC 16).
 _Avoid_: Egress proxy, egress gateway, sidecar (as the name of the feature), firewall
+
+**Proxy log**:
+The log of the requests that the job proxy of one claim allowed and refused (ADR 330). It is a part of the phase, not a step. The server seals it and keeps it as a job log. It holds no header, no body, no query and no credential. When the phase ends, one audit entry has the counts.
+_Avoid_: Access log, traffic log, network log, proxy records (as the name of the log)
 
 **Proxy rule**:
 One allow line of the job proxy (ADR 327). It matches the host, the method and the path of a request, with `*` and `**` in a path pattern. A proxy rule only allows. A request that no proxy rule allows is refused. Always write "proxy rule", not "rule" alone.
