@@ -40,10 +40,10 @@ func (f DeliveryDue) Check(t *testing.T) {
 	r := DueRow{
 		NamespaceID:    "one",
 		TriggerID:      "z",
-		SourceUnitID:   "src",
+		SourceUnitID:   sourceUnit,
 		VersionID:      "z",
-		TargetUnitID:   "dst",
-		RunAsID:        "svc",
+		TargetUnitID:   targetUnit,
+		RunAsID:        runAsService,
 		Outcome:        deliveryPending,
 		Reason:         "unavailable",
 		LimitName:      "",

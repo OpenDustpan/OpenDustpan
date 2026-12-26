@@ -159,7 +159,7 @@ func (s *Blueprints) WriteDraft(
 		return 0, call.fail(ctx, err)
 	}
 
-	entry := call.entry(audit.OutcomeSuccess)
+	entry := call.entry(ctx, audit.OutcomeSuccess)
 	next, err := s.cfg.Store.PutDraft(ctx, b, version, fence, []audit.Entry{entry})
 	if err != nil {
 		return 0, call.fail(ctx, fmt.Errorf("write blueprint draft: %w", err))
@@ -210,7 +210,7 @@ func (s *Blueprints) Publish(
 		return selfservice.Version{}, call.fail(ctx, err)
 	}
 
-	entry := call.entry(audit.OutcomeSuccess)
+	entry := call.entry(ctx, audit.OutcomeSuccess)
 	out, err := s.cfg.Store.Publish(ctx, publication, fence, []audit.Entry{entry})
 	if err != nil {
 		return selfservice.Version{}, call.fail(ctx, fmt.Errorf("publish blueprint: %w", err))
@@ -252,7 +252,7 @@ func (s *Blueprints) Retire(
 		return call.fail(ctx, err)
 	}
 
-	entry := call.entry(audit.OutcomeSuccess)
+	entry := call.entry(ctx, audit.OutcomeSuccess)
 	if err := s.cfg.Store.Retire(ctx, ref, n, fence, []audit.Entry{entry}); err != nil {
 		return call.fail(ctx, fmt.Errorf("retire blueprint version: %w", err))
 	}
