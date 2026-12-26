@@ -296,6 +296,8 @@ const pkg/backup.RestoreStepStage untyped string = "stage"
 const pkg/backup.RestoreStepSwap untyped string = "swap"
 const pkg/backup.RestoreStoppedText untyped string = "restore stopped with no end; start the restore again"
 const pkg/backup.RestoreSucceeded pkg/backup.RestoreState = "succeeded"
+const pkg/backup.RestoredKeyScope untyped string = "agent-secret-items"
+const pkg/backup.RestoredKeyScopePrefix untyped string = "snk-"
 const pkg/backup.RestoredRunningRestoreText untyped string = "the restore was running in the restored data"
 const pkg/backup.RestoredRunningText untyped string = "the backup was running in the restored data"
 const pkg/backup.S3ObjectLimit int64 = 5368709120
@@ -308,6 +310,7 @@ const pkg/backup.StepFinish untyped string = "finish"
 const pkg/backup.StepWrite untyped string = "write"
 const pkg/backup.TableAccessTokenPolicy untyped string = "access_token_policy"
 const pkg/backup.TableAccessTokens untyped string = "access_tokens"
+const pkg/backup.TableAgentHMACKey untyped string = "agent_hmac_key"
 const pkg/backup.TableAgentRecord untyped string = "agent_record"
 const pkg/backup.TableAgentSponsor untyped string = "agent_sponsor"
 const pkg/backup.TableAuditChainCheck untyped string = "audit_chain_check"
@@ -4491,6 +4494,7 @@ func pkg/backup.EndedSessionsEntry(restore pkg/backup.RestoreID, sessions int64,
 func pkg/backup.IndexPortableFiles(files []pkg/backup.PortableFile, rows map[string]int64) (map[string]pkg/backup.PortableFile, error)
 func pkg/backup.IsAccessTable(table string) bool
 func pkg/backup.IsKeptSettingKey(key string) bool
+func pkg/backup.IsRestoredKeyScope(scope string) bool
 func pkg/backup.KeptSettingKeys() []string
 func pkg/backup.KnownSettingText(text string) bool
 func pkg/backup.MintRestoreID() pkg/backup.RestoreID

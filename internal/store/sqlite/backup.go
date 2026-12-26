@@ -1557,7 +1557,11 @@ func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreA
 		return err
 	}
 
-	return checkStagedProbeUsage(ctx, conn)
+	if err := checkStagedProbeUsage(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedAgentKey(ctx, conn)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

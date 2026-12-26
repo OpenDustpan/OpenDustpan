@@ -3695,6 +3695,9 @@ SELECT document, version
 FROM agent_connection_pending
 WHERE probe_id = ?;
 
+-- name: GetAgentHMACKey :many
+SELECT ref, ciphertext FROM agent_hmac_key LIMIT 2;
+
 -- name: GetAgentProbe :one
 SELECT probe_id, started_at_ms, document_hash, state FROM agent_probes
 WHERE probe_id = ?;
@@ -3719,6 +3722,11 @@ VALUES (?, ?);
 -- name: InsertAgentEgressAllowlistRule :exec
 INSERT INTO agent_egress_allowlist_rules (id, cidr, port, http)
 VALUES (?, ?, ?, ?);
+
+-- name: InsertAgentHMACKey :execrows
+INSERT INTO agent_hmac_key (ref, ciphertext)
+VALUES ('agent-hmac-key', ?)
+ON CONFLICT (ref) DO NOTHING;
 
 -- name: InsertAgentProbe :execrows
 INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)

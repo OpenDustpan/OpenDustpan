@@ -2327,8 +2327,8 @@ func restoreModel() costModel {
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
-			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
-			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
+			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
+			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
@@ -2454,6 +2454,10 @@ const stagedAgentRecordCheckTrips = 4
 // stagedProbeUsageCheckTrips is the one query of the staged check of the probe
 // ledger (checkStagedProbeUsage). It does not grow with the units.
 const stagedProbeUsageCheckTrips = 1
+
+// stagedAgentKeyCheckTrips is the one query of the staged check of the agent
+// HMAC key (checkStagedAgentKey). It does not grow with the units.
+const stagedAgentKeyCheckTrips = 1
 
 // stagedAuditChainTrips is the number of round trips of the staged check of
 // the audit chain (checkStagedAuditChain): one read of the newest change of
@@ -2797,6 +2801,9 @@ const agentProbeTableTrips = 1
 // The restore makes two fewer trips for the empty ledger than for a
 // table that the dev strip counts. The difference is the same at both sizes.
 const probeUsageTrips = 2
+
+// The installation key adds eight fixed restore trips at both sizes.
+const agentHMACKeyTrips = 8
 
 // redactionTablesTrips is the change in the fixed part for the tables
 // redactions and redaction_targets, which are in Tables. The model gave 1744
