@@ -422,7 +422,7 @@ The `state` of a name says what the present state of the producer has:
 | `plain` | The state has this output, and it is not secret. |
 | `secret` | The state has this output, and it is secret. |
 | `not-found` | The state has no output with this name. When a later update adds it, the rule shares it if it fits the list: a plain output in `outputs`, a secret one in `secretOutputs`. |
-| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, the server could not read the state, or the request changed the rule with an `Idempotency-Key`. |
+| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. The answer to a change with an `Idempotency-Key` always has it. |
 
 When an output in `outputs` turns secret, the rule stops sharing it. The answer then
 has a warning with the `kind` `secret-output-not-shared`. A warning with the `kind`
