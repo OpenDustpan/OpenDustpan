@@ -352,7 +352,10 @@ func TestServiceActionsCancelReadsTheReview(t *testing.T) {
 		canceled("no answer", reviewReader{make: merge, err: errDriver, calls: 0}),
 		canceled("a merge with no time", with(func(c *job.Change) { c.MergedAt = time.Time{} })),
 		canceled("a merge before the delivery", with(func(c *job.Change) { c.MergedAt = at.Add(-time.Hour) })),
-		canceled("a merge after now", with(func(c *job.Change) { c.MergedAt = time.Now().Add(time.Hour) })),
+		// The clock of the service is at 12:00 on this day.
+		canceled("a merge after now", with(func(c *job.Change) {
+			c.MergedAt = time.Date(2026, 10, 21, 13, 0, 0, 0, time.UTC)
+		})),
 		canceled("a merge in the year 10000", with(func(c *job.Change) {
 			c.MergedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 		})),
