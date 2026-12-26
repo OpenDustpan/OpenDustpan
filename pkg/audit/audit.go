@@ -84,8 +84,9 @@ const (
 	ChannelAPI Channel = "api"
 	// ChannelConsole is a request from the web console.
 	ChannelConsole Channel = "console"
-	// ChannelStartup is the entry that an instance writes at each start with
-	// its settings (ADR 63 decision 10).
+	// ChannelStartup is an entry of the start of an instance: the entry with
+	// its settings that it writes at each start, and the entry of a schedule
+	// whose interval the start changed (see ScheduleIntervalEntry).
 	ChannelStartup Channel = "startup"
 	// ChannelConfigFile is the entry of a reload of the configuration file
 	// that changed a setting (ADR 63 decision 9).
@@ -137,6 +138,17 @@ const MaxAgentFieldLen = 256
 
 // MaxReasonLen caps the reason of an entry, in Unicode code points.
 const MaxReasonLen = 500
+
+// MaxFieldLen caps each text field of an entry that has no smaller limit, in
+// bytes. It equals MaxChangeValueLen. The server reads at most 64 KiB of
+// request line and headers, so a value from there never reaches the limit and
+// a caller cannot suppress the entry of a refused request with a long path.
+// The recorder of refused requests also cuts the subject to 255 bytes and the
+// object to 512 bytes before the append.
+//
+// The limit bounds one field and not the memory of an entry: the changes of
+// one entry can hold MaxChanges values of MaxChangeValueLen bytes each.
+const MaxFieldLen = 1 << 20
 
 // DefaultPageSize is the page size of a list that names none.
 const DefaultPageSize = 50
@@ -492,6 +504,10 @@ func (e Entry) AtMs() int64 {
 // Validate reports whether the entry holds usable values. It does not check
 // Sequence, PrevHash or Hash: the store assigns them on append.
 func (e Entry) Validate() error {
+	if err := e.validateLengths(); err != nil {
+		return err
+	}
+
 	if err := e.validateWho(); err != nil {
 		return err
 	}
@@ -507,6 +523,33 @@ func (e Entry) Validate() error {
 // is not nil. Only then does the hash hold the agent/1 block.
 func (e Entry) HasAgentBlock() bool {
 	return e.Origin != nil
+}
+
+// validateLengths checks the byte limit of each text field that has no
+// smaller limit of its own.
+func (e Entry) validateLengths() error {
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{name: "namespace", value: e.Namespace.String()},
+		{name: "subject", value: e.Subject},
+		{name: "identity provider subject", value: e.IDPSubject},
+		{name: "token ID", value: e.TokenID},
+		{name: "action", value: e.Action},
+		{name: "object", value: e.Object},
+		{name: "object ID", value: e.ObjectID},
+		{name: "version", value: e.Version},
+		{name: "value path", value: e.ValuePath},
+		{name: "source IP address", value: e.SourceIP},
+		{name: "request ID", value: e.RequestID},
+	} {
+		if len(field.value) > MaxFieldLen {
+			return fmt.Errorf("%w: %s longer than %d bytes", ErrInvalidEntry, field.name, MaxFieldLen)
+		}
+	}
+
+	return nil
 }
 
 // validateWho checks the namespace, subject and time of the entry.
@@ -976,15 +1019,51 @@ type ConditionalAppender interface {
 	) (Entry, bool, error)
 }
 
-// NamespaceRecorder creates a namespace and a conditional audit entry in one
-// transaction. The conditional append runs after the create in the same
-// transaction, in the audit scope of the new namespace. A failed append rolls
-// the namespace back. The port is in pkg/audit, not pkg/namespace, because
-// pkg/audit imports pkg/namespace and the other direction is an import cycle.
+// NamespaceRecorder writes a namespace and its audit entry in one transaction,
+// in the audit scope of the namespace. A failed append rolls the write back.
+// The port is in pkg/audit, not pkg/namespace, because pkg/audit imports
+// pkg/namespace and the other direction is an import cycle.
 type NamespaceRecorder interface {
 	// CreateNamespaceRecording persists ns and appends rec in the audit scope
 	// of the new namespace in the same transaction. It returns
 	// namespace.ErrAlreadyExists when the name is taken. A failed conditional
 	// append rolls the whole transaction back.
 	CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec Conditional) error
+	// SetOverridesRecording replaces the override switches of the namespace
+	// called name with ov and appends e in the same transaction. The store adds
+	// OverrideChanges to the changes of e, with the old values that it reads in
+	// that transaction. A write that changes no switch appends no entry. It
+	// returns ErrInvalidEntry if e fails validation or names another namespace
+	// than fence, namespace.ErrFenced if fence is stale or names another
+	// namespace than name, and namespace.ErrNotFound if the namespace does not
+	// exist. On every error nothing changes. The port of a namespace has no
+	// other write of the switches, so no caller can change them without an entry.
+	SetOverridesRecording(
+		ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e Entry,
+	) error
+}
+
+// Keys of the changes of an entry of the override switches.
+const (
+	// ChangeAllowForcedWrites is the key of the forced-write switch.
+	ChangeAllowForcedWrites = "allowForcedWrites"
+	// ChangeAllowUnlockedWrites is the key of the unlocked-write switch.
+	ChangeAllowUnlockedWrites = "allowUnlockedWrites"
+)
+
+// OverrideChanges returns the changes of an entry that records a write of the
+// override switches: each switch with its value before and after the write.
+// It returns both switches, also when only one changes, so that the entry
+// shows the full state that the write leaves.
+func OverrideChanges(from, to namespace.Overrides) []Change {
+	change := func(key string, before, after bool) Change {
+		old := strconv.FormatBool(before)
+
+		return Change{Key: key, Old: &old, New: strconv.FormatBool(after), Layer: "", TakesEffect: ""}
+	}
+
+	return []Change{
+		change(ChangeAllowForcedWrites, from.Forced, to.Forced),
+		change(ChangeAllowUnlockedWrites, from.Unlocked, to.Unlocked),
+	}
 }

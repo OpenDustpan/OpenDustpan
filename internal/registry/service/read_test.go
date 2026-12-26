@@ -196,7 +196,7 @@ func TestServableReleasesLeaveOutARemovedKey(t *testing.T) {
 	}
 
 	versions := func() []string {
-		rels, err := e.svc.ServableReleases(context.Background(), acme, "payments")
+		rels, err := e.svc.ServableReleases(context.Background(), acme, "payments", "")
 		if err != nil {
 			return nil
 		}
@@ -225,7 +225,7 @@ func TestServableReleasesLeaveOutARemovedKey(t *testing.T) {
 		t.Fatalf("RemoveKey: %v", err)
 	}
 
-	_, err := e.svc.ServableReleases(context.Background(), acme, "payments")
+	_, err := e.svc.ServableReleases(context.Background(), acme, "payments", "")
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("ServableReleases with no trusted key = %v, want ErrNotFound", err)
 	}
@@ -408,6 +408,62 @@ func checkAddressCalls(t *testing.T, calls []addressCall, pageSize int) {
 
 		if call.returned > call.limit {
 			t.Fatalf("store read %d returned %d addresses, want at most %d", i, call.returned, call.limit)
+		}
+	}
+}
+
+// TestReadsCompareTheNamespaceID proves that each read of a registry address
+// serves the namespace that has the ID of the address, and answers
+// ErrNamespaceMoved when another namespace has the name. The name and the
+// release exist, so no other layer stops the read.
+func TestReadsCompareTheNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t, false)
+	sg := newSigner(t)
+	e.trust(t, acme, sg)
+
+	if _, err := e.publish(t, acme, buildSet(t, sg, "payments", "1.0.0", "linux_amd64")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	module, err := e.publishModule("1.0.0", plainZip(t))
+	if err != nil {
+		t.Fatalf("PublishModule: %v", err)
+	}
+
+	ctx := t.Context()
+	reads := map[string]func(namespace.ID) error{
+		"ServableReleases": func(id namespace.ID) error {
+			_, readErr := e.svc.ServableReleases(ctx, acme, "payments", id)
+
+			return readErr
+		},
+		"ServableRelease": func(id namespace.ID) error {
+			_, readErr := e.svc.ServableRelease(ctx, acme, "payments", "1.0.0", id)
+
+			return readErr
+		},
+		"IndexedModuleReleases": func(id namespace.ID) error {
+			_, readErr := e.svc.IndexedModuleReleases(ctx, module.Address, id)
+
+			return readErr
+		},
+		"ModuleRelease": func(id namespace.ID) error {
+			_, readErr := e.svc.ModuleRelease(ctx, moduleAt(acme, "aws"), "1.0.0", id)
+
+			return readErr
+		},
+	}
+
+	for name, read := range reads {
+		if readErr := read(e.ids[acme]); readErr != nil {
+			t.Errorf("%s with the ID of the namespace = %v, want no error", name, readErr)
+		}
+
+		readErr := read(e.ids[beta])
+		if !errors.Is(readErr, service.ErrNamespaceMoved) || !errors.Is(readErr, registry.ErrNotFound) {
+			t.Errorf("%s with the ID of another namespace = %v, want ErrNamespaceMoved", name, readErr)
 		}
 	}
 }

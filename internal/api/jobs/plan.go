@@ -126,12 +126,16 @@ type planValueChangeResponse struct {
 }
 
 // planValueResponse is one side of a value. Value is set only when State is
-// "value", Reason only when it is "masked", and Size only when it is "omitted".
+// "value", and Size only when it is "omitted". Reason is set when State is
+// "masked", and when it is "unknown" and the server masks the value too.
 type planValueResponse struct {
 	State  string          `json:"state"`
 	Value  json.RawMessage `json:"value,omitempty"`
 	Reason string          `json:"reason,omitempty"`
 	Size   int             `json:"size,omitempty"`
+	// HiddenPart is true when State is "unknown" and the plan holds a part of
+	// the value that this answer does not show.
+	HiddenPart bool `json:"hiddenPart,omitempty"`
 }
 
 // planPage is the part of a summary that a request asks for.
@@ -260,18 +264,32 @@ func (h *Handler) writePlan(ctx context.Context, w http.ResponseWriter, answer [
 }
 
 // planRoutes returns the routes that show a stored plan. Without an artifact
-// reader or a plan reader the server shows no plan.
+// reader the server shows no plan. A route without its readers is not served.
 func (h *Handler) planRoutes() []Route {
-	if h.artifacts == nil || len(h.planReaders) == 0 {
+	if h.artifacts == nil {
 		return nil
 	}
 
-	return []Route{{
+	var routes []Route
+
+	if len(h.planReaders) > 0 {
+		routes = append(routes, h.planSummaryRoute())
+	}
+
+	if len(h.planRevealers) > 0 {
+		routes = append(routes, h.planRevealRoute())
+	}
+
+	return routes
+}
+
+func (h *Handler) planSummaryRoute() Route {
+	return Route{
 		Method: http.MethodGet, Path: planSummaryPath,
 		Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
 		Actions: []identity.Action{identity.ActionJobReadPlans}, Filters: nil, Writes: nil,
 		IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getPlanSummary,
-	}}
+	}
 }
 
 // parsePlanQuery reads the query of the summary.
@@ -424,6 +442,12 @@ func classifyPlan(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusUnprocessableEntity, errcode.JobPlanUnreadable, errPlanFormat.Error()), true
 	case errors.Is(err, errPlanBusy):
 		return problem.New(http.StatusTooManyRequests, errcode.JobLimit, errPlanBusy.Error()), true
+	case errors.Is(err, errPlanReplaced):
+		return problem.New(http.StatusConflict, errcode.JobPlanChanged, errPlanReplaced.Error()), true
+	case errors.Is(err, errRevealSlow):
+		return problem.New(http.StatusBadRequest, errcode.RequestBodyInvalid, errRevealSlow.Error()), true
+	case errors.Is(err, errRevealStale):
+		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, errRevealStale.Error()), true
 	default:
 		return classifyStart(err)
 	}
@@ -558,5 +582,6 @@ func planChangeOf(c *plansummary.ResourceChange) planChangeResponse {
 func planValueOf(v plansummary.PlanValue) planValueResponse {
 	return planValueResponse{
 		State: string(v.State()), Value: v.JSON(), Reason: string(v.Reason()), Size: v.Size(),
+		HiddenPart: v.HiddenPart(),
 	}
 }

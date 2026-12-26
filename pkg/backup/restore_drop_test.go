@@ -3,6 +3,7 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,6 +122,45 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 	}
 }
 
+// TestRestoreFailedAfterItsSwapReportsTheRunners proves that a restore that
+// fails after its swap reports the runners and the join tokens that came back
+// active, with the warning: its data is live, so an operator must check them.
+func TestRestoreFailedAfterItsSwapReportsTheRunners(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	want := backup.RunnerChanges{
+		RetiredRunners: 0, KeptRunnerKeys: 0, DrainingRunners: 0, EndedJoinTokens: 0,
+		ActiveRunners: 2, OpenJoinTokens: 1,
+	}
+	setup.live.dev.runners = want
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(t.Context(), id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+
+	if err := runRestoreTick(t.Context(), t, setup); err != nil {
+		t.Fatalf("last tick: %v, want the end of the restore", err)
+	}
+
+	row, err := setup.live.GetRestore(t.Context(), id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore: state %q, error %v, want failed", row.State, err)
+	}
+
+	if row.DevReport == nil || row.DevReport.Runners == nil || *row.DevReport.Runners != want {
+		t.Fatalf("report of the failed restore = %+v, want the runners %+v", row.DevReport, want)
+	}
+
+	if !slices.Contains(row.DevReport.Warnings, backup.WarnRunnersActive) {
+		t.Errorf("warnings = %q, want %q", row.DevReport.Warnings, backup.WarnRunnersActive)
+	}
+}
+
 // TestDropOldLiveSchemaStopsAtDeferralLimit holds the lock through 11 ticks.
 // The tenth wait ends the restore failed after its swap, with the stored
 // reason and the audit entry of the limit. The eleventh tick finds no work.
@@ -156,6 +196,12 @@ func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 
 	if row.Error != backup.ErrCleanupDeferralLimit.Error() || row.CleanupDeferrals != backup.MaxCleanupDeferrals {
 		t.Fatalf("restore at the limit: error %q, deferrals %d", row.Error, row.CleanupDeferrals)
+	}
+
+	// The error is what shows an operator that the old data stayed, and how to
+	// drop it.
+	if !strings.Contains(row.Error, `DROP SCHEMA "restore_prev_<id>" CASCADE`) {
+		t.Fatalf("restore at the limit: the error %q does not name the command that drops the old data", row.Error)
 	}
 
 	if got := cleanupAuditOf(setup); got != (cleanupAudit{first: 1, last: 1}) {

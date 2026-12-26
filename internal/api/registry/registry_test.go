@@ -763,7 +763,7 @@ func (f fixture) listServed(t *testing.T) map[string]bool {
 func (f fixture) protocolServed(t *testing.T) map[string]bool {
 	t.Helper()
 
-	rels, err := f.service.ServableReleases(t.Context(), "acme", providerName)
+	rels, err := f.service.ServableReleases(t.Context(), "acme", providerName, "")
 	if err != nil && !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("ServableReleases: %v", err)
 	}

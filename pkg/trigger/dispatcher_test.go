@@ -193,7 +193,9 @@ func TestDispatcherUpstreamUsesTheLastFinalVersion(t *testing.T) {
 	}
 
 	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
-	if err != nil || len(out) != 1 || !errors.Is(out[0].Err, trigger.ErrRunAs) || out[0].Job != "" ||
+	wantErr(t, "Upstream", err, errAuditDown)
+	wantErr(t, "Upstream", err, trigger.ErrRunAs)
+	if len(out) != 1 || !errors.Is(out[0].Err, trigger.ErrRunAs) || out[0].Job != "" ||
 		r.starter.started != 0 {
 		t.Errorf("Upstream = %+v, %v; want one denied plan", out, err)
 	}
@@ -211,7 +213,9 @@ func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
 	r.store.stray = []trigger.Trigger{follows("f0", "c", "x")}
 
 	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
-	if err != nil {
+	wantErr(t, "Upstream", err, errAuditDown)
+	wantErr(t, "Upstream", err, trigger.ErrRunAs)
+	if errors.Is(err, trigger.ErrInvalid) {
 		t.Fatalf("Upstream = %v", err)
 	}
 
@@ -257,8 +261,8 @@ func (r *followsRecord) GetPrincipal(context.Context, string) (principal.Princip
 func TestFollowsActorRefusal(t *testing.T) {
 	t.Parallel()
 	modes := []string{
-		"wrong ID", "foreign", "person", "builtin", "disabled", "broken", "failed read", "missing", "off", "unwired",
-		"valid",
+		"wrong ID", "foreign", "person", "builtin", "disabled", "broken", "failed read", "gone", "missing", "off",
+		"unwired", "valid",
 	}
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
@@ -305,14 +309,24 @@ func checkActorRefusal(t *testing.T, mode string, row trigger.Trigger, records *
 		t.Fatal(err)
 	}
 	out, err := d.Upstream(t.Context(), trigger.Applied{Unit: row.Source, Version: "v-2"})
-	if err != nil || len(out) != 1 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs) ||
+	wantErr(t, "Upstream", err, errAuditDown)
+	wantErr(t, "Upstream", err, trigger.ErrRunAs)
+	if len(out) != 1 || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrRunAs) ||
 		!errors.Is(out[0].Err, errAuditDown) ||
 		errors.Is(out[0].Err, errGrantDown) ||
 		log.calls != 1 ||
 		starter.started != 0 {
 		t.Fatal("want one closed refusal even when audit fails")
 	}
+	checkActorReadError(t, mode, out[0].Err)
 	checkRefusalEntry(t, mode, records, log.entries[0])
+}
+
+func checkActorReadError(t *testing.T, mode string, err error) {
+	t.Helper()
+	if errors.Is(err, job.ErrCheckUnavailable) != (mode == "failed read") {
+		t.Error("only a failed principal read should report an unavailable check")
+	}
 }
 
 // checkRefusalEntry checks that the entry names the service only when the
@@ -364,8 +378,8 @@ func (r *followsRecord) damage(mode string, row *trigger.Trigger) int {
 		r.p.DisabledAt = r.p.CreatedAt
 	case "broken":
 		r.p.Subject = "bad\ncanary"
-	case "failed read":
-		r.err = errGrantDown
+	case "gone", "failed read":
+		r.err = map[string]error{"gone": principal.ErrNotFound, "failed read": errGrantDown}[mode]
 	case "missing":
 		row.RunAsID = ""
 		wantReads = 0

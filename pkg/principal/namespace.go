@@ -33,6 +33,10 @@ type NamespaceInput struct {
 func (s *Service) CreateNamespacePrincipal(
 	ctx context.Context, e audit.Entry, ns namespace.Name, in NamespaceInput,
 ) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, err
+	}
+
 	fence, err := s.fenceOf(ctx, ns)
 	if err != nil {
 		return Principal{}, err
@@ -105,6 +109,10 @@ func (s *Service) ListNamespacePrincipals(
 func (s *Service) UpdateNamespacePrincipal(
 	ctx context.Context, e audit.Entry, ns namespace.Name, id string, c Change,
 ) (Principal, error) {
+	if err := identity.RefuseJobChange(e.JobID); err != nil {
+		return Principal{}, err
+	}
+
 	if err := s.checkInNamespace(ctx, ns, id); err != nil {
 		return Principal{}, err
 	}
@@ -118,6 +126,10 @@ func (s *Service) UpdateNamespacePrincipal(
 func (s *Service) DeleteNamespacePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, ns namespace.Name, id string,
 ) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := s.checkInNamespace(ctx, ns, id); err != nil {
 		return err
 	}

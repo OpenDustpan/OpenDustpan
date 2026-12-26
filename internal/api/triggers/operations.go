@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // tagTriggers is the tag of every operation of this adapter.
@@ -64,6 +65,8 @@ func triggerEnums() []apidesc.Declaration {
 		apidesc.DeclareOpenEnum[cron.Preset]("TriggerFrequencyPreset",
 			string(cron.PresetHourly), string(cron.PresetEvery6Hours), string(cron.PresetDaily),
 			string(cron.PresetWeekly)),
+		apidesc.DeclareOpenEnum[unitsettings.Origin]("TriggerPathsOrigin",
+			string(trigger.OriginTrigger), string(unitsettings.OriginUnit), string(unitsettings.OriginBuiltIn)),
 	}
 }
 

@@ -164,6 +164,25 @@ type serverAuditTx struct {
 	q *db.Queries
 }
 
+// errNoServerAuditLock reports a connection with no search path. The lock of the
+// scope @server has no key there.
+var errNoServerAuditLock = errors.New("the connection has no search path, so the lock has no key")
+
+// takeServerAuditLock takes the advisory lock of the scope @server. It fails when
+// the statement took no lock, so no write continues without it.
+func takeServerAuditLock(ctx context.Context, q *db.Queries) error {
+	locks, err := q.LockServerAuditScope(ctx)
+	if err != nil {
+		return fmt.Errorf("lock server audit scope: %w", err)
+	}
+
+	if locks != 1 {
+		return fmt.Errorf("lock server audit scope: %w", errNoServerAuditLock)
+	}
+
+	return nil
+}
+
 // runServerAuditTx opens a transaction with run and, as its first statement,
 // takes the advisory lock of the scope @server, before fn runs and before
 // the transaction writes any other row. run opens a new transaction, for
@@ -175,8 +194,8 @@ type serverAuditTx struct {
 // compile.
 func runServerAuditTx(ctx context.Context, run txRunner, fn func(tx serverAuditTx) error) error {
 	return run(ctx, func(q *db.Queries) error {
-		if err := q.LockServerAuditScope(ctx); err != nil {
-			return fmt.Errorf("lock server audit scope: %w", err)
+		if err := takeServerAuditLock(ctx, q); err != nil {
+			return err
 		}
 
 		return fn(serverAuditTx{q: q})
@@ -197,8 +216,8 @@ func (s *Store) inServerAuditTxHandle(
 	ctx context.Context, fn func(tx pgx.Tx, stx serverAuditTx) error,
 ) error {
 	return s.runTxHandle(ctx, func(tx pgx.Tx, q *db.Queries) error {
-		if err := q.LockServerAuditScope(ctx); err != nil {
-			return fmt.Errorf("lock server audit scope: %w", err)
+		if err := takeServerAuditLock(ctx, q); err != nil {
+			return err
 		}
 
 		return fn(tx, serverAuditTx{q: q})
@@ -223,6 +242,17 @@ func (s *Store) inAuditedTx(ctx context.Context, e audit.Entry, fn func(q *db.Qu
 // with the locked transaction that fn can hand to a helper that appends more
 // than one entry of @server. It checks the entry again after fn.
 func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error) error {
+	return s.inAuditedTxThen(ctx, e, fn, noLastStep)
+}
+
+// noLastStep is the last step of a transaction that ends with its audit entry.
+func noLastStep(*db.Queries) error { return nil }
+
+// inAuditedTxThen is inAuditedTxOf with a last step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inAuditedTxThen(
+	ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error, last func(q *db.Queries) error,
+) error {
 	if err := validServerEntry(*e); err != nil {
 		return err
 	}
@@ -247,7 +277,7 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx se
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(tx.q)
 	})
 }
 
@@ -304,6 +334,15 @@ func (s *Store) inLockedFencedAuditedTx(
 func (s *Store) inLockedFencedAuditedTxOf(
 	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
 ) error {
+	return s.inLockedFencedAuditedTxThen(ctx, fence, e, fn, noLastStep)
+}
+
+// inLockedFencedAuditedTxThen is inLockedFencedAuditedTxOf with a last
+// step. last runs after the append, as the last step
+// of the transaction, for example to store the answer of a keyed request.
+func (s *Store) inLockedFencedAuditedTxThen(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn, last func(q *db.Queries) error,
+) error {
 	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
@@ -321,7 +360,7 @@ func (s *Store) inLockedFencedAuditedTxOf(
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 
-		return nil
+		return last(tx.q)
 	})
 }
 

@@ -86,6 +86,8 @@ type memUpdateStore struct {
 	restores []audit.Entry
 	// failNextGet makes the next GetUpdate fail.
 	failNextGet atomic.Bool
+	// jobEnded ends the job of every update.
+	jobEnded atomic.Bool
 }
 
 // placementSwitch is the collection membership of a test: every stack is in a
@@ -116,6 +118,7 @@ func newMemUpdateStore() *memUpdateStore {
 		mu:           sync.Mutex{},
 		restores:     nil,
 		failNextGet:  atomic.Bool{},
+		jobEnded:     atomic.Bool{},
 	}
 }
 
@@ -173,6 +176,10 @@ func (m *memUpdateStore) StartUpdate(_ context.Context, u stack.Update, _ namesp
 		return stack.Update{}, err
 	}
 
+	if m.jobEnded.Load() {
+		return stack.Update{}, stack.ErrJobNotLive
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -221,6 +228,20 @@ func (m *memUpdateStore) SaveUpdateWithEntry(
 	defer m.mu.Unlock()
 
 	m.restores = append(m.restores, e)
+
+	return nil
+}
+
+// SaveLeasedUpdate saves u as SaveUpdate does.
+func (m *memUpdateStore) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	return m.SaveUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim refuses the update of a job when the test ended the job.
+func (m *memUpdateStore) CheckJobClaim(_ context.Context, u stack.Update) error {
+	if u.JobID != "" && m.jobEnded.Load() {
+		return stack.ErrJobClaimEnded
+	}
 
 	return nil
 }
@@ -698,7 +719,7 @@ func newUpdateFixtureWithCutoff(
 		authz,
 		tokenAuthenticator{},
 		fixtureOptions{
-			manual:    nil,
+			manual: nil, jobs: nil,
 			checker:   nil,
 			limit:     limit,
 			cutoff:    cutoff,
@@ -715,7 +736,9 @@ func newUpdateFixtureWithCutoff(
 // access token that started an update, and the journal replayer (nil builds
 // no checkpoint).
 type fixtureOptions struct {
-	manual   stack.ManualLocks
+	manual stack.ManualLocks
+	// jobs is the job port of the update service. Nil refuses each job.
+	jobs     jobPort
 	checker  stack.TokenChecker
 	limit    int
 	cutoff   int
@@ -763,7 +786,9 @@ func newUpdateFixtureWithAuthenticator(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -787,6 +812,7 @@ func newUpdateFixtureWithAuthenticator(
 		Sealer:             sealer,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        opts.manual,
+		JobWrites:          opts.jobs,
 		Updates:            mem.resolving(stacks),
 		Checkpoints:        mem,
 		Events:             mem,
@@ -830,12 +856,12 @@ func newUpdateFixtureWithAuthenticator(
 		Authorizer:              authz,
 		Sessions:                nil,
 		AddressGate:             nil,
-		Logger:                  slog.New(slog.DiscardHandler),
+		Logger:                  slog.New(slog.NewTextHandler(&auditLog.logs, nil)),
 		BaseURL:                 baseurl.Resolver{},
 		MaxBodyBytesInFlight:    0,
 		Gate:                    nil,
 		Audit:                   auditLog,
-		OnAuditFailure:          nil,
+		OnAuditFailure:          auditLog.lose,
 		CheckpointDeltaCutoff:   cutoff,
 		DenialLimiter:           nil,
 	})
@@ -3067,6 +3093,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            mem.resolving(stacks),
 		Checkpoints:        mem,
 		Events:             mem,

@@ -31,6 +31,7 @@ func withKeys(t *testing.T, f registryFixture) registryFixture {
 
 	return buildRegistryFixtureKeys(t, registryParts{
 		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil, keys: f.keys,
+		namespaces: nil,
 	})
 }
 
@@ -66,20 +67,22 @@ func TestCrossInstanceURLVerifies(t *testing.T) {
 	replica := h.NewReplica(t, h.Clock, 0)
 
 	signer := buildRegistryFixtureKeys(t, registryParts{
-		host:     registryHost,
-		authn:    tokenAuthenticator{},
-		noGrants: false,
-		authz:    allowAll(),
-		svc:      nil,
-		keys:     h.Ring.PurposeKeys(),
+		host:       registryHost,
+		authn:      tokenAuthenticator{},
+		noGrants:   false,
+		authz:      allowAll(),
+		svc:        nil,
+		keys:       h.Ring.PurposeKeys(),
+		namespaces: nil,
 	})
 	other := buildRegistryFixtureKeys(t, registryParts{
-		host:     registryHost,
-		authn:    tokenAuthenticator{},
-		noGrants: false,
-		authz:    allowAll(),
-		svc:      nil,
-		keys:     replica.PurposeKeys(),
+		host:       registryHost,
+		authn:      tokenAuthenticator{},
+		noGrants:   false,
+		authz:      allowAll(),
+		svc:        nil,
+		keys:       replica.PurposeKeys(),
+		namespaces: nil,
 	})
 
 	u := fileURLOf(t, signer)
@@ -124,7 +127,8 @@ func TestRegistrySignedURLKeyRefusals(t *testing.T) {
 
 		foreign := buildRegistryFixtureKeys(t, registryParts{
 			host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil,
-			keys: sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(),
+			keys:       sessionkeytest.NewRingHarness(t).Ring.PurposeKeys(),
+			namespaces: nil,
 		})
 		local := newRegistryFixture(t, registryHost, allowAll())
 
@@ -136,12 +140,13 @@ func TestRegistrySignedURLKeyRefusals(t *testing.T) {
 
 		h := sessionkeytest.NewRingHarness(t)
 		f := buildRegistryFixtureKeys(t, registryParts{
-			host:     registryHost,
-			authn:    tokenAuthenticator{},
-			noGrants: false,
-			authz:    allowAll(),
-			svc:      nil,
-			keys:     h.Ring.PurposeKeys(),
+			host:       registryHost,
+			authn:      tokenAuthenticator{},
+			noGrants:   false,
+			authz:      allowAll(),
+			svc:        nil,
+			keys:       h.Ring.PurposeKeys(),
+			namespaces: nil,
 		})
 		u := fileURLOf(t, f)
 
@@ -269,7 +274,8 @@ func TestRegistrySignedURLRingStale(t *testing.T) {
 	good := fileURLOf(t, newRegistryFixture(t, registryHost, allowAll())).RequestURI()
 	stale := buildRegistryFixtureKeys(t, registryParts{
 		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil,
-		keys: staleURLKeys{URLKeys: newURLKeys(t)},
+		keys:       staleURLKeys{URLKeys: newURLKeys(t)},
+		namespaces: nil,
 	})
 
 	for _, target := range []string{
@@ -310,11 +316,32 @@ func TestRegistrySignedURLRefusesAnotherPurpose(t *testing.T) {
 	keys := newURLKeys(t)
 	signer := buildRegistryFixtureKeys(t, registryParts{
 		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil,
-		keys: otherPurposeKeys{URLKeys: keys},
+		keys:       otherPurposeKeys{URLKeys: keys},
+		namespaces: nil,
 	})
 	verifier := buildRegistryFixtureKeys(t, registryParts{
 		host: registryHost, authn: tokenAuthenticator{}, noGrants: false, authz: allowAll(), svc: nil, keys: keys,
+		namespaces: nil,
 	})
 
 	requireSignatureRefused(t, verifier, fileURLOf(t, signer).RequestURI())
+}
+
+// TestRegistrySignedURLRefusesAnUnreadableQuery proves that a valid signed URL
+// with an added part that does not parse is refused, with an audit entry. The
+// query check of the server leaves the file routes out and relies on this.
+//
+// Mutation: ignore the parse error in parseSigned. The file is then served, and
+// the test fails.
+func TestRegistrySignedURLRefusesAnUnreadableQuery(t *testing.T) {
+	t.Parallel()
+
+	for _, part := range []string{"x=a;b", "x=%zz"} {
+		t.Run(part, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRegistryFixture(t, registryHost, allowAll())
+			requireSignatureRefused(t, f, fileURLOf(t, f).RequestURI()+"&"+part)
+		})
+	}
 }

@@ -137,6 +137,10 @@ func (s *Service) GroupTrusts(ctx context.Context, ids []string) (map[string]Gro
 // provider, with the entry e. The caller becomes the setter. A group that is
 // trusted already gets the new setter and the new time.
 func (s *Service) TrustGroup(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	t, err := NewGroupTrust(caller.Subject, s.Now())
 	if err != nil {
 		return fmt.Errorf("trust group %q: %w", id, err)
@@ -152,6 +156,10 @@ func (s *Service) TrustGroup(ctx context.Context, e audit.Entry, caller identity
 // ClearGroupTrust ends the trust of the group with the ID id, with the entry
 // e. The memberships of the group stay.
 func (s *Service) ClearGroupTrust(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error {
+	if err := identity.RefuseJobChange(e.JobID, &caller); err != nil {
+		return err
+	}
+
 	if err := s.setGroupTrust(ctx, e, caller, id, GroupTrust{by: "", at: time.Time{}}); err != nil {
 		return fmt.Errorf("clear the trust of group %q: %w", id, err)
 	}

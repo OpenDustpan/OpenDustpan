@@ -44,6 +44,7 @@ func coverageRunnerRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 		Sessions:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		ServerURL:      "unused",
+		Idempotency:    nil,
 		Now:            func() time.Time { return time.Unix(0, 0) },
 		Proxies:        nil,
 	}
@@ -98,6 +99,7 @@ func coverageJoinConfig(cfg *runnerpools.Config) runnerapi.Config {
 		DenialLimiter:              nil,
 		OnHandoffRefusalSuppressed: nil,
 		Sessions:                   nil,
+		Sources:                    nil,
 		Logger:                     cfg.Logger,
 		Release:                    runner.Release{Major: 0, Minor: 0, Patch: 0, Pre: ""},
 		ServerURL:                  cfg.ServerURL,

@@ -320,7 +320,7 @@ func TestFromLoopsWithinTheLimits(t *testing.T) {
 		)
 
 		for range attempts {
-			got, err = newEvaluator(t).Bool(t.Context(), source, env)
+			got, err = newDefaultEvaluator(t).Bool(t.Context(), source, env)
 			if err == nil && got {
 				break
 			}
@@ -491,7 +491,7 @@ func TestEnvTypesAreAccepted(t *testing.T) {
 	env.Input = map[string]any{"n": json.Number("5"), "f": float64(1.5), "b": true, "z": nil, "l": []any{"a", 1.0}}
 	env.Inputs["list"] = []any{map[string]any{"k": "v"}}
 
-	got, err := newPatientEvaluator(t).Bool(t.Context(), "input.b && len(inputs.list) == 1", env)
+	got, err := newEvaluator(t).Bool(t.Context(), "input.b && len(inputs.list) == 1", env)
 	if err != nil || !got {
 		t.Fatalf("Bool() = %v, %v, want true", got, err)
 	}
@@ -515,9 +515,9 @@ func TestRunErrorIsShort(t *testing.T) {
 	}
 }
 
-// newEvaluator returns an Evaluator with the default time limit and a Limiter
-// of its own, so that parallel tests do not share a budget.
-func newEvaluator(t *testing.T) *expr.Evaluator {
+// newDefaultEvaluator returns an Evaluator with the default time limit. Only a
+// test of that limit uses it: on a slow machine the limit can end each run.
+func newDefaultEvaluator(t *testing.T) *expr.Evaluator {
 	t.Helper()
 
 	e, err := expr.New(expr.NewLimiter())
@@ -528,10 +528,11 @@ func newEvaluator(t *testing.T) *expr.Evaluator {
 	return e
 }
 
-// newPatientEvaluator returns an Evaluator with a time limit of one minute and
-// a Limiter of its own. A test that expects a result uses it, so that a slow
-// host and the race detector cannot end a valid run at the default limit.
-func newPatientEvaluator(t *testing.T) *expr.Evaluator {
+// newEvaluator returns an Evaluator with a time limit of one minute and a
+// Limiter of its own, so that parallel tests do not share a budget. A slow host
+// and the race detector cannot end a run at this limit. So a run that must give
+// a result gives it, and a refusal comes from the layer that the test is about.
+func newEvaluator(t *testing.T) *expr.Evaluator {
 	t.Helper()
 
 	e, err := expr.NewWithTimeout(expr.NewLimiter(), time.Minute)
