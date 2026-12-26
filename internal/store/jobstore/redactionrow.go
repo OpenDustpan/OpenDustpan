@@ -52,7 +52,7 @@ type RedactionTargetRow struct {
 	Reason      string
 	Failures    int64
 	ErasedCount int64
-	Generation  int64
+	TryID       string
 }
 
 // CheckNewRedaction checks a record, the names of its backup targets and the
@@ -117,13 +117,14 @@ func CheckRedactionPage(limit int) error {
 }
 
 // PendingTargets returns the shred targets of a new record: LiveTarget, then
-// each name in targets, all pending.
-func PendingTargets(targets []string) []history.ShredTarget {
+// each name in targets, all pending
+// with the time at as the next try.
+func PendingTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
-	out = append(out, history.PendingShredTarget(history.LiveTarget))
+	out = append(out, history.PendingShredTarget(history.LiveTarget, at))
 
 	for _, name := range targets {
-		out = append(out, history.PendingShredTarget(name))
+		out = append(out, history.PendingShredTarget(name, at))
 	}
 
 	return out
@@ -257,23 +258,22 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 	}
 
 	// Defense in depth: the database checks the columns too. This check stays so
-	// that a row of another version cannot make a try start after a blob that no
-	// try erased, or give a pause of zero.
-	if row.Failures < 0 || row.ErasedCount < 0 || row.Generation < 1 || row.Attempts < 0 {
+	// that a row of another version cannot give a pause of zero or a negative
+	// position in the list of the blobs.
+	if row.Failures < 0 || row.ErasedCount < 0 || row.Attempts < 0 {
 		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: a count is out of range",
 			history.ErrInvalidRedaction)
 	}
 
-	out := history.PendingShredTarget(row.Ref)
+	out := history.PendingShredTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
 	out.State = state
 	out.Reason = reason
 	out.Attempts = int(row.Attempts)
 	out.Failures = int(row.Failures)
 	out.Erased = int(row.ErasedCount)
-	out.Generation = row.Generation
+	out.TryID = history.ShredTryID(row.TryID)
 	out.DoneAt = timeOfMillis(row.DoneAtMs)
 	out.LastTryAt = timeOfMillis(row.LastTryAtMs)
-	out.NextTryAt = timeOfMillis(row.NextTryAtMs)
 
 	return out, nil
 }
@@ -284,7 +284,7 @@ func ToRedactionTargetRow(ordinal int64, t history.ShredTarget) RedactionTargetR
 		Ordinal: ordinal, Ref: t.Target, State: string(t.State), DoneAtMs: millisOf(t.DoneAt),
 		Attempts: int64(t.Attempts), LastTryAtMs: millisOf(t.LastTryAt), NextTryAtMs: millisOf(t.NextTryAt),
 		Reason: string(t.Reason), Failures: int64(t.Failures), ErasedCount: int64(t.Erased),
-		Generation: t.Generation,
+		TryID: string(t.TryID),
 	}
 }
 

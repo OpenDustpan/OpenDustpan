@@ -127,8 +127,7 @@ type restoreWorkerStore interface {
 	backup.RestoreLive
 	blobguard.Leases
 	maintenance.Store
-	secret.KeyStore
-	secret.ItemKeyStore
+	keyAndRedactionStore
 	installation.KindStore
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 }

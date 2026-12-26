@@ -282,25 +282,23 @@ func testPendingUntilDone(t *testing.T, s RedactionStore) {
 
 func testFinishTwice(t *testing.T, s RedactionStore) {
 	t.Helper()
-	fence := makeNamespace(t, s)
-	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), nil, fence)
+	r, fence := oneRedaction(t, s)
+	try := shredsOf(s, r, fence).start(t, suiteTime())
 	first := suiteTime().Add(time.Hour)
 
-	shredsOf(s, r, fence).finish(t, history.LiveTarget, first)
-
-	shredsOf(s, r, fence).finish(t, history.LiveTarget, first.Add(time.Hour))
-
-	got, err := s.GetRedaction(t.Context(), "acme", r.ID)
-	if err != nil {
-		t.Fatalf("get: %v", err)
+	for _, at := range []time.Time{first, first.Add(time.Hour)} {
+		f := history.ShredFinish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: try.ID}
+		if err := s.FinishShred(t.Context(), f, ShredEntry(r), fence); err != nil {
+			t.Fatalf("finish at %v: %v", at, err)
+		}
 	}
 
-	if !got.Targets[0].DoneAt.Equal(first) {
-		t.Errorf("done at = %v, want the first time %v", got.Targets[0].DoneAt, first)
+	if got := liveOf(t, s, r); !got.DoneAt.Equal(first) {
+		t.Errorf("done at = %v, want the first time %v", got.DoneAt, first)
 	}
 
-	if n := len(auditEntries(t, s)); n != 1 {
-		t.Errorf("audit entries after two finishes = %d, want 1", n)
+	if n := len(auditEntries(t, s)); n != 2 {
+		t.Errorf("audit entries after a start and two finishes = %d, want 2", n)
 	}
 }
 
@@ -394,8 +392,8 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 		}
 	}
 
-	if got.Targets[1].Attempts != 1 {
-		t.Errorf("tries of %s after a requeue = %d, want 1", backupTarget, got.Targets[1].Attempts)
+	if got.Targets[1].Attempts != 2 {
+		t.Errorf("tries of %s after a requeue = %d, want 2", backupTarget, got.Targets[1].Attempts)
 	}
 
 	if due := dueShreds(t, s, history.LiveTarget, suiteTime()); len(due) != 1 {

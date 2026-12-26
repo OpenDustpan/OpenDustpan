@@ -2,6 +2,7 @@ package history_test
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -74,16 +75,17 @@ func TestShredTargetPause(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			target := history.PendingShredTarget(history.LiveTarget)
+			target := history.PendingShredTarget(history.LiveTarget, at)
 			target.Failures = 3
 			target.Erased = 4
 
 			f := history.ShredFailure{
 				At: at, NextTry: time.Time{}, ID: "rdx-1", Target: history.LiveTarget, Reason: tt.reason,
-				Generation: 0, Erased: tt.erased, Started: tt.started,
+				TryID: "", Erased: tt.erased, Started: tt.started,
 			}
 			if tt.started {
-				f.Generation = 1
+				f.TryID = "sht-1"
+				target.TryID = "sht-1"
 			}
 
 			if tt.reason == history.ShredUploadWindow {
@@ -109,7 +111,7 @@ func TestShredTargetStartAfterFailures(t *testing.T) {
 	t.Parallel()
 
 	at := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
-	target := history.PendingShredTarget(history.LiveTarget)
+	target := history.PendingShredTarget(history.LiveTarget, at)
 	target.Failures = 3
 
 	got, _, err := target.Start(at)
@@ -120,5 +122,29 @@ func TestShredTargetStartAfterFailures(t *testing.T) {
 	got.State = history.ShredDone
 	if _, _, err := got.Start(at); !errors.Is(err, history.ErrShredDone) {
 		t.Errorf("Start() of a done target = %v, want ErrShredDone", err)
+	}
+}
+
+// TestShredTargetLargeCounts starts and fails a try on a target with the
+// largest counts that a restored row can hold.
+func TestShredTargetLargeCounts(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
+	target := history.PendingShredTarget(history.LiveTarget, at)
+	target.Attempts = math.MaxInt
+	target.Failures = math.MaxInt
+
+	started, try, err := target.Start(at)
+	if err != nil || started.Attempts < 1 || !started.NextTryAt.Equal(at.Add(history.ShredMaxPause)) {
+		t.Fatalf("Start() = %+v, %v, want the longest pause and a positive count", started, err)
+	}
+
+	failed, _, err := started.Fail(history.ShredFailure{
+		At: at, NextTry: time.Time{}, ID: "rdx-1", Target: history.LiveTarget, Reason: history.ShredUnreachable,
+		TryID: try.ID, Erased: 0, Started: true,
+	})
+	if err != nil || failed.Failures < 1 || !failed.NextTryAt.Equal(at.Add(history.ShredMaxPause)) {
+		t.Errorf("Fail() = %+v, %v, want the longest pause and a positive count", failed, err)
 	}
 }

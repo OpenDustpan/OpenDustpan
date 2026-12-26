@@ -1720,7 +1720,7 @@ To make an item key unusable, so that nobody can open the content that it sealed
 _Avoid_: Wipe, delete (alone)
 
 **Shred target**:
-One place where the shred operation deletes the blobs of a redaction or a purge (`history.ShredTarget`): the live blob store, with the name `@live`, or one backup target. It is `pending` until a try confirms that each blob is gone, and then `done`. For a redaction, it also holds the reason of the last try that did not end it, and the time of the next try (`history.ShredLog`). A restore can bring blobs back, so it sets the target to `pending` again (a requeue).
+One place where the shred operation deletes the blobs of a redaction or a purge (`history.ShredTarget`). It is the live blob store, with the name `@live`, or one backup target. A target is `pending` until a try finds no blob in it, and then `done`. For a redaction, it also holds the reason of the last try that did not end it, and the time of the next try (`history.ShredLog`). A restore can bring blobs back, so it sets the target to `pending` again (a requeue).
 _Avoid_: Deletion job, shred queue
 
 **Redaction ledger**:

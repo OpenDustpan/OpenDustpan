@@ -1770,7 +1770,7 @@ CREATE TABLE redaction_targets (
     done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
     attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
-    -- The earliest time of the next try, 0 for a target that no try started.
+    -- The earliest time of the next try, 0 for a target that is done or requeued.
     next_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (next_try_at_ms >= 0),
     -- Why the last try did not end the target.
     reason         TEXT    NOT NULL DEFAULT '' CHECK (reason IN (
@@ -1780,8 +1780,8 @@ CREATE TABLE redaction_targets (
     failures       INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
     -- The content keys that are gone, counted from the first one with no gap.
     erased_count   INTEGER NOT NULL DEFAULT 0 CHECK (erased_count >= 0),
-    -- The number of requeues, from 1. The result of an older try is refused.
-    generation     INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
+    -- The try that can end the target. A later try and a requeue replace it.
+    try_id         TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (redaction_id, ordinal),
     UNIQUE (redaction_id, ref),
     CHECK ((kind = 'live') = (ref = '@live'))

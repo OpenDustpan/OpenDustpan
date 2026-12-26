@@ -39,7 +39,7 @@ func portableLocalUserTables() []PortableTable {
 			OrderBy: []string{portColPrincipalID},
 			Columns: []Column{
 				{Name: portColPrincipalID, Kind: KindText},
-				{Name: portColGeneration, Kind: KindInteger},
+				{Name: "generation", Kind: KindInteger},
 			},
 		},
 		{

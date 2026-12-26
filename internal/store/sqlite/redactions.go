@@ -37,7 +37,7 @@ func (s *Store) AppendRedaction(
 		return history.Redaction{}, err
 	}
 
-	r.Targets = jobstore.PendingTargets(targets)
+	r.Targets = jobstore.PendingTargets(targets, r.At)
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -90,6 +90,7 @@ func insertRedactionTx(
 			Ordinal:     int64(i),
 			Kind:        jobstore.TargetKind(r.Targets[i].Target),
 			Ref:         r.Targets[i].Target,
+			NextTryAtMs: codec.Millis(r.Targets[i].NextTryAt),
 		})
 		if targetErr != nil {
 			return history.Redaction{}, fmt.Errorf("insert shred target: %w", targetErr)
@@ -416,7 +417,7 @@ func (t shredTx) UpdateShredTarget(
 	n, err := t.q.UpdateRedactionTarget(ctx, db.UpdateRedactionTargetParams{
 		State: row.State, DoneAtMs: row.DoneAtMs, Attempts: row.Attempts, LastTryAtMs: row.LastTryAtMs,
 		NextTryAtMs: row.NextTryAtMs, Reason: row.Reason, Failures: row.Failures, ErasedCount: row.ErasedCount,
-		Generation: row.Generation, RedactionID: string(id), Ref: row.Ref,
+		TryID: row.TryID, RedactionID: string(id), Ref: row.Ref,
 	})
 	if err != nil {
 		return fmt.Errorf("update shred target: %w", err)

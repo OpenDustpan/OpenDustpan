@@ -12526,7 +12526,6 @@ SELECT r.key_blobs
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE r.id = $1 AND n.name = $2
-FOR NO KEY UPDATE OF r
 `
 
 type GetRedactionKeyBlobsParams struct {
@@ -12534,8 +12533,7 @@ type GetRedactionKeyBlobsParams struct {
 	Namespace string
 }
 
-// The lock makes two tries on two targets of one record change its keys one after
-// the other.
+// The caller holds the namespace row for update in the same transaction.
 func (q *Queries) GetRedactionKeyBlobs(ctx context.Context, arg GetRedactionKeyBlobsParams) (string, error) {
 	row := q.db.QueryRow(ctx, getRedactionKeyBlobs, arg.ID, arg.Namespace)
 	var key_blobs string
@@ -12612,10 +12610,9 @@ func (q *Queries) GetRedactionOfItem(ctx context.Context, arg GetRedactionOfItem
 
 const getRedactionTarget = `-- name: GetRedactionTarget :one
 SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.next_try_at_ms, t.reason,
-       t.failures, t.erased_count, t.generation
+       t.failures, t.erased_count, t.try_id
 FROM redaction_targets AS t
 WHERE t.redaction_id = $1 AND t.ref = $2
-FOR UPDATE OF t
 `
 
 type GetRedactionTargetParams struct {
@@ -12634,11 +12631,11 @@ type GetRedactionTargetRow struct {
 	Reason      string
 	Failures    int64
 	ErasedCount int64
-	Generation  int64
+	TryID       string
 }
 
-// The lock makes two tries change the row one after the other.
-// The caller checks the fence in the same transaction.
+// The caller checks the fence and holds the namespace row for update in the same
+// transaction.
 func (q *Queries) GetRedactionTarget(ctx context.Context, arg GetRedactionTargetParams) (GetRedactionTargetRow, error) {
 	row := q.db.QueryRow(ctx, getRedactionTarget, arg.RedactionID, arg.Ref)
 	var i GetRedactionTargetRow
@@ -12653,7 +12650,7 @@ func (q *Queries) GetRedactionTarget(ctx context.Context, arg GetRedactionTarget
 		&i.Reason,
 		&i.Failures,
 		&i.ErasedCount,
-		&i.Generation,
+		&i.TryID,
 	)
 	return i, err
 }
@@ -17848,8 +17845,10 @@ func (q *Queries) InsertRedaction(ctx context.Context, arg InsertRedactionParams
 }
 
 const insertRedactionTarget = `-- name: InsertRedactionTarget :exec
-INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state)
-VALUES ($1, $2, $3, $4, 'pending')
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, next_try_at_ms)
+VALUES (
+    $1, $2, $3, $4, 'pending', $5
+)
 `
 
 type InsertRedactionTargetParams struct {
@@ -17857,6 +17856,7 @@ type InsertRedactionTargetParams struct {
 	Ordinal     int64
 	Kind        string
 	Ref         string
+	NextTryAtMs int64
 }
 
 // The caller checks the fence in the same transaction.
@@ -17866,6 +17866,7 @@ func (q *Queries) InsertRedactionTarget(ctx context.Context, arg InsertRedaction
 		arg.Ordinal,
 		arg.Kind,
 		arg.Ref,
+		arg.NextTryAtMs,
 	)
 	return err
 }
@@ -25012,7 +25013,7 @@ func (q *Queries) ListQuotaReservationKeys(ctx context.Context, arg ListQuotaRes
 
 const listRedactionTargets = `-- name: ListRedactionTargets :many
 SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.next_try_at_ms, t.reason,
-       t.failures, t.erased_count, t.generation
+       t.failures, t.erased_count, t.try_id
 FROM redaction_targets AS t
 WHERE t.redaction_id = $1
 ORDER BY t.ordinal
@@ -25029,7 +25030,7 @@ type ListRedactionTargetsRow struct {
 	Reason      string
 	Failures    int64
 	ErasedCount int64
-	Generation  int64
+	TryID       string
 }
 
 func (q *Queries) ListRedactionTargets(ctx context.Context, redactionID string) ([]ListRedactionTargetsRow, error) {
@@ -25052,7 +25053,7 @@ func (q *Queries) ListRedactionTargets(ctx context.Context, redactionID string) 
 			&i.Reason,
 			&i.Failures,
 			&i.ErasedCount,
-			&i.Generation,
+			&i.TryID,
 		); err != nil {
 			return nil, err
 		}
@@ -30914,7 +30915,7 @@ func (q *Queries) ReplayTempAdminRevokeTokens(ctx context.Context, arg ReplayTem
 const requeueRedactionTarget = `-- name: RequeueRedactionTarget :execrows
 UPDATE redaction_targets
 SET state = 'pending', done_at_ms = 0, next_try_at_ms = 0, reason = '', failures = 0, erased_count = 0,
-    generation = generation + 1
+    try_id = ''
 WHERE redaction_targets.ref = $1
   AND redaction_targets.redaction_id IN (
       SELECT r.id
@@ -30931,7 +30932,8 @@ type RequeueRedactionTargetParams struct {
 
 // A restore calls it with the names of the live target and the source target
 // only. It keeps the count of tries and the time of the last one. It changes a
-// pending target too: the blobs that an earlier try erased can be back. It
+// pending target too: the blobs that an earlier try erased can be back. It has
+// the rule of history.ShredTarget.Requeue in one statement for all records. It
 // changes only the records of the namespace; the caller checks the fence in the
 // same transaction.
 func (q *Queries) RequeueRedactionTarget(ctx context.Context, arg RequeueRedactionTargetParams) (int64, error) {
@@ -34281,7 +34283,7 @@ UPDATE redaction_targets
 SET state = $1, done_at_ms = $2, attempts = $3,
     last_try_at_ms = $4, next_try_at_ms = $5,
     reason = $6, failures = $7, erased_count = $8,
-    generation = $9
+    try_id = $9
 WHERE redaction_targets.redaction_id = $10 AND redaction_targets.ref = $11
 `
 
@@ -34294,7 +34296,7 @@ type UpdateRedactionTargetParams struct {
 	Reason      string
 	Failures    int64
 	ErasedCount int64
-	Generation  int64
+	TryID       string
 	RedactionID string
 	Ref         string
 }
@@ -34311,7 +34313,7 @@ func (q *Queries) UpdateRedactionTarget(ctx context.Context, arg UpdateRedaction
 		arg.Reason,
 		arg.Failures,
 		arg.ErasedCount,
-		arg.Generation,
+		arg.TryID,
 		arg.RedactionID,
 		arg.Ref,
 	)

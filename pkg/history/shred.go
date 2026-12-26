@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -15,9 +17,19 @@ import (
 // ErrShredDone reports a start of a try on a shred target that is done.
 var ErrShredDone = errors.New("the shred target is done")
 
-// ErrShredRequeued reports the result of a try that started before the target
-// was requeued. The result says nothing about the blobs that are there now.
-var ErrShredRequeued = errors.New("the shred target was requeued after the try started")
+// ErrShredSuperseded reports the result of a try that is not the current one:
+// another try started after it, or the target was requeued. The result says
+// nothing about the blobs that are there now.
+var ErrShredSuperseded = errors.New("another try or a requeue came after this try of the shred target")
+
+// ShredTryID is the random ID of one try, with the prefix "sht-". It is random
+// and not a number, because a restore brings back an old number.
+type ShredTryID string
+
+// newShredTryID returns a new random ID.
+func newShredTryID() ShredTryID {
+	return ShredTryID(ident.NewID("sht-"))
+}
 
 // ShredReason says why a target is still pending after a try. The empty reason
 // is a target with no failed try.
@@ -138,11 +150,11 @@ func (s ShredStart) Validate() error {
 type ShredTry struct {
 	// Number is the number of the try on this target, from 1.
 	Number int
-	// Generation names the requeue that the try belongs to. The result of the
-	// try must give it back.
-	Generation int64
+	// ID names the try. The result of the try must give it back.
+	ID ShredTryID
 	// Erased is the number of content keys that earlier tries erased with no
-	// gap, from the first one.
+	// gap, from the first one. A restored row can hold a wrong number. The try
+	// starts at 0 when it is larger than the number of the keys.
 	Erased int
 }
 
@@ -151,14 +163,18 @@ type ShredFinish struct {
 	At     time.Time
 	ID     RedactionID
 	Target string
-	// Generation is the one of the ShredTry.
-	Generation int64
+	// TryID is the ID of the ShredTry.
+	TryID ShredTryID
 }
 
-// Validate returns ErrInvalidRedaction for a finish with no time.
+// Validate returns ErrInvalidRedaction for a finish with no time or no try.
 func (f ShredFinish) Validate() error {
 	if f.At.IsZero() {
 		return fmt.Errorf("%w: a shred needs a time", ErrInvalidRedaction)
+	}
+
+	if f.TryID == "" {
+		return fmt.Errorf("%w: the end of a shred needs its try", ErrInvalidRedaction)
 	}
 
 	return nil
@@ -174,8 +190,8 @@ type ShredFailure struct {
 	ID      RedactionID
 	Target  string
 	Reason  ShredReason
-	// Generation is the one of the ShredTry, or 0 when Started is false.
-	Generation int64
+	// TryID is the ID of the ShredTry, or empty when Started is false.
+	TryID ShredTryID
 	// Erased is the number of content keys that are gone with no gap, from the
 	// first one. A smaller number than the stored one changes nothing.
 	Erased int
@@ -192,9 +208,9 @@ func (f ShredFailure) Validate() error {
 		return fmt.Errorf("%w: a shred failure has no known reason", ErrInvalidRedaction)
 	case f.Erased < 0:
 		return fmt.Errorf("%w: a shred failure has a negative count", ErrInvalidRedaction)
-	case !f.Started && (f.Erased != 0 || f.Generation != 0):
-		return fmt.Errorf("%w: a try that did not start erased no blob", ErrInvalidRedaction)
-	case f.Reason == ShredUploadWindow && !f.NextTry.After(f.At),
+	case f.Started == (f.TryID == ""), !f.Started && f.Erased != 0:
+		return fmt.Errorf("%w: only a try that started has an ID and erased blobs", ErrInvalidRedaction)
+	case f.Reason == ShredUploadWindow && (!f.NextTry.After(f.At) || f.NextTry.After(f.At.Add(ShredMaxPause))),
 		f.Reason != ShredUploadWindow && !f.NextTry.IsZero():
 		return fmt.Errorf("%w: only the upload window gives the time of the next try", ErrInvalidRedaction)
 	default:
@@ -202,11 +218,12 @@ func (f ShredFailure) Validate() error {
 	}
 }
 
-// PendingShredTarget returns the shred target called name of a new redaction.
-func PendingShredTarget(name string) ShredTarget {
+// PendingShredTarget returns the shred target called name with no try yet. Its
+// next try is due at the time due.
+func PendingShredTarget(name string, due time.Time) ShredTarget {
 	return ShredTarget{
-		DoneAt: time.Time{}, LastTryAt: time.Time{}, NextTryAt: time.Time{}, Target: name, State: ShredPending,
-		LastError: "", Reason: "", Attempts: 0, Failures: 0, Erased: 0, Generation: 1,
+		DoneAt: time.Time{}, LastTryAt: time.Time{}, NextTryAt: due, Target: name, State: ShredPending,
+		LastError: "", Reason: "", Attempts: 0, Failures: 0, Erased: 0, TryID: "",
 	}
 }
 
@@ -218,23 +235,31 @@ func (t ShredTarget) Start(at time.Time) (ShredTarget, ShredTry, error) {
 		return t, ShredTry{}, ErrShredDone
 	}
 
-	t.Attempts++
+	t.Attempts = oneMore(t.Attempts)
 	t.LastTryAt = at
-	t.NextTryAt = at.Add(ShredPause(t.Failures + 1))
+	t.NextTryAt = at.Add(ShredPause(oneMore(t.Failures)))
+	t.TryID = newShredTryID()
 
-	return t, ShredTry{Number: t.Attempts, Generation: t.Generation, Erased: t.Erased}, nil
+	return t, ShredTry{Number: t.Attempts, ID: t.TryID, Erased: t.Erased}, nil
 }
 
-// Finish returns t done at the time at, for a try of the generation. The boolean
-// is false when t was done already: then nothing changes. It returns
-// ErrShredRequeued for another generation.
-func (t ShredTarget) Finish(generation int64, at time.Time) (ShredTarget, bool, error) {
-	if generation != t.Generation {
-		return t, false, ErrShredRequeued
-	}
+// oneMore returns n + 1, and n at the largest count. A restored row can hold any
+// number, and a count that overflows would stop each later try.
+func oneMore(n int) int {
+	return min(n, math.MaxInt32-1) + 1
+}
 
+// Finish returns t done at the time at, for the current try. The boolean is
+// false when t was done already: then nothing changes. It returns
+// ErrShredSuperseded for another try, because a later one can know a key blob
+// that this one did not erase.
+func (t ShredTarget) Finish(try ShredTryID, at time.Time) (ShredTarget, bool, error) {
 	if t.State == ShredDone {
 		return t, false, nil
+	}
+
+	if try == "" || try != t.TryID {
+		return t, false, ErrShredSuperseded
 	}
 
 	t.State = ShredDone
@@ -242,6 +267,7 @@ func (t ShredTarget) Finish(generation int64, at time.Time) (ShredTarget, bool, 
 	t.NextTryAt = time.Time{}
 	t.Reason = ""
 	t.Failures = 0
+	t.TryID = ""
 
 	return t, true, nil
 }
@@ -249,27 +275,31 @@ func (t ShredTarget) Finish(generation int64, at time.Time) (ShredTarget, bool, 
 // Fail returns t after the failure f. The caller checked f with Validate. The
 // boolean reports whether the store writes the audit entry: not for a target
 // that is done, and not for a wait that keeps its reason. It returns
-// ErrShredRequeued for another generation.
+// ErrShredSuperseded for a try that started and is not the current one.
 func (t ShredTarget) Fail(f ShredFailure) (ShredTarget, bool, error) {
-	if f.Started && f.Generation != t.Generation {
-		return t, false, ErrShredRequeued
-	}
-
 	if t.State == ShredDone {
 		return t, false, nil
+	}
+
+	if f.Started && f.TryID != t.TryID {
+		return t, false, ErrShredSuperseded
 	}
 
 	waited := !f.Started && f.Reason.waits()
 	audited := !waited || t.Reason != f.Reason
 
 	if !f.Started && !waited {
-		t.Attempts++
+		t.Attempts = oneMore(t.Attempts)
 		t.LastTryAt = f.At
 	}
 
 	next := t.pause(f)
 	next.Reason = f.Reason
 	next.Erased = max(t.Erased, f.Erased)
+
+	if f.Started {
+		next.TryID = ""
+	}
 
 	return next, audited, nil
 }
@@ -288,20 +318,19 @@ func (t ShredTarget) pause(f ShredFailure) ShredTarget {
 		t.Failures = 0
 		t.NextTryAt = f.At.Add(ShredFirstPause)
 	default:
-		t.Failures++
+		t.Failures = oneMore(t.Failures)
 		t.NextTryAt = f.At.Add(ShredPause(t.Failures))
 	}
 
 	return t
 }
 
-// Requeue returns t as a new pending target of the next generation, with its
-// count of tries. The result of a try that started before is refused.
+// Requeue returns t as a new pending target that is due at once, with its count
+// of tries. The result of a try that started before is refused.
 func (t ShredTarget) Requeue() ShredTarget {
-	out := PendingShredTarget(t.Target)
+	out := PendingShredTarget(t.Target, time.Time{})
 	out.Attempts = t.Attempts
 	out.LastTryAt = t.LastTryAt
-	out.Generation = t.Generation + 1
 
 	return out
 }
@@ -333,8 +362,8 @@ type ShredLog interface {
 	// FinishShred marks the target done, with ShredTarget.Finish, and appends
 	// the audit entry e with the time of f, in one transaction. For a target
 	// that is done, it keeps the first time, writes no entry and answers nil.
-	// It returns the error of ShredFinish.Validate, ErrShredRequeued for another
-	// generation, and the other errors of StartShred without ErrShredDone.
+	// It returns the error of ShredFinish.Validate, ErrShredSuperseded for a
+	// try that is not the current one, and the other errors of StartShred without ErrShredDone.
 	FinishShred(ctx context.Context, f ShredFinish, e audit.Entry, fence namespace.Fence) error
 	// NoteShredFailure stores the result f of a try that did not end the
 	// target, with ShredTarget.Fail, and appends the audit entry e with the time

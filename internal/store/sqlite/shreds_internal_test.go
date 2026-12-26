@@ -24,8 +24,8 @@ func TestShredSchemaRefuses(t *testing.T) {
 	}
 }
 
-// TestShredWritesAreOneTransaction makes one statement of each try fail: the
-// audit entry, or the update of the target, which then changes no row.
+// TestShredWritesAreOneTransaction makes one statement of a try fail: the audit
+// entry, or the update of the target or of the record, which then changes no row.
 func TestShredWritesAreOneTransaction(t *testing.T) {
 	t.Parallel()
 
@@ -33,6 +33,8 @@ func TestShredWritesAreOneTransaction(t *testing.T) {
 		"the audit entry fails": `CREATE TRIGGER spoil BEFORE INSERT ON audit_entries
 			BEGIN SELECT RAISE(ABORT, 'injected'); END`,
 		"the update changes no row": `CREATE TRIGGER spoil BEFORE UPDATE ON redaction_targets
+			BEGIN SELECT RAISE(IGNORE); END`,
+		"the update of the record changes no row": `CREATE TRIGGER spoil BEFORE UPDATE ON redactions
 			BEGIN SELECT RAISE(IGNORE); END`,
 	}
 
@@ -42,7 +44,12 @@ func TestShredWritesAreOneTransaction(t *testing.T) {
 
 			s := openInternalTemplated(t)
 
-			historytest.RunShredsUndone(t, s, func(t *testing.T) {
+			run := historytest.RunShredsUndone
+			if strings.Contains(name, "record") {
+				run = historytest.RunShredStartUndone
+			}
+
+			run(t, s, func(t *testing.T) {
 				t.Helper()
 
 				if _, err := s.conn.ExecContext(t.Context(), statement); err != nil {

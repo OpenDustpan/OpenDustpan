@@ -1376,7 +1376,7 @@ type RedactionTarget struct {
 	Reason      string
 	Failures    int64
 	ErasedCount int64
-	Generation  int64
+	TryID       string
 }
 
 type RegistryKey struct {

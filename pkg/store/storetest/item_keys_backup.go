@@ -7,33 +7,47 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/history/historytest"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // ItemKeyBackupRig is everything RunItemKeyBackup needs: a store that keeps
-// item keys, the backup and restore services over it and the live blob store,
+// item keys and the records of redactions, the backup and restore services over it and the live blob store,
 // as the server wires them.
 type ItemKeyBackupRig struct {
 	Store interface {
 		namespace.Store
 		secret.KeyStore
 		secret.ItemKeyStore
+		history.RedactionLog
+		history.ShredLog
 	}
 	Backups  *backup.Service
 	Restores *backup.RestoreService
 	// Live is the live blob store of the services.
 	Live blob.Store
+}
+
+// keyAndRedactionStore keeps the keys of the content and the records of the
+// redactions that shred them.
+type keyAndRedactionStore interface {
+	secret.KeyStore
+	secret.ItemKeyStore
+	history.RedactionLog
+	history.ShredLog
 }
 
 // ItemKeyBackupInput is what a rig takes from RunItemKeyBackup: the
@@ -69,7 +83,8 @@ func (itemKeyNoRefusals) RecordInvalidRecord(context.Context, namespace.ID, stri
 // into a second store with an empty live blob store, as after the loss of a
 // server: the content of an item opens there with the key blob that the
 // restore copied from the backup. It also proves that the backup leaves out
-// the blob of a shredded key, and that the restore does not bring it back.
+// the blob of a shredded key, that the restore does not bring it back, and that
+// each value of the tries of the redaction comes back.
 func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	t.Helper()
 
@@ -93,6 +108,7 @@ func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	in := ItemKeyBackupInput{Key: wrapper, Target: target}
 	source := newRig(t, in)
 	seed := seedItemKeyBackup(t, source, wrapper)
+	redaction := seedShredTries(t, source, seed.shreddedBlob)
 	backupID := backup.ID(ident.NewID("bkp-"))
 
 	if _, err = source.Backups.Run(t.Context(), backupID); err != nil {
@@ -126,6 +142,7 @@ func RunItemKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 
 	waitItemKeyRestore(t, dest.Restores, restoreID)
 	checkRestoredItemKeys(t, dest, wrapper, seed)
+	checkRestoredTries(t, dest, redaction)
 }
 
 // itemKeyBackupSeed is what seedItemKeyBackup wrote: the references, the sealed
@@ -199,6 +216,81 @@ func seedItemKeyBackup(t *testing.T, source *ItemKeyBackupRig, wrapper secret.Wr
 	}
 
 	return seed
+}
+
+// seedShredTries writes the record of a redaction after a try that failed and a
+// second try that still runs. So each column of the target and the key blobs of
+// the record hold a value that is not the default.
+func seedShredTries(t *testing.T, rig *ItemKeyBackupRig, key blob.Key) history.Redaction {
+	t.Helper()
+
+	ctx := t.Context()
+
+	ns, err := rig.Store.GetNamespace(ctx, "acme")
+	if err != nil {
+		t.Fatalf("get the namespace: %v", err)
+	}
+
+	fence := ns.Fence()
+
+	r, err := rig.Store.AppendRedaction(ctx, history.Redaction{
+		At: now(), Item: history.ItemRef{
+			Unit: history.Unit{Namespace: fence.Namespace, Tool: "opentofu", ID: "unit-backup"},
+			Kind: secret.ItemKindPlan, Item: "pln-shredded",
+		},
+		ID: history.NewRedactionID(), By: history.Actor{Subject: "ana", TokenID: "", JobID: ""},
+		Reason: "a password in a plan", Cause: history.CauseRequest, ItemKey: secret.NewItemKeyID(),
+		AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
+	}, nil, fence)
+	if err != nil {
+		t.Fatalf("append redaction: %v", err)
+	}
+
+	start := history.ShredStart{At: now(), ID: r.ID, Target: history.LiveTarget, KeyBlobs: []blob.Key{key}}
+
+	try, err := rig.Store.StartShred(ctx, start, historytest.ShredEntry(r), fence)
+	if err != nil {
+		t.Fatalf("start a try: %v", err)
+	}
+
+	failure := history.ShredFailure{
+		At: now(), NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: history.ShredUnreachable,
+		TryID: try.ID, Erased: 7, Started: true,
+	}
+	if err = rig.Store.NoteShredFailure(ctx, failure, historytest.ShredEntry(r), fence); err != nil {
+		t.Fatalf("note a failure: %v", err)
+	}
+
+	if _, err = rig.Store.StartShred(ctx, start, historytest.ShredEntry(r), fence); err != nil {
+		t.Fatalf("start a second try: %v", err)
+	}
+
+	r, err = rig.Store.GetRedaction(ctx, fence.Namespace, r.ID)
+	if err != nil {
+		t.Fatalf("read the redaction: %v", err)
+	}
+
+	return r
+}
+
+// checkRestoredTries proves that the restored record of the redaction has each
+// value of the source.
+func checkRestoredTries(t *testing.T, dest *ItemKeyBackupRig, want history.Redaction) {
+	t.Helper()
+
+	got, err := dest.Store.GetRedaction(t.Context(), want.Item.Unit.Namespace, want.ID)
+	if err != nil {
+		t.Fatalf("read the restored redaction: %v", err)
+	}
+
+	if !slices.Equal(got.KeyBlobs, want.KeyBlobs) || !slices.Equal(got.Targets, want.Targets) {
+		t.Errorf("restored redaction = %+v, want %+v", got, want)
+	}
+
+	live := want.Targets[0]
+	if live.TryID == "" || live.Erased == 0 || live.Failures == 0 || live.Reason == "" || live.NextTryAt.IsZero() {
+		t.Errorf("source target = %+v, want a value in each column of a try", live)
+	}
 }
 
 // checkRestoredItemKeys proves that the content of the live item opens in the

@@ -14,7 +14,7 @@ func sqliteLocalUserBackupTables() []sqliteBackupTable {
 		},
 		{
 			table:   "principal_session_generations",
-			columns: []string{backupColPrincipalID, backupColGeneration},
+			columns: []string{backupColPrincipalID, "generation"},
 		},
 		{
 			table: "passkeys",

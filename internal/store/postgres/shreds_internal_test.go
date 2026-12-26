@@ -1,15 +1,14 @@
 package postgres
 
 import (
-	"errors"
+	"os"
+	"regexp"
+	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
-	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
-	"opendustpan.org/opendustpan/pkg/history"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Layer: the checks of the schema. Each statement goes straight to the
@@ -27,8 +26,8 @@ func TestShredSchemaRefuses(t *testing.T) {
 	}
 }
 
-// TestShredWritesAreOneTransaction makes one statement of each try fail: the
-// audit entry, or the update of the target, which then changes no row.
+// TestShredWritesAreOneTransaction makes one statement of a try fail: the audit
+// entry, or the update of the target or of the record, which then changes no row.
 func TestShredWritesAreOneTransaction(t *testing.T) {
 	t.Parallel()
 
@@ -42,6 +41,10 @@ func TestShredWritesAreOneTransaction(t *testing.T) {
 			`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
 			`CREATE TRIGGER spoil BEFORE UPDATE ON redaction_targets FOR EACH ROW EXECUTE FUNCTION spoil()`,
 		},
+		"the update of the record changes no row": {
+			`CREATE FUNCTION spoil() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
+			`CREATE TRIGGER spoil BEFORE UPDATE ON redactions FOR EACH ROW EXECUTE FUNCTION spoil()`,
+		},
 	}
 
 	for name, statements := range triggers {
@@ -50,7 +53,12 @@ func TestShredWritesAreOneTransaction(t *testing.T) {
 
 			s := openForSavedViews(t)
 
-			historytest.RunShredsUndone(t, s, func(t *testing.T) {
+			run := historytest.RunShredsUndone
+			if strings.Contains(name, "record") {
+				run = historytest.RunShredStartUndone
+			}
+
+			run(t, s, func(t *testing.T) {
 				t.Helper()
 
 				for _, statement := range statements {
@@ -63,38 +71,68 @@ func TestShredWritesAreOneTransaction(t *testing.T) {
 	}
 }
 
-// TestShredTargetIsLocked checks that a try holds the row of its target from the
-// read to the end of the transaction. A requeue does not lock the record, so
-// only this lock keeps a requeue from a write between the two.
-func TestShredTargetIsLocked(t *testing.T) {
+// TestDueShredsPlan seeds 20,000 redactions, of which 100 are pending, runs
+// ANALYZE and checks that the read of the due targets uses its index and does not
+// read the targets that are done.
+func TestDueShredsPlan(t *testing.T) {
 	t.Parallel()
 
 	s := openForSavedViews(t)
-	r := historytest.SeedShred(t, s)
+	historytest.SeedShred(t, s)
 
-	ns, err := s.GetNamespace(t.Context(), r.Item.Unit.Namespace)
-	if err != nil {
-		t.Fatalf("get namespace: %v", err)
+	for _, statement := range []string{
+		`INSERT INTO redactions (id, namespace_id, tool, unit_id, kind, item_id, cause, reason, actor_subject,
+	actor_token_id, actor_job_id, item_key_id, audit_hash, blob_keys, key_blobs, redacted_at_ms)
+SELECT 'rdx-plan-' || n, namespace_id, tool, unit_id, kind, 'plan-' || n, cause, reason, actor_subject,
+	actor_token_id, actor_job_id, item_key_id, audit_hash, blob_keys, key_blobs, redacted_at_ms
+FROM redactions, generate_series(1, 20000) AS n`,
+		`INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, done_at_ms, next_try_at_ms)
+SELECT 'rdx-plan-' || n, 0, 'live', '@live', CASE WHEN n <= 100 THEN 'pending' ELSE 'done' END,
+	CASE WHEN n <= 100 THEN 0 ELSE 1 END, CASE WHEN n <= 100 THEN n ELSE 0 END
+FROM generate_series(1, 20000) AS n`,
+		`ANALYZE redactions, redaction_targets, namespaces`,
+	} {
+		if _, err := s.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
 	}
 
-	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	plan := explainDueShreds(t, s)
 
-	err = s.inFencedTx(t.Context(), fence, func(q *db.Queries) error {
-		_, _, readErr := shredTx{q: q}.ShredTarget(t.Context(), ns.Name, r.ID, history.LiveTarget)
-		if readErr != nil {
-			return readErr
+	for _, bad := range []string{"Seq Scan on redaction_targets", "Seq Scan on redactions"} {
+		if strings.Contains(plan, bad) || !strings.Contains(plan, "redaction_targets_due") {
+			t.Errorf("plan holds %q or not the index redaction_targets_due:\n%s", bad, plan)
 		}
-
-		_, lockErr := s.pool.Exec(t.Context(), `SELECT 1 FROM redaction_targets FOR UPDATE NOWAIT`)
-
-		var pgErr *pgconn.PgError
-		if !errors.As(lockErr, &pgErr) || pgErr.Code != sqlstateLockNotAvailable {
-			t.Errorf("lock of the target during a try = %v, want lock_not_available", lockErr)
-		}
-
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("try: %v", err)
 	}
+}
+
+// explainDueShreds returns the plan of ListDueRedactions.
+func explainDueShreds(t *testing.T, s *Store) string {
+	t.Helper()
+
+	data, err := os.ReadFile("queries.sql")
+	if err != nil {
+		t.Fatalf("read queries.sql: %v", err)
+	}
+
+	_, rest, found := strings.Cut(string(data), "-- name: ListDueRedactions :many\n")
+	if !found {
+		t.Fatal("query ListDueRedactions not found")
+	}
+
+	body, _, _ := strings.Cut(rest, ";")
+	body = regexp.MustCompile(`(?m)^--.*$`).ReplaceAllString(body, "")
+	names := strings.NewReplacer("sqlc.arg(ref)", "$1", "sqlc.arg(now_ms)", "$2", "sqlc.arg(max_rows)", "$3")
+
+	rows, err := s.pool.Query(t.Context(), "EXPLAIN "+names.Replace(body), "@live", 1000, 10)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the plan: %v", err)
+	}
+
+	return strings.Join(lines, "\n")
 }

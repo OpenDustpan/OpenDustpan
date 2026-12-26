@@ -408,6 +408,7 @@ pkg/history: ShredStart is not reachable
 pkg/history: ShredState is not reachable
 pkg/history: ShredTarget is not reachable
 pkg/history: ShredTry is not reachable
+pkg/history: ShredTryID is not reachable
 pkg/history: Tombstone is not reachable
 pkg/history: TombstoneFailure is not reachable
 pkg/history: TombstoneID is not reachable

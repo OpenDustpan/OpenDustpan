@@ -38,7 +38,7 @@ func (s *Store) AppendRedaction(
 		return history.Redaction{}, err
 	}
 
-	r.Targets = jobstore.PendingTargets(targets)
+	r.Targets = jobstore.PendingTargets(targets, r.At)
 
 	var stored history.Redaction
 
@@ -88,6 +88,7 @@ func insertRedactionTx(
 			Ordinal:     int64(i),
 			Kind:        jobstore.TargetKind(r.Targets[i].Target),
 			Ref:         r.Targets[i].Target,
+			NextTryAtMs: codec.Millis(r.Targets[i].NextTryAt),
 		})
 		if targetErr != nil {
 			return history.Redaction{}, fmt.Errorf("insert shred target: %w", targetErr)
@@ -276,7 +277,7 @@ func (s *Store) StartShred(
 
 	var out history.ShredTry
 
-	err = s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	err = s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
 		var startErr error
 
 		out, startErr = jobstore.StartShred(ctx, shredTx{q: q}, start, e, fence.Namespace)
@@ -303,7 +304,7 @@ func (s *Store) FinishShred(
 		return err
 	}
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
 		return jobstore.FinishShred(ctx, shredTx{q: q}, f, e, fence.Namespace)
 	})
 }
@@ -321,7 +322,7 @@ func (s *Store) NoteShredFailure(
 		return err
 	}
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
 		return jobstore.NoteShredFailure(ctx, shredTx{q: q}, f, e, fence.Namespace)
 	})
 }
@@ -347,7 +348,9 @@ func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespa
 	})
 }
 
-// shredTx implements jobstore.ShredTx on one write transaction.
+// shredTx implements jobstore.ShredTx on one write transaction. The transaction
+// holds the namespace row for update, because each write of a try appends an
+// audit entry. So two tries in one namespace run one after the other.
 type shredTx struct {
 	q *db.Queries
 }
@@ -390,7 +393,7 @@ func (t shredTx) UpdateShredTarget(
 	n, err := t.q.UpdateRedactionTarget(ctx, db.UpdateRedactionTargetParams{
 		State: row.State, DoneAtMs: row.DoneAtMs, Attempts: row.Attempts, LastTryAtMs: row.LastTryAtMs,
 		NextTryAtMs: row.NextTryAtMs, Reason: row.Reason, Failures: row.Failures, ErasedCount: row.ErasedCount,
-		Generation: row.Generation, RedactionID: string(id), Ref: row.Ref,
+		TryID: row.TryID, RedactionID: string(id), Ref: row.Ref,
 	})
 	if err != nil {
 		return fmt.Errorf("update shred target: %w", err)

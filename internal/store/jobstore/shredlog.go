@@ -16,9 +16,8 @@ import (
 // operation use. The transaction checked the fence.
 type ShredTx interface {
 	// ShredTarget returns the row of the target called target of the record id,
-	// and the column of the key blobs of the record. It holds the record and the
-	// row until the transaction ends, so two tries change them one after the
-	// other. It returns
+	// and the column of the key blobs of the record. No other try and no
+	// requeue in the namespace changes them until the transaction ends. It returns
 	// history.ErrRedactionNotFound when the namespace ns has no such record, and
 	// history.ErrTargetNotFound when the record has no such target.
 	ShredTarget(
@@ -123,7 +122,7 @@ func addKeyBlobs(ctx context.Context, tx ShredTx, s history.ShredStart, stored s
 // checked f and e.
 func FinishShred(ctx context.Context, tx ShredTx, f history.ShredFinish, e audit.Entry, ns namespace.Name) error {
 	return changeShred(ctx, tx, shredRef{id: f.ID, target: f.Target, ns: ns}, e,
-		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Finish(f.Generation, f.At) })
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Finish(f.TryID, f.At) })
 }
 
 // NoteShredFailure is the transaction of history.ShredLog.NoteShredFailure.

@@ -7555,22 +7555,19 @@ WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = s
   AND r.kind = sqlc.arg(kind) AND r.item_id = sqlc.arg(item_id);
 
 -- name: GetRedactionTarget :one
--- The lock makes two tries change the row one after the other.
--- The caller checks the fence in the same transaction.
+-- The caller checks the fence and holds the namespace row for update in the same
+-- transaction.
 SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.next_try_at_ms, t.reason,
-       t.failures, t.erased_count, t.generation
+       t.failures, t.erased_count, t.try_id
 FROM redaction_targets AS t
-WHERE t.redaction_id = sqlc.arg(redaction_id) AND t.ref = sqlc.arg(ref)
-FOR UPDATE OF t;
+WHERE t.redaction_id = sqlc.arg(redaction_id) AND t.ref = sqlc.arg(ref);
 
 -- name: GetRedactionKeyBlobs :one
--- The lock makes two tries on two targets of one record change its keys one after
--- the other.
+-- The caller holds the namespace row for update in the same transaction.
 SELECT r.key_blobs
 FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
-WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace)
-FOR NO KEY UPDATE OF r;
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
 
 -- name: InsertRedaction :execrows
 -- The caller checks the fence in the same transaction. A record of the same
@@ -7589,8 +7586,10 @@ ON CONFLICT DO NOTHING;
 
 -- name: InsertRedactionTarget :exec
 -- The caller checks the fence in the same transaction.
-INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state)
-VALUES (sqlc.arg(redaction_id), sqlc.arg(ordinal), sqlc.arg(kind), sqlc.arg(ref), 'pending');
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, next_try_at_ms)
+VALUES (
+    sqlc.arg(redaction_id), sqlc.arg(ordinal), sqlc.arg(kind), sqlc.arg(ref), 'pending', sqlc.arg(next_try_at_ms)
+);
 
 -- name: ListDueRedactions :many
 SELECT r.id, n.name AS namespace
@@ -7603,7 +7602,7 @@ LIMIT sqlc.arg(max_rows)::bigint;
 
 -- name: ListRedactionTargets :many
 SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.next_try_at_ms, t.reason,
-       t.failures, t.erased_count, t.generation
+       t.failures, t.erased_count, t.try_id
 FROM redaction_targets AS t
 WHERE t.redaction_id = sqlc.arg(redaction_id)
 ORDER BY t.ordinal;
@@ -7632,12 +7631,13 @@ LIMIT sqlc.arg(max_rows)::bigint;
 -- name: RequeueRedactionTarget :execrows
 -- A restore calls it with the names of the live target and the source target
 -- only. It keeps the count of tries and the time of the last one. It changes a
--- pending target too: the blobs that an earlier try erased can be back. It
+-- pending target too: the blobs that an earlier try erased can be back. It has
+-- the rule of history.ShredTarget.Requeue in one statement for all records. It
 -- changes only the records of the namespace; the caller checks the fence in the
 -- same transaction.
 UPDATE redaction_targets
 SET state = 'pending', done_at_ms = 0, next_try_at_ms = 0, reason = '', failures = 0, erased_count = 0,
-    generation = generation + 1
+    try_id = ''
 WHERE redaction_targets.ref = sqlc.arg(ref)
   AND redaction_targets.redaction_id IN (
       SELECT r.id
@@ -7659,7 +7659,7 @@ UPDATE redaction_targets
 SET state = sqlc.arg(state), done_at_ms = sqlc.arg(done_at_ms), attempts = sqlc.arg(attempts),
     last_try_at_ms = sqlc.arg(last_try_at_ms), next_try_at_ms = sqlc.arg(next_try_at_ms),
     reason = sqlc.arg(reason), failures = sqlc.arg(failures), erased_count = sqlc.arg(erased_count),
-    generation = sqlc.arg(generation)
+    try_id = sqlc.arg(try_id)
 WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref);
 
 -- name: SetTransactionTimeout :exec

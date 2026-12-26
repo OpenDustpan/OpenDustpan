@@ -517,13 +517,12 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 
 // The columns of the tables of the second factors.
 const (
-	backupColTOTPID     = "totp_id"
-	backupColPersonID   = "person_id"
-	backupColTOTPCount  = "count"
-	backupColFailures   = "failures"
-	backupColGeneration = "generation"
-	backupColSourceIP   = "source_ip"
-	backupColUserAgent  = "user_agent"
+	backupColTOTPID    = "totp_id"
+	backupColPersonID  = "person_id"
+	backupColTOTPCount = "count"
+	backupColFailures  = "failures"
+	backupColSourceIP  = "source_ip"
+	backupColUserAgent = "user_agent"
 )
 
 // sqliteTOTPFactorColumns lists every column of mfa_totp_factors, the one
@@ -961,7 +960,7 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"end_reason",
 				"source_ip",
 				"user_agent",
-				backupColGeneration,
+				"generation",
 			},
 		},
 		{

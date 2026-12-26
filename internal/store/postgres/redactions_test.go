@@ -125,7 +125,7 @@ func TestRedactionRefusesHostileInput(t *testing.T) {
 	}
 
 	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
-	if err != nil || len(got.Targets) != 2 || got.Targets[0] != history.PendingShredTarget(history.LiveTarget) {
+	if err != nil || len(got.Targets) != 2 || got.Targets[0] != history.PendingShredTarget(history.LiveTarget, at) {
 		t.Fatalf("the record after a try under another namespace = %+v, %v, want no change", got, err)
 	}
 }
@@ -143,10 +143,10 @@ func foreignShreds(
 	start := history.ShredStart{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: nil}
 	_, startErr := s.StartShred(t.Context(), start, e, other)
 
-	finish := history.ShredFinish{At: at, ID: r.ID, Target: history.LiveTarget, Generation: 1}
+	finish := history.ShredFinish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"}
 	failure := history.ShredFailure{
 		At: at, NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: history.ShredUnreachable,
-		Generation: 0, Erased: 0, Started: false,
+		TryID: "", Erased: 0, Started: false,
 	}
 
 	return map[string]error{

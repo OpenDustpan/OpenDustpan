@@ -157,7 +157,7 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 
 	for _, tt := range tests {
 		var row RedactionTargetRow
-		row.Ref, row.State, row.Generation = "backup-1", tt.state, 1
+		row.Ref, row.State = "backup-1", tt.state
 
 		_, err := FromRedactionTargetRow(row)
 		if tt.ok && err != nil {
@@ -176,14 +176,13 @@ func TestFromRedactionTargetRowRefusesHostileRows(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]func(row *RedactionTargetRow){
-		"an unknown reason":   func(row *RedactionTargetRow) { row.Reason = "AccessDenied" },
-		"negative failures":   func(row *RedactionTargetRow) { row.Failures = -1 },
-		"a negative count":    func(row *RedactionTargetRow) { row.ErasedCount = -1 },
-		"negative tries":      func(row *RedactionTargetRow) { row.Attempts = -1 },
-		"the generation zero": func(row *RedactionTargetRow) { row.Generation = 0 },
+		"an unknown reason": func(row *RedactionTargetRow) { row.Reason = "AccessDenied" },
+		"negative failures": func(row *RedactionTargetRow) { row.Failures = -1 },
+		"a negative count":  func(row *RedactionTargetRow) { row.ErasedCount = -1 },
+		"negative tries":    func(row *RedactionTargetRow) { row.Attempts = -1 },
 	}
 
-	good := ToRedactionTargetRow(0, history.PendingShredTarget(history.LiveTarget))
+	good := ToRedactionTargetRow(0, history.PendingShredTarget(history.LiveTarget, time.Now()))
 	if _, err := FromRedactionTargetRow(good); err != nil {
 		t.Fatalf("a good row: error = %v, want nil", err)
 	}

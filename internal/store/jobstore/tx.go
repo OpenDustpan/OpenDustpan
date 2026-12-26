@@ -908,7 +908,7 @@ func RedactIn(
 	}
 
 	r.AuditHash = written.Hash
-	r.Targets = PendingTargets(in.Targets)
+	r.Targets = PendingTargets(in.Targets, r.At)
 
 	if insertErr := tx.InsertRedaction(ctx, r); insertErr != nil {
 		return history.Redaction{}, insertErr

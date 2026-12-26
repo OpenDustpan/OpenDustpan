@@ -17,7 +17,6 @@ const (
 	portColNamespace     = "namespace"
 	portColNamespaceID   = "namespace_id"
 	portColReason        = "reason"
-	portColGeneration    = "generation"
 	portTableNamespaces  = "namespaces"
 	portTableManualLocks = "manual_locks"
 	portTableStacks      = "stacks"
@@ -763,7 +762,7 @@ func portableSpec() []PortableTable {
 				{Name: "end_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
-				{Name: portColGeneration, Kind: KindInteger},
+				{Name: "generation", Kind: KindInteger},
 			},
 		},
 		{
@@ -1008,7 +1007,7 @@ func portableRedactionTables() []PortableTable {
 				{Name: portColReason, Kind: KindText},
 				{Name: "failures", Kind: KindInteger},
 				{Name: "erased_count", Kind: KindInteger},
-				{Name: portColGeneration, Kind: KindInteger},
+				{Name: "try_id", Kind: KindText},
 			},
 		},
 	}

@@ -27,10 +27,15 @@ func shredCases() []redactionCase {
 		{name: "two waits at the same time write one entry", test: testWaitsAtOnce},
 		{name: "a try with bad values is refused", test: testShredInvalid},
 		{name: "an entry that is not valid changes nothing", test: testShredBadEntry},
-		{name: "an old generation is ErrShredRequeued", test: testOldGeneration},
+		{name: "a start gives each try a number and an ID", test: testStartResult},
+		{name: "the result of a try from before a requeue is refused", test: testRequeuedTry},
+		{name: "the result of a try from before another try is refused", test: testOlderTry},
+		{name: "a try stores one result", test: testOneResult},
+		{name: "tries on many records at the same time store each entry", test: testManyRecords},
 		{name: "a requeue before the start gives the new values", test: testRequeueBeforeStart},
 		{name: "a requeue clears a pending target", test: testRequeuePending},
 		{name: "due shreds come in the order of the next try", test: testDueOrder},
+		{name: "a retry gets its turn before many new redactions", test: testRetryBeforeNew},
 	}
 }
 
@@ -45,7 +50,7 @@ func ShredEntry(r history.Redaction) audit.Entry {
 // newFailure returns a failure of a try that did not start.
 func newFailure(r history.Redaction, target string, at time.Time, reason history.ShredReason) history.ShredFailure {
 	f := history.ShredFailure{
-		At: at, NextTry: time.Time{}, ID: r.ID, Target: target, Reason: reason, Generation: 0, Erased: 0,
+		At: at, NextTry: time.Time{}, ID: r.ID, Target: target, Reason: reason, TryID: "", Erased: 0,
 		Started: false,
 	}
 
@@ -56,13 +61,22 @@ func newFailure(r history.Redaction, target string, at time.Time, reason history
 	return f
 }
 
+// startedFailure returns a failure of try on the live target of r.
+func startedFailure(r history.Redaction, try history.ShredTry, reason history.ShredReason) history.ShredFailure {
+	f := newFailure(r, history.LiveTarget, suiteTime(), reason)
+	f.Started = true
+	f.TryID = try.ID
+
+	return f
+}
+
 // newStart returns the start of a try on the live target of r.
 func newStart(r history.Redaction, at time.Time, keys ...blob.Key) history.ShredStart {
 	return history.ShredStart{At: at, ID: r.ID, Target: history.LiveTarget, KeyBlobs: keys}
 }
 
-// shredWrites calls each write of a try on target of r with the first
-// generation, and returns the error of each one by its name.
+// shredWrites calls each write of a try on target of r with an
+// unknown try, and returns the error of each one by its name.
 func shredWrites(
 	t *testing.T, s RedactionPorts, r history.Redaction, target string, fence namespace.Fence,
 ) map[string]error {
@@ -72,7 +86,7 @@ func shredWrites(
 	start.Target = target
 	_, startErr := s.StartShred(t.Context(), start, ShredEntry(r), fence)
 
-	finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: target, Generation: 1}
+	finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: target, TryID: "sht-1"}
 	failure := newFailure(r, target, suiteTime(), history.ShredUnreachable)
 
 	return map[string]error{
@@ -94,11 +108,19 @@ func shredsOf(s RedactionPorts, r history.Redaction, fence namespace.Fence) shre
 	return shreds{s: s, r: r, fence: fence}
 }
 
-// finish marks target done, with the first generation.
+// finish starts a try on target and marks it done.
 func (h shreds) finish(t *testing.T, target string, at time.Time) {
 	t.Helper()
 
-	f := history.ShredFinish{At: at, ID: h.r.ID, Target: target, Generation: 1}
+	start := newStart(h.r, at)
+	start.Target = target
+
+	try, err := h.s.StartShred(t.Context(), start, ShredEntry(h.r), h.fence)
+	if err != nil {
+		t.Fatalf("start %s of %s: %v", target, h.r.ID, err)
+	}
+
+	f := history.ShredFinish{At: at, ID: h.r.ID, Target: target, TryID: try.ID}
 	if err := h.s.FinishShred(t.Context(), f, ShredEntry(h.r), h.fence); err != nil {
 		t.Fatalf("finish %s of %s: %v", target, h.r.ID, err)
 	}
@@ -186,10 +208,7 @@ func testStartShred(t *testing.T, s RedactionStore) {
 	r, fence := oneRedaction(t, s)
 	at := suiteTime().Add(time.Hour)
 
-	first := history.ShredTry{Number: 1, Generation: 1, Erased: 0}
-	if try := shredsOf(s, r, fence).start(t, at); try != first {
-		t.Errorf("first try = %+v, want %+v", try, first)
-	}
+	shredsOf(s, r, fence).start(t, at)
 
 	got := liveOf(t, s, r)
 	if got.State != history.ShredPending || got.Attempts != 1 || !got.LastTryAt.Equal(at) ||
@@ -205,9 +224,19 @@ func testStartShred(t *testing.T, s RedactionStore) {
 	if due := dueShreds(t, s, history.LiveTarget, at); len(due) != 0 {
 		t.Errorf("due during a try = %v, want none", due)
 	}
+}
 
-	if try := shredsOf(s, r, fence).start(t, at); try.Number != 2 {
-		t.Errorf("number of the second try = %d, want 2", try.Number)
+func testStartResult(t *testing.T, s RedactionStore) {
+	t.Helper()
+	r, fence := oneRedaction(t, s)
+
+	first := shredsOf(s, r, fence).start(t, suiteTime())
+	if first.Number != 1 || first.ID == "" || first.Erased != 0 {
+		t.Errorf("first try = %+v, want the number 1, an ID and no erased blob", first)
+	}
+
+	if try := shredsOf(s, r, fence).start(t, suiteTime()); try.Number != 2 || try.ID == first.ID {
+		t.Errorf("second try = %+v, want the number 2 and a new ID", try)
 	}
 }
 
@@ -271,7 +300,7 @@ func testStartDone(t *testing.T, s RedactionStore) {
 	}
 
 	after := redactionOf(t, s, r)
-	if after.Targets[0] != before.Targets[0] || len(after.KeyBlobs) != 0 || len(auditEntries(t, s)) != 1 {
+	if after.Targets[0] != before.Targets[0] || len(after.KeyBlobs) != 0 || len(auditEntries(t, s)) != 2 {
 		t.Errorf("record after a refused start = %+v, want no change and no entry", after)
 	}
 }
@@ -284,7 +313,7 @@ func testFailureReasons(t *testing.T, s RedactionStore) {
 		try := shredsOf(s, r, fence).start(t, suiteTime())
 		f := newFailure(r, history.LiveTarget, suiteTime(), reason)
 		f.Started = true
-		f.Generation = try.Generation
+		f.TryID = try.ID
 		f.Erased = i
 		shredsOf(s, r, fence).fail(t, f)
 
@@ -308,7 +337,7 @@ func testFailureDone(t *testing.T, s RedactionStore) {
 
 	shredsOf(s, r, fence).fail(t, newFailure(r, history.LiveTarget, suiteTime(), history.ShredUnreachable))
 
-	if after := liveOf(t, s, r); after != before || len(auditEntries(t, s)) != 1 {
+	if after := liveOf(t, s, r); after != before || len(auditEntries(t, s)) != 2 {
 		t.Errorf("done target after a failure = %+v, want %+v and no entry", after, before)
 	}
 }
@@ -321,7 +350,7 @@ func testErasedNeverFalls(t *testing.T, s RedactionStore) {
 		try := shredsOf(s, r, fence).start(t, suiteTime())
 		f := newFailure(r, history.LiveTarget, suiteTime(), history.ShredTimeLimit)
 		f.Started = true
-		f.Generation = try.Generation
+		f.TryID = try.ID
 		f.Erased = erased
 		shredsOf(s, r, fence).fail(t, f)
 	}
@@ -388,7 +417,7 @@ func testShredInvalid(t *testing.T, s RedactionStore) {
 	started := func(edit func(f *history.ShredFailure)) history.ShredFailure {
 		f := newFailure(r, history.LiveTarget, suiteTime(), history.ShredUnreachable)
 		f.Started = true
-		f.Generation = 1
+		f.TryID = "sht-1"
 		edit(&f)
 
 		return f
@@ -410,13 +439,18 @@ func testShredInvalid(t *testing.T, s RedactionStore) {
 			f.NextTry = suiteTime()
 		}),
 		"a count with no start": started(func(f *history.ShredFailure) {
-			f.Started, f.Generation, f.Erased = false, 0, 1
+			f.Started, f.TryID, f.Erased = false, "", 1
 		}),
-		"a generation with no start": started(func(f *history.ShredFailure) { f.Started = false }),
+		"an ID with no start": started(func(f *history.ShredFailure) { f.Started = false }),
+		"a start with no ID":  started(func(f *history.ShredFailure) { f.TryID = "" }),
+		"an upload window over the longest pause": started(func(f *history.ShredFailure) {
+			f.Reason = history.ShredUploadWindow
+			f.NextTry = suiteTime().Add(history.ShredMaxPause + time.Second)
+		}),
 	}
 
-	for name, f := range failures {
-		err := s.NoteShredFailure(t.Context(), f, ShredEntry(r), fence)
+	for name := range failures {
+		err := s.NoteShredFailure(t.Context(), failures[name], ShredEntry(r), fence)
 		if !errors.Is(err, history.ErrInvalidRedaction) {
 			t.Errorf("failure with %s err = %v, want ErrInvalidRedaction", name, err)
 		}
@@ -428,18 +462,23 @@ func testShredInvalid(t *testing.T, s RedactionStore) {
 		"an empty key after a right": newStart(r, suiteTime(), "keys/one", ""),
 	}
 
-	for name, start := range starts {
-		_, err := s.StartShred(t.Context(), start, ShredEntry(r), fence)
+	for name := range starts {
+		_, err := s.StartShred(t.Context(), starts[name], ShredEntry(r), fence)
 		if !errors.Is(err, history.ErrInvalidRedaction) {
 			t.Errorf("start with %s err = %v, want ErrInvalidRedaction", name, err)
 		}
 	}
 
-	noTime := history.ShredFinish{At: time.Time{}, ID: r.ID, Target: history.LiveTarget, Generation: 1}
+	finishes := map[string]history.ShredFinish{
+		"no time": {At: time.Time{}, ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"},
+		"no try":  {At: suiteTime(), ID: r.ID, Target: history.LiveTarget, TryID: ""},
+	}
 
-	err := s.FinishShred(t.Context(), noTime, ShredEntry(r), fence)
-	if !errors.Is(err, history.ErrInvalidRedaction) {
-		t.Errorf("finish with no time err = %v, want ErrInvalidRedaction", err)
+	for name := range finishes {
+		err := s.FinishShred(t.Context(), finishes[name], ShredEntry(r), fence)
+		if !errors.Is(err, history.ErrInvalidRedaction) {
+			t.Errorf("finish with %s err = %v, want ErrInvalidRedaction", name, err)
+		}
 	}
 
 	checkUntouched(t, s, r)
@@ -461,7 +500,7 @@ func testShredBadEntry(t *testing.T, s RedactionStore) {
 	for name, entry := range entries {
 		e := *entry
 		_, startErr := s.StartShred(t.Context(), newStart(r, suiteTime(), "keys/one"), e, fence)
-		finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, Generation: 1}
+		finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, TryID: "sht-1"}
 		failure := newFailure(r, history.LiveTarget, suiteTime(), history.ShredUnreachable)
 
 		for write, err := range map[string]error{
@@ -498,7 +537,7 @@ func checkNoTry(t *testing.T, s RedactionPorts, r history.Redaction) {
 	t.Helper()
 
 	got := redactionOf(t, s, r)
-	if len(got.Targets) != 1 || got.Targets[0] != history.PendingShredTarget(history.LiveTarget) ||
+	if len(got.Targets) != 1 || got.Targets[0] != history.PendingShredTarget(history.LiveTarget, r.At) ||
 		len(got.KeyBlobs) != 0 {
 		t.Errorf("record after refused writes = %+v, want no change", got)
 	}
@@ -510,15 +549,56 @@ func checkNoTry(t *testing.T, s RedactionPorts, r history.Redaction) {
 func RunShredsUndone(t *testing.T, s RedactionPorts, spoil func(t *testing.T)) {
 	t.Helper()
 	r, fence := oneRedaction(t, s)
+	try := shredsOf(s, r, fence).start(t, suiteTime())
+	finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, TryID: try.ID}
+	failure := startedFailure(r, try, history.ShredUnreachable)
+
+	checkUndone(t, s, r, spoil, map[string]func() error{
+		"start":   startWithKey(t, s, r, fence),
+		"finish":  func() error { return s.FinishShred(t.Context(), finish, ShredEntry(r), fence) },
+		"failure": func() error { return s.NoteShredFailure(t.Context(), failure, ShredEntry(r), fence) },
+	})
+}
+
+// RunShredStartUndone is RunShredsUndone for a statement that only the start
+// has: the update of the record.
+func RunShredStartUndone(t *testing.T, s RedactionPorts, spoil func(t *testing.T)) {
+	t.Helper()
+	r, fence := oneRedaction(t, s)
+
+	checkUndone(t, s, r, spoil, map[string]func() error{"start": startWithKey(t, s, r, fence)})
+}
+
+// startWithKey returns a start on r that adds one key blob to the record.
+func startWithKey(t *testing.T, s RedactionPorts, r history.Redaction, fence namespace.Fence) func() error {
+	t.Helper()
+
+	return func() error {
+		_, err := s.StartShred(t.Context(), newStart(r, suiteTime(), "keys/one"), ShredEntry(r), fence)
+
+		return err
+	}
+}
+
+// checkUndone runs spoil and then each write, and checks that each one fails and
+// that r does not change.
+func checkUndone(
+	t *testing.T, s RedactionPorts, r history.Redaction, spoil func(t *testing.T), writes map[string]func() error,
+) {
+	t.Helper()
+
+	before := redactionOf(t, s, r)
 	spoil(t)
 
-	for name, err := range shredWrites(t, s, r, history.LiveTarget, fence) {
-		if err == nil {
-			t.Errorf("%s with a statement that fails = nil, want an error", name)
+	for name, write := range writes {
+		if err := write(); err == nil || errors.Is(err, history.ErrShredSuperseded) {
+			t.Errorf("%s with a statement that fails = %v, want the error of the statement", name, err)
 		}
 	}
 
-	checkNoTry(t, s, r)
+	if after := redactionOf(t, s, r); after.Targets[0] != before.Targets[0] || len(after.KeyBlobs) != 0 {
+		t.Errorf("record after failed writes = %+v, want %+v", after, before)
+	}
 }
 
 // SeedShred makes the namespace "acme" with one redaction, for a test that
@@ -539,42 +619,118 @@ func ShredSchemaViolations() map[string]string {
 		"a negative next try":  `UPDATE redaction_targets SET next_try_at_ms = -1`,
 		"negative failures":    `UPDATE redaction_targets SET failures = -1`,
 		"a negative count":     `UPDATE redaction_targets SET erased_count = -1`,
-		"the generation 0":     `UPDATE redaction_targets SET generation = 0`,
 	}
 }
 
-// testOldGeneration ends a try that started before a requeue. Its result says
+// checkSuperseded checks that no result of try is stored.
+func checkSuperseded(t *testing.T, h shreds, try history.ShredTry) {
+	t.Helper()
+
+	before := redactionOf(t, h.s, h.r).Targets[0]
+	finish := history.ShredFinish{At: suiteTime(), ID: h.r.ID, Target: history.LiveTarget, TryID: try.ID}
+
+	err := h.s.FinishShred(t.Context(), finish, ShredEntry(h.r), h.fence)
+	if !errors.Is(err, history.ErrShredSuperseded) {
+		t.Errorf("finish of an old try err = %v, want ErrShredSuperseded", err)
+	}
+
+	failure := startedFailure(h.r, try, history.ShredTimeLimit)
+	failure.Erased = 5
+
+	err = h.s.NoteShredFailure(t.Context(), failure, ShredEntry(h.r), h.fence)
+	if !errors.Is(err, history.ErrShredSuperseded) {
+		t.Errorf("failure of an old try err = %v, want ErrShredSuperseded", err)
+	}
+
+	if after := redactionOf(t, h.s, h.r).Targets[0]; after != before {
+		t.Errorf("target after an old try = %+v, want %+v", after, before)
+	}
+}
+
+// testRequeuedTry ends a try that started before a requeue. Its result says
 // nothing about the blobs that the restore wrote back.
-func testOldGeneration(t *testing.T, s RedactionStore) {
+func testRequeuedTry(t *testing.T, s RedactionStore) {
 	t.Helper()
 	r, fence := oneRedaction(t, s)
 	try := shredsOf(s, r, fence).start(t, suiteTime())
 
-	if err := s.RequeueShreds(t.Context(), []string{history.LiveTarget}, fence); err != nil {
-		t.Fatalf("requeue: %v", err)
+	for range 2 {
+		if err := s.RequeueShreds(t.Context(), []string{history.LiveTarget}, fence); err != nil {
+			t.Fatalf("requeue: %v", err)
+		}
+
+		checkSuperseded(t, shredsOf(s, r, fence), try)
 	}
 
-	before := liveOf(t, s, r)
-
-	finish := history.ShredFinish{
-		At: suiteTime(), ID: r.ID, Target: history.LiveTarget, Generation: try.Generation,
+	if n := len(auditEntries(t, s)); n != 1 {
+		t.Errorf("audit entries = %d, want 1: the start", n)
 	}
-	if err := s.FinishShred(t.Context(), finish, ShredEntry(r), fence); !errors.Is(err, history.ErrShredRequeued) {
-		t.Errorf("finish of an old try err = %v, want ErrShredRequeued", err)
+}
+
+// testOlderTry ends a try after a later one found one more key blob. The first
+// try did not erase that blob, so it cannot end the target.
+func testOlderTry(t *testing.T, s RedactionStore) {
+	t.Helper()
+	r, fence := oneRedaction(t, s)
+	older := shredsOf(s, r, fence).start(t, suiteTime(), "keys/one")
+	later := shredsOf(s, r, fence).start(t, suiteTime(), "keys/two")
+
+	checkSuperseded(t, shredsOf(s, r, fence), older)
+
+	finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, TryID: later.ID}
+	if err := s.FinishShred(t.Context(), finish, ShredEntry(r), fence); err != nil {
+		t.Errorf("finish of the later try: %v", err)
+	}
+}
+
+// testOneResult sends a second result of a try that failed.
+func testOneResult(t *testing.T, s RedactionStore) {
+	t.Helper()
+	r, fence := oneRedaction(t, s)
+	h := shredsOf(s, r, fence)
+	try := h.start(t, suiteTime())
+	h.fail(t, startedFailure(r, try, history.ShredUnreachable))
+
+	checkSuperseded(t, h, try)
+}
+
+// testManyRecords tries many records of one namespace at the same time. Each
+// write appends an entry to the one audit chain of the namespace.
+func testManyRecords(t *testing.T, s RedactionStore) {
+	t.Helper()
+	fence := makeNamespace(t, s)
+
+	const records = 8
+
+	errs := make([]error, records)
+
+	var wg sync.WaitGroup
+
+	for i := range records {
+		item := stateItem("ws-one", "sv-"+string(rune('a'+i)))
+		r := mustAppend(t, s, newRedaction(item, suiteTime()), nil, fence)
+
+		wg.Go(func() {
+			try, err := s.StartShred(t.Context(), newStart(r, suiteTime()), ShredEntry(r), fence)
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+
+			finish := history.ShredFinish{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, TryID: try.ID}
+			errs[i] = s.FinishShred(t.Context(), finish, ShredEntry(r), fence)
+		})
 	}
 
-	failure := newFailure(r, history.LiveTarget, suiteTime(), history.ShredTimeLimit)
-	failure.Started = true
-	failure.Generation = try.Generation
-	failure.Erased = 5
+	wg.Wait()
 
-	err := s.NoteShredFailure(t.Context(), failure, ShredEntry(r), fence)
-	if !errors.Is(err, history.ErrShredRequeued) {
-		t.Errorf("failure of an old try err = %v, want ErrShredRequeued", err)
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("tries: %v", err)
 	}
 
-	if after := liveOf(t, s, r); after != before || len(auditEntries(t, s)) != 1 {
-		t.Errorf("target after an old try = %+v, want %+v and no entry", after, before)
+	if n := len(auditEntries(t, s)); n != 2*records {
+		t.Errorf("audit entries = %d, want %d", n, 2*records)
 	}
 }
 
@@ -586,11 +742,11 @@ func testRequeueBeforeStart(t *testing.T, s RedactionStore) {
 	try := shredsOf(s, r, fence).start(t, suiteTime())
 	failure := newFailure(r, history.LiveTarget, suiteTime(), history.ShredTimeLimit)
 	failure.Started = true
-	failure.Generation = try.Generation
+	failure.TryID = try.ID
 	failure.Erased = 5
 	shredsOf(s, r, fence).fail(t, failure)
 
-	if read := liveOf(t, s, r); read.Erased != 5 || read.Generation != 1 {
+	if read := liveOf(t, s, r); read.Erased != 5 {
 		t.Fatalf("target before the requeue = %+v, want 5 erased blobs", read)
 	}
 
@@ -598,9 +754,8 @@ func testRequeueBeforeStart(t *testing.T, s RedactionStore) {
 		t.Fatalf("requeue: %v", err)
 	}
 
-	want := history.ShredTry{Number: 2, Generation: 2, Erased: 0}
-	if got := shredsOf(s, r, fence).start(t, suiteTime()); got != want {
-		t.Errorf("try after a requeue = %+v, want %+v", got, want)
+	if got := shredsOf(s, r, fence).start(t, suiteTime()); got.Number != 2 || got.Erased != 0 || got.ID == try.ID {
+		t.Errorf("try after a requeue = %+v, want the number 2, a new ID and no erased blob", got)
 	}
 }
 
@@ -614,13 +769,35 @@ func testRequeuePending(t *testing.T, s RedactionStore) {
 		t.Fatalf("requeue: %v", err)
 	}
 
-	want := history.PendingShredTarget(history.LiveTarget)
+	want := history.PendingShredTarget(history.LiveTarget, time.Time{})
 	want.Attempts = 1
 	want.LastTryAt = at
-	want.Generation = 2
 
 	if got := liveOf(t, s, r); got != want {
 		t.Errorf("pending target after a requeue = %+v, want %+v", got, want)
+	}
+}
+
+// testRetryBeforeNew makes more new redactions than one read returns while one
+// target waits for its next try. The retry was due first, so it comes first.
+func testRetryBeforeNew(t *testing.T, s RedactionStore) {
+	t.Helper()
+	waiting, fence := oneRedaction(t, s)
+	shredsOf(s, waiting, fence).fail(t, newFailure(waiting, history.LiveTarget, suiteTime(), history.ShredUnreachable))
+
+	const (
+		limit = 3
+		added = 3 * limit
+	)
+
+	later := suiteTime().Add(history.ShredFirstPause + time.Minute)
+	for i := range added {
+		mustAppend(t, s, newRedaction(stateItem("ws-one", "new-"+string(rune('a'+i))), later), nil, fence)
+	}
+
+	due, err := s.DueShreds(t.Context(), history.LiveTarget, later, limit)
+	if err != nil || len(due) != limit || due[0].ID != waiting.ID {
+		t.Errorf("due = %v, %v, want %d with the waiting retry %s first", due, err, limit, waiting.ID)
 	}
 }
 

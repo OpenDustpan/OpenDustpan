@@ -83,8 +83,9 @@ const (
 type ShredTarget struct {
 	DoneAt    time.Time
 	LastTryAt time.Time
-	// NextTryAt is the earliest time of the next try. It is zero for a target
-	// that no try started, and for one that is done.
+	// NextTryAt is the earliest time of the next try. The first one is the time
+	// of the redaction, so new targets do not go before the ones that wait. It
+	// is zero for a target that is requeued or done.
 	NextTryAt time.Time
 	Target    string
 	State     ShredState
@@ -100,8 +101,8 @@ type ShredTarget struct {
 	// Erased is the number of content keys, in the order of the record, that
 	// are gone with no gap from the first one. The next try starts after them.
 	Erased int
-	// Generation counts the requeues of the target, from 1.
-	Generation int64
+	// TryID names the try that can end the target. It is empty when no try runs.
+	TryID ShredTryID
 }
 
 // Redaction is the record of one redaction. It keeps who redacted which

@@ -20,7 +20,7 @@ func sqliteRedactionBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"redaction_id", "ordinal", backupColKind, "ref", backupColState, "done_at_ms", "attempts",
 				"last_try_at_ms", "next_try_at_ms", backupColReason, backupColFailures, "erased_count",
-				backupColGeneration,
+				"try_id",
 			},
 		},
 	}

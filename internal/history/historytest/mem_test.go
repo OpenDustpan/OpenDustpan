@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -303,11 +304,11 @@ func (m *mem) DueShreds(
 	slices.SortFunc(found, func(a, b due) int { return cmp.Or(a.next.Compare(b.next), cmp.Compare(a.ID, b.ID)) })
 
 	out := make([]history.DueShred, 0, len(found))
-	for i := range found[:min(limit, len(found))] {
+	for i := range found {
 		out = append(out, found[i].DueShred)
 	}
 
-	return out, nil
+	return out[:min(limit, len(out))], nil
 }
 
 // StartShred implements history.ShredLog.
@@ -320,7 +321,7 @@ func (m *mem) StartShred(
 
 	var try history.ShredTry
 
-	err := m.changeShred(shredWrite{at: s.At, id: s.ID, target: s.Target}, e, f,
+	err := m.changeShred(shredWrite{at: s.At, id: s.ID, target: s.Target, keys: s.KeyBlobs}, e, f,
 		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
 			next, started, err := t.Start(s.At)
 			try = started
@@ -330,19 +331,6 @@ func (m *mem) StartShred(
 	if err != nil {
 		return history.ShredTry{}, err
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	r := m.redactions[s.ID]
-
-	for _, key := range s.KeyBlobs {
-		if !slices.Contains(r.KeyBlobs, key) {
-			r.KeyBlobs = append(slices.Clone(r.KeyBlobs), key)
-		}
-	}
-
-	m.redactions[s.ID] = r
 
 	return try, nil
 }
@@ -355,8 +343,8 @@ func (m *mem) FinishShred(
 		return err
 	}
 
-	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target}, e, f,
-		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Finish(sf.Generation, sf.At) })
+	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target, keys: nil}, e, f,
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Finish(sf.TryID, sf.At) })
 }
 
 // NoteShredFailure implements history.ShredLog.
@@ -367,7 +355,7 @@ func (m *mem) NoteShredFailure(
 		return err
 	}
 
-	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target}, e, f,
+	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target, keys: nil}, e, f,
 		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Fail(sf) })
 }
 
@@ -428,7 +416,7 @@ func (m *mem) AppendTombstone(
 		return stored, history.ErrPurged
 	}
 
-	tb.Targets = newTargets(targets)
+	tb.Targets = newTargets(targets, tb.At)
 	m.tombstones[tb.ID] = tb
 
 	return tb, nil
@@ -720,7 +708,7 @@ func (m *mem) appendLocked(r history.Redaction, targets []string) (history.Redac
 		return stored, history.ErrRedacted
 	}
 
-	r.Targets = newTargets(targets)
+	r.Targets = newTargets(targets, r.At)
 	m.redactions[r.ID] = r
 
 	return r, nil
@@ -750,11 +738,11 @@ func (m *mem) target(id history.RedactionID, name string, f namespace.Fence) (hi
 
 // newTargets returns a pending shred target for LiveTarget, then one for
 // each name in targets.
-func newTargets(targets []string) []history.ShredTarget {
+func newTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
 
 	for _, name := range slices.Concat([]string{history.LiveTarget}, targets) {
-		out = append(out, history.PendingShredTarget(name))
+		out = append(out, history.PendingShredTarget(name, at))
 	}
 
 	return out
@@ -811,8 +799,10 @@ func pageTombstones(
 	return out[:min(limit, len(out))]
 }
 
-// shredWrite names the target of one write of a try, and its time.
+// shredWrite names the target of one write of a try, its time and the key blobs
+// that it adds to the record.
 type shredWrite struct {
+	keys   []blob.Key
 	at     time.Time
 	id     history.RedactionID
 	target string
@@ -845,6 +835,12 @@ func (m *mem) changeShred(
 	next, audited, err := change(r.Targets[i])
 	if err != nil {
 		return err
+	}
+
+	for _, key := range w.keys {
+		if !slices.Contains(r.KeyBlobs, key) {
+			r.KeyBlobs = append(slices.Clone(r.KeyBlobs), key)
+		}
 	}
 
 	r.Targets[i] = next

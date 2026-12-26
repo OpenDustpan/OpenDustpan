@@ -17,7 +17,7 @@ func pgCopyLocalUserTables() []pgCopyTable {
 		},
 		{
 			table:   "principal_session_generations",
-			columns: []string{pgColPrincipalID, pgColGeneration},
+			columns: []string{pgColPrincipalID, "generation"},
 			orderBy: []string{pgColPrincipalID},
 		},
 		{
@@ -51,14 +51,13 @@ func pgLocalUserResetColumns() []string {
 
 // The columns of the tables of the second factors.
 const (
-	pgColPersonID   = "person_id"
-	pgColTOTPID     = "totp_id"
-	pgColFailures   = "failures"
-	pgColGeneration = "generation"
-	pgColSourceIP   = "source_ip"
-	pgColUserAgent  = "user_agent"
-	pgColTOTPCount  = "count"
-	pgColMethod     = "method"
+	pgColPersonID  = "person_id"
+	pgColTOTPID    = "totp_id"
+	pgColFailures  = "failures"
+	pgColSourceIP  = "source_ip"
+	pgColUserAgent = "user_agent"
+	pgColTOTPCount = "count"
+	pgColMethod    = "method"
 )
 
 // pgMFAControlTables holds the columns of the table of TOTP attempts, which a

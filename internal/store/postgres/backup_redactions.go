@@ -20,7 +20,7 @@ func pgCopyRedactionTables() []pgCopyTable {
 			table: "redaction_targets",
 			columns: []string{
 				"redaction_id", "ordinal", pgColKind, "ref", pgColState, "done_at_ms", "attempts", "last_try_at_ms",
-				"next_try_at_ms", pgColReason, pgColFailures, "erased_count", pgColGeneration,
+				"next_try_at_ms", pgColReason, pgColFailures, "erased_count", "try_id",
 			},
 			orderBy: []string{"redaction_id", "ordinal"},
 		},
