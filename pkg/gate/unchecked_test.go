@@ -245,7 +245,7 @@ func TestGateWarningsChecksItsInput(t *testing.T) {
 
 	for condition, want := range map[string]error{
 		sets.String(): gate.ErrLimit,
-		"true // " + strings.Repeat("x", gate.MaxConditionBytes): gate.ErrInvalid,
+		"true // " + strings.Repeat("x", gate.MaxConditionBytes): gate.ErrLimit,
 	} {
 		_, err := newWarningService(
 			t,
