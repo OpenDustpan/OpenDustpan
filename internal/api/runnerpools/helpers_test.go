@@ -20,11 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -149,6 +152,7 @@ type runnerStores interface {
 
 // stores are the ports of one SQL store that the tests use.
 type stores struct {
+	records    idempotency.Store
 	namespaces namespace.Store
 	operations durable.Store
 	runners    runnerStores
@@ -172,6 +176,7 @@ func openSQLite(t *testing.T) stores {
 	})
 
 	return stores{
+		records:    s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 		namespaces: s, operations: s.DurableOperations(), runners: s.Runners(), audit: s,
 	}
 }
@@ -306,7 +311,15 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerpools.Config, *
 
 	claimer := &opsClaimer{ops: s.operations, released: atomic.Int64{}}
 
+	idem, idemErr := idempotent.New(
+		idempotent.Config{Store: s.records, Logger: loggerOf(opts), Now: opts.now, MaxBodyBytes: 1 << 20},
+	)
+	if idemErr != nil {
+		t.Fatal(idemErr)
+	}
+
 	cfg := runnerpools.Config{
+		Idempotency:    idem,
 		AddressGate:    nil,
 		Namespaces:     service,
 		Pools:          s.runners,
