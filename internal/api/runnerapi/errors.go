@@ -64,7 +64,7 @@ func (h *Handler) writeRefusal(ctx context.Context, w http.ResponseWriter, refus
 // holds.
 func (h *Handler) logFenced(ctx context.Context, err error) {
 	if errors.Is(err, namespace.ErrFenced) {
-		h.logger.LogAttrs(ctx, slog.LevelWarn, "write fenced",
+		h.logger.WarnContext(ctx, "write fenced",
 			withRequestID(ctx, slog.String("error", refusalText(err)))...)
 	}
 }
@@ -104,22 +104,26 @@ func (h *Handler) logRefused(ctx context.Context, refused refusedRequest) {
 		attrs = append(attrs, slog.String("reason", refused.reason))
 	}
 
-	level := refusedLevel(ctx, refused.err)
-
 	// Defense in depth: a caller without credentials causes a Debug line, and the
 	// wrap of its error can hold a session or proof detail. The line names no
 	// text of the error, and this check stays so that a new caller cannot add the
 	// text of err.
-	if hasText && level != slog.LevelDebug {
+	if refusedLevel(ctx, refused.err) == slog.LevelDebug {
+		h.logger.DebugContext(ctx, "runner request refused", attrs...)
+
+		return
+	}
+
+	if hasText {
 		attrs = append(attrs, slog.String("error", refusalText(refused.err)))
 	}
 
-	h.logger.LogAttrs(ctx, level, "runner request refused", attrs...)
+	h.logger.WarnContext(ctx, "runner request refused", attrs...)
 }
 
 // withRequestID returns attrs with the request ID of ctx, when the ID is safe
 // for a log line.
-func withRequestID(ctx context.Context, attrs ...slog.Attr) []slog.Attr {
+func withRequestID(ctx context.Context, attrs ...any) []any {
 	if id, ok := faultlog.RequestID(ctx); ok {
 		attrs = append(attrs, slog.String("request_id", id))
 	}
