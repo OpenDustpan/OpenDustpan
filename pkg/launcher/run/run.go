@@ -854,8 +854,8 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		// A step that starts after the limit would get SIGINT at once, and a
 		// tool that changes resources must not start only to be stopped. A lost
-		// claim, a cancel or a stop signal came first: runStep refuses the step
-		// for it, so that the phase has the reason that ended it.
+		// claim, a cancel or a stop signal goes before the limit as the reason:
+		// runStep refuses the step for it.
 		if r.phaseEnded() && r.endReason() == "" {
 			r.refuseUnstarted(ctx, step, phaseLimitReason(limit))
 

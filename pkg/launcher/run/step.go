@@ -1017,7 +1017,7 @@ func (r *phaseRun) execStarted(
 	// Defense in depth: refuseStep and refusePlan check the claim too, and the
 	// wait loop ends a step that runs; this check stays because the launcher
 	// gets the credentials of the step after them, and the claim can end there.
-	// It comes before the limit: a cancel that came first is the reason.
+	// It comes before the limit: with both, the cancel is the reason.
 	if reason := r.endReason(); reason != "" {
 		return stepResult{exitCode: -1, reason: reason}
 	}

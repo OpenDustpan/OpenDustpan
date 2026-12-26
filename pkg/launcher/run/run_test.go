@@ -1117,10 +1117,10 @@ func TestSlowCredentialsStartNoStepAfterTheLimit(t *testing.T) {
 	}
 }
 
-// TestTheFirstReasonOfAPhaseWins ends a phase with a cancel or a stop signal while a call
+// TestACancelGoesBeforeTheLimitAsTheReason ends a phase with a cancel or a stop signal while a call
 // to the server is slow, and the limit ends in the same call. The step does not start, and
-// the phase has the reason that came first.
-func TestTheFirstReasonOfAPhaseWins(t *testing.T) {
+// the reason is the cancel or the stop signal, not the limit.
+func TestACancelGoesBeforeTheLimitAsTheReason(t *testing.T) {
 	t.Parallel()
 
 	ends := map[string]func(f *fakeServer, cfg *runConfig) func(){
