@@ -88,7 +88,7 @@ const (
 	)
 	errSQLitePathURL = cli.ReasonError("the text after sqlite: is a URL. Write the path of a file, " +
 		"for example sqlite:/var/lib/opendustpan/dustpan.db, or remove sqlite: before a PostgreSQL URL")
-	errSQLiteInUse    = cli.ReasonError("another process uses the database file. Stop the server that uses it")
+	errSQLiteInUse    = cli.ReasonError("another process holds the SQLite database file. Stop the server that uses it")
 	errSQLiteFileMode = cli.ReasonError("the database file and its -wal and -shm files must be regular files with " +
 		"one link, and with no access for the group or others: run chmod 600 on each one, or change the mount " +
 		"permissions of the volume (Docker or Kubernetes)")
