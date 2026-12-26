@@ -232,6 +232,10 @@ the roles and the grants of the backup, not the leaked token.
       server starts plans at the times of a schedule, after an apply or on a push, a
       trigger that somebody shut off makes jobs after a restore with no action of a
       person.
+    - For A4, the check before the restore warns when the list of the backup and the
+      live list have no address in common. Then no address can use the API after the
+      restore. The warning names the start option `--ip-allowlists=false`, which turns
+      the lists off and keeps them stored.
     - For A3, the stack or workspace stays in the collection of the live data. When
       the backup does not hold that collection, it has no collection until a person
       moves it.
