@@ -1187,6 +1187,8 @@ const pkg/job.ProxyLogStep untyped string = ""
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
 const pkg/job.ReasonApprovalDefault untyped string = "the approval default added a requirement"
+const pkg/job.ReasonCreateNotFinished untyped string = "the server cannot confirm the destroy: the state records a create that did not finish"
+const pkg/job.ReasonDestroyNotConfirmed untyped string = "the server cannot confirm the destroy: it cannot count the resources in the state"
 const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job does not exist, so its phase cannot run"
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
 const pkg/job.ReasonRefused untyped string = "the runner refused this phase 3 times."
@@ -3012,6 +3014,7 @@ func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
+func (*pkg/job.DurableClaimer).UseRemainingResources(r pkg/job.remainingResources) error
 func (*pkg/job.DurableRecorder).AppendLog(ctx context.Context, c pkg/job.PhaseClaim, step string, seq int, chunk io.Reader) error
 func (*pkg/job.DurableRecorder).AppendLogCapped(ctx context.Context, c pkg/job.PhaseClaim, chunk pkg/job.CappedChunk) error
 func (*pkg/job.DurableRecorder).AppendProxyRecords(ctx context.Context, c pkg/job.PhaseClaim, a pkg/job.ProxyAppend) error
@@ -3619,6 +3622,7 @@ func (*pkg/workspace.Service).ReadState(ctx context.Context, id pkg/workspace.St
 func (*pkg/workspace.Service).ReadStateAt(ctx context.Context, id pkg/workspace.ID, req pkg/workspace.StateAtRequest) (pkg/workspace.StateAtRead, error)
 func (*pkg/workspace.Service).ReadStateForClaim(ctx context.Context, id pkg/workspace.ID, jobID string) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).ReadWriteChange(ctx context.Context, id pkg/workspace.ID, next []byte) (pkg/workspace.RollbackChange, error)
+func (*pkg/workspace.Service).RemainingResources(ctx context.Context, id pkg/workspace.ID) (int64, error)
 func (*pkg/workspace.Service).RepeatsRelease(w pkg/workspace.Workspace, q pkg/workspace.ReleaseRepeat) bool
 func (*pkg/workspace.Service).Restore(ctx context.Context, id pkg/workspace.ID, from pkg/workspace.StateVersionID, holder string, e pkg/audit.Entry) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.Service).RestoreDeleted(ctx context.Context, ns pkg/namespace.Name, id pkg/workspace.ID, newName pkg/workspace.Name, e pkg/audit.Entry) (pkg/workspace.Ref, error)
@@ -5723,6 +5727,7 @@ func pkg/stack.ParseUpdateKind(s string) (pkg/stack.UpdateKind, error)
 func pkg/stack.PlainValue(plaintext []byte) any
 func pkg/stack.ReadStateOutputs(ctx context.Context, deployment []byte) (pkg/stack.StateOutputs, error)
 func pkg/stack.ReadStateResource(ctx context.Context, deployment []byte, urn string) (pkg/stack.StateDetail, error)
+func pkg/stack.RemainingResources(deployment []byte) (int64, error)
 func pkg/stack.ReplayBoundMessage(err error) (string, bool)
 func pkg/stack.RunningUpdateConflict(id string) error
 func pkg/stack.SecretCiphertextOf(ctx context.Context, deployment []byte, path string) ([]byte, []string, error)
@@ -8727,6 +8732,7 @@ var pkg/job.ErrCanceled error
 var pkg/job.ErrCheckUnavailable error
 var pkg/job.ErrClaimLost error
 var pkg/job.ErrConflict error
+var pkg/job.ErrCreateNotFinished error
 var pkg/job.ErrDamaged error
 var pkg/job.ErrDelivered error
 var pkg/job.ErrFinished error
@@ -8751,6 +8757,7 @@ var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
+var pkg/job.ErrStateNotCountable error
 var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error
 var pkg/job.ErrUnitBusy error
@@ -9207,6 +9214,7 @@ var pkg/stack.ErrCheckpointNoKey error
 var pkg/stack.ErrCheckpointUnavailable error
 var pkg/stack.ErrConcurrentModification error
 var pkg/stack.ErrDeleteOverride error
+var pkg/stack.ErrDeploymentNotReadable error
 var pkg/stack.ErrHasResources error
 var pkg/stack.ErrInvalidCLIVersion error
 var pkg/stack.ErrInvalidDelta error
@@ -9233,6 +9241,7 @@ var pkg/stack.ErrNotAnOutput error
 var pkg/stack.ErrNotFound error
 var pkg/stack.ErrNotJournaled error
 var pkg/stack.ErrOtherSecretsProvider error
+var pkg/stack.ErrPendingCreate error
 var pkg/stack.ErrPlacementUnsupported error
 var pkg/stack.ErrReadDeadline error
 var pkg/stack.ErrResourceNotFound error
