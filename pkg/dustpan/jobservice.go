@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -87,9 +88,10 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		// The access limits of the starter hold for the start action, as for a
 		// call of any route. The limits of the lock of the plan are evaluated
 		// for the job token, so this is the only check of the person.
-		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
-		Gates:      jobGates{snapshots: gates, members: facts},
-		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
+		Authorizer:  unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
+		FreshAccess: access.WithRequestCache,
+		Gates:       jobGates{snapshots: gates, members: facts},
+		Fences:      jobFences{namespaces: svc.namespaces}, Denials: denials,
 		SourceLimit: cfg.sourceLimit, RefProtected: nil,
 		ResolveCommit: nil, SourceFilter: nil,
 		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,

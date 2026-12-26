@@ -230,6 +230,13 @@ type ServiceConfig struct {
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
+	// FreshAccess returns a context in which Authorizer reads the subjects, the roles
+	// and the settings again, and not from a cache of the request. The server gives
+	// access.WithRequestCache. It is required: without it, the check before the write
+	// of a job could use a role that changed while the Git host answered. It is a
+	// port, because the launcher links this package and must not link the access
+	// package.
+	FreshAccess func(ctx context.Context) context.Context
 	// Gates tells which enforced gates cover a unit. It is required: a
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
@@ -319,6 +326,7 @@ type service struct {
 	executors      map[ExecutorKind]Executor
 	decider        Decider
 	authorizer     identity.Authorizer
+	freshAccess    func(ctx context.Context) context.Context
 	gates          GateGuard
 	fences         FenceSource
 	denials        DenialAuditor
@@ -373,6 +381,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		executors:    executors,
 		decider:      cfg.Decider,
 		authorizer:   cfg.Authorizer,
+		freshAccess:  cfg.FreshAccess,
 		gates:        cfg.Gates,
 		fences:       cfg.Fences,
 		denials:      cfg.Denials,

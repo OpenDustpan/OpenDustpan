@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -601,13 +602,14 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		SourceLimit:   job.NewSourceLimit(),
 		RefProtected:  r.refProtected,
 		ResolveCommit: nil, SourceFilter: nil,
-		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:    r.decider,
-		Authorizer: r.authz,
-		Gates:      r.gates,
-		Fences:     svcFences{err: nil},
-		Denials:    r.denials,
-		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
+		Executors:   []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:     r.decider,
+		Authorizer:  r.authz,
+		FreshAccess: access.WithRequestCache,
+		Gates:       r.gates,
+		Fences:      svcFences{err: nil},
+		Denials:     r.denials,
+		Freezes:     svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1251,13 +1253,14 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		SourceLimit:   job.NewSourceLimit(),
 		RefProtected:  r.refProtected,
 		ResolveCommit: nil, SourceFilter: nil,
-		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:    r.decider,
-		Authorizer: r.authz,
-		Gates:      r.gates,
-		Fences:     svcFences{err: nil},
-		Denials:    r.denials,
-		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
+		Executors:   []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:     r.decider,
+		Authorizer:  r.authz,
+		FreshAccess: access.WithRequestCache,
+		Gates:       r.gates,
+		Fences:      svcFences{err: nil},
+		Denials:     r.denials,
+		Freezes:     svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1973,6 +1976,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			},
 			Decider:       r.decider,
 			Authorizer:    r.authz,
+			FreshAccess:   access.WithRequestCache,
 			Gates:         r.gates,
 			Fences:        svcFences{err: nil},
 			Denials:       r.denials,
@@ -1999,6 +2003,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		mutate func(*job.ServiceConfig)
 	}{
 		{name: "no store", mutate: func(c *job.ServiceConfig) { c.Store = nil }},
+		{name: "no fresh access", mutate: func(c *job.ServiceConfig) { c.FreshAccess = nil }},
 		{name: "no units", mutate: func(c *job.ServiceConfig) { c.Units = nil }},
 		{name: "no planner", mutate: func(c *job.ServiceConfig) { c.Planner = nil }},
 		{name: "no decider", mutate: func(c *job.ServiceConfig) { c.Decider = nil }},

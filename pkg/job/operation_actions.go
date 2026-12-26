@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -87,7 +86,7 @@ func (s *service) checkStartWrite(ctx context.Context, a Actor, req *StartReques
 	// before the call to the Git host. The new cache makes this check read them
 	// again, one time for all its actions. It does not rely on a route or a trigger
 	// that clears the cache, so a new caller cannot skip it.
-	ctx = access.WithRequestCache(ctx)
+	ctx = s.freshAccess(ctx)
 	needs, err := StartRequirements(j.Spec, req.BreakGlass)
 	if err != nil {
 		return err

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -90,6 +91,7 @@ func readFailStart(
 		Executors:     []job.Executor{readFailExecutor{}},
 		Decider:       readFailDecider{},
 		Authorizer:    identity.AdminOnly{},
+		FreshAccess:   access.WithRequestCache,
 		Gates:         readFailGates{},
 		Fences:        readFailFences{fence: fence},
 		Denials:       fx.Denials,

@@ -1066,6 +1066,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Executors:     executors,
 		Decider:       ports,
 		Authorizer:    f.authz,
+		FreshAccess:   access.WithRequestCache,
 		Gates:         ports,
 		Fences:        ports,
 		Denials:       redactDenials{},
