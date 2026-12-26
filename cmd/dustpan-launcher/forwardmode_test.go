@@ -467,7 +467,7 @@ func TestForwardModeDrainsTheAnswer(t *testing.T) {
 	step, inner := net.Pipe()
 	defer closeForTest(t, step)
 
-	go f.carry(t.Context(), brokenRead{inner})
+	go f.carry(t.Context(), brokenRead{inner}, newEndedConns())
 
 	if got, rerr := io.ReadAll(step); rerr != nil || string(got) != answer {
 		t.Errorf("the step reads %q, %v; want the answer", got, rerr)
@@ -505,7 +505,7 @@ func TestForwardModeBoundsABrokenConnection(t *testing.T) {
 	ended := make(chan struct{})
 
 	go func() {
-		f.carry(t.Context(), brokenWrite{inner})
+		f.carry(t.Context(), brokenWrite{inner}, newEndedConns())
 		close(ended)
 	}()
 
@@ -584,6 +584,75 @@ func readToEnd(t *testing.T, c net.Conn) {
 
 	if _, err := io.Copy(io.Discard, c); err != nil {
 		t.Logf("the read of the socket ended: %v", err)
+	}
+}
+
+// TestForwardModeClosesAnEndedConnection checks that a step cannot fill the forwarder with
+// connections that the job proxy closed already: the next connection comes through before
+// the idle limit.
+//
+// Guards under test: the close in slot, and the add in carry.
+func TestForwardModeClosesAnEndedConnection(t *testing.T) {
+	t.Parallel()
+
+	socket := serveSocket(t, func(c net.Conn) {
+		if _, err := io.WriteString(c, "x"); err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	})
+
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.maxConns, f.idle = 2, time.Hour
+
+	addr := serveForwarder(t, f)
+
+	// The step never closes its side, so only the forwarder can free a slot.
+	for i := range 3 * f.maxConns {
+		if _, err = io.ReadFull(dialForwarder(t, addr), make([]byte, 1)); err != nil {
+			t.Fatalf("connection %d gets no answer: %v", i, err)
+		}
+	}
+}
+
+// TestForwardModeWaitsForAnEnd checks that a connection that waits for a slot comes through
+// when the job proxy ends another one, which the step keeps open.
+//
+// Guard under test: the wait for added in slot.
+func TestForwardModeWaitsForAnEnd(t *testing.T) {
+	t.Parallel()
+
+	socket := serveSocket(t, func(c net.Conn) {
+		if err := readEcho(c); err != nil {
+			t.Errorf("read of the step: %v", err)
+		}
+
+		if _, err := io.WriteString(c, "x"); err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	})
+
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.maxConns, f.idle = 1, time.Hour
+
+	addr := serveForwarder(t, f)
+	first, second := dialForwarder(t, addr), dialForwarder(t, addr)
+
+	for _, c := range []net.Conn{first, second} {
+		if _, err = io.WriteString(c, "x"); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = readEcho(c); err != nil {
+			t.Fatalf("a connection gets no answer: %v", err)
+		}
 	}
 }
 
@@ -752,7 +821,7 @@ func carryToItsEnd(t *testing.T, f *forwarder, wrap func(net.Conn) net.Conn) {
 	ended := make(chan struct{})
 
 	go func() {
-		f.carry(t.Context(), wrap(inner))
+		f.carry(t.Context(), wrap(inner), newEndedConns())
 		close(ended)
 	}()
 
@@ -769,8 +838,8 @@ func TestForwardModeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f.maxConns != 256 || f.drain != 5*time.Second || f.idle != 2*time.Minute {
-		t.Errorf("limits = %d, %v, %v; want 256, 5s, 2m", f.maxConns, f.drain, f.idle)
+	if f.maxConns != 1024 || f.drain != 5*time.Second || f.idle != 2*time.Minute {
+		t.Errorf("limits = %d, %v, %v; want 1024, 5s, 2m", f.maxConns, f.drain, f.idle)
 	}
 }
 

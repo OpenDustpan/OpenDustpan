@@ -7062,6 +7062,7 @@ type pkg/launcher/proxy.Record struct{ID int64; Part pkg/jobproxy/proxyrecord.Re
 type pkg/launcher/proxy.Records interface{End(missing int64) error; Write(recs []pkg/launcher/proxy.Record) error}
 type pkg/launcher/proxy.Resolver interface{LookupNetIP(ctx context.Context, network string, host string) ([]net/netip.Addr, error)}
 type pkg/launcher/proxy.Server struct{Host string; Port int}
+type pkg/launcher/proxy.StateConn interface{ServerState(s net/http.ConnState); net.Conn}
 type pkg/launcher/proxy.Trust interface{Pool(name string) (*crypto/x509.CertPool, error)}
 type pkg/launcher/proxy.UpstreamProxy struct{Host string; Port int; Username string; Password string}
 type pkg/launcher/run.Config struct{Client *pkg/launcher/session.Client; Handoff string; WorkDir string; Path string; Logger *log/slog.Logger; Stop <-chan struct{}; Grace func(changesResources bool) time.Duration; RenewEvery time.Duration; ChunkSize int; FlushEvery time.Duration; Retry time.Duration; Sleep func(ctx context.Context, d time.Duration) bool; Clock func() (time.Duration, error); StepState *pkg/launcher/run.StepStore; Audit pkg/launcher/run.StepAudit; StepUser *pkg/launcher.StepUser; SecretsDir string; Capabilities func() (pkg/runner.CapabilitySets, error)}

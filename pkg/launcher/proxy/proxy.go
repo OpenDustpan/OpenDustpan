@@ -368,7 +368,7 @@ func (p *Proxy) Close() error {
 
 // Serve serves the proxy protocol on l until Close or an error of l. The
 // request line and the headers of a client are limited, and a slow client is
-// cut.
+// cut. When a connection of l is a StateConn, Serve tells it each state.
 func (p *Proxy) Serve(l net.Listener) error {
 	return p.run(l, p)
 }
@@ -434,6 +434,26 @@ func (p *Proxy) shut(c io.Closer) {
 	}
 }
 
+// StateConn is a connection that wants to know its state in the server, for example to
+// close a connection with no request before one with a request. A tunnel has the state
+// http.StateHijacked until its end.
+type StateConn interface {
+	net.Conn
+	// ServerState runs at each change of the state, and must not wait.
+	ServerState(s http.ConnState)
+}
+
+// tellState tells the connection under c its state.
+func tellState(c net.Conn, s http.ConnState) {
+	if ic, ok := c.(*idleConn); ok {
+		c = ic.Conn
+	}
+
+	if sc, ok := c.(StateConn); ok {
+		sc.ServerState(s)
+	}
+}
+
 // newServer builds an http.Server with the limits.
 func (p *Proxy) newServer(h http.Handler) *http.Server {
 	return &http.Server{
@@ -441,6 +461,7 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 		ReadHeaderTimeout: p.cfg.Limits.HeaderTimeout,
 		IdleTimeout:       p.cfg.Limits.IdleTimeout,
 		MaxHeaderBytes:    p.cfg.Limits.MaxHeaderBytes,
+		ConnState:         tellState,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 }

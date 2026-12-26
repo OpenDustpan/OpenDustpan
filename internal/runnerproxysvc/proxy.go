@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/textproto"
 	"strings"
 	"sync"
@@ -81,9 +82,10 @@ func sessionValue(credential string) []byte {
 }
 
 // maxSessionConns is the most open connections of the steps to one job proxy,
-// the connections that did not send a credential yet included. It is twice the
-// limit of tunnels and TLS ends of the core, so a request that the core refuses
-// for that limit still gets its answer.
+// the connections that did not send a credential yet included. It is above the
+// 320 tunnels and TLS ends of the core, so a request that the core refuses for
+// that limit still gets its answer, and connections with no request are there to
+// close when the limit is reached.
 //
 // Defense in depth: the core limits its tunnels and TLS ends, and a forwarder
 // in a sandbox limits its connections. This limit stays because a step can
@@ -98,8 +100,10 @@ const maxSessionConns = 512
 const sessionIdle = 150 * time.Second
 
 // sessionListener wraps each accepted connection with the session check, and
-// limits the open connections. The next connection waits in the queue of the
-// kernel.
+// limits the open connections. At the limit it closes the connection that has no
+// request for the longest time, so a step that opens connections and sends nothing
+// does not stop the calls of the launcher. When each connection has a request, the
+// next one waits in the queue of the kernel.
 type sessionListener struct {
 	net.Listener
 
@@ -109,6 +113,7 @@ type sessionListener struct {
 	idle    time.Duration
 	closing chan struct{}
 	once    sync.Once
+	quiet   *quietConns
 }
 
 // newSessionListener returns a listener on l with at most limit connections.
@@ -118,16 +123,14 @@ func newSessionListener(
 	return &sessionListener{
 		Listener: l, want: want, blocked: blocked,
 		slots: make(chan struct{}, limit), idle: idle, closing: make(chan struct{}), once: sync.Once{},
+		quiet: newQuietConns(),
 	}
 }
 
 // Accept returns the next connection, wrapped. The check runs at the first
-// read, so that a slow client holds no accept loop. It waits while the limit
-// of connections is reached.
+// read, so that a slow client holds no accept loop.
 func (l *sessionListener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.closing:
+	if !l.slot() {
 		return nil, net.ErrClosed
 	}
 
@@ -138,19 +141,53 @@ func (l *sessionListener) Accept() (net.Conn, error) {
 		return nil, keepErr(err)
 	}
 
-	return &sessionConn{
+	sc := &sessionConn{
 		Conn:    c,
 		br:      bufio.NewReaderSize(c, maxSessionHead),
 		want:    l.want,
 		blocked: l.blocked,
 		once:    sync.Once{},
 		err:     nil,
-		release: sync.OnceFunc(func() { <-l.slots }),
+		release: nil,
+		quiet:   l.quiet,
 		idle:    l.idle,
 		// The close wakes each read and write of the connection. Its owner then
 		// calls Close, which frees the slot.
 		watch: time.AfterFunc(l.idle, func() { closeIdle(c) }),
-	}, nil
+	}
+	sc.release = sync.OnceFunc(func() {
+		l.quiet.remove(sc)
+		<-l.slots
+	})
+
+	l.quiet.add(sc)
+
+	return sc, nil
+}
+
+// slot takes a slot, and closes a connection with no request when none is free. It
+// returns false when the listener is closed.
+func (l *sessionListener) slot() bool {
+	for {
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		default:
+		}
+
+		// The owner of the closed connection gives the slot back.
+		if c := l.quiet.oldest(); c != nil {
+			closeIdle(c.Conn)
+		}
+
+		select {
+		case l.slots <- struct{}{}:
+			return true
+		case <-l.quiet.added:
+		case <-l.closing:
+			return false
+		}
+	}
 }
 
 // closeIdle closes c. Its owner can close it at the same time, and a second close
@@ -196,6 +233,22 @@ type sessionConn struct {
 	// The core has no such limit for the body of a plain request.
 	watch *time.Timer
 	idle  time.Duration
+	// quiet holds the connection while it has no request.
+	quiet *quietConns
+}
+
+var _ proxy.StateConn = (*sessionConn)(nil)
+
+// ServerState implements proxy.StateConn.
+func (c *sessionConn) ServerState(s http.ConnState) {
+	switch s {
+	case http.StateIdle:
+		c.quiet.add(c)
+	case http.StateActive, http.StateHijacked, http.StateClosed:
+		c.quiet.remove(c)
+	case http.StateNew:
+		// Accept added it.
+	}
 }
 
 // Close closes the connection and gives its slot back.

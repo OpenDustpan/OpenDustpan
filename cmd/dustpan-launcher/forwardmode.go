@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -23,8 +24,9 @@ const forwardModeName = "forward"
 
 const (
 	// forwardMaxConns is the most connections that the forwarder carries at
-	// one time. The next connection waits in the queue of the listener.
-	forwardMaxConns = 256
+	// one time. It is above the 512 connections of one job proxy, so the job proxy
+	// decides which connection ends when a step opens too many.
+	forwardMaxConns = 1024
 	// forwardDialTimeout is the longest wait for the job proxy to accept one
 	// connection.
 	forwardDialTimeout = 5 * time.Second
@@ -186,12 +188,11 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
+	ended := newEndedConns()
 	wait := forwardAcceptWait
 
 	for {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
+		if !f.slot(ctx, slots, ended) {
 			return nil
 		}
 
@@ -228,9 +229,84 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 		wg.Go(func() {
 			defer func() { <-slots }()
 
-			f.carry(ctx, c)
+			f.carry(ctx, c, ended)
 		})
 	}
+}
+
+// slot takes a slot. When none is free, it closes the connection whose side to the job
+// proxy ended first: a step that keeps such connections open must not stop the calls of
+// the launcher. It returns false when ctx ends first.
+func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, ended *endedConns) bool {
+	for {
+		select {
+		case slots <- struct{}{}:
+			return true
+		default:
+		}
+
+		if c := ended.first(); c != nil {
+			f.closeQuiet(ctx, c)
+		}
+
+		select {
+		case slots <- struct{}{}:
+			return true
+		case <-ended.added:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// endedConns holds the open connections of the steps whose side to the job proxy ended,
+// the oldest first.
+type endedConns struct {
+	// added gets a value after an add, for a slot that waits.
+	added chan struct{}
+
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newEndedConns() *endedConns {
+	return &endedConns{added: make(chan struct{}, 1), mu: sync.Mutex{}, conns: nil}
+}
+
+// add puts c at the end.
+func (e *endedConns) add(c net.Conn) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.conns = append(e.conns, c)
+
+	select {
+	case e.added <- struct{}{}:
+	default:
+	}
+}
+
+// remove takes c out, also when it is not there.
+func (e *endedConns) remove(c net.Conn) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.conns = slices.DeleteFunc(e.conns, func(o net.Conn) bool { return o == c })
+}
+
+// first takes the oldest connection out, and returns it. It returns nil when there is none.
+func (e *endedConns) first() net.Conn {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.conns) == 0 {
+		return nil
+	}
+
+	c := e.conns[0]
+	e.conns = slices.Delete(e.conns, 0, 1)
+
+	return c
 }
 
 // temporaryAccept reports whether a later accept can succeed after err. The end
@@ -263,9 +339,11 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // carry copies one connection to the job proxy and back. When the job proxy
 // does not answer, the connection of the step closes: there is no other way
-// out. The end of ctx closes both sides.
-func (f *forwarder) carry(ctx context.Context, step net.Conn) {
+// out. The end of ctx closes both sides. ended holds the connection after the job proxy
+// ended its side.
+func (f *forwarder) carry(ctx context.Context, step net.Conn, ended *endedConns) {
 	defer f.closeQuiet(ctx, step)
+	defer ended.remove(step)
 
 	up, err := f.dial(ctx)
 	if err != nil {
@@ -304,6 +382,8 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn) {
 		if copyHalf(client, up, bound) && client.arm() != nil {
 			closeBoth()
 		}
+
+		ended.add(step)
 	})
 	wg.Wait()
 }
