@@ -1317,26 +1317,12 @@ func newTempAdminService(cfg *settings) (*tempadmin.Service, error) {
 // assemble mounts the adapters and routes around the services and the parts
 // that NewServer built before it.
 func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyParts) (*Server, error) {
-	observed, shipper, err := prepareBackground(cfg, &svc)
+	parts, err := buildServerParts(cfg, base, &svc, early)
 	if err != nil {
 		return nil, err
 	}
 
-	mount, err := newAdapters(svc, cfg, base, early, observed)
-	if err != nil {
-		return nil, err
-	}
-
-	handlers, err := routes(mount, cfg, observed)
-	if err != nil {
-		return nil, err
-	}
-
-	workers, err := assembleWorkers(cfg, svc, observed)
-	if err != nil {
-		return nil, err
-	}
-
+	observed, mount, handlers, workers := parts.observed, parts.mount, parts.handlers, parts.workers
 	started := newStartState()
 
 	srv := &Server{
@@ -1362,7 +1348,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod, polls: cfg.pollStop,
 		tokens: svc.tokens, tempAdmins: tempAdminSweepOf(cfg, svc.tempAdmins), grantExpiry: svc.grantExpiry,
-		shipper:     shipper,
+		shipper:     parts.shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
 		signInRequests: mount.signInSessions(), usedTickets: ticketStoreOf(cfg),
