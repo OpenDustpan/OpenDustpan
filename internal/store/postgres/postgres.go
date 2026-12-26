@@ -1376,10 +1376,12 @@ const minimumsSQL = `(SELECT array_agg(DISTINCT min_binary_version) FROM schema_
 // readStateAndFenceSQL reads the installation state and the failover version
 // of the namespace in one statement, and holds the namespace row FOR SHARE so
 // a promotion waits until the transaction ends.
-const readStateAndFenceSQL = `SELECT
-	(SELECT state FROM installation WHERE id = 1),
-	(SELECT failover_version FROM namespaces WHERE name = $1 FOR SHARE),
-	` + minimumsSQL
+const readStateAndFenceSQL = readStateHeadSQL +
+	`(SELECT failover_version FROM namespaces WHERE name = $1 FOR SHARE), ` + minimumsSQL
+
+// readStateHeadSQL is the start of a statement that reads the installation state
+// and then the fence of a namespace.
+const readStateHeadSQL = `SELECT (SELECT state FROM installation WHERE id = 1), `
 
 // inTx runs fn in a write transaction. It first takes the shared write lock
 // and reads the installation state, so a write fails with
