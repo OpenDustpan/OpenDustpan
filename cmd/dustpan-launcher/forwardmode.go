@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -24,9 +23,10 @@ const forwardModeName = "forward"
 
 const (
 	// forwardMaxConns is the most connections that the forwarder carries at
-	// one time. It is above the 512 connections of one job proxy, so the job proxy
-	// decides which connection ends when a step opens too many.
-	forwardMaxConns = 1024
+	// one time. It is above the 512 connections of one job proxy, so at the limit
+	// there are connections that the job proxy ended, and the forwarder closes one of
+	// those. It is below 1023, the limit of a Firecracker sandbox for its vsock device.
+	forwardMaxConns = 1000
 	// forwardDialTimeout is the longest wait for the job proxy to accept one
 	// connection.
 	forwardDialTimeout = 5 * time.Second
@@ -188,14 +188,10 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 	}()
 
 	slots := make(chan struct{}, f.maxConns)
-	ended := newEndedConns()
+	stalled := newStalledConns()
 	wait := forwardAcceptWait
 
 	for {
-		if !f.slot(ctx, slots, ended) {
-			return nil
-		}
-
 		c, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -213,8 +209,6 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 				slog.Any("error", err),
 			)
 
-			<-slots
-
 			if !sleep(ctx, wait) {
 				return nil
 			}
@@ -226,18 +220,26 @@ func (f *forwarder) serve(ctx context.Context, ln net.Listener) error {
 
 		wait = forwardAcceptWait
 
-		wg.Go(func() {
-			defer func() { <-slots }()
+		// The connection comes before its slot, so an open one closes only for a new one.
+		if !f.slot(ctx, slots, stalled) {
+			f.closeQuiet(ctx, c)
 
-			f.carry(ctx, c, ended)
+			return nil
+		}
+
+		wg.Go(func() {
+			cc := newCarried(c, func() { <-slots })
+			defer cc.free()
+
+			f.carry(ctx, cc, stalled)
 		})
 	}
 }
 
-// slot takes a slot. When none is free, it closes the connection whose side to the job
-// proxy ended first: a step that keeps such connections open must not stop the calls of
-// the launcher. It returns false when ctx ends first.
-func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, ended *endedConns) bool {
+// slot takes a slot for a new connection. When none is free, it closes the connection that
+// does not move for the longest time: a step that keeps such connections open must not stop
+// the calls of the launcher. It returns false when ctx ends first.
+func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, stalled *stalledConns) bool {
 	for {
 		select {
 		case slots <- struct{}{}:
@@ -245,68 +247,23 @@ func (f *forwarder) slot(ctx context.Context, slots chan<- struct{}, ended *ende
 		default:
 		}
 
-		if c := ended.first(); c != nil {
-			f.closeQuiet(ctx, c)
+		// The slot is free at once, so one new connection closes one other at most.
+		if c := stalled.oldest(); c != nil {
+			f.closeQuiet(ctx, c.step)
+			f.closeQuiet(ctx, c.up)
+			c.free()
+
+			continue
 		}
 
 		select {
 		case slots <- struct{}{}:
 			return true
-		case <-ended.added:
+		case <-stalled.added:
 		case <-ctx.Done():
 			return false
 		}
 	}
-}
-
-// endedConns holds the open connections of the steps whose side to the job proxy ended,
-// the oldest first.
-type endedConns struct {
-	// added gets a value after an add, for a slot that waits.
-	added chan struct{}
-
-	mu    sync.Mutex
-	conns []net.Conn
-}
-
-func newEndedConns() *endedConns {
-	return &endedConns{added: make(chan struct{}, 1), mu: sync.Mutex{}, conns: nil}
-}
-
-// add puts c at the end.
-func (e *endedConns) add(c net.Conn) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	e.conns = append(e.conns, c)
-
-	select {
-	case e.added <- struct{}{}:
-	default:
-	}
-}
-
-// remove takes c out, also when it is not there.
-func (e *endedConns) remove(c net.Conn) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	e.conns = slices.DeleteFunc(e.conns, func(o net.Conn) bool { return o == c })
-}
-
-// first takes the oldest connection out, and returns it. It returns nil when there is none.
-func (e *endedConns) first() net.Conn {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if len(e.conns) == 0 {
-		return nil
-	}
-
-	c := e.conns[0]
-	e.conns = slices.Delete(e.conns, 0, 1)
-
-	return c
 }
 
 // temporaryAccept reports whether a later accept can succeed after err. The end
@@ -339,11 +296,12 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // carry copies one connection to the job proxy and back. When the job proxy
 // does not answer, the connection of the step closes: there is no other way
-// out. The end of ctx closes both sides. ended holds the connection after the job proxy
-// ended its side.
-func (f *forwarder) carry(ctx context.Context, step net.Conn, ended *endedConns) {
+// out. The end of ctx closes both sides. stalled holds the connection while it does not move.
+func (f *forwarder) carry(ctx context.Context, c *carried, stalled *stalledConns) {
+	step := c.step
+
 	defer f.closeQuiet(ctx, step)
-	defer ended.remove(step)
+	defer stalled.end(c)
 
 	up, err := f.dial(ctx)
 	if err != nil {
@@ -354,6 +312,8 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn, ended *endedConns)
 
 	defer f.closeQuiet(ctx, up)
 
+	c.up = up
+
 	closeBoth := func() {
 		f.closeQuiet(ctx, step)
 		f.closeQuiet(ctx, up)
@@ -362,7 +322,7 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn, ended *endedConns)
 	unhook := context.AfterFunc(ctx, closeBoth)
 	defer unhook()
 
-	client := newStepConn(step, f.idle)
+	client := newStepConn(queuedConn{Conn: step, c: c, q: stalled}, f.idle)
 
 	// A failed copy bounds the other one. A deadline that cannot be set closes
 	// both sides, so no connection stays open with no bound.
@@ -383,7 +343,7 @@ func (f *forwarder) carry(ctx context.Context, step net.Conn, ended *endedConns)
 			closeBoth()
 		}
 
-		ended.add(step)
+		stalled.add(c)
 	})
 	wg.Wait()
 }
@@ -426,7 +386,12 @@ func (s *stepConn) Write(p []byte) (int, error) {
 
 // CloseWrite ends the write side of the step.
 func (s *stepConn) CloseWrite() error {
-	hc, ok := s.Conn.(halfCloser)
+	return closeWrite(s.Conn)
+}
+
+// closeWrite ends the write side of c.
+func closeWrite(c net.Conn) error {
+	hc, ok := c.(halfCloser)
 	if !ok {
 		return errors.ErrUnsupported
 	}

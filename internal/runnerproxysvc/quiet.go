@@ -6,7 +6,8 @@ import (
 )
 
 // quietConns holds the connections with no request, the oldest first: a connection
-// that sent no whole request head yet, and one that waits for its next request.
+// that sent no whole request head yet, one whose request has its answer, and one that
+// waits for its next request.
 type quietConns struct {
 	// added gets a value after an add, for an Accept that waits.
 	added chan struct{}
@@ -22,12 +23,12 @@ func newQuietConns() *quietConns {
 	}
 }
 
-// add puts c at the end.
+// add puts c at the end. It does nothing for a connection that is there or that closed.
 func (q *quietConns) add(c *sessionConn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if q.at[c] != nil {
+	if c.gone || q.at[c] != nil {
 		return
 	}
 
@@ -44,6 +45,20 @@ func (q *quietConns) remove(c *sessionConn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	q.drop(c)
+}
+
+// end takes c out for good, because it closed.
+func (q *quietConns) end(c *sessionConn) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	c.gone = true
+	q.drop(c)
+}
+
+// drop takes c out. The caller holds q.mu.
+func (q *quietConns) drop(c *sessionConn) {
 	if e := q.at[c]; e != nil {
 		q.order.Remove(e)
 		delete(q.at, c)

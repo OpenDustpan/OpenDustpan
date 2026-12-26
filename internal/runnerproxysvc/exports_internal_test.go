@@ -98,3 +98,17 @@ func NewIdleListenerForTest(l net.Listener, credential string, idle time.Duratio
 func ParentProblemForTest(mode fs.FileMode, uid, self int) string {
 	return parentProblem(mode, uid, self)
 }
+
+// QuietForTest returns the number of the connections with no request of l, a listener of
+// NewSessionListenerForTest.
+func QuietForTest(l net.Listener) int {
+	sl, ok := l.(*sessionListener)
+	if !ok {
+		return -1
+	}
+
+	sl.quiet.mu.Lock()
+	defer sl.quiet.mu.Unlock()
+
+	return len(sl.quiet.at)
+}
