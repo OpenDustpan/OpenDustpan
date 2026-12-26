@@ -5642,6 +5642,21 @@ INSERT INTO profiles (
 INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
 VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
 
+-- name: ListUnitOwners :many
+-- The namespace and the tool of the stacks and workspaces with the IDs ids,
+-- the deleted ones too, because a restore brings a deleted one back with its ID.
+SELECT id, namespace, 'pulumi'::text AS tool FROM stacks WHERE id = ANY(sqlc.arg(ids)::text[])
+UNION ALL
+SELECT id, namespace, 'opentofu'::text AS tool FROM workspaces WHERE id = ANY(sqlc.arg(ids)::text[]);
+
+-- name: InsertProfileRevisionUnit :exec
+-- One source of a block of a revision. unit_name is the name at the save.
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(block), sqlc.arg(unit_key),
+    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(unit_name)
+);
+
 -- name: InsertProfileRevision :exec
 INSERT INTO profile_revisions (
     namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
@@ -5722,6 +5737,11 @@ WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id
 DELETE FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id);
 
+-- name: DeleteProfileRevisionUnits :exec
+-- The final delete of the sources of each revision of a profile.
+DELETE FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id);
+
 -- name: DeleteProfileRevisions :exec
 -- The final delete of the revisions of a profile.
 DELETE FROM profile_revisions
@@ -5733,6 +5753,15 @@ SELECT target_id
 FROM profile_references
 WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id) AND number = sqlc.arg(number)
 ORDER BY target_id;
+
+-- name: ListProfileRevisionUnits :many
+-- The sources of the revisions from first to last, in the order of the
+-- revision, then in the byte order of the block and the key.
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = sqlc.arg(namespace_id) AND profile_id = sqlc.arg(profile_id)
+  AND number >= sqlc.arg(first) AND number <= sqlc.arg(last)
+ORDER BY number, block COLLATE "C", unit_key COLLATE "C";
 
 -- name: ListProfileReferrers :many
 -- The live profiles whose newest revision reads target_id, ordered by name.
@@ -7730,7 +7759,8 @@ SELECT t.digest, n.name AS namespace, u.namespace AS unit_namespace, t.starter_i
        t.claim_operation, t.claim_token, t.expires_at_ms, t.created_at_ms,
        o.state AS operation_state, o.claim_token AS operation_claim_token,
        o.claim_expires_at_ms AS operation_claim_expires_at_ms,
-       j.id AS job_record_id, j.state AS job_state, j.current_operation AS job_operation,
+       j.id AS job_record_id, j.state AS job_state, j.state_changed_at_ms AS job_state_changed_at_ms,
+       j.current_operation AS job_operation,
        j.unit_id AS job_unit_id, jn.name AS job_namespace, js.id AS job_starter_id,
        s.id AS starter_record_id, s.subject AS starter_subject, s.display_name AS starter_display_name,
        s.kind AS starter_kind, s.disabled_at_ms AS starter_disabled_at_ms
@@ -7897,6 +7927,24 @@ UPDATE unit_defaults
 SET pool = sqlc.arg(pool), version = sqlc.arg(expected)::bigint + 1, updated_at_ms = sqlc.arg(updated_at_ms)
 WHERE version = sqlc.arg(expected)::bigint
   AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = sqlc.arg(namespace) AND n.id = sqlc.arg(namespace_id)
+  AND w.id = sqlc.arg(workspace_id) AND w.deleted_at_ms IS NULL
+FOR SHARE OF w;
+
+-- name: GetUploadAttempt :one
+SELECT * FROM plan_upload_attempts
+WHERE attempt_id = sqlc.arg(attempt_id) AND namespace_id = sqlc.arg(namespace_id)
+  AND workspace_id = sqlc.arg(workspace_id);
+
+-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES (sqlc.arg(attempt_id), sqlc.arg(namespace_id), sqlc.arg(workspace_id),
+        sqlc.arg(display_key), sqlc.arg(apply_key), sqlc.arg(created_at_ms))
+ON CONFLICT DO NOTHING;
 
 -- name: CreatePlacementRule :exec
 -- The caller checks the fence in the same transaction and renumbers the list

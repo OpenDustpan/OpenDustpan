@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -20,8 +21,10 @@ const (
 // TestStepUpCredentialAloneGivesNoFreshAuthentication sends a change that
 // needs a fresh authentication, with a step-up credential in the request,
 // from a job token and from access tokens. The credential alone must give no
-// fresh authentication: each request answers 403 with
-// mfa.fresh-step-required, as with no credential.
+// fresh authentication: each request of an access token answers 403 with
+// mfa.fresh-step-required, as with no credential. A job token may not change a
+// token at all, so its request gets a refusal before the check of the fresh
+// authentication. That check does not read the kind of the caller.
 func TestStepUpCredentialAloneGivesNoFreshAuthentication(t *testing.T) {
 	t.Parallel()
 
@@ -38,13 +41,14 @@ func TestStepUpCredentialAloneGivesNoFreshAuthentication(t *testing.T) {
 	for _, tc := range []struct {
 		name, token string
 		values      []string
+		want        string
 	}{
-		{"a job token with a step-up credential", "t-job", []string{stepUpValue}},
-		{"a job token with two values in one header line", "t-job", []string{stepUpValue + ", " + stepUpValue}},
-		{"a job token with two header lines", "t-job", []string{stepUpValue, stepUpValue}},
-		{"a personal access token with a step-up credential", "t-person", []string{stepUpValue}},
-		{"a personal access token with two header lines", "t-person", []string{stepUpValue, stepUpValue}},
-		{"a trust token with a step-up credential", "t-trust", []string{stepUpValue}},
+		{"a job token with a step-up credential", "t-job", []string{stepUpValue}, errcode.AccessDenied},
+		{"a job token with two values in one header line", "t-job", []string{stepUpValue + ", " + stepUpValue}, errcode.AccessDenied},
+		{"a job token with two header lines", "t-job", []string{stepUpValue, stepUpValue}, errcode.AccessDenied},
+		{"a personal access token with a step-up credential", "t-person", []string{stepUpValue}, freshErrorCode},
+		{"a personal access token with two header lines", "t-person", []string{stepUpValue, stepUpValue}, freshErrorCode},
+		{"a trust token with a step-up credential", "t-trust", []string{stepUpValue}, freshErrorCode},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -60,9 +64,9 @@ func TestStepUpCredentialAloneGivesNoFreshAuthentication(t *testing.T) {
 			h.ServeHTTP(rec, req)
 
 			got := decodeErrorBody(t, rec)
-			if rec.Code != http.StatusForbidden || got.ErrorCode != freshErrorCode {
+			if rec.Code != http.StatusForbidden || got.ErrorCode != tc.want {
 				t.Fatalf("token change = %d %s, want 403 with errorCode %s", rec.Code, rec.Body.String(),
-					freshErrorCode)
+					tc.want)
 			}
 		})
 	}
