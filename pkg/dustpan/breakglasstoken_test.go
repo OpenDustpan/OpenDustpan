@@ -63,6 +63,7 @@ func seedGlass(t *testing.T, st *sqlite.Store, at time.Time) session.Secret {
 	err = st.CreateSession(t.Context(), session.Session{
 		CreatedAt: at, LastSeenAt: at, AuthTime: at, EndedAt: time.Time{}, ID: "ses-glass", PrincipalID: glassPerson,
 		Provider: session.LocalProviderID, EndReason: "", SourceIP: "192.0.2.1", UserAgent: "test", Generation: 1,
+		SignInReason: "the identity provider is down",
 	}, session.DigestOf(key), storetest.ServerChange(at, "ses-glass"))
 	if err != nil {
 		t.Fatalf("create the session: %v", err)

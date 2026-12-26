@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -323,17 +324,18 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 		t.Fatalf("no sign-in entry of break-glass:ana with the reason %q in %d entries", reason, len(entries))
 	}
 
-	checkBreakGlassRequestEntry(t, entries, alerts[0].Attributes["session"], reason)
+	checkBreakGlassRequestEntries(t, entries, alerts[0].Attributes["session"], reason)
 	checkBreakGlassTestShown(t, env, ids[0], ids[1])
 }
 
-// checkBreakGlassRequestEntry checks that the request that read the session
-// after the sign-in has its own audit entry, with the session, the reason and
-// the route. The refused read before the sign-in had no session, so it has none.
-func checkBreakGlassRequestEntry(t *testing.T, entries []audit.Entry, sessionID, reason string) {
+// checkBreakGlassRequestEntries checks that each request after the sign-in has
+// its own audit entry, with the session, the reason and the route: the read of
+// the session and the refused token. The refused read before the sign-in had no
+// session, so it has none.
+func checkBreakGlassRequestEntries(t *testing.T, entries []audit.Entry, sessionID, reason string) {
 	t.Helper()
 
-	found := 0
+	found := map[string]int{"GET /api/server/session": 0, "POST /api/dustpan/v1/me/tokens": 0}
 
 	for i := range entries {
 		e := &entries[i]
@@ -342,17 +344,29 @@ func checkBreakGlassRequestEntry(t *testing.T, entries []audit.Entry, sessionID,
 		}
 
 		if e.Outcome != audit.OutcomeSuccess || e.Subject != "break-glass:ana" || e.Reason != reason ||
-			!strings.HasSuffix(e.Object, sessionID) || !strings.Contains(
-			audit.EncodeChanges(e.Changes), `"new":"GET /api/server/session"`,
-		) {
-			t.Fatalf("entry of a request = %+v, want the read of the session %s with the reason", *e, sessionID)
+			!strings.HasSuffix(e.Object, sessionID) {
+			t.Fatalf("entry of a request = %+v, want one of the session %s with the reason", *e, sessionID)
 		}
 
-		found++
+		route := ""
+
+		for _, c := range e.Changes {
+			if c.Key == "route" {
+				route = c.New
+			}
+		}
+
+		found[route]++
 	}
 
-	if found != 1 {
-		t.Fatalf("entries of the requests of the session = %d, want 1 for the one request", found)
+	if want := map[string]int{
+		"GET /api/server/session":        1,
+		"POST /api/dustpan/v1/me/tokens": 1,
+	}; !maps.Equal(
+		found,
+		want,
+	) {
+		t.Fatalf("entries of the requests of the session = %v, want %v", found, want)
 	}
 }
 
