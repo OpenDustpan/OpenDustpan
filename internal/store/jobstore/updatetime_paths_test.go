@@ -783,3 +783,24 @@ func TestWritePathsKeepTheClockTime(t *testing.T) {
 		})
 	}
 }
+
+// TestCloseDropsAnEarlierNote closes a job whose row has a result before its close, for
+// example from a backup that a person changed. The row must still decode.
+func TestCloseDropsAnEarlierNote(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	unit := testUnit(t)
+	tx := newFakeTx(clock)
+
+	j := awaitJob("job-note", unit, clock)
+	j.Verification = job.VerificationVerified
+	j.VerificationNote = &job.VerificationNote{Rule: job.RuleContent, Reason: ""}
+	tx.put(t, &j)
+	writeAwait(t, tx, j.ID, unit, clock)
+
+	got := readJob(t, jobstore.New(fakeRunner{tx: tx}, idempotency.JobStartRetention()), j.ID)
+	if got.Verification != job.VerificationPending || got.VerificationNote != nil {
+		t.Fatalf("verification = %q, %+v; want pending with no note", got.Verification, got.VerificationNote)
+	}
+}

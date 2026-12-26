@@ -168,6 +168,9 @@ func (s *Reviews) verdict(ctx context.Context, j *job.Job) (job.VerificationResu
 	// Another try reads the same job, so it cannot help.
 	e, err := newEdits(&j.Spec)
 	if err != nil {
+		s.cfg.Logger.WarnContext(ctx, "the server cannot read the edits of a write-back",
+			slog.String("job", string(j.ID)), slog.String("error_class", errorClass(err)))
+
 		return notVerified(job.VerificationUnknown, reasonBadJob), nil
 	}
 

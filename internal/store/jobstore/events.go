@@ -374,6 +374,9 @@ func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion
 	closing := v
 	next.State, next.Closed, next.Verification = to, &closing, job.VerificationPending
 	next.StateChangedAt = now
+	// A restored row can have a note before its close. A pending job with a note does not
+	// decode.
+	next.VerificationNote = nil
 
 	return followUp(ctx, tx, next, job.KindVerify)
 }
