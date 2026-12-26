@@ -2,6 +2,7 @@ package callerror
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -97,6 +98,10 @@ func (c *Client) send(req *http.Request, header http.Header) (*http.Response, er
 			err = fmt.Errorf("%w: %w", ErrProxyClosed, err)
 		}
 
+		if failed := phase.handshake.Load(); failed != nil {
+			err = &handshakeError{cause: err, handshake: *failed}
+		}
+
 		return nil, Safe(err)
 	}
 
@@ -141,6 +146,28 @@ type connectPhase struct {
 	// server is true when the TLS handshake with the server started, or when the
 	// connection was ready for the request.
 	server atomic.Bool
+	// handshake is the error of the TLS handshake that net/http made. It is atomic,
+	// because net/http can end a dial after the call ended.
+	handshake atomic.Pointer[error]
+}
+
+// handshakeError is the failure of a call after a failed TLS handshake.
+type handshakeError struct{ cause, handshake error }
+
+func (e *handshakeError) Error() string { return e.cause.Error() }
+
+func (e *handshakeError) Unwrap() error { return e.cause }
+
+// Handshake returns the error of the TLS handshake with the server that failed in a
+// call of a Client, or nil. net/http makes that handshake behind a proxy. With no
+// proxy, a transport with its own TLS dial makes it, and Handshake returns nil. The
+// text of the error is not safe: do not write it to a log.
+func Handshake(err error) error {
+	if failed, ok := errors.AsType[*handshakeError](err); ok {
+		return failed.handshake
+	}
+
+	return nil
 }
 
 // watch returns ctx with a trace that sets p.
@@ -157,11 +184,15 @@ func (p *connectPhase) watch(ctx context.Context) context.Context {
 		ConnectStart:         nil,
 		ConnectDone:          nil,
 		TLSHandshakeStart:    func() { p.server.Store(true) },
-		TLSHandshakeDone:     nil,
-		WroteHeaderField:     nil,
-		WroteHeaders:         nil,
-		Wait100Continue:      nil,
-		WroteRequest:         nil,
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err != nil {
+				p.handshake.Store(&err)
+			}
+		},
+		WroteHeaderField: nil,
+		WroteHeaders:     nil,
+		Wait100Continue:  nil,
+		WroteRequest:     nil,
 	})
 }
 

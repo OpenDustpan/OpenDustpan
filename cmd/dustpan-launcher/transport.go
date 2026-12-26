@@ -222,13 +222,23 @@ func (t *httpTransport) send(
 
 	resp, err := call(full.String(), header)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"send the request: %w",
-			tlspolicy.WrapHandshake(err, serverAddress(t.base), "--tls12-destinations"),
-		)
+		return nil, fmt.Errorf("send the request: %w", t.namedVersion(err))
 	}
 
 	return resp, nil
+}
+
+// namedVersion returns the refusal of the TLS version when the handshake with the
+// server behind a proxy failed on it, and else err. The text of err does not show
+// that failure, because the client made it safe. With no proxy, and for the
+// connection to the proxy, policyDialTLS names the failure.
+func (t *httpTransport) namedVersion(err error) error {
+	refused := tlspolicy.WrapHandshake(callerror.Handshake(err), serverAddress(t.base), "--tls12-destinations")
+	if errors.Is(refused, tlspolicy.ErrVersionRefused) {
+		return refused
+	}
+
+	return err
 }
 
 // readAnswer reads the body of resp into memory and closes it.
