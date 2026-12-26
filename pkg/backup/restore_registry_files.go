@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"regexp"
 	"slices"
@@ -312,11 +313,14 @@ func newRegistryRestoreFile(nsID string, e RegistryFileEntry) (registryRestoreFi
 //     checks the size and the SHA-256 again during the copy, because the file can
 //     change after the first pass.
 //
-// A failure removes the keys that this try wrote. A key that was there before
-// stays. A later try keeps each key that an earlier one left, because the first
-// pass finds the right bytes under it.
+// Each file that this function leaves in the live store is complete and
+// checked. An error that the runner tries again keeps them: the first pass of
+// the next attempt checks them again, and its second pass copies only the rest.
+// An error that ends the restore removes the files that this attempt wrote. No
+// record says which files an earlier attempt wrote, and a file can also be from
+// before the restore, so those files stay and the log gives their count.
 func (s *RestoreService) restoreRegistryFiles(
-	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
+	ctx context.Context, sc durable.StepContext, in restoreInput, manifest Manifest,
 ) error {
 	// Defense in depth: parseManifest refuses a manifest without the registry
 	// file object. This check does not rely on it: a range over a nil map runs
@@ -334,51 +338,84 @@ func (s *RestoreService) restoreRegistryFiles(
 		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)
 	}
 
-	absent, err := s.checkRegistryFiles(ctx, files)
+	absent, held, err := s.checkRegistryFiles(ctx, files)
 	if err != nil {
+		s.logKeptRegistryFiles(ctx, sc.Operation, in.ID, held, err)
+
 		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)
 	}
 
 	var written []blob.Key
 
 	for _, f := range absent {
-		wrote, writeErr := s.writeRegistryFile(ctx, fence, in.ID, f)
+		wrote, writeErr := s.writeRegistryFile(ctx, sc.Fence, in.ID, f)
 		if wrote {
 			written = append(written, f.live)
 		}
 
-		if writeErr != nil {
-			return s.removeRegistryFiles(ctx, fence, in.ID, written,
-				fmt.Errorf("restore %s: write registry file %q: %w", in.ID, f.live, writeErr))
+		if writeErr == nil {
+			continue
 		}
+
+		cause := fmt.Errorf("restore %s: write registry file %q: %w", in.ID, f.live, writeErr)
+		if !restoreEnds(ctx, sc.Operation, cause) {
+			return cause
+		}
+
+		s.logKeptRegistryFiles(ctx, sc.Operation, in.ID, held, cause)
+
+		return s.removeRegistryFiles(ctx, sc.Fence, in.ID, written, cause)
 	}
 
 	return nil
 }
 
+// logKeptRegistryFiles logs held, the count of the files of the backup that the
+// live store held when this attempt checked them, when cause ends the restore
+// and an earlier attempt of op ran. An earlier attempt can be the writer of some
+// of them. When the check itself failed, held counts the files before the
+// failure only.
+func (s *RestoreService) logKeptRegistryFiles(
+	ctx context.Context, op durable.Operation, id RestoreID, held int, cause error,
+) {
+	if op.Attempt <= 1 || held == 0 || !restoreEnds(ctx, op, cause) {
+		return
+	}
+
+	s.logger.WarnContext(ctx, "the failed restore leaves registry files in the live store: "+
+		"an earlier attempt may have written some of them, "+
+		"and the live data does not refer to those that no release names",
+		slog.String("restore_id", id.String()), slog.Int("files_at_least", held))
+}
+
 // checkRegistryFiles is the first pass of restoreRegistryFiles. It returns the
-// files that the live store does not hold.
+// files that the live store does not hold and the count of those that it holds,
+// also with an error.
 func (s *RestoreService) checkRegistryFiles(
 	ctx context.Context, files []registryRestoreFile,
-) ([]registryRestoreFile, error) {
+) ([]registryRestoreFile, int, error) {
 	var absent []registryRestoreFile
+
+	present := 0
 
 	for _, f := range files {
 		if err := checkStoredRegistryFile(ctx, s.target, f.source, f.entry); err != nil {
-			return nil, sourceRegistryFileError(f, err)
+			return nil, present, sourceRegistryFileError(f, err)
 		}
 
 		held, err := s.liveRegistryFileHeld(ctx, f)
-		if err != nil {
-			return nil, err
-		}
 
-		if !held {
+		switch {
+		case err != nil:
+			return nil, present, err
+		case held:
+			present++
+		default:
 			absent = append(absent, f)
 		}
 	}
 
-	return absent, nil
+	return absent, present, nil
 }
 
 // sourceRegistryFileError returns the error of a read of f in the backup: a
@@ -396,8 +433,8 @@ func sourceRegistryFileError(f registryRestoreFile, err error) error {
 }
 
 // liveRegistryFileHeld reports whether the live store holds the bytes of f. A
-// live key with other bytes is an error that wraps ErrCorrupt: the restore
-// never writes over it.
+// live key with other bytes is a *liveRegistryFileError: the restore never
+// writes over it.
 func (s *RestoreService) liveRegistryFileHeld(ctx context.Context, f registryRestoreFile) (bool, error) {
 	err := checkStoredRegistryFile(ctx, s.blobs, f.live, f.entry)
 
@@ -406,13 +443,34 @@ func (s *RestoreService) liveRegistryFileHeld(ctx context.Context, f registryRes
 		return true, nil
 	case errors.Is(err, blob.ErrNotFound):
 		return false, nil
+	case errors.Is(err, ErrCorrupt):
+		return false, &liveRegistryFileError{key: f.live, cause: err}
 	default:
 		return false, fmt.Errorf("live registry file %q: %w", f.live, err)
 	}
 }
 
+// liveRegistryFileError stops a restore at a live registry file with other bytes
+// than its content key names. The backup holds the good bytes: the restore
+// checks the file of the backup first. It wraps ErrCorrupt, so no retry follows.
+type liveRegistryFileError struct {
+	cause error
+	key   blob.Key
+}
+
+// Error implements error. The restore row stores this text.
+func (e *liveRegistryFileError) Error() string {
+	return fmt.Sprintf("live registry file %q has other bytes than its name says, "+
+		"and the restore does not overwrite it. The file of the backup is good. "+
+		"Move the live file away and keep it, then run the restore again", e.key)
+}
+
+// Unwrap returns what the check of the live file found.
+func (e *liveRegistryFileError) Unwrap() error { return e.cause }
+
 // writeRegistryFile copies f into the live store. It reports whether it wrote
-// the live key, also with an error.
+// the live key with the complete, checked bytes, also with an error. It removes
+// an object with other bytes at once.
 func (s *RestoreService) writeRegistryFile(
 	ctx context.Context, fence durable.StepFence, id RestoreID, f registryRestoreFile,
 ) (bool, error) {
@@ -440,28 +498,35 @@ func (s *RestoreService) writeRegistryFile(
 	putErr := s.blobs.Put(ctx, f.live, checked)
 	closeErr := source.Close()
 
-	if checked.failed != nil {
-		return putErr == nil, sourceRegistryFileError(f, checked.failed)
-	}
+	var copyErr error
 
-	if putErr != nil {
-		return false, fmt.Errorf("copy %q: %w", f.source, putErr)
-	}
-
-	// Defense in depth: a store reads its input to the end. This check does not
-	// rely on that: a store that stops earlier wrote bytes that no check saw.
-	if !checked.complete {
-		return true, fmt.Errorf("the live store did not read all bytes of %q: %w", f.source, ErrCorrupt)
-	}
-
-	if closeErr != nil {
+	switch {
+	case checked.failed != nil:
+		copyErr = sourceRegistryFileError(f, checked.failed)
+	case putErr != nil:
+		copyErr = fmt.Errorf("copy %q: %w", f.source, putErr)
+	case !checked.complete:
+		// Defense in depth: a store reads its input to the end. This check does
+		// not rely on that: a store that stops earlier wrote bytes that no check
+		// saw.
+		copyErr = fmt.Errorf("the live store did not read all bytes of %q: %w", f.source, ErrCorrupt)
+	case closeErr != nil:
 		return true, fmt.Errorf("close %q: %w", f.source, closeErr)
+	default:
+		return true, nil
 	}
 
-	return true, nil
+	// Defense in depth: a store whose Put fails leaves no object. This remove
+	// does not rely on that: a store that reports success for a broken read holds
+	// an incomplete file, which must not wait for the next attempt.
+	if putErr == nil {
+		return false, s.removeRegistryFiles(ctx, fence, id, []blob.Key{f.live}, copyErr)
+	}
+
+	return false, copyErr
 }
 
-// removeRegistryFiles removes the live keys that this try wrote and returns
+// removeRegistryFiles removes live keys that this attempt wrote and returns
 // cause, joined with the first failure of a remove. It checks the claim before
 // each remove, as the write does.
 func (s *RestoreService) removeRegistryFiles(

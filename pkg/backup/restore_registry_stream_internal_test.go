@@ -114,7 +114,7 @@ func TestRegistryRestoreMemoryBound(t *testing.T) {
 
 	runtime.ReadMemStats(&before)
 
-	if err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), m); err != nil {
+	if err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), m); err != nil {
 		t.Fatalf("restore = %v", err)
 	}
 
@@ -143,7 +143,7 @@ func TestRegistryRestoreFileChangedBetweenReads(t *testing.T) {
 		}
 	}
 
-	err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), m)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), m)
 	if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "does not match its SHA-256") {
 		t.Fatalf("restore = %v, want ErrCorrupt that names the content key", err)
 	}
@@ -184,7 +184,7 @@ func TestRegistryRestoreFirstPassWritesNothing(t *testing.T) {
 			change: func(u liveBlobSetup, _ Manifest, keys registryKeys) {
 				u.blobs.objects[keys.last] = []byte("SECOND")
 			},
-			want: ErrCorrupt, text: "live registry file",
+			want: ErrCorrupt, text: "The file of the backup is good",
 		},
 		{
 			name: "a size shorter than the file",
@@ -209,7 +209,7 @@ func TestRegistryRestoreFirstPassWritesNothing(t *testing.T) {
 			u, manifest, keys := registryRollbackSetup(t)
 			tc.change(u, manifest, keys)
 
-			err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), manifest)
+			err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
 			if !matchesRegistryError(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
 				t.Fatalf("restore = %v, want %v with the text %q", err, tc.want, tc.text)
 			}
@@ -271,7 +271,7 @@ func TestRegistryRestoreRefusesHostileSections(t *testing.T) {
 				tc.ns: {Version: RegistryFileSectionVersion, Files: tc.files},
 			}
 
-			err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), manifest)
+			err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
 			if !errors.Is(err, ErrCorrupt) {
 				t.Fatalf("restore = %v, want ErrCorrupt", err)
 			}
@@ -306,7 +306,7 @@ func TestRegistryRestoreKeepsAKeyOfAnotherTry(t *testing.T) {
 	u.svc.blobs = &failingRegistryBlobs{mapStore: u.blobs, failKey: keys.last}
 	u.live.onFence = func() { u.blobs.objects[keys.first] = []byte("first") }
 
-	err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(durable.DefaultMaxAttempts), keyInput(), manifest)
 	if !errors.Is(err, errRegistryWrite) {
 		t.Fatalf("restore = %v, want the write error", err)
 	}
@@ -324,7 +324,7 @@ func TestRegistryRestoreLostClaimWritesNothing(t *testing.T) {
 	u, manifest, _ := registryRollbackSetup(t)
 	u.live.fenceErr = durable.ErrClaimLost
 
-	err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
 	if !errors.Is(err, durable.ErrClaimLost) || len(u.blobs.puts) != 0 {
 		t.Fatalf("restore = %v with the writes %v, want ErrClaimLost and no write", err, u.blobs.puts)
 	}
@@ -348,7 +348,7 @@ func TestRegistryRestoreRefusesAShortWrite(t *testing.T) {
 	u, manifest, keys := registryRollbackSetup(t)
 	u.svc.blobs = shortBlobs{u.blobs}
 
-	err := u.svc.restoreRegistryFiles(t.Context(), noFence(), keyInput(), manifest)
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
 	if !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("restore = %v, want ErrCorrupt", err)
 	}
