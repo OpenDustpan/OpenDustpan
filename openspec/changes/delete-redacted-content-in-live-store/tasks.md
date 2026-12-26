@@ -2,9 +2,9 @@
 
 - [ ] 1.1 `GLOSSARY.md`: change "Shred" and add "Shred target". Check: `make docs-lint`.
 - [ ] 1.2 The columns, the CHECK of the reasons and the partial index, in both baselines and in the backup tables. Check: `sqlc diff`, and `RunRedactions` writes each row that the CHECK must refuse.
-- [ ] 1.3 SECURITY. The store reads the keys of a plan, a log version and a file set in the transaction of the redaction, and refuses a request with keys. Test: `RunRedactor`, "a caller names a blob" and "the record names each blob", for each kind. Removal test: accept the keys of the caller, and it fails. Denial entry: covered by the service that calls the redaction.
-- [ ] 1.4 The new and changed methods of `RedactionLog`, first in the conformance suite, then in SQLite and PostgreSQL. Check: `RunRedactions` on both, with a stale fence, a target that is done, an unknown reason an old generation, and an audit write that fails for each method. Two waits with the same reason at the same time write one entry. A lower `Erased` does not lower the stored value.
-- [ ] 1.5 `ShredFacts` reads each table that names a blob, also the state versions, the checkpoints and the journal. Check: one row for each table in `RunRedactions`, and a test that compares its tables with `blobRefs` of the backup.
+- [ ] 1.3 SECURITY. The store reads the keys of a plan, a log version and a file set in the transaction of the redaction, and refuses a request with keys. Test: `RunRedactor`, "a caller names a blob", "the record names each blob" and "the record has the target `@live`", for each kind. Removal test: accept the keys of the caller, and it fails. Denial entry: covered by the service that calls the redaction.
+- [ ] 1.4 The new and changed methods of `RedactionLog`, first in the conformance suite, then in SQLite and PostgreSQL. Check: `RunRedactions` on both, with a stale fence, a target that is done, an unknown reason, an old generation, a requeue between the read of the record and `StartShred`, and an audit write that fails for each method. Two waits with the same reason at the same time write one entry. A lower `Erased` does not lower the stored value.
+- [ ] 1.5 `ShredFacts` reads each table that names a blob, also the state versions, the checkpoints and the journal. Check: one row for each table in `RunRedactions`, a test that compares its tables with `blobRefs` of the backup, and a query plan test that finds an index for each table.
 
 ## 2. Erase
 
@@ -20,7 +20,7 @@
 - [ ] 3.5 SECURITY. One lease with its own holder for each blob, and no delete while a backup or a restore runs. Test: `TestShredHoldsOneLeasePerBlob` counts `LiveLeases` with 8 deletes at a time. `TestShredWaitsForBackup` and `TestShredWaitDoesNotGrow` check that a wait does not count and does not double the pause. Removal test: share one holder, and it fails. Denial entry: the entry of the try has `backup-running` or `restore-running`.
 - [ ] 3.6 The audit entry comes before the delete and after it. Check: `TestShredEntryFails`: when the first entry cannot be stored, no blob goes; when the second cannot, the target stays pending.
 - [ ] 3.7 The schedule `history.shred`, its limits and the metric. Check: a run with 1,001 due redactions, and a run that reaches its time. A table test of the pause covers each exception, and a try at its time limit with no progress doubles it.
-- [ ] 3.8 SECURITY. The upload of a plan part ends after 30 minutes. Test: `TestPlanPartDeadline` with a body that hangs. Removal test: remove the deadline, and it fails. Denial entry: the refusal of the upload has its entry like the other refusals of that route.
+- [ ] 3.8 SECURITY. The upload of a plan part ends after 30 minutes. Test: `TestPlanPartDeadline` with a body that hangs, for the recorder and for the handler. Removal test: remove the deadline, and it fails. Denial entry: the refusal of the upload has its entry like the other refusals of that route.
 
 ## 4. Surfaces
 
@@ -34,7 +34,7 @@
 ## 5. Restore
 
 - [ ] 5.1 A restore that copied blobs and ends without a swap requeues `@live` in the transaction that ends its row. Check: `TestRestoreWithoutSwapRequeues`, for `FinishRestore` and for `FailEndedRestores`: the target was done, the restore fails after the copy, and the next run deletes the blob again. When the requeue fails, the row does not end.
-- [ ] 5.2 After the swap, `RequeueShreds` for `@live` in each namespace. The change that lands second, this one or #6092, does this task. Check: a real backup from before the redaction, for a log version and for a file set: after the restore, the item stays redacted and the blobs go again.
+- [ ] 5.2 The restore carries each new column of `redactions` and `redaction_targets`. After the swap, `RequeueShreds` for `@live` in each namespace. The change that lands second, this one or #6092, does this task. Check: a real backup from before the redaction, for a log version and for a file set: after the restore, the item stays redacted and the blobs go again.
 
 ## 6. Check
 

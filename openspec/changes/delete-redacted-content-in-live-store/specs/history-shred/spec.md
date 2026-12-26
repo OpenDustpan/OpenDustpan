@@ -42,7 +42,7 @@ The store SHALL read the blob keys of the item in the transaction of the redacti
 
 ### Requirement: A failed delete is tried again
 
-The server SHALL keep a target pending until each blob is gone. It SHALL try again after 5 minutes and double the pause after each failure, up to 24 hours. A failed delete SHALL NOT make the redaction fail.
+The server SHALL keep a target pending until each blob is gone. It SHALL try again after 5 minutes and double the pause after each failure, up to 24 hours. A wait for a backup or a restore, and a try that reached its time limit with progress, SHALL give 5 minutes. A plan SHALL wait for the end of its hour. A failed delete SHALL NOT make the redaction fail.
 
 #### Scenario: The blob store does not answer
 - **WHEN** an administrator redacts a log version and the blob store does not answer
