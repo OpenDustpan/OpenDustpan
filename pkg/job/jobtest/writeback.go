@@ -17,13 +17,20 @@ import (
 func writeBack(t *testing.T, h Harness, f fixture, unit identity.Object, d job.Delivery) job.Job {
 	t.Helper()
 
+	j := newWriteBack(unit, d)
+
+	return create(t, h, f, j, dispatchOf(j))
+}
+
+// newWriteBack returns a queued write-back job of unit with the delivery d.
+func newWriteBack(unit identity.Object, d job.Delivery) *job.Job {
 	j := newJob(unit, job.OperationApply, "")
 	j.Spec.Executor, j.Spec.Steps, j.Spec.Pool, j.Spec.Profile, j.Spec.Delivery = job.ExecutorWriteBack, nil, "", "", d
 	j.Spec.Edits = []job.FileEdit{{Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)}}}
 	j.Phases = j.Phases[:1]
 	j.Phases[0].Kind = job.PhaseDeliver
 
-	return create(t, h, f, j, dispatchOf(j))
+	return j
 }
 
 // claimedWriteBack stores a write-back job that an instance runs.

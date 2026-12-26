@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/internal/listentest"
 )
 
 const (
@@ -855,7 +855,6 @@ func serveMadeDatabase(t *testing.T, bin string) string {
 
 	dir := t.TempDir()
 	database := filepath.Join(dir, "serve.db")
-	addr := freeLoopbackAddr(t)
 
 	writeServeKey(t, bin, filepath.Join(dir, "serve.key"))
 
@@ -869,7 +868,7 @@ func serveMadeDatabase(t *testing.T, bin string) string {
 		"--key-encryption-key-file",
 		filepath.Join(dir, "serve.key"),
 		"--listen",
-		addr,
+		"127.0.0.1:0",
 		"--blob-dir",
 		filepath.Join(dir, "blobs"),
 	)
@@ -885,7 +884,7 @@ func serveMadeDatabase(t *testing.T, bin string) string {
 		t.Fatalf("start serve: %v", err)
 	}
 
-	waitReady(t, "http://"+addr, out)
+	waitReady(t, "http://127.0.0.1:"+listentest.BoundPort(t.Context(), t, devReadyLimit, out), out)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("stop serve: %v", err)
@@ -896,26 +895,6 @@ func serveMadeDatabase(t *testing.T, bin string) string {
 	}
 
 	return database
-}
-
-// freeLoopbackAddr answers a loopback address with a port that no process
-// listens on now.
-func freeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-
-	//nolint:exhaustruct_v5 // The test listens with defaults.
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	addr := listener.Addr().String()
-
-	if closeErr := listener.Close(); closeErr != nil {
-		t.Fatalf("close listener: %v", closeErr)
-	}
-
-	return addr
 }
 
 // waitReady waits until the server at base answers /health/ready with 200.

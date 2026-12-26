@@ -55,9 +55,9 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 	}
 
 	return c.store.inFencedUpdateTx(ctx, c.fence, func(q *db.Queries) error {
-		tx := unitStateTx{q: q, logger: c.store.logger}
+		tx := c.store.publication(q, c.fence)
 
-		wrow, guardErr := checkFinalizeGuards(ctx, q, sv, row, &claim.Expect)
+		wrow, guardErr := checkFinalizeGuards(ctx, tx, sv, row, &claim.Expect)
 		if guardErr != nil {
 			return guardErr
 		}
@@ -69,7 +69,7 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 		if serialErr := recordClientSerial(ctx, q, &live); serialErr != nil {
 			return serialErr
 		}
-		if writeErr := writeFinalize(ctx, tx, wrow, row); writeErr != nil {
+		if writeErr := writeFinalize(ctx, tx.unitStateTx, wrow, row); writeErr != nil {
 			return writeErr
 		}
 		return recordMerge(
@@ -175,7 +175,7 @@ func (c stateCommit) commitFinalize(
 	}
 
 	return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
-		return finalizeInTx(ctx, unitStateTx{q: q, logger: c.store.logger}, sv, row, expect)
+		return finalizeInTx(ctx, c.store.publication(q, c.fence), sv, row, expect)
 	})
 }
 
@@ -194,6 +194,6 @@ func (c stateCommit) finalizeRestore(
 	}
 
 	return c.store.inFencedAuditedTx(ctx, c.fence, &e, func(q *db.Queries) error {
-		return finalizeInTx(ctx, unitStateTx{q: q, logger: c.store.logger}, sv, row, expect)
+		return finalizeInTx(ctx, c.store.publication(q, c.fence), sv, row, expect)
 	})
 }

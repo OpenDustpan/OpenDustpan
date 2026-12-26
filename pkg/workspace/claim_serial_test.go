@@ -660,11 +660,11 @@ func TestClaimSerial_UnlockedWriteKeepsTheRule(t *testing.T) {
 	mustPublish(t, f, "job-a", serialContent(2, "a1", "b0"), publishSerials{client: 2, server: 2})
 
 	unlocked := namespace.Overrides{Forced: false, Unlocked: true}
-	if _, err := f.namespaces.SetOverrides(t.Context(), f.ws.Ref.Namespace, unlocked); err != nil {
+	if err := f.setNamespaceOverrides(t.Context(), unlocked); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, unlocked); err != nil {
+	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, unlocked, switchEntry()); err != nil {
 		t.Fatal(err)
 	}
 
