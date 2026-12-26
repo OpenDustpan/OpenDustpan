@@ -19,6 +19,8 @@ type tagChange struct {
 	Name     TagName
 	Revision int
 	Reason   string
+	// flags are the flags that the move sets or clears.
+	flags []flagChange
 }
 
 // latestTag is the tag latest of p, which names its newest revision.
@@ -75,7 +77,7 @@ func (s *Service) Tag(ctx context.Context, a *Actor, t Target, name TagName) (Pr
 func (s *Service) SetTag(
 	ctx context.Context, a *Actor, t Target, name TagName, revision int,
 ) (Profile, Tag, error) {
-	in := tagChange{Name: name, Revision: revision, Reason: a.By.Reason}
+	in := tagChange{Name: name, Revision: revision, Reason: a.By.Reason, flags: nil}
 
 	p, err := s.findAuthorized(ctx, a, t, identity.ActionProfileWrite)
 	if err != nil {
@@ -100,8 +102,8 @@ func (s *Service) SetTag(
 	}
 
 	if in.Revision > 0 {
-		if routingErr := s.checkMoveRouting(ctx, a, p, from.Revision, in.Revision); routingErr != nil {
-			return Profile{}, Tag{}, routingErr
+		if in.flags, err = s.checkMove(ctx, a, p, from.Revision, in.Revision); err != nil {
+			return Profile{}, Tag{}, err
 		}
 	}
 
@@ -151,39 +153,27 @@ func (s *Service) currentTag(ctx context.Context, p Profile, name TagName) (Tag,
 	return Tag{Name: name, Revision: 0, UpdatedBy: "", UpdatedAt: p.UpdatedAt}, nil
 }
 
-// checkMoveRouting refuses a move of a tag from the revision from to the
-// revision to that makes a routing change, unless the caller holds
-// profile:open. A from of 0 compares against an empty document. The revision
-// to must not be retracted: ErrInvalid.
-func (s *Service) checkMoveRouting(ctx context.Context, a *Actor, p Profile, from, to int) error {
+// checkMove checks the right to move a tag from the revision from to the revision
+// to, as authorizeChange does for a save, and returns the flags that the move sets
+// or clears. A from of 0 compares against an empty document. The revision to must
+// not be retracted: ErrInvalid.
+func (s *Service) checkMove(ctx context.Context, a *Actor, p Profile, from, to int) ([]flagChange, error) {
 	after, err := s.openableDocument(ctx, p, to)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var before *Document
 
 	if from > 0 {
 		if before, err = s.revisionDocument(ctx, p, from); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	changes := RoutingChanges(before, after, s.evaluator.Reads)
-	if len(changes) == 0 {
-		return nil
-	}
-
-	authErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileOpen)
-	if authErr == nil {
-		return nil
-	}
-
-	if !errors.Is(authErr, identity.ErrDenied) {
-		return authErr
-	}
-
-	return s.refuse(ctx, a, p, &RoutingError{Changes: changes})
+	return s.authorizeChange(ctx, a, documentChange{
+		p: p, before: before, after: after, arrived: arrival{plain: nil, noID: nil},
+	})
 }
 
 // openableDocument reads and parses revision number of p, and refuses a
@@ -224,13 +214,13 @@ func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (
 	return doc, nil
 }
 
-// refuse writes the audit entry of a change of p that needs profile:open, and
-// answers err as deny does.
-func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, err error) error {
+// refuse writes the audit entry of a change of p that needs the actions of
+// missing, which the caller does not hold, and answers err as deny does. The
+// entry has the first action, and it names each other one as a change.
+func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []identity.Action, err error) error {
 	return s.deny(ctx, a, record{
-		ns: p.Namespace, action: identity.ActionProfileOpen, id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange,
-		reason: "",
-	}, err)
+		ns: p.Namespace, action: missing[0], id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
+	}, missing[1:], err)
 }
 
 // refuseDocument answers err, the refusal of a document of the profile name
@@ -254,20 +244,21 @@ func (s *Service) refuseDocument(
 	return s.deny(ctx, a, record{
 		ns: ns, action: identity.ActionProfileWrite, id: who.id, name: who.name, rev: 0, kind: audit.KindChange,
 		reason: reason,
-	}, err)
+	}, nil, err)
 }
 
-// profileRef is the ID and the name of a profile. A create that failed has no
-// ID.
+// profileRef is the ID and the name of a profile. The ID is empty when a create
+// failed before the server made one.
 type profileRef struct {
 	id   ID
 	name Name
 }
 
-// deny writes the audit entry of r with the outcome denied, and answers err. If
-// the entry cannot be written, the change stays refused and the log has the
-// cause: the answer goes to the caller, and the text of a store must not.
-func (s *Service) deny(ctx context.Context, a *Actor, r record, err error) error {
+// deny writes the audit entry of r with the outcome denied, and answers err. The
+// entry names each action of also, which the change needs too. If the entry
+// cannot be written, the change stays refused and the log has the cause: the
+// answer goes to the caller, and the text of a store must not.
+func (s *Service) deny(ctx context.Context, a *Actor, r record, also []identity.Action, err error) error {
 	fence, fenceErr := s.fence(ctx, r.ns)
 	if fenceErr != nil {
 		s.logDenial(ctx, r, fenceErr)
@@ -277,6 +268,11 @@ func (s *Service) deny(ctx context.Context, a *Actor, r record, err error) error
 
 	e := s.entry(a, r)
 	e.Outcome = audit.OutcomeDenied
+
+	for _, action := range also {
+		e.Changes = append(e.Changes,
+			audit.Change{Key: "also needs", Old: nil, New: string(action), Layer: "", TakesEffect: ""})
+	}
 
 	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
 		s.logDenial(ctx, r, appendErr)
@@ -312,7 +308,7 @@ func (s *Service) writeTag(ctx context.Context, a *Actor, p Profile, from int, i
 	})
 	e.Changes = append(e.Changes, tagAuditChange(in.Name, from, in.Revision))
 
-	if err = s.store.SetTag(ctx, move, fence, []audit.Entry{e}); err != nil {
+	if err = s.store.SetTag(ctx, move, fence, append([]audit.Entry{e}, flagEntries(&e, in.flags)...)); err != nil {
 		return Profile{}, Tag{}, fmt.Errorf("set tag %s of %s: %w", in.Name, p.Name, err)
 	}
 
