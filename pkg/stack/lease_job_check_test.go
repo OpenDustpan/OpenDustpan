@@ -13,7 +13,7 @@ import (
 func (f updatesFixture) startByJob(t *testing.T) stack.Started {
 	t.Helper()
 
-	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.svc.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
 	if err != nil {
@@ -172,5 +172,30 @@ func TestLeaseHolderSavesUnderTheLease(t *testing.T) {
 			t.Errorf("%s made %d saves, %d of them under the lease; want 1 and %d",
 				tc.name, f.store.saves, f.store.leasedSaves, tc.leased)
 		}
+	}
+}
+
+// TestImportByAJobNamesTheJob imports state as a job. The start of the import has
+// only the job of the context, and the update keeps it, so that the store can check
+// its claim.
+func TestImportByAJobNamesTheJob(t *testing.T) {
+	t.Parallel()
+
+	f := newJobUpdates(t)
+
+	u, err := f.svc.Import(
+		stack.WithJob(t.Context(), "job-1"), f.ref, "alice", checkpoint(0, `{"imported":true}`),
+	)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	stored, err := f.svc.Get(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get the import: %v", err)
+	}
+
+	if stored.JobID != "job-1" {
+		t.Errorf("job of the import = %q, want job-1", stored.JobID)
 	}
 }
