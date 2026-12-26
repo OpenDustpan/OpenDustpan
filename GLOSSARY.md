@@ -609,7 +609,7 @@ A WebAuthn credential of a person. For a local user it is a sign-in of its own, 
 _Avoid_: Security key (a security key is one kind of authenticator that holds a passkey), FIDO key
 
 **Pending sign-in**:
-The state after a first method, such as a password, and before the second factor. It holds no rights, lives 300 seconds, and becomes void after 5 wrong factors.
+The state after a first method, such as a password, and before the second factor. It holds no rights and lives 300 seconds. Only a sealed cookie keeps it (ADR 297). The factor lockout limits the wrong factors.
 _Avoid_: Half session, partial login
 
 **Factor lockout**:
