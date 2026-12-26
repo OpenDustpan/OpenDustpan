@@ -110,8 +110,15 @@ An entry holds these fields:
   `escaped-user-agent:` gets the same form. The server cuts a long escaped
   value at the 512 byte limit, so the cut text may not be a complete quoted
   string. The other `Where` field is
-  `channel` (`api` or `console`, as the client
-  declares it in the `Dustpan-Channel` header). Unknown values are `api`.
+  `channel`. An entry that records an action or a refusal of a console
+  session has the channel `console`, also when the client declares another
+  one. Two kinds of entries can have the channel `api` for such a request:
+  the use of a break-glass pass, and an entry that the server writes for its
+  own follow-up work. A request with an access token can declare its
+  channel in the `Dustpan-Channel` header (`api` or `console`). Unknown
+  values are `api`. The approval, the cancel and the log redaction of a job,
+  the connect of the built-in agent and a request for a blueprint do not read
+  this header: with an access token, their channel is `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
   its own: `startup` and `config-file` (see "Settings entries").
@@ -355,10 +362,8 @@ another stack of the same namespace is a refusal too. The server checks this
 each time that it uses a key from a row, to read, to delete or to list.
 
 The channel of the entry is the channel of the request: `console` for a
-request from the console, and `api` for all other requests. Only the Pulumi
-routes set the `console` channel for these entries today. A refusal that a
-request on an OpenTofu route causes has the channel `api`, also when the
-request comes from the console.
+console session, and `api` for all other requests. A request on a Pulumi route
+that declares the channel `console` has the channel `console` too.
 
 A request for a Pulumi blob that meets such a refusal fails with a server
 error, and the entry is the record for the operator. The server stores the
@@ -544,7 +549,7 @@ The action is `server:manage-settings`, and the kind is `change`.
   the next start.
 
 - A change through the [settings API](../reference/settings-api.md) writes one
-  entry with the channel `api`. The subject is the principal that made the
+  entry with the channel of the request. The subject is the principal that made the
   change. The action is `server:manage-settings` for the installation. For a
   namespace, the entry is in the log of the namespace and the action is
   `namespace:manage-settings`. One request writes one entry, with one change

@@ -72,7 +72,7 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		End: nil,
 	}
 
-	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{s.cancelEntry(&j, a, reason)})
+	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{s.cancelEntry(ctx, &j, a, reason)})
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
 	}
@@ -124,7 +124,7 @@ func (s *service) cancelDamaged(ctx context.Context, a Actor, id ID, reason stri
 	// old value of the audit entry.
 	j.ID, j.Spec.Unit, j.State = id, unit, row.State
 
-	entry := s.cancelEntry(&j, a, reason)
+	entry := s.cancelEntry(ctx, &j, a, reason)
 	entry.Changes = append(entry.Changes, audit.Change{
 		Key: "damaged", Old: nil, New: row.Reason, Layer: "", TakesEffect: "",
 	})
@@ -203,7 +203,7 @@ func (s *service) authorizedBy(
 // cancelEntry returns the audit entry of a cancel: who, on which unit, the job,
 // the state that the cancel found (the old value of the event), and the agent when there is one. The reason
 // is the reason of the entry.
-func (s *service) cancelEntry(j *Job, a Actor, reason string) audit.Entry {
+func (s *service) cancelEntry(ctx context.Context, j *Job, a Actor, reason string) audit.Entry {
 	was := string(j.State)
 
 	changes := []audit.Change{
@@ -219,7 +219,10 @@ func (s *service) cancelEntry(j *Job, a Actor, reason string) audit.Entry {
 		)
 	}
 
-	return s.changeEntry(j, a, ActionJobCancel, changes, reason)
+	e := s.changeEntry(j, a, ActionJobCancel, changes, reason)
+	e.Channel = audit.ChannelFrom(ctx)
+
+	return e
 }
 
 // changeEntry returns the audit entry of a change that the principal of a made

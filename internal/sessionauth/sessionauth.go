@@ -333,9 +333,13 @@ type sessionKey struct{}
 // WithSession returns ctx marked as the context of a request that the
 // session cookie authenticated, with the sign-in in of that session. The
 // sign-in is an argument so that no caller marks a session without it: the
-// refusal of an old sign-in names its path from this value.
+// refusal of an old sign-in names its path from this value. ctx also carries
+// the channel of the console, so an audit entry that a service writes for the
+// request names it.
 func WithSession(ctx context.Context, in SignIn) context.Context {
-	return WithSignIn(context.WithValue(ctx, sessionKey{}, true), in)
+	ctx = audit.WithChannel(context.WithValue(ctx, sessionKey{}, true), audit.ChannelConsole)
+
+	return WithSignIn(ctx, in)
 }
 
 // FromSession reports whether WithSession marked ctx.
