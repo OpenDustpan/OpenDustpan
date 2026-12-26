@@ -52,11 +52,11 @@ func testGoodChain(t *testing.T) {
 		t.Fatalf("exchange: %v", err)
 	}
 
-	checkGoodResult(t, e, chain, res)
+	checkGoodResult(t, e, chain, &res)
 }
 
 // checkGoodResult checks the token, the rule and the entry of a good exchange.
-func checkGoodResult(t *testing.T, e *mtlsEnv, chain trustrulesvc.VerifiedChain, res trustrulesvc.MtlsExchangeResult) {
+func checkGoodResult(t *testing.T, e *mtlsEnv, chain trustrulesvc.VerifiedChain, res *trustrulesvc.MtlsExchangeResult) {
 	t.Helper()
 
 	if res.Secret.Reveal() == "" || res.Rule.ID != e.rule.ID || res.Token.PrincipalID != e.worker {

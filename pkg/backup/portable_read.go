@@ -47,6 +47,10 @@ type PortableStager interface {
 	) (Summary, error)
 }
 
+// errTableShape reports a table file whose columns are not the ones of this
+// server, as the file of a backup of another schema version has.
+var errTableShape = errors.New("another set of columns")
+
 // ReadPortableTable reads the rows of one table file and calls emit for each
 // row, with one value for each column of table in order: nil for null, int64,
 // bool, string (text and JSON text) or []byte. It checks the descriptor: the
@@ -57,7 +61,13 @@ func ReadPortableTable(
 	ctx context.Context, open PortableOpener, file PortableFile, table PortableTable, emit func(values []any) error,
 ) error {
 	if file.Table != table.Table || !slices.Equal(file.Columns, portableNames(table)) {
-		return fmt.Errorf("table file %q does not match table %q: %w", file.Path, table.Table, ErrCorrupt)
+		return fmt.Errorf(
+			"table file %q does not match table %q: %w: %w",
+			file.Path,
+			table.Table,
+			errTableShape,
+			ErrCorrupt,
+		)
 	}
 
 	src, err := open(file.Path)
@@ -260,6 +270,10 @@ func checkOtherValue(table, column string, value any) error {
 
 	if table == TableOutputSharingRules {
 		return checkOutputSharingRuleValue(column, value)
+	}
+
+	if table == TableOutputSharingRuleOutputs {
+		return checkOutputSharingRuleOutput(column, value)
 	}
 
 	if table == TableAccessTokens {
@@ -599,6 +613,40 @@ func portableFileOf(files []PortableFile, table string) (PortableFile, bool) {
 	return none, false
 }
 
+// checkOutputSharingRuleOutput refuses a row whose rule ID or output name no
+// store write could make. It returns ErrCorrupt, wrapped with
+// outputshare.ErrInvalid. The error does not hold the value.
+//
+// Defense in depth: the CHECK and the foreign key of the table refuse some of
+// these values at the copy, and the store leaves out a rule with a name that is
+// not valid at each read. This check stays so that a restored backup fails
+// before it reaches the database.
+func checkOutputSharingRuleOutput(column string, value any) error {
+	if column != portColRuleID && column != portColName {
+		return nil
+	}
+
+	text, isText := value.(string)
+	valid := isText
+
+	if valid && column == portColRuleID {
+		valid = outputshare.ID(text).Validate() == nil
+	}
+
+	if valid && column == portColName {
+		_, err := outputshare.OnlyNamed([]string{text}, nil)
+		valid = err == nil
+	}
+
+	if !valid {
+		return fmt.Errorf(
+			"output of a sharing rule has an invalid %s: %w: %w", column, outputshare.ErrInvalid, ErrCorrupt,
+		)
+	}
+
+	return nil
+}
+
 // checkOutputSharingRuleValue runs the check of one column of a sharing rule
 // row: the rule ID, the two kinds of object, the stable ID of the consumer and the
 // principal that saved the rule. It returns ErrCorrupt, wrapped with outputshare.ErrInvalid. The error
@@ -615,8 +663,9 @@ func checkOutputSharingRuleValue(column string, value any) error {
 	case "id", "producer_kind", "consumer_kind", portColConsumerID, portColCreatedBy, portColConsumerNamespace:
 		err = checkRuleText(column, value)
 	default:
-		// The other columns hold the stable ID of the producer and the time. The table
-		// CHECKs and the store read check their shape.
+		// The other columns hold the stable ID of the producer, the time, the mark
+		// that shares each plain output and the version. The table CHECKs and the
+		// store read check them.
 	}
 
 	if err != nil {

@@ -152,11 +152,13 @@ func OpenTofuAnswer(host, serverURL, token string) ([]byte, error) {
 
 // PulumiCredentials returns the content of the credentials file of the
 // Pulumi CLI for a step: the server URL as the current backend, with the
-// job token.
+// job token. The key accounts is for the releases that read it, for example
+// 3.282.0, and the key accessTokens is for the older ones, for example 3.200.0.
 func PulumiCredentials(serverURL, token string) ([]byte, error) {
 	b, err := json.Marshal(map[string]any{
 		"current":      serverURL,
 		"accessTokens": map[string]string{serverURL: token},
+		"accounts":     map[string]any{serverURL: map[string]string{"accessToken": token}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode the Pulumi credentials file: %w", err)

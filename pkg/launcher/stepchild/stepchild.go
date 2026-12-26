@@ -1,6 +1,7 @@
 // Package stepchild is the short-lived child of the launcher that does each
 // action as the step user: it makes and removes the directories of a step,
-// writes a file, reads the step directory and signals a process group. The
+// writes, checks and opens a file, links the plugins, binds the helper socket,
+// reads the step directory and signals a process group. The
 // launcher keeps only CAP_SETUID and CAP_SETGID, so it cannot do these
 // actions for a file or a process of another user. It starts this child with
 // the credential of the step user, and the child does one action.
@@ -37,7 +38,7 @@ const (
 	// MaxFileName is the longest file name of a write.
 	MaxFileName = 63
 	// MaxRun is the time after which the program of the child ends itself. The
-	// launcher waits one second more, and then fails closed.
+	// launcher waits as long, and then fails closed.
 	MaxRun = 5 * time.Second
 )
 
@@ -49,7 +50,11 @@ const (
 	opRead   = "read"
 	opGroup  = "group"
 	opBind   = "bind"
+	opOpen   = "open"
+	opCreate = "create"
 	opLink   = "link"
+	opCheck  = "check"
+	opCache  = "plugins"
 )
 
 // The names that a directory operation accepts.
@@ -60,11 +65,17 @@ const (
 	nameProfile  = "profile"
 	// nameStepDir names the directory of the step itself in a write.
 	nameStepDir = "."
+	// namePulumiHome is the Pulumi home directory of a step.
+	namePulumiHome = "pulumi-home"
 )
 
 // fileOpenTofuConfig is the only file that a write makes in the directory of
 // the step itself: the OpenTofu CLI configuration.
 const fileOpenTofuConfig = "tofu.tfrc"
+
+// filePulumiCredentials is the only file that a write makes in the Pulumi home
+// directory of a step.
+const filePulumiCredentials = "credentials.json"
 
 // Errors of the child. Each one is the one line on its standard error.
 var (
@@ -175,21 +186,31 @@ func run(args []string, in *IO) error {
 		return fmt.Errorf("%w: %w", ErrHarden, err)
 	}
 
-	switch o.kind {
-	case opMkdir:
-		return doMkdir(&o, in)
-	case opWrite:
-		return doWrite(&o, in)
-	case opRemove:
-		return doRemove(&o)
-	case opRead:
-		return doRead(&o, in)
-	case opBind:
-		return doBind(&o, in)
-	case opLink:
-		return doLink(&o, in)
-	default:
-		return doGroup(&o, in)
+	return operations()[o.kind].do(&o, in)
+}
+
+// operation is one kind of operation of the child.
+type operation struct {
+	// parse checks the arguments. The op that it returns has the kind args[0].
+	parse func(args []string) (op, error)
+	do    func(o *op, in *IO) error
+}
+
+// operations returns each kind of operation. parse and run both read this table,
+// so no accepted kind is without an action.
+func operations() map[string]operation {
+	return map[string]operation{
+		opMkdir:  {parse: parseMkdir, do: doMkdir},
+		opWrite:  {parse: parseWrite, do: doWrite},
+		opRemove: {parse: parseRemove, do: func(o *op, _ *IO) error { return doRemove(o) }},
+		opRead:   {parse: parseRead, do: doRead},
+		opGroup:  {parse: parseGroup, do: doGroup},
+		opBind:   {parse: parseBind, do: doBind},
+		opOpen:   {parse: parseFile, do: doFile},
+		opCreate: {parse: parseFile, do: doFile},
+		opLink:   {parse: parseLink, do: doLink},
+		opCheck:  {parse: parseCheck, do: doCheck},
+		opCache:  {parse: parsePluginCache, do: doPluginCache},
 	}
 }
 
@@ -205,24 +226,12 @@ func parse(args []string) (op, error) {
 		return op{}, fmt.Errorf("%w: no operation", ErrArgs)
 	}
 
-	switch args[0] {
-	case opMkdir:
-		return parseMkdir(args)
-	case opWrite:
-		return parseWrite(args)
-	case opRemove:
-		return parseRemove(args)
-	case opRead:
-		return parseRead(args)
-	case opGroup:
-		return parseGroup(args)
-	case opBind:
-		return parseBind(args)
-	case opLink:
-		return parseLink(args)
-	default:
+	known, ok := operations()[args[0]]
+	if !ok {
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
+
+	return known.parse(args)
 }
 
 // cleanAbs reports whether p is an absolute clean path.
@@ -249,8 +258,8 @@ func dirName(dir, name string) bool {
 	switch name {
 	case nameCheckout, nameHome, nameTmp:
 		return true
-	case nameProfile:
-		// The profile directory is in the directory of a step.
+	case nameProfile, namePulumiHome:
+		// These directories are in the directory of a step.
 		return stepDirIndex(filepath.Base(dir))
 	default:
 		return stepDirIndex(name)
@@ -278,8 +287,8 @@ func parseWrite(args []string) (op, error) {
 
 	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) ||
 		!writeTarget(args[2], args[3]) {
-		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, or . and %s",
-			ErrArgs, fileOpenTofuConfig)
+		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name, . and %s, or %s and %s",
+			ErrArgs, fileOpenTofuConfig, namePulumiHome, filePulumiCredentials)
 	}
 
 	o := newOp(opWrite, args[1], args[2])
@@ -290,13 +299,16 @@ func parseWrite(args []string) (op, error) {
 
 // writeTarget reports whether a write accepts the file name in the directory
 // dir of a step: a file name of the allowlist in profile, and only the
-// OpenTofu configuration in the directory of the step itself.
+// OpenTofu configuration in the directory of the step itself, and only the
+// credentials file in the Pulumi home directory.
 func writeTarget(dir, name string) bool {
 	switch dir {
 	case nameProfile:
 		return fileNameRe.MatchString(name) && !strings.Contains(name, "..")
 	case nameStepDir:
 		return name == fileOpenTofuConfig
+	case namePulumiHome:
+		return name == filePulumiCredentials
 	default:
 		return false
 	}
@@ -371,6 +383,49 @@ func openRoot(dir string) (*os.Root, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open the directory: %w", err)
+	}
+
+	return root, nil
+}
+
+// openOwned opens dir as an os.Root and refuses a link at dir and a directory of
+// a user other than uid. A step could move its home or the directory of a step
+// and leave a link: os.OpenRoot would follow it, and the child would work in
+// another place.
+func openOwned(dir string, uid int) (*os.Root, error) {
+	f, err := os.OpenFile(filepath.Clean(dir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the directory: %w", err)
+	}
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("stat the directory: %w", err), f.Close())
+	}
+
+	if err = f.Close(); err != nil {
+		return nil, fmt.Errorf("close the directory: %w", err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != uid {
+		return nil, ErrOwner
+	}
+
+	return openSame(dir, info)
+}
+
+// openSame opens dir as an os.Root and refuses each directory but want. The open
+// follows a link that came after the caller looked at dir.
+func openSame(dir string, want fs.FileInfo) (*os.Root, error) {
+	root, err := openRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	same, err := root.Stat(".")
+	if err != nil || !os.SameFile(want, same) {
+		return nil, closeRoot(root, errors.Join(ErrOwner, err))
 	}
 
 	return root, nil
@@ -467,14 +522,17 @@ func doWrite(o *op, in *IO) error {
 		return ErrTooLarge
 	}
 
-	root, err := openRoot(filepath.Join(o.dir, o.name))
+	root, err := openOwned(o.dir, in.Sys.Euid())
 	if err != nil {
 		return err
 	}
 
 	in.Sys.Umask(stepUmask)
 
-	f, err := root.OpenFile(o.sub, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownFileMode)
+	// A link at o.name cannot leave root.
+	path := filepath.Join(o.name, o.sub)
+
+	f, err := root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownFileMode)
 	if err != nil {
 		return closeRoot(root, fmt.Errorf("create the file: %w", err))
 	}
@@ -513,7 +571,11 @@ func checkNewFile(f *os.File, in *IO) error {
 // doRemove removes the entry and what it holds. A directory is emptied through
 // an os.Root of itself, and its entry is removed through the open parent, which
 // needs no read permission. A link or a file at the name is unlinked and not
-// followed.
+// followed. A missing entry is an error: the launcher asks only for a directory
+// that it made, and a step that moved it has its files in another place.
+//
+// Defense in depth: the launcher compares the directory with the one that it made
+// before it starts this child. The error here does not rely on it.
 func doRemove(o *op) error {
 	parent, closeParent, err := openParent(o.dir)
 	if err != nil {
@@ -526,10 +588,13 @@ func doRemove(o *op) error {
 // removeEntry removes the entry at path, with no following of a link.
 func removeEntry(path string) error {
 	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		f, err = openLocked(path)
+	}
+
 	if err != nil {
-		// Not a directory, or a link, or missing: unlink it. A missing entry is
-		// success, as RemoveAll.
-		if uerr := syscall.Unlink(path); uerr != nil && !errors.Is(uerr, fs.ErrNotExist) {
+		// Not a directory, or a link, or missing: unlink it.
+		if uerr := syscall.Unlink(path); uerr != nil {
 			return fmt.Errorf("remove the entry: %w", uerr)
 		}
 
@@ -552,8 +617,63 @@ func removeEntry(path string) error {
 	return nil
 }
 
-// emptyDir removes each entry of the open directory f, through an os.Root.
+// openLocked gives the directory at path the mode 0700 and opens it. A step can
+// remove its own permission on a directory, and the credentials in it must go
+// all the same. The child has the rights of the step user only, so a link that
+// comes between the calls cannot change a mode that the step cannot change.
+func openLocked(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat the directory: %w", err)
+	}
+
+	if !info.IsDir() {
+		return nil, ErrNotDirectory
+	}
+
+	if err = os.Chmod(path, ownDirMode); err != nil {
+		return nil, fmt.Errorf("unlock the directory: %w", err)
+	}
+
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the directory: %w", err)
+	}
+
+	return f, nil
+}
+
+// RemoveAll removes name in root. When a directory in it has no permission for
+// its owner, it gives each directory the mode 0700 and tries again.
+func RemoveAll(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("remove: %w", err)
+	}
+
+	werr := fs.WalkDir(root.FS(), name, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+
+		return root.Chmod(path, ownDirMode)
+	})
+
+	return errors.Join(werr, root.RemoveAll(name))
+}
+
+// emptyDir removes each entry of the open directory f, through an os.Root. It
+// gives the directory the mode 0700 first, because a step can take its own write
+// permission away.
 func emptyDir(f *os.File) error {
+	if err := f.Chmod(ownDirMode); err != nil {
+		return fmt.Errorf("unlock the directory: %w", err)
+	}
+
 	names, err := f.Readdirnames(-1)
 	if err != nil {
 		return fmt.Errorf("list the directory: %w", err)
@@ -565,7 +685,7 @@ func emptyDir(f *os.File) error {
 	}
 
 	for _, name := range names {
-		if rerr := root.RemoveAll(name); rerr != nil {
+		if rerr := RemoveAll(root, name); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("remove %s: %w", name, rerr))
 		}
 	}
