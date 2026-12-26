@@ -92,7 +92,7 @@ func gatesFail(err error) planGates {
 func undecided(t *testing.T, h Harness, f fixture) job.Job {
 	t.Helper()
 
-	j := jobWithPlan(f, "", time.Now())
+	j := plannedAt(f.unit, job.OperationApply, "", time.Now())
 	j.Phases[1].Decision = nil
 
 	return storedJob(t, h, f, j)
@@ -182,7 +182,7 @@ func testDispatchNeedsDecision(t *testing.T, h Harness) {
 		{"warn", gate.ResultWarn, func(*job.PlanDecision) {}, job.ErrPlanHeld},
 		{"allow", gate.ResultAllow, func(*job.PlanDecision) {}, nil},
 	} {
-		j := jobWithPlan(f, "", time.Now())
+		j := plannedAt(f.unit, job.OperationApply, "", time.Now())
 		j.Phases[1].Decision = nil
 
 		if tc.edit != nil {
@@ -442,7 +442,7 @@ func testReconcileDecides(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	j := jobWithPlan(f, "", time.Now())
+	j := plannedAt(f.unit, job.OperationApply, "", time.Now())
 	j.Phases[1].Decision = nil
 	j.Phases[1].Gates = standardApprovalGates()
 	q := create(t, h, f, j, nil)
@@ -483,7 +483,7 @@ func testReconcileDenied(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	j := jobWithPlan(f, "", time.Now())
+	j := plannedAt(f.unit, job.OperationApply, "", time.Now())
 	j.Phases[1].Decision = nil
 	j.Phases[1].Gates = standardApprovalGates()
 	q := create(t, h, f, j, nil)
@@ -863,7 +863,7 @@ func testPlanWritesStale(t *testing.T, h Harness) {
 func redactedPlan(t *testing.T, h Harness, f fixture) job.Job {
 	t.Helper()
 
-	j := jobWithPlan(f, "", time.Now())
+	j := plannedAt(f.unit, job.OperationApply, "", time.Now())
 	j.Phases[0].Plan.RedactedAt = time.Now()
 	j.Phases[1].Decision = nil
 
@@ -1027,7 +1027,7 @@ func testReplaceInvalidDecision(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	j := jobWithPlan(f, "", time.Now())
+	j := plannedAt(f.unit, job.OperationApply, "", time.Now())
 	d := decisionFor(j, "maybe")
 	j.Phases[1].Decision = &d
 	storedJob(t, h, f, j)
@@ -1092,7 +1092,7 @@ func testPlanWritesOldVersion(t *testing.T, h Harness) {
 	t.Helper()
 
 	x := planFixture(t, h)
-	j := jobWithPlan(x.f, writeState(t, h, x.f, false), time.Now())
+	j := plannedAt(x.f.unit, job.OperationApply, writeState(t, h, x.f, false), time.Now())
 	j.Phases[1].Decision = nil
 	x.q = storedJob(t, h, x.f, j)
 	x.e.JobID = string(x.q.ID)

@@ -99,12 +99,21 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 321: LDAP, SAML, CAS, OAuth 2.0 groups and trusted-header sign-in** (not owner-tagged).
 
-- Decisions that apply: 29 (changed by the owner decision of 13 Nov 2026), 35 (current), 36 (changed by the owner decision of 13 Nov 2026), 37 (current).
-- Changed by: ADR 332 changes decisions 19, 30, 33 and 38; ADR 332 extends decisions 13, 14, 15 and 22. Chain to the end: ADR 332.
-- Current rule: this ADR, with ADR 332.
+- Decisions that apply: 29 (changed by ADR 397), 35 (current), 36 (changed by ADR 397), 37 (current).
+- Changed by: ADR 332 changes decisions 19, 30, 33 and 38; ADR 332 extends decisions 13, 14, 15 and 22; ADR 397 changes decisions 29 and 36; ADR 397 extends decision 7. Chain to the end: ADR 332, ADR 397.
+- Current rule: this ADR, with ADR 332 and ADR 397.
 - Quote: "Each header provider has its own list of proxies (PM)."
 - Effect: Each header provider has its own stored list. The list is a sensitive setting with an alert (ADR 70 decision 22). A refused header gets an audit entry (decision 37).
-- Conflict: decision 29 (PM) says "With no attribute, the subject is the CAS `user`", and decision 36 (PM) keeps a `plain` mode. The owner decision of 13 Nov 2026 (queue P20) refuses both: "CAS needs an attribute, no plain header mode". An owner decision wins over a PM decision, so this change follows the owner decision. The ADR 321 text waits for the owner, as the owner decision says.
+- Conflict: none. Decision 29 (PM) says "With no attribute, the subject is the CAS `user`", and decision 36 (PM) keeps a `plain` mode. ADR 397 changes both, and this change follows ADR 397.
+
+**ADR 397: Sign-in subjects never change, and the trusted header has no plain mode** (owner-tagged: decisions 1, 2, 3, 4 and 6).
+
+- Decisions that apply: 1, 2, 3, 5 (all current). Decision 4 (LDAP) is on main already.
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "The subject is the `sub` claim. The provider has no setting for another claim."
+- Effect: This change implements the ADR: the CAS subject attribute is required, the `plain` mode goes away, OAuth reads `sub` only, and a refusal of an unlisted peer records the TCP peer.
+- Conflict: none.
 
 **ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
 

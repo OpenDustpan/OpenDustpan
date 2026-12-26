@@ -186,18 +186,28 @@ func TestGetJobNamesTheGatesOfTheDecision(t *testing.T) {
 	if strings.Contains(body, "secret-diagnostic") {
 		t.Fatalf("the answer has the text of the engine: %s", body)
 	}
+}
+
+// TestGetJobSaysThatNoGateMatched proves that a caller who may read the gates gets an
+// empty list, and the cause, when no gate matched. A missing list says something else.
+func TestGetJobSaysThatNoGateMatched(t *testing.T) {
+	t.Parallel()
 
 	rec := recordOfJob()
 	rec.Units[0].Gates, rec.Units[0].Cause = nil, gate.CauseNoProducer
 
-	doc, _ = getDecision(t, fakeRecords{rec: rec, err: nil}, append(holdsBoth(), readGates())...)
+	doc, _ := getDecision(t, fakeRecords{rec: rec, err: nil}, append(holdsBoth(), readGates())...)
 	if doc.Phases[0].Decision.Cause != string(gate.CauseNoProducer) {
 		t.Fatalf("cause = %q, want %q", doc.Phases[0].Decision.Cause, gate.CauseNoProducer)
+	}
+
+	if got := doc.Phases[0].Decision.Gates; got == nil || len(got) != 0 {
+		t.Fatalf("gates = %#v, want an empty list and not a missing one", got)
 	}
 }
 
 // TestGetJobHidesTheGates proves that a caller who may not read the gates, and a
-// record that is not the one of the job, give an answer with no gate.
+// record that is not the one of the job, give an answer with no list of gates.
 func TestGetJobHidesTheGates(t *testing.T) {
 	t.Parallel()
 
@@ -221,8 +231,8 @@ func TestGetJobHidesTheGates(t *testing.T) {
 			t.Parallel()
 
 			doc, body := getDecision(t, tc.records, tc.holds...)
-			if d := doc.Phases[0].Decision; len(d.Gates) != 0 || d.Cause != "" || strings.Contains(body, "message of") {
-				t.Fatalf("answer = %s, want no gate", body)
+			if d := doc.Phases[0].Decision; d.Gates != nil || d.Cause != "" || strings.Contains(body, "message of") {
+				t.Fatalf("answer = %s, want no list of gates", body)
 			}
 		})
 	}

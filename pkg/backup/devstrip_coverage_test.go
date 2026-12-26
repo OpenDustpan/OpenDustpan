@@ -178,7 +178,6 @@ var devColumnDecisions = map[string]devDecision{
 	"sign_in_providers.authorization_url": {strip: false, reason: "address of a provider"},
 	"sign_in_providers.display_name":      {strip: false, reason: "label of a provider"},
 	"sign_in_providers.email_claim":       {strip: false, reason: "name of a claim of a provider"},
-	"sign_in_providers.subject_claim":     {strip: false, reason: "name of a claim of a provider"},
 	"sign_in_providers.userinfo_url":      {strip: false, reason: "address of a provider"},
 	"sign_in_providers.username_claim":    {strip: false, reason: "name of a claim of a provider"},
 	"state_versions.fenced_by":            {strip: false, reason: "history text of who fenced the version"},
@@ -459,6 +458,10 @@ var devJobFieldDecisions = map[string]devDecision{
 	"PlanStart.PrincipalID": {
 		strip:  false,
 		reason: "ID of that person; the reconcile counts no start that CountsAsSignature refuses",
+	},
+	"ProxyLog.Owner": {
+		strip:  false,
+		reason: "history text of the runner that held the claim, not of a person; it gives no access",
 	},
 	"TriggerRef.Saver": {
 		strip:  false,

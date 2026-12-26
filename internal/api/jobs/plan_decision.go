@@ -35,8 +35,10 @@ type decisionResponse struct {
 	// Start is the start of the apply by a person after a warn.
 	Start *applyStartResponse `json:"start,omitempty"`
 	// Gates names each gate in enforce mode that matched or failed. Only a caller who may read
-	// the gates of the namespace gets it, and Cause.
-	Gates []decisionGateResponse `json:"gates,omitempty"`
+	// the gates of the namespace gets it, and Cause. An empty list says that no gate matched or
+	// failed. The answer has no list when the caller may not read the gates, and when the
+	// server cannot read the decision record.
+	Gates []decisionGateResponse `json:"gates,omitzero"`
 	// Cause says why no gate decided, for example because a fact has no source.
 	Cause string `json:"cause,omitempty"`
 }
@@ -174,6 +176,8 @@ func (h *Handler) decisionRecord(ctx context.Context, j *job.Job, id gate.Record
 // fillDecision adds each gate of rec in enforce mode that matched or failed, and
 // the cause of rec.
 func fillDecision(out *decisionResponse, rec *gate.Record) {
+	out.Gates = []decisionGateResponse{}
+
 	for i := range rec.Units {
 		u := &rec.Units[i]
 		if out.Cause == "" {
