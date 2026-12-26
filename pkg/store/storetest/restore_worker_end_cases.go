@@ -286,7 +286,7 @@ func testTakeoverEndsCleanupLimit(t *testing.T, newStore RestoreFactory, at endC
 
 // mustFailedAfterSwap proves that restore id ended failed with the text of
 // text: its row and its operation, with the data of the backup live. The
-// installation has the state state after it: maintenance only for data that did
+// installation is in state after it: maintenance only for data that did
 // not pass its checks.
 func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text string, state maintenance.State) {
 	t.Helper()

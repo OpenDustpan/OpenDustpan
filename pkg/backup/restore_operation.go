@@ -393,7 +393,8 @@ type RestoreEnd struct {
 // failed: such a restore cannot succeed.
 func (e RestoreEnd) Unchecked() (RestoreEnd, error) {
 	if e.State != RestoreFailed {
-		return e, fmt.Errorf("end restore %s as %s with data that did not pass its checks: %w", e.ID, e.State, ErrCorrupt)
+		return e, fmt.Errorf("end restore %s as %s with data that did not pass its checks: %w",
+			e.ID, e.State, ErrCorrupt)
 	}
 
 	e.Error += "; " + UncheckedRestoreMessage

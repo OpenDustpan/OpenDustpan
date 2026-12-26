@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -265,7 +266,7 @@ func testWindowStalePass(t *testing.T, newStore RestoreFactory) {
 	}
 
 	op := r.opOf(t, id)
-	if rec, ok := op.Step(backup.RestoreStepAfterApply); !ok || string(rec.Result) != string(result) {
+	if rec, ok := op.Step(backup.RestoreStepAfterApply); !ok || !bytes.Equal(rec.Result, result) {
 		t.Fatalf("after-apply record = %q, %t, want %q", rec.Result, ok, result)
 	}
 

@@ -444,7 +444,8 @@ func (l *restoreServiceLive) FailEndedRestores(
 
 	for i := range rows {
 		text, ended := texts[backup.RestoreOperationKey(rows[i].ID)]
-		if !ended || !slices.Contains(ids, rows[i].ID) || (rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
+		if !ended || !slices.Contains(ids, rows[i].ID) ||
+			(rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
 			continue
 		}
 

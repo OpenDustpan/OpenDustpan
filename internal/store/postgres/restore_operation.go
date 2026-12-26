@@ -805,6 +805,18 @@ func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) err
 	return clearUnchecked(ctx, q)
 }
 
+// recordSwap records the swap step of the restore id with result, and marks its
+// data as not checked, in the transaction of q that makes the data live.
+func recordSwap(
+	ctx context.Context, q *db.Queries, at stepAt, f durable.StepFence, id backup.RestoreID, result []byte,
+) error {
+	if err := markUnchecked(ctx, q, id); err != nil {
+		return err
+	}
+
+	return insertStep(ctx, q, at, f, result)
+}
+
 // markUnchecked marks the running restore id: the transaction of q makes its
 // data live, and no check of that data ran yet.
 func markUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
@@ -1380,11 +1392,9 @@ func (s *Store) ApplyRestoreArea(
 				return recordErr
 			}
 
-			if markErr := markUnchecked(ctx, q, a.Restore); markErr != nil {
-				return markErr
-			}
+			at := stepAt{row: row, now: now}
 
-			return insertStep(ctx, q, stepAt{row: row, now: now}, f, backup.EncodeRestoreSwap(kept, recorded))
+			return recordSwap(ctx, q, at, f, a.Restore, backup.EncodeRestoreSwap(kept, recorded))
 		},
 	}
 

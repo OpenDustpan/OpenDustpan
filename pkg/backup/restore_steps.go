@@ -1396,7 +1396,9 @@ func (s *RestoreService) stepAfterApply(ctx context.Context, sc durable.StepCont
 		// goes to the log.
 		s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
 
-		err = s.live.PassRestoreChecksUnaudited(ctx, sc.Fence, in.ID, encodeAfterApply(afterApplyResult{AuditFailed: true}))
+		result := encodeAfterApply(afterApplyResult{AuditFailed: true})
+
+		err = s.live.PassRestoreChecksUnaudited(ctx, sc.Fence, in.ID, result)
 		if err != nil {
 			return nil, fmt.Errorf("pass the checks of restore %s: %w", in.ID, err)
 		}

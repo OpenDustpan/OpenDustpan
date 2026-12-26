@@ -2329,10 +2329,11 @@ func restoreModel() costModel {
 }
 
 // uncheckedRestoreTrips is the change in the fixed part for the mark of a restore
-// whose live data did not pass its checks: the leave clears the marks and reads
-// that none is left, and the end of the restore locks the installation state
-// and clears the marks. The count does not grow with the units.
-const uncheckedRestoreTrips = 4
+// whose live data did not pass its checks: the swap sets the mark, the end of
+// the checks clears it, the leave reads that none is left, and the end of the
+// restore locks the installation state and reads that none is left. The count
+// does not grow with the units.
+const uncheckedRestoreTrips = 5
 
 // leaveChainTrips is the change in the fixed part for the record of the audit
 // chain at the maintenance mode of a restore: the enter and the leave each clear
