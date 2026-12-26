@@ -266,7 +266,7 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 	// two texts, and their locks would not have the same key.
 	if len(live) > maxSchemaName {
 		return nil, FailoverSettings{}, fmt.Errorf(
-			"open postgres store: schema %q of the search path: %w", live, errSchemaNameLong,
+			"open postgres store: the schema of the search path in the database URL: %w", errSchemaNameLong,
 		)
 	}
 
