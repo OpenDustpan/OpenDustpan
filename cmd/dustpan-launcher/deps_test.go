@@ -61,7 +61,6 @@ func TestLinkedDependencies(t *testing.T) {
 		module + "internal/callerror",
 		module + "internal/defaultlog",
 		module + "internal/logguard",
-		module + "internal/runnerroute",
 		module + "internal/runnerproxysvc",
 	}
 

@@ -1,4 +1,4 @@
-package runnerroute_test
+package sandboxroute_test
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/runnerroute"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 )
 
 // closeQuiet closes c. A close that fails at the end of a test has no
@@ -40,7 +40,7 @@ func TestProbeOpenConnection(t *testing.T) {
 
 	server := ln.Addr().String()
 
-	got, perr := runnerroute.Probe(t.Context(), server, runnerroute.ProbeLimit)
+	got, perr := sandboxroute.Probe(t.Context(), server, sandboxroute.ProbeLimit)
 	if perr != nil {
 		t.Fatalf("Probe: %v", perr)
 	}
@@ -49,26 +49,26 @@ func TestProbeOpenConnection(t *testing.T) {
 		t.Fatalf("Probe = isolated for %s, want not isolated", server)
 	}
 
-	if got.Reason != runnerroute.ReasonNetworkNotIsolated {
-		t.Errorf("Reason = %q, want %q", got.Reason, runnerroute.ReasonNetworkNotIsolated)
+	if got.Reason != sandboxroute.ReasonNetworkNotIsolated {
+		t.Errorf("Reason = %q, want %q", got.Reason, sandboxroute.ReasonNetworkNotIsolated)
 	}
 
-	if got.ExitCode != runnerroute.ExitNetworkNotIsolated {
-		t.Errorf("ExitCode = %d, want %d", got.ExitCode, runnerroute.ExitNetworkNotIsolated)
+	if got.ExitCode != sandboxroute.ExitNetworkNotIsolated {
+		t.Errorf("ExitCode = %d, want %d", got.ExitCode, sandboxroute.ExitNetworkNotIsolated)
 	}
 
-	if runnerroute.ExitNetworkNotIsolated != 72 {
+	if sandboxroute.ExitNetworkNotIsolated != 72 {
 		t.Errorf("the exit code of a claim whose probe opened = %d, want 72",
-			runnerroute.ExitNetworkNotIsolated)
+			sandboxroute.ExitNetworkNotIsolated)
 	}
 
-	if runnerroute.ReasonNetworkNotIsolated != "network-not-isolated" {
+	if sandboxroute.ReasonNetworkNotIsolated != "network-not-isolated" {
 		t.Errorf("the reason of the probe = %q, want network-not-isolated",
-			runnerroute.ReasonNetworkNotIsolated)
+			sandboxroute.ReasonNetworkNotIsolated)
 	}
 
-	if runnerroute.ProbeLimit != 2*time.Second {
-		t.Errorf("the limit of the probe = %s, want 2s", runnerroute.ProbeLimit)
+	if sandboxroute.ProbeLimit != 2*time.Second {
+		t.Errorf("the limit of the probe = %s, want 2s", sandboxroute.ProbeLimit)
 	}
 }
 
@@ -91,8 +91,8 @@ func TestProbeRefusedConnection(t *testing.T) {
 		t.Fatalf("close the listener: %v", cerr)
 	}
 
-	got, perr := runnerroute.Probe(t.Context(), server, runnerroute.ProbeLimit)
-	if !errors.Is(perr, runnerroute.ErrNotProved) || got.Isolated {
+	got, perr := sandboxroute.Probe(t.Context(), server, sandboxroute.ProbeLimit)
+	if !errors.Is(perr, sandboxroute.ErrNotProved) || got.Isolated {
 		t.Fatalf("Probe = %+v, %v; want not isolated and ErrNotProved", got, perr)
 	}
 }
@@ -102,7 +102,7 @@ func TestProbeRefusedConnection(t *testing.T) {
 func TestProbeBadAddress(t *testing.T) {
 	t.Parallel()
 
-	if _, err := runnerroute.Probe(t.Context(), "not an address", runnerroute.ProbeLimit); err == nil {
+	if _, err := sandboxroute.Probe(t.Context(), "not an address", sandboxroute.ProbeLimit); err == nil {
 		t.Fatal("Probe of an address that is not valid = nil error, want one")
 	}
 }
@@ -135,7 +135,7 @@ func TestProbeAddressRefused(t *testing.T) {
 				return nil, errTestDial
 			}
 
-			res, err := runnerroute.ProbeWith(t.Context(), tc.addr, runnerroute.ProbeLimit, dial)
+			res, err := sandboxroute.ProbeWith(t.Context(), tc.addr, sandboxroute.ProbeLimit, dial)
 			if err == nil {
 				t.Fatalf("Probe(%q) = %+v, nil error; want an error", tc.addr, res)
 			}
@@ -213,8 +213,8 @@ func TestProbeFailsClosed(t *testing.T) {
 				defer stop()
 			}
 
-			res, err := runnerroute.ProbeWith(ctx, "10.20.0.2:443", runnerroute.ProbeLimit, dial)
-			if !errors.Is(err, runnerroute.ErrNotProved) {
+			res, err := sandboxroute.ProbeWith(ctx, "10.20.0.2:443", sandboxroute.ProbeLimit, dial)
+			if !errors.Is(err, sandboxroute.ErrNotProved) {
 				t.Fatalf("Probe = %+v, %v; want an error that wraps ErrNotProved", res, err)
 			}
 
@@ -253,8 +253,8 @@ func TestProbeLateFailure(t *testing.T) {
 				<-ctx.Done()
 				return nil, fmt.Errorf("dial: %w", tc.cause)
 			}
-			res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", time.Millisecond, dial)
-			if res.Isolated || !errors.Is(err, runnerroute.ErrNotProved) {
+			res, err := sandboxroute.ProbeWith(t.Context(), "10.20.0.2:443", time.Millisecond, dial)
+			if res.Isolated || !errors.Is(err, sandboxroute.ErrNotProved) {
 				t.Fatalf("Probe = %+v, %v; want no isolation and ErrNotProved", res, err)
 			}
 		})
@@ -279,7 +279,7 @@ func TestProbeDropSigns(t *testing.T) {
 
 			dial := func(context.Context, string, string) (net.Conn, error) { return nil, tc.err }
 
-			res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", runnerroute.ProbeLimit, dial)
+			res, err := sandboxroute.ProbeWith(t.Context(), "10.20.0.2:443", sandboxroute.ProbeLimit, dial)
 			if err != nil || !res.Isolated {
 				t.Fatalf("Probe = %+v, %v; want isolated", res, err)
 			}
@@ -301,7 +301,7 @@ func TestProbeDropSigns(t *testing.T) {
 			return nil, socketDeadline()
 		}
 
-		res, err := runnerroute.ProbeWithClock(t.Context(), "10.20.0.2:443", 20*time.Millisecond, dial,
+		res, err := sandboxroute.ProbeWithClock(t.Context(), "10.20.0.2:443", 20*time.Millisecond, dial,
 			func() time.Time { return deadline })
 		if err != nil || !res.Isolated {
 			t.Fatalf("Probe = %+v, %v; want isolated at the limit", res, err)
@@ -318,7 +318,7 @@ func TestProbeDropSigns(t *testing.T) {
 			return nil, fmt.Errorf("dial: %w", ctx.Err())
 		}
 
-		res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", 20*time.Millisecond, dial)
+		res, err := sandboxroute.ProbeWith(t.Context(), "10.20.0.2:443", 20*time.Millisecond, dial)
 		if err != nil || !res.Isolated {
 			t.Fatalf("Probe = %+v, %v; want isolated after the limit", res, err)
 		}
@@ -350,7 +350,7 @@ func TestProbeSetsTheLimit(t *testing.T) {
 
 	parentDeadline, _ := parent.Deadline()
 
-	if _, err := runnerroute.ProbeWith(parent, "10.20.0.2:443", runnerroute.ProbeLimit, dial); err != nil {
+	if _, err := sandboxroute.ProbeWith(parent, "10.20.0.2:443", sandboxroute.ProbeLimit, dial); err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
 
@@ -392,8 +392,8 @@ func TestProbeDeadlineNotConfirmed(t *testing.T) {
 		{"context deadline before the probe limit", context.DeadlineExceeded, 20 * time.Millisecond, true, false},
 		// Guard under test: the cause check of limitEnded. Without it a
 		// parent that ends after the parent check counts as the limit.
-		{"parent ends during the wait", socketDeadline(), runnerroute.ProbeLimit, false, true},
-		{"parent ends with a context deadline", context.DeadlineExceeded, runnerroute.ProbeLimit, false, true},
+		{"parent ends during the wait", socketDeadline(), sandboxroute.ProbeLimit, false, true},
+		{"parent ends with a context deadline", context.DeadlineExceeded, sandboxroute.ProbeLimit, false, true},
 	}
 
 	for _, tc := range cases {
@@ -423,8 +423,8 @@ func TestProbeDeadlineNotConfirmed(t *testing.T) {
 				return deadline
 			}
 
-			res, err := runnerroute.ProbeWithClock(ctx, "10.20.0.2:443", tc.limit, dial, clock)
-			if !errors.Is(err, runnerroute.ErrNotProved) || res.Isolated {
+			res, err := sandboxroute.ProbeWithClock(ctx, "10.20.0.2:443", tc.limit, dial, clock)
+			if !errors.Is(err, sandboxroute.ErrNotProved) || res.Isolated {
 				t.Fatalf("Probe = %+v, %v; want no isolation and ErrNotProved", res, err)
 			}
 		})

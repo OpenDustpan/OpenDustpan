@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner/runneronly/sandboxroute"
 )
 
 // probeIsolation runs the isolation probe of a proxied claim: it opens one
@@ -37,7 +37,7 @@ func probeIsolationWith(environ []string, server string, log *slog.Logger) launc
 		return notProved(log, "read the address of the server", err)
 	}
 
-	res, err := runnerroute.Probe(context.Background(), addr, runnerroute.ProbeLimit)
+	res, err := sandboxroute.Probe(context.Background(), addr, sandboxroute.ProbeLimit)
 	if err != nil {
 		return notProved(log, "run the isolation probe", err)
 	}
@@ -47,10 +47,10 @@ func probeIsolationWith(environ []string, server string, log *slog.Logger) launc
 	}
 
 	log.Error("the sandbox has a direct route to the server, so it is not isolated; run no step",
-		slog.String("reason", runnerroute.ReasonNetworkNotIsolated),
-		slog.Int("exit_code", runnerroute.ExitNetworkNotIsolated))
+		slog.String("reason", sandboxroute.ReasonNetworkNotIsolated),
+		slog.Int("exit_code", sandboxroute.ExitNetworkNotIsolated))
 
-	return launcher.ExitCode(runnerroute.ExitNetworkNotIsolated)
+	return launcher.ExitCode(sandboxroute.ExitNetworkNotIsolated)
 }
 
 // notProved fails closed for a probe that could not prove the drop: the
@@ -61,10 +61,10 @@ func notProved(log *slog.Logger, what string, err error) launcher.ExitCode {
 	log.Error("the isolation is not proved, so no step runs",
 		slog.String("failed", what),
 		slog.Any("error", err),
-		slog.String("reason", runnerroute.ReasonNetworkNotIsolated),
-		slog.Int("exit_code", runnerroute.ExitNetworkNotIsolated))
+		slog.String("reason", sandboxroute.ReasonNetworkNotIsolated),
+		slog.Int("exit_code", sandboxroute.ExitNetworkNotIsolated))
 
-	return launcher.ExitCode(runnerroute.ExitNetworkNotIsolated)
+	return launcher.ExitCode(sandboxroute.ExitNetworkNotIsolated)
 }
 
 // serverAddrPort returns the IP address and the port of an https URL of the
