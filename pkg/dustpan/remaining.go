@@ -118,6 +118,10 @@ func (u unitResources) sameStack(ctx context.Context, unit identity.Object, foun
 // that allows a new try when it does not.
 func (u unitResources) sameName(ctx context.Context, unit identity.Object) error {
 	now, err := u.units.UnitByID(ctx, unit.Namespace(), unit.UnitID())
+	if errors.Is(err, job.ErrNotFound) {
+		return fmt.Errorf("%w: unit %s does not exist now", job.ErrStateNotCountable, unit)
+	}
+
 	if err != nil {
 		return fmt.Errorf("find unit %s again: %w", unit, err)
 	}
@@ -133,9 +137,15 @@ func (u unitResources) sameName(ctx context.Context, unit identity.Object) error
 func (u unitResources) workspaceResources(ctx context.Context, unit identity.Object) (int64, error) {
 	n, err := u.workspaces.RemainingResources(ctx, workspace.ID(unit.UnitID()))
 
+	if encrypted, ok := errors.AsType[*workspace.EncryptedStateError](err); ok {
+		return 0, fmt.Errorf("workspace %s: %w", unit, &job.EncryptedStateError{State: encrypted.Name})
+	}
+
 	switch {
-	case errors.Is(err, workspace.ErrClientEncrypted), errors.Is(err, workspace.ErrInvalidState),
-		errors.Is(err, workspace.ErrTooLarge), errors.Is(err, workspace.ErrStoredContentMismatch),
+	case errors.Is(err, workspace.ErrClientEncrypted):
+		return 0, fmt.Errorf("%w: %w", job.ErrStateNotCountable, err)
+	case errors.Is(err, workspace.ErrInvalidState), errors.Is(err, workspace.ErrTooLarge),
+		errors.Is(err, workspace.ErrStoredContentMismatch),
 		errors.Is(err, workspace.ErrSealedContent):
 		return 0, fmt.Errorf("%w: %w", job.ErrStateNotCountable, err)
 	case err != nil:

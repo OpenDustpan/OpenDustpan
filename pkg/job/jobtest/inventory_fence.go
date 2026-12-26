@@ -28,7 +28,7 @@ func testInventoryFence(t *testing.T, h Harness, s inventory.Reader) {
 	checkRunningFilter(t, s, f, 1)
 
 	count := auditCount(t, h, f)
-	success := job.Outcome{Succeeded: true, Message: ""}
+	success := succeeded()
 	if err := h.Claimer.Finish(t.Context(), a.Claim, success); !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("Finish with the old fence = %v, want namespace.ErrFenced", err)
 	}

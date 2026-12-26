@@ -124,7 +124,12 @@ func (r *launched) endsAsDestroy(t *testing.T, state, reason string) {
 
 	r.endsTheSteps(ctx, t, r.launcher.Assignment.Steps)
 	wantNoContent(t, "finish the destroy", func() (int, []byte) {
-		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+		return r.launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil},
+		)
 	})
 
 	r.env.APIStepA(ctx, t, e2e.APIStepSpec{

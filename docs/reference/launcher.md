@@ -113,6 +113,26 @@ once, closes the pipe, and never writes the token to its output or to a log.
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
 
+After the last step of a destroy of OpenTofu that changes resources, the launcher runs
+`tofu state pull` with the environment and the credentials of the step, in the time that
+the step has left and for at most 5 minutes. It counts the managed resources and sends the
+count with the finish. The state can hold secret values in plain text. It stays in a file
+with no name in the work directory, and the log gets only the number:
+
+```text
+dustpan-launcher: runs ["tofu" "state" "pull"], and does not show its output
+dustpan-launcher: the launcher counted 0 managed resources in the state
+```
+
+The largest state is 32 MiB. When the launcher cannot count, the log says why, the step
+keeps its result and the finish has no count. When a process that `tofu state pull`
+started does not end, the step fails, as for a process of the step itself.
+
+The program runs in the `dir` of the step and with its `env`. It does not follow a step
+that reads the state in another place, for example with `tofu -chdir`, or with a script
+that changes the directory or sets `TF_WORKSPACE`. Such a destroy of an encrypted state
+ends `failed`. Set `dir` and `env` of the step in place of it.
+
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
@@ -165,8 +185,9 @@ The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
 does not find a copy of the token that a step writes to another place, for
-example `HOME`, `TMPDIR` or the checkout, and a later step can read that copy.
-The plugins stay for the next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+example `HOME`, `TMPDIR`, the checkout or the top of the secrets directory. A
+later step can read that copy. The plugins stay for the next step:
+`pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
 
@@ -258,16 +279,25 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 ## The plan of a job
 
 A step of a plan phase can declare outputs: `plan-apply`, the plan file that
-the apply phase applies, and `plan-display`, the readable plan. Each output has
-a path in the checkout. For OpenTofu, the server declares the file `tfplan` as
-`plan-apply`.
+the apply phase applies, and `plan-display`, the readable plan. An output has a
+path in the checkout. In place of a path, `plan-display` can have a program with
+its arguments. For OpenTofu, the server declares the file `tfplan` as
+`plan-apply`, and the program `tofu show -json tfplan` for `plan-display`.
 
 **In a plan phase**, the launcher uploads each declared output after the last
-step that declares one. Then the server stores them as one plan. The log of
-that step names each part:
+step that declares one. It first runs the program of `plan-display`, and the
+standard output of the program is the content of the part. The readable plan can
+hold secret values in plain text. So the launcher writes neither the output nor
+the error text of the program to a log. The program runs as the user of the steps
+and gets no credentials.
+
+Then the server stores the outputs as one plan. The log of that step names the
+program and each part:
 
 ```text
+dustpan-launcher: runs ["tofu" "show" "-json" "tfplan"] for output plan-display, and does not show its output
 dustpan-launcher: uploaded plan-apply: 1519 bytes, sha256 e32dbeb4...
+dustpan-launcher: uploaded plan-display: 2306 bytes, sha256 7c1f0a92...
 dustpan-launcher: the server stored the plan of the phase
 ```
 
@@ -292,6 +322,16 @@ reason too. In an apply phase, the launcher also records a refusal.
 | --- | --- | --- |
 | `the phase left no output "<kind>" at "<path>"` | The step ended with success and wrote no file. | Read the log of the step. |
 | `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
+| `the program of output "<kind>" ended with exit code <number>` | The program failed. | Run the program of the log on a plan in a local checkout. |
+| `the program of output "<kind>" did not start: <cause>` | The image has no such program. | Add the program to the image. |
+| `the program of output "<kind>" failed: <cause>` | The step and the program together took more time than the timeout of the step, or the launcher could not end the program. | Read the cause. For a timeout, increase the timeout of the step. |
+| `the step has no time left for the program of output "<kind>"` | The step used all the time of its timeout. | Increase the timeout of the step. |
+| `the program of output "<kind>" is not valid` | The output has a program that the launcher does not run, or the phase declares the output two times. | Update the server and the launcher to the same release. |
+| `the launcher could not write output "<kind>" to its work directory` | The disk of the launcher is full. | Increase the storage of the launcher. |
+| `the directory of the step could not be removed` | The step or its program moved or replaced its directory, or left an entry beside it. | Correct the step. It must not change the directory that holds its credential files. |
+| `the program of output "<kind>" wrote nothing` | The program ended with success and no output. | Run the program of the log on a plan in a local checkout. |
+| `output "<kind>" has more than 268435456 bytes` | The readable plan is too large. | Divide the workspace. |
+| `the launcher did not read the complete output "<kind>"` | The output did not end in time after the program. | Start the job again. |
 | `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
 | `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. | Delete it from the source, or correct the step that made it. |
 | `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |

@@ -145,7 +145,12 @@ func checkStoredPlanLogs(t *testing.T, env *e2e.Env, job string) {
 		return log
 	}
 
-	stored := planSHA256.FindString(read("plan"))
+	planned := read("plan")
+	if !strings.Contains(planned, "uploaded plan-display: ") || strings.Contains(planned, "format_version") {
+		t.Fatalf("log of plan = %q, want the readable plan stored and not shown", planned)
+	}
+
+	stored := planSHA256.FindString(planned)
 	wrote := planSHA256.FindString(read("apply-init"))
 
 	if stored == "" || stored != wrote {

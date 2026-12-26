@@ -623,6 +623,9 @@ Pulumi and the data sources of OpenTofu.
 | The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
 | The state holds no resource, but it records a create that did not finish | `failed` | `the server cannot confirm the destroy: the state records a create that did not finish` |
 | The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+| The client encrypted the state, and the runner counts no resource | `succeeded` | `the runner counted 0 resources in the state, because the client encrypted it` |
+| The client encrypted the state, and the runner counts 2 resources | `failed` | `the destroy left 2 resources in the state. The runner counted, because the client encrypted the state` |
+| The client encrypted the state, and the runner counts another state | `failed` | `the server cannot confirm the destroy: the runner counted another state, not the current state` |
 
 A create that did not finish is an operation that Pulumi started and that has no
 result, for example after a crash of `pulumi up`. Its resource can exist. Look for
@@ -632,10 +635,21 @@ the resource in the cloud and delete it there. Then run
 When the state holds resources, read it to see which ones. Then start the destroy
 again.
 
-The server cannot count when OpenTofu encrypted the state on the client, when the
-state is damaged, or when the stack or workspace does not exist now. A destroy of a
-workspace with an encrypted state ends `failed`, also when it deleted each
-resource. To check such a workspace, run `tofu state list` with its key.
+The server cannot count when the state is damaged, or when the stack or workspace does
+not exist now.
+
+The server cannot read a state that OpenTofu encrypted on the client. The step of the
+destroy has the key, so the launcher counts the resources after it. The server uses this
+count only for an encrypted state. The code of the repository runs beside this count, so
+it can change it. That is why the reason says that the runner counted. When the launcher
+sends no count, the job ends `failed`. The log of the step says why there is no count.
+The launcher reads the state in the `dir` of the step and with its `env`, so do not
+change the directory or the workspace in a script of the step.
+To check such a workspace, run `tofu state list` with its key.
+
+When the runner counted another state, the configuration of the job does not use the
+state of the workspace. Look for a `cloud` block that is missing or that names another
+workspace.
 
 When the read of the state fails for another reason, the job does not end. The
 launcher gets an error and can send the end of the phase again.

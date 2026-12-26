@@ -229,7 +229,9 @@ func TestOpenAndCalls(t *testing.T) {
 
 			return err
 		},
-		func() error { return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: ""}) },
+		func() error {
+			return sess.Finish(ctx, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil})
+		},
 	}
 
 	for i, call := range calls {
@@ -355,7 +357,7 @@ func TestErrorsMapToSentinels(t *testing.T) {
 
 			sess := open(t, newFake(t, opened(t, answer)))
 
-			failed := protocol.Finish{Succeeded: false, Message: ""}
+			failed := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
 			if err := sess.Finish(t.Context(), failed); !errors.Is(err, tc.want) {
 				t.Fatalf("Finish = %v, want %v", err, tc.want)
 			}

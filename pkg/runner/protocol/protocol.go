@@ -484,13 +484,20 @@ type Step struct {
 	Timeout          Duration          `json:"timeout"`
 	AllowFailure     bool              `json:"allowFailure,omitempty"`
 	ChangesResources bool              `json:"changesResources,omitempty"`
-	Outputs          []Output          `json:"outputs,omitempty"`
+	// CountResources is true for the step after which the launcher counts the
+	// resources that a destroy left in the state. See Finish.ResourcesLeft.
+	CountResources bool     `json:"countResources,omitempty"`
+	Outputs        []Output `json:"outputs,omitempty"`
 }
 
 // Output is one file that a step leaves.
 type Output struct {
 	Kind string `json:"kind"`
+	// Path is the file of the output, or empty when Args names a program.
 	Path string `json:"path"`
+	// Args is the argument list of the program that writes the output to its
+	// standard output, or empty when Path names a file.
+	Args []string `json:"args,omitempty"`
 	// Needed is true when a later phase of the job reads the output.
 	Needed bool `json:"needed,omitempty"`
 }
@@ -764,6 +771,19 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
+	// ResourcesLeft is the count of the managed resources that the launcher made in
+	// the state after a destroy. It is absent when the launcher did not count, which
+	// is different from the count 0.
+	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+}
+
+// ResourcesLeft is a count of the managed resources in one state.
+type ResourcesLeft struct {
+	// Count is the number of the resources. The server refuses a report without it.
+	Count *int64 `json:"count"`
+	// State names the state that the launcher counted: the SHA-256 of its serial, a
+	// slash and its lineage, in lower case hexadecimal.
+	State string `json:"state"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of

@@ -200,6 +200,19 @@ func OutputStepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, cur
 	return stepsOf(steps, kind, phases, current)
 }
 
+// CountedSteps returns the names of the steps that countAfterDestroy marks.
+func CountedSteps(steps []protocol.Step, op job.Operation, kind job.PhaseKind) []string {
+	var names []string
+
+	for _, s := range countAfterDestroy(steps, op, kind) {
+		if s.CountResources {
+			names = append(names, s.Name)
+		}
+	}
+
+	return names
+}
+
 // RunHelperDenialsCheck calls the check of the helper denials of a step end and
 // returns its error.
 func RunHelperDenialsCheck(ds []protocol.HelperDenial) error {

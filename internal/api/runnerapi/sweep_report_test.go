@@ -678,7 +678,9 @@ func TestSweepReportFinishRefused(t *testing.T) {
 
 			// A finish of a sweep session is refused with 400 and the catalog
 			// code runner.sweep-no-finish, and writes one audit entry.
-			status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
+			status, body := l.do(
+				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil}),
+			)
 			if status != http.StatusBadRequest || errorCode(t, body) != "runner.sweep-no-finish" ||
 				errorMessage(t, body) != "a sweep has no finish" {
 				t.Fatalf(

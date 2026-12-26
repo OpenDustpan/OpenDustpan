@@ -74,7 +74,10 @@ func sessionRoutes() []sessionRoute {
 			build: func(l *launcher) lcall {
 				l.e.jobs.endPlan()
 
-				return l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+				return l.post(
+					protocol.PathSessionFinish,
+					protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil},
+				)
 			},
 		},
 	}
@@ -593,7 +596,7 @@ func TestFinishTwice(t *testing.T) {
 
 			s := newSessionEnv(t, b)
 			l := s.launch()
-			finish := protocol.Finish{Succeeded: false, Message: "the plan failed"}
+			finish := protocol.Finish{Succeeded: false, Message: "the plan failed", ResourcesLeft: nil}
 
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish, finish), http.StatusNoContent, "")
 			l.expect(t, "second finish", l.post(protocol.PathSessionFinish, finish), http.StatusConflict,
@@ -649,7 +652,7 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 					HelperDenials: nil,
 				}),
 				l.upload(logPath(0), []byte("late output")),
-				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
+				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil}),
 			}
 
 			for _, c := range writes {
@@ -1529,25 +1532,27 @@ func requestChecks() []requestCheck {
 		{"chunk above one MiB", func(l *launcher) lcall { return l.upload(logPath(0), big) }, protocol.ErrorInvalid},
 		{"finish reason with a control character", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\x1b[31m"})
+				protocol.Finish{Succeeded: false, Message: "line\x1b[31m", ResourcesLeft: nil})
 		}, protocol.ErrorInvalid},
 		{"finish reason with a format character", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\u202e"})
+				protocol.Finish{Succeeded: false, Message: "line\u202e", ResourcesLeft: nil})
 		}, protocol.ErrorInvalid},
 		{"finish reason with a line separator", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: "line\u2028"})
+				protocol.Finish{Succeeded: false, Message: "line\u2028", ResourcesLeft: nil})
 		}, protocol.ErrorInvalid},
 		{"finish reason that is too long", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish,
-				protocol.Finish{Succeeded: false, Message: strings.Repeat("a", 2049)})
+				protocol.Finish{Succeeded: false, Message: strings.Repeat("a", 2049), ResourcesLeft: nil})
 		}, protocol.ErrorInvalid},
 		{"finish with an unknown field", func(l *launcher) lcall {
 			return l.post(protocol.PathSessionFinish, map[string]any{"ok": true})
 		}, protocol.ErrorInvalid},
 		{"finish with a JSON body above the body cap", func(l *launcher) lcall {
-			return overBodyCap(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
+			return overBodyCap(
+				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: nil}),
+			)
 		}, protocol.ErrorInvalid},
 		{"step end with a JSON body above the body cap", func(l *launcher) lcall {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
@@ -1704,7 +1709,7 @@ func writeSecrets(t *testing.T, l *launcher, chunk, reason string) []string {
 
 	for _, f := range finishes {
 		proof, status = sendProved(t, l, l.post(protocol.PathSessionFinish,
-			protocol.Finish{Succeeded: false, Message: f.message}))
+			protocol.Finish{Succeeded: false, Message: f.message, ResourcesLeft: nil}))
 		if status != f.status {
 			t.Fatalf("finish %q = %d, want %d", f.message, status, f.status)
 		}

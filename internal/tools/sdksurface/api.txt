@@ -1190,6 +1190,8 @@ const pkg/job.ReasonNamespaceMissing untyped string = "the namespace of the job 
 const pkg/job.ReasonNoPlan untyped string = "the plan phase stored no plan, so the next phase cannot run: read the log of the plan phase and start a new job"
 const pkg/job.ReasonRefused untyped string = "the runner refused this phase 3 times."
 const pkg/job.ReasonRestored untyped string = "restored"
+const pkg/job.ReasonRunnerCountedNone untyped string = "the runner counted 0 resources in the state, because the client encrypted it"
+const pkg/job.ReasonRunnerCountedOther untyped string = "the server cannot confirm the destroy: the runner counted another state, not the current state"
 const pkg/job.ReasonUnitGone untyped string = "the stack or workspace of the job does not exist: it was deleted while the job was in the queue"
 const pkg/job.ReconcileInterval time.Duration = 60000000000
 const pkg/job.ReconcileName untyped string = "job.reconcile"
@@ -2994,6 +2996,8 @@ func (*pkg/job.DurableRecorder).EndStepChecked(ctx context.Context, c pkg/job.Ph
 func (*pkg/job.DurableRecorder).PutPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanUpload) (pkg/job.PlanRef, error)
 func (*pkg/job.DurableRecorder).PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, sum string) error
 func (*pkg/job.DurableRecorder).Retention() pkg/history.RetentionSettings
+func (*pkg/job.EncryptedStateError).Error() string
+func (*pkg/job.EncryptedStateError).Unwrap() error
 func (*pkg/job.FrozenError).Error() string
 func (*pkg/job.FrozenError).Unwrap() error
 func (*pkg/job.GateError).Error() string
@@ -3523,6 +3527,8 @@ func (*pkg/workspace.ClaimRegistry).Renew(ctx context.Context, ws pkg/workspace.
 func (*pkg/workspace.ClaimRegistry).Workspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.ClaimTouch).AfterBase(base *pkg/workspace.StateVersion) bool
 func (*pkg/workspace.ClaimTouch).Touches(set []string) (string, bool)
+func (*pkg/workspace.EncryptedStateError).Error() string
+func (*pkg/workspace.EncryptedStateError).Unwrap() error
 func (*pkg/workspace.LockRefusedError).Error() string
 func (*pkg/workspace.LockRefusedError).Unwrap() error
 func (*pkg/workspace.MemoryClaimStore).AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error
@@ -5871,6 +5877,7 @@ func pkg/workspace.CheckRenewed(c *pkg/workspace.Claim, r pkg/workspace.ClaimRen
 func pkg/workspace.CheckRestoreEntry(sv pkg/workspace.StateVersion, e pkg/audit.Entry) error
 func pkg/workspace.ClaimEndEntry(c *pkg/workspace.ClaimEnd) (pkg/audit.Entry, error)
 func pkg/workspace.ClaimRefusalEntry(ns pkg/namespace.Name, ws pkg/workspace.Name, c *pkg/workspace.Claim, at time.Time) (pkg/audit.Entry, error)
+func pkg/workspace.CountState(state []byte) (int64, string, error)
 func pkg/workspace.DiffStates(ctx context.Context, from pkg/workspace.StateWithMarks, to pkg/workspace.StateWithMarks, cursor string, size int) (pkg/workspace.StateDiff, error)
 func pkg/workspace.ExtractSensitiveMarks(rendering []byte) (pkg/workspace.SensitiveMarks, error)
 func pkg/workspace.IsClientEncrypted(state []byte) (bool, error)
@@ -5896,6 +5903,7 @@ func pkg/workspace.RefusedOverride(err error) (pkg/workspace.Override, bool)
 func pkg/workspace.RefusingLock(err error) (pkg/workspace.Lock, bool)
 func pkg/workspace.RevealVersion(ctx context.Context, versions pkg/workspace.VersionReader, id pkg/workspace.StateVersionID, path string, logger *log/slog.Logger) (any, error)
 func pkg/workspace.StateBlobFamily() internal/scopeaudit.Family
+func pkg/workspace.StateName(serial int64, lineage string) string
 func pkg/workspace.ValidClaimEndCause(cause string) bool
 func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
@@ -6798,6 +6806,7 @@ type pkg/job.DeniedError struct{Action pkg/identity.Action; Object pkg/identity.
 type pkg/job.DirectSwitches struct{Server bool; Namespace bool; User bool}
 type pkg/job.DurableClaimer struct{}
 type pkg/job.DurableRecorder struct{}
+type pkg/job.EncryptedStateError struct{State string}
 type pkg/job.EndKind string
 type pkg/job.EnforcedGate struct{Scope string; ID string; Point string}
 type pkg/job.Event string
@@ -6843,8 +6852,8 @@ type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
 type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
-type pkg/job.Outcome struct{Succeeded bool; Message string}
-type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
+type pkg/job.Outcome struct{Succeeded bool; Message string; ResourcesLeft *pkg/job.ResourceCount}
+type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
 type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
@@ -6873,6 +6882,7 @@ type pkg/job.RedactionStore interface{CommitLogVersion(ctx context.Context, c pk
 type pkg/job.RefProtected interface{RefProtected(ctx context.Context, ns pkg/namespace.Name, ref string) (bool, error)}
 type pkg/job.ReleaseReason string
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
+type pkg/job.ResourceCount struct{Resources int64; State string}
 type pkg/job.ResultStore interface{SetCleanup(ctx context.Context, id pkg/job.ID, c pkg/job.Cleanup, fence pkg/namespace.Fence, e []pkg/audit.Entry) error; SetVerification(ctx context.Context, id pkg/job.ID, v pkg/job.Verification, fence pkg/namespace.Fence, e []pkg/audit.Entry) error}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
@@ -7643,7 +7653,7 @@ type pkg/runner/protocol.CredentialsRequest struct{Step string "json:\"step\""}
 type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,omitempty\""; ExpiresAt time.Time "json:\"expiresAt\""; Files []pkg/runner/protocol.CredentialFile "json:\"files,omitempty\""; Git *pkg/runner/protocol.GitCredential "json:\"git,omitempty\""}
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
-type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""}
+type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""; ResourcesLeft *pkg/runner/protocol.ResourcesLeft "json:\"resourcesLeft,omitempty\""}
 type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.Heartbeat struct{Claims []string "json:\"claims\""; Free int "json:\"free\""}
@@ -7653,7 +7663,7 @@ type pkg/runner/protocol.HelperDeniedReason string
 type pkg/runner/protocol.JoinRequest struct{Token string "json:\"token\""; Pool string "json:\"pool\""; Name string "json:\"name\""; Kind string "json:\"kind\""; Isolation string "json:\"isolation\""; Labels map[string]string "json:\"labels,omitempty\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""}
 type pkg/runner/protocol.JoinResponse struct{Runner string "json:\"runner\""; Pool string "json:\"pool\""; Namespace string "json:\"namespace\""; KeyExpires time.Time "json:\"keyExpires\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Concurrency int "json:\"concurrency\""}
 type pkg/runner/protocol.LargeFile struct{OID string "json:\"oid\""; Size int64 "json:\"size\""}
-type pkg/runner/protocol.Output struct{Kind string "json:\"kind\""; Path string "json:\"path\""; Needed bool "json:\"needed,omitempty\""}
+type pkg/runner/protocol.Output struct{Kind string "json:\"kind\""; Path string "json:\"path\""; Args []string "json:\"args,omitempty\""; Needed bool "json:\"needed,omitempty\""}
 type pkg/runner/protocol.Plan struct{ID string "json:\"id\""; Parts []pkg/runner/protocol.PlanPart "json:\"parts\""; ApplyPath string "json:\"applyPath,omitempty\""}
 type pkg/runner/protocol.PlanCommit struct{Parts []pkg/runner/protocol.PlanPart "json:\"parts\""}
 type pkg/runner/protocol.PlanPart struct{Kind string "json:\"kind\""; Size int64 "json:\"size\""; SHA256 string "json:\"sha256\""}
@@ -7663,11 +7673,12 @@ type pkg/runner/protocol.ProxyRule struct{Scope string "json:\"scope\""; ID stri
 type pkg/runner/protocol.ProxySessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; Assignment pkg/runner/protocol.ProxyAssignment "json:\"assignment\""}
 type pkg/runner/protocol.ReleaseRequest struct{Reason string "json:\"reason\""; ExitCode *int "json:\"exitCode,omitempty\""; Refusal string "json:\"refusal,omitempty\""}
 type pkg/runner/protocol.RenewResponse struct{ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease,omitempty\""; Canceled bool "json:\"canceled,omitempty\""; SessionOpen bool "json:\"sessionOpen,omitempty\""}
+type pkg/runner/protocol.ResourcesLeft struct{Count *int64 "json:\"count\""; State string "json:\"state\""}
 type pkg/runner/protocol.RotateRequest struct{PublicKey []byte "json:\"publicKey\""; NextProof []byte "json:\"nextProof\""}
 type pkg/runner/protocol.SessionRequest struct{HandoffToken string "json:\"handoffToken\""; PublicKey []byte "json:\"publicKey\""; Proof []byte "json:\"proof\""; Release string "json:\"release\""; StepUser encoding/json.RawMessage "json:\"stepUser,omitempty\""}
 type pkg/runner/protocol.SessionResponse struct{Session string "json:\"session\""; ExpiresAt time.Time "json:\"expiresAt\""; Lease pkg/runner/protocol.Duration "json:\"lease\""; AssignmentVersion int "json:\"assignmentVersion\""; Assignment pkg/runner/protocol.Assignment "json:\"assignment\""}
 type pkg/runner/protocol.Source struct{Commit string "json:\"commit\""; ObjectFormat string "json:\"objectFormat\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Directory string "json:\"directory\""; Submodules []pkg/runner/protocol.Submodule "json:\"submodules,omitempty\""; LargeFiles []pkg/runner/protocol.LargeFile "json:\"largeFiles,omitempty\""}
-type pkg/runner/protocol.Step struct{Name string "json:\"name\""; Role string "json:\"role\""; Args []string "json:\"args\""; Env map[string]string "json:\"env,omitempty\""; Dir string "json:\"dir,omitempty\""; Timeout pkg/runner/protocol.Duration "json:\"timeout\""; AllowFailure bool "json:\"allowFailure,omitempty\""; ChangesResources bool "json:\"changesResources,omitempty\""; Outputs []pkg/runner/protocol.Output "json:\"outputs,omitempty\""}
+type pkg/runner/protocol.Step struct{Name string "json:\"name\""; Role string "json:\"role\""; Args []string "json:\"args\""; Env map[string]string "json:\"env,omitempty\""; Dir string "json:\"dir,omitempty\""; Timeout pkg/runner/protocol.Duration "json:\"timeout\""; AllowFailure bool "json:\"allowFailure,omitempty\""; ChangesResources bool "json:\"changesResources,omitempty\""; CountResources bool "json:\"countResources,omitempty\""; Outputs []pkg/runner/protocol.Output "json:\"outputs,omitempty\""}
 type pkg/runner/protocol.StepEnd struct{ExitCode int "json:\"exitCode\""; StartedAt time.Time "json:\"startedAt\""; FinishedAt time.Time "json:\"finishedAt\""; LogChunks int "json:\"logChunks\""; LogSHA256 string "json:\"logSha256\""; CleanupMode pkg/runner/protocol.CleanupMode "json:\"cleanupMode\""; SweepFailure pkg/runner/protocol.SweepFailure "json:\"sweepFailure,omitempty\""; RunAs encoding/json.RawMessage "json:\"runAs,omitempty\""; HelperDenials []pkg/runner/protocol.HelperDenial "json:\"helperDenials,omitempty\""}
 type pkg/runner/protocol.Submodule struct{Path string "json:\"path\""; Commit string "json:\"commit\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""}
 type pkg/runner/protocol.SweepFailure string
@@ -8228,6 +8239,7 @@ type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Contex
 type pkg/workspace.ClientEncrypted uint8
 type pkg/workspace.Config struct{Workspaces pkg/workspace.Store; States pkg/workspace.StateStore; Blobs pkg/blob.Store; Namespaces *pkg/namespace.Service; OutOfScope internal/scopeaudit.Recorder; Sealer pkg/workspace.Sealer; Logger *log/slog.Logger; BlobGuard pkg/backup/blobguard.Leases; OnDeleteWait pkg/backup/blobguard.WaitCounter; Now func() time.Time; MaxStateBytes int64; MaxPendingVersions int; Retention time.Duration; ManualLocks pkg/workspace.ManualLocks; JobWrites pkg/workspace.jobWrites; BlobSweep pkg/workspace.SweepAccess}
 type pkg/workspace.DeletedStore interface{PurgeWorkspace(ctx context.Context, id pkg/workspace.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreWorkspace(ctx context.Context, id pkg/workspace.ID, newName pkg/workspace.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/workspace.Ref, error)}
+type pkg/workspace.EncryptedStateError struct{Name string}
 type pkg/workspace.ExpectedRestore struct{Current pkg/workspace.StateVersionID; Entry pkg/audit.Entry}
 type pkg/workspace.ID string
 type pkg/workspace.ItemBlame struct{Workspace pkg/workspace.ID; StateVersion pkg/workspace.StateVersionID; Changes []pkg/workspace.ResourceChange; Ordinal int64; ResourceCount int64; Opaque bool; LineageChanged bool}

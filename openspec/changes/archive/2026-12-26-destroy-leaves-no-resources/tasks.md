@@ -10,6 +10,6 @@ First pull request: the count of the server.
 
 Second pull request: the count of the runner.
 
-- [ ] 6. The number in the request that ends a phase, its limits, and its use by the server only for a state that the client encrypted.
-- [ ] 7. The count in the launcher, and an e2e step with a client-encrypted state.
-- [ ] 8. The source of the count in the job document and in the reference page.
+- [x] 6. The count in the request that ends a phase, its limits, and its use by the server only for a state that the client encrypted.
+- [x] 7. The count in the launcher with the name of the state, and an e2e step with a client-encrypted state and with a configuration that uses another state.
+- [x] 8. The source of the count in the job document and in the reference page.

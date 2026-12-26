@@ -89,46 +89,118 @@ func applyAtEnd(t *testing.T, h Harness, f fixture, unit string, op job.Operatio
 	return a
 }
 
+// currentState is the name of the current state of the unit in the tests of the count of
+// the runner.
+const currentState = "the current state"
+
+// encrypted returns the count of a state that the client encrypted.
+func encrypted() *fixedCount {
+	return &fixedCount{n: 0, err: &job.EncryptedStateError{State: currentState}, asked: nil}
+}
+
+// succeeded returns the outcome of a phase that succeeded, with no message and no count.
+func succeeded() job.Outcome {
+	return job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+}
+
+// counted returns the count n of a runner in the current state.
+func counted(n int64) *job.ResourceCount {
+	return &job.ResourceCount{Resources: n, State: currentState}
+}
+
+// destroyEnd is an end of a destroy: the count of the server, the count left of the
+// runner, and what the job then shows.
+type destroyEnd struct {
+	name   string
+	count  *fixedCount
+	left   *job.ResourceCount
+	state  job.State
+	reason string
+}
+
+// destroyEnds returns the ends where the server counts.
+func destroyEnds() []destroyEnd {
+	return []destroyEnd{
+		{"nothing is left", &fixedCount{n: 0, err: nil, asked: nil}, nil, job.StateSucceeded, ""},
+		{
+			"one resource is left", &fixedCount{n: 1, err: nil, asked: nil}, nil, job.StateFailed,
+			"the destroy left 1 resource in the state",
+		},
+		{
+			"three resources are left", &fixedCount{n: leftResources, err: nil, asked: nil}, nil, job.StateFailed,
+			"the destroy left 3 resources in the state",
+		},
+		{
+			"nobody can count", &fixedCount{n: 0, err: job.ErrStateNotCountable, asked: nil}, nil, job.StateFailed,
+			job.ReasonDestroyNotConfirmed,
+		},
+		{
+			"a create did not finish",
+			&fixedCount{n: 0, err: job.ErrCreateNotFinished, asked: nil},
+			nil,
+			job.StateFailed,
+			job.ReasonCreateNotFinished,
+		},
+		{
+			"a count below 0", &fixedCount{n: -1, err: nil, asked: nil}, nil, job.StateFailed,
+			job.ReasonDestroyNotConfirmed,
+		},
+		{
+			"the server counts and the runner differs", &fixedCount{n: 1, err: nil, asked: nil}, counted(0),
+			job.StateFailed, "the destroy left 1 resource in the state",
+		},
+		{
+			"the runner counts in a damaged state", &fixedCount{n: 0, err: job.ErrStateNotCountable, asked: nil},
+			counted(0), job.StateFailed, job.ReasonDestroyNotConfirmed,
+		},
+		{"a claimer with no count", nil, counted(0), job.StateFailed, job.ReasonDestroyNotConfirmed},
+	}
+}
+
+// encryptedDestroyEnds returns the ends where the client encrypted the state.
+func encryptedDestroyEnds() []destroyEnd {
+	return []destroyEnd{
+		{
+			"the runner counts nothing in an encrypted state", encrypted(), counted(0), job.StateSucceeded,
+			job.ReasonRunnerCountedNone,
+		},
+		{
+			"the runner counts resources in an encrypted state", encrypted(), counted(leftResources), job.StateFailed,
+			"the destroy left 3 resources in the state. The runner counted",
+		},
+		{
+			"the runner counts nothing in another state", encrypted(),
+			&job.ResourceCount{Resources: 0, State: "another state"}, job.StateFailed, job.ReasonRunnerCountedOther,
+		},
+		{
+			"the runner names no state", encrypted(), &job.ResourceCount{Resources: 0, State: ""}, job.StateFailed,
+			job.ReasonRunnerCountedOther,
+		},
+		{
+			"an encrypted state with no name",
+			&fixedCount{n: 0, err: &job.EncryptedStateError{State: ""}, asked: nil},
+			&job.ResourceCount{Resources: 0, State: ""}, job.StateFailed, job.ReasonDestroyNotConfirmed,
+		},
+		{"no count of an encrypted state", encrypted(), nil, job.StateFailed, job.ReasonDestroyNotConfirmed},
+		{
+			"a count below 0 of an encrypted state", encrypted(), counted(-1), job.StateFailed,
+			job.ReasonDestroyNotConfirmed,
+		},
+	}
+}
+
 func testDestroyResult(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
 
-	tests := []struct {
-		name   string
-		count  *fixedCount
-		state  job.State
-		reason string
-	}{
-		{"nothing is left", &fixedCount{n: 0, err: nil, asked: nil}, job.StateSucceeded, ""},
-		{
-			"one resource is left", &fixedCount{n: 1, err: nil, asked: nil}, job.StateFailed,
-			"the destroy left 1 resource in the state",
-		},
-		{
-			"three resources are left", &fixedCount{n: leftResources, err: nil, asked: nil}, job.StateFailed,
-			"the destroy left 3 resources in the state",
-		},
-		{
-			"nobody can count", &fixedCount{n: 0, err: job.ErrStateNotCountable, asked: nil}, job.StateFailed,
-			job.ReasonDestroyNotConfirmed,
-		},
-		{
-			"a create did not finish", &fixedCount{n: 0, err: job.ErrCreateNotFinished, asked: nil}, job.StateFailed,
-			job.ReasonCreateNotFinished,
-		},
-		{
-			"a count below 0", &fixedCount{n: -1, err: nil, asked: nil}, job.StateFailed,
-			job.ReasonDestroyNotConfirmed,
-		},
-		{"a claimer with no count", nil, job.StateFailed, job.ReasonDestroyNotConfirmed},
-	}
-
+	tests := append(destroyEnds(), encryptedDestroyEnds()...)
 	for i, tc := range tests {
 		a := applyAtEnd(t, h, f, unitName(i), job.OperationDestroy)
 		c := countingClaimer(t, h, tc.count)
 
-		if err := c.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		o := job.Outcome{Succeeded: true, Message: "the words of the runner", ResourcesLeft: tc.left}
+		if err := c.Finish(t.Context(), a.Claim, o); err != nil {
 			t.Fatalf("Finish, %s = %v", tc.name, err)
 		}
 
@@ -151,7 +223,7 @@ func testDestroyResultFault(t *testing.T, h Harness) {
 	a := applyAtEnd(t, h, f, unitName(0), job.OperationDestroy)
 	count := &fixedCount{n: 0, err: errCountStore, asked: nil}
 	c := countingClaimer(t, h, count)
-	success := job.Outcome{Succeeded: true, Message: ""}
+	success := succeeded()
 
 	if err := c.Finish(t.Context(), a.Claim, success); !errors.Is(err, errCountStore) {
 		t.Fatalf("Finish with a count that fails = %v; want %v", err, errCountStore)
@@ -181,7 +253,11 @@ func testDestroyResultOtherOperation(t *testing.T, h Harness) {
 		a := applyAtEnd(t, h, f, unitName(i), op)
 		count := &fixedCount{n: leftResources, err: nil, asked: nil}
 
-		err := countingClaimer(t, h, count).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""})
+		err := countingClaimer(
+			t,
+			h,
+			count,
+		).Finish(t.Context(), a.Claim, succeeded())
 		if err != nil {
 			t.Fatalf("Finish of %s = %v", op, err)
 		}
@@ -201,7 +277,7 @@ func testDestroyResultOtherOperation(t *testing.T, h Harness) {
 		t,
 		h,
 		count,
-	).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "the program stopped"})
+	).Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "the program stopped", ResourcesLeft: nil})
 	if err != nil {
 		t.Fatalf("Finish of a failed destroy = %v", err)
 	}

@@ -172,6 +172,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		helperDenials:   nil,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,
+		resourcesLeft:   nil,
 		processIdent:    readProcessIdentity,
 		members:         procGroupMembers,
 		kill:            syscall.Kill,
@@ -423,6 +424,9 @@ type phaseRun struct {
 	// sandboxErr is the first failure that ends the launcher with
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
+	// resourcesLeft is the count of the resources that a destroy left in the state,
+	// or nil when the launcher did not count them. Only the step loop uses it.
+	resourcesLeft *protocol.ResourcesLeft
 }
 
 // runAfterSetup is the rest of Run, after the check of the step user and the
@@ -614,7 +618,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	if reason, code := unsupported(r.sess.AssignmentVersion, a); reason != "" {
 		r.log.WarnContext(ctx, "the launcher cannot run the assignment", slog.String("reason", reason))
 
-		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason}, code)
+		return r.finish(ctx, protocol.Finish{Succeeded: false, Message: reason, ResourcesLeft: nil}, code)
 	}
 
 	r.endLeftSteps(ctx)
@@ -847,19 +851,25 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		switch {
 		case r.isLost():
-			return protocol.Finish{Succeeded: false, Message: "the claim is lost"}
+			return protocol.Finish{Succeeded: false, Message: "the claim is lost", ResourcesLeft: nil}
 		case res.reason != "":
-			return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step.Name, res.reason)}
+			return protocol.Finish{
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s: %s", step.Name, res.reason),
+				ResourcesLeft: nil,
+			}
 		case res.exitCode != 0 && !step.AllowFailure:
 			return protocol.Finish{
-				Succeeded: false, Message: fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				Succeeded:     false,
+				Message:       fmt.Sprintf("step %s ended with the exit code %d", step.Name, res.exitCode),
+				ResourcesLeft: nil,
 			}
 		default:
 			// The step succeeded, or its failure is allowed: the next step runs.
 		}
 	}
 
-	return protocol.Finish{Succeeded: true, Message: ""}
+	return protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: r.resourcesLeft}
 }
 
 // sandboxFinish fails the phase for a failure of the sandbox of a step: the
@@ -869,7 +879,11 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 	r.log.WarnContext(ctx, "the sandbox of a step failed", slog.String("step", step), slog.Any("error", err))
 	r.setSandboxErr(err)
 
-	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step, sandboxReason(err))}
+	return protocol.Finish{
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", step, sandboxReason(err)),
+		ResourcesLeft: nil,
+	}
 }
 
 // removeFailed fails the phase after the directory of the step with the index
@@ -889,7 +903,11 @@ func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.
 		r.sandboxDetail(err, ErrStepDirRemove))
 	r.refuseUnstarted(ctx, next, reason)
 
-	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err))}
+	return protocol.Finish{
+		Succeeded:     false,
+		Message:       fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err)),
+		ResourcesLeft: nil,
+	}
 }
 
 // sandboxReason returns the text of a failure of the sandbox that the server

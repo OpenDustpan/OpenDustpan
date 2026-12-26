@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -898,7 +899,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
-			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
+			Steps: countAfterDestroy(stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase), j.Spec.Operation, kind),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
@@ -936,18 +937,37 @@ func stepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current i
 		outputs := make([]protocol.Output, 0, len(s.Outputs))
 		for _, o := range s.Outputs {
 			outputs = append(outputs, protocol.Output{
-				Kind: string(o.Kind), Path: o.Path, Needed: outputNeeded(o.Kind, phases, current),
+				Kind: string(o.Kind), Path: o.Path, Args: o.Args, Needed: outputNeeded(o.Kind, phases, current),
 			})
 		}
 
 		out = append(out, protocol.Step{
 			Name: s.Name, Role: string(s.Role), Args: s.Args, Env: s.Env, Dir: s.Dir,
 			Timeout: protocol.FromStd(s.Timeout), AllowFailure: s.AllowFailure, ChangesResources: s.ChangesResources,
-			Outputs: outputs,
+			CountResources: false, Outputs: outputs,
 		})
 	}
 
 	return out
+}
+
+// countAfterDestroy marks the step after which the launcher counts the resources that a
+// destroy left: the last tool step of the apply phase that changes resources, because the
+// tool has its credentials there. Each other operation and phase has no such step.
+func countAfterDestroy(steps []protocol.Step, op job.Operation, kind job.PhaseKind) []protocol.Step {
+	if op != job.OperationDestroy || kind != job.PhaseApply {
+		return steps
+	}
+
+	for i := len(steps) - 1; i >= 0; i-- {
+		if s := &steps[i]; s.ChangesResources && s.Role == string(job.RoleTool) {
+			s.CountResources = true
+
+			break
+		}
+	}
+
+	return steps
 }
 
 // outputNeeded reports whether a later phase of the job reads an output of
@@ -1810,15 +1830,15 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.Finish{Succeeded: false, Message: ""}
-	if err := decodeBody(c.body, &req); err != nil {
+	req, err := decodeFinish(c.body)
+	if err != nil {
 		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if err := checkFinishMessage(req.Message); err != nil {
+	if err = checkFinishMessage(req.Message); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -1863,7 +1883,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.finishPhase(ctx, &sp, job.Outcome{Succeeded: req.Succeeded, Message: req.Message}); err != nil {
+	if err = h.finishPhase(ctx, &sp, outcomeOf(&req)); err != nil {
 		if errors.Is(err, job.ErrUnprovenSuccess) {
 			h.recordUnprovenFinish(r, c, &sp)
 		}
@@ -1918,6 +1938,36 @@ func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhas
 		Action: actionFinishRefused, Object: identity.NamespaceObject(sp.pool.Namespace), Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
+}
+
+// stateNamePattern matches the name of a state in a count: a SHA-256 in lower case
+// hexadecimal.
+var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// decodeFinish decodes the body of a finish and checks its count. A report with no number,
+// with a number below 0 or with no valid name of the state is not valid. A finish with no count is valid.
+func decodeFinish(body []byte) (protocol.Finish, error) {
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
+	if err := decodeBody(body, &req); err != nil {
+		return req, err
+	}
+
+	left := req.ResourcesLeft
+	if left != nil && (left.Count == nil || *left.Count < 0 || !stateNamePattern.MatchString(left.State)) {
+		return req, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
+	}
+
+	return req, nil
+}
+
+// outcomeOf returns the outcome of the phase that req ends.
+func outcomeOf(req *protocol.Finish) job.Outcome {
+	o := job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil}
+	if left := req.ResourcesLeft; left != nil && left.Count != nil {
+		o.ResourcesLeft = &job.ResourceCount{Resources: *left.Count, State: left.State}
+	}
+
+	return o
 }
 
 // checkFinishMessage checks the reason of a failed phase: valid text of at
