@@ -53,9 +53,28 @@ func TestSelfServiceRequestsBackupRestore(t *testing.T) {
 
 // TestSelfServiceRequestsRestoreInFlight restores a backup into the database
 // that it comes from, with a revision in each state in flight. The durable
-// operations stay, and each one of the time after the backup ended.
+// operations stay, and each one of the time after the backup ended. It
+// does so for each kind of restore: one that takes the access tables of the
+// backup, and one that keeps the live access tables.
 func TestSelfServiceRequestsRestoreInFlight(t *testing.T) {
 	t.Parallel()
+
+	for name, keepAccess := range map[string]bool{
+		"with the access tables of the backup": false,
+		"with the live access tables":          true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			restoreInFlight(t, keepAccess)
+		})
+	}
+}
+
+// restoreInFlight makes one restore of TestSelfServiceRequestsRestoreInFlight.
+// keepAccess says if the restore keeps the live access tables.
+func restoreInFlight(t *testing.T, keepAccess bool) {
+	t.Helper()
 
 	target, err := fs.Open(t.TempDir())
 	if err != nil {
@@ -100,7 +119,7 @@ func TestSelfServiceRequestsRestoreInFlight(t *testing.T) {
 	restoreID := backup.RestoreID(ident.NewID("rst-"))
 	req := backup.RestoreRequest{
 		BackupID: backupID, PreBackupID: "", CheckOnly: false, Force: false, RequestedBy: "tester",
-		KeepAccessTables: false,
+		KeepAccessTables: keepAccess,
 	}
 
 	if startErr := rig.restores.Start(t.Context(), restoreID, req); startErr != nil {
