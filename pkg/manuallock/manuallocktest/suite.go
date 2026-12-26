@@ -1037,7 +1037,7 @@ func checkGetUnitFlags(t *testing.T, s Store, ns namespace.Name) {
 			t.Fatalf("GetUnit: %v", getErr)
 		}
 
-		if (one.ManualLock == nil) != (entries[i].ManualLock == nil) {
+		if !sameManualLock(one.ManualLock, entries[i].ManualLock) {
 			t.Errorf("GetUnit(%s) flag = %+v, ListUnits flag = %+v; want equal",
 				entries[i].Name, one.ManualLock, entries[i].ManualLock)
 		}

@@ -26,7 +26,7 @@ func lockCombinationEntries() []coreinventory.Entry {
 	times := stateTimes()
 	early, late := times[0], times[1]
 	lock := &coreinventory.Lock{Since: late, Holder: "u", Operation: "lock"}
-	manual := &coreinventory.ManualLock{Since: early, Kind: "unit", Object: "o", Holder: "u", Reason: "r"}
+	manual := &coreinventory.ManualLock{Since: early, Kind: "unit", Object: "o", ObjectID: "", Holder: "u", Reason: "r"}
 
 	entry := func(id string, l *coreinventory.Lock, m *coreinventory.ManualLock) coreinventory.Entry {
 		return coreinventory.Entry{

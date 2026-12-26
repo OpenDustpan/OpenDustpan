@@ -803,7 +803,8 @@ func TestListUnitsManualLockField(t *testing.T) {
 		entries: map[namespace.Name][]coreinventory.Entry{
 			ns: {
 				entry("web/prod", "stk-1", &coreinventory.ManualLock{
-					Since: since, Kind: "collection", Object: "acme/payments", Holder: "alice", Reason: "freeze",
+					Since: since, Kind: "collection", Object: "acme/payments", ObjectID: "col-1",
+					Holder: "alice", Reason: "freeze",
 				}),
 				entry("web/test", "stk-2", nil),
 			},

@@ -94,7 +94,7 @@ A write of a notification row with the fence of a namespace other than the names
 
 ### Requirement: A lock held past the namespace limit gives a lock.held-too-long notification
 
-The server SHALL check the locks of each namespace once each minute. For each tool lock and each manual lock on a stack or workspace that is older than the namespace setting `lock.heldTooLongLimit`, the server SHALL append a notification of the type `lock.held-too-long` that names the object of the lock, the holder and the age. A notification of a lock on a stack or workspace SHALL carry its stable ID, for a tool lock and for a manual lock.
+The server SHALL check the locks of each namespace once each minute. For each tool lock and each manual lock on a stack or workspace that is older than the namespace setting `lock.heldTooLongLimit`, the server SHALL append a notification of the type `lock.held-too-long` that names the object of the lock, the holder and the age. A notification of a lock on a stack or workspace SHALL carry its stable ID, for a tool lock and for a manual lock. A notification of a manual lock on a collection SHALL carry the stable ID of the collection.
 
 #### Scenario: a lock held for 61 minutes with the default limit
 - **WHEN** a tool lock on a workspace is 61 minutes old and the namespace has no value for `lock.heldTooLongLimit`
