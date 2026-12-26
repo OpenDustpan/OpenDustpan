@@ -365,7 +365,9 @@ launcher ends with the exit code 69. Start the job again.
 
 - **Submodules and large files.** The launcher does not download the code of a
   submodule or a Git LFS object. An assignment with one fails with the exit
-  code 68.
+  code 68. A submodule that is not in the assignment, for example because the
+  source filter of the namespace leaves it out, is an empty directory. The
+  launcher does not report it.
 - **Credentials.** Before each step of the role `tool`, the launcher asks
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the

@@ -441,6 +441,10 @@ func TestUnsupportedAssignments(t *testing.T) {
 			launcher.ExitSource, "cannot download a submodule or a large file",
 		},
 		{
+			"a phase of another release", func(f *fakeServer) { f.assignment.Phase = "destroy" }, launcher.ExitOK,
+			"this launcher release does not know the kind of the phase",
+		},
+		{
 			"a change with no source", func(f *fakeServer) { f.assignment.Phase = "apply" }, launcher.ExitSource,
 			"the phase changes resources, and the assignment has no source",
 		},
