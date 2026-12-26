@@ -5162,7 +5162,7 @@ func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
 func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.ArtifactSweepFactory)
 func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)
 func pkg/job/jobtest.RunChangeHolds(t *testing.T, newHarness func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, unitID string) []string))
-func pkg/job/jobtest.RunHeldUnit(t *testing.T, newStores func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, unitID string)))
+func pkg/job/jobtest.RunHeldUnit(t *testing.T, newStores func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, statement string)))
 func pkg/job/jobtest.RunInventoryRestore(t *testing.T, h pkg/job/jobtest.Harness, dst pkg/inventory.Reader, jobs pkg/job.Store, save func() func())
 func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.RecorderFactory)
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
@@ -8194,7 +8194,7 @@ type pkg/store/storetest.BusyFactory func(t *testing.T) (pkg/store/storetest.Sto
 type pkg/store/storetest.BusyHarness struct{Hold func(t *testing.T) (release func())}
 type pkg/store/storetest.ChangeHoldFactory func(t *testing.T) pkg/store/storetest.ChangeHoldWorld
 type pkg/store/storetest.ChangeHoldRestoreWorld struct{pkg/store/storetest.JobBackup; Workspaces pkg/store/storetest.WorkspaceStore; Exec func(t *testing.T, statement string); Holds func(t *testing.T) []pkg/store/storetest.StoredHold}
-type pkg/store/storetest.ChangeHoldWorld struct{Workspaces pkg/store/storetest.WorkspaceStore; Updates pkg/store/storetest.UpdatesStore; Claims pkg/workspace.ClaimStore; Exec func(t *testing.T, statement string); CountHolds func(t *testing.T) int}
+type pkg/store/storetest.ChangeHoldWorld struct{Workspaces pkg/store/storetest.WorkspaceStore; Updates pkg/store/storetest.UpdatesStore; Claims pkg/workspace.ClaimStore; Exec func(t *testing.T, statement string); EmptyBytes string; CountHolds func(t *testing.T) int}
 type pkg/store/storetest.ClaimFinalizeFactory func(t *testing.T) pkg/store/storetest.ClaimFinalizeStore
 type pkg/store/storetest.ClaimFinalizeStore interface{pkg/store/storetest.WorkspaceStore; pkg/workspace.ClaimStore}
 type pkg/store/storetest.ClaimLeaseForcer interface{ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error}
