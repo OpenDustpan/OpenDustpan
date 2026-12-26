@@ -377,7 +377,8 @@ func TestKeyedBulkCallWithAnInvalidKeyIsRefused(t *testing.T) {
 func TestKeyOnAServerWithNoReplayRecordsIsRefused(t *testing.T) {
 	t.Parallel()
 
-	r := newRigFull(t, suggester{err: nil}, rigOptions{withoutReplayRecords: true, preMergeApply: false}, fullAccess()...)
+	r := newRigFull(t, suggester{err: nil}, rigOptions{withoutReplayRecords: true, preMergeApply: false},
+		fullAccess()...)
 	header := keyedHeader("none-1", `"0"`)
 
 	for _, tc := range []struct{ method, path string }{

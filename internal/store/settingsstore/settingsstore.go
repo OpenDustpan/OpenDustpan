@@ -245,8 +245,8 @@ func Write(
 		return *old, nil, nil
 	}
 
-	if err := checkOverride(ctx, tx, old, s); err != nil {
-		return zero(), nil, err
+	if overrideErr := checkOverride(ctx, tx, old, s); overrideErr != nil {
+		return zero(), nil, overrideErr
 	}
 
 	body, err := unitsettings.Marshal(s)

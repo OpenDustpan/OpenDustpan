@@ -326,15 +326,6 @@ func (s *Service) Put(
 	return cur.Updated(&out.Settings, out.Defaults), nil
 }
 
-// checkTiming returns ErrPreMergeUnavailable for a timing that the server cannot use.
-func (s *Service) checkTiming(t unitsettings.ApplyTiming) error {
-	if t == unitsettings.ApplyPreMerge && !s.preMerge {
-		return ErrPreMergeUnavailable
-	}
-
-	return nil
-}
-
 // checkDirectory returns an error that wraps unitsettings.ErrInvalid for a
 // directory that holds CI configuration, such as .github, or that leaves the
 // repository.
@@ -420,6 +411,15 @@ func (s *Service) SetDefaults(
 	}
 
 	return stored, nil
+}
+
+// checkTiming returns ErrPreMergeUnavailable for a timing that the server cannot use.
+func (s *Service) checkTiming(t unitsettings.ApplyTiming) error {
+	if t == unitsettings.ApplyPreMerge && !s.preMerge {
+		return ErrPreMergeUnavailable
+	}
+
+	return nil
 }
 
 // view completes a record into a View.

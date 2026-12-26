@@ -79,14 +79,9 @@ func checkStagedUnitSettings(ctx context.Context, pool pgQuerier, staging string
 
 // checkStagedUnitDefaults checks each unit defaults row of a staged backup.
 func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, d.pool, d.apply_timing, d.forbid_timing_override, d.version FROM " + stagingTable(
-		staging,
-		"unit_defaults",
-	) +
-		" AS d LEFT JOIN " + stagingTable(
-		staging,
-		"namespaces",
-	) + " AS n ON n.id = d.namespace_id"
+	query := "SELECT n.name, d.pool, d.apply_timing, d.forbid_timing_override, d.version FROM " +
+		stagingTable(staging, "unit_defaults") + " AS d LEFT JOIN " + stagingTable(staging, "namespaces") +
+		" AS n ON n.id = d.namespace_id"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
