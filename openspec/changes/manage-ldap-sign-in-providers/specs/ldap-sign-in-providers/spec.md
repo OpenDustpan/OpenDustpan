@@ -272,6 +272,22 @@ If the static LDAP provider ID points at another directory URL than the recorded
 - **WHEN** the row is missing and each principal of the provider ID was made by an administrator and never signed in
 - **THEN** the server records the URL and starts
 
+### Requirement: Check the record at a sign-in
+
+When a provider of the configuration completes a sign-in or reports a person as disabled, the server SHALL write a missing record of the provider or compare the record, before it reaches a person. A restore can remove or replace the record while the server runs.
+
+#### Scenario: Restore of a backup from before the provider
+- **WHEN** a restore removed the record, no person of the provider signed in before, and a person then signs in
+- **THEN** the server writes the record, the person signs in, and the next start succeeds
+
+#### Scenario: Restore of a record with another issuer or URL
+- **WHEN** a restore replaced the record with another issuer or directory URL and a person then signs in
+- **THEN** the server refuses the sign-in with an audit entry, and makes, finds and disables no person
+
+#### Scenario: Record not readable
+- **WHEN** the server cannot read or write the record
+- **THEN** the sign-in stops, and no session starts
+
 ### Requirement: Authorize rebind
 
 If a caller lacks the action `server:manage-sign-in`, or has no fresh authentication while the setting `freshAuthEnabled` is on, then the server SHALL refuse the rebind route.

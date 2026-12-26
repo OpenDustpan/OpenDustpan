@@ -252,6 +252,12 @@ error names the provider ID and both issuers. The server compares the
 issuers with a lowercase scheme and host and with no trailing slash, so
 `https://IdP.example/` and `https://idp.example` are the same issuer.
 
+The server also checks the issuer at each sign-in, because a restore can
+change the record while the server runs. When the restored backup has no
+record of the provider, the next sign-in writes it. When the backup has
+another issuer, the server refuses each sign-in of the provider until you
+correct the setting or restore another backup.
+
 If the issuer changed by mistake, set `--oidc-issuer` back to the
 recorded issuer. Set a new provider ID only when you move to another
 identity provider: each person then gets a new principal with no grant.
@@ -520,6 +526,10 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   an identity provider`, `subject is not valid` and `subject over 255
   bytes`: the answer was good, and the server refused the person. These
   refusals answer `403` with the reason.
+- `sign-in provider does not match its record`: the database has another
+  issuer or directory URL for the provider, for example after a restore. Or
+  the record is gone and people signed in before. The server log has the
+  values and the fix.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.

@@ -324,8 +324,18 @@ type providerBinding struct {
 // the store keeps the providers, else the zero value. newSignIn already
 // refused a store that keeps no sessions; both SQL adapters keep both.
 func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
+	if signIn == nil {
+		return providerBinding{store: nil, providers: nil}
+	}
+
+	return staticBinding(cfg)
+}
+
+// staticBinding returns the provider binding of the configuration cfg, or the
+// zero value when the store does not keep the providers.
+func staticBinding(cfg *settings) providerBinding {
 	store, ok := cfg.namespaceStore.(session.ProviderStore)
-	if signIn == nil || !ok {
+	if !ok {
 		return providerBinding{store: nil, providers: nil}
 	}
 
@@ -344,6 +354,26 @@ func bindingOf(cfg *settings, signIn *serverapi.SignIn) providerBinding {
 	}
 
 	return providerBinding{store: store, providers: providers}
+}
+
+// signInBindings implements signinsvc.Bindings over the providers of the
+// configuration.
+type signInBindings struct {
+	now     func() time.Time
+	binding providerBinding
+}
+
+// Bind implements signinsvc.Bindings. It does for one provider what the start
+// does for each. A provider that is not in the configuration, and a store that
+// keeps no providers, get session.ErrProviderNotFound.
+func (b signInBindings) Bind(ctx context.Context, id string) error {
+	for _, p := range b.binding.providers {
+		if p.ID == id {
+			return session.BindProviders(ctx, b.binding.store, []session.Provider{p}, b.now().UTC())
+		}
+	}
+
+	return fmt.Errorf("%w: %q is not in the configuration", session.ErrProviderNotFound, id)
 }
 
 // bindSignInProviders binds each provider of the console sign-in to its

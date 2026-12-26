@@ -97,3 +97,40 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 		})
 	}
 }
+
+// TestSignInBindingsRefuseAnUnknownProvider proves that a sign-in with a
+// provider that is not in the configuration, or with a store that keeps no
+// providers, is refused, and that a failed bind keeps its error.
+func TestSignInBindingsRefuseAnUnknownProvider(t *testing.T) {
+	t.Parallel()
+
+	corp := providerBinding{
+		store: failingBindings{ProviderStore: nil},
+		providers: []session.Provider{
+			{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""},
+		},
+	}
+
+	for _, tc := range []struct {
+		want    error
+		name    string
+		id      string
+		binding providerBinding
+	}{
+		{name: "another provider", id: "corp2", binding: corp, want: session.ErrProviderNotFound},
+		{
+			name: "no provider store", id: "corp", binding: providerBinding{store: nil, providers: nil},
+			want: session.ErrProviderNotFound,
+		},
+		{name: "a failed bind", id: "corp", binding: corp, want: errBindFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := signInBindings{now: time.Now, binding: tc.binding}.Bind(t.Context(), tc.id)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Bind(%q) = %v, want %v", tc.id, err, tc.want)
+			}
+		})
+	}
+}

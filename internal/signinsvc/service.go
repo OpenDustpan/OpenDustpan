@@ -5,6 +5,8 @@
 //  1. It checks the Assertion.
 //  2. It checks that the provider of the route is the provider of the
 //     Assertion, and that the kind of the method is the kind of the provider.
+//     For a provider of the configuration, it then writes the record of what
+//     identifies the people of the provider, or compares it with the record.
 //  3. It finds the principal. The source of a new principal comes from the
 //     kind of the method, never from a second value.
 //  4. For a method that reports the person as disabled, it disables the
@@ -62,6 +64,7 @@ var ErrNoMembershipSource = errors.New("the sign-in provider has no membership s
 const (
 	ReasonAssertion          = "sign-in assertion is not valid"
 	ReasonProviderMismatch   = "assertion names another provider than the route"
+	ReasonProviderBinding    = "sign-in provider does not match its record"
 	ReasonMethodMismatch     = "assertion method is not the method of the provider"
 	ReasonNoSource           = "sign-in method has no principal source"
 	ReasonProviderKind       = "sign-in provider has no method kind that the service accepts"
@@ -198,6 +201,18 @@ type Result struct {
 	AuthTimeKnown bool
 }
 
+// Bindings keeps the record of what identifies the people of each provider of
+// the configuration.
+type Bindings interface {
+	// Bind records the issuer or the directory of the provider id when it has
+	// no record, and compares it with the record when it has one. It returns an
+	// error that matches session.ErrIssuerChanged for another record,
+	// session.ErrBindingLost or session.ErrProviderHasPeople when the record is
+	// gone and people signed in before, and session.ErrProviderNotFound for a
+	// provider that is not in the configuration.
+	Bind(ctx context.Context, id string) error
+}
+
 // Principals finds or makes the principal of a sign-in.
 type Principals interface {
 	// SignInPrincipal is principal.Service.SignInPrincipal.
@@ -248,6 +263,9 @@ type Removals interface {
 // Config holds the ports of a Service. Groups may be nil: the service then
 // applies no group claim, and the audit entry of the session says so.
 type Config struct {
+	// Bindings is asked before a provider of the configuration makes, finds or
+	// disables a person.
+	Bindings    Bindings
 	Principals  Principals
 	Disabler    Disabler
 	Generations Generations
@@ -285,6 +303,8 @@ type Service struct {
 // required port.
 func New(cfg Config) (*Service, error) {
 	switch {
+	case cfg.Bindings == nil:
+		return nil, fmt.Errorf("%w: provider bindings", ErrMissingDependency)
 	case cfg.Principals == nil:
 		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
 	case cfg.Disabler == nil:
@@ -372,6 +392,10 @@ func (s *Service) Complete(ctx context.Context, req *Request) (Result, error) {
 	source, r := s.admit(ctx, req)
 	if r != nil {
 		return none, s.refuse(ctx, req, r)
+	}
+
+	if err := s.bindProvider(ctx, req); err != nil {
+		return none, err
 	}
 
 	a := &req.Assertion
@@ -535,6 +559,38 @@ func (s *Service) admit(ctx context.Context, req *Request) (principal.Source, *r
 	}
 
 	return source, nil
+}
+
+// bindProvider makes sure that a provider of the configuration has its record
+// before it reaches a person, and refuses the sign-in when the record names
+// another issuer or directory. A failed read or write returns the error, so the
+// sign-in stops.
+//
+// Defense in depth: the start of the server does the same check. This check does
+// not rely on it, because a restore can remove or replace the record while the
+// server runs. A stored provider has no check here: its record and its settings
+// are in the same database, and the start of its session checks the settings.
+func (s *Service) bindProvider(ctx context.Context, req *Request) error {
+	if req.Provider.Stored {
+		return nil
+	}
+
+	err := s.cfg.Bindings.Bind(ctx, req.Provider.ID)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, session.ErrIssuerChanged) && !errors.Is(err, session.ErrBindingLost) &&
+		!errors.Is(err, session.ErrProviderHasPeople) && !errors.Is(err, session.ErrProviderNotFound) {
+		return fmt.Errorf("check the record of the sign-in provider: %w", err)
+	}
+
+	s.cfg.Logger.WarnContext(ctx, "sign-in refused: the sign-in provider does not match its record",
+		slog.String("provider", req.Provider.ID), slog.String("error", err.Error()))
+
+	return s.refuse(ctx, req, &refusal{
+		reason: ReasonProviderBinding, answer: AnswerFailed, idpSubject: "", cause: err,
+	})
 }
 
 // isTarget reports whether the principal p is the person of the subject that

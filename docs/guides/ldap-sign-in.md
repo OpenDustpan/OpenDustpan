@@ -359,6 +359,11 @@ principal shows that the ID belongs to a directory. A rebind then answers 409.
 It also answers 409 when one of these people came from another kind of provider.
 Restore a backup that has the record, or use a new `--ldap-provider`.
 
+The server does the same check at each sign-in, because a restore can change
+the record while the server runs. When the restored backup is from before the
+provider and has none of its people, the next sign-in writes the record. In
+maintenance mode the server cannot write it, so that sign-in fails.
+
 While the record is missing, the server refuses the ID for an OpenID Connect or
 OAuth 2.0 provider too. Else that provider would take these people.
 

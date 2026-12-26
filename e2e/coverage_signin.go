@@ -342,6 +342,12 @@ func coveragePasswordProvider() serverapi.PasswordProvider {
 	}
 }
 
+// coverageBindings is a signinsvc.Bindings in which each provider has its
+// record. The coverage handler completes no sign-in.
+type coverageBindings struct{}
+
+func (coverageBindings) Bind(context.Context, string) error { return nil }
+
 // coverageSignInService returns the sign-in service over st.
 func coverageSignInService(
 	tb testing.TB, st *sqlite.Store, principals *principal.Service, sessions *session.Sessions,
@@ -349,7 +355,7 @@ func coverageSignInService(
 	tb.Helper()
 
 	service, err := signinsvc.New(signinsvc.Config{
-		Principals: principals, Disabler: st, Generations: st, Sessions: sessions, Audit: st,
+		Bindings: coverageBindings{}, Principals: principals, Disabler: st, Generations: st, Sessions: sessions, Audit: st,
 		TempAdmins: st, Groups: nil,
 		Removals: nil, States: st, Locks: st, NameKeys: st, Logger: slog.New(slog.DiscardHandler),
 		OnAuditFailure: nil,
