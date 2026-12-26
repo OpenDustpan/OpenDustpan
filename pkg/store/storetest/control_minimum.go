@@ -555,7 +555,7 @@ func schedulePaths() []controlPath {
 			name: "ensure schedule", openReason: "",
 			prepare: func(_ *testing.T, s ControlStore) func(context.Context) error {
 				return func(ctx context.Context) error {
-					_, err := s.Durable.EnsureSchedule(ctx, controlSchedule())
+					_, err := s.Durable.EnsureSchedule(ctx, controlSchedule(), "test")
 
 					return err
 				}
@@ -566,7 +566,7 @@ func schedulePaths() []controlPath {
 			prepare: func(t *testing.T, s ControlStore) func(context.Context) error {
 				t.Helper()
 
-				if _, err := s.Durable.EnsureSchedule(t.Context(), controlSchedule()); err != nil {
+				if _, err := s.Durable.EnsureSchedule(t.Context(), controlSchedule(), "test"); err != nil {
 					t.Fatalf("ensure the schedule before the minimum goes up: %v", err)
 				}
 

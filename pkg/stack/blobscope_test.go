@@ -529,6 +529,7 @@ func updatesConfigFor(
 		Journal:            nil,
 		Replayer:           nil,
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		OnDeleteWait:       nil,
 	}
 }

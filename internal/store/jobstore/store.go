@@ -1236,10 +1236,26 @@ func clonePhases(in []job.Phase) []job.Phase {
 
 	for i := range out {
 		out[i].Steps = slices.Clone(out[i].Steps)
+		out[i].ProxyLogs = cloneProxyLogs(out[i].ProxyLogs)
 		out[i].Gates = job.CloneGates(out[i].Gates)
 		out[i].Approvals = slices.Clone(out[i].Approvals)
 		for k := range out[i].Approvals {
 			out[i].Approvals[k] = out[i].Approvals[k].Clone()
+		}
+	}
+
+	return out
+}
+
+// cloneProxyLogs copies the log versions too, because the end of a phase
+// changes them.
+func cloneProxyLogs(in []job.ProxyLog) []job.ProxyLog {
+	out := slices.Clone(in)
+
+	for i := range out {
+		if out[i].Log != nil {
+			log := *out[i].Log
+			out[i].Log = &log
 		}
 	}
 
