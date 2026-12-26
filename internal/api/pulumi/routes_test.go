@@ -1822,6 +1822,7 @@ func newDeleteHandlerWithAudit(
 	t.Helper()
 
 	return buildDeleteHandler(t, deleteFixtureOptions{
+		sources:   nil,
 		deleteErr: deleteErr, audit: auditStore, state: nil, logs: io.Discard,
 		authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
 	})
@@ -1836,6 +1837,7 @@ type deleteFixtureOptions struct {
 	state     stack.LatestState
 	authz     identity.Authorizer
 	logs      io.Writer
+	sources   func(identity.Principal) graph.Sources
 }
 
 // buildDeleteHandler builds the delete handler of the options.
@@ -1906,7 +1908,7 @@ func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, 
 		t.Fatalf("updates service: %v", err)
 	}
 
-	handler, err := pulumi.NewHandler(pulumi.Config{
+	handler, err := pulumi.NewHandlerWithDependents(pulumi.Config{
 		Placer:                  newFake().placer(),
 		Registry:                okLookup{},
 		StateGuard:              stategate.Off("the test keeps no gates"),
@@ -1928,7 +1930,7 @@ func buildDeleteHandler(t *testing.T, o deleteFixtureOptions) (*pulumi.Handler, 
 		OnAuditFailure:          nil,
 		CheckpointDeltaCutoff:   0,
 		DenialLimiter:           nil,
-	})
+	}, o.sources)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
@@ -2101,6 +2103,7 @@ func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 			log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
 			var logs bytes.Buffer
 			handler, stores, _ := buildDeleteHandler(t, deleteFixtureOptions{
+				sources:   nil,
 				deleteErr: fmt.Errorf("private-name: %w", tc.cause), audit: log, state: nil, logs: &logs,
 				authz: selectiveAuthorizer{deny: map[identity.Action]bool{}},
 			})
@@ -2474,9 +2477,4 @@ func newEnforcingUpdates(t *testing.T, namespaces *namespace.Service) *stack.Upd
 	}
 
 	return updates
-}
-
-// SetOverrides is not used by this fake.
-func (stubNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }

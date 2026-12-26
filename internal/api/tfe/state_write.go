@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -566,6 +568,7 @@ func (h *Handler) writeCapabilityDenial(w http.ResponseWriter, r *http.Request, 
 func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id workspace.StateVersionID, cause error) {
 	ctx := r.Context()
 	code, reason := errcode.StateVersionUploadDenied, cause.Error()
+	action := identity.ActionUnitWrite
 	switch c, ok := classifyMerge(cause); {
 	case ok:
 		code, reason = c.code, c.code
@@ -573,25 +576,67 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
+	case errors.Is(cause, manuallock.ErrLocked):
+		// A manual lock that came after an unlocked declare stops its upload.
+		code, reason = errcode.StateVersionUploadLocked, tofuunit.ReasonManualLock
+		action = identity.ActionUnitWriteUnlocked
 	case errors.Is(cause, workspace.ErrUploadDenied):
 		// A verified capability refusal: code and reason keep their values.
 	default:
 		h.writeError(ctx, w, cause)
 		return
 	}
-	if err := h.appendUploadDenial(r, id, reason, code); err != nil {
+	if err := h.appendUploadDenial(r, id, uploadDenial{action: action, reason: reason, code: code}); err != nil {
 		if !errors.Is(err, errUploadAudit) {
 			h.failAudit(ctx)
 		}
 		h.writeInternal(ctx, w)
 		return
 	}
+	if errors.Is(cause, manuallock.ErrLocked) {
+		h.writeUploadLocked(ctx, w, id, cause)
+		return
+	}
 	h.writeError(ctx, w, cause)
+}
+
+// uploadLockedText is the detail of an upload that a manual lock stopped. It is
+// a fixed text: who sends an upload shows only the URL of the version, and the
+// URL gives no permission to read the lock.
+const uploadLockedText = "a manual lock stopped the upload, and the server did not keep the state. " +
+	"A person with unit:read sees the lock in the field manualLock of the workspace in " +
+	"GET /api/dustpan/v1/namespaces/{namespace}/units"
+
+// writeUploadLocked answers 409 for an upload that a manual lock stopped. The
+// answer never holds the holder, the object or the reason of the lock. The log
+// line names the holder for the operator.
+func (h *Handler) writeUploadLocked(
+	ctx context.Context, w http.ResponseWriter, id workspace.StateVersionID, cause error,
+) {
+	holder := ""
+	if manual, ok := errors.AsType[*manuallock.LockedError](cause); ok && manual != nil {
+		holder = manuallock.SafeText(manual.Lock.Holder)
+	}
+
+	h.logger.InfoContext(ctx, "a manual lock stopped a state upload",
+		slog.String("version", id.String()), slog.String("holder", holder))
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusConflict, title: titleConflict, detail: uploadLockedText,
+		code: errcode.StateVersionUploadLocked, args: nil,
+	})
+}
+
+// uploadDenial is what the audit entry of a refused upload says.
+type uploadDenial struct {
+	action identity.Action
+	reason string
+	code   string
 }
 
 // appendUploadDenial attributes a verified capability to its stored holder.
 // The version can still be pending when the merge fails.
-func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, reason, code string) error {
+func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, d uploadDenial) error {
 	ctx := r.Context()
 
 	actor, err := h.workspaces.UploadActor(ctx, id)
@@ -622,8 +667,8 @@ func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionI
 		ctx,
 		r,
 		holder,
-		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
-		refusal.VersionKey{Hint: refusal.KeyHint{Code: code, ByClient: false}, Version: id.String()},
+		refusal.Denial{Action: d.action, Object: obj, Reason: d.reason, ReasonWithin: nil, Window: 0},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: d.code, ByClient: false}, Version: id.String()},
 	) {
 		return errUploadAudit
 	}

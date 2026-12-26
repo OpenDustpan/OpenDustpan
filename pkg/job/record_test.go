@@ -26,9 +26,19 @@ func epoch() time.Time { return time.Date(2026, time.October, 21, 9, 0, 0, 0, ti
 // phaseOf returns a phase of kind k with no record.
 func emptyPhase(k job.PhaseKind) job.Phase {
 	return job.Phase{
-		Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
-		Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Kind:         k,
+		Operation:    "",
+		Claims:       0,
+		Executor:     "",
+		Steps:        nil,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         nil,
+		Gates:        nil,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     0,
 	}
 }
 
@@ -39,11 +49,11 @@ func recordJob() *job.Job {
 	apply.Phase, apply.ChangesResources = job.PhaseApply, true
 
 	return &job.Job{
-		ID:             "job-1",
-		NamespaceID:    "",
-		State:          job.StateRunning,
-		Current:        0,
-		Wait:           job.WaitNone,
+		ID:          "job-1",
+		NamespaceID: "",
+		State:       job.StateRunning,
+		Current:     0,
+		Wait:        job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		StartedBy:      "",
 		Source:         "",
@@ -52,6 +62,8 @@ func recordJob() *job.Job {
 		BreakGlass:     nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		Trigger:        nil,
 		IdempotencyKey: "",
@@ -185,7 +197,8 @@ func TestBeginStepRecord(t *testing.T) {
 		{"a phase that does not exist", noop, 5, "plan", job.ErrInvalid, false},
 		{"a negative phase", noop, -1, "plan", job.ErrInvalid, false},
 		{"a write-back step in a runner phase", noop, 0, job.WriteBackStepCommit, job.ErrInvalid, false},
-		{"a write-back step in a deliver phase", noop, 2, job.WriteBackStepCommit, nil, true},
+		{"a write-back step in a deliver phase", noop, 2, job.WriteBackStepReview, nil, true},
+		{"a commit with no intent", noop, 2, job.WriteBackStepCommit, job.ErrInvalid, false},
 		{"a runner step in a deliver phase", noop, 2, "plan", job.ErrInvalid, false},
 		{"during a cancel", func(j *job.Job) { j.State = job.StateCanceling }, 0, "plan", job.ErrCanceled, false},
 		{"an open step again", withSteps(openRec(token, nil)), 0, "plan", nil, false},

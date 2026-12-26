@@ -91,6 +91,9 @@ const (
 	ReasonLocalPrincipalGone = "principal of the local user was not found"
 	ReasonDisableLastAdmin   = "identity provider reports the last administrator as disabled, and the server keeps the person"
 	ReasonGenerationChanged  = "session generation changed during the sign-in"
+	// ReasonSubjectMissing is a code of the catalog: an administrator finds a
+	// provider that sends no sub claim by it.
+	ReasonSubjectMissing = errcode.SignInSubjectMissing
 )
 
 // Answer tells an HTTP adapter which answer a refusal gets.
@@ -758,7 +761,7 @@ func (s *Service) groupsFailed(ctx context.Context, req *Request, idpSubject str
 // an adapter that passes an empty ID or a kind that is not a method port
 // cannot start a session.
 func checkProviderKind(p *Provider) string {
-	if !session.ValidProviderID(p.ID) || p.ID == session.LocalProviderID || p.ID == session.DevProviderID {
+	if !session.ValidProviderID(p.ID) || session.ReservedProviderID(p.ID) {
 		return ReasonProviderKind
 	}
 

@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -65,6 +66,10 @@ type Config struct {
 	// Limits reads the live trigger limits and counts, for the check of a save
 	// before the manager is called.
 	Limits trigger.LimitReader
+	// Settings reads the settings of a unit, for the paths that a trigger with
+	// no filter of its own watches. Nil means that the server keeps no unit
+	// settings: such a trigger then watches the root of the repository.
+	Settings SettingsReader
 	// Workers tells the start of a durable operation whether a worker runs.
 	// Nil admits every start.
 	Workers       admit.Source
@@ -89,6 +94,14 @@ type Config struct {
 	Logger        *slog.Logger
 }
 
+// SettingsReader reads the settings record of a unit. unitsettings.Store
+// implements it.
+type SettingsReader interface {
+	// Get returns the record of unit, or unitsettings.ErrNotFound for a unit
+	// with no record.
+	Get(ctx context.Context, unit identity.Object) (unitsettings.Settings, error)
+}
+
 // Handler serves the trigger API under /api/dustpan/v1/.
 type Handler struct {
 	namespaces *namespace.Service
@@ -96,6 +109,7 @@ type Handler struct {
 	store      trigger.Store
 	manager    *trigger.Manager
 	limits     trigger.LimitReader
+	settings   SettingsReader
 	workers    admit.Source
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
@@ -107,8 +121,8 @@ type Handler struct {
 	routes    []Route
 }
 
-// NewHandler returns a Handler. Every Config field except Sessions is
-// required.
+// NewHandler returns a Handler. Every Config field except Settings,
+// Workers, OnAuditFailure, DenialLimiter and Sessions is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Audit == nil:
@@ -142,6 +156,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		store:      cfg.Store,
 		manager:    cfg.Manager,
 		limits:     cfg.Limits,
+		settings:   cfg.Settings,
 		workers:    cfg.Workers,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
@@ -167,15 +182,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool reports
-// that the cookie signed it in. A request with an Authorization header never
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token. A request with an Authorization header never
 // uses the cookie.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -184,12 +202,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // errNotFound is the one answer for an unknown namespace, an unknown unit, an

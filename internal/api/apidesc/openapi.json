@@ -37,6 +37,15 @@
         "schema": {
           "type": "string"
         }
+      },
+      "IfNoneMatch": {
+        "description": "The value * makes the object only when it does not exist. When it exists, the answer is 412 and nothing changes. A request with If-Match and If-None-Match answers 400.",
+        "in": "header",
+        "name": "If-None-Match",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "schemas": {
@@ -1039,6 +1048,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/LiveFile"
+            },
+            "type": "array"
+          },
           "keys": {
             "items": {
               "type": "string"
@@ -1056,6 +1071,7 @@
         },
         "required": [
           "damaged",
+          "files",
           "keys",
           "missing",
           "named"
@@ -1593,6 +1609,9 @@
           },
           "id": {
             "type": "string"
+          },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
           }
         },
         "required": [
@@ -2910,6 +2929,9 @@
       },
       "DecisionRecordUnit": {
         "properties": {
+          "cause": {
+            "type": "string"
+          },
           "digest": {
             "type": "string"
           },
@@ -2930,8 +2952,8 @@
           }
         },
         "required": [
+          "cause",
           "digest",
-          "facts",
           "gates",
           "result",
           "unit"
@@ -3329,6 +3351,7 @@
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
             "preferences.field-read-only": "#/components/schemas/PreferencesFieldReadOnlyError",
+            "registry.publish-busy": "#/components/schemas/RegistryPublishBusyError",
             "registry.spools-busy": "#/components/schemas/RegistrySpoolsBusyError",
             "request.body-too-large": "#/components/schemas/RequestBodyTooLargeError",
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
@@ -3394,6 +3417,9 @@
           },
           {
             "$ref": "#/components/schemas/PreferencesFieldReadOnlyError"
+          },
+          {
+            "$ref": "#/components/schemas/RegistryPublishBusyError"
           },
           {
             "$ref": "#/components/schemas/RegistrySpoolsBusyError"
@@ -3537,12 +3563,14 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.object-exists",
           "gate.rule-failed",
           "gate.unavailable",
           "gate.version-conflict",
           "git-host.app-budget-spent",
           "git-host.app-no-rotation",
           "git-host.app-not-registered",
+          "git-host.connection-in-use",
           "git-host.installation-not-assigned",
           "git-host.link-account-invalid",
           "git-host.link-body-invalid",
@@ -3570,11 +3598,14 @@
           "issuer.not-configured",
           "job.agent-denied",
           "job.already-approved",
+          "job.base-commit-gone",
           "job.conflict",
           "job.damaged",
           "job.finished",
           "job.frozen",
           "job.gate-enforced",
+          "job.git-host-refused",
+          "job.git-host-unavailable",
           "job.invalid",
           "job.limit",
           "job.log-not-available",
@@ -3590,6 +3621,7 @@
           "job.policy-denied",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -3717,6 +3749,7 @@
           "profile.conflict",
           "profile.deletion-protected",
           "profile.final",
+          "profile.flag-change-needs-manage",
           "profile.import-cycle",
           "profile.in-use",
           "profile.invalid",
@@ -3727,6 +3760,7 @@
           "profile.reference",
           "profile.routing-change-needs-open",
           "profile.schema-version",
+          "profile.unfinished",
           "registry.archive-corrupt",
           "registry.archive-set-refused",
           "registry.bad-archive",
@@ -3738,6 +3772,7 @@
           "registry.no-keys",
           "registry.not-found",
           "registry.not-staged",
+          "registry.publish-busy",
           "registry.signature-invalid",
           "registry.signature-untrusted-key",
           "registry.spools-busy",
@@ -3757,6 +3792,7 @@
           "request.idempotency-key-unavailable",
           "request.idempotency-key-unsupported",
           "request.if-match-invalid",
+          "request.if-none-match-invalid",
           "request.invalid-object",
           "request.invalid-path",
           "request.invalid-query",
@@ -3801,6 +3837,7 @@
           "server.method-not-allowed",
           "server.route-not-found",
           "session.csrf",
+          "session.ended-by-time",
           "session.other-site",
           "session.reason-required",
           "settings.key-unknown",
@@ -3812,7 +3849,9 @@
           "settings.unavailable",
           "settings.value-invalid",
           "sign-in.failed",
+          "sign-in.other-site",
           "sign-in.refused",
+          "sign-in.subject-missing",
           "sign-in.unavailable",
           "sink.access-token",
           "sink.conflict",
@@ -3859,6 +3898,7 @@
           "state-version.too-complex",
           "state-version.too-large",
           "state-version.upload-denied",
+          "state-version.upload-locked",
           "state-version.whole-unit-locked",
           "state.bad-path",
           "state.read-timeout",
@@ -3931,6 +3971,10 @@
           "update.not-found",
           "update.too-large",
           "update.wrong-state",
+          "upload.forbidden",
+          "upload.plan-required",
+          "upload.unavailable",
+          "upload.unavailable-service",
           "view.already-exists",
           "view.invalid",
           "view.limit",
@@ -3997,6 +4041,21 @@
         },
         "required": [
           "token"
+        ],
+        "type": "object"
+      },
+      "FileRelease": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
         ],
         "type": "object"
       },
@@ -4270,6 +4329,9 @@
           },
           "manifest": {
             "$ref": "#/components/schemas/BackupManifest"
+          },
+          "notHeld": {
+            "$ref": "#/components/schemas/BlobFindings"
           },
           "startedAt": {
             "type": "string"
@@ -4833,6 +4895,9 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/JobCleanup"
+          },
           "closed": {
             "$ref": "#/components/schemas/JobClosed"
           },
@@ -4872,6 +4937,9 @@
             "type": "object"
           },
           "namespace": {
+            "type": "string"
+          },
+          "notice": {
             "type": "string"
           },
           "operation": {
@@ -4947,6 +5015,12 @@
           },
           "wait": {
             "type": "string"
+          },
+          "waitsFor": {
+            "type": "string"
+          },
+          "writeBack": {
+            "$ref": "#/components/schemas/JobWriteBack"
           }
         },
         "required": [
@@ -5019,6 +5093,29 @@
         ],
         "type": "object"
       },
+      "JobCleanup": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "branch",
+          "state"
+        ],
+        "type": "object"
+      },
       "JobClosed": {
         "properties": {
           "at": {
@@ -5063,6 +5160,87 @@
         },
         "required": [
           "delivery"
+        ],
+        "type": "object"
+      },
+      "JobEdit": {
+        "properties": {
+          "keys": {
+            "additionalProperties": {
+              "description": "Any JSON value."
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditFile": {
+        "properties": {
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditValue": {
+        "properties": {
+          "after": {
+            "description": "Any JSON value."
+          },
+          "before": {
+            "description": "Any JSON value."
+          },
+          "key": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEdits": {
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditValue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseCommit",
+          "edits"
         ],
         "type": "object"
       },
@@ -5626,7 +5804,10 @@
           },
           "exitCode": {
             "format": "int64",
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "finishedAt": {
             "format": "date-time",
@@ -5727,6 +5908,32 @@
         "required": [
           "name",
           "tool"
+        ],
+        "type": "object"
+      },
+      "JobWriteBack": {
+        "properties": {
+          "chosenBy": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "editsPath": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "chosenBy",
+          "delivery",
+          "editsPath",
+          "files"
         ],
         "type": "object"
       },
@@ -6399,6 +6606,71 @@
         },
         "required": [
           "views"
+        ],
+        "type": "object"
+      },
+      "LiveFile": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "manifestDiffers": {
+            "type": "boolean"
+          },
+          "namesUnread": {
+            "type": "boolean"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "otherReleases": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "releases": {
+            "items": {
+              "$ref": "#/components/schemas/FileRelease"
+            },
+            "type": "array"
+          },
+          "restoredBackup": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitID": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "reason",
+          "state",
+          "text"
         ],
         "type": "object"
       },
@@ -8137,11 +8409,27 @@
       },
       "ProfileEntry": {
         "properties": {
+          "access": {
+            "description": "Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "string"
+          },
+          "allowReviewUnitApplies": {
+            "description": "The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
+          "allowUntrustedPreviews": {
+            "description": "The plan of an untrusted ref gets the secret. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
           "description": {
             "type": "string"
           },
           "final": {
             "type": "boolean"
+          },
+          "id": {
+            "description": "The stable ID of the entry.",
+            "type": "string"
           },
           "kind": {
             "type": "string"
@@ -8160,6 +8448,8 @@
           }
         },
         "required": [
+          "allowReviewUnitApplies",
+          "allowUntrustedPreviews",
           "path",
           "secret"
         ],
@@ -8200,6 +8490,25 @@
         ],
         "type": "object"
       },
+      "ProfileLoginBlock": {
+        "properties": {
+          "allowUntrustedPreviews": {
+            "description": "The plan of an untrusted ref uses the login. No job opens a profile yet, so today this is a record only and protects nothing.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowUntrustedPreviews",
+          "name"
+        ],
+        "type": "object"
+      },
       "ProfileRevision": {
         "properties": {
           "author": {
@@ -8214,6 +8523,12 @@
           "entries": {
             "items": {
               "$ref": "#/components/schemas/ProfileEntry"
+            },
+            "type": "array"
+          },
+          "loginBlocks": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileLoginBlock"
             },
             "type": "array"
           },
@@ -8232,6 +8547,12 @@
           },
           "sha256": {
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/WarningEntry"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -8819,6 +9140,47 @@
         ],
         "type": "object"
       },
+      "RegistryPublishBusyError": {
+        "description": "The error answer with the code registry.publish-busy.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RegistryPublishBusyErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "registry.publish-busy"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyErrorArgs": {
+        "description": "The arguments of the text of the error with the code registry.publish-busy.",
+        "properties": {
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retryAfterSeconds"
+        ],
+        "type": "object"
+      },
       "RegistrySpoolsBusyError": {
         "description": "The error answer with the code registry.spools-busy.",
         "properties": {
@@ -9352,6 +9714,17 @@
         ],
         "type": "object"
       },
+      "RevealJobPlanRequest": {
+        "properties": {
+          "plan": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "RollbackProfileRequest": {
         "properties": {
           "reason": {
@@ -9519,6 +9892,9 @@
           "name": {
             "type": "string"
           },
+          "network": {
+            "type": "string"
+          },
           "pool": {
             "type": "string"
           },
@@ -9546,6 +9922,7 @@
           "labels",
           "lastSeenAt",
           "name",
+          "network",
           "pool",
           "release",
           "status"
@@ -9923,6 +10300,12 @@
                 "type": "string"
               }
             ]
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "runAsPrincipal": {
             "type": "string"
@@ -11252,6 +11635,12 @@
           "breakFreezeReason": {
             "type": "string"
           },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEdit"
+            },
+            "type": "array"
+          },
           "location": {
             "oneOf": [
               {
@@ -11753,6 +12142,22 @@
           "needsNewSave": {
             "type": "boolean"
           },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pathsOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerPathsOrigin"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "runAsPrincipal": {
             "type": "string"
           },
@@ -11884,6 +12289,14 @@
           "revision"
         ],
         "type": "object"
+      },
+      "TriggerPathsOrigin": {
+        "enum": [
+          "trigger",
+          "unit",
+          "built-in-default"
+        ],
+        "type": "string"
       },
       "TriggerSourceRequest": {
         "properties": {
@@ -13364,6 +13777,21 @@
         ],
         "type": "object"
       },
+      "WarningEntry": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "type": "object"
+      },
       "WorkerReport": {
         "properties": {
           "components": {
@@ -13926,6 +14354,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -14210,6 +14641,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -14923,6 +15357,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -16828,6 +17265,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -17084,6 +17524,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -17307,6 +17750,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18073,6 +18519,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18361,6 +18810,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18616,6 +19068,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -19070,6 +19525,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -20379,6 +20837,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -21253,6 +21714,10 @@
             "object": "unit"
           },
           {
+            "action": "unit:write-back",
+            "object": "unit"
+          },
+          {
             "action": "namespace:break-freeze",
             "object": "namespace"
           }
@@ -21565,6 +22030,72 @@
         ]
       }
     },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/edits": {
+      "get": {
+        "operationId": "getJobEdits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobEdits"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "unit:write-back",
+            "object": "unit"
+          },
+          {
+            "action": "job:approve",
+            "object": "unit"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions": {
       "post": {
         "operationId": "redactJobLog",
@@ -21712,6 +22243,101 @@
           },
           {
             "action": "job:read-logs",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal": {
+      "post": {
+        "operationId": "revealJobPlan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevealJobPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPlanSummary"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-plans",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read-secrets",
             "object": "unit"
           }
         ]
@@ -25970,6 +26596,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -26027,6 +26656,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -28628,6 +29260,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -28829,6 +29464,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -29116,6 +29754,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -29412,6 +30053,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {

@@ -83,13 +83,6 @@ type renewLeaseResponse struct {
 	Token           string `json:"token"`
 }
 
-// engineEventBatch is a group of engine events the CLI posts during an
-// update. Each event stays opaque: only its sequence and timestamp are read,
-// the rest is stored as sent.
-type engineEventBatch struct {
-	Events []json.RawMessage `json:"events"`
-}
-
 // completeUpdateRequest ends an update with the status its client reports.
 // Outputs and secrets providers are ignored in milestone 1.
 type completeUpdateRequest struct {
@@ -159,7 +152,7 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -193,7 +186,7 @@ func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, ca
 	}
 
 	if err := h.updates.SaveCheckpointDelta(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -560,7 +553,7 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 
 	u, err := h.updates.Renew(ctx, call.Ref, call.ID, call.Token, time.Duration(req.Duration)*time.Second)
 	if err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseRenewal}, err)
 
 		return
 	}
@@ -576,19 +569,21 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 // recordEvents stores a batch of engine events for the update. Retried
 // events repeat their sequence and are stored once.
 func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call LeaseCall) {
-	ctx := r.Context()
+	serveBody(h, w, r, bodyRoute[[]stack.Event]{
+		limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
+		use: func(events []stack.Event) { h.storeEvents(w, r, call, events) },
+	})
+}
 
-	events, ok := h.readEvents(w, r)
-	if !ok {
-		return
-	}
+func (h *Handler) storeEvents(w http.ResponseWriter, r *http.Request, call LeaseCall, events []stack.Event) {
+	ctx := r.Context()
 
 	if err := h.updates.AppendEvents(ctx, call.Ref, call.ID, call.Token, events); err != nil {
 		if errors.Is(err, stack.ErrItemKeyUnavailable) {
 			h.auditItemKeyRefusal(r, call)
 		}
 
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEvents}, err)
 
 		return
 	}
@@ -669,7 +664,7 @@ func (h *Handler) completeUpdate(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if _, err := h.updates.Complete(ctx, call.Ref, call.ID, call.Token, status); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseEnd}, err)
 
 		return
 	}
@@ -743,7 +738,7 @@ func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call Le
 	}
 
 	if err := h.updates.SaveCheckpoint(ctx, call.Ref, call.ID, call.Token, in); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeLeaseError(w, r, leaseRefusal{call: call, request: leaseCheckpoint}, err)
 
 		return
 	}
@@ -1049,35 +1044,35 @@ func (h *Handler) writeTooLarge(w http.ResponseWriter, r *http.Request, limit in
 	h.writeError(r.Context(), w, fmt.Errorf("%w: body over %d bytes", stack.ErrTooLarge, limit))
 }
 
-// readEvents reads an engine event batch, streaming gzip decompression into
-// the decoder so only one copy is held.
-func (h *Handler) readEvents(w http.ResponseWriter, r *http.Request) ([]stack.Event, bool) {
-	releaseHold, ok := h.hold(w, r, maxEventBatchBytes)
-	if !ok {
-		return nil, false
+// decodeEvents reads the group of engine events that the CLI posts during an
+// update. Each event stays opaque: only its sequence and timestamp are read,
+// the rest is stored as sent. A body with no "events" has no event.
+func decodeEvents(d *bodyDecoder) ([]stack.Event, error) {
+	var raws []json.RawMessage
+
+	_, err := d.field("events", func() error {
+		var err error
+
+		raws, err = readList[json.RawMessage](d, maxEventsPerBatch)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	defer releaseHold()
+	events := make([]stack.Event, 0, len(raws))
 
-	var batch engineEventBatch
-	if !h.decodeLargeBody(w, r, maxEventBatchBytes, &batch) {
-		return nil, false
-	}
-
-	events := make([]stack.Event, 0, len(batch.Events))
-
-	for _, raw := range batch.Events {
+	for _, raw := range raws {
 		event, err := parseEvent(raw)
 		if err != nil {
-			h.writeInvalidBody(r.Context(), w)
-
-			return nil, false
+			return nil, err
 		}
 
 		events = append(events, event)
 	}
 
-	return events, true
+	return events, nil
 }
 
 // parseEvent reads one engine event's sequence and timestamp and keeps its
