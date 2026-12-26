@@ -215,21 +215,31 @@ func TestDeterministic(t *testing.T) {
 	}
 }
 
-// TestLoseCommitsFailsTheMutationsOnly proves that the reads go on, and that the
-// mutations work again after n failures.
-func TestLoseCommitsFailsTheMutationsOnly(t *testing.T) {
+// TestLoseAnswersMakesTheCommit proves that the commit is there after a lost answer, that
+// the reads go on, and that the mutations answer again after n calls.
+func TestLoseAnswersMakesTheCommit(t *testing.T) {
 	t.Parallel()
 
-	f, _ := newFake(t)
+	f, first := newFake(t)
 	c := newClient(t, f)
+	call := mutation(t, "main", first.ID, "new.txt", "new")
 
-	f.LoseCommits(1)
+	f.LoseAnswers(1)
 	wantStatus(t, c.do(http.MethodGet, "/user", f.UserToken(), ""), http.StatusOK)
-	wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), "{}"), http.StatusServiceUnavailable)
 
-	if a := c.do(http.MethodPost, "/graphql", f.UserToken(), "{}"); a.status == http.StatusServiceUnavailable {
-		t.Errorf("the call after the failures answers %d", a.status)
+	a := c.do(http.MethodPost, "/graphql", f.UserToken(), call)
+	wantStatus(t, a, http.StatusServiceUnavailable)
+
+	head, err := f.Head("acme/infra", "main")
+	if err != nil || head.Parent != first.ID {
+		t.Fatalf("head = %+v, %v; want a new commit on %s", head, err, first.ID)
 	}
+
+	if strings.Contains(string(a.body), head.ID) {
+		t.Errorf("the lost answer = %s, want no commit in it", a.body)
+	}
+
+	wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), call), http.StatusOK)
 }
 
 func TestFileReadsARef(t *testing.T) {

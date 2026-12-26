@@ -46,7 +46,8 @@ var errTooManyRenamed = errors.New("too many events of repositories with a diffe
 // repository does not decide alone, because a person can rename a repository while a job
 // waits. An event with a different name can also come from a different repository of the
 // installation, where a person with no rights can close and open a review request again
-// and again. So the reads for such events have a budget.
+// and again. So the reads for such events have a budget. An event above it returns an error,
+// so that the operation tries it again later and the end of a job is not lost.
 //
 // When the Git host says that the review request is open, the first run returns an error,
 // so that the operation reads one time more.
@@ -54,7 +55,13 @@ func (s *Reviews) ReviewEnded(ctx context.Context, end githostevent.ReviewEnd) e
 	var errs []error
 
 	err := s.eachWaiting(ctx, end.Namespace, func(j *job.Job) error {
-		if path.Base(j.Delivery.ReviewRequest) != end.ReviewID || !s.mayRead(ctx, j, &end) {
+		if path.Base(j.Delivery.ReviewRequest) != end.ReviewID {
+			return nil
+		}
+
+		if err := s.mayRead(ctx, j, &end); err != nil {
+			errs = append(errs, err)
+
 			return nil
 		}
 
@@ -72,24 +79,25 @@ func (s *Reviews) ReviewEnded(ctx context.Context, end githostevent.ReviewEnd) e
 	return errors.Join(append(errs, err)...)
 }
 
-// mayRead reports whether an event may cause a read of the review request of j.
-func (s *Reviews) mayRead(ctx context.Context, j *job.Job, end *githostevent.ReviewEnd) bool {
+// mayRead returns an error when the event end may not cause a read of the review request
+// of j now.
+func (s *Reviews) mayRead(ctx context.Context, j *job.Job, end *githostevent.ReviewEnd) error {
 	if strings.EqualFold(j.Spec.Location.Repository, end.Repo) {
-		return true
+		return nil
 	}
 
 	if err := s.renamed.take(end.Namespace.String(), s.cfg.Now()); err != nil {
 		s.cfg.Logger.WarnContext(
 			ctx,
-			"the server does not read a review request for an event of a different repository",
+			"the server reads a review request later, because its event names a different repository",
 			slog.String("job", string(j.ID)),
 			slog.String("reason", err.Error()),
 		)
 
-		return false
+		return err
 	}
 
-	return true
+	return nil
 }
 
 // OperationStarter starts durable operations.
@@ -102,7 +110,7 @@ type OperationStarter interface {
 // events, so it calls CatchUp again. A maintenance that begins and ends between two looks
 // goes unseen.
 func (s *Reviews) KeepUp(ctx context.Context, start OperationStarter) {
-	missed := true
+	missed, logged := true, ""
 
 	for {
 		var err error
@@ -112,20 +120,37 @@ func (s *Reviews) KeepUp(ctx context.Context, start OperationStarter) {
 			err = s.ready(ctx)
 		}
 
-		// The log has one line for each time in which events can get lost.
-		if err != nil && ctx.Err() == nil && !missed {
-			s.cfg.Logger.WarnContext(ctx,
-				"events of the Git hosts can get lost now; the server reads the review requests later",
-				slog.Bool("maintenance", errors.Is(err, maintenance.ErrInMaintenance)),
-				slog.String("error_class", durable.ErrorClass(err)))
+		if ctx.Err() != nil {
+			return
 		}
 
-		missed = err != nil
+		missed, logged = err != nil, s.logMissed(ctx, err, logged)
 
 		if s.cfg.Sleep(ctx, keepUpEvery) != nil {
 			return
 		}
 	}
+}
+
+// logMissed writes one line for each cause that keeps the server from its events or from
+// its catch-up, and returns the cause. before is the cause of the last look.
+func (s *Reviews) logMissed(ctx context.Context, err error, before string) string {
+	if err == nil {
+		return ""
+	}
+
+	cause := durable.ErrorClass(err)
+	if errors.Is(err, maintenance.ErrInMaintenance) {
+		cause = "maintenance"
+	}
+
+	if cause != before {
+		s.cfg.Logger.WarnContext(ctx,
+			"events of the Git hosts can get lost now; the server reads the review requests later",
+			slog.String("cause", cause))
+	}
+
+	return cause
 }
 
 // CatchUp starts one read for each job that waits for its review request, for the
@@ -134,7 +159,8 @@ func (s *Reviews) KeepUp(ctx context.Context, start OperationStarter) {
 // the reads.
 //
 // It waits after each read that it starts, so that many waiting jobs do not use up the
-// calls that the namespaces share.
+// calls that the namespaces share. A maintenance that begins during this time ends the
+// catch-up with an error, because a job that already had its read can lose an event.
 func (s *Reviews) CatchUp(ctx context.Context, start OperationStarter) error {
 	if err := s.ready(ctx); err != nil {
 		return err
@@ -143,6 +169,10 @@ func (s *Reviews) CatchUp(ctx context.Context, start OperationStarter) error {
 	at := s.cfg.Now()
 
 	return s.eachWaiting(ctx, "", func(j *job.Job) error {
+		if err := s.ready(ctx); err != nil {
+			return err
+		}
+
 		_, created, err := start.Start(ctx, durable.StartRequest{
 			Key: job.CatchUpKey(j.ID, at), Kind: job.KindReviewWatch, Version: WatchVersion, Input: nil,
 		})

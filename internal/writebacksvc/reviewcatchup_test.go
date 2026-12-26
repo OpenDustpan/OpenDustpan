@@ -1,10 +1,13 @@
 package writebacksvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,6 +322,75 @@ func TestReviewKeepUp(t *testing.T) {
 	}
 }
 
+// TestReviewKeepUpLogsEachCause writes one line for each cause, also for a failure at the
+// start of the server.
+func TestReviewKeepUpLogsEachCause(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	w := newWatched(t)
+	w.readyErr = maintenance.ErrInMaintenance
+	s := starts{got: nil, err: errStore, known: true}
+	cfg := w.reviewsConfig()
+	cfg.Logger = slog.New(slog.NewTextHandler(&out, nil))
+
+	want := []int{1, 1, 2, 2, 2, 3}
+	look := 0
+	cfg.Sleep = func(context.Context, time.Duration) error {
+		if got := strings.Count(out.String(), "level=WARN"); got != want[look] {
+			t.Errorf("look %d: the log has %d lines, want %d: %s", look, got, want[look], out.String())
+		}
+
+		look++
+
+		switch look {
+		case 2: // The maintenance ends, and the catch-up fails.
+			w.readyErr = nil
+		case 4: // The catch-up ends well.
+			s.err = nil
+		case 5:
+			w.readyErr = maintenance.ErrInMaintenance
+		case len(want):
+			return errStopped
+		default:
+		}
+
+		return nil
+	}
+
+	r, err := writebacksvc.NewReviews(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r.KeepUp(t.Context(), &s)
+
+	if look != len(want) {
+		t.Errorf("the loop ended after %d looks, want %d", look, len(want))
+	}
+}
+
+// TestReviewCatchUpSeesMaintenance ends the catch-up when a maintenance begins between two
+// reads, so that KeepUp reads all jobs again after it.
+func TestReviewCatchUpSeesMaintenance(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.others = w.waiting(3)
+	s := starts{got: nil, err: nil, known: false}
+	w.sleep = func(context.Context, time.Duration) error {
+		w.readyErr = maintenance.ErrInMaintenance
+
+		return nil
+	}
+
+	err := w.reader().CatchUp(t.Context(), &s)
+	if !errors.Is(err, maintenance.ErrInMaintenance) || len(s.got) != 1 {
+		t.Errorf("CatchUp = %v after %d reads, want the maintenance after 1", err, len(s.got))
+	}
+}
+
 // TestReviewEndedLimitsOtherRepositories sends events of a repository with a different
 // name, as a person with no rights in the repository of the job can cause. Only some of
 // them cost calls to the Git host. An event of the repository of the job still does.
@@ -335,8 +407,10 @@ func TestReviewEndedLimitsOtherRepositories(t *testing.T) {
 		w.opened = false
 		end := githostevent.ReviewEnd{Namespace: "acme", RepoID: "44", Repo: repo, ReviewID: "7", First: false}
 
-		if err := r.ReviewEnded(t.Context(), end); err != nil {
-			t.Fatalf("ReviewEnded = %v", err)
+		// An event that causes no read returns an error, so that the operation tries it
+		// again and a merge after a rename is not lost.
+		if err := r.ReviewEnded(t.Context(), end); (err == nil) != w.opened {
+			t.Errorf("ReviewEnded = %v, and it opened the host: %t", err, w.opened)
 		}
 
 		return w.opened

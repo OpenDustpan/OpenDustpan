@@ -209,7 +209,7 @@ end
 | Open review request | Server crashes after the commit | The next claim finds the commit, and `OpenReview` returns the open review request or opens it. | Job is awaiting-state with 1 review request. |
 | Find review request | It is merged or closed before a takeover | No second commit. Record the delivery, and then the merge or the close. | Job is awaiting-state or rejected with 1 commit recorded. |
 | Any step after the commit | The phase fails or a person cancels the job | `job.abandon` closes the review request with a comment and deletes the branch of the intent, when its head is the commit of the job. | Job is failed or canceled, with the result of the cleanup. No open review request. |
-| Record the merge | The event is lost, or the read fails | The durable operation of the event reads again. One read after the delivery and one catch-up read at the start of the server. | Job stays awaiting-state until the read. |
+| Record the merge | The event is lost, or the read fails | The durable operation of the event reads again. One read after the delivery and one catch-up read at the start of the server, after a maintenance, and after a time in which the store did not answer. | Job stays awaiting-state until the read. |
 | Close job on next final state version | No final state version arrives | No retry of the commit. Job expires. | Job expires after 14 days. |
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
