@@ -56,6 +56,8 @@ type ReviewsConfig struct {
 	Audit job.DenialAuditor
 	// Now is the clock. Nil takes time.Now.
 	Now func() time.Time
+	// Sleep waits for d, or returns an error when ctx ends. Nil takes a timer.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// Logger is required.
 	Logger *slog.Logger
 }
@@ -63,7 +65,12 @@ type ReviewsConfig struct {
 // Reviews reads the review requests of write-back jobs. Read is the field Reviews of
 // the job service and of the reconcile. Reviews also runs the operation
 // job.KindReviewWatch.
-type Reviews struct{ cfg ReviewsConfig }
+type Reviews struct {
+	cfg ReviewsConfig
+	// renamed is the budget of each namespace for the events of repositories with a
+	// different name than the one of the job.
+	renamed *budget
+}
 
 // NewReviews returns the reader. It returns ErrConfig when a dependency is missing.
 func NewReviews(cfg ReviewsConfig) (*Reviews, error) {
@@ -76,7 +83,11 @@ func NewReviews(cfg ReviewsConfig) (*Reviews, error) {
 		cfg.Now = time.Now
 	}
 
-	return &Reviews{cfg: cfg}, nil
+	if cfg.Sleep == nil {
+		cfg.Sleep = sleep
+	}
+
+	return &Reviews{cfg: cfg, renamed: newBudget(renamedPerWindow, errTooManyRenamed)}, nil
 }
 
 // Read returns the change that the review request of j makes, and false while it is
@@ -178,37 +189,45 @@ func (s *Reviews) Kind() durable.KindSpec {
 // Watch reads the review request of the job id one time and applies what a person
 // did with it. An error means that a retry can help.
 func (s *Reviews) Watch(ctx context.Context, id job.ID) error {
+	_, err := s.readEnd(ctx, id)
+
+	return err
+}
+
+// readEnd is Watch. It returns false when the Git host says that the review request is
+// open.
+func (s *Reviews) readEnd(ctx context.Context, id job.ID) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
 
 	if err := s.cfg.Ready(ctx); err != nil {
-		return fmt.Errorf("ask for the state of the installation: %w", err)
+		return false, fmt.Errorf("ask for the state of the installation: %w", err)
 	}
 
 	j, err := s.cfg.Jobs.Get(ctx, id)
 	if err != nil {
-		return fmt.Errorf("read the job of a review request: %w", err)
+		return false, fmt.Errorf("read the job of a review request: %w", err)
 	}
 
 	if !j.WaitsForReview() {
-		return nil
+		return true, nil
 	}
 
 	// The fence comes before the read, so a namespace that moved meanwhile refuses the
 	// change.
 	ns, err := s.cfg.Namespaces.GetNamespace(ctx, j.Spec.Unit.Namespace())
 	if err != nil {
-		return fmt.Errorf("read the namespace of a review request: %w", err)
+		return false, fmt.Errorf("read the namespace of a review request: %w", err)
 	}
 
 	allowed, err := s.authorize(ctx, &j, ns.Fence())
 	if err != nil || !allowed {
-		return err
+		return true, err
 	}
 
 	c, found, err := s.Read(ctx, &j)
 	if err != nil || !found {
-		return err
+		return false, err
 	}
 
 	reason := c.Reason
@@ -217,10 +236,10 @@ func (s *Reviews) Watch(ctx context.Context, id job.ID) error {
 	}
 
 	if _, err = s.cfg.Jobs.Apply(ctx, c, ns.Fence(), []audit.Entry{s.entry(&j, reason)}); err != nil {
-		return fmt.Errorf("record the end of the review request: %w", err)
+		return false, fmt.Errorf("record the end of the review request: %w", err)
 	}
 
-	return nil
+	return true, nil
 }
 
 // reviewChange asks the Git host for the review request of j.

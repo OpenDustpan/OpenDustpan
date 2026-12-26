@@ -3,7 +3,10 @@ package writebacksvc_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/writebacksvc"
@@ -78,7 +81,7 @@ func TestReviewEndedReadsTheHost(t *testing.T) {
 			}
 
 			err := w.reader().ReviewEnded(t.Context(), githostevent.ReviewEnd{
-				Namespace: "acme", RepoID: "44", Repo: "acme/infra", ReviewID: "7",
+				Namespace: "acme", RepoID: "44", Repo: "acme/infra", ReviewID: "7", First: false,
 			})
 			if err != nil || len(w.applied) != tc.applied || w.opened != tc.opened {
 				t.Errorf("ReviewEnded = %v with %d changes, opened %t; want %d and %t", err, len(w.applied), w.opened,
@@ -103,7 +106,7 @@ func TestReviewEndedReturnsTheError(t *testing.T) {
 		change(w)
 
 		err := w.reader().ReviewEnded(t.Context(), githostevent.ReviewEnd{
-			Namespace: "acme", RepoID: "44", Repo: "acme/infra", ReviewID: "7",
+			Namespace: "acme", RepoID: "44", Repo: "acme/infra", ReviewID: "7", First: false,
 		})
 		if !errors.Is(err, errStore) {
 			t.Errorf("%s: ReviewEnded = %v, want the error", name, err)
@@ -115,6 +118,8 @@ func TestReviewEndedReturnsTheError(t *testing.T) {
 type starts struct {
 	got []durable.StartRequest
 	err error
+	// known makes each operation one that exists.
+	known bool
 }
 
 func (s *starts) Start(_ context.Context, req durable.StartRequest) (durable.Operation, bool, error) {
@@ -122,7 +127,7 @@ func (s *starts) Start(_ context.Context, req durable.StartRequest) (durable.Ope
 
 	var op durable.Operation
 
-	return op, true, s.err
+	return op, !s.known, s.err
 }
 
 // TestReviewCatchUp starts one read for the one job that waits, in each namespace.
@@ -131,6 +136,8 @@ func TestReviewCatchUp(t *testing.T) {
 
 	w := newWatched(t)
 	w.others = w.noWait()
+
+	w.sleep = func(context.Context, time.Duration) error { return nil }
 
 	var s starts
 
@@ -178,6 +185,194 @@ func TestReviewCatchUpFails(t *testing.T) {
 
 		if err := w.reader().CatchUp(t.Context(), &s); !errors.Is(err, tc.want) {
 			t.Errorf("%s: CatchUp = %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+// waiting returns n more jobs that wait for their review request.
+func (w *watched) waiting(n int) []job.Job {
+	jobs := make([]job.Job, n)
+	for i := range jobs {
+		jobs[i] = w.job
+		jobs[i].ID = job.ID("job-1" + strconv.Itoa(i))
+	}
+
+	return jobs
+}
+
+// errStopped ends a loop of a test.
+var errStopped = errors.New("the test stops the loop")
+
+// TestReviewCatchUpLeavesCalls starts at most five reads in one minute, so that many
+// waiting jobs leave calls for the other work. A read that a different server started
+// needs no wait.
+func TestReviewCatchUpLeavesCalls(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		known bool
+		waits int
+	}{
+		"new reads":              {false, 7},
+		"reads of another start": {true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newWatched(t)
+			w.others = w.waiting(6)
+			s := starts{got: nil, err: nil, known: tc.known}
+
+			var waits []time.Duration
+
+			w.sleep = func(_ context.Context, d time.Duration) error {
+				waits = append(waits, d)
+
+				// Each wait comes after one start.
+				if len(waits) != len(s.got) {
+					t.Errorf("wait %d after %d starts", len(waits), len(s.got))
+				}
+
+				return nil
+			}
+
+			if err := w.reader().CatchUp(t.Context(), &s); err != nil || len(s.got) != 7 || len(waits) != tc.waits {
+				t.Fatalf(
+					"CatchUp = %v with %d starts and %d waits, want 7 and %d",
+					err,
+					len(s.got),
+					len(waits),
+					tc.waits,
+				)
+			}
+
+			if slices.ContainsFunc(waits, func(d time.Duration) bool { return d != 12*time.Second }) {
+				t.Errorf("waits = %v, want 12 s for each one", waits)
+			}
+		})
+	}
+}
+
+// TestReviewCatchUpStops ends the catch-up when the server stops.
+func TestReviewCatchUpStops(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.others = w.waiting(2)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var s starts
+
+	if err := w.reader().CatchUp(ctx, &s); !errors.Is(err, context.Canceled) || len(s.got) != 1 {
+		t.Errorf("CatchUp = %v with %d starts, want the end of the context after one", err, len(s.got))
+	}
+}
+
+// TestReviewKeepUp tries again after a failure, and reads again after a time in which the
+// server could not record events. It reads nothing while the server is healthy.
+func TestReviewKeepUp(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	s := starts{got: nil, err: errStore, known: true}
+
+	// Each look of the loop ends with a wait. The step after the look n checks the
+	// number of starts so far and changes the world for the next look.
+	looks := []struct {
+		name   string
+		starts int
+		next   func()
+	}{
+		{"a start that fails", 1, func() { s.err = nil }},
+		{"the next try", 2, func() {}},
+		{"a healthy server", 2, func() { w.readyErr = maintenance.ErrInMaintenance }},
+		{"the maintenance", 2, func() {}},
+		{"more maintenance", 2, func() { w.readyErr = nil }},
+		{"the end of the maintenance", 3, func() { w.readyErr = errStore }},
+		{"a store that does not answer", 3, func() { w.readyErr = nil }},
+		{"the store answers", 4, func() {}},
+		{"a healthy server again", 4, func() {}},
+	}
+	look := 0
+
+	w.sleep = func(_ context.Context, d time.Duration) error {
+		if l := looks[look]; len(s.got) != l.starts || d != 30*time.Second {
+			t.Errorf("%s: %d starts and a wait of %v, want %d and 30 s", l.name, len(s.got), d, l.starts)
+		}
+
+		looks[look].next()
+
+		look++
+		if look == len(looks) {
+			return errStopped
+		}
+
+		return nil
+	}
+
+	w.reader().KeepUp(t.Context(), &s)
+
+	if look != len(looks) {
+		t.Errorf("the loop ended after %d looks, want %d", look, len(looks))
+	}
+}
+
+// TestReviewEndedLimitsOtherRepositories sends events of a repository with a different
+// name, as a person with no rights in the repository of the job can cause. Only some of
+// them cost calls to the Git host. An event of the repository of the job still does.
+func TestReviewEndedLimitsOtherRepositories(t *testing.T) {
+	t.Parallel()
+
+	w := newWatched(t)
+	w.job.Delivery.ReviewRequest = "https://github.com/acme/infra/pull/7"
+	r := w.reader()
+
+	send := func(repo string) bool {
+		t.Helper()
+
+		w.opened = false
+		end := githostevent.ReviewEnd{Namespace: "acme", RepoID: "44", Repo: repo, ReviewID: "7", First: false}
+
+		if err := r.ReviewEnded(t.Context(), end); err != nil {
+			t.Fatalf("ReviewEnded = %v", err)
+		}
+
+		return w.opened
+	}
+
+	for i := range 7 {
+		if got, want := send("acme/other"), i < 5; got != want {
+			t.Errorf("event %d of a different repository opened the host: %t, want %t", i, got, want)
+		}
+	}
+
+	if !send("Acme/Infra") {
+		t.Error("an event of the repository of the job reads nothing")
+	}
+
+	w.now = w.now.Add(time.Minute)
+
+	if !send("acme/other") {
+		t.Error("an event reads nothing one minute later")
+	}
+}
+
+// TestReviewEndedReadsAgain proves that the first run fails when the Git host does not
+// know the end yet, and that a later run accepts the answer.
+func TestReviewEndedReadsAgain(t *testing.T) {
+	t.Parallel()
+
+	for _, first := range []bool{true, false} {
+		w := newWatched(t)
+		w.job.Delivery.ReviewRequest = "https://github.com/acme/infra/pull/7"
+
+		err := w.reader().ReviewEnded(t.Context(), githostevent.ReviewEnd{
+			Namespace: "acme", RepoID: "44", Repo: "acme/infra", ReviewID: "7", First: first,
+		})
+		if (err != nil) != first {
+			t.Errorf("first %t: ReviewEnded = %v", first, err)
 		}
 	}
 }

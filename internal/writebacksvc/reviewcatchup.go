@@ -6,32 +6,65 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// catchUpPage is the number of jobs that one query of a list reads.
-const catchUpPage = 100
+const (
+	// catchUpPage is the number of jobs that one query of a list reads.
+	catchUpPage = 100
+	// catchUpEvery is the time between two reads that CatchUp starts. A read costs
+	// about three calls, and the app has 80 in one minute for all namespaces, so the
+	// catch-up takes about 15 of them.
+	catchUpEvery = 12 * time.Second
+	// keepUpEvery is the time between two looks at the state of the installation, and the
+	// wait before a catch-up that failed starts again.
+	keepUpEvery = 30 * time.Second
+	// renamedPerWindow is the most reads of one namespace in one window for events that
+	// name a different repository than the job.
+	renamedPerWindow = 5
+)
+
+// errEarly reports that an event says that a review request ended, and the Git host says
+// that it is open. The Git host can answer from a copy that is behind the event.
+var errEarly = errors.New("the Git host says that the review request did not end")
+
+// errTooManyRenamed is the error of the budget of the events of other repositories.
+var errTooManyRenamed = errors.New("too many events of repositories with a different name")
 
 // ReviewEnded acts on the end of the review request that end names. It reads the review
 // request of each job of the namespace that waits for one with this number. The event
 // gives only the reason to read: Watch asks the Git host.
 //
-// The number is the last part of the address that the job keeps. It decides, and not
-// the repository, because a person can rename a repository while a job waits. A job of a
-// different repository with the same number costs one read more and changes nothing.
+// The number is the last part of the address that the job keeps. The name of the
+// repository does not decide alone, because a person can rename a repository while a job
+// waits. An event with a different name can also come from a different repository of the
+// installation, where a person with no rights can close and open a review request again
+// and again. So the reads for such events have a budget.
+//
+// When the Git host says that the review request is open, the first run returns an error,
+// so that the operation reads one time more.
 func (s *Reviews) ReviewEnded(ctx context.Context, end githostevent.ReviewEnd) error {
 	var errs []error
 
 	err := s.eachWaiting(ctx, end.Namespace, func(j *job.Job) error {
-		if path.Base(j.Delivery.ReviewRequest) == end.ReviewID {
-			// One job that cannot be read does not stop the others.
-			errs = append(errs, s.Watch(ctx, j.ID))
+		if path.Base(j.Delivery.ReviewRequest) != end.ReviewID || !s.mayRead(ctx, j, &end) {
+			return nil
 		}
+
+		// One job that cannot be read does not stop the others.
+		ended, err := s.readEnd(ctx, j.ID)
+		if err == nil && !ended && end.First {
+			err = errEarly
+		}
+
+		errs = append(errs, err)
 
 		return nil
 	})
@@ -39,31 +72,113 @@ func (s *Reviews) ReviewEnded(ctx context.Context, end githostevent.ReviewEnd) e
 	return errors.Join(append(errs, err)...)
 }
 
+// mayRead reports whether an event may cause a read of the review request of j.
+func (s *Reviews) mayRead(ctx context.Context, j *job.Job, end *githostevent.ReviewEnd) bool {
+	if strings.EqualFold(j.Spec.Location.Repository, end.Repo) {
+		return true
+	}
+
+	if err := s.renamed.take(end.Namespace.String(), s.cfg.Now()); err != nil {
+		s.cfg.Logger.WarnContext(
+			ctx,
+			"the server does not read a review request for an event of a different repository",
+			slog.String("job", string(j.ID)),
+			slog.String("reason", err.Error()),
+		)
+
+		return false
+	}
+
+	return true
+}
+
 // OperationStarter starts durable operations.
 type OperationStarter interface {
 	Start(ctx context.Context, req durable.StartRequest) (op durable.Operation, created bool, err error)
 }
 
+// KeepUp calls CatchUp and then looks at the state of the installation until ctx ends.
+// After a maintenance, or a time in which the store did not answer, the server lost
+// events, so it calls CatchUp again. A maintenance that begins and ends between two looks
+// goes unseen.
+func (s *Reviews) KeepUp(ctx context.Context, start OperationStarter) {
+	missed := true
+
+	for {
+		var err error
+		if missed {
+			err = s.CatchUp(ctx, start)
+		} else {
+			err = s.ready(ctx)
+		}
+
+		// The log has one line for each time in which events can get lost.
+		if err != nil && ctx.Err() == nil && !missed {
+			s.cfg.Logger.WarnContext(ctx,
+				"events of the Git hosts can get lost now; the server reads the review requests later",
+				slog.Bool("maintenance", errors.Is(err, maintenance.ErrInMaintenance)),
+				slog.String("error_class", durable.ErrorClass(err)))
+		}
+
+		missed = err != nil
+
+		if s.cfg.Sleep(ctx, keepUpEvery) != nil {
+			return
+		}
+	}
+}
+
 // CatchUp starts one read for each job that waits for its review request, for the
-// events that did not arrive. The server calls it one time when it starts. The servers
-// that start in the same minute share the reads.
+// events that did not arrive. The server calls it when it starts, and after a time in
+// which it could not record events. The servers that call it in the same minute share
+// the reads.
+//
+// It waits after each read that it starts, so that many waiting jobs do not use up the
+// calls that the namespaces share.
 func (s *Reviews) CatchUp(ctx context.Context, start OperationStarter) error {
-	if err := s.cfg.Ready(ctx); err != nil {
-		return fmt.Errorf("ask for the state of the installation: %w", err)
+	if err := s.ready(ctx); err != nil {
+		return err
 	}
 
 	at := s.cfg.Now()
 
 	return s.eachWaiting(ctx, "", func(j *job.Job) error {
-		_, _, err := start.Start(ctx, durable.StartRequest{
+		_, created, err := start.Start(ctx, durable.StartRequest{
 			Key: job.CatchUpKey(j.ID, at), Kind: job.KindReviewWatch, Version: WatchVersion, Input: nil,
 		})
 		if err != nil {
 			return fmt.Errorf("start the read of a review request: %w", err)
 		}
 
-		return nil
+		if !created {
+			return nil
+		}
+
+		return s.cfg.Sleep(ctx, catchUpEvery)
 	})
+}
+
+// sleep waits for d or for the end of ctx.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait before the next read of a review request: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+// ready returns an error when the server cannot record an event now: in maintenance, or
+// when the store does not answer.
+func (s *Reviews) ready(ctx context.Context) error {
+	if err := s.cfg.Ready(ctx); err != nil {
+		return fmt.Errorf("ask for the state of the installation: %w", err)
+	}
+
+	return nil
 }
 
 // eachWaiting calls fn for each job of the namespace ns that waits for its review

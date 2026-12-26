@@ -49,6 +49,9 @@ type ReviewEnd struct {
 	RepoID    string
 	Repo      string
 	ReviewID  string
+	// First is true until a run of the operation failed. A part can return an error to
+	// read one time more.
+	First bool
 }
 
 // ReviewPart acts on the end of a review request. It returns nil for a review request
@@ -107,7 +110,7 @@ func (r *ReviewEnded) Kind() durable.KindSpec {
 					return nil, durable.Permanent(err)
 				}
 
-				return nil, r.run(ctx, &hint)
+				return nil, r.run(ctx, &hint, sc.Operation.Failures == 0)
 			}},
 		},
 	}
@@ -116,7 +119,7 @@ func (r *ReviewEnded) Kind() durable.KindSpec {
 // run reads the installation map again, because it can differ from the one of the
 // delivery, and then runs each part. An event that this server does not act on ends
 // with success and a log line that says why.
-func (r *ReviewEnded) run(ctx context.Context, hint *Hint) error {
+func (r *ReviewEnded) run(ctx context.Context, hint *Hint, first bool) error {
 	ctx, cancel := context.WithTimeout(ctx, endedTimeout)
 	defer cancel()
 
@@ -132,7 +135,7 @@ func (r *ReviewEnded) run(ctx context.Context, hint *Hint) error {
 		return nil
 	}
 
-	end := ReviewEnd{Namespace: ns, RepoID: hint.RepoID, Repo: hint.Repo, ReviewID: hint.ReviewID}
+	end := ReviewEnd{Namespace: ns, RepoID: hint.RepoID, Repo: hint.Repo, ReviewID: hint.ReviewID, First: first}
 
 	var errs []error
 

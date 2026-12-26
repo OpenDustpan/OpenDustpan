@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -24,8 +23,6 @@ const (
 	// The second look of a cleanup waits up to two minutes, so one loop would
 	// hold back the cleanup of the next job.
 	writeBackCleanupLoops = 4
-	// reviewCatchUpRetry is the wait before the server tries the catch-up reads again.
-	reviewCatchUpRetry = 30 * time.Second
 )
 
 var errCleanerPorts = errors.New(
@@ -112,7 +109,7 @@ func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, bo
 		) (writebacksvc.ReviewHost, error) {
 			return svc.forgeSvc.Open(ctx, e, ns, id)
 		},
-		Principal: reconciler, Authorizer: cfg.authorizer, Now: cfg.now, Logger: logger,
+		Principal: reconciler, Authorizer: cfg.authorizer, Now: cfg.now, Sleep: nil, Logger: logger,
 		Ready: func(ctx context.Context) error { return takesWrites(ctx, state) }, Audit: log,
 	})
 	if err != nil {
@@ -220,32 +217,8 @@ func (s *Server) startWriteBack(ctx context.Context, sweeps *sync.WaitGroup) err
 	}
 
 	if s.writeBackReviews != nil {
-		sweeps.Go(func() { s.catchUpReviews(ctx) })
+		sweeps.Go(func() { s.writeBackReviews.KeepUp(ctx, s.tracked()) })
 	}
 
 	return nil
-}
-
-// catchUpReviews starts one read of each review request that a job waits for, for the
-// events that did not arrive while the server was down. It tries again until it works,
-// for example after a maintenance.
-func (s *Server) catchUpReviews(ctx context.Context) {
-	ticker := time.NewTicker(reviewCatchUpRetry)
-	defer ticker.Stop()
-
-	for {
-		err := s.writeBackReviews.CatchUp(ctx, s.tracked())
-		if err == nil || ctx.Err() != nil {
-			return
-		}
-
-		s.logger.WarnContext(ctx, "the server could not start the reads of the review requests",
-			slog.String("error_class", durable.ErrorClass(err)))
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
 }
