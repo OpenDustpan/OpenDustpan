@@ -109,7 +109,7 @@ func TestStreamGivesSafeErrors(t *testing.T) {
 		"sink": {"/plan", failingSink{}, callerror.Unknown},
 	} {
 		resp, err := tr.Stream(t.Context(), &session.StreamRequest{
-			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil, NewConn: false},
 			Body:    nil, Size: 0, Sink: tc.sink, SinkMax: 3,
 		})
 		if err == nil {
@@ -130,7 +130,7 @@ func TestAnUploadNamesTheLocalFault(t *testing.T) {
 	t.Parallel()
 
 	resp, err := streamTransport(t).Stream(t.Context(), &session.StreamRequest{
-		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+		Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil, NewConn: false},
 		Body:    iotest.ErrReader(errFile), Size: 6, Sink: nil, SinkMax: 0,
 	})
 	if err == nil {
@@ -160,6 +160,7 @@ func TestStreamQuotesNoBrokenAnswer(t *testing.T) {
 		_, err = tr.Stream(t.Context(), &session.StreamRequest{
 			Request: session.Request{
 				Method: http.MethodPut, Path: "/plan", Body: nil, Header: map[string]string{"Proof": peer.Secret},
+				NewConn: false,
 			},
 			Body: strings.NewReader("a plan"), Size: 6, Sink: io.Discard, SinkMax: maxAnswer,
 		})
@@ -575,6 +576,20 @@ func timeLimit(ht *http.Transport, call func() error) (time.Duration, error) {
 	return limit, err
 }
 
+// checkConnSettings checks that ht pings a silent connection and has the lowest TLS
+// version of the policy.
+func checkConnSettings(t *testing.T, name string, ht *http.Transport) {
+	t.Helper()
+
+	if h := ht.HTTP2; h == nil || h.SendPingTimeout != pingAfter || h.PingTimeout != pingTimeout {
+		t.Errorf("%s: HTTP/2 settings = %+v, want a ping", name, h)
+	}
+
+	if c := ht.TLSClientConfig; c == nil || c.MinVersion != tls.VersionTLS13 {
+		t.Errorf("%s: the lowest TLS version is not 1.3", name)
+	}
+}
+
 // TestTransportLimits checks that each client of the transport has a time limit, pings a
 // silent connection, and asks for the TLS version of the policy also for the connection to
 // the server after a CONNECT.
@@ -618,13 +633,7 @@ func TestTransportLimits(t *testing.T) {
 				t.Errorf("%s: time limit = %s, %v, want %s and the error of the test", name, got, err, tc.want)
 			}
 
-			if h := tc.ht.HTTP2; h == nil || h.SendPingTimeout != pingAfter || h.PingTimeout != pingTimeout {
-				t.Errorf("%s: HTTP/2 settings = %+v, want a ping", name, h)
-			}
-
-			if c := tc.ht.TLSClientConfig; c == nil || c.MinVersion != tls.VersionTLS13 {
-				t.Errorf("%s: the lowest TLS version is not 1.3", name)
-			}
+			checkConnSettings(t, name, tc.ht)
 		}
 	})
 }
