@@ -374,6 +374,31 @@ wrapper cannot upload while a runner applies a change. The server answers
 records `unit:write` with outcome `denied` in the audit log.
 
 
+<!-- code-rule: identity.ErrJobTokenPhase -->
+- A job token can use only a fixed list of actions on the unit of its job. No
+  grant of the person who started the job adds an action. Before the phase
+  passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
+  `unit:read-secrets`, `unit:decrypt`, `unit:write`,
+  `unit:claim-register`, `job:read`, `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
+  lock of the plan, or for the lease of a Pulumi preview: the server refuses
+  each state write of such a phase. The job registers the apply claim of its plan
+  with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an
+  accepted claim. A Pulumi job needs no claim. After the apply decision, the list also has
+  `unit:encrypt`, and the job can write state. A job never changes the tags of a
+  stack, in any phase. A job also never puts or ends a manual
+  lock. The
+  reason: a plan runs code of the unit before a person approves a change, and
+  no job can approve itself, start a job, give access or change the settings of
+  its unit. The server answers 403 with the code
+  `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can also read the entitlement set of the organization of its job,
+  because OpenTofu with a `cloud` block reads it at its start. The person who
+  started the job must still have a grant that opens the namespace. The answer
+  names that grant in the header `X-Dustpan-Grant-Id`, and the item of the token
+  limit, `entitlement-set`, in the header `X-Dustpan-Token-Limit-Item`. The field
+  `tokenLimit` of a job lists each action and each start-up read of its token. For another organization,
+  the server answers the 404 of an unknown organization and writes an audit entry
+  with the outcome `denied`.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

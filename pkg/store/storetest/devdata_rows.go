@@ -246,7 +246,7 @@ func DevProviderRow(id string) map[string]any {
 		"provider_id": id, "issuer": "https://issuer.example/" + id, "display_name": id,
 		"client_id": "client", "client_secret": "", "scopes": "openid", "auto_create": false,
 		"enabled": false, "created_at_ms": 1, "updated_at_ms": 1, "version": 1, "mode": "oidc",
-		"authorization_url": "", "token_url": "", "userinfo_url": "", "subject_claim": "",
+		"authorization_url": "", "token_url": "", "userinfo_url": "",
 		"name_claim": "", "username_claim": "", "email_claim": "",
 	}
 }

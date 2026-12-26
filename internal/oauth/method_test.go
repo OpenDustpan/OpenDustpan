@@ -52,7 +52,7 @@ func newMethodSetup(t *testing.T, mode oauthtest.Mode) methodSetup {
 			HTTPClient: p.Client(), Now: clk.Now, AuthorizationURL: p.AuthorizationEndpoint(),
 			TokenURL: p.TokenEndpoint(), UserinfoURL: p.UserinfoEndpoint(), ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: []string{"read:user"},
-			Claims: oauth.Claims{Subject: "", Name: "", Username: "", Email: ""},
+			Claims: oauth.Claims{Name: "", Username: "", Email: ""},
 		})
 	} else {
 		client, err = oauth.NewLazy(oauth.Config{

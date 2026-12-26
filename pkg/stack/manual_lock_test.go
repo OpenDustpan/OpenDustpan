@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -163,13 +164,13 @@ func planOf(kind stack.UpdateKind, dryRun bool) stack.Plan {
 func withManualLocks(t *testing.T, f updatesFixture, locks stack.ManualLocks) *stack.Updates {
 	t.Helper()
 
-	return withManualLocksAndStacks(t, f, locks, f.store)
+	return withManualLocksAndStacks(t, f, locks, jobwritestest.AnyJob[stack.ID]{}, f.store)
 }
 
 // withManualLocksAndStacks returns the update service of f with the manual lock
-// port locks and the stack reads through stacks.
+// port locks, the job port jobs and the stack reads through stacks.
 func withManualLocksAndStacks(
-	t *testing.T, f updatesFixture, locks stack.ManualLocks, stacks stack.CheckpointStacks,
+	t *testing.T, f updatesFixture, locks stack.ManualLocks, jobs jobPort, stacks stack.CheckpointStacks,
 ) *stack.Updates {
 	t.Helper()
 
@@ -180,6 +181,7 @@ func withManualLocksAndStacks(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
+		JobWrites:          jobs,
 		Updates:            f.store,
 		Tokens:             nil,
 		Checkpoints:        f.store,
@@ -705,7 +707,7 @@ func runStartOnUnreadableStack(t *testing.T, locks *fakeManualLocks) (bool, erro
 
 	f := newUpdates(t)
 	stacks := unreadableCheckpointStacks{CheckpointStacks: f.store, err: errStackRead}
-	svc := withManualLocksAndStacks(t, f, locks, stacks)
+	svc := withManualLocksAndStacks(t, f, locks, nil, stacks)
 
 	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
 	if err != nil {

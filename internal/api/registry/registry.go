@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
@@ -175,6 +176,8 @@ var registryProblems = []registryProblem{
 	{service.ErrNoKeys, errcode.RegistryNoKeys, http.StatusUnprocessableEntity},
 	{registry.ErrKeyLimit, errcode.RegistryKeyLimit, http.StatusUnprocessableEntity},
 	{registry.ErrBadKey, errcode.RegistryKeyInvalid, http.StatusBadRequest},
+	{registry.ErrBlobDeleting, errcode.RegistryPublishBusy, http.StatusServiceUnavailable},
+	{registry.ErrHoldEnded, errcode.RegistryPublishBusy, http.StatusServiceUnavailable},
 	{registry.ErrInvalid, errcode.RegistryInvalid, http.StatusBadRequest},
 	{service.ErrBadRequest, errcode.RegistryInvalid, http.StatusBadRequest},
 }
@@ -187,8 +190,22 @@ func classifyRegistry(err error) (problem.Problem, bool) {
 		return problem.Pass()
 	}
 
+	if rp.code == errcode.RegistryPublishBusy {
+		// The text is the text of the sentinel: the staged files stay, so the
+		// client sends the same request again after the wait.
+		p := problem.New(rp.status, rp.code, rp.err.Error(),
+			errcode.Quantity("retryAfterSeconds", problem.RetryAfterSeconds(publishRetryAfter)))
+		p.RetryAfter = publishRetryAfter
+
+		return p, true
+	}
+
 	return problem.New(rp.status, rp.code, err.Error()), true
 }
+
+// publishRetryAfter is the wait of the 503 of a publish whose content the
+// registry sweep deletes, or whose hold on its files ended.
+const publishRetryAfter = 5 * time.Second
 
 // registryProblemOf returns the element of registryProblems for err, or nil
 // for an error that the table does not hold.

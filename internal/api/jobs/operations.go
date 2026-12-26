@@ -146,6 +146,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[editFileResponse]("JobEditFile"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
+	apidesc.Named[tokenLimitResponse]("JobTokenLimit"),
 }
 
 // jobSchema is the body that the routes answer with for a job.

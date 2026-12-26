@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/registry/memholds"
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/internal/registry/releasecheck"
 	"opendustpan.org/opendustpan/internal/registry/service"
@@ -21,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -44,6 +46,13 @@ type addressCall struct {
 
 // memStore is registry.Store and registry.KeyStore in memory.
 type memStore struct {
+	*memholds.Holds
+
+	// afterHold, when it is not nil, gets the answer of each HoldBlobs call.
+	afterHold func(err error)
+	// ids holds the ID of each namespace. A test of the delete side sets it.
+	ids map[namespace.Name]namespace.ID
+
 	flagged map[string][]string
 	// flagsErr, when it is not nil, is the answer of each ProviderFileFlags call.
 	flagsErr error
@@ -65,18 +74,42 @@ type memStore struct {
 }
 
 func newMemStore() *memStore {
-	return &memStore{
+	m := &memStore{
+		Holds: nil, ids: nil, afterHold: nil,
 		flagged: map[string][]string{}, flagsErr: nil, beforeFlag: nil,
 		mu: sync.Mutex{}, releases: map[string]registry.Release{}, keys: map[namespace.Name][]registry.KeyRecord{},
 		audits: nil, addressCalls: nil, beforeCommit: nil, publishErr: nil,
 	}
+
+	// The lifecycle of an operation has its own suite: each claim with a token is
+	// live here.
+	m.Holds = &memholds.Holds{
+		Lock:  &m.mu,
+		Fence: func(namespace.Fence) error { return nil },
+		ID:    func(ns namespace.Name) namespace.ID { return m.ids[ns] },
+		Named: func(_ namespace.ID, hash string) bool {
+			for k := range m.releases {
+				if slices.Contains(m.releases[k].FileHashes(), hash) {
+					return true
+				}
+			}
+
+			return false
+		},
+		Live:   func(c durable.Claim) bool { return c.Token > 0 },
+		Append: func(e audit.Entry) { m.audits = append(m.audits, e) },
+	}
+
+	return m
 }
 
 func relKey(a registry.Address, v string) string {
 	return fmt.Sprintf("%s/%s/%s/%s/%s", a.Namespace, a.Kind, a.Name, a.System, v)
 }
 
-func (m *memStore) Publish(_ context.Context, r registry.Release, _ namespace.Fence, e audit.Entry) error {
+func (m *memStore) Publish(
+	_ context.Context, r registry.Release, hold registry.BlobHold, fence namespace.Fence, e audit.Entry,
+) error {
 	if err := r.Validate(); err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
@@ -105,14 +138,33 @@ func (m *memStore) Publish(_ context.Context, r registry.Release, _ namespace.Fe
 
 	if old, ok := m.releases[relKey(r.Address, r.Version)]; ok {
 		if old.SameContent(r) {
+			m.End(fence.Namespace, hold)
+
 			return nil
 		}
 
 		return registry.ErrVersionExists
 	}
 
+	if err := m.Commit(fence.Namespace, hold, r.FileHashes()); err != nil {
+		return fmt.Errorf("end the hold: %w", err)
+	}
+
 	m.releases[relKey(r.Address, r.Version)] = r
 	m.audits = append(m.audits, e)
+
+	return nil
+}
+
+func (m *memStore) HoldBlobs(ctx context.Context, hold registry.BlobHold, fence namespace.Fence) error {
+	err := m.Holds.HoldBlobs(ctx, hold, fence)
+	if m.afterHold != nil {
+		m.afterHold(err)
+	}
+
+	if err != nil {
+		return fmt.Errorf("hold blobs: %w", err)
+	}
 
 	return nil
 }
@@ -253,6 +305,25 @@ type flipBlobs struct {
 	mu    sync.Mutex
 	reads map[blob.Key]int
 	flip  bool
+	// beforePut, when it is not nil, runs at the start of each Put.
+	beforePut func(key blob.Key)
+}
+
+func (f *flipBlobs) Put(ctx context.Context, key blob.Key, r io.Reader) error {
+	if f.beforePut != nil {
+		f.beforePut(key)
+	}
+
+	// A real blob store stops a write of a request that ended.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+
+	if err := f.Store.Put(ctx, key, r); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+
+	return nil
 }
 
 func (f *flipBlobs) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
@@ -471,7 +542,7 @@ func newEnv(t *testing.T, flip bool) *env {
 
 	t.Cleanup(func() { closeQuietly(dir) })
 
-	blobs := &flipBlobs{Store: dir, mu: sync.Mutex{}, reads: map[blob.Key]int{}, flip: flip}
+	blobs := &flipBlobs{Store: dir, mu: sync.Mutex{}, reads: map[blob.Key]int{}, flip: flip, beforePut: nil}
 	store := newMemStore()
 	now := fixtureNow()
 
@@ -482,6 +553,8 @@ func newEnv(t *testing.T, flip bool) *env {
 		ids[name] = namespace.NewID()
 		ns[name] = namespaceOf(name, ids[name], now)
 	}
+
+	store.ids = ids
 
 	aud := newMemAudit()
 	logs := &bytes.Buffer{}

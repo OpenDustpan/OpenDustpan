@@ -378,6 +378,48 @@ func (q *Queries) AddQuotaSettled(ctx context.Context, arg AddQuotaSettledParams
 	return err
 }
 
+const addRegistryBlobHolds = `-- name: AddRegistryBlobHolds :execrows
+INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+SELECT (SELECT n.id FROM namespaces AS n WHERE n.name = ?1), CAST(h.value AS TEXT),
+    CAST(?2 AS TEXT), CAST(?3 AS TEXT), CAST(?4 AS INTEGER)
+FROM json_each(?5) AS h
+WHERE NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+      AND o.sha256 IN (SELECT value FROM json_each(?5))
+      AND o.purpose = ?6 AND o.expires_at_ms > ?7
+)
+`
+
+type AddRegistryBlobHoldsParams struct {
+	Namespace   string
+	Holder      string
+	Purpose     string
+	ExpiresAtMs int64
+	Hashes      interface{}
+	BlockedBy   string
+	NowMs       int64
+}
+
+// Adds one hold for each content hash of the JSON list hashes, in one statement.
+// It adds no hold when a live hold of the purpose blocked_by is on one of the
+// hashes. The caller checks the fence in the same transaction.
+func (q *Queries) AddRegistryBlobHolds(ctx context.Context, arg AddRegistryBlobHoldsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, addRegistryBlobHolds,
+		arg.Namespace,
+		arg.Holder,
+		arg.Purpose,
+		arg.ExpiresAtMs,
+		arg.Hashes,
+		arg.BlockedBy,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const addSignInFailure = `-- name: AddSignInFailure :one
 
 INSERT INTO sign_in_failures (source, window_end_ms, count)
@@ -2234,6 +2276,34 @@ func (q *Queries) CountQuotaReserved(ctx context.Context, arg CountQuotaReserved
 	return count, err
 }
 
+const countRegistryBlobHoldsOfHolder = `-- name: CountRegistryBlobHoldsOfHolder :one
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND sha256 IN (SELECT value FROM json_each(?2)) AND holder = ?3
+  AND purpose = 'publish' AND expires_at_ms > ?4
+`
+
+type CountRegistryBlobHoldsOfHolderParams struct {
+	Namespace string
+	Hashes    interface{}
+	Holder    string
+	NowMs     int64
+}
+
+// The number of the content hashes of the JSON list hashes on which one publish
+// has a live hold.
+func (q *Queries) CountRegistryBlobHoldsOfHolder(ctx context.Context, arg CountRegistryBlobHoldsOfHolderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRegistryBlobHoldsOfHolder,
+		arg.Namespace,
+		arg.Hashes,
+		arg.Holder,
+		arg.NowMs,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRegistryKeys = `-- name: CountRegistryKeys :one
 SELECT COUNT(*) FROM registry_keys
 WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
@@ -3542,9 +3612,9 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (i
 const createSignInProvider = `-- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
@@ -3564,7 +3634,6 @@ type CreateSignInProviderParams struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
@@ -3587,7 +3656,6 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.AuthorizationUrl,
 		arg.TokenUrl,
 		arg.UserinfoUrl,
-		arg.SubjectClaim,
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
@@ -4271,6 +4339,22 @@ func (q *Queries) DeleteEndedProfileOpenSessions(ctx context.Context, arg Delete
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteEndedRegistryBlobHolds = `-- name: DeleteEndedRegistryBlobHolds :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND expires_at_ms <= ?2
+`
+
+type DeleteEndedRegistryBlobHoldsParams struct {
+	Namespace string
+	NowMs     int64
+}
+
+func (q *Queries) DeleteEndedRegistryBlobHolds(ctx context.Context, arg DeleteEndedRegistryBlobHoldsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteEndedRegistryBlobHolds, arg.Namespace, arg.NowMs)
+	return err
 }
 
 const deleteEndedTicket = `-- name: DeleteEndedTicket :execrows
@@ -5485,6 +5569,22 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteRegistryBlobHoldsOfHolder = `-- name: DeleteRegistryBlobHoldsOfHolder :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND holder = ?2
+`
+
+type DeleteRegistryBlobHoldsOfHolderParams struct {
+	Namespace string
+	Holder    string
+}
+
+func (q *Queries) DeleteRegistryBlobHoldsOfHolder(ctx context.Context, arg DeleteRegistryBlobHoldsOfHolderParams) error {
+	_, err := q.db.ExecContext(ctx, deleteRegistryBlobHoldsOfHolder, arg.Namespace, arg.Holder)
+	return err
 }
 
 const deleteRegistryKey = `-- name: DeleteRegistryKey :execrows
@@ -12601,8 +12701,8 @@ func (q *Queries) GetSettingsState(ctx context.Context, scopeID string) (GetSett
 
 const getSignInProvider = `-- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
 FROM sign_in_providers
 WHERE provider_id = ?
 `
@@ -12626,7 +12726,6 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.AuthorizationUrl,
 		&i.TokenUrl,
 		&i.UserinfoUrl,
-		&i.SubjectClaim,
 		&i.NameClaim,
 		&i.UsernameClaim,
 		&i.EmailClaim,
@@ -25243,8 +25342,8 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
 FROM sign_in_providers
 ORDER BY provider_id
 `
@@ -25274,7 +25373,6 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.AuthorizationUrl,
 			&i.TokenUrl,
 			&i.UserinfoUrl,
-			&i.SubjectClaim,
 			&i.NameClaim,
 			&i.UsernameClaim,
 			&i.EmailClaim,
@@ -29001,6 +29099,29 @@ func (q *Queries) RedeliverNotificationDelivery(ctx context.Context, arg Redeliv
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const registryBlobNamed = `-- name: RegistryBlobNamed :one
+SELECT EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+      AND instr(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST(?2 AS TEXT)) > 0
+) AS named
+`
+
+type RegistryBlobNamedParams struct {
+	Namespace string
+	Sha256    string
+}
+
+// Reports whether a release row of the namespace holds the hash in the text of
+// any column that names a file. The match is on the text and not on the decoded
+// document, so a row that does not decode still keeps its blobs.
+func (q *Queries) RegistryBlobNamed(ctx context.Context, arg RegistryBlobNamedParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, registryBlobNamed, arg.Namespace, arg.Sha256)
+	var named bool
+	err := row.Scan(&named)
+	return named, err
 }
 
 const rehashLocalUserPassword = `-- name: RehashLocalUserPassword :execrows
@@ -33132,11 +33253,10 @@ SET issuer = ?1, display_name = ?2, client_id = ?3,
     client_secret = ?4, scopes = ?5,
     auto_create = ?6, enabled = ?7,
     authorization_url = ?8, token_url = ?9,
-    userinfo_url = ?10, subject_claim = ?11,
-    name_claim = ?12, username_claim = ?13,
-    email_claim = ?14,
-    updated_at_ms = ?15, version = ?16
-WHERE provider_id = ?17 AND version = ?16 - 1
+    userinfo_url = ?10, name_claim = ?11,
+    username_claim = ?12, email_claim = ?13,
+    updated_at_ms = ?14, version = ?15
+WHERE provider_id = ?16 AND version = ?15 - 1
 `
 
 type UpdateSignInProviderParams struct {
@@ -33150,7 +33270,6 @@ type UpdateSignInProviderParams struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
@@ -33173,7 +33292,6 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.AuthorizationUrl,
 		arg.TokenUrl,
 		arg.UserinfoUrl,
-		arg.SubjectClaim,
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,

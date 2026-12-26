@@ -1,5 +1,9 @@
 package errcode
 
+// argRetryAfterSeconds is the argument with the time until the same request can
+// succeed.
+const argRetryAfterSeconds = "retryAfterSeconds"
+
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
@@ -25,6 +29,8 @@ const (
 	RegistryNotFound = "registry.not-found"
 	// RegistryNotStaged means that the release has no staged upload.
 	RegistryNotStaged = "registry.not-staged"
+	// RegistryPublishBusy means that the registry cannot store the files of the release now. The staged files stay.
+	RegistryPublishBusy = "registry.publish-busy"
 	// RegistrySignatureInvalid means that the signature of the release, or of a signed file URL, is not valid.
 	RegistrySignatureInvalid = "registry.signature-invalid"
 	// RegistrySignatureUntrustedKey means that a key that the namespace does not trust signed the release.
@@ -60,6 +66,11 @@ func registrySpecs() []Spec {
 		{Code: RegistryNotFound, Meaning: "the registry object does not exist", Args: nil},
 		{Code: RegistryNotStaged, Meaning: "the release has no staged upload", Args: nil},
 		{
+			Code:    RegistryPublishBusy,
+			Meaning: "the registry cannot store the files of the release now",
+			Args:    []Arg{{Name: argRetryAfterSeconds, Kind: KindQuantity}},
+		},
+		{
 			Code:    RegistrySignatureInvalid,
 			Meaning: "the signature of the release, or of a signed file URL, is not valid",
 			Args:    nil,
@@ -72,7 +83,7 @@ func registrySpecs() []Spec {
 		{
 			Code:    RegistrySpoolsBusy,
 			Meaning: "all plugin download spools of the server are in use",
-			Args:    []Arg{{Name: "retryAfterSeconds", Kind: KindQuantity}},
+			Args:    []Arg{{Name: argRetryAfterSeconds, Kind: KindQuantity}},
 		},
 		{Code: RegistryTooLarge, Meaning: "the upload is over the size limit", Args: nil},
 		{Code: RegistryVersionRevoked, Meaning: "the version is revoked", Args: nil},

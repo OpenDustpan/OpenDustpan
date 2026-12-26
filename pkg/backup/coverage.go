@@ -67,7 +67,8 @@ var ControlTables = []string{
 // the server key of their fingerprints, the heartbeats of the workers, the
 // reset codes and set-up codes of local users, the open passkey ceremonies,
 // the pending sign-ins and the recovery codes of a second factor,
-// the job tokens, the place of the walk of the job artifact sweep, the event
+// the job tokens, the place of the walk of the job artifact sweep, the holds
+// on the content blobs of the registry, the event
 // receipts of the Git host and their counter, the open sessions of
 // profiles, and the apply claims. A reset code that a restore
 // brought back would set a password that an administrator gave out before
@@ -119,6 +120,7 @@ var EmptiedTables = []string{
 	TablePasskeyChallenges,
 	"plan_upload_attempts", // A restore must not revive in-flight reservations.
 	TableProfileOpenSessions,
+	TableRegistryBlobHolds,
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,

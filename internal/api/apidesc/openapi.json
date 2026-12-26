@@ -3351,6 +3351,7 @@
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
             "preferences.field-read-only": "#/components/schemas/PreferencesFieldReadOnlyError",
+            "registry.publish-busy": "#/components/schemas/RegistryPublishBusyError",
             "registry.spools-busy": "#/components/schemas/RegistrySpoolsBusyError",
             "request.body-too-large": "#/components/schemas/RequestBodyTooLargeError",
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
@@ -3416,6 +3417,9 @@
           },
           {
             "$ref": "#/components/schemas/PreferencesFieldReadOnlyError"
+          },
+          {
+            "$ref": "#/components/schemas/RegistryPublishBusyError"
           },
           {
             "$ref": "#/components/schemas/RegistrySpoolsBusyError"
@@ -3768,6 +3772,7 @@
           "registry.no-keys",
           "registry.not-found",
           "registry.not-staged",
+          "registry.publish-busy",
           "registry.signature-invalid",
           "registry.signature-untrusted-key",
           "registry.spools-busy",
@@ -3846,6 +3851,7 @@
           "sign-in.failed",
           "sign-in.other-site",
           "sign-in.refused",
+          "sign-in.subject-missing",
           "sign-in.unavailable",
           "sink.access-token",
           "sink.conflict",
@@ -4987,6 +4993,9 @@
             },
             "type": "array"
           },
+          "tokenLimit": {
+            "$ref": "#/components/schemas/JobTokenLimit"
+          },
           "trigger": {
             "$ref": "#/components/schemas/JobTrigger"
           },
@@ -5829,6 +5838,27 @@
           "exitCode",
           "name",
           "runAs"
+        ],
+        "type": "object"
+      },
+      "JobTokenLimit": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "startupReads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "actions",
+          "startupReads"
         ],
         "type": "object"
       },
@@ -9107,6 +9137,47 @@
         "required": [
           "name",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyError": {
+        "description": "The error answer with the code registry.publish-busy.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RegistryPublishBusyErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "registry.publish-busy"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RegistryPublishBusyErrorArgs": {
+        "description": "The arguments of the text of the error with the code registry.publish-busy.",
+        "properties": {
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retryAfterSeconds"
         ],
         "type": "object"
       },

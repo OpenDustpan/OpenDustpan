@@ -720,6 +720,12 @@ func (h *Handler) serveDiscovery(
 	ctx := r.Context()
 	obj := identity.NamespaceObject(ns)
 
+	if p.ClaimsJob() {
+		h.serveJobDiscovery(w, r, p, ns, route)
+
+		return
+	}
+
 	err := h.guard.Decide(ctx, p, identity.ActionNamespaceRead, obj)
 	if err == nil {
 		route.Serve(w, r, p, obj)
@@ -765,6 +771,65 @@ func (h *Handler) serveDiscovery(
 	if grantID != "" {
 		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
 	}
+
+	route.Serve(w, r, p, obj)
+}
+
+// startupReader is an authorizer that decides the start-up read of a job token.
+type startupReader interface {
+	// AuthorizeStartupRead decides the read of the entitlements of the
+	// organization ns for the job token p. It returns the stable ID of the grant
+	// that allowed the read, or the empty string when the authorizer names no
+	// grants, and an error that wraps identity.ErrDenied for a refusal.
+	AuthorizeStartupRead(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error)
+}
+
+// serveJobDiscovery serves a discovery route for a job token. Only a route of
+// ScopeStartupRead answers one, and only when the authorizer decides that read.
+// Each refusal is the 404 of an unknown organization, with a denied entry.
+//
+// Defense in depth: the rule of job tokens names no grant for a job token on a
+// discovery route. This check of the route scope does not rely on it.
+func (h *Handler) serveJobDiscovery(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, ns namespace.Name, route Route,
+) {
+	ctx := r.Context()
+	obj := identity.NamespaceObject(ns)
+
+	var (
+		grantID string
+		err     error = &identity.DeniedError{
+			Subject: p.Subject, Action: identity.ActionNamespaceRead, Object: obj,
+		}
+	)
+
+	if reader, ok := h.authz.(startupReader); ok && route.Scope == ScopeStartupRead {
+		grantID, err = reader.AuthorizeStartupRead(ctx, p, ns)
+	}
+
+	// Defense in depth: the ID goes into a response header, and the authorizer
+	// that names it is not trusted to give a valid ID.
+	if err == nil && grantID != "" && !access.ValidGrantID(grantID) {
+		err = access.ErrInvalidDiscoveryGrantID
+	}
+
+	if err != nil {
+		h.denyDiscovery(ctx, r, p, obj, err)
+
+		if errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed) {
+			err = fmt.Errorf("get namespace %q: %w", ns.String(), namespace.ErrNotFound)
+		}
+
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if grantID != "" {
+		w.Header().Set(access.HeaderDiscoveryGrant, grantID)
+	}
+
+	w.Header().Set(identity.HeaderJobLimitItem, identity.StartupReadEntitlements)
 
 	route.Serve(w, r, p, obj)
 }

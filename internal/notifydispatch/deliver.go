@@ -29,22 +29,16 @@ func (f *failures) add(sub, class string) {
 func (d *Dispatcher) deliverRound(ctx context.Context) error {
 	scopes, err := d.cfg.Deliveries.DueScopes(ctx, d.cfg.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("list due scopes: %w", err)
+		return unlessStopped(ctx, fmt.Errorf("list due scopes: %w", err))
 	}
 
-	for _, scope := range scopes {
-		if err := d.deliverScope(ctx, scope); err != nil && !skipScope(err) {
-			return err
-		}
-	}
-
-	return nil
+	return eachScope(ctx, scopes, d.deliverScope)
 }
 
 func (d *Dispatcher) deliverScope(ctx context.Context, scope notify.Scope) error {
 	fence, err := d.cfg.Fencer.Fence(ctx, scope)
 	if err != nil {
-		return fmt.Errorf("fence %s: %w", scope, err)
+		return fmt.Errorf("read the fence: %w", err)
 	}
 
 	owner := ident.NewID("owner-")

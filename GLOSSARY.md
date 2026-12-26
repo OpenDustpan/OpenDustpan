@@ -1073,6 +1073,10 @@ _Avoid_: Signing certificate, GPG key (the format is OpenPGP), trusted publisher
 A file of an upload that the server holds under a staging key until a publish moves it. It is not readable through the registry. A publish measures it again, checks it, and copies it to its content key. A staged file that no publish moved is deleted after 24 hours.
 _Avoid_: Temporary file, pending upload
 
+**Blob hold**:
+A row that keeps one content blob of the private registry for one publish, or for one delete of a cleanup. A publish holds each content hash of its release from before the copy until the store has the release, at most 30 minutes. While a publish holds a blob, no delete of it starts. While a delete holds a blob, no publish of the same content starts. A backup does not contain it, and a restore ends it.
+_Avoid_: Mark, lock (that is the lock of a unit), reservation
+
 **Self-service**:
 The request gateway of OpenDustpan, with its routes under `/api/dustpan/v1/self-service/` (ADR 210, ADR 286). A principal sends a self-service request to it, for example for a unit from a blueprint. Write it with a capital S as the name of the feature and the menu item. The private registry is a separate feature with its own menu item, **Registry**.
 _Avoid_: Catalog (as the name of the feature), service catalog, marketplace, portal, inventory, registry (that is the private registry)

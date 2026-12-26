@@ -19,7 +19,8 @@ import (
 )
 
 // twoTokenAuthenticator knows two tokens of one subject. Each token is a
-// stored access token with its own ID, so each can have its own access limit.
+// stored access token with its own ID, so each can have its own access limit. It
+// also knows job tokens, and two principals with only one mark of a job token.
 type twoTokenAuthenticator struct{}
 
 func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
@@ -29,6 +30,23 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 		"token-session": "",
 		"token-job":     "",
 		"token-job-a":   "",
+	}
+
+	type jobMarks struct {
+		job        string
+		credential identity.Credential
+	}
+
+	onlyOneMark := map[string]jobMarks{
+		"token-only-job-id":         {job: "job-a", credential: identity.CredentialAccessToken},
+		"token-only-job-credential": {job: "", credential: identity.CredentialJobToken},
+	}
+	if marks, isMark := onlyOneMark[raw]; isMark {
+		return identity.Principal{
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+			Subject: "tester", DisplayName: "Tester", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+			Kind: "", Credential: marks.credential, JobID: marks.job,
+		}, nil
 	}
 
 	id, ok := ids[raw]

@@ -10,7 +10,14 @@ import (
 // MaxAddressPage is the largest limit of Store.Addresses.
 const MaxAddressPage = 1000
 
-// Store keeps the releases of the private registry. A SQL adapter serves it
+// Store is the store of the private registry: the releases, and the holds on the
+// blobs that they name.
+type Store interface {
+	Releases
+	BlobHolds
+}
+
+// Releases keeps the releases of the private registry. A SQL adapter serves it
 // from the database of the namespace. Every write carries the fence of the
 // namespace, and the store checks it in the transaction of the write. The
 // bytes of the archives are blobs in the blob port, under BlobKey. The blob
@@ -25,7 +32,7 @@ const MaxAddressPage = 1000
 // Only then does it move the blobs to their BlobKey and call Publish. A blob
 // under a BlobKey is readable only through a published release. The server
 // removes staging blobs that no publish moved.
-type Store interface {
+type Releases interface {
 	// FlagProviderFile records a failed integrity check of the file ref of a
 	// provider release, and appends the audit entry e in the same transaction.
 	// A repeat of a flag that the release holds changes nothing and writes no
@@ -62,7 +69,13 @@ type Store interface {
 	// entry. A new release and its audit entry commit together or not at all.
 	// Two publishes of one version with different content at the same time:
 	// exactly one succeeds, and the other returns ErrVersionExists.
-	Publish(ctx context.Context, r Release, fence namespace.Fence, e audit.Entry) error
+	//
+	// A new release needs the live hold of HoldBlobs on each hash of
+	// r.FileHashes, or Publish returns ErrHoldEnded: a release never names a
+	// blob that the registry sweep could have deleted. A publish that returns
+	// nil ends the hold in the same transaction. A repeat needs no live hold,
+	// because the stored release already names the blobs.
+	Publish(ctx context.Context, r Release, hold BlobHold, fence namespace.Fence, e audit.Entry) error
 	// Get returns the release of version at addr. The result is a copy: a
 	// change of it never changes the store. It returns ErrNotFound, and
 	// ErrInvalid for an address or a version that fails validation. Get does not
@@ -82,6 +95,44 @@ type Store interface {
 	// is the last one. It returns ErrInvalid for a namespace, a kind, a cursor
 	// or a limit that fails validation.
 	Addresses(ctx context.Context, ns namespace.Name, kind Kind, after string, limit int) ([]Address, string, error)
+}
+
+// BlobHolds orders the publishes and the registry sweep on one content blob.
+// Each method runs in one transaction that checks the fence and locks the
+// namespace, so for one blob either the publish or the delete comes first.
+type BlobHolds interface {
+	// HoldBlobs takes hold for PublishHoldTTL on the clock of the database. The
+	// caller takes it before it looks at a content key. Two publishes can hold
+	// the same content. It returns ErrBlobDeleting when a delete holds one of
+	// the hashes, ErrInvalid for the zero value, and namespace.ErrFenced for a
+	// wrong fence. On an error it holds nothing.
+	HoldBlobs(ctx context.Context, hold BlobHold, fence namespace.Fence) error
+	// ReleaseBlobs ends hold. A hold that ended is not an error.
+	ReleaseBlobs(ctx context.Context, hold BlobHold, fence namespace.Fence) error
+	// TakeBlobDelete allows one delete of the registry sweep and appends the
+	// audit entry e in the same transaction, before the caller deletes the
+	// blob. For a content blob it takes a hold for DeleteHoldTTL, which keeps
+	// each publish of the content back until EndBlobDelete. It checks in this
+	// order and returns the error of the first check that fails:
+	//   - ErrInvalid for the zero value, and audit.ErrInvalidEntry for an entry
+	//     that is not valid or that names another namespace than the fence.
+	//   - namespace.ErrFenced for a wrong fence, and for a key of another
+	//     namespace than the one that the fence names.
+	//   - durable.ErrClaimLost when the claim of d is not the live claim of its
+	//     operation.
+	//   - ErrBlobInUse when a release row names the hash in any column, also a
+	//     row that does not decode, or when a publish holds it.
+	// On an error it changes nothing, and the caller deletes nothing.
+	TakeBlobDelete(ctx context.Context, d BlobDelete, fence namespace.Fence, e audit.Entry) error
+	// EndBlobDelete ends the hold of d. The caller calls it only after the blob
+	// store reported the delete: a delete with an unknown end keeps its hold
+	// until DeleteHoldTTL. A delete that holds nothing is not an error.
+	EndBlobDelete(ctx context.Context, d BlobDelete, fence namespace.Fence) error
+	// UnnamedBlobs returns the hashes, in their order, that no release row of
+	// the namespace id names in any column, also a row that does not decode. It
+	// is a filter for the sweep: only TakeBlobDelete allows a delete. It returns
+	// ErrInvalid for a hash that is not a SHA-256.
+	UnnamedBlobs(ctx context.Context, id namespace.ID, hashes []string) ([]string, error)
 }
 
 // TrustedKey is a public signing key that a namespace trusts.

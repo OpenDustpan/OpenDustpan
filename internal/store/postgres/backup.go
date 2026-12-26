@@ -653,7 +653,7 @@ func pgEmptiedTables() []pgCopyTable {
 	return slices.Concat(
 		pgEmptiedBaseTables(),
 		pgUploadAttemptTables(),
-		pgJobSweepTables(),
+		pgSweepTables(),
 		pgSessionKeyTables(),
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
@@ -673,14 +673,20 @@ func pgEmptiedTables() []pgCopyTable {
 	)
 }
 
-// pgJobSweepTables lists the table of the place of the walk of the job
-// artifact sweep: a backup leaves it out, and a restore empties it.
-func pgJobSweepTables() []pgCopyTable {
+// pgSweepTables lists the table of the place of the walk of the job artifact
+// sweep and the table of the holds on the content blobs of the registry: a
+// backup leaves them out, and a restore empties them.
+func pgSweepTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   backup.TableJobArtifactSweepCursor,
 			columns: []string{"id", "after_job_id", pgColUpdatedAtMs},
 			orderBy: []string{"id"},
+		},
+		{
+			table:   backup.TableRegistryBlobHolds,
+			columns: []string{pgColNamespaceID, pgColSHA256, pgColHolder, pgColPurpose, pgColExpiresAtMs},
+			orderBy: []string{pgColNamespaceID, pgColSHA256, pgColHolder},
 		},
 	}
 }
@@ -884,7 +890,7 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "subject_claim", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim",
 			},
 			orderBy: []string{pgColProviderID},
 		},

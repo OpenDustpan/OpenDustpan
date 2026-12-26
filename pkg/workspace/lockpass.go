@@ -15,8 +15,9 @@ type (
 
 // WithJob returns a context that names the job whose job token made the
 // request. Create reads it to decide whether a manual lock of the namespace
-// applies to the request. The authenticator sets the job only for a verified
-// job token.
+// applies to the request, and each state write reads it to ask whether the job
+// may write. An ID that no job has, as the adapter gives for a principal that is
+// no valid job token, refuses each write.
 func WithJob(ctx context.Context, jobID string) context.Context {
 	return context.WithValue(ctx, jobKey{}, jobID)
 }

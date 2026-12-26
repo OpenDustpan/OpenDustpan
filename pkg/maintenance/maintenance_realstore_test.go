@@ -72,7 +72,14 @@ func newRealStack(t *testing.T) *realStack {
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: st, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       st,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -84,7 +91,8 @@ func newRealStack(t *testing.T) *realStack {
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
 		BlobGuard:       blobguardtest.None{},
-		ManualLocks:     nil, Updates: st, Tokens: nil, Checkpoints: st, Events: st, Namespaces: namespaces,
+		ManualLocks:     nil,
+		JobWrites:       nil, Updates: st, Tokens: nil, Checkpoints: st, Events: st, Namespaces: namespaces,
 		Stacks: stacks, Blobs: newTestBlobs(t), Now: nil, Logger: nil, MaxCheckpointBytes: 0, Journal: nil,
 		Replayer: nil, Refusals: stacktest.NewRefusals(), OnDeleteWait: nil,
 	})

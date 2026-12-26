@@ -392,11 +392,12 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		}
 
 		p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-		if err == nil {
-			var actor job.Actor
-			actor.Principal = p
-			return actor, nil
+		if err != nil {
+			return job.Actor{}, dispatchServiceError(err)
 		}
+		var actor job.Actor
+		actor.Principal = p
+		return actor, nil
 	}
 
 	return job.Actor{}, ErrRunAs
@@ -414,28 +415,69 @@ func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service ident
 	}
 
 	ctx = access.WithoutRequestCache(ctx)
-	if !d.allows(ctx, auth, service, StartAction, t.Unit) ||
-		!d.allows(ctx, auth, service, identity.ActionUnitRead, t.Source) {
-		return ErrRunAs
+	if err := d.checkGrant(ctx, auth, service, StartAction, t.Unit); err != nil {
+		return err
+	}
+	if err := d.checkGrant(ctx, auth, service, identity.ActionUnitRead, t.Source); err != nil {
+		return err
 	}
 
 	// Defense in depth: do not rely on the record that actorOf read before
 	// the grants. The same ID must still name the subject we checked.
 	current, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-	if err != nil || current.Subject != service.Subject {
+	if err != nil {
+		return dispatchServiceError(err)
+	}
+	if current.Subject != service.Subject {
 		return ErrRunAs
 	}
 	return nil
 }
 
-func (d *dispatcher) allows(ctx context.Context, auth identity.Authorizer, service identity.Principal,
+// dispatchServiceError keeps the store error out of the result. serviceActor
+// already maps a missing or invalid principal to ErrRunAs.
+func dispatchServiceError(err error) error {
+	if errors.Is(err, ErrRunAs) {
+		return ErrRunAs
+	}
+	return serviceReadError{}
+}
+
+// serviceReadError keeps the same refusal and audit reason for Upstream.
+// A delivery can also tell that the service check could not run.
+type serviceReadError struct{}
+
+func (serviceReadError) Error() string { return ErrRunAs.Error() }
+
+func (serviceReadError) Unwrap() error { return ErrRunAs }
+
+func (serviceReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+
+func (d *dispatcher) checkGrant(ctx context.Context, auth identity.Authorizer, service identity.Principal,
 	action identity.Action, unit graph.Unit,
-) bool {
+) error {
 	obj, err := d.units.Object(ctx, unit)
+	if err != nil {
+		return grantReadError(err)
+	}
+
 	// Defense in depth: do not rely on the inventory adapter to reject
 	// another unit with the same name or a reference without a stable ID.
-	return err == nil && obj.IsUnit() && obj.Namespace() == unit.Namespace && obj.Tool() == unit.Tool &&
-		obj.UnitID() == unit.ID && auth.Authorize(ctx, service, action, obj) == nil
+	if !obj.IsUnit() || obj.Namespace() != unit.Namespace || obj.Tool() != unit.Tool || obj.UnitID() != unit.ID {
+		return ErrRunAs
+	}
+	if err := auth.Authorize(ctx, service, action, obj); err != nil {
+		return grantReadError(err)
+	}
+	return nil
+}
+
+// grantReadError hides both the unit and the cause of the refusal.
+func grantReadError(err error) error {
+	if errors.Is(err, ErrUnitGone) || errors.Is(err, identity.ErrDenied) {
+		return ErrRunAs
+	}
+	return serviceReadError{}
 }
 
 // refuse writes the audit entry of a refused start and returns the error of

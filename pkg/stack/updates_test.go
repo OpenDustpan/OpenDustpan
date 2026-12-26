@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -938,7 +939,7 @@ func newUpdatesWith(t *testing.T, clk *clock, blobs blob.Store, logger *slog.Log
 		clk,
 		blobs,
 		logger,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil},
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil, jobs: nil},
 	)
 }
 
@@ -949,7 +950,13 @@ func newUpdatesGuarded(
 ) updatesFixture {
 	t.Helper()
 
-	return newUpdatesFull(t, clk, blobs, logger, updatesFixtureOptions{guard: guard, wait: nil, wrap: nil, grace: nil})
+	return newUpdatesFull(
+		t,
+		clk,
+		blobs,
+		logger,
+		updatesFixtureOptions{guard: guard, wait: nil, wrap: nil, grace: nil, jobs: nil},
+	)
 }
 
 // newUpdatesWaiting is newUpdatesGuarded with wait as the hook of the refused
@@ -959,7 +966,13 @@ func newUpdatesWaiting(
 ) updatesFixture {
 	t.Helper()
 
-	return newUpdatesFull(t, clk, nil, nil, updatesFixtureOptions{guard: guard, wait: wait, wrap: nil, grace: nil})
+	return newUpdatesFull(
+		t,
+		clk,
+		nil,
+		nil,
+		updatesFixtureOptions{guard: guard, wait: wait, wrap: nil, grace: nil, jobs: nil},
+	)
 }
 
 // newUpdatesWrapped is newUpdatesWith with a wrap of the checkpoint store: a
@@ -974,7 +987,7 @@ func newUpdatesWrapped(
 		clk,
 		blobs,
 		nil,
-		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: wrap, grace: nil},
+		updatesFixtureOptions{guard: blobguardtest.None{}, wait: nil, wrap: wrap, grace: nil, jobs: nil},
 	)
 }
 
@@ -987,6 +1000,17 @@ type updatesFixtureOptions struct {
 	wrap  func(*memUpdates) stack.CheckpointStore
 	// grace reads the grace period of the sweep; nil applies the default.
 	grace func(context.Context) (time.Duration, error)
+	// jobs is the job port of the service. Nil refuses each job.
+	jobs jobPort
+}
+
+// newJobUpdates is newUpdates with a service that lets each job write.
+func newJobUpdates(t *testing.T) updatesFixture {
+	t.Helper()
+
+	return newUpdatesFull(t, newClock(), nil, nil, updatesFixtureOptions{
+		guard: blobguardtest.None{}, wait: nil, wrap: nil, grace: nil, jobs: jobwritestest.AnyJob[stack.ID]{},
+	})
 }
 
 // newUpdatesFull builds the fixture with the guard and the wrap of opts.
@@ -1039,6 +1063,7 @@ func newUpdatesFull(
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
 		ManualLocks:        nil,
+		JobWrites:          opts.jobs,
 		Updates:            store,
 		Tokens:             nil,
 		Checkpoints:        checkpoints,
@@ -2475,6 +2500,7 @@ func (f updatesFixture) withStacks(t *testing.T, stacks stack.CheckpointStacks) 
 		Sealer:             f.sealer,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            f.store,
 		Tokens:             nil,
 		Checkpoints:        f.store,
@@ -2583,7 +2609,8 @@ func (f updatesFixture) withKeepSetHook(t *testing.T, before func()) *stack.Upda
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
 		BlobGuard:       blobguardtest.None{},
-		ManualLocks:     nil, Updates: f.store, Tokens: nil,
+		ManualLocks:     nil,
+		JobWrites:       nil, Updates: f.store, Tokens: nil,
 		Checkpoints: hookedKeepSet{memUpdates: f.store, before: before},
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,
@@ -2607,7 +2634,8 @@ func (f updatesFixture) withKeepSetHookAndGuard(t *testing.T, guard blobguard.Le
 		Membership:      stacktest.PlacedAll(),
 		Sealer:          secrettest.NewMemorySealer(),
 		BlobGuard:       guard,
-		ManualLocks:     nil, Updates: f.store, Tokens: nil,
+		ManualLocks:     nil,
+		JobWrites:       nil, Updates: f.store, Tokens: nil,
 		Checkpoints: hookedKeepSet{memUpdates: f.store, before: before},
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,

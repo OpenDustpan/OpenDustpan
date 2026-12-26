@@ -15,7 +15,7 @@ import (
 // noOAuth returns the empty OAuth settings of a provider in the OIDC mode.
 func noOAuth() session.OAuthSettings {
 	return session.OAuthSettings{
-		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 		EmailClaim: "",
 	}
 }

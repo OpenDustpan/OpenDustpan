@@ -51,6 +51,14 @@ func RunWithoutForeignKeys(ctx context.Context, sqlDB *sql.DB, query string, arg
 	return runErr
 }
 
+// HoldSwapLock takes the lock that the online restore swap of s takes, and
+// returns the function that ends it.
+func HoldSwapLock(s *Store) func() {
+	s.mu.Lock()
+
+	return s.mu.Unlock
+}
+
 // DB returns the database handle of s, so a test can read or change rows
 // with direct SQL.
 func DB(s *Store) *sql.DB {

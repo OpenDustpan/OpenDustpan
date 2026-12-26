@@ -115,12 +115,11 @@ func (p ProviderConfig) Binding() Provider {
 			ID:           p.ID,
 			Issuer:       "",
 			UserinfoURL:  p.OAuth.UserinfoURL,
-			SubjectClaim: p.OAuth.SubjectClaim,
 			DirectoryURL: "",
 		}
 	}
 
-	return Provider{ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""}
+	return Provider{ID: p.ID, Issuer: p.Issuer, UserinfoURL: "", DirectoryURL: ""}
 }
 
 // Validate returns ErrInvalidProvider for a provider that a store must
@@ -487,9 +486,11 @@ func hasControl(s string) bool {
 // Each change appends its audit entry e in the scope @server in the same
 // transaction, so the change and its entry commit together or not at all.
 type ProviderConfigStore interface {
-	// CreateProviderConfig stores p. It returns ErrProviderExists when the
-	// ID is in use and ErrInvalidProvider for a provider that fails
-	// Validate.
+	// CreateProviderConfig stores p, and binds its ID to p.Binding() with
+	// BindProviders in the same transaction, so a refused create binds nothing.
+	// It returns ErrProviderExists when the ID is in use, ErrIssuerChanged when
+	// the ID has another binding, and ErrInvalidProvider for a provider that
+	// fails Validate.
 	CreateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry) error
 	// GetProviderConfig returns the provider id, or ErrProviderNotFound.
 	GetProviderConfig(ctx context.Context, id string) (ProviderConfig, error)
@@ -497,9 +498,11 @@ type ProviderConfigStore interface {
 	// returns an empty list when the store holds none.
 	ListProviderConfigs(ctx context.Context) ([]ProviderConfig, error)
 	// UpdateProviderConfig replaces the provider p.ID with p when its
-	// stored version is p.Version-1. It returns ErrProviderNotFound for an
-	// unknown ID, ErrProviderChanged for another stored version, and
-	// ErrInvalidProvider for a provider that fails Validate. The creation
+	// stored version is p.Version-1, and binds the ID as CreateProviderConfig
+	// does. It returns ErrProviderNotFound for an unknown ID,
+	// ErrProviderChanged for another stored version, ErrIssuerChanged when the
+	// ID has another binding, and ErrInvalidProvider for a provider that fails
+	// Validate. The creation
 	// time stays. When p is disabled, the same write ends every active
 	// session of a principal whose subject starts with SubjectPrefix(p.ID),
 	// at e.At with ReasonEnded, and writes e through WithSessionsEnded. When
