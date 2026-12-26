@@ -1055,16 +1055,17 @@ func (m *memDB) Hold(
 }
 
 // HoldPlan implements the plan decision store of the suite.
-func (m *memDB) HoldPlan(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
+func (m *memDB) HoldPlan(_ context.Context, q *job.Job, h job.PlanHolder, f namespace.Fence, e audit.Entry) error {
+	if !h.Valid() {
+		return job.ErrInvalid
+	}
+
 	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
 		if err := m.checkStoredPlan(cur); err != nil {
 			return false, err
 		}
 
-		held := cur.Wait == job.WaitPlanGates
-		cur.Wait, cur.WaitsFor = job.WaitPlanGates, ""
-
-		return !held, nil
+		return cur.HoldPlan(h), nil
 	})
 }
 

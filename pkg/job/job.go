@@ -470,8 +470,9 @@ type Job struct {
 	Wait WaitReason
 	// WaitsFor names what holds a queued job: the ID of the other job or of the
 	// change freeze, or the kind of the object with the manual lock (unit,
-	// collection or namespace), because a lock has no ID. It is empty when Wait is
-	// empty, and when the server does not know the holder.
+	// collection or namespace), because a lock has no ID. For WaitPlanGates it is a
+	// PlanHolder. It is empty when Wait is empty, and when the server does not
+	// know the holder.
 	WaitsFor string
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
