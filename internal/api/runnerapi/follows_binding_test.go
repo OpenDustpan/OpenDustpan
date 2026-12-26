@@ -196,7 +196,7 @@ func TestFollowsBindingCannotBeCleared(t *testing.T) {
 func TestFollowsBindingAtWrite(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"revoked", "different row", "disabled", "clear"} {
+		for _, mode := range []string{"revoked", "different row", "disabled", "clear", "pool deleted"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				checkLateBinding(t, b, mode, trigger.KindFollows)
@@ -338,6 +338,8 @@ func (p *followsPlan) checkReplaceDenied(
 	var zero trigger.Trigger
 	want := trigger.ErrRunAs
 	if mode == "pool deleted" {
+		// A trigger that is off needs no pool, so this save leaves it on.
+		in.Enabled = true
 		want = runner.ErrPoolRequired
 	}
 	got, err := m.Replace(ctx, caller, info, p.row.ID, in)

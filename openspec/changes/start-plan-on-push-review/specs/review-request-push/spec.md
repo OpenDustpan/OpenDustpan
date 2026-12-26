@@ -133,10 +133,10 @@ If the opener of the review request or a pusher of its head is not linked to a p
 
 ### Requirement: Refuse a push trigger without a runner pool
 
-When a person saves or enables a `review-request-push` trigger in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change.
+When a person saves a `review-request-push` trigger that is on, or enables one, in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change. A save that leaves the trigger off SHALL need no runner pool.
 
 #### Scenario: No runner pool refused
-- **WHEN** a person saves a `review-request-push` trigger in a namespace with no runner pool for jobs
+- **WHEN** a person saves a `review-request-push` trigger that is on in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and stores no trigger change.
 
 ### Requirement: Push without a runner pool
