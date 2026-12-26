@@ -154,7 +154,7 @@ func (s serverTransport) Do(ctx context.Context, req *session.Request) (*session
 func TestLauncherShowsTheRangeOfTheServer(t *testing.T) {
 	t.Parallel()
 
-	const want = "the server answered with the status 426 and the code version-unsupported, " +
+	const want = "the server answered 426 version-unsupported, " +
 		"and accepts the releases " + supportedReleases
 
 	s := newSessionEnv(t, backends()[0])

@@ -1,7 +1,6 @@
 package session_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -10,10 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +27,29 @@ const (
 )
 
 var errReset = errors.New("connection reset")
+
+// leftOutText is the text of a call whose transport gives no safe text.
+const leftOutText = "the call failed, and the text of the error is left out, " +
+	"because it can hold bytes of the answer"
+
+// safeResetError is an error of a transport with a safe text.
+type safeResetError struct{ error }
+
+func (safeResetError) SafeText() string { return "the call timed out" }
+
+func (e safeResetError) Unwrap() error { return e.error }
+
+// unsafeTextError is an error of a transport that breaks the rule of
+// session.SafeError.
+type unsafeTextError struct {
+	error
+
+	text string
+}
+
+func (e unsafeTextError) SafeText() string { return e.text }
+
+func (e unsafeTextError) Unwrap() error { return e.error }
 
 // answerFunc answers one request.
 type answerFunc func(req *session.Request) (*session.Response, error)
@@ -376,43 +394,89 @@ func TestErrorsMapToSentinels(t *testing.T) {
 	}
 }
 
-// TestErrorHidesTheServerText checks the error of a hostile answer: each form
-// of its output leaves the text of the server out, and its text has the status, and
-// the code only when the protocol defines it.
-func TestErrorHidesTheServerText(t *testing.T) {
+// TestOpenErrorHoldsNoTextOfTheRequest checks the error of the exchange against
+// answers that quote the request, which holds the handoff token.
+func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
 	t.Parallel()
 
-	const status = "the server answered with the status "
+	refused := func(body *protocol.Error) answerFunc {
+		return func(*session.Request) (*session.Response, error) { return jsonAnswer(t, 400, body), nil }
+	}
+	raw := func(status int, format string) answerFunc {
+		return func(req *session.Request) (*session.Response, error) {
+			return &session.Response{Status: status, Body: fmt.Appendf(nil, format, req.Body), RetryAfter: 0}, nil
+		}
+	}
+	quoted := func(req *session.Request) string { return "cannot read " + string(req.Body) }
 
-	hostile := handoff + "\x1b[2J\r\nforged" + strings.Repeat("A", 1<<20)
-
-	for _, tc := range []struct {
-		name, code, want string
-		status           int
+	cases := map[string]struct {
+		answer answerFunc
+		want   error
+		text   string
 	}{
-		{"known code", protocol.ErrorClaimLost, status + "409 and the code claim-lost", 409},
-		{"unknown code", hostile, status + "400 and an unknown code", 400},
-		{"no code", "", status + "404", 404},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+		"message": {
+			func(req *session.Request) (*session.Response, error) {
+				return jsonAnswer(t, 400, &protocol.Error{Code: "invalid", Message: quoted(req), Supported: ""}), nil
+			}, session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"message with JSON escapes": {
+			raw(400, `{"code":"invalid","message":"\u0064ph_0123456789abcdef"}%.0s`),
+			session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"message in base64": {
+			refused(&protocol.Error{
+				Code: "invalid", Message: base64.StdEncoding.EncodeToString([]byte(handoff)), Supported: "",
+			}), session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"code": {
+			refused(&protocol.Error{Code: handoff, Message: "", Supported: ""}),
+			session.ErrRefused, "open the job session: the server answered 400 unknown",
+		},
+		"supported": {
+			refused(&protocol.Error{Code: "version-unsupported", Message: "", Supported: handoff}),
+			session.ErrVersionUnsupported, "open the job session: the server answered 400 version-unsupported",
+		},
+		"no protocol body": {
+			raw(404, "cannot read %s"), session.ErrRefused, "open the job session: the server answered 404",
+		},
+		"success with no session": {
+			raw(200, "cannot read %s"), session.ErrRefused,
+			"the server refused the call: the answer to the session exchange is not a session",
+		},
+		"transport error": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%w: malformed answer %q", errReset, handoff)
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: " + leftOutText,
+		},
+		"transport error with a part of the token": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%w: missing colon: %q", errReset, handoff[:len(handoff)-4])
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: " + leftOutText,
+		},
+		"transport error with a safe text": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%s: %w", handoff, safeResetError{errReset})
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: the call timed out",
+		},
+		"transport error whose safe text quotes the request": {
+			func(req *session.Request) (*session.Response, error) {
+				return nil, unsafeTextError{errReset, "cannot send " + handoff + " in " + req.Path}
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: cannot send [masked] in /runner/v1/session",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			answer := func(*session.Request) (*session.Response, error) {
-				body := &protocol.Error{Code: tc.code, Message: hostile, Supported: hostile}
-
-				return jsonAnswer(t, tc.status, body), nil
+			_, err := session.Open(t.Context(), client(newFake(t, tc.answer)), handoff)
+			if err == nil || !errors.Is(err, tc.want) || err.Error() != tc.text {
+				t.Fatalf("Open = %v, want %q", err, tc.text)
 			}
-
-			_, err := session.Open(t.Context(), client(newFake(t, answer)), handoff)
-
-			serr, ok := errors.AsType[*session.Error](err)
-			if !ok || serr.Error() != tc.want || serr.Body().Code != tc.code ||
-				tc.code != "" && serr.Body().Message != hostile {
-				t.Fatalf("Open = %v, want an error with its body", err)
-			}
-
-			checkOutput(t, serr)
-			checkOutput(t, *serr)
 		})
 	}
 }
@@ -425,7 +489,7 @@ func TestErrorShowsTheSupportedRange(t *testing.T) {
 
 	const (
 		valid = "1.6.x to 1.8.x"
-		plain = "the server answered with the status 426 and the code "
+		plain = "the server answered 426 "
 		old   = protocol.ErrorVersionUnsupported
 	)
 
@@ -448,8 +512,8 @@ func TestErrorShowsTheSupportedRange(t *testing.T) {
 		{"digits that are not ASCII", old, "1.\u0666.x to 1.8.x", plain + old},
 		{"a leading zero", old, "1.06.x to 1.8.x", plain + old},
 		{"another code", protocol.ErrorVersionAhead, valid, plain + protocol.ErrorVersionAhead},
-		{"an unknown code", "version", valid, "the server answered with the status 426 and an unknown code"},
-		{"no code", "", valid, "the server answered with the status 426"},
+		{"an unknown code", "version", valid, "the server answered 426 unknown"},
+		{"no code", "", valid, "the server answered 426"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -468,68 +532,35 @@ func TestErrorShowsTheSupportedRange(t *testing.T) {
 	}
 }
 
-// checkOutput fails when a format verb or a log of v holds text of the hostile
-// answer. The hexadecimal verbs would give that text in another form, so the
-// length of the output counts too.
-func checkOutput(t *testing.T, v any) {
-	t.Helper()
+// quotedError is a struct and no pointer: a verb that writes the fields of the
+// error around it writes its fields too.
+type quotedError struct{ Text string }
 
-	var b bytes.Buffer
+func (e quotedError) Error() string { return "malformed answer " + e.Text }
 
-	slog.New(slog.NewTextHandler(&b, nil)).Error("x", slog.Any("error", v))
-	slog.New(slog.NewJSONHandler(&b, nil)).Error("x", slog.Any("error", v))
-
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%p", "%w", "%t"} {
-		fmt.Fprintf(&b, verb+"\n", v)
-	}
-
-	if out := b.String(); strings.Contains(out, "forged") || strings.Contains(out, handoff) || len(out) > 1<<13 {
-		t.Errorf("the output of %T holds text of the answer: %d bytes, %.2000q", v, len(out), out)
-	}
-}
-
-// TestEveryProtocolCodeIsKnown reads the codes of the protocol from its
-// source: the error shows each of them, so a new code is not "unknown".
-func TestEveryProtocolCodeIsKnown(t *testing.T) {
+// TestNoVerbWritesTheCause formats the failure of a call with each verb, alone and
+// below the error that names the call.
+func TestNoVerbWritesTheCause(t *testing.T) {
 	t.Parallel()
 
-	file, err := parser.ParseFile(token.NewFileSet(), "../../runner/protocol/protocol.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	cause := quotedError{handoff}
+	quoted := func(*session.Request) (*session.Response, error) { return nil, cause }
+
+	_, err := session.Open(t.Context(), client(newFake(t, quoted)), handoff)
+	if !errors.Is(err, cause) {
+		t.Fatalf("Open = %v, want an error with its cause", err)
 	}
 
-	found := 0
+	many, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("Open = %T, want the sentinel and the failure of the call", err)
+	}
 
-	ast.Inspect(file, func(n ast.Node) bool {
-		spec, ok := n.(*ast.ValueSpec)
-		if !ok || len(spec.Values) != 1 || !strings.HasPrefix(spec.Names[0].Name, "Error") {
-			return true
+	for _, e := range append(many.Unwrap(), err) {
+		got := fmt.Sprintf("%v %+v %#v %q %d %x %v", e, e, e, e, e, e, struct{ Err error }{e})
+		if strings.Contains(got, handoff) {
+			t.Errorf("a verb writes the cause: %s", got)
 		}
-
-		lit, ok := spec.Values[0].(*ast.BasicLit)
-		if !ok {
-			return true
-		}
-
-		code, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		found++
-
-		answer := func(*session.Request) (*session.Response, error) { return errorAnswer(t, 400, code), nil }
-
-		_, err = session.Open(t.Context(), client(newFake(t, answer)), handoff)
-		if err == nil || !strings.HasSuffix(err.Error(), " and the code "+code) {
-			t.Errorf("%s: the error is %v, want the code in it", spec.Names[0].Name, err)
-		}
-
-		return true
-	})
-
-	if found == 0 {
-		t.Error("the test found no code")
 	}
 }
 

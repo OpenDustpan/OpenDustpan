@@ -59,26 +59,6 @@ TLS connection to an `https://` proxy: that connection uses TLS 1.3, unless
 `--allow-tls12` is set or a key names the `host:port` of the proxy. An unknown flag, a
 flag twice or a flag with no value stops the launcher with the exit code 64.
 
-When a call to the server gets no usable answer, the log line names the call
-and the kind of the failure, for example `connect to the proxy: the connection
-was refused` or `the proxy answered with the status 407: check the user and the
-password in HTTPS_PROXY`. The line never holds the text that a proxy or a
-malformed answer sent, because that text can hold the password of the proxy.
-When the server refuses a call, the log line has the HTTP status and the code
-of the refusal, for example `the server answered with the status 409 and the
-code claim-lost`. A code that the runner protocol does not define gives `an
-unknown code`. A 429 or a 5xx answer with no error body of the protocol, for
-example from a load balancer, gets the code `unavailable` from the launcher
-itself. The launcher does not show the message of the server, because a
-server or a reverse proxy can send the handoff token back in it.
-When the launcher is too old for the server, the line also has the releases
-that the server accepts, for example `the server answered with the status 426
-and the code version-unsupported, and accepts the releases 1.6.x to 1.8.x`.
-The launcher shows the range only when it has exactly this form and at most 32
-bytes. Install a launcher of a release in the range.
-When a library writes its own log message, the launcher writes one line with
-the size of the message and does not show its text.
-
 The handoff `pipe` reads the token from file descriptor 3. The handoff `stdin`
 reads it from the standard input. Each one must be a pipe: the launcher
 refuses a regular file, a terminal and a socket. The launcher reads the token
@@ -111,7 +91,24 @@ once, closes the pipe, and never writes the token to its output or to a log.
    memory, and signs each later call with it. The launcher sends its release
    in the header `Dustpan-Release`. When the server answers
    `version-ahead`, the launcher tries again every 10 seconds for at most
-   15 minutes.
+   15 minutes. For each call that the server refuses, the launcher logs the
+   status and the code of the answer. It does not log the message of the
+   answer, because a message can quote the token.
+   When the launcher is too old for the server, the log also has the releases
+   that the server accepts, for example `the server answered 426
+   version-unsupported, and accepts the releases 1.6.x to 1.8.x`. Install a
+   launcher of a release in the range. The launcher shows the range only when it
+   has exactly this form and at most 32 bytes.
+   The log can hold the line `a library wrote a line to the default log, and
+   this record leaves out its text`. Its `library_line` is a line of Go source, for
+   example `transport.go:2668` when the server sends more bytes than its
+   answer names. The launcher does not log these bytes, because they can hold
+   a token.
+   For a call that gets no valid answer, the log holds the call and the class of
+   the failure, for example `the answer is cut off`. When a proxy refuses the
+   connection, the log holds the status of its answer. For a 407, check the
+   user and the password in `HTTPS_PROXY`. When the class is not known, the log
+   says that the text of the error is left out.
 4. It renews the claim before the first step, and then at each third of the lease,
    at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
@@ -225,6 +222,12 @@ log of each step, also when the value arrives in two reads or two chunks. A
 value shorter than 4 bytes is not masked. In this release, the launcher masks
 the handoff token, the job token of a tool step, the git token and the content
 of each credential file.
+
+The launcher also replaces each token that it holds in its own log: the handoff
+token, and the job token and the Git token of each step. It refuses a token of
+fewer than 16 characters, because it cannot mask it. For a short handoff token
+the exit code is 65. For a short job token or Git token the step fails before it
+starts. The tokens of the server and of GitHub are longer.
 
 ### Timeouts, cancels and signals
 

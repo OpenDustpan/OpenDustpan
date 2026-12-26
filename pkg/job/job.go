@@ -563,6 +563,9 @@ type Phase struct {
 	// the phase runs again from its first step, and the records of the
 	// earlier claims stay.
 	Steps []StepRecord
+	// ProxyLogs are the logs of the job proxies of the phase, one for each
+	// claim that opened a proxy session, in order.
+	ProxyLogs []ProxyLog
 	// StateVersion is the current state version of the unit at the last
 	// claim of a plan phase. The store sets it in the transaction of the
 	// claim. PutPlan copies it to the stored plan, and fails the phase when

@@ -1252,6 +1252,10 @@ _Avoid_: Strict mode (alone), admission mode, injection policy
 A proxy between one runner job and the network (ADR 327). It runs next to each job of a unit with proxy rules. A proxy rule must allow the host, the method and the path of a request. Else the job proxy refuses the request. Only the job proxy holds the key of the CA of the job. It applies the outbound guard to each rule host, also through an upstream proxy. How it adds a credential, so that the job never holds that credential, is a proposal (RFC 16).
 _Avoid_: Egress proxy, egress gateway, sidecar (as the name of the feature), firewall
 
+**Proxy log**:
+The log of the requests that the job proxy of one claim allowed and refused (ADR 330). It is a part of the phase, not a step. The server seals it and keeps it as a job log. It holds no header, no body, no query and no credential. When the phase ends, one audit entry has the counts.
+_Avoid_: Access log, traffic log, network log, proxy records (as the name of the log)
+
 **Proxy rule**:
 One allow line of the job proxy (ADR 327). It matches the host, the method and the path of a request, with `*` and `**` in a path pattern. A proxy rule only allows. A request that no proxy rule allows is refused. Always write "proxy rule", not "rule" alone.
 _Avoid_: Egress rule (the egress words are for the outbound guard and the egress allowlist), request rule, ACL, network policy (that is Kubernetes' word), permission
