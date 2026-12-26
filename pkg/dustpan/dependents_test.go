@@ -506,6 +506,7 @@ func addFollower(t *testing.T, probe *followerProbe, ns namespace.Namespace, nam
 		Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: probe.ids["source"]},
 		Enabled:     false,
 		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		Paths:       trigger.StoredPaths(""),
 		LastSaver:   "operator",
 		RunAsID:     "",
 		LastSaverID: "prn-alice",

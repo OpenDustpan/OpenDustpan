@@ -321,6 +321,11 @@ _Avoid_: Lock conflict, merge conflict (that is of the code)
 The paths of a unit that a person declares in addition to the file closure that the server computes (ADR 299). They only add files. A unit whose closure is unknown stays pending until a person records an acceptance.
 _Avoid_: Watch paths, trigger paths
 
+**Paths filter**:
+The patterns of a `review-request-push` trigger that say which changed files matter to it (ADR 267 decision 19). A trigger with no filter of its own watches the working directory of the code location of its unit. The filter decides which push matters to the trigger. The declared paths add files to the file closure of a unit.
+_Avoid_: Declared paths (another idea), watch paths, path set
+_Copy says_: "paths".
+
 **Plan comment**:
 The one comment of the server on a review request, with a summary of the plan and a link (ADR 299). The server edits it in place. By default it holds counts and resource addresses, never a value. The full diff is opt-in.
 _Avoid_: Summary comment, plan output

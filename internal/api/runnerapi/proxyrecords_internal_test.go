@@ -105,7 +105,7 @@ func TestReadProxyRecordsBeforeTheConversion(t *testing.T) {
 
 	const want = "a batch has 1 to 1000 proxy records"
 
-	if _, _, refused := readProxyRecords("0", body); refused == nil || refused.message != want {
+	if _, refused := readProxyRecords("0", body); refused == nil || refused.message != want {
 		t.Errorf("refusal = %v, want %q", refused, want)
 	}
 }

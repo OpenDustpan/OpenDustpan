@@ -100,19 +100,21 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 		return
 	}
 
-	seq, batch, refused := readProxyRecords(r.PathValue("seq"), c.body)
+	in, refused := readProxyRecords(r.PathValue("seq"), c.body)
 	if refused != nil {
 		h.refuseProxyRecords(w, r, c, &sp, refused)
 
 		return
 	}
 
+	h.noteRunner(ctx, c.session.Runner, in.ignored)
+
 	err = h.recorder.AppendProxyRecords(ctx, sp.claim, job.ProxyAppend{
-		Session: c.session.ID, Seq: seq, Batch: batch,
+		Session: c.session.ID, Seq: in.seq, Batch: in.batch,
 		MaxChunks: protocol.MaxProxyRecordBatches, MaxBytes: protocol.MaxProxyRecordBytes,
 	})
 	if err != nil {
-		if refused = recordsRefusalOf(err, seq); refused != nil {
+		if refused = recordsRefusalOf(err, in.seq); refused != nil {
 			h.refuseProxyRecords(w, r, c, &sp, refused)
 
 			return
@@ -126,42 +128,52 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// recordsInput is a batch that readProxyRecords accepted.
+type recordsInput struct {
+	batch proxyrecord.RecordBatch
+	seq   int
+	// ignored is the number of the fields of the body that the server does not know.
+	ignored int
+}
+
 // readProxyRecords checks the number and the body of a batch.
-func readProxyRecords(number string, body []byte) (int, proxyrecord.RecordBatch, *recordsRefusalError) {
-	var none proxyrecord.RecordBatch
+func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusalError) {
+	var none recordsInput
 
 	// The canonical form only: "+1" and "01" are not other names of batch 1.
 	seq, err := strconv.Atoi(number)
 	if err != nil || seq < 0 || seq >= protocol.MaxProxyRecordBatches || strconv.Itoa(seq) != number {
-		return 0, none, invalidRecords(recordsRefusedNumber,
+		return none, invalidRecords(recordsRefusedNumber,
 			fmt.Sprintf("the number of a batch of proxy records is 0 to %d", protocol.MaxProxyRecordBatches-1))
 	}
 
 	if len(body) > protocol.MaxProxyRecordsBody {
-		return 0, none, invalidRecords(recordsRefusedSize,
+		return none, invalidRecords(recordsRefusedSize,
 			fmt.Sprintf("a batch of proxy records has at most %d bytes", protocol.MaxProxyRecordsBody))
 	}
 
 	req := protocol.ProxyRecordsRequest{Records: nil}
-	if err = decodeBody(body, &req); err != nil {
+	// A field that the server does not know is not in req, so no record and no log gets it.
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
 		// The text of a decode error can hold a part of the body.
-		return 0, none, invalidRecords(recordsRefusedDecode, "the batch of proxy records is not valid JSON of its form")
+		return none, invalidRecords(recordsRefusedDecode, "the batch of proxy records is not valid JSON of its form")
 	}
 
 	// Defense in depth: NewRecordBatch has the same limit. This check stays so
 	// that the handler converts no long list.
 	if len(req.Records) > protocol.MaxProxyRecords {
-		return 0, none, invalidRecords(recordsRefusedContent,
+		return none, invalidRecords(recordsRefusedContent,
 			fmt.Sprintf("a batch has 1 to %d proxy records", protocol.MaxProxyRecords))
 	}
 
 	batch, err := proxyrecord.NewRecordBatch(recordsOf(req.Records))
 	if err != nil {
 		// The text names the record and the field, and never the value.
-		return 0, none, invalidRecords(recordsRefusedContent, err.Error())
+		return none, invalidRecords(recordsRefusedContent, err.Error())
 	}
 
-	return seq, batch, nil
+	return recordsInput{batch: batch, seq: seq, ignored: ignored}, nil
 }
 
 // recordsOf returns the domain form of the records of a request. It checks
