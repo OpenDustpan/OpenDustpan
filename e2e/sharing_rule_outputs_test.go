@@ -15,16 +15,32 @@ import (
 type ruleChange struct {
 	path, version, body string
 	want                int
+	// key is the value of the Idempotency-Key header. An empty key sends none.
+	key string
 }
 
-// changeRule sends c with the token of the admin and requires its status.
-func changeRule(t *testing.T, env *e2e.Env, c ruleChange) {
+// changeRule sends c with the token of the admin and requires its status. It
+// returns the answer.
+func changeRule(t *testing.T, env *e2e.Env, c ruleChange) string {
 	t.Helper()
+
+	headers := map[string]string{"If-Match": c.version}
+	if c.key != "" {
+		headers["Idempotency-Key"] = c.key
+	}
+
+	var answer string
 
 	env.APIStepWithHeaders(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "change a sharing rule", Method: http.MethodPut, Path: c.path, Body: c.body,
-		Want: c.want, Scheme: "", Check: nil,
-	}, map[string]string{"If-Match": c.version})
+		Want: c.want, Scheme: "", Check: func(body string) error {
+			answer = body
+
+			return nil
+		},
+	}, headers)
+
+	return answer
 }
 
 // saveZone gives the producer a new state with the outputs greeting, zone and
@@ -111,9 +127,16 @@ func checkRuleOutputs(t *testing.T, env *e2e.Env, producer string) {
 
 	one := unit + "/sharing-rules/" + rule.ID
 	both := `{"outputs":["zone"],"secretOutputs":["secret"]}`
-	changeRule(t, env, ruleChange{path: one, version: `"1"`, body: both, want: http.StatusOK})
+	change := ruleChange{path: one, version: `"1"`, body: both, want: http.StatusOK, key: "rule-change"}
+
+	// A repeat with the key gets the first answer, although the version is old now.
+	first := changeRule(t, env, change)
+	if again := changeRule(t, env, change); again != first {
+		t.Fatalf("the repeat answers %s, want %s", again, first)
+	}
+
 	changeRule(t, env, ruleChange{
-		path: one, version: `"1"`, body: `{"outputs":["greeting"]}`, want: http.StatusPreconditionFailed,
+		path: one, version: `"1"`, body: `{"outputs":["greeting"]}`, want: http.StatusPreconditionFailed, key: "",
 	})
 	wantJob("a job gets the name of a named secret", zone, "secret")
 

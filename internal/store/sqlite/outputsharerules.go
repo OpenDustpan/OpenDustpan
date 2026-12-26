@@ -145,8 +145,11 @@ func (o OutputSharingStore) Replace(
 		var txErr error
 
 		out, txErr = outputsharestore.Replace(ctx, ruleTx{q: q}, key, c)
+		if txErr != nil {
+			return txErr
+		}
 
-		return txErr
+		return finishCompletion(ctx, q, out)
 	})
 	if err != nil {
 		return outputshare.Rule{}, err

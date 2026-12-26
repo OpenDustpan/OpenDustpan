@@ -146,6 +146,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(apidesc.NoBody, sharingRuleBody),
 	apidesc.Pattern(http.MethodPut, unitRulesPath+oneRuleSuffix): apidesc.Name("replaceUnitSharingRule", tagSharing).
 		On(apidesc.KindUnit).
+		WithKey().
 		WithIfMatchRequired().
 		WithETag().
 		WithBodies(apidesc.Typed[sharingRuleOutputs]("SharingRuleOutputs"), sharingRuleBody),
@@ -165,6 +166,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(apidesc.NoBody, sharingRuleBody),
 	apidesc.Pattern(http.MethodPut, collectionRulesPath+oneRuleSuffix): apidesc.Name("replaceCollectionSharingRule", tagSharing).
 		On(apidesc.KindCollection).
+		WithKey().
 		WithIfMatchRequired().
 		WithETag().
 		WithBodies(apidesc.Typed[sharingRuleOutputs]("SharingRuleOutputs"), sharingRuleBody),
@@ -184,6 +186,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(apidesc.NoBody, sharingRuleBody),
 	apidesc.Pattern(http.MethodPut, namespaceRulesPath+oneRuleSuffix): apidesc.Name("replaceNamespaceSharingRule", tagSharing).
 		On(apidesc.KindNamespace).
+		WithKey().
 		WithIfMatchRequired().
 		WithETag().
 		WithBodies(apidesc.Typed[sharingRuleOutputs]("SharingRuleOutputs"), sharingRuleBody),

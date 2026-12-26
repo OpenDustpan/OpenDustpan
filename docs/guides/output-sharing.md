@@ -440,6 +440,12 @@ curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" \
   "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
 ```
 
+To send a change again safely, for example after a timeout, add an
+`Idempotency-Key` header with a random value. A repeat with the same key, body and
+`If-Match` gets the first answer, with the header `Idempotent-Replayed: true`, and
+changes nothing. So it does not answer 412, although the rule has a new version. The
+states of the outputs in that answer are those of the first request.
+
 A running job gets the change at its next read. When two rules
 name the same job, the job gets each output that one of them shares. So a
 rule with a list does not limit another rule that shares each plain output.
@@ -454,6 +460,8 @@ The same requests work for the rules of a collection and of a namespace.
 | 412 | The rule changed since you read it. Read the rule and send the request again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
 | 413 | The body is larger than 512 KiB. |
 | 428 | Send the version of the rule in the `If-Match` header. |
+| 409 with `request.idempotency-key-in-progress` or `request.idempotency-key-lost` | Another request with this key runs. Send the request again later. |
+| 422 with `request.idempotency-key-reused` | You used this key for another change. Send a new key. |
 | 403 | Ask an administrator to check your action on the producer. |
 | 404 | Check the producer, local consumer and rule ID. A rule belongs to one producer. |
 | 409 | The rule exists or the producer has 100 rules. Run the list command for that producer and check the consumer IDs before you remove a rule. If the namespace moved, send the request again. |

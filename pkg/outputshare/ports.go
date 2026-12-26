@@ -86,6 +86,10 @@ type Store interface {
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than c.Producer.
 	//
+	// When ctx carries an idempotency.Completion, the store finishes it with the new
+	// Rule in the transaction. It returns idempotency.ErrLost when another request
+	// took the key.
+	//
 	// On every error the store changes nothing.
 	Replace(ctx context.Context, c Change, fence namespace.Fence, e audit.Entry) (Rule, error)
 	// Find returns each rule that covers the producer and names the consumer,

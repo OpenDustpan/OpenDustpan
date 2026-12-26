@@ -1024,7 +1024,9 @@ func checkRuleRoutes(t *testing.T, env *e2e.Env) {
 
 		one := path + "/" + saved.ID
 		shareAPI(ctx, t, env, shareCall{"read a rule", "", http.MethodGet, one, "", http.StatusOK})
-		changeRule(t, env, ruleChange{path: one, version: `"1"`, body: `{"outputs":["zone"]}`, want: http.StatusOK})
+		changeRule(t, env, ruleChange{
+			path: one, version: `"1"`, body: `{"outputs":["zone"]}`, want: http.StatusOK, key: "",
+		})
 
 		shareAPI(ctx, t, env, shareCall{
 			"remove a rule", "", http.MethodDelete, path + "/" + saved.ID, "", http.StatusNoContent,

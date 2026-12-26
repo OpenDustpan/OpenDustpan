@@ -27,6 +27,8 @@ func ruleSelectionCases() []suiteCase {
 		{testSelectionRoundTrip, "store: get, list and find return the outputs that a rule names"},
 		{testSelectionRefusesNothing, "store: put refuses a rule that shares no output"},
 		{testSelectionReplace, "store: replace sets the outputs, adds 1 to the version and writes the entry"},
+		{testSelectionReplaceKeyed, "store: replace with a completion stores the answer with the new rule"},
+		{testSelectionReplaceKeyLost, "store: replace with a lost record answers ErrLost and changes nothing"},
 		{testSelectionReplaceOldVersion, "store: replace at another version answers ErrConflict and changes nothing"},
 		{
 			testSelectionReplaceHidden,
