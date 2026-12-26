@@ -105,8 +105,9 @@ func TestEachWriteRouteOfAJobTokenIsKnown(t *testing.T) {
 
 // TestJobTokenChangesNoControlOfItsUnit sends the requests that put a manual lock
 // on the unit of the job, remove it, give a role on the unit and change its
-// override switches. A person may do each one. The job token of this person gets
-// 403 in each phase, and each refusal writes a denied entry.
+// override switches. The starter of the job is an administrator of the namespace and may
+// do each one, and every route is open. So only the rule for the actions of a job token
+// refuses: 403 in each phase, and each refusal writes a denied entry.
 func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 	t.Parallel()
 
@@ -127,6 +128,10 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 			identity.ActionUnitManageAccess, http.StatusCreated,
 		},
 		{
+			"list of the grants", http.MethodGet, "/api/server/namespaces/acme/unit-grants?tool=opentofu&unit=web", "",
+			identity.ActionUnitManageAccess, http.StatusOK,
+		},
+		{
 			"override switches", http.MethodPut, "/api/v2/workspaces/{ws}/override-switches",
 			`{"allow-forced-writes":true,"allow-unlocked-writes":true}`,
 			identity.ActionUnitSetOverrides, http.StatusOK,
@@ -138,14 +143,16 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 
 				e := setupJobTokenGuards(t)
 				e.setPhase(t, "job-1", phase)
+				e.makeStarterAdmin(t)
 
 				req := gateReq{
 					method: tc.method, path: strings.ReplaceAll(tc.path, "{ws}", e.wsID), body: tc.body,
 					scheme: schemeBearer, user: "",
 				}
 
-				if status, body := e.send(t, e.token, req); status != http.StatusForbidden {
-					t.Errorf("answer to the job token = %d %s, want 403", status, body)
+				status, body := e.send(t, e.token, req)
+				if status != http.StatusForbidden || !strings.Contains(body, identity.JobTokenPhaseText) {
+					t.Errorf("answer to the job token = %d %s, want 403 of the rule", status, body)
 				}
 
 				if got := e.deniedEntries(t, tc.action); got != 1 {
@@ -158,6 +165,19 @@ func TestJobTokenChangesNoControlOfItsUnit(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// makeStarterAdmin gives the starter of job-1 the role admin on the namespace.
+func (e gateEnv) makeStarterAdmin(t *testing.T) {
+	t.Helper()
+
+	req := gateReq{
+		method: http.MethodPost, path: "/api/server/namespaces/acme/grants",
+		body: `{"subject":"principal:prn-alice","role":"admin"}`, scheme: schemeBearer, user: "",
+	}
+	if status, body := e.send(t, adminToken, req); status != http.StatusCreated {
+		t.Fatalf("grant for the starter = %d %s, want 201", status, body)
 	}
 }
 
