@@ -1410,8 +1410,10 @@ func requestFlows() []requestFlow {
 		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
-		{"trigger fire", 183 + 4 + 3 + 3 + 1, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 183 + 1, (*rtHarness).measureTriggerReplay},
+		// The last three reads of each are the groups of the saver and the setting
+		// of installation grants, which the saver check reads again.
+		{"trigger fire", 183 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 183 + 1 + 3, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
