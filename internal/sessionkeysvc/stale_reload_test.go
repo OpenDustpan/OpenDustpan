@@ -1,11 +1,16 @@
 package sessionkeysvc_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -128,6 +133,105 @@ func TestStaleRingReloadRace(t *testing.T) {
 	if got := h.Store.Lists() - before; got != 1 {
 		t.Fatalf("store reads for 64 concurrent calls = %d, want 1", got)
 	}
+}
+
+// slowKeyStore is a key store whose list waits while hold is not nil.
+type slowKeyStore struct {
+	*sessionkeytest.MemKeyStore
+
+	mu   sync.Mutex
+	hold chan struct{}
+}
+
+func (s *slowKeyStore) ListKeys(ctx context.Context) ([]session.WrappedKey, error) {
+	s.mu.Lock()
+	hold := s.hold
+	s.mu.Unlock()
+
+	if hold != nil {
+		<-hold
+	}
+
+	keys, err := s.MemKeyStore.ListKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the keys: %w", err)
+	}
+
+	return keys, nil
+}
+
+// slowRing returns a stale ring over the store of h, whose next read waits
+// until the caller closes the channel.
+func slowRing(t *testing.T, h sessionkeytest.RingHarness) (*sessionkeysvc.Ring, chan struct{}) {
+	t.Helper()
+
+	store := &slowKeyStore{MemKeyStore: h.Store, mu: sync.Mutex{}, hold: nil}
+
+	ring, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
+		Store: store, Wrapper: h.Wrapper, Clock: h.Clock.Now,
+		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: *h.Days}, nil
+		},
+		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
+	})
+	if err != nil {
+		t.Fatalf("NewRing: %v", err)
+	}
+
+	h.Clock.Advance(session.RingStaleAfter + time.Minute)
+
+	hold := make(chan struct{})
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	store.hold = hold
+
+	return ring, hold
+}
+
+// TestStaleRingWaitsForTheReload proves that a caller that comes while another
+// caller reads a stale ring waits and gets its key. A caller whose context ends
+// first is refused, and the read of the other caller goes on.
+//
+// Removal test: return with no wait when another caller reads the ring.
+func TestStaleRingWaitsForTheReload(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := sessionkeytest.NewRingHarness(t)
+		ring, hold := slowRing(t, h)
+
+		seal := func(ctx context.Context) <-chan error {
+			done := make(chan error, 1)
+
+			go func() {
+				_, err := ring.Sealer().SealAccess(ctx, access(h.Clock.Now()))
+				done <- err
+			}()
+
+			synctest.Wait()
+
+			return done
+		}
+
+		short, cancel := context.WithCancel(t.Context())
+		first, second, ended := seal(t.Context()), seal(t.Context()), seal(short)
+
+		cancel()
+
+		if err := <-ended; !errors.Is(err, session.ErrRingStale) {
+			t.Errorf("seal whose context ended = %v, want ErrRingStale", err)
+		}
+
+		close(hold)
+
+		for name, done := range map[string]<-chan error{"first": first, "second": second} {
+			if err := <-done; err != nil {
+				t.Errorf("%s seal on a stale ring = %v, want a wait and a seal", name, err)
+			}
+		}
+	})
 }
 
 // TestStaleRingReloadDropsARemovedKey proves that the reload of a stale ring

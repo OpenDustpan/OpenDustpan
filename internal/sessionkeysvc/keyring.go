@@ -157,6 +157,8 @@ type Ring struct {
 	logger   *slog.Logger
 	kick     chan struct{}
 	reloadMu sync.Mutex
+	// staleSlot holds a value while a caller reads the ring again because it is stale.
+	staleSlot chan struct{}
 
 	mu           sync.Mutex
 	keys         []*ringKey // newest first
@@ -203,7 +205,8 @@ func BuildRing(c RingConfig) (*Ring, error) {
 
 	r := &Ring{
 		store: c.Store, wrapper: c.Wrapper, clock: c.Clock, setting: c.Setting, logger: c.Logger,
-		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, mu: sync.Mutex{}, keys: nil,
+		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, staleSlot: make(chan struct{}, 1),
+		mu: sync.Mutex{}, keys: nil,
 		sealCounts: map[string]uint64{}, sealLimit: limit, lastReload: time.Time{},
 		lastOnDemand: time.Time{}, lastStaleOK: time.Time{}, lastStaleLog: time.Time{},
 	}
@@ -860,27 +863,62 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 // reloadIfStale reads the ring again when its last reload is older than
 // RingStaleAfter, at most once each KeyOnDemandReloadEvery on the clock of
 // the ring. Run reloads on the system clock; this read covers a ring whose
-// clock moved further than Run saw. A reload that fails changes nothing: the
-// stale check after it still refuses.
+// clock moved further than Run saw. A caller that finds the ring stale while
+// another caller reads it waits for the end of that read or of its own ctx.
+// Without the wait, the ring refuses a request that the read would let pass.
+// A reload that fails changes nothing: the stale check after it still refuses.
 func (r *Ring) reloadIfStale(ctx context.Context) {
-	now := r.clock()
-
-	r.mu.Lock()
-	stale := now.Sub(r.lastReload) > session.RingStaleAfter
-	due := stale && (now.Before(r.lastStaleOK) || now.Sub(r.lastStaleOK) >= session.KeyOnDemandReloadEvery)
-
-	if due {
-		r.lastStaleOK = now
+	if !r.isStale() {
+		return
 	}
-	r.mu.Unlock()
 
-	if !due {
+	select {
+	case r.staleSlot <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+
+	defer func() { <-r.staleSlot }()
+
+	if !r.takeStaleReload() {
 		return
 	}
 
 	if err := r.Reload(ctx); err != nil {
 		r.logger.ErrorContext(ctx, "reload a stale session key ring", slog.String("error", err.Error()))
 	}
+}
+
+// isStale reports whether the last reload is older than RingStaleAfter.
+func (r *Ring) isStale() bool {
+	now := r.clock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return now.Sub(r.lastReload) > session.RingStaleAfter
+}
+
+// takeStaleReload reports whether the caller must read the ring now: it is
+// still stale, and the last read of a stale ring is not too recent. It then
+// records the read. The caller holds staleSlot.
+func (r *Ring) takeStaleReload() bool {
+	now := r.clock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if now.Sub(r.lastReload) <= session.RingStaleAfter {
+		return false
+	}
+
+	if !now.Before(r.lastStaleOK) && now.Sub(r.lastStaleOK) < session.KeyOnDemandReloadEvery {
+		return false
+	}
+
+	r.lastStaleOK = now
+
+	return true
 }
 
 // sealingKey returns the version that seals now: the newest version whose
