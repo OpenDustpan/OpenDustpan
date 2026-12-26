@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/e2e/githubfake"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -126,6 +130,128 @@ func TestCancelFindsTheMerge(t *testing.T) {
 
 	got := w.job(t, id)
 	if got.State != string(job.StateAwaitingState) || got.Delivery.MergedAt.IsZero() {
+		t.Errorf("job = %+v, want awaiting-state with the time of the merge", got)
+	}
+}
+
+// hook sends the event action of the pull request 1, signed with secret.
+func (w *abandonWorld) hook(t *testing.T, action githubfake.ReviewAction, secret string) {
+	t.Helper()
+
+	reg, err := w.cfg.gitHost.store.GetRegistration(t.Context(), forge.KindGitHub)
+	if err != nil {
+		t.Fatalf("read the registration: %v", err)
+	}
+
+	var pr githubfake.PullRequest
+
+	pr.Number = 1
+	ev := w.fake.PullRequestEvent(action, abandonRepo, pr, githubfake.Sender{ID: 5, Login: "octo"})
+	d := w.fake.NewDelivery(githubfake.Hook{ID: 1, Secret: []byte(secret)}, ev)
+
+	sent, err := w.fake.SendVia(t.Context(), http.DefaultClient, w.url+"/webhooks/"+reg.HookID, d)
+	if err != nil || sent.Status != http.StatusNoContent {
+		t.Fatalf("delivery = %d, %v; want 204", sent.Status, err)
+	}
+}
+
+// TestEventRecordsTheEnd sends the event of a merge and of a close. The job records
+// what the Git host says.
+func TestEventRecordsTheEnd(t *testing.T) {
+	t.Parallel()
+
+	for name, merges := range map[string]bool{"merge": true, "close": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newAbandonWorld(t)
+			id, _ := w.deliver(t)
+			w.watchDone(t, id)
+
+			end, state := w.fake.ClosePull, job.StateRejected
+			if merges {
+				end, state = w.fake.MergePull, job.StateAwaitingState
+			}
+
+			if err := end(abandonRepo, 1); err != nil {
+				t.Fatalf("end the review request: %v", err)
+			}
+
+			w.hook(t, githubfake.ReviewClosed, eventSecret())
+
+			if got := w.watched(t, id); got.State != string(state) || got.Delivery.MergedAt.IsZero() == merges {
+				t.Errorf("job = %+v, want %s", got, state)
+			}
+		})
+	}
+}
+
+// watchDone waits until the read after the delivery of the job id ended.
+func (w *abandonWorld) watchDone(t *testing.T, id job.ID) {
+	t.Helper()
+
+	w.operationDone(t, durable.StartRequest{
+		Key: job.FollowUpKey(id, job.KindReviewWatch), Kind: job.KindReviewWatch, Version: 1, Input: nil,
+	})
+}
+
+// operationDone waits until the operation of req, which exists, succeeded.
+func (w *abandonWorld) operationDone(t *testing.T, req durable.StartRequest) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), abandonWait)
+	defer cancel()
+
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+
+	for {
+		op, created, err := w.cfg.durableStore.Start(ctx, req)
+		if err != nil || created {
+			t.Fatalf("the operation %s was not there: %v", req.Key, err)
+		}
+
+		if op.State == durable.StateSucceeded {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the operation %s is %s", req.Key, op.State)
+		case <-tick.C:
+		}
+	}
+}
+
+// TestServerStartFindsTheMerge merges while no event arrives, and starts what a server
+// runs at its start. The catch-up read records the merge.
+func TestServerStartFindsTheMerge(t *testing.T) {
+	t.Parallel()
+
+	w := newAbandonWorld(t)
+	id, _ := w.deliver(t)
+	w.watchDone(t, id)
+
+	if err := w.fake.MergePull(abandonRepo, 1); err != nil {
+		t.Fatalf("merge the review request: %v", err)
+	}
+
+	if got := w.job(t, id); !got.Delivery.MergedAt.IsZero() {
+		t.Fatalf("job = %+v, want no merge before the start of the server", got)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	var sweeps sync.WaitGroup
+
+	if err := w.srv.startWriteBack(ctx, &sweeps); err != nil {
+		t.Fatalf("start the write-back: %v", err)
+	}
+
+	t.Cleanup(sweeps.Wait)
+	t.Cleanup(cancel)
+
+	if got := w.watched(t, id); got.State != string(job.StateAwaitingState) || got.Delivery.MergedAt.IsZero() {
 		t.Errorf("job = %+v, want awaiting-state with the time of the merge", got)
 	}
 }

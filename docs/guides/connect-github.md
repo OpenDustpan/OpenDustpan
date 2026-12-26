@@ -30,9 +30,9 @@ review request that the write-back made. The capabilities `commit` and `review`
 need the permissions in the section "Permissions of the app".
 
 This release takes the deliveries of the webhook of the app and keeps a short
-record of each one that it accepts (see "Webhooks and a federation"). No
-feature reads that record yet. It does not compare commits or give tokens to
-runners. The answer of a check names, for each feature, the capabilities that
+record of each one that it accepts (see "Webhooks and a federation"). The end of a
+pull request updates the write-back job that waits for it. The server does not
+compare commits or give tokens to runners. The answer of a check names, for each feature, the capabilities that
 the feature needs and the connection does not have. GitLab is not supported
 yet.
 
@@ -367,6 +367,37 @@ under `/webhooks/`, gets the same answer for every hook ID. A body of more than
 server answers 503 with `Retry-After`, and writes nothing. GitHub does not send
 a failed delivery again on its own. A person sends it again.
 
+### What the server does with an event
+
+| Event | What the server does |
+| --- | --- |
+| `ping` | Nothing |
+| "Pull requests" with the action `closed` | It reads the pull request from GitHub for each write-back job of the namespace that waits for this pull request number. It records the merge or the close in the job. |
+| "Pull requests" with another action | It keeps a receipt and does nothing more |
+
+The event is only the reason to read. What GitHub answers decides, so an event
+cannot report a merge that did not happen. A read that fails is tried again.
+
+GitHub can still show an open pull request for a moment after it sends the event.
+The server then reads one time more.
+
+You can rename a repository while a job waits. So the server also reads the pull
+request when an event names a different repository and the number is the same. It
+does at most 5 such reads in one minute for a namespace, because each person who can
+close a pull request in one of your repositories can cause them. The server tries an
+event above this limit again later.
+
+An event can get lost, for example while the server is down or in maintenance mode.
+So each server also reads the pull requests of all waiting write-back jobs when it
+starts, after a maintenance, and after a time in which its store did not answer. It
+starts one read each 12 seconds, so that the other work keeps its share of the calls
+to GitHub. With 100 waiting jobs, this takes 20 minutes. The server looks at its state
+each 30 seconds, so it can miss a shorter maintenance. The server log has a warning when
+events can get lost.
+
+A connection with a token gets no events. A job of such a connection can show an old
+state until the server starts again, or until a person cancels the job.
+
 ### Find a lost delivery
 
 The answer 204 shows as a success in the delivery list of GitHub, also when the
@@ -429,9 +460,10 @@ under the signature.
 
 The check for a repeat covers 24 hours only. GitHub signs no timestamp. A person
 who holds a signed delivery, for example from a leaked log, can send it again
-and the server accepts it again after the receipt ends, 24 hours later. The
-receipt is a hint, so the effect is that a later feature reads the object from
-GitHub again. Keep the logs of your reverse proxy private and rotate the event
+and the server accepts it again after the receipt ends, 24 hours later. An event
+that started an operation starts no second one: the server refuses it with the reason
+`already-handled` as long as it keeps the operation. This is true also when the
+operation failed, so a redelivery does not try it again. Keep the logs of your reverse proxy private and rotate the event
 secret if a signed delivery leaks.
 
 ### Rotate the event secret

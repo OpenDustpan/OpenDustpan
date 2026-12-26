@@ -68,6 +68,7 @@ import (
 	"opendustpan.org/opendustpan/internal/devsignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
+	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
@@ -770,6 +771,9 @@ type Server struct {
 	// writeBackReviews records the merge and the close of the review requests of
 	// write-back jobs. It is nil when writeBackCleaner is nil.
 	writeBackReviews *writebacksvc.Reviews
+	// reviewEnded acts on the events that say that a review request ended. It is nil
+	// when writeBackReviews is nil.
+	reviewEnded *githostevent.ReviewEnded
 	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
 	// a server that lacks one of its parts.
 	writeBackExecutor *writebacksvc.Service
@@ -1360,7 +1364,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
-		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews,
+		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews, reviewEnded: workers.reviewEnded,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
@@ -1380,13 +1384,14 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 // flusher, the job reconciler with its artifact sweeper, the cleanup of
 // write-back jobs, the token warning service and the notification dispatcher.
 type assembleWorkersOut struct {
-	flush      func(context.Context)
-	reconciler *job.Reconciler
-	sweeper    *job.ArtifactSweeper
-	cleaner    *writebacksvc.Cleaner
-	reviews    *writebacksvc.Reviews
-	executor   *writebacksvc.Service
-	notifier   notifyRunner
+	flush       func(context.Context)
+	reconciler  *job.Reconciler
+	sweeper     *job.ArtifactSweeper
+	cleaner     *writebacksvc.Cleaner
+	reviews     *writebacksvc.Reviews
+	reviewEnded *githostevent.ReviewEnded
+	executor    *writebacksvc.Service
+	notifier    notifyRunner
 	// purger purges the deleted profiles whose recovery window ended.
 	purger        profilePurger
 	warnings      *tokenwarnsvc.Service
@@ -1423,6 +1428,11 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	reviewEnded, _, err := newReviewEnded(svc, cfg, reviews)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	executor, _, err := newWriteBackExecutor(svc, cfg)
 	if err != nil {
 		return assembleWorkersOut{}, err
@@ -1431,6 +1441,7 @@ func assembleWorkers(
 	out := assembleWorkersOut{
 		cleaner:       cleaner,
 		reviews:       reviews,
+		reviewEnded:   reviewEnded,
 		executor:      executor,
 		purger:        purger,
 		warnings:      nil,

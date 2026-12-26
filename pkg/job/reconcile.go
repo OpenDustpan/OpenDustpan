@@ -432,6 +432,12 @@ func (run *reconcileRun) expireReviewed(ctx context.Context, j *Job) (bool, erro
 	seen := reviewFirst(ctx, run.r.cfg.Reviews, run.r.cfg.Log, j, run.r.cfg.Now)
 	run.reading += run.r.cfg.Now().Sub(start)
 
+	if run.reading >= reviewReadTime {
+		run.r.cfg.Log.WarnContext(ctx,
+			"the Git host is slow: this run reads no more review requests of expired jobs",
+			slog.Duration("reads", run.reading))
+	}
+
 	c := seen.change
 	if c == nil {
 		return false, seen.err
