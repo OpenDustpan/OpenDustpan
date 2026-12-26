@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"crypto/x509"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -30,13 +31,36 @@ const e2eCheckBudget = 1000
 // with it, and knows one installation. It makes no call to the real GitHub.
 type GitHostFake struct {
 	fake *githubfake.Fake
+	// loops makes the server run its background work, for example the delivery of an
+	// edit.
+	loops bool
 }
 
 // NewGitHostFake starts the fake. It stops when the test ends.
 func NewGitHostFake(tb testing.TB) *GitHostFake {
 	tb.Helper()
 
-	return &GitHostFake{fake: githubfake.New(tb, githubfake.Config{
+	return startGitHostFake(tb, nil, nil)
+}
+
+// NewWritableGitHostFake is NewGitHostFake with an app that can write commits and
+// pull requests. It has the real time, because the server compares the time of a
+// commit and of a merge with its clock. The server of its env also runs the background
+// work.
+func NewWritableGitHostFake(tb testing.TB) *GitHostFake {
+	tb.Helper()
+
+	fake := startGitHostFake(tb, map[string]string{"contents": "write", "metadata": "read", "pull_requests": "write"},
+		time.Now)
+	fake.loops = true
+
+	return fake
+}
+
+func startGitHostFake(tb testing.TB, permissions map[string]string, now func() time.Time) *GitHostFake {
+	tb.Helper()
+
+	return &GitHostFake{loops: false, fake: githubfake.New(tb, githubfake.Config{
 		AppID:          "",
 		AppSlug:        "",
 		InstallationID: "",
@@ -47,10 +71,10 @@ func NewGitHostFake(tb testing.TB) *GitHostFake {
 		},
 		UserToken:     "",
 		ClassicToken:  false,
-		Permissions:   nil,
+		Permissions:   permissions,
 		ContentsLimit: 0,
 		Key:           nil,
-		Now:           nil,
+		Now:           now,
 		WebhookClient: nil,
 	})}
 }
@@ -107,12 +131,19 @@ func fakeOf(v any) *GitHostFake {
 func NewEnvWithGitHost(ctx context.Context, tb testing.TB, store Store, fake *GitHostFake) *Env {
 	tb.Helper()
 
+	return NewEnvWithGitHostAndCLI(ctx, tb, NoCLI(), store, fake)
+}
+
+// NewEnvWithGitHostAndCLI is NewEnvWithGitHost for steps that also run the CLI cli.
+func NewEnvWithGitHostAndCLI(ctx context.Context, tb testing.TB, cli Install, store Store, fake *GitHostFake) *Env {
+	tb.Helper()
+
 	gitHostFakes.Store(tb, fake)
 	tb.Cleanup(func() { gitHostFakes.Delete(tb) })
 
 	// The writes of the registration and of an installation need a console
 	// session with a recent sign-in.
-	return NewEnvWithRealTimeSignIn(ctx, tb, NoCLI(), store)
+	return NewEnvWithRealTimeSignIn(ctx, tb, cli, store)
 }
 
 // gitHostOptions returns the options that make the Git host store of the
@@ -140,4 +171,55 @@ func gitHostOptions(tb testing.TB) []dustpan.Option {
 	}
 
 	return opts
+}
+
+// runsLoops reports whether the server of tb runs its background work.
+func runsLoops(tb testing.TB) bool {
+	tb.Helper()
+
+	v, found := gitHostFakes.Load(tb)
+	if !found {
+		return false
+	}
+
+	fake, ok := v.(*GitHostFake)
+
+	return ok && fake.loops
+}
+
+// loopsListener returns a listener for Server.Run when the server of tb runs its
+// background work, or nil. The CLI and the steps use the test server, not this address.
+func loopsListener(ctx context.Context, tb testing.TB) net.Listener {
+	tb.Helper()
+
+	if !runsLoops(tb) {
+		return nil
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatalf("listen for the background work: %v", err)
+	}
+
+	return ln
+}
+
+// runServer runs srv until the test ends. Server.Run starts the background work.
+func runServer(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
+	tb.Helper()
+
+	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+
+	go func() { done <- srv.Run(runCtx) }()
+
+	tb.Cleanup(func() {
+		stop()
+
+		if err := <-done; err != nil {
+			tb.Errorf("run the server: %v", err)
+		}
+	})
 }

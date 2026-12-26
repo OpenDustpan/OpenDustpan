@@ -30,6 +30,9 @@ const (
 // maxRecordedBody is the most bytes of a request body that the fake keeps.
 const maxRecordedBody = 1 << 20
 
+// graphqlPath is the route of the mutations.
+const graphqlPath = "/graphql"
+
 // redacted replaces the header Authorization in the record.
 const redacted = "<redacted>"
 
@@ -148,6 +151,8 @@ type faults struct {
 	expiry      time.Time
 	// oversize is the number of bytes that a pull request answer adds.
 	oversize int
+	// lostCommits is the number of GraphQL calls that get status 503.
+	lostCommits int
 }
 
 // faultResponse answers a request with the fault that a test turned on, and
@@ -161,6 +166,10 @@ func (f *Fake) faultResponse(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Retry-After", strconv.Itoa(int(f.faults.retryAfter/time.Second)))
 		w.WriteHeader(http.StatusTooManyRequests)
 	case f.faults.unavailable:
+		w.WriteHeader(http.StatusServiceUnavailable)
+	case f.faults.lostCommits > 0 && r.URL.Path == graphqlPath:
+		f.faults.lostCommits--
+
 		w.WriteHeader(http.StatusServiceUnavailable)
 	case f.faults.status != 0:
 		for k, v := range f.faults.statusHdr {
@@ -195,6 +204,15 @@ func (f *Fake) Unavailable(retryAfter time.Duration) func() {
 		func(x *faults) { x.unavailable, x.retryAfter = true, retryAfter },
 		func(x *faults) { x.unavailable, x.retryAfter = false, 0 },
 	)
+}
+
+// LoseCommits makes the fake answer 503 to the next n GraphQL calls, which make a
+// commit or delete a branch. It changes nothing for them. The reads go on.
+func (f *Fake) LoseCommits(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.faults.lostCommits = n
 }
 
 // Respond makes the fake answer each call with status and headers, with no
