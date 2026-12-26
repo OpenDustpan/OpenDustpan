@@ -211,16 +211,8 @@ func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (
 }
 
 // refuse writes the audit entry of a change of p that action refused, with
-// the outcome denied, and answers err. A failed write goes to the log and never
-// into the answer, because the API shows the text of err.
+// the outcome denied, and answers err.
 func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []identity.Action, err error) error {
-	fence, fenceErr := s.fence(ctx, p.Namespace)
-	if fenceErr != nil {
-		s.warnNoRefusalEntry(ctx, missing[0], audit.OutcomeDenied)
-
-		return err
-	}
-
 	e := s.entry(a, record{
 		ns: p.Namespace, action: missing[0], id: p.ID, name: p.Name, rev: 0, kind: audit.KindChange, reason: "",
 	})
@@ -231,7 +223,7 @@ func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []ide
 			audit.Change{Key: "also needs", Old: nil, New: string(action), Layer: "", TakesEffect: ""})
 	}
 
-	s.appendRefused(ctx, fence, e)
+	s.recordRefusal(ctx, e)
 
 	return err
 }

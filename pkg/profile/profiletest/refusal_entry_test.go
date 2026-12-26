@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -200,13 +201,26 @@ func TestRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	}
 }
 
-// TestRefusalHidesTheFaultOfItsNamespace refuses a reveal and a change of a tag while
-// the namespace store is down, so the entry has no fence.
+// openRootInJob opens root with a job token, which the service refuses.
+func openRootInJob(t *testing.T, fx openFixture) error {
+	t.Helper()
+
+	_, err := fx.svc.Open(t.Context(), openJobActor("admin"), profile.OpenInput{
+		Namespace: fx.ns, Ref: profile.RefByName("root"), Paths: nil, Consumer: profile.OpenConsumerAPI, Duration: 0,
+	})
+
+	return err
+}
+
+// TestRefusalHidesTheFaultOfItsNamespace refuses requests while the namespace store
+// is down, so the entry has no fence.
 func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
 	t.Parallel()
 
 	calls := map[string]refusedCall{
 		"reveal": refusedReveals()[0],
+		"open":   {name: "", setup: nil, call: openRootInJob, want: identity.ErrDenied, action: open},
+		"save":   refusedChanges()[2],
 		"tag": {
 			name: "", setup: nil,
 			call: func(t *testing.T, fx openFixture) error {
@@ -229,6 +243,10 @@ func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
 				c.Namespaces = downNamespaces{m: fx.m, down: down}
 				c.Logger = slog.New(slog.NewTextHandler(logs, nil))
 			})
+
+			if tc.setup != nil {
+				tc.setup(t, fx)
+			}
 
 			want := tc.call(t, fx)
 			if !errors.Is(want, tc.want) {
@@ -261,5 +279,113 @@ func checkRefusalAlone(t *testing.T, got, want error, log string, action identit
 
 	if !strings.Contains(log, "action="+string(action)) || strings.Contains(log, errNamespaceDown.Error()) {
 		t.Errorf("log = %q, want the action %s and no text of the fault", log, action)
+	}
+}
+
+// liveAudit is an audit store that fails an Append whose context ended, as a
+// database does.
+type liveAudit struct{ memAudit }
+
+func (a liveAudit) Append(ctx context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, err
+	}
+
+	return a.memAudit.Append(ctx, f, e)
+}
+
+// TestClosedRequestKeepsTheRefusalEntry refuses requests whose caller closed the
+// connection. The denial stays in the audit log.
+func TestClosedRequestKeepsTheRefusalEntry(t *testing.T) {
+	t.Parallel()
+
+	root := profile.RefByName("root")
+	calls := map[string]func(ctx context.Context, fx openFixture) error{
+		"flag change": func(ctx context.Context, fx openFixture) error {
+			_, _, err := fx.svc.SetTag(ctx, openActor("opener"), profile.Target{Namespace: fx.ns, Ref: root}, "prod", 1)
+
+			return err
+		},
+		"save": func(ctx context.Context, fx openFixture) error {
+			_, _, err := fx.svc.Save(ctx, openActor("admin"), profile.Target{Namespace: fx.ns, Ref: root},
+				profile.Change{Base: 1, Document: []byte(importDoc("a")), Reason: ""})
+
+			return err
+		},
+		"delete": func(ctx context.Context, fx openFixture) error {
+			return fx.svc.Delete(ctx, openActor("admin"), profile.Target{Namespace: fx.ns, Ref: root},
+				profile.Removal{IfLatest: 0, Reason: ""})
+		},
+		"reveal": func(ctx context.Context, fx openFixture) error {
+			_, err := fx.svc.Read(ctx, openActor("writer"), profile.Target{Namespace: fx.ns, Ref: root},
+				profile.ReadOptions{Fresh: isFresh, Revision: 0, Tag: "", Reveal: true})
+
+			return err
+		},
+	}
+
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newGuardFixture(t)
+			createOpenProfile(t, fx, "a", importDoc("root"))
+			fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
+				c.Audit = liveAudit{memAudit: memAudit{m: fx.m}}
+			})
+
+			refused := func() int {
+				return entriesOf(fx, audit.OutcomeDenied) + entriesOf(fx, audit.OutcomeFailure)
+			}
+			before := refused()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			if err := call(ctx, fx); err == nil {
+				t.Fatal("the request passed, want a refusal")
+			}
+
+			if got := refused() - before; got != 1 {
+				t.Errorf("entries of the refusal = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// entriesOf counts the audit entries of each kind with outcome.
+func entriesOf(fx openFixture, outcome audit.Outcome) int {
+	fx.m.mu.Lock()
+	defer fx.m.mu.Unlock()
+
+	n := 0
+
+	for i := range fx.m.entries[fx.ns] {
+		if fx.m.entries[fx.ns][i].Outcome == outcome {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestRevealFailsClosedWithNoFence reveals while the namespace store is down. The
+// entry has no fence, so the caller gets no secret.
+func TestRevealFailsClosedWithNoFence(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	down := &atomic.Bool{}
+	svc := rebuildOpenService(t, fx, func(c *profile.Config) {
+		c.Namespaces = downNamespaces{m: fx.m, down: down}
+	})
+
+	down.Store(true)
+
+	v, err := svc.Read(t.Context(), openActor("admin"),
+		profile.Target{Namespace: fx.ns, Ref: profile.RefByName("root")},
+		profile.ReadOptions{Fresh: isFresh, Revision: 0, Tag: "", Reveal: true})
+	if !errors.Is(err, errNamespaceDown) || len(v.Secrets) != 0 {
+		t.Errorf("reveal = %d secrets, %v, want none and %v", len(v.Secrets), err, errNamespaceDown)
 	}
 }
