@@ -9177,6 +9177,7 @@ var pkg/stack.ErrInvalidUpdateKey error
 var pkg/stack.ErrItemKeyUnavailable error
 var pkg/stack.ErrJobClaimEnded error
 var pkg/stack.ErrJobNotLive error
+var pkg/stack.ErrJobNotOwn error
 var pkg/stack.ErrJobWrite error
 var pkg/stack.ErrJournalBatch error
 var pkg/stack.ErrJournalBuildTimeout error

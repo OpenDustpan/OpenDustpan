@@ -306,6 +306,17 @@ func (h *Handler) restoreStack(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
+	// A job writes the state that its own run made, so no job makes an older state
+	// current, in any phase.
+	//
+	// Defense in depth: the stack service refuses a job too. This check does not
+	// rely on it, or on the rule of job tokens.
+	if p.ClaimsJob() {
+		h.writeStateError(w, r, p, obj, fmt.Errorf("restore %s: %w", ref, stack.ErrJobNotOwn))
+
+		return
+	}
+
 	record, ok := h.admitStateWrite(w, r, p, obj, checkRestore())
 	if !ok {
 		return
@@ -693,6 +704,12 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 	ref, id, ok := h.updateTarget(w, r)
 	if !ok {
 		return
+	}
+
+	if p.ClaimsJob() {
+		if _, own := h.ownUpdate(w, r, p, obj); !own {
+			return
+		}
 	}
 
 	if !h.guardStateWrite(w, r, p, obj, checkCancel()) {

@@ -13,7 +13,7 @@ import (
 func (f updatesFixture) startByJob(t *testing.T) stack.Started {
 	t.Helper()
 
-	u, err := f.svc.Create(t.Context(), f.ref, stack.Plan{
+	u, err := f.svc.Create(stack.WithJob(t.Context(), "job-1"), f.ref, stack.Plan{
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	})
 	if err != nil {

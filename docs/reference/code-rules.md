@@ -416,6 +416,13 @@ records `unit:write` with outcome `denied` in the audit log.
   no job did. This covers the routes of the Pulumi CLI, of OpenTofu and of the claims.
   The reason: a plan runs code of the unit before a person approves a change. A
   person who reads the same object sees the name, and the audit log keeps it.
+<!-- code-rule: stack.ErrJobNotOwn -->
+- A job starts and cancels only a Pulumi update that it created itself, and it
+  restores no older state. The update of the person who started the job, or of
+  another job of that person, is not its own. The reason: a job token has the
+  subject of that person, so the subject alone cannot tell them apart. The
+  server answers 403 with the code `access.denied` and writes an audit entry with
+  the outcome `denied`.
 <!-- code-rule: identity.ErrJobCanceling -->
 - After a user cancels a job, its job token can only write state under the lock
   that the job took itself, and release this lock. A plan phase can only release

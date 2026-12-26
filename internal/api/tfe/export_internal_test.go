@@ -1,10 +1,12 @@
 package tfe
 
 import (
+	"context"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // testPublic serves the public test route.
@@ -93,4 +95,9 @@ func (h *Handler) HandleRegistryAnswerForTest(pattern string, answer errcode.Ans
 // send a value that the resolver of the route never gives.
 func RefuseAgentToken(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	h.refuseAgentToken(w, r, p, obj)
+}
+
+// WriteRestoreError answers the error of a restore as the restore route does.
+func WriteRestoreError(ctx context.Context, h *Handler, w http.ResponseWriter, id workspace.ID, err error) {
+	h.writeRestoreError(ctx, w, id, err)
 }

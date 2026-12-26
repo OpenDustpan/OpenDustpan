@@ -2003,13 +2003,31 @@ func (s *Service) Restore(
 	return s.restoreChecked(ctx, id, from, holder, restoreWrite{expect: nil, entry: e})
 }
 
+// checkRestoreCaller refuses a restore without a holder, and each restore of a job.
+// A job writes the state that its own run made, so it never makes an older version
+// current, in any phase.
+//
+// Defense in depth: the TFE API refuses a job too. This check stays so that a new
+// caller cannot skip it.
+func checkRestoreCaller(ctx context.Context, holder string) error {
+	if holder == "" {
+		return fmt.Errorf("%w: restore without a holder", ErrNotLocked)
+	}
+
+	if JobFrom(ctx) != "" {
+		return fmt.Errorf("%w: a job restores no older state version", ErrJobWrite)
+	}
+
+	return nil
+}
+
 // restoreChecked is Restore with an optional expected current version in rw.
 // A nil expect skips the check.
 func (s *Service) restoreChecked(
 	ctx context.Context, id ID, from StateVersionID, holder string, rw restoreWrite,
 ) (StateVersion, error) {
-	if holder == "" {
-		return StateVersion{}, fmt.Errorf("%w: restore without a holder", ErrNotLocked)
+	if err := checkRestoreCaller(ctx, holder); err != nil {
+		return StateVersion{}, err
 	}
 
 	src, err := s.states.GetStateVersion(ctx, from)
