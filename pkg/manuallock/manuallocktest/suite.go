@@ -40,8 +40,10 @@ type Store interface {
 	audit.Store
 }
 
-// workspaceStore keeps the workspaces and the state versions of the suite.
+// workspaceStore keeps the workspaces and the state versions of the suite, and
+// the override switches of its namespace.
 type workspaceStore interface {
+	audit.NamespaceRecorder
 	workspace.Store
 	workspace.StateStore
 }

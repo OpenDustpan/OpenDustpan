@@ -472,7 +472,7 @@ func classifyAccess(err error) (errorClass, bool) {
 	case errors.Is(err, identity.ErrUnauthenticated):
 		return errorClass{
 			status: http.StatusUnauthorized, title: titleUnauthorized, detail: "unauthenticated",
-			code: errcode.AuthUnauthenticated, args: nil,
+			code: errcode.Unauthenticated(err), args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrDeleteOverride):
 		return errorClass{

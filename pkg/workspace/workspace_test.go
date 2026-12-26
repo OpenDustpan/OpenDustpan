@@ -160,6 +160,35 @@ func (m *memStore) CreateNamespace(_ context.Context, ns namespace.Namespace) er
 	return nil
 }
 
+// CreateNamespaceRecording implements audit.NamespaceRecorder for the switch
+// cases of the suite. The fake lists no entries, so it keeps none.
+func (m *memStore) CreateNamespaceRecording(
+	ctx context.Context, ns namespace.Namespace, _ audit.Conditional,
+) error {
+	return m.CreateNamespace(ctx, ns)
+}
+
+// SetOverridesRecording implements audit.NamespaceRecorder. It checks the entry
+// and the fence like the adapters.
+func (m *memStore) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return audit.ErrInvalidEntry
+	}
+
+	if name != fence.Namespace {
+		return namespace.ErrFenced
+	}
+
+	return m.SetOverrides(ctx, name, ov, fence)
+}
+
+// SetOverrides replaces the switches of the namespace with no entry.
 func (m *memStore) SetOverrides(
 	_ context.Context,
 	name namespace.Name,
@@ -1340,6 +1369,17 @@ type fixture struct {
 	ws         workspace.Workspace
 	sealKEK    []byte
 	sealKeyID  string
+}
+
+// setNamespaceOverrides sets the override switches of the namespace of the
+// fixture in its store, as the SQL adapters do for the namespace API.
+func (f fixture) setNamespaceOverrides(ctx context.Context, ov namespace.Overrides) error {
+	ns, err := f.namespaces.Get(ctx, f.ws.Ref.Namespace)
+	if err != nil {
+		return fmt.Errorf("namespace of the switches: %w", err)
+	}
+
+	return f.store.SetOverrides(ctx, ns.Name, ov, ns.Fence())
 }
 
 // stateDir returns the blob directory of the state of the workspace ws in the
@@ -5754,12 +5794,12 @@ func (m *memStore) ReleaseUnfenced(
 		)
 	}
 
-	return m.SaveReleased(ctx, w, fence, e)
+	return m.SaveWorkspaceRecording(ctx, w, fence, e)
 }
 
-// SaveReleased saves a released unit like SaveWorkspace and keeps the audit
+// SaveWorkspaceRecording saves a released unit like SaveWorkspace and keeps the audit
 // entry of the release, as the adapters append it in the same transaction.
-func (m *memStore) SaveReleased(
+func (m *memStore) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	m.mu.Lock()
@@ -5825,12 +5865,18 @@ func (m *memStore) keepReleaseEntry(fence namespace.Fence, e audit.Entry) error 
 	return nil
 }
 
-// releaseEntries returns the audit entries of the releases written so far.
+// releaseEntries returns the audit entries of the releases written so far. The
+// entries of the override switches, which a setup writes, are not releases.
 func (m *memStore) releaseEntries() []audit.Entry {
+	return m.entriesWhere(func(e audit.Entry) bool { return e.Action != unitSwitchAction })
+}
+
+// entriesWhere returns the entries written so far that keep accepts.
+func (m *memStore) entriesWhere(keep func(audit.Entry) bool) []audit.Entry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return slices.Clone(m.released)
+	return slices.DeleteFunc(slices.Clone(m.released), func(e audit.Entry) bool { return !keep(e) })
 }
 
 // checkFence rejects a write to an unknown namespace or a stale failover
@@ -5909,11 +5955,11 @@ func (m *memStore) checkForcedSwitches(w workspace.Workspace) error {
 func enableForced(t *testing.T, f fixture) {
 	t.Helper()
 
-	if _, err := f.namespaces.SetOverrides(t.Context(), f.ws.Ref.Namespace, forcedOnly()); err != nil {
+	if err := f.setNamespaceOverrides(t.Context(), forcedOnly()); err != nil {
 		t.Fatalf("turn on the namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, forcedOnly()); err != nil {
+	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, forcedOnly(), switchEntry()); err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -127,7 +128,7 @@ func TestDrainReleasesBackupForTakeover(t *testing.T) {
 	waitSurvivorClaim(t, c, survivor)
 	target.release()
 
-	if got := waitBackup(t, c, survivor, id, 30*time.Second); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, survivor, id, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s) after the takeover, want succeeded", got.State, got.Error)
 	}
 

@@ -104,6 +104,7 @@ type Inner interface {
 	triggerProvider
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	namespace.Store
+	audit.NamespaceRecorder
 	stack.Store
 	stack.UpdateStore
 	stack.CheckpointStore
@@ -202,16 +203,28 @@ func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespac
 	return s.inner.GetNamespace(ctx, name)
 }
 
-// SetOverrides replaces the override switches of a namespace, unless a fault
-// fires first.
-func (s *Store) SetOverrides(
-	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence,
+// CreateNamespaceRecording creates a namespace with its audit entry, unless a
+// fault fires first.
+func (s *Store) CreateNamespaceRecording(
+	ctx context.Context, ns namespace.Namespace, rec audit.Conditional,
 ) error {
-	if err := s.before(ctx, "SetOverrides"); err != nil {
+	if err := s.before(ctx, "CreateNamespaceRecording"); err != nil {
 		return err
 	}
 
-	return s.inner.SetOverrides(ctx, name, ov, fence)
+	return s.inner.CreateNamespaceRecording(ctx, ns, rec)
+}
+
+// SetOverridesRecording replaces the override switches of a namespace with the
+// audit entry of the change, unless a fault fires first.
+func (s *Store) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
+) error {
+	if err := s.before(ctx, "SetOverridesRecording"); err != nil {
+		return err
+	}
+
+	return s.inner.SetOverridesRecording(ctx, name, ov, fence, e)
 }
 
 // ListNamespaces returns every namespace, unless a fault fires first.
@@ -358,6 +371,26 @@ func (s *Store) SaveUpdate(ctx context.Context, u stack.Update, fence namespace.
 	}
 
 	return s.inner.SaveUpdate(ctx, u, fence)
+}
+
+// SaveLeasedUpdate persists a transition that the holder of the lease of u asks
+// for, unless a fault fires first. The fault name is the one of SaveUpdate, so
+// a fault of the save reaches a renewal and an end too.
+func (s *Store) SaveLeasedUpdate(ctx context.Context, u stack.Update, fence namespace.Fence) error {
+	if err := s.before(ctx, "SaveUpdate"); err != nil {
+		return err
+	}
+
+	return s.inner.SaveLeasedUpdate(ctx, u, fence)
+}
+
+// CheckJobClaim checks the claim of the job of u, unless a fault fires first.
+func (s *Store) CheckJobClaim(ctx context.Context, u stack.Update) error {
+	if err := s.before(ctx, "CheckJobClaim"); err != nil {
+		return err
+	}
+
+	return s.inner.CheckJobClaim(ctx, u)
 }
 
 // SaveUpdateWithEntry persists a transition of u with its audit entry, unless
@@ -715,15 +748,16 @@ func (s *Store) ReleaseUnfenced(
 	return s.inner.ReleaseUnfenced(ctx, w, fence, e)
 }
 
-// SaveReleased saves a released unit with its audit entry, unless a fault fires first.
-func (s *Store) SaveReleased(
+// SaveWorkspaceRecording saves a unit with its audit entry, unless a fault
+// fires first.
+func (s *Store) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
-	if err := s.before(ctx, "SaveReleased"); err != nil {
+	if err := s.before(ctx, "SaveWorkspaceRecording"); err != nil {
 		return err
 	}
 
-	return s.inner.SaveReleased(ctx, w, fence, e)
+	return s.inner.SaveWorkspaceRecording(ctx, w, fence, e)
 }
 
 // DeleteWorkspace soft-deletes the workspace called ref, unless a fault
