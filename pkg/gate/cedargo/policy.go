@@ -138,11 +138,11 @@ func buildGate(ts *typedSchema, p *gate.Policy) (*xast.Policy, error) {
 		xp.Unless(unless)
 	}
 
-	if err := checkNoAction(xp); err != nil {
+	if err := checkWholeContext(xp); err != nil {
 		return nil, err
 	}
 
-	if err := checkWholeContext(xp); err != nil {
+	if err := checkNoAction(xp); err != nil {
 		return nil, err
 	}
 
