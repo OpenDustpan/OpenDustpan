@@ -4705,7 +4705,8 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 			withMaintenance(a.runners, a.maintenance, shapeRunner, cfg.logger),
 		)
 		// The management routes are under v1Prefix. Only the reducing routes
-		// pass in maintenance mode.
+		// and the lists of pools, runners and join tokens pass in maintenance
+		// mode.
 		mountV1(mux, a.runnerPools, func(h http.Handler) http.Handler {
 			return withCORS(withRunnerMaintenance(h, a.maintenance, shapeInventory, cfg.logger), cfg.allowedOrigins)
 		})
@@ -4880,7 +4881,7 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 		return routeHandlers{}, err
 	}
 
-	gated := withAuditChainGate(mux, a.chain, cfg.logger)
+	gated := withReadableQuery(withAuditChainGate(mux, a.chain, cfg.logger))
 	labels, err := a.adapterLabels(mux.labels)
 	if err != nil {
 		return routeHandlers{}, err

@@ -89,6 +89,12 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/tokens.go", "rotateToken", "requireFresh"},
 		{"internal/api/server/tokens.go", "freshFirst", "requireFresh"},
 		{"internal/api/server/tokenpolicy.go", "changeTokenPolicy", "requireFresh"},
+		// The ownership rules ask in the handler, and withStepCheck gives the same
+		// gated check to the service, which knows the stored rule.
+		{"internal/api/server/gate_ownership.go", "Handler.putOwnershipRule", "requireFresh"},
+		{"internal/api/server/gate_ownership.go", "Handler.deleteOwnershipRule", "requireFresh"},
+		{"internal/api/server/gate_ownership.go", "Handler.refuseOwnership", "requireFresh"},
+		{"internal/api/server/gate_ownership.go", "withStepCheck", "requireFresh"},
 		{"internal/api/server/sessionpolicy.go", "Handler.setSessionPolicy", "checkFreshAuth"},
 		{"internal/api/server/providers.go", "Handler.createProvider", "checkFreshAuth"},
 		{"internal/api/server/sessionkeys.go", "Handler.rotate", "checkFreshAuth"},
