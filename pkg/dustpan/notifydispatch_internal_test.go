@@ -12,6 +12,10 @@ import (
 
 type stubReader struct{}
 
+func (stubReader) ScopeRefusal(context.Context, string, notify.Scope) (string, error) {
+	return "", nil
+}
+
 func (stubReader) CanRead(_ context.Context, _ string, _ notify.Notification) (bool, error) {
 	return true, nil
 }

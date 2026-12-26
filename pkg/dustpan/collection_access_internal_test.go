@@ -171,7 +171,11 @@ func createCollectionNamespace(
 }
 
 // createPrincipals stores one person for each subject.
-func createPrincipals(t *testing.T, st *sqlite.Store, at time.Time, subjects ...string) {
+func createPrincipals(
+	t *testing.T, st interface {
+		CreatePrincipal(ctx context.Context, p principal.Principal, e audit.Entry) error
+	}, at time.Time, subjects ...string,
+) {
 	t.Helper()
 
 	for _, subject := range subjects {

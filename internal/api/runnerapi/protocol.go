@@ -699,6 +699,14 @@ func (h *Handler) issueHandoff(w http.ResponseWriter, r *http.Request, c *call, 
 		return
 	}
 
+	if kind == runner.SessionKindProxy {
+		if err = h.checkProxyHandoff(r, c, claim); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+	}
+
 	secret, err := newSecret(runner.HandoffTokenPrefix)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -757,8 +765,7 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	lease := pool.EffectiveLease()
-	renewed, err := h.handoffs.RunnerRenew(ctx, claim, fence, lease, h.now())
+	renewed, err := h.handoffs.RunnerRenew(ctx, claim, fence, pool.EffectiveLease(), h.now())
 
 	switch {
 	case errors.Is(err, runner.ErrSessionWaitPassed):
@@ -773,19 +780,15 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 		h.writeError(ctx, w, err)
 	case errors.Is(err, runner.ErrSessionOpen):
 		h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-			ExpiresAt:   claim.ExpiresAt.UTC(),
-			Lease:       protocol.FromStd(lease),
-			Canceled:    op.CancelRequested,
-			SessionOpen: true,
+			ExpiresAt: claim.ExpiresAt.UTC(), Lease: 0,
+			Canceled: op.CancelRequested, SessionOpen: true,
 		})
 	case err != nil:
 		h.writeError(ctx, w, err)
 	default:
 		h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-			ExpiresAt:   renewed.ExpiresAt.UTC(),
-			Lease:       protocol.FromStd(lease),
-			Canceled:    op.CancelRequested,
-			SessionOpen: false,
+			ExpiresAt: renewed.ExpiresAt.UTC(), Lease: protocol.FromStd(pool.EffectiveLease()),
+			Canceled: op.CancelRequested, SessionOpen: false,
 		})
 	}
 }

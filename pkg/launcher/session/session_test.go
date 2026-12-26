@@ -200,7 +200,7 @@ func TestOpenAndCalls(t *testing.T) {
 					200,
 					&protocol.RenewResponse{
 						ExpiresAt:   time.Now(),
-						Lease:       protocol.FromStd(runner.DefaultLease),
+						Lease:       protocol.FromStd(time.Minute),
 						Canceled:    true,
 						SessionOpen: false,
 					},

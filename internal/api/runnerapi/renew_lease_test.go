@@ -32,7 +32,12 @@ func TestRenewAnswersTheLeaseOfThePool(t *testing.T) {
 			s.checkLease(t, "renewal of the runner", s.runner.renew(s.work.Operation))
 
 			l := s.launch()
-			s.checkLease(t, "renewal with an open session", s.runner.renew(s.work.Operation))
+
+			// The runner renews nothing now, so the answer names no lease.
+			if resp := s.runner.renew(s.work.Operation); !resp.SessionOpen || resp.Lease != 0 {
+				t.Errorf("renewal with an open session = %+v, want an open session and no lease", resp)
+			}
+
 			s.checkLease(t, "renewal of the launcher", renewOf(t, l))
 		})
 	}
