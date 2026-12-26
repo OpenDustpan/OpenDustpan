@@ -21,12 +21,70 @@ func (x *followsFixture) unavailable(t *testing.T, planned, attempts int) {
 	t.Helper()
 
 	j, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
-	if !errors.Is(err, job.ErrFollowsUnavailable) || err.Error() != job.ErrFollowsUnavailable.Error() ||
-		errors.Is(err, identity.ErrDenied) || created || !reflect.ValueOf(j).IsZero() {
-		t.Fatalf("start with a failed dependency = %v, created %v, job %q", err, created, j.ID)
+	checkFollowsOutage(t, err)
+	if created || !reflect.ValueOf(j).IsZero() {
+		t.Fatal("a failed check returned a job")
 	}
 
 	x.checkRefusalEffects(t, planned, attempts)
+}
+
+func checkFollowsOutage(t *testing.T, err error) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrCheckUnavailable) || !errors.Is(err, job.ErrFollowsUnavailable) ||
+		err.Error() != "the server cannot check the automatic start now" {
+		t.Fatalf("want the fixed error of a failed automatic check, got %v", err)
+	}
+	for _, cause := range []error{identity.ErrDenied, job.ErrInvalid, errFollowsRead, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			t.Fatalf("the caller can match %v", cause)
+		}
+	}
+}
+
+func TestFollowsOutageBeforeRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, refusal := range []error{identity.ErrDenied, job.ErrInvalid} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t)
+			x.failure = errors.Join(refusal, job.ErrCheckUnavailable, errFollowsRead)
+			x.unavailable(t, 0, 0)
+			if x.reads != 1 || len(x.ids.asked) != 0 {
+				t.Fatal("the start did not stop at the evidence read")
+			}
+		})
+	}
+}
+
+func TestFollowsGrantOutageBeforeDenial(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	failure := errors.Join(identity.ErrDenied, job.ErrCheckUnavailable, errFollowsRead)
+	x.authz.fail = map[string]error{string(job.ActionUnitRunPlan) + " " + x.unit.String(): failure}
+	x.unavailable(t, 0, 0)
+	if x.reads != 0 || len(x.ids.asked) != 0 {
+		t.Fatal("read protected evidence after a failed grant check")
+	}
+}
+
+func TestOrdinaryStartGrantFailure(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int64
+	r := newRig(t, func(c *job.ServiceConfig, _ *rig) {
+		c.Authorizer = nthFailure{Authorizer: c.Authorizer, calls: &calls, n: 2}
+	})
+	j, created, err := r.svc.StartOnce(t.Context(), actorOf("user:alice"), r.plan(""))
+	if !errors.Is(err, errFollowsRead) || errors.Is(err, job.ErrCheckUnavailable) ||
+		errors.Is(err, job.ErrFollowsUnavailable) || created || !reflect.ValueOf(j).IsZero() {
+		t.Fatalf("ordinary start with a failed grant check = %v, created %v", err, created)
+	}
+	r.checkRefusalEffects(t, 0, 0)
 }
 
 func TestFollowsOutage(t *testing.T) {
@@ -34,6 +92,7 @@ func TestFollowsOutage(t *testing.T) {
 
 	for name, change := range map[string]func(*followsFixture){
 		"evidence": func(x *followsFixture) { x.failure = errFollowsRead },
+		"timeout":  func(x *followsFixture) { x.failure = context.DeadlineExceeded },
 		"subject":  func(x *followsFixture) { x.ids.err = errFollowsRead },
 		"grants": func(x *followsFixture) {
 			x.authz.fail = map[string]error{string(job.ActionUnitRunPlan) + " " + x.unit.String(): errFollowsRead}
@@ -45,6 +104,17 @@ func TestFollowsOutage(t *testing.T) {
 			x := newFollows(t)
 			change(x)
 			x.unavailable(t, 0, 0)
+		})
+		t.Run("write "+name, func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t)
+			plan := x.planner.spec
+			x.planner.spec = func(u identity.Object, r *job.StartRequest) job.Spec {
+				change(x)
+				return plan(u, r)
+			}
+			x.unavailable(t, 1, 0)
 		})
 		t.Run("retry "+name, func(t *testing.T) {
 			t.Parallel()
@@ -103,10 +173,16 @@ func TestFollowsOutageEachCheck(t *testing.T) {
 			c.Log = slog.New(slog.NewTextHandler(&logs, nil))
 		})
 
-		_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
-		if !errors.Is(err, job.ErrFollowsUnavailable) || err.Error() != job.ErrFollowsUnavailable.Error() || created {
-			t.Errorf("call %d of %d: start = %v, created %v", n, total.Load(), err, created)
+		j, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+		checkFollowsOutage(t, err)
+		if created || !reflect.ValueOf(j).IsZero() || calls.Load() != n {
+			t.Fatalf("call %d of %d did not stop the start", n, total.Load())
 		}
+		planned := 0
+		if n > 2 { // The name and the resolved unit precede the plan.
+			planned = 1
+		}
+		x.checkRefusalEffects(t, planned, 0)
 
 		if !strings.Contains(logs.String(), errFollowsRead.Error()) ||
 			!strings.Contains(logs.String(), "trigger="+x.row.Trigger.ID) {
@@ -128,10 +204,14 @@ func TestFollowsRefusalKinds(t *testing.T) {
 	x = newFollows(t, func(c *job.ServiceConfig, _ *rig) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
 	x.failure = context.Canceled
 
-	_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
-	if !errors.Is(err, context.Canceled) || !errors.Is(err, job.ErrFollowsUnavailable) || created || logs.Len() != 0 {
+	j, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, job.ErrFollowsUnavailable) ||
+		errors.Is(err, job.ErrCheckUnavailable) ||
+		err.Error() != job.ErrFollowsUnavailable.Error()+": context canceled" ||
+		created || !reflect.ValueOf(j).IsZero() || logs.Len() != 0 {
 		t.Fatalf("canceled start = %v, created %v, log %q", err, created, logs.String())
 	}
+	x.checkRefusalEffects(t, 0, 0)
 }
 
 func TestFollowsReadDenied(t *testing.T) {
@@ -261,6 +341,9 @@ func TestFollowsGates(t *testing.T) {
 				t.Fatalf("start under a gate = %v, created %v", err, created)
 			}
 
+			if errors.Is(err, job.ErrCheckUnavailable) != (x.gates.err != nil) {
+				t.Fatal("only a failed gate read should match ErrCheckUnavailable")
+			}
 			x.checkRefusalEffects(t, 1, 0)
 		})
 	}
