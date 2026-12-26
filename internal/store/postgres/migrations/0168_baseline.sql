@@ -2113,6 +2113,15 @@ CREATE TABLE updates (
     cli_version text DEFAULT ''::text NOT NULL
 );
 
+CREATE TABLE used_assertions (
+    provider_id text NOT NULL,
+    assertion_digest text NOT NULL,
+    until_ms bigint NOT NULL,
+    CONSTRAINT used_assertions_provider_id_check CHECK (((length(provider_id) >= 1) AND (length(provider_id) <= 256))),
+    CONSTRAINT used_assertions_assertion_digest_check CHECK ((assertion_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT used_assertions_until_ms_check CHECK ((until_ms > 0))
+);
+
 CREATE TABLE used_tickets (
     provider_id text NOT NULL,
     ticket_digest text NOT NULL,
@@ -2775,6 +2784,9 @@ ALTER TABLE ONLY update_journal_sequences
 ALTER TABLE ONLY updates
     ADD CONSTRAINT updates_pkey PRIMARY KEY (stack_id, id);
 
+ALTER TABLE ONLY used_assertions
+    ADD CONSTRAINT used_assertions_pkey PRIMARY KEY (provider_id, assertion_digest);
+
 ALTER TABLE ONLY used_tickets
     ADD CONSTRAINT used_tickets_pkey PRIMARY KEY (provider_id, ticket_digest);
 
@@ -3053,6 +3065,8 @@ CREATE INDEX unmanaged_scans_target ON unmanaged_scans USING btree (namespace_id
 CREATE INDEX updates_history ON updates USING btree (stack_id, version) WHERE ((status <> 'not started'::text) AND (NOT dry_run) AND (kind <> 'preview'::text));
 
 CREATE UNIQUE INDEX updates_one_running ON updates USING btree (stack_id) WHERE ((status = 'running'::text) AND (NOT dry_run) AND (kind <> 'preview'::text));
+
+CREATE INDEX used_assertions_until ON used_assertions USING btree (until_ms);
 
 CREATE INDEX used_tickets_until ON used_tickets USING btree (until_ms);
 

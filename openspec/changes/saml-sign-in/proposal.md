@@ -40,7 +40,7 @@ Evidence: the owner decision of 24 Nov 2026; the OSV records of `github.com/russ
 
 - **SAML adapter.** A NEW package `internal/samlauth` implements `session.RedirectMethod` for the mode `saml`. It uses `github.com/russellhaering/gosaml2` v0.12.0, `github.com/russellhaering/goxmldsig` v1.6.1 and `github.com/beevik/etree` v1.8.1. These add two indirect modules: `github.com/jonboulle/clockwork` v0.5.0 and `github.com/mattermost/xml-roundtrip-validator` v0.1.0. Nothing else goes into the root `go.mod`.
 - **Checks of the response, by structure.** After the library checks the signature, the adapter takes the exact canonical signed bytes, parses them again as a new, standalone document with the same limits, and reads each value only from it, into the NEW type `samlauth.signedAssertion` with unexported fields and a constructor. Nothing outside the adapter sees the original tree. The adapter also does each check of the response itself, as if the library failed: one `Assertion` or `EncryptedAssertion` in the whole document; exactly one signature `Reference`, whose `URI` is the `ID` of the signed element; RSA-SHA256 or stronger and ECDSA-SHA256 or stronger for signatures and SHA-256 or stronger for digests, SHA-1 refused for both; no DTD and no entity; depth at most 64; a token limit and a decompressed size limit on top of the 256 KiB body limit; `Destination`, `Recipient`, `Audience`, `Issuer`, `InResponseTo`, NotBefore and `NotOnOrAfter` with 120 seconds of skew.
-- **Replay.** A NEW table `used_assertions` in both dialects keeps each assertion ID until its `NotOnOrAfter`, with a ceiling of 1 hour. A second use is `session.ErrReplay`.
+- **Replay.** A NEW table `used_assertions` in both dialects keeps the digest of each assertion ID until 120 seconds after its `NotOnOrAfter`, the time until which the server accepts the assertion. A second use is `session.ErrReplay`.
 - **Subject.** A persistent `NameID` by default, or an attribute that the administrator names. A transient or email `NameID` is refused as a subject.
 - **Fresh authentication.** A fresh request sends ForceAuthn="true" and checks the AuthnInstant.
 - **Signing certificates.** The server pins the accepted certificates. A certificate that is new in fetched metadata is stored as pending, writes an audit entry and an alert, and does not take effect until a site administrator accepts it with a fresh authentication and a reason. An upload is the acceptance.
@@ -134,14 +134,14 @@ Each fact names its file, line and function on main. The change specifies only t
 
 ## ADR check
 
-Precedent search: `rg -n -i 'saml' docs/adr docs/rfc` and `docs/adr/INDEX.md`. The rule today is ADR 321 with ADR 332 and ADR 397; ADR 320 for the ports; ADR 297 for the cookies; ADR 285 for the library.
+Precedent search: `rg -n -i 'saml' docs/adr docs/rfc` and `docs/adr/INDEX.md`. The rule today is ADR 321 with ADR 332, ADR 397 and ADR 469; ADR 320 for the ports; ADR 297 for the cookies; ADR 285 for the library.
 
 | ADR | Quoted line | Changed-by chain | This change |
 |---|---|---|---|
 | 285 | "The owner also approved the modules [...] `github.com/russellhaering/gosaml2`, `github.com/russellhaering/goxmldsig` and `github.com/beevik/etree`." | Changed by 297, 301, 312, 320, 333, 372; none of them changes this line. | Uses the three modules, at the pinned versions. |
 | 321 d13 | "HTTP-Redirect for the request, HTTP-POST for the response." | Extended by 332. | Follows. |
 | 321 d14 | "It counts each `Assertion` and each `EncryptedAssertion` element anywhere in the document, at any depth. The count must be exactly 1." and "It reads each value only from the signed, canonical element that the library returns after the signature check." | Extended by 332. | Follows, and adds the re-parse of the signed bytes as the structure. |
-| 321 d15 | "An assertion with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour after the receipt, is refused." | Extended by 332. | Follows, with the table `used_assertions`. |
+| 321 d15 | "An assertion with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour after the receipt, is refused." | Extended by 332, changed by 469: the limit is 1 hour and the clock skew. | Follows ADR 469, with the table `used_assertions`. |
 | 321 d16 | "The body has at most 256 KiB before the decode. The XML parser refuses a DTD, an entity and a depth of more than 64." | none | Follows, and adds a token limit and a decompressed size limit. |
 | 321 d17 | "Encrypted assertions (PM) are optional, with a key of the installation that the secret package seals." | none | Follows: a setting of each provider, off by default. |
 | 321 d18 | "A persistent `NameID` by default, or an attribute that the administrator names." | none (ADR 397 changes d29 and d36, not d18) | Follows. |

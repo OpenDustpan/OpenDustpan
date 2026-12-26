@@ -2049,6 +2049,19 @@ CREATE TABLE name_lock_key (
     key BLOB    NOT NULL CHECK (length(key) = 32)
 ) STRICT;
 
+-- Records of the SAML assertions that a server used. An assertion gives one
+-- sign-in only, at every server of the installation and after a restart. The
+-- table keeps the SHA-256 of an assertion ID in lower-case hex, never the ID. A
+-- record ends at until_ms and refuses nothing at or after it.
+CREATE TABLE used_assertions (
+    provider_id      TEXT    NOT NULL CHECK (length(provider_id) BETWEEN 1 AND 256),
+    assertion_digest TEXT    NOT NULL CHECK (length(assertion_digest) = 64 AND assertion_digest NOT GLOB '*[^0-9a-f]*'),
+    until_ms         INTEGER NOT NULL CHECK (until_ms > 0),
+    PRIMARY KEY (provider_id, assertion_digest)
+) STRICT;
+
+CREATE INDEX used_assertions_until ON used_assertions (until_ms);
+
 -- Records of the CAS tickets that a server used. A ticket gives one sign-in
 -- only, at every server of the installation and after a restart. The table
 -- keeps the SHA-256 of a ticket in lower-case hex, never the ticket. A record

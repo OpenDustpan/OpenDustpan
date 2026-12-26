@@ -62,6 +62,9 @@ const (
 	TableAuditChainMark  = "audit_chain_mark"
 	TableNameLocks       = "name_locks"
 	TableNameLockKey     = "name_lock_key"
+	// TableUsedAssertions holds the records of the SAML assertions that a server
+	// used. It is a control table, so a restore keeps the live rows.
+	TableUsedAssertions = "used_assertions"
 	// TableUsedTickets holds the records of the CAS tickets that a server used.
 	// A restore keeps the live rows: a backup that brought back older rows
 	// would let a ticket that a server used after the backup work again.

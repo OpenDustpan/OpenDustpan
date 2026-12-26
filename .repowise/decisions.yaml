@@ -5027,6 +5027,18 @@ decisions:
   accepted_artifact: "docs/adr/0452-the-remote-apply-of-opentofu.md"
   evidence:
   - "docs/adr/0452-the-remote-apply-of-opentofu.md"
+- id: "adr-0469"
+  title: "ADR 469: The limit of 1 hour of a SAML assertion includes the clock skew of 2 minutes"
+  decision: "1. **The limit (PM).** The server refuses an assertion with no `NotOnOrAfter`, or with a `NotOnOrAfter` more than 1 hour and the clock skew of 2 minutes after the receipt.\n2. **The record (PM).** The record of a used assertion refuses a second use until the `NotOnOrAfter` and the clock skew. A record must outlive the last time at which the server accepts the assertion. If it ends earlier, a copy of the assertion signs in again in the time between.\n\nLater changes, from the status line of ADR 469: A decision of the lead (PM). ADR 321 marks the decision that this ADR changes \"(PM)\" too."
+  reason: "ADR 321 decision 15 refuses an assertion whose `NotOnOrAfter` is more than 1 hour after the receipt. Some identity providers can issue assertions of exactly 1 hour. When the clock of such a provider is ahead of the clock of the server by some seconds, the `NotOnOrAfter` is more than 1 hour after the receipt. The server then refuses each sign-in."
+  scope:
+  - "docs/adr/0469-the-limit-of-1-hour-of-a-saml-assertion-includes-the-clock-skew.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-22"
+  accepted_artifact: "docs/adr/0469-the-limit-of-1-hour-of-a-saml-assertion-includes-the-clock-skew.md"
+  evidence:
+  - "docs/adr/0469-the-limit-of-1-hour-of-a-saml-assertion-includes-the-clock-skew.md"
 - id: "adr-0470"
   title: "ADR 470: A data role on the installation protects its group"
   decision: "1. **A data role on the installation protects its group (owner, 2026-11-13).** A group is protected when its reach holds a data action on the installation. The same role on one namespace does not protect the group.\n2. **A role that only reads does not protect (lead, 2026-12-23).** This is a reading of decision 1. The reason of the owner is about write access. The data actions of `viewer` and `auditor` do not protect a group. This list is fixed in the code. Each other data action protects. `unit:read-secrets` protects, because it reads each secret value. The actions that read plans, logs and settings protect too.\n3. **A new data action protects by default (lead, 2026-12-23).** A test fails until somebody decides whether the new action is on the list of decision 2."

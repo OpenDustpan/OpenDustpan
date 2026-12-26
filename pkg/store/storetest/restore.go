@@ -129,6 +129,7 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{name: "a restore keeps the live durable operations", test: testRestoreKeepsDurableOperations},
 		{name: "a restore keeps the live runner control rows", test: testRestoreKeepsRunnerControlRows},
 		{name: "a restore keeps the live used ticket records", test: testRestoreKeepsUsedTickets},
+		{name: "a restore keeps the live used assertion records", test: testRestoreKeepsUsedAssertions},
 		{
 			name: "a restore drops the runner credentials of a runner that the backup predates",
 			test: testRestoreDropsRunnerCredentials,

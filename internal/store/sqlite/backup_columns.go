@@ -694,6 +694,10 @@ func sqliteNameLockControlTables() []sqliteBackupTable {
 			columns: []string{"id", "key"},
 		},
 		{
+			table:   backup.TableUsedAssertions,
+			columns: []string{"provider_id", "assertion_digest", "until_ms"},
+		},
+		{
 			table:   backup.TableUsedTickets,
 			columns: []string{"provider_id", "ticket_digest", "until_ms"},
 		},
