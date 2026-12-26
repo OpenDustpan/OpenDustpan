@@ -36,7 +36,7 @@ A reader that already streams the content when the redaction commits can finish:
 2. Check the stored grant of `housekeeping:history-shred` for the action `history:shred` on the namespace, and take the fence of the namespace. The object is the namespace, because the grant is there and because the unit can be purged while the target is pending.
 3. Read the guard. A backup or a restore that runs ends the try. It is a wait and not a failure.
 4. List the blobs of the item key and build `condemned`. A check that fails ends the try.
-5. `StartShred`: one transaction counts the try, stores the new key blobs and the time of the next try, and appends the audit entry `started`. It returns the stored `erased_count`, `failures` and `generation` of that transaction. The try uses these values and never the ones of step 1, because a requeue can come between the two. If it fails, delete nothing.
+5. `StartShred`: one transaction counts the try, stores the new key blobs and the time of the next try, and appends the audit entry `started`. It returns the stored `erased_count` and `generation` of that transaction. The try uses these values and never the ones of step 1, because a requeue can come between the two. If it fails, delete nothing.
 6. Erase the key blobs, and then the content, 8 blobs at a time. Each delete takes a lease with a new holder ID (`blobguard.HoldLease`) and releases it. When a key blob fails, go on with the content.
 7. When each erase answered nil, list the blobs of the item key again. A new one goes back to step 5. With no new one, `FinishShred`. Otherwise `NoteShredFailure` with the first reason in the order of the list below. Each one stores its audit entry in the same transaction.
 
@@ -44,7 +44,9 @@ A try that ends in step 2 or 4 has one entry with its result and no `started`. I
 
 A stop between any two steps leaves the target pending with a next time. The next try starts at step 1. A blob that is already gone counts as erased.
 
-The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. `StartShred` stores the pause that a failure would give, and does not change `failures`. The store adds 1 to it in the transaction of `NoteShredFailure`, with these exceptions:
+The type `history.ShredTarget` holds the rules of this section in four methods: start, fail, finish and requeue. Each store reads the row, calls the method and stores the result, in one transaction. So no store and no caller has a rule of its own.
+
+The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. The start of a try stores the pause that a failure would give, and does not change `failures`. A failure adds 1 to it, with these exceptions:
 
 - `backup-running` and `restore-running` give 5 minutes and do not change `failures`. So a target never waits long behind a backup that runs each night.
 - `time-limit` gives 5 minutes and sets `failures` to 0 when `erased_count` rose in the try. Otherwise it is a failure.
@@ -153,15 +155,12 @@ var (
 // package history
 type ShredReason string // the closed list above; "" for none
 
-type FailureCount string // "add", "keep" or "clear"
-
 type ShredFailure struct {
 	At         time.Time
-	NextTry    time.Time
+	NextTry    time.Time // the end of the window for upload-window, else zero
 	ID         RedactionID
 	Target     string
 	Reason     ShredReason
-	Count      FailureCount // add 1, keep or clear the failures in a row
 	Erased     int   // content keys that are gone with no gap; never lowers the stored value
 	Generation int64 // of the StartShred of this try; 0 when Started is false
 	Started    bool  // false: this call counts the try, but not for a wait
@@ -178,11 +177,17 @@ type LiveShred struct {
 }
 
 // ShredTry holds the values of the transaction of StartShred.
+type ShredStart struct {
+	At       time.Time
+	ID       RedactionID
+	Target   string
+	KeyBlobs []blob.Key // added to the record
+}
+
 type ShredTry struct {
 	Number     int64
 	Generation int64
 	Erased     int // the try starts at this content key
-	Failures   int
 }
 
 // ShredFacts is what the checks of the delete read, in one transaction.
@@ -201,7 +206,7 @@ type RedactionKeyPage struct {
 }
 
 // RedactionLog
-StartShred(ctx context.Context, id RedactionID, target string, keyBlobs []blob.Key, next time.Time, e audit.Entry, fence namespace.Fence) (ShredTry, error)
+StartShred(ctx context.Context, s ShredStart, e audit.Entry, fence namespace.Fence) (ShredTry, error)
 FinishShred(ctx context.Context, id RedactionID, target string, generation int64, at time.Time, e audit.Entry, fence namespace.Fence) error
 NoteShredFailure(ctx context.Context, f ShredFailure, e audit.Entry, fence namespace.Fence) error
 DueShreds(ctx context.Context, now time.Time, limit int) ([]DueShred, error)
@@ -211,7 +216,7 @@ LiveShreds(ctx context.Context, items []ItemRef) (map[ItemRef]LiveShred, error)
 RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob.Key, limit int) (RedactionKeyPage, error)
 ```
 
-- `StartShred` returns the number of the try and the stored values of its transaction, and `ErrShredDone` for a target that is done. It adds each key of `keyBlobs` to the record.
+- `StartShred` returns the number of the try and the stored values of its transaction, and `ErrShredDone` for a target that is done. It adds each key of `KeyBlobs` to the record.
 - `FinishShred` and `NoteShredFailure` return `ErrShredRequeued` for another generation.
 - `NoteShredFailure` with `Started` false and a wait writes the entry only when the reason changes. For any other call it always writes it.
 - `ReadRedaction` is `GetRedaction` without the keys. The routes use it.
@@ -220,7 +225,7 @@ RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob
 - `NoteShredFailure` returns `ErrInvalidRedaction` for a reason that is not in the list.
 - `DueShreds` replaces `ListPendingShreds`. It returns the oldest next try first, then by ID, and no key.
 - `LiveShreds` returns the target `@live` of each item that has a redaction, and no key. It takes at most 1,000 items, all of one namespace, and returns `ErrInvalidRedaction` for more.
-- `RedactionKeys` returns a page of the content keys after the key `after`. The redaction stores their count and hash, so no read loads them all. It returns `ErrRedactionNotFound`, also for the ID of another namespace.
+- `RedactionKeys` returns a page of the content keys after the key `after`. The redaction stores their count and hash, so a list and the record need no key. It returns `ErrRedactionNotFound`, also for the ID of another namespace.
 - `RequeueShreds` also raises the generation and clears the next time, the reason, `failures` and `erased_count`.
 - `Redaction` gets the field `KeyBlobs []blob.Key`. `ShredTarget` gets `NextTryAt`, and its `LastError` becomes `Reason ShredReason`.
 - `Redactor.Redact` returns `ErrInvalidRedaction` for a request that has `Blobs` or `KeyBlobs`.
@@ -283,7 +288,11 @@ API:
 
 - `GET /api/dustpan/v1/namespaces/{namespace}/redactions/{redaction_id}/keys?cursor=&limit=`. The action is `namespace:read-audit` on the namespace. The limit is 1 to 1,000, and 1,000 by default. The answer has no ETag. It is `{"redactionID", "count", "sha256", "keys", "keyBlobs", "nextCursor"}`. `keyBlobs` is on the first page only. The status is 404 with the code `redaction.not-found` for an unknown ID and for the ID of another namespace, and 400 for a limit or a cursor that is not valid.
 
-Role: `housekeeping-history-shred` with the action `history:shred`, granted on each namespace at its creation.
+The reference page of the redactions gives the effective value of each time: 1 hour until a plan can be `done`, 30 minutes for the upload of a plan part, and the pauses from 5 minutes to 24 hours. They are constants and not settings.
+
+Role: `housekeeping-history-shred` with the action `history:shred`, granted on each namespace at its creation. The catalog of the code rules names this grant.
+
+How a namespace that exists already gets the grant: there is none today. No version is tagged, and ADR 370 decision 4 says "No installation exists, so the change edits the baseline and writes no migration". So each installation that has this change makes each namespace with the grant. If a tag comes before this change, the change needs a migration that writes the grant for each namespace, with the server as its creator and an audit entry. A namespace whose grant is missing shows the reason `not-allowed`, and the guide names the command that adds it.
 
 ## Scenarios and tests
 
