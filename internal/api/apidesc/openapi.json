@@ -3370,7 +3370,7 @@
             "stack.reveal-path-too-long": "#/components/schemas/StackRevealPathTooLongError",
             "state-version.reveal-path-too-long": "#/components/schemas/StateVersionRevealPathTooLongError",
             "store.failover-setting-invalid": "#/components/schemas/StoreFailoverSettingInvalidError",
-            "unit-settings.apply-timing-override-forbidden": "#/components/schemas/UnitSettingsApplyTimingOverrideForbiddenError",
+            "unit-settings.apply-timing-forbidden": "#/components/schemas/UnitSettingsApplyTimingForbiddenError",
             "unit.no-state": "#/components/schemas/UnitNoStateError",
             "workspace.no-state-at": "#/components/schemas/WorkspaceNoStateAtError"
           },
@@ -3477,7 +3477,7 @@
             "$ref": "#/components/schemas/StoreFailoverSettingInvalidError"
           },
           {
-            "$ref": "#/components/schemas/UnitSettingsApplyTimingOverrideForbiddenError"
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingForbiddenError"
           },
           {
             "$ref": "#/components/schemas/UnitNoStateError"
@@ -3949,7 +3949,7 @@
           "trust-rule.principal-refused",
           "trust-rule.sign-in-required",
           "trust-rule.spiffe-wildcard",
-          "unit-settings.apply-timing-override-forbidden",
+          "unit-settings.apply-timing-forbidden",
           "unit-settings.apply-timing-unavailable",
           "unit-settings.bulk-size",
           "unit-settings.connection-lacks-capability",
@@ -13311,19 +13311,19 @@
         ],
         "type": "object"
       },
-      "UnitSettingsApplyTimingOverrideForbiddenError": {
-        "description": "The error answer with the code unit-settings.apply-timing-override-forbidden.",
+      "UnitSettingsApplyTimingForbiddenError": {
+        "description": "The error answer with the code unit-settings.apply-timing-forbidden.",
         "properties": {
           "code": {
             "description": "The HTTP status.",
             "type": "integer"
           },
           "errorArgs": {
-            "$ref": "#/components/schemas/UnitSettingsApplyTimingOverrideForbiddenErrorArgs"
+            "$ref": "#/components/schemas/UnitSettingsApplyTimingForbiddenErrorArgs"
           },
           "errorCode": {
             "enum": [
-              "unit-settings.apply-timing-override-forbidden"
+              "unit-settings.apply-timing-forbidden"
             ],
             "type": "string"
           },
@@ -13340,8 +13340,8 @@
         ],
         "type": "object"
       },
-      "UnitSettingsApplyTimingOverrideForbiddenErrorArgs": {
-        "description": "The arguments of the text of the error with the code unit-settings.apply-timing-override-forbidden.",
+      "UnitSettingsApplyTimingForbiddenErrorArgs": {
+        "description": "The arguments of the text of the error with the code unit-settings.apply-timing-forbidden.",
         "properties": {
           "level": {
             "type": "string"

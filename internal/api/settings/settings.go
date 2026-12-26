@@ -268,7 +268,7 @@ func classifyBody(err error) (problem.Problem, bool) {
 	}
 
 	if override, ok := errors.AsType[*unitsettings.OverrideError](err); ok {
-		return problem.New(http.StatusConflict, errcode.UnitSettingsApplyTimingOverrideForbidden, override.Error(),
+		return problem.New(http.StatusConflict, errcode.UnitSettingsApplyTimingForbidden, override.Error(),
 			errcode.Identifier("level", string(override.Level))), true
 	}
 

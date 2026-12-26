@@ -177,7 +177,7 @@ func TestWriteNeedsTheVersionThatTheCallerRead(t *testing.T) {
 func TestIfMatchMustBeOneStoredVersion(t *testing.T) {
 	t.Parallel()
 
-	const defaultsBody = `{"pool":"` + poolJobs + `"}`
+	defaultsBody := poolDefaults(poolJobs)
 
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -449,6 +449,45 @@ func TestSuggestionsNeverSetAField(t *testing.T) {
 	wantStatus(t, failing.call(t, http.MethodGet, suggestionsPath, "", nil), http.StatusInternalServerError, "")
 }
 
+// poolDefaults is a body of the unit defaults with a pool and no apply timing.
+func poolDefaults(pool string) string {
+	return `{"pool":"` + pool + `","applyTiming":{"value":""}}`
+}
+
+// TestUnitDefaultsNeedEachDefault sends bodies that would clear a default without notice.
+func TestUnitDefaultsNeedEachDefault(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, fullAccess()...)
+
+	set := `{"pool":"` + poolJobs + `","applyTiming":{"value":"post-merge","allowOverride":false}}`
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, set, ifMatch(`"0"`)), http.StatusOK, "")
+
+	for _, body := range []string{
+		`{}`,
+		`{"pool":""}`,
+		`{"applyTiming":{"value":""}}`,
+		`{"pool":"","applyTiming":{}}`,
+		`{"pool":"","applyTiming":null}`,
+		`{"pool":"","applyTiming":{"value":null}}`,
+		`{"pool":"","applyTiming":{"allowOverride":true}}`,
+		`{"pool":null,"applyTiming":{"value":""}}`,
+	} {
+		rec := r.call(t, http.MethodPut, defaultsPath, body, ifMatch(`"1"`))
+		wantStatus(t, rec, http.StatusBadRequest, errcode.UnitSettingsInvalid)
+
+		if !strings.Contains(rec.Body.String(), "send pool and applyTiming.value") {
+			t.Fatalf("refusal of %s = %s, want the names of the fields", body, rec.Body.String())
+		}
+	}
+
+	kept := r.call(t, http.MethodGet, defaultsPath, "", nil).Body.String()
+	if !strings.Contains(kept, `"applyTiming":{"value":"post-merge","allowOverride":false}`) ||
+		!strings.Contains(kept, poolJobs) {
+		t.Fatalf("defaults after the refusals = %s, want no change", kept)
+	}
+}
+
 func TestUnitDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -463,16 +502,16 @@ func TestUnitDefaults(t *testing.T) {
 
 	wantStatus(
 		t,
-		r.call(t, http.MethodPut, defaultsPath, `{"pool":"`+poolJobs+`"}`, nil),
+		r.call(t, http.MethodPut, defaultsPath, poolDefaults(poolJobs), nil),
 		http.StatusPreconditionRequired,
 		"",
 	)
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"pool":"rp-nope"}`, ifMatch(`"0"`)),
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, poolDefaults("rp-nope"), ifMatch(`"0"`)),
 		http.StatusUnprocessableEntity, errcode.UnitSettingsPoolUnknown)
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"pool":"`+poolJobs+`"}`, ifMatch(`"0"`)), http.StatusOK, "")
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, poolDefaults(poolJobs), ifMatch(`"0"`)), http.StatusOK, "")
 	wantStatus(
 		t,
-		r.call(t, http.MethodPut, defaultsPath, `{"pool":""}`, ifMatch(`"0"`)),
+		r.call(t, http.MethodPut, defaultsPath, poolDefaults(""), ifMatch(`"0"`)),
 		http.StatusPreconditionFailed,
 		"",
 	)
@@ -490,8 +529,8 @@ func TestApplyTiming(t *testing.T) {
 	t.Parallel()
 
 	const (
-		open      = `{"applyTiming":{"value":"post-merge"}}`
-		forbidden = `{"applyTiming":{"value":"post-merge","allowOverride":false}}`
+		open      = `{"pool":"","applyTiming":{"value":"post-merge"}}`
+		forbidden = `{"pool":"","applyTiming":{"value":"post-merge","allowOverride":false}}`
 		early     = `{"applyTiming":"pre-merge"}`
 	)
 
@@ -510,7 +549,8 @@ func TestApplyTiming(t *testing.T) {
 	timing("post-merge", "built-in-default")
 
 	for _, bad := range []string{
-		`{"applyTiming":{"value":"later"}}`, `{"applyTiming":{"allowOverride":false}}`,
+		`{"pool":"","applyTiming":{"value":"later"}}`,
+		`{"pool":"","applyTiming":{"value":"","allowOverride":false}}`,
 	} {
 		wantStatus(t, r.call(t, http.MethodPut, defaultsPath, bad, ifMatch(`"0"`)), http.StatusBadRequest,
 			errcode.UnitSettingsInvalid)
@@ -534,11 +574,25 @@ func TestApplyTiming(t *testing.T) {
 	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, forbidden, ifMatch(`"1"`)), http.StatusOK, "")
 	timing("post-merge", "namespace-default")
 
-	// The record keeps its value. A new value that differs is refused.
-	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{}`, ifMatch(`"1"`)), http.StatusOK, "")
+	// The record keeps its value, the answer shows it, and a write of another field can
+	// keep it. After the record has no value, a new value that differs is refused.
+	stored := func() {
+		t.Helper()
 
-	refused := r.call(t, http.MethodPut, settingsPath, early, ifMatch(`"2"`))
-	wantStatus(t, refused, http.StatusConflict, errcode.UnitSettingsApplyTimingOverrideForbidden)
+		body := r.call(t, http.MethodGet, settingsPath, "", nil).Body.String()
+		if !strings.Contains(body, `"applyTiming":"pre-merge"`) {
+			t.Fatalf("settings = %s, want the stored apply timing of the unit", body)
+		}
+	}
+
+	stored()
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath,
+		`{"applyTiming":"pre-merge","reviewRequests":{"enabled":true}}`, ifMatch(`"1"`)), http.StatusOK, "")
+	stored()
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{}`, ifMatch(`"2"`)), http.StatusOK, "")
+
+	refused := r.call(t, http.MethodPut, settingsPath, early, ifMatch(`"3"`))
+	wantStatus(t, refused, http.StatusConflict, errcode.UnitSettingsApplyTimingForbidden)
 
 	if !strings.Contains(refused.Body.String(), "namespace-default") {
 		t.Fatalf("refusal = %s, want the level that forbids", refused.Body.String())
@@ -554,8 +608,9 @@ func TestApplyTimingThatHasNoEffectIsRefused(t *testing.T) {
 
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"pre-merge"}`, ifMatch(`"0"`)),
 		http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable)
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"applyTiming":{"value":"pre-merge"}}`, ifMatch(`"0"`)),
-		http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable)
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath,
+		`{"pool":"","applyTiming":{"value":"pre-merge"}}`, ifMatch(`"0"`)), http.StatusUnprocessableEntity,
+		errcode.UnitSettingsApplyTimingUnavailable)
 
 	read := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil))
 	if got := read.Effective["applyTiming"]; got.Value != "post-merge" || got.Origin != "built-in-default" {
@@ -563,8 +618,8 @@ func TestApplyTimingThatHasNoEffectIsRefused(t *testing.T) {
 	}
 
 	// The write of the default value passes at version 0, so no refused write was stored.
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"applyTiming":{"value":"post-merge"}}`, ifMatch(`"0"`)),
-		http.StatusOK, "")
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath,
+		`{"pool":"","applyTiming":{"value":"post-merge"}}`, ifMatch(`"0"`)), http.StatusOK, "")
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"post-merge"}`, ifMatch(`"0"`)),
 		http.StatusOK, "")
 }

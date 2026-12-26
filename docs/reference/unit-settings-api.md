@@ -158,8 +158,12 @@ the merge, from the branch of the review request.
 **The apply timing starts nothing yet.** The server cannot apply from a review
 request, before the merge or after it. The API accepts `post-merge` only. A write of
 `pre-merge` fails with 422 and the code `unit-settings.apply-timing-unavailable`, for
-a unit and for the namespace, and changes nothing. So no stored value starts to apply
-unmerged code after an update of the server.
+a unit and for the namespace, and changes nothing. So a person cannot store a value
+that has no effect now and that a later version of the server then uses.
+
+A restored backup can hold `pre-merge`. The API then shows it as the effective value,
+and the server still starts nothing. The next write of these settings must send
+`post-merge` or an empty value.
 
 The namespace has a default and can forbid overrides of it:
 
@@ -174,7 +178,7 @@ The rules below need a second value, so they apply when a later version of the s
 accepts `pre-merge`.
 
 When the namespace forbids overrides, a write of another value fails with 409 and
-the code `unit-settings.apply-timing-override-forbidden`. The message and the
+the code `unit-settings.apply-timing-forbidden`. The message and the
 argument `level` name the level that forbids it.
 
 A namespace can start to forbid overrides after a unit has another value. The value
@@ -272,12 +276,13 @@ It has the same `If-Match` rules as the settings. An example of its body:
 | `applyTiming.value` | `post-merge`, or an empty text for none. The server refuses `pre-merge` for now. |
 | `applyTiming.allowOverride` | `false` to forbid another apply timing in a unit. It is `true` when the body does not have it. |
 
-A body that does not have a field sets it to its empty value. So a body with the
-pool only clears the apply timing and allows overrides again. Read the defaults
-first, and send each value that must stay.
+The body must have `pool` and `applyTiming.value`. A body without one of them fails
+with 400 and the code `unit-settings.invalid`, and changes nothing. Read the defaults
+first, and send each value that must stay, also `allowOverride`.
 
-A `false` for `allowOverride` with no `value` fails with 400. The change applies to
-the jobs that start later, and it changes no record of a unit. The audit entry has
+A `false` for `allowOverride` with an empty `value` fails with 400. A change of the pool
+applies to the jobs that start later. No change of the defaults changes a record of a
+unit. The audit entry has
 the action `unit-defaults-changed`, with the old and the new value of each default
 that changed.
 
@@ -324,7 +329,7 @@ of this API:
 | --- | --- | --- |
 | `unit-settings.not-found` | 404 | The namespace or the unit does not exist, the caller cannot read it, or a reset found no record. |
 | `unit-settings.invalid` | 400 | A field of the settings is not valid. |
-| `unit-settings.apply-timing-override-forbidden` | 409 | The namespace forbids an apply timing that differs from its own. |
+| `unit-settings.apply-timing-forbidden` | 409 | The namespace forbids an apply timing that differs from its own. |
 | `unit-settings.apply-timing-unavailable` | 422 | The server cannot apply before the merge yet, so it refuses `pre-merge`. |
 | `unit-settings.bulk-size` | 400 | A bulk call names no unit, or more than 100. |
 | `unit-settings.connection-unknown` | 422 | The namespace has no connection with this ID. |

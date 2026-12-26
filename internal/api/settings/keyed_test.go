@@ -213,7 +213,7 @@ func TestKeyedDeleteAndDefaultsRunOnce(t *testing.T) {
 	}
 
 	defaults := keyedHeader("defaults-1", `"0"`)
-	body := `{"pool":"` + poolJobs + `"}`
+	body := poolDefaults(poolJobs)
 	first := r.call(t, http.MethodPut, defaultsPath, body, defaults)
 	wantStatus(t, first, http.StatusOK, "")
 

@@ -128,10 +128,33 @@ type defaultTimingBody struct {
 	AllowOverride bool   `json:"allowOverride"`
 }
 
-// defaultsBody is the unit defaults of a namespace in a request.
+// missingField is the value of a required field that the body does not have. The decoder
+// changes only the fields that it finds. No pool and no apply timing has this value.
+const missingField = "\x00missing"
+
+// defaultsBody is the unit defaults of a namespace in a request. A write replaces each
+// default, so a body without one of them is refused: else it would clear that default
+// without notice.
 type defaultsBody struct {
 	Pool        string        `json:"pool"`
 	ApplyTiming timingRequest `json:"applyTiming"`
+}
+
+// newDefaultsBody returns a body to decode into, with no required field found yet.
+func newDefaultsBody() defaultsBody {
+	return defaultsBody{
+		Pool: missingField, ApplyTiming: timingRequest{Value: missingField, AllowOverride: nil},
+	}
+}
+
+// check returns an error that wraps unitsettings.ErrInvalid when a required field is
+// missing or null.
+func (b *defaultsBody) check() error {
+	if b.Pool == missingField || b.ApplyTiming.Value == missingField {
+		return fmt.Errorf("%w: send pool and applyTiming.value, an empty text for none", unitsettings.ErrInvalid)
+	}
+
+	return nil
 }
 
 // toDefaults builds the unit defaults of ns from the body. It checks no rule of the

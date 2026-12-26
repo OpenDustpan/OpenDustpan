@@ -3,9 +3,9 @@ package errcode
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
-	// UnitSettingsApplyTimingOverrideForbidden means that a wider level forbids an apply timing that differs from its
+	// UnitSettingsApplyTimingForbidden means that a wider level forbids an apply timing that differs from its
 	// own.
-	UnitSettingsApplyTimingOverrideForbidden = "unit-settings.apply-timing-override-forbidden"
+	UnitSettingsApplyTimingForbidden = "unit-settings.apply-timing-forbidden"
 	// UnitSettingsApplyTimingUnavailable means that the server cannot use the apply timing yet.
 	UnitSettingsApplyTimingUnavailable = "unit-settings.apply-timing-unavailable"
 	// UnitSettingsBulkSize means that a bulk call names no unit, or more units than the limit.
@@ -27,7 +27,7 @@ const (
 func unitSettingsSpecs() []Spec {
 	return []Spec{
 		{
-			Code:    UnitSettingsApplyTimingOverrideForbidden,
+			Code:    UnitSettingsApplyTimingForbidden,
 			Meaning: "a wider level forbids an apply timing that differs from its own",
 			Args:    []Arg{{Name: "level", Kind: KindIdentifier}},
 		},

@@ -160,3 +160,19 @@ func TestDefaultsEntryNamesTheTiming(t *testing.T) {
 		}
 	}
 }
+
+// TestChangeEntryNamesTheTiming checks the audit entry of a new timing of a unit.
+func TestChangeEntryNamesTheTiming(t *testing.T) {
+	t.Parallel()
+
+	old, next := validSettings(t), validSettings(t)
+	old.ApplyTiming, next.ApplyTiming = unitsettings.ApplyPostMerge, unitsettings.ApplyPreMerge
+
+	var base audit.Entry
+
+	got := unitsettings.ChangeEntry(base, &old, &next).Changes
+	if len(got) != 1 || got[0].Key != "applyTiming" || got[0].Old == nil || *got[0].Old != "post-merge" ||
+		got[0].New != "pre-merge" {
+		t.Fatalf("changes = %+v, want the apply timing with its old and new value", got)
+	}
+}

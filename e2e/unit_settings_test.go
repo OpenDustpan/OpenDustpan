@@ -384,7 +384,7 @@ func (fx *unitSettingsFixture) setsNamespaceDefaults(ctx context.Context, t *tes
 			unitDefaultsPath,
 			http.StatusOK,
 			inDoc(fx.pool, `"version":1`),
-		).sending(http.MethodPut, `{"pool":"`+fx.pool+`"}`, `"0"`),
+		).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":""}}`, `"0"`),
 	)
 	fx.run(
 		ctx,
@@ -395,7 +395,7 @@ func (fx *unitSettingsFixture) setsNamespaceDefaults(ctx context.Context, t *tes
 			unitDefaultsPath,
 			http.StatusForbidden,
 			nil,
-		).sending(http.MethodPut, `{"pool":""}`, `"1"`),
+		).sending(http.MethodPut, `{"pool":"","applyTiming":{"value":""}}`, `"1"`),
 	)
 	fx.run(ctx, t, fx.admin, readStep("show the default pool as the origin of the pool of a unit",
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"pool": "namespace-default"})))
@@ -419,9 +419,12 @@ func (fx *unitSettingsFixture) forbidsAnApplyTiming(ctx context.Context, t *test
 	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"pre-merge"}}`, `"2"`))
 	fx.run(ctx, t, fx.admin, readStep("show the namespace as the origin of the apply timing",
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"applyTiming": "namespace-default"})))
+	fx.run(ctx, t, fx.admin, readStep("refuse defaults with no apply timing", unitDefaultsPath,
+		http.StatusBadRequest, inDoc("unit-settings.invalid"),
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`"}`, `"2"`))
 	fx.run(ctx, t, fx.admin, readStep("allow another apply timing again", unitDefaultsPath, http.StatusOK,
 		inDoc(`"applyTiming":{"value":"","allowOverride":true}`, `"version":3`),
-	).sending(http.MethodPut, `{"pool":"`+fx.pool+`"}`, `"2"`))
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":""}}`, `"2"`))
 }
 
 // bulkResultOf is one result of a bulk answer.

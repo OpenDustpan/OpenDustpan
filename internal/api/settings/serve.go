@@ -367,8 +367,14 @@ func (h *Handler) storeDefaults(
 ) {
 	ctx := r.Context()
 
-	var body defaultsBody
+	body := newDefaultsBody()
 	if err := decodeBody(w, r, &body); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err := body.check(); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
