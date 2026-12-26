@@ -22,6 +22,7 @@ const (
 	colAttempt           = "attempt"
 	backupColProbeID     = "probe_id"
 	backupColName        = "name"
+	backupColPurpose     = "purpose"
 	backupColDescription = "description"
 	backupColIssuer      = "issuer"
 	backupColNameKey     = "name_key"
@@ -69,6 +70,9 @@ const (
 	backupColJobID       = "job_id"
 	backupColPoolID      = "pool_id"
 	backupColEnabled     = "enabled"
+
+	backupColPublishedAtMs = "published_at_ms"
+	backupColVersionID     = "version_id"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -419,6 +423,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				backupColCreatedAtMs,
 				backupColUpdatedAtMs,
 				"allow_forced_writes",
@@ -738,28 +743,59 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteJobSweepTables lists the table of the place of the walk of the job
-// artifact sweep: a backup leaves it out, and a restore empties it.
-func sqliteJobSweepTables() []sqliteBackupTable {
+// sqliteSweepTables lists the table of the place of the walk of the job
+// artifact sweep and the table of the holds on the content blobs of the
+// registry: a backup leaves them out, and a restore empties them.
+func sqliteSweepTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   backup.TableJobArtifactSweepCursor,
 			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
 		},
+		{
+			table:   backup.TableRegistryBlobHolds,
+			columns: []string{backupColNamespaceID, "sha256", backupColHolder, backupColPurpose, backupColExpiresAtMs},
+		},
 	}
 }
 
 // sqliteEmptiedTables lists the column list of every table of
-// backup.EmptiedTables. CheckCoverage compares each list with the live schema.
+// backup.EmptiedTables and backup.DerivedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
-		sqliteJobSweepTables(),
+		sqliteSweepTables(),
 		sqliteSessionKeyTables(),
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
+		[]sqliteBackupTable{{
+			table: backup.TableFollowsDeliveries,
+			columns: []string{
+				backupColNamespaceID,
+				"trigger_id",
+				"source_unit_id",
+				backupColVersionID,
+				"target_unit_id",
+				"run_as_id",
+				"outcome",
+				backupColReason,
+				"limit_name",
+				"limit_value",
+				backupColJobID,
+				"started_by",
+				"newer_version_id",
+				backupColPublishedAtMs,
+				backupColEndedAtMs,
+				"attempt_count",
+				"next_attempt_ms",
+				"claim_id",
+				"outage_since_ms",
+				"notified_at_ms",
+			},
+		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 
@@ -966,7 +1002,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"authorization_url",
 				"token_url",
 				"userinfo_url",
-				"subject_claim",
 				"name_claim",
 				"username_claim",
 				"email_claim",
@@ -1167,6 +1202,10 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
 				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
 			},
+		},
+		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
 		},
 		{
 			table: "agent_secret_items",

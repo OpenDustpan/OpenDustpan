@@ -102,6 +102,10 @@ CREATE TABLE workspaces (
     lock_job_id              TEXT    NOT NULL DEFAULT '',
     locked_at_ms             INTEGER NOT NULL DEFAULT 0,
     current_state_version_id TEXT    NOT NULL DEFAULT '',
+    state_generation INTEGER NOT NULL DEFAULT 0 CHECK (
+        (current_state_version_id = '' AND state_generation = 0) OR
+        (current_state_version_id <> '' AND state_generation > 0)
+    ),
     created_at_ms            INTEGER NOT NULL,
     updated_at_ms            INTEGER NOT NULL, allow_forced_writes INTEGER NOT NULL DEFAULT 0, allow_unlocked_writes INTEGER NOT NULL DEFAULT 0, deleted_at_ms INTEGER, deleted_name TEXT, last_release_lock_id TEXT NOT NULL DEFAULT '', last_release_holder TEXT NOT NULL DEFAULT '', last_release_by TEXT NOT NULL DEFAULT '', last_release_kind TEXT NOT NULL DEFAULT ''
     CHECK (last_release_kind IN ('', 'normal', 'forced')), last_release_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -391,6 +395,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0)
+) STRICT;
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -646,7 +655,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -1328,6 +1337,19 @@ CREATE TABLE person_preferences (
     updated_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The holds on the content blobs of the registry. A publish holds the blobs that
+-- its release names, and a delete of the registry sweep holds the blob that it
+-- deletes. A live hold of one kind refuses the other. A backup leaves the table
+-- out and a restore empties it: a publish from before the restore then fails.
+CREATE TABLE registry_blob_holds (
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    sha256        TEXT    NOT NULL,
+    holder        TEXT    NOT NULL,
+    purpose       TEXT    NOT NULL CHECK (purpose IN ('publish', 'delete')),
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, sha256, holder)
+) STRICT;
+
 CREATE TABLE registry_releases (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     kind             TEXT    NOT NULL,
@@ -1510,6 +1532,9 @@ CREATE TABLE triggers (
     source_namespace   TEXT    NOT NULL,
     source_tool        TEXT    NOT NULL,
     source_unit_id     TEXT    NOT NULL,
+    -- The paths filter of a review-request-push trigger, one pattern on each line.
+    -- It is empty for a trigger with no filter of its own.
+    paths              TEXT    NOT NULL,
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,
@@ -1578,6 +1603,33 @@ CREATE TABLE trust_rules (
     spiffe_id_pattern TEXT    NOT NULL,
     bundle_id         TEXT,
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
+) STRICT;
+
+-- The source snapshots: the code of one commit for the jobs that run it. The
+-- pack is a blob, and the row names it. A backup leaves both tables out and a
+-- restore empties them, so the next job fetches its commit again.
+CREATE TABLE source_snapshots (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB 'src-?*'),
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
+    request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
+    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed', 'deleting')),
+    pack_blob     TEXT    NOT NULL,
+    pack_sha256   TEXT    NOT NULL,
+    pack_size     INTEGER NOT NULL,
+    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) <= 1024),
+    created_at_ms INTEGER NOT NULL,
+    ended_at_ms   INTEGER NOT NULL,
+    CHECK ((state = 'ready') = (pack_blob <> '' AND length(pack_sha256) = 64 AND pack_size > 0)),
+    CHECK (state = 'ready' OR (pack_blob = '' AND pack_sha256 = '' AND pack_size = 0)),
+    CHECK ((state = 'failed') = (reason <> ''))
+) STRICT;
+
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id  TEXT    NOT NULL REFERENCES source_snapshots (id),
+    job_id       TEXT    NOT NULL CHECK (job_id <> ''),
+    linked_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id, job_id)
 ) STRICT;
 
 CREATE TABLE self_service_blueprints (
@@ -2053,6 +2105,35 @@ CREATE TABLE first_administrator_codes (
     CHECK (expires_at_ms - created_at_ms = 600000)
 ) STRICT;
 
+-- A corrupt follower must not block publication. Check only fields the
+-- server supplies, never the IDs copied from the trigger.
+CREATE TABLE follows_deliveries (
+    namespace_id       TEXT NOT NULL,
+    trigger_id         TEXT NOT NULL,
+    source_unit_id     TEXT NOT NULL,
+    version_id         TEXT NOT NULL,
+    target_unit_id     TEXT NOT NULL,
+    run_as_id          TEXT NOT NULL,
+    outcome            TEXT NOT NULL,
+    reason             TEXT NOT NULL,
+    limit_name         TEXT NOT NULL,
+    limit_value        INTEGER NOT NULL,
+    job_id             TEXT NOT NULL,
+    started_by         TEXT NOT NULL,
+    newer_version_id   TEXT NOT NULL,
+    published_at_ms    INTEGER NOT NULL,
+    ended_at_ms        INTEGER NOT NULL,
+    attempt_count      INTEGER NOT NULL,
+    next_attempt_ms    INTEGER NOT NULL,
+    claim_id           TEXT NOT NULL,
+    outage_since_ms    INTEGER NOT NULL,
+    notified_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, trigger_id, version_id),
+    CHECK (outcome IN ('pending', 'started', 'refused', 'canceled', 'superseded', 'expired')),
+    CHECK ((outcome = 'started') = (job_id <> '')),
+    CHECK ((outcome = 'superseded') = (newer_version_id <> ''))
+) STRICT;
+
 -- Links from an account of a Git host to a principal, and the one-time requests
 -- that make them. A link and a request belong to the installation, not to a
 -- namespace: a person has one principal for every namespace. An account is
@@ -2165,6 +2246,11 @@ CREATE TABLE unmanaged_scans (
 ) STRICT;
 
 CREATE INDEX stack_tags_name_value ON stack_tags (name, value, stack_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key)
+    WHERE state IN ('fetching', 'ready');
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs (job_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks (id);
 
@@ -2338,6 +2424,13 @@ CREATE INDEX job_logs_job ON job_logs (job_id);
 CREATE UNIQUE INDEX drift_results_job ON drift_results (job_id);
 
 CREATE INDEX drift_results_namespace ON drift_results (namespace_id);
+
+CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_attempt_ms) WHERE outcome = 'pending';
+
+CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
+    WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
 -- The links of one principal, for the list of a person.
 CREATE INDEX forge_account_links_principal ON forge_account_links (principal_id);

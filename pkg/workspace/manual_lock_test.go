@@ -521,11 +521,11 @@ func TestUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	ctx := t.Context()
 	allow := namespace.Overrides{Unlocked: true, Forced: false}
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, allow); err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow, switchEntry()); err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 
@@ -598,11 +598,11 @@ func TestStreamedUnlockedWriteMeetsTheManualLock(t *testing.T) {
 	ctx := t.Context()
 	allow := namespace.Overrides{Unlocked: true, Forced: false}
 
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, allow); err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow, switchEntry()); err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 

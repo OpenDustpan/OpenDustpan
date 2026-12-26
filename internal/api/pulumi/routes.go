@@ -813,10 +813,7 @@ func callerContext(
 	ctx context.Context, r *http.Request, p identity.Principal, caller *sessionauth.Caller,
 ) context.Context {
 	if caller != nil {
-		ctx = sessionauth.WithSession(ctx)
-		ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-			At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-		})
+		ctx = sessionauth.WithSession(ctx, caller.SignIn())
 	}
 
 	ctx = holdername.WithCaller(ctx, p)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -95,5 +94,5 @@ func (h *Handler) freshCheck(ctx context.Context, _ string) error {
 		return nil
 	}
 
-	return reauthenticateError{path: sessionauth.SignInStartPrefix + url.PathEscape(in.Provider) + "?fresh=1"}
+	return reauthenticateError{path: in.FreshPath(ctx)}
 }

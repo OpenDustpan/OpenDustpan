@@ -25,6 +25,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
@@ -46,6 +47,9 @@ type Harness struct {
 	// SweepStarter starts the operation of a sweep, so a case seeds the work
 	// that a claim takes.
 	SweepStarter SweepStarter
+	// Records holds the replay records, for the cases of a drain and a retire
+	// that store the answer of their request.
+	Records idempotency.Store
 }
 
 // SweepStarter starts the durable operation of a sweep, as a sweep start
@@ -117,6 +121,9 @@ func Run(t *testing.T, newHarness Factory) {
 		run  func(t *testing.T, h Harness)
 	}{
 		{"create stores a pool and get returns it", testCreatePool},
+		{"a drain and a retire store the answer of their request", testCompletionStored},
+		{"a failed drain or retire stores no answer", testCompletionFailedWrite},
+		{"a drain or a retire with a lost record changes nothing", testCompletionLost},
 		{"a pool of one namespace with the fence of another is refused", testCreatePoolNamespaceMismatch},
 		{"a pool name is unique in its namespace", testPoolNameUnique},
 		{"a pool keeps its pod check, and an empty one is designed", testPoolPodCheck},

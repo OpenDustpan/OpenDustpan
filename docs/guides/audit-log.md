@@ -110,8 +110,16 @@ An entry holds these fields:
   `escaped-user-agent:` gets the same form. The server cuts a long escaped
   value at the 512 byte limit, so the cut text may not be a complete quoted
   string. The other `Where` field is
-  `channel` (`api` or `console`, as the client
-  declares it in the `Dustpan-Channel` header). Unknown values are `api`.
+  `channel`. An entry that records an action or a refusal of a console
+  session has the channel `console`, also when the client declares another
+  one. Three kinds of entries can have the channel `api` for such a request:
+  the use of a break-glass pass, an entry that the server writes for its
+  own follow-up work, and an entry that has only the count of
+  [repeated denials](#the-limit-on-repeated-denials). A request with an
+  access token can declare its channel in the `Dustpan-Channel` header (`api` or `console`). Unknown
+  values are `api`. The approval, the cancel and the log redaction of a job,
+  the connect of the built-in agent and a request for a blueprint do not read
+  this header: with an access token, their channel is `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
   its own: `startup` and `config-file` (see "Settings entries").
@@ -255,6 +263,26 @@ lock that it finds. Each release writes one `change` entry with the action
 
 Reads of the audit log itself are not logged yet.
 
+## Override switch entries
+
+Each change of the forced-write switch or the unlocked-write switch writes one
+entry of the kind `change`. The server writes it in the transaction that
+changes the switches, so a change without its entry does not happen.
+
+- `action` and `object`: `namespace:set-overrides` on the namespace for
+  `PUT /api/dustpan/v1/namespaces/{namespace}/override-switches`, and
+  `unit:set-overrides` on the workspace for
+  `PUT /api/v2/workspaces/{id}/override-switches`.
+- `subject` and `tokenID`: the principal that changed the switches and its
+  access token.
+- `changes`: `allowForcedWrites` and `allowUnlockedWrites`, each with its value
+  before the change in `old` and its value after the change in `new`. The entry
+  holds both switches, also when only one changes. An entry from a console
+  session also has `sessionId`.
+
+A request that changes no switch writes no entry. A stack has no override
+switches.
+
 ## Restore entries
 
 Each restore of an older state writes one entry of the kind `change` with the
@@ -335,10 +363,8 @@ another stack of the same namespace is a refusal too. The server checks this
 each time that it uses a key from a row, to read, to delete or to list.
 
 The channel of the entry is the channel of the request: `console` for a
-request from the console, and `api` for all other requests. Only the Pulumi
-routes set the `console` channel for these entries today. A refusal that a
-request on an OpenTofu route causes has the channel `api`, also when the
-request comes from the console.
+console session, and `api` for all other requests. A request on a Pulumi route
+that declares the channel `console` has the channel `console` too.
 
 A request for a Pulumi blob that meets such a refusal fails with a server
 error, and the entry is the record for the operator. The server stores the
@@ -395,7 +421,9 @@ All APIs of the server share one limit.
 For each principal, action, API, kind of object and namespace, the server writes the first denial in a window of 1 minute.
 It counts each other denial of that key in the window and writes nothing for it.
 The count goes out in the `reason` of the first entry of the next window (`N further refusals since the last entry`).
-When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one`).
+When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
+The `channel` of this last entry is always `api`. It does not say where the refusals came from, because one count can stand for refusals of a console session and of an access token.
+In the same way, `N further refusals since the last entry` can count refusals of another channel than the one of its entry.
 The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opentofu`).
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
 The API is part of the key too.
@@ -422,7 +450,7 @@ A server that ends in another way loses these counts, and a restart starts with 
 
 ### Refused access token entries
 
-The server refuses a value that has the form of an access token secret. It then writes one entry in the installation log (`@server`). The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
+The server refuses a value that has the form of an access token secret. It then writes an entry in the installation log (`@server`), within the limit below. The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
 
 - `action`: `token:authenticate`. No role holds this action: it names the refusal only.
 - `outcome`: `denied`. `kind`: `change`. `channel`: `api`.
@@ -437,11 +465,12 @@ An entry never holds the value, its digest or a part of it.
 
 | `reason` | Meaning |
 | --- | --- |
-| `unknown token` | No token of a live principal has the value. A token of a deleted principal gets this reason too, with no token ID. |
+| `unknown token` | No token has the value. |
 | `expired` | The expiry of the token passed. |
 | `revoked` | The token was revoked. |
 | `disabled` | The inactivity sweep disabled the token. |
 | `principal disabled` | The principal of the token is disabled. |
+| `principal deleted` | The principal of the token was deleted. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
@@ -449,11 +478,28 @@ An entry never holds the value, its digest or a part of it.
 | `unknown kind` | The token has a kind that this version does not know. |
 | `maker without path` | A service token whose maker lost access to its principal. |
 
-A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait writes its entry too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
+A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait counts here too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
 A refused job token writes no entry here: only the access tokens write this entry in this version.
+The server writes the entry after the answer, usually in a few milliseconds. So the time of the answer does not depend on the entry.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 
-To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.
+A client that sends many refused values must not fill the log. These entries have a limit of their own, with a window of 1 minute.
+
+- A refusal that names a token counts for the token, the reason and the client. Another client, another reason or another token has its own entry. A flood of unknown values does not hide it. In one window, the server tracks 64 keys for each token and 4,096 keys in total. After 64 keys of one token, one entry with the token ID and no client gives the count of the others. After 4,096 keys, one entry with the subject `token:unknown` does.
+- A value that no token has counts for the client. An IPv6 client is its `/64` network.
+- The first refusal of a window writes its entry. The server counts each other refusal of the window.
+- The next entry gives the count at the end of its `reason`: `N further refusals since the last entry`.
+- When the client stops, the next refused token of any client after the window writes an entry with the count: `N further refusals in the last window were not recorded one by one; client 192.0.2.9`. This entry has no `requestID`.
+- In an entry with a count, the `reason` starts with the value of the table and holds more text. Search for the start of the `reason`, not for the full text.
+- For unknown values, the server tracks 512 single clients. A new client after that joins an entry for its network (an IPv4 `/24` or an IPv6 `/48`), and the `reason` names the network. After 512 networks, one entry with the subject `token:unknown` gives the count of all the others.
+
+For example, a job sends an expired token 5,000 times in one minute from one address, and then stops. The log gets one entry with the reason `expired`. The next refused token after that minute adds an entry with the count of the others. Each request that got the rate-limit answer is not in the count.
+
+If the audit log is slow, at most 1,024 refusals of stored tokens and 1,024 refusals of unknown values wait. One entry gives the number of the others: `N refusals of unknown values were not recorded one by one: the audit log was too slow, or a write failed`.
+
+When the server stops with a signal, it writes the counts that it still holds, for at most 5 seconds. Then it logs the number of the refusals that have no entry. A server that ends in another way loses the counts and the refusals that wait. Each server process has its own counts.
+
+To find the refusals of one token, read the entries of `@server` and look for the `tokenID`. This needs the action `server:read-audit` on the installation. The newest entries come first, in pages: see [Read the entries](#read-the-entries).
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
@@ -482,7 +528,7 @@ The overflow slot has a window of 1 minute.
 Then the limit of 1 entry for each person for each hour does not hold.
 When the refusals of the person stop, the first denial of any principal after the hour writes an entry.
 The `object` of this entry is the key `signin/server`.
-The entry holds the count (`N further refusals in the last window were not recorded one by one`).
+The entry holds the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
 When the server stops with a signal, it writes the counts that it still holds.
 A dev installation, and a person whose subject does not start with `dev:`, write no such entry.
 
@@ -506,7 +552,7 @@ The action is `server:manage-settings`, and the kind is `change`.
   the next start.
 
 - A change through the [settings API](../reference/settings-api.md) writes one
-  entry with the channel `api`. The subject is the principal that made the
+  entry with the channel of the request. The subject is the principal that made the
   change. The action is `server:manage-settings` for the installation. For a
   namespace, the entry is in the log of the namespace and the action is
   `namespace:manage-settings`. One request writes one entry, with one change

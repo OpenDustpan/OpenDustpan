@@ -167,16 +167,18 @@ The worker that runs a restore renews the claim of the restore while it works. T
 
 A swap rolls back at most 3 times. Each try of the swap step counts one try on the restore row before it swaps. When a swap rolls back for the first time, the audit log gets the entry `restore <id> swap rolled back and did not change the live data; the swap tries again, at most 3 rollbacks`. At each later try, the worker log has a WARN entry `restore swap tries again after a rollback` with the count. After the third rollback, the restore ends `failed` before it swaps again. Its error is `restore swap rolled back 3 times; the live data did not change; see the restore guide`. The audit log gets the entry `restore <id> swap rolled back 3 times; the restore ends failed and the live data did not change`. The live data stays as it was before the restore. Before you start a new restore, find the cause in the worker log. For example, the database did not answer, or the swap held its lock for longer than the lease. Then run `opendustpan restore` again.
 
-Before the restore changes data, it takes a backup of the live data, the backup before restore. The worker that runs the restore also runs this backup, under a claim that the start of the backup takes. Another worker continues this backup only when that claim ends or expires. This backup checks each live blob against the size and MD5 in its own live row. When a live blob is absent, or its bytes have another size or MD5 than its row, the backup does not stop. It records the blob in the `damaged` list of its manifest. Each entry has the key, the state (`missing` or `damaged`) and the reason (`absent`, `size`, `checksum` or `sealed`). It also has the size and MD5 of the live row. The backup holds no copy of these blobs. Sealed OpenTofu state that does not open goes in the list too, with the reason `unopened`. Damaged bytes cause it, and so does a wrong key-encryption key. Every other read error stops the backup and the restore. When the backup finds missing or damaged blobs, the audit log holds one entry with the counts and the first keys.
+Before the restore changes data, it takes a backup of the live data, the backup before restore. The worker that runs the restore also runs this backup, under a claim that the start of the backup takes. Another worker continues this backup only when that claim ends or expires. This backup checks each live blob against the size and MD5 in its own live row. When a live blob is absent, or its bytes have another size or MD5 than its row, the backup does not stop. It records the blob in the `damaged` list of its manifest. Each entry has the key, the state (`missing` or `damaged`) and the reason (`absent`, `size`, `checksum` or `sealed`). It also has the size and MD5 of the live row. The backup holds no copy of these blobs. This rule covers every file of the blob store that the data names. These files are state, checkpoints, update journals, item keys, plans, job logs and the files of registry releases. The backup also compares a registry file with the SHA-256 in its key. A file that does not match goes in the list with the reason `checksum`. A backup that you start with `opendustpan backup` still stops at each of these files. Sealed OpenTofu state that does not open goes in the list too, with the reason `unopened`. Damaged bytes cause it, and so does a wrong key-encryption key. Every other read error stops the backup and the restore. When the backup finds missing or damaged blobs, the audit log holds one entry with the counts and the first keys.
 
 Blobs are write-once. A restore adds keys and never writes over a live blob. So the restore stops before it changes any live data in these cases:
 
-- The backup before restore found a live blob whose bytes do not match its record or do not open. The text names the count and the first keys. It says that the restore changed no live data. Check also that the server runs with the key-encryption key that wrote the data. Put the good bytes back at these keys from a copy of the blob store. A snapshot of the volume or of the bucket is such a copy. Then run `opendustpan restore` again.
+- The backup before restore found a live blob whose bytes do not match its record or do not open. The text names the count and the first keys. It says that the restore changed no live data. Fix the files as [this section](#fix-live-files-with-wrong-bytes) says, then run `opendustpan restore` again.
 - The backup before restore found more live blobs missing than the bound allows. The bound is more than 10 blobs. It is also more than 20 percent of the blobs that the live data names, when more than 1 blob is missing. So one missing blob never stops a restore. A store with every blob missing stops it when the live data names more than 1 blob. When the live data names 1 blob and it is missing, the restore goes on and writes it. Many missing blobs point to a blob store setting that names another directory, bucket or prefix, not to lost blobs. The text names the count and the bound. Check the blob store setting of the server with `opendustpan store check --target blobs`, then run `opendustpan restore` again.
 
 `opendustpan restore` prints this text and the next step. It does not tell you to run the same restore again before you put the good bytes back or change the blob store setting.
 
 When the command cannot read a restore that started, for example while the database of the server is not available, it names the restore ID. The server resumes the restore on its own, so you do not run it again. Read its state with `GET /api/dustpan/v1/restores/{id}`.
+
+Each of these texts starts with the lost state, when there is any: missing state first, then state with wrong bytes. It names the first 3, and `preBackupFound` names more.
 
 Each of these stops has an error code in the restore answer (`errorCode`): `restore.live-blobs-damaged` or `restore.live-blobs-missing`. `opendustpan restore` chooses its next step from the code.
 
@@ -190,13 +192,15 @@ For each blob of the backup, the restore does one of these:
 - The key holds the bytes of the manifest: the blob stays as it is.
 - The key holds other bytes: the restore stops and writes nothing over them. These bytes matched their live row, so they are live data that is newer or different. The restore then fails with the text `backup data is corrupt`, and the audit log holds an entry that names the key. `--force` does not change this.
 
-Each registry release file of the backup goes through the same write-once rule, keyed by its SHA-256 content key. The restore reads every named file from the backup target and checks each copy against its SHA-256 key before any registry file becomes visible. A file that the backup does not hold, or whose bytes do not match its key, stops the restore before it writes any registry file. The error names the SHA-256 key and the command `opendustpan backup`. A live blob that already holds the key with other bytes stops the restore, as for every other blob.
+Each registry release file of the backup goes through the same write-once rule, keyed by its SHA-256 content key. The restore reads every named file from the backup target and checks each copy against its SHA-256 key before any registry file becomes visible. A file that the backup does not hold, or whose bytes do not match its key, stops the restore before it writes any registry file. Only a file in the `damaged` list of a backup before restore does not stop it. The error names the SHA-256 key and the command `opendustpan backup`. A live blob that already holds the key with other bytes stops the restore, as for every other blob.
 
-A restore that went on after the backup before restore found missing blobs succeeds with the warning `missing-live-blobs`. The answer of `GET /api/dustpan/v1/restores/{id}` has `preBackupFound`. It holds the count of blobs that the live data names (`named`), the counts `missing` and `damaged`, and the first 10 keys (`keys`). A restore that stopped at the live blobs has `preBackupFound` too.
+A restore that went on after the backup before restore found missing blobs succeeds with the warning `missing-live-blobs`. The answer of `GET /api/dustpan/v1/restores/{id}` has `preBackupFound`. It holds the count of blobs that the live data names (`named`), the counts `missing` and `damaged`, and the first 10 keys (`keys`). It also holds the first 100 files (`files`), with lost state first. Each file has its key, its state, the reason and a text. The text names what the file holds, for example the workspace or the stack, its namespace and the version, or the release. A restore that stopped at the live blobs has `preBackupFound` too.
+
+`opendustpan restore` prints these files. The backup before restore holds no copy of them. When state is among them, put the file back at its key from a copy of the blob store before you restore that backup. Without the file, that restore brings back a stack or a workspace with no state for that version. When you have no copy of the file, keep the restored data, or import the resources again.
 
 The manifest must include a `registryFiles` object, even if it is empty. If the object is missing or `null`, the restore stops before staging any data. Run `opendustpan backup` again on the source installation, then restore the new backup.
 
-A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the counts and the first keys.
+A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the same values as `preBackupFound`. The audit log holds one entry with the counts and the first files. The restore leaves a registry file of the list out, so a release can name a file that the server does not hold. The answer names each release and version that has this file, up to 10, with the count of the others. It takes them from the release rows of the backup, and not from the manifest. When the manifest names another release, the answer says so. Publish a new version, or put the file back at its key from a copy of the blob store. `GET /api/dustpan/v1/backups/{id}` and `GET /api/dustpan/v1/backups/{id}/check` have `notHeld` too. For a backup of another schema version, the files have no names (`namesUnread`). `complete` is false in the answer of the check when `notHeld` is there. `opendustpan backup check` then prints the files and exits with status 1. The objects of such a backup are good, so a restore of it still runs. A restore refuses a manifest whose `damaged` list names a registry file with no release.
 
 The restore does not rely on the conditional writes of the blob store. It reads the key again just before it writes. It also reads the staged copy of the blob and checks it against the manifest before it writes the live key. A staged copy that differs stops the restore, and the live key stays absent. Before each write of a blob, the restore checks that its worker still holds the claim on the restore.
 
@@ -335,11 +339,66 @@ database may be the other kind. The new installation has no record of the
 backup, so check it with `opendustpan restore --backup <id> --check-only`, not
 with `backup check`.
 
-A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID.
+A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the [agent HMAC key](agent-connection.md#the-agent-hmac-key), the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID. The keys of the model connection and the notification sinks come from the backup, and so do the installation keys that seal their values.
 
-While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
+A restore that keeps the current access tables compares each namespace that they name with the backup. It checks current grants, principals (also deleted ones), trust rules, trust bundles and GitHub installations. If the backup does not hold the namespace, or holds it with another ID, the restore stops before it changes anything. The check-only run gives the same refusal. It names each namespace with its live ID and its ID in the backup, also a namespace on which the reader has no grant. So server:restore can show the names of all namespaces.
+
+To continue, ask a site administrator, who holds server:restore-access, to restore the same backup. That restore replaces the access tables too.
+
+While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md). When no administrator can sign in after a restore, use [Nobody can sign in](nobody-can-sign-in.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
+
+### Data that a restore makes again
+
+Each kind of restore makes the state version of each stack and workspace again
+from the restored data. An apply of a saved plan stops when the plan read
+another state version than the restored one. An apply claim on another state
+version than the restored one is not accepted.
+
+A plan that read exactly the restored version still passes. Such a plan can
+describe resources that exist already, because an apply after the backup made
+them. So make a new plan after a restore.
+
+Some development builds before the first release did not do this on PostgreSQL
+in a restore that kept the access tables. They also did not apply the
+revocations of the maintenance mode again to the runners and the join tokens,
+and they did not keep the state of the audit chain. A start of a newer server
+does not add the missing data. If you ran such a restore:
+
+1. Retire each runner and revoke each join token again that you ended in
+   maintenance mode during that restore. See
+   [Find the entries that a restore replaced](#find-the-entries-that-a-restore-replaced).
+2. Upgrade the server.
+3. Enter maintenance mode. A write between the backup and the restore of the
+   next step is lost, and maintenance mode refuses such a write.
+4. Make a new backup and restore it. The restore makes the missing data again,
+   and you keep the writes from before this backup.
+5. Leave maintenance mode.
+6. Make a new plan for each plan from before this restore.
+7. Run `opendustpan audit-chain status --server https://dustpan.example`. If
+   the state is not the one that you set, set it again. See
+   [Turn the chain on or off](audit-log.md#turn-the-chain-on-or-off).
+
+### Find the entries that a restore replaced
+
+Each kind of restore replaces the audit log with the log of the backup. The
+entries between the backup and the restore are in two other places:
+
+- An audit sink holds each entry that the server sent to it. See
+  [Send a copy to a sink](audit-log.md#send-a-copy-to-a-sink).
+- The backup that the server made before the swap holds the entries up to that
+  backup. The field `preBackupID` of `GET /api/dustpan/v1/restores/{id}` names
+  it. An entry that came after this backup and before the swap is only in the
+  sink.
+
+The table files of the backup are plain JSON Lines. In the backup target, this
+command shows the entries of retired runners and of revoked join tokens. The
+field `changes` of each entry holds the ID of the runner or of the join token:
+
+```sh
+zcat backups/<preBackupID>/*/sql/audit_entries.jsonl.gz | grep -E 'runner-retired|join-token-revoked'
+```
 
 ### Console sessions after a restore
 
@@ -369,6 +428,17 @@ server leaves maintenance mode:
   on the host (see [Host recovery](host-recovery.md)).
 
 Before you enter the mode, make sure that you have one of these tokens.
+
+### Fix live files with wrong bytes
+
+First look at the reasons in `preBackupFound`. The reason `unopened` can also come from a wrong key. A server whose key-encryption key does not open the stored keys does not start. If every state file of a namespace is in the list, do not move the files: check the keys first.
+
+The backup that you restore holds a copy of a file only when the file is not newer than that backup. In `preBackupFound`, `restoredBackup` is `held` or `not-held` for each file. `opendustpan restore` prints it too. The value `held` says only that the backup lists the key, and not that its copy has good bytes.
+
+1. Keep the wrong file under another name first. When the value is `held`, copy the file from `blobs/<key>` in the backup target over the live file at `<key>`. The copy has the same bytes as the good live file. For a registry file, these are the plain bytes. Files of the other kinds can be sealed. This works for state and for every other kind of file, and no bound applies.
+2. When the value is `not-held`, take the good bytes from another copy of the blob store. A snapshot of the volume or of the bucket is such a copy. When you have no such copy, move the wrong file away from the blob store and keep it. The restore does not bring this file back.
+
+You can also move a file with the value `held` away. The restore then writes it back. But the restore stops when more files are missing than the bound allows. In a small installation, 2 files can be more than the bound. Keep each moved file until you see that its data is back.
 
 ### Cancel a restore
 
@@ -423,8 +493,9 @@ in `limit` and the reason of the last wait in `lastWait`. The audit log gets
 one entry at the first wait and one entry at the tenth. At the tenth wait the
 restore ends `failed` with the error `restore cleanup stopped after 10 waits
 for a lock on the old data`. The swap stays: the restored data is live. The
-old data stays in the schema `restore_prev_<id>` until the cleanup of a later
-restore drops it.
+old data stays in the schema `restore_prev_<id>`, where `<id>` is the restore
+ID without `rst-`. The error names the command that drops it. The schema uses
+disk space, and it does not stop a later restore or an upgrade.
 
 To find the session that holds the lock, run this query on the database as a
 role that can read `pg_stat_activity`:
@@ -440,7 +511,15 @@ WHERE n.nspname LIKE 'restore\_prev\_%' AND l.granted;
 
 End the transaction in that client, or end the session with
 `SELECT pg_terminate_backend(<pid>);`. Before the tenth wait, the next try
-of the cleanup then drops the old data.
+of the cleanup then drops the old data. After the tenth wait, drop the schema
+as its owner, or let the cleanup of the next restore drop it:
+
+```sql
+DROP SCHEMA "restore_prev_<id>" CASCADE;
+```
+
+This command deletes the data from before the restore. Make sure that you do not
+need it, and that the restore ended.
 
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end
@@ -454,9 +533,32 @@ PostgreSQL database, leave out these schemas:
 pg_dump --exclude-schema='restore_*' "$DATABASE_URL"
 ```
 
+Before you put such a dump back, do the steps of
+[Before you put a database back outside the backup feature](#before-you-put-a-database-back-outside-the-backup-feature).
+
 The restore never deletes a live blob and never writes over one. When a live
 blob is damaged, or has other bytes that differ from the backup, the restore
 stops and writes nothing over it. See [Restore a backup](#restore-a-backup).
+
+### Before you put a database back outside the backup feature
+
+This applies to a dump, a volume snapshot, a point-in-time restore and a copied
+database file. Do these steps in this order:
+
+1. Let each `tofu` and `pulumi` command that runs against this installation end,
+   or stop it. Look at your CI too. A command that still runs may write its old
+   state into the database that is back.
+2. Stop every runner. Check that no job that a runner started still runs.
+3. Stop every server.
+4. Put the database back. Then start the servers, and after them the runners, on
+   that database only.
+
+The failover versions go back too, so the database cannot tell an old server or
+an old runner from a new one, and it can accept a write of an old server or an
+old runner.
+
+When you can, use `opendustpan backup` and `opendustpan restore` instead: the
+end-to-end tests of the project cover that way.
 
 ### Blob keys that a restore refuses
 
@@ -529,6 +631,10 @@ join token, retires the restored runner, disables the restored principal or
 provider, and repeats the expiry of the restored temporary administrator, with
 the time of the original revocation. A target that the backup does not hold
 needs no change.
+
+A restore that keeps the access tables applies the record again too. The
+backup still brings the runners and the join tokens, so the restore retires
+those runners and revokes those join tokens again.
 
 The audit log of the backup replaces the audit log of the live data, so the
 entries of the revocations in the stay are not in the log after the restore.

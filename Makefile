@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint sdk-surface subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
@@ -228,7 +228,7 @@ licenses: ## Each module linked into the binary has a license file to ship, on e
 # Prose that ADR 14 holds to ASD-STE100. Accepted ADRs before ADR 14 are exempt:
 # ADR 1 forbids editing them.
 STE_LINT  := python3 -I .agents/skills/asd-ste100/scripts/ste-lint.py
-DOCS      := $(wildcard README.md CLAUDE.md .agents/skills/adr/SKILL.md internal/store/AGENTS.md internal/api/AGENTS.md GLOSSARY.md CONTRIBUTING.md SECURITY.md SUPPORT.md docs/guides/*.md docs/reference/*.md docs/explanation/*.md)
+DOCS      := $(wildcard README.md CLAUDE.md .agents/skills/adr/SKILL.md internal/store/AGENTS.md internal/api/AGENTS.md GLOSSARY.md CONTRIBUTING.md SECURITY.md SUPPORT.md docs/guides/*.md docs/reference/*.md docs/explanation/*.md docs/release-notes/README.md docs/release-notes/unreleased/*.md)
 DOCS_ADRS := $(shell ls docs/adr/*.md | awk -F/ 'substr($$3, 1, 4) + 0 >= 14')
 
 # Words that claim quality instead of showing it, and emoji. The list and its
@@ -241,7 +241,10 @@ ADR_DECISIONS := python3 -I scripts/adr-decisions.py
 # "Changed by:" items of their links.
 ADR_INDEX := python3 -I scripts/adr-index.py --changes-from 296
 
-docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisions file of the ADRs, for README, CLAUDE.md, GLOSSARY.md, the community files, the guides, the reference, the explanations and ADRs from 14 on.
+# The release notes: one page, and one file for each later entry.
+RELEASE_NOTES := python3 -I scripts/release-notes.py
+
+docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisions file of the ADRs, for README, CLAUDE.md, GLOSSARY.md, the community files, the guides, the reference, the explanations, the release note entries and ADRs from 14 on.
 	$(STE_LINT) $(DOCS) $(DOCS_ADRS)
 	$(BANNED) --selftest
 	$(BANNED) $(DOCS) $(DOCS_ADRS)
@@ -249,7 +252,13 @@ docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisio
 	$(ADR_DECISIONS) --check
 	python3 -I scripts/adr-index.py --selftest
 	$(ADR_INDEX) --check
+	$(RELEASE_NOTES) --selftest
+	$(RELEASE_NOTES) --check
 	@if grep -rn '^TBD' openspec/specs; then echo 'openspec/specs: a Purpose is a placeholder. Write a real Purpose.'; exit 1; fi
+
+.PHONY: release-notes
+release-notes: ## Print the release notes since the last build: docs/release-notes/unreleased.md, then each entry of docs/release-notes/unreleased/.
+	@$(RELEASE_NOTES)
 
 adr-decisions: ## Write .repowise/decisions.yaml, the accepted decisions for Repowise, from docs/adr. docs-lint fails when the file is not current.
 	$(ADR_DECISIONS)
@@ -332,11 +341,16 @@ adr-index: ## Write docs/adr/INDEX.md from the change links of the ADRs.
 	$(ADR_INDEX)
 
 chart-lint: ## Lint and render the Helm chart (helm lint, helm template, kubeconform). Needs helm and kubeconform; not part of check.
+	./scripts/chart-lint.sh --selftest
 	./scripts/chart-lint.sh
 
-# The store packages run for more than 10 minutes, the default limit of go test,
-# on a CI runner with 4 cores. GO_TEST_TIMEOUT is the limit for each package.
-GO_TEST_TIMEOUT := 20m
+# GO_TEST_TIMEOUT is the limit for each package in test-ci-other, cover and
+# test-changed. pkg/dustpan takes 6 to 17 minutes under -race on a CI runner with
+# 4 cores, by the speed of the runner, and a slow runner needed more than 20
+# minutes. The limit gives time and does not fix the cause. It stays below the
+# 60 minutes of the go-shard job of CI, so that a stalled test still fails with
+# its stacks.
+GO_TEST_TIMEOUT := 35m
 
 # TEST_TIMEOUT is the limit for each package in test, test-nocache,
 # test-postgres, bench and test-s3: each target that runs whole
@@ -344,7 +358,7 @@ GO_TEST_TIMEOUT := 20m
 # first three targets run the store packages together with all other
 # packages. In a session container with 4 CPUs and 15 GB, pkg/dustpan took
 # 1371 s, internal/store/sqlite 1721 s and internal/store/postgres 1405 s, each one
-# alone, so 20m failed every run. The CI targets keep GO_TEST_TIMEOUT and
+# alone, so a limit of 20m failed every run. The CI targets keep GO_TEST_TIMEOUT and
 # STORE_TEST_TIMEOUT. Set TEST_TIMEOUT to change the limit.
 TEST_TIMEOUT ?= 45m
 
@@ -516,6 +530,9 @@ else
 	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
 	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
 endif
+
+e2e-step-user: ## Run the e2e tests that need a launcher with user 0, and fail when one of them skips (needs sudo when you are not user 0). Not part of check.
+	./scripts/e2e-step-user.sh $(RACE_TEST_FLAGS)
 
 e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
 	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/

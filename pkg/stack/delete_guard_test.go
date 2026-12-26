@@ -1085,11 +1085,6 @@ func TestStartWithJournalVersionKeepsIt(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (*memNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // deleteEntry returns the audit entry that the tests pass to a delete. The
 // fake store ignores it.
 func deleteEntry() audit.Entry {
