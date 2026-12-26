@@ -19,7 +19,7 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}` | `profile:read`, the profile | The profile |
 | `DELETE /profiles/{profile}` | `profile:manage`, the profile | No body. A soft delete |
 | `GET /deleted-profiles` | `profile:read`, the namespace | One page of the deleted profiles of the namespace |
-| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace. Also `profile:open` when the newest revision has an [execution block](#execution) | The restored profile. `{profile}` is the `prf-` ID |
+| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace. Also `profile:open` on the namespace when the newest revision has an [execution block](#execution) | The restored profile. `{profile}` is the `prf-` ID |
 | `GET /profiles/{profile}/settings` | `profile:read`, the profile | The settings of the profile |
 | `PATCH /profiles/{profile}/settings` | `profile:manage`, the profile | The settings after the change |
 | `GET /profiles/{profile}/revisions` | `profile:read`, the profile | One page of the revisions, newest first |
@@ -857,7 +857,8 @@ curl -s -X POST -H "Authorization: token $TOKEN" \
 ```
 
 A profile whose newest revision has an [execution block](#execution) comes back
-only for a person who also has `profile:open`. If you do not have it, the answer
+only for a person who also has `profile:open` on the namespace. A grant on the
+profile or on its folder does not count while the profile is deleted. If you do not have it, the answer
 is 403 `profile.routing-change-needs-open`, and the audit log gets an entry with
 the outcome `denied`.
 
@@ -867,6 +868,7 @@ writes an audit entry with the outcome `failure`:
 | Status | When |
 | --- | --- |
 | 400 `profile.invalid` | The path holds a name. Read the ID with `GET /deleted-profiles` |
+| 400 `profile.invalid` | The server cannot read the document of the newest revision. The message names the revision |
 | 404 `profile.not-found` | No deleted profile has the ID, or its window ended, or the purge deleted it |
 | 409 `profile.conflict` | A live profile holds the name. The message names that profile. Delete it first |
 | 409 `profile.conflict` | The newest revision reads a profile that is not live. The message names it. Restore it first |
