@@ -15,7 +15,7 @@ type Kept string
 
 const (
 	// KeptAnswer is a record that keeps what the replay answers again. The
-	// answer must hold no value that the server never shows on a read, for
+	// answer must hold no secret that the server shows only once or never, for
 	// example a token or a signing key, because the server stores it as it is.
 	KeptAnswer Kept = "answer"
 	// KeptObjectID is a record that keeps only the ID of the object that the
@@ -51,8 +51,8 @@ func KeptRecords() map[string]Kept {
 		records[id] = KeptAnswer
 	}
 
-	// Each value in the answers of these is one that a read shows to a caller
-	// with the permission. Such an answer can hold free text of a user, for
+	// The answers of these hold no secret that the server shows only once or
+	// never. They can hold free text of a user that a read shows too, for
 	// example a label, a reason or the value of an environment variable of a
 	// step. startJob and fireTrigger store no answer: the job holds the key, and
 	// the replay reads the job.

@@ -37,8 +37,8 @@ type Probe struct {
 	// Replayed, when it is not nil, says whether again is the right answer to
 	// a second request with the key of first. The default is the same status
 	// and body, marked as a replay, or the refusal that names the object when
-	// KeptRecords says that the record keeps only the ID. A route sets it when its replay answers
-	// in another way, for example with a refusal that names the first result.
+	// KeptRecords says that the record keeps only the ID. A route sets it when
+	// its replay answers in another way, or to check more of the refusal.
 	Replayed func(first, again Answer) bool
 }
 

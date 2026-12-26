@@ -2,6 +2,7 @@ package inventory_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
@@ -9,7 +10,8 @@ import (
 
 // TestBulkLockHeaderFlagsMatchTheHandler proves that the header flags of the
 // bulk lock and the bulk unlock match what the handler does with the header.
-// Another operation of the locks that sets a flag fails until it has a scenario.
+// Another write of the locks fails until it has a scenario or a place in the
+// list of the writes that read no header.
 func TestBulkLockHeaderFlagsMatchTheHandler(t *testing.T) {
 	t.Parallel()
 
@@ -47,13 +49,20 @@ func TestBulkLockHeaderFlagsMatchTheHandler(t *testing.T) {
 		},
 	}
 
+	// The handlers of these writes read none of the headers, so they need no
+	// scenario. A new write fails until it has a scenario or a place here.
+	keyless := []string{
+		"lockCollection", "unlockCollection", "forceUnlockCollection",
+		"lockNamespace", "unlockNamespace", "forceUnlockNamespace",
+	}
+
 	checked := 0
 
 	for _, op := range newBulkFixture(t, plainAuthz(), 1).handler.Operations() {
 		scenario, ok := scenarios[op.ID]
 		if !ok {
-			if headertest.Flagged(op) {
-				t.Errorf("%s sets a header flag, and has no scenario", op.ID)
+			if headertest.Flagged(op) || (headertest.Writes(op) && !slices.Contains(keyless, op.ID)) {
+				t.Errorf("%s sets a header flag or writes, and has no scenario", op.ID)
 			}
 
 			continue
