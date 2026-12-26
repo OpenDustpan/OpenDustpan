@@ -104,12 +104,15 @@ func holdClaimLock(t *testing.T, schemaURL string) pgx.Tx {
 		}
 	})
 
+	// The key of the lock comes from the search path of a store.
+	useStorePath(t, conn, schemaURL)
+
 	tx, err := conn.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 
-	if _, lockErr := tx.Exec(t.Context(), "SELECT pg_advisory_xact_lock($1)", serverAuditScopeLockKey); lockErr != nil {
+	if _, lockErr := tx.Exec(t.Context(), lockServerAuditScopeSQL); lockErr != nil {
 		t.Fatalf("take the lock: %v", lockErr)
 	}
 

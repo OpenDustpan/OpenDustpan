@@ -29,6 +29,10 @@ func restoreStagingCases() []restoreCase {
 			name: "a restore drops the issuer keys of each namespace of another installation",
 			test: testRestoreAreaDropsIssuerKeys,
 		},
+		{
+			name: "a restore that keeps access compares each namespace by its ID",
+			test: testRestoreKeepAccessComparesIDs,
+		},
 	}
 }
 
