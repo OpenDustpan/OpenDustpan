@@ -87,12 +87,16 @@ type missingBlobLimitJSON struct {
 }
 
 // blobFindingsJSON is what a backup found at the live blobs that its data
-// names: the counts, and the first keys in key order. keys is never null.
+// names: the counts, the first 10 keys in key order, and the first 100 files,
+// lost state first. keys and files are never null.
 type blobFindingsJSON struct {
 	Named   int      `json:"named"`
 	Missing int      `json:"missing"`
 	Damaged int      `json:"damaged"`
 	Keys    []string `json:"keys"`
+	// Files names each file with what it holds and the unit, the job or the
+	// release that it belongs to.
+	Files []backup.LiveFile `json:"files"`
 }
 
 // restoreWarningJSON is one warning of a restore. The code is stable, so a
@@ -163,11 +167,36 @@ type getRestoreResponse struct {
 	// NotHeld is set when the restored backup holds no copy of some blobs
 	// that its data names. The restore leaves those live keys as they are.
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
+	// Runners is set when the restore changed a runner or a join token of the
+	// backup, or brought back active ones into an empty installation.
+	Runners *restoredRunnersJSON `json:"runners,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
 	// Cleanup is the count of cleanup tries that waited for a lock on the
 	// old data, with the effective limit and the reason of the last wait.
 	Cleanup restoreCleanupJSON `json:"cleanup"`
+}
+
+// restoredRunnersJSON counts what a restore did with the runners and the join
+// tokens of the backup. The audit log names each runner and each token of the
+// first four counts by its ID.
+type restoredRunnersJSON struct {
+	// RetiredRunners counts the runners that the backup holds active and that
+	// the restore left retired.
+	RetiredRunners int64 `json:"retiredRunners"`
+	// KeptRunnerKeys counts the runners that kept the key that they had before
+	// the restore, which is not the key in the backup.
+	KeptRunnerKeys int64 `json:"keptRunnerKeys"`
+	// DrainingRunners counts the runners that were drained after the backup and
+	// that the restore left drained.
+	DrainingRunners int64 `json:"drainingRunners"`
+	// EndedJoinTokens counts the join tokens that the backup holds open and
+	// that the restore left used or revoked.
+	EndedJoinTokens int64 `json:"endedJoinTokens"`
+	// ActiveRunners and OpenJoinTokens count what a restore into an empty
+	// installation brought back active. Both are 0 for every other restore.
+	ActiveRunners  int64 `json:"activeRunners"`
+	OpenJoinTokens int64 `json:"openJoinTokens"`
 }
 
 // restoreCleanupJSON states the waits of the cleanup of a restore for a lock
@@ -453,6 +482,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
+		Runners:          restoredRunnersOf(record),
 		MissingBlobLimit: missingBlobLimit(),
 		Cleanup:          cleanup,
 	}
@@ -606,6 +636,18 @@ func notHeldOf(record backup.RestoreRecord) *blobFindingsJSON {
 	return findingsJSON(record.DevReport.NotHeld)
 }
 
+// restoredRunnersOf renders what the restore of record did with the runners and
+// the join tokens of the backup, or nil when it did nothing with them.
+func restoredRunnersOf(record backup.RestoreRecord) *restoredRunnersJSON {
+	if record.DevReport == nil || record.DevReport.Runners == nil || record.DevReport.Runners.Empty() {
+		return nil
+	}
+
+	out := restoredRunnersJSON(*record.DevReport.Runners)
+
+	return &out
+}
+
 // findingsJSON renders found, or nil when found is nil or names no blob.
 func findingsJSON(found *backup.BlobFindings) *blobFindingsJSON {
 	if found == nil || found.Empty() {
@@ -615,7 +657,12 @@ func findingsJSON(found *backup.BlobFindings) *blobFindingsJSON {
 	keys := make([]string, 0, len(found.Keys))
 	keys = append(keys, found.Keys...)
 
-	return &blobFindingsJSON{Named: found.Named, Missing: found.Missing, Damaged: found.Damaged, Keys: keys}
+	files := make([]backup.LiveFile, 0, len(found.Files))
+	files = append(files, found.Files...)
+
+	return &blobFindingsJSON{
+		Named: found.Named, Missing: found.Missing, Damaged: found.Damaged, Keys: keys, Files: files,
+	}
 }
 
 // cancelRestoreResponse answers an accepted cancel: the ID of the restore.

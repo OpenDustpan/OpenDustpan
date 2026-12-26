@@ -507,11 +507,14 @@ func TestPhases(t *testing.T) {
 		change func(w *delivery)
 		want   error
 	}{
-		"plan":       {func(w *delivery) { w.job.Spec.Operation = job.OperationPlan }, job.ErrUnsupported},
-		"no pool":    {func(w *delivery) { w.noPool = true }, runner.ErrPoolRequired},
-		"no access":  {func(w *delivery) { w.caps = nil }, job.ErrInvalid},
-		"no change":  {func(w *delivery) { w.files[base][file] = `{"size":"` + canary + `"}` }, job.ErrInvalid},
-		"bad file":   {func(w *delivery) { w.files[base][file] = canary }, job.ErrInvalid},
+		"plan":      {func(w *delivery) { w.job.Spec.Operation = job.OperationPlan }, job.ErrUnsupported},
+		"no pool":   {func(w *delivery) { w.noPool = true }, runner.ErrPoolRequired},
+		"no access": {func(w *delivery) { w.caps = nil }, job.ErrInvalid},
+		"no change": {func(w *delivery) { w.files[base][file] = `{"size":"` + canary + `"}` }, job.ErrInvalid},
+		"bad file":  {func(w *delivery) { w.files[base][file] = canary }, job.ErrInvalid},
+		"a value that nobody can show": {
+			func(w *delivery) { w.files[base][file] = `{"size":{"a":1,"a":"` + canary + `"}}` }, job.ErrInvalid,
+		},
 		"host error": {func(w *delivery) { w.fail["ReadFile"] = []error{forge.Unavailable(0, "")} }, forge.ErrUnavailable},
 		"secret": {func(w *delivery) {
 			w.job.Spec.Unit = unitOf(w.t, "pulumi", "shop/dev")

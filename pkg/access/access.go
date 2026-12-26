@@ -160,6 +160,9 @@ var families = map[identity.Action]Family{
 	// operator registers the app and assigns each installation to a namespace.
 	identity.ActionServerReadGitHost:   FamilyOperator,
 	identity.ActionServerManageGitHost: FamilyOperator,
+	// The model connection of the installation and its secret items: an object
+	// of the installation, not of a namespace.
+	identity.ActionServerManageAgent: FamilyOperator,
 	// The marker of the first administrator and the open offer. The offer
 	// action has no family on purpose: only Admin passes the authorizer.
 	identity.ActionServerReadFirstAdministrator: FamilyOperator,
@@ -243,6 +246,9 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionCollectionSetContext:              FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
+	identity.ActionBlueprintRead:                     FamilyData,
+	identity.ActionBlueprintPublish:                  FamilyData,
+	identity.ActionBlueprintRetire:                   FamilyData,
 	identity.ActionJobRead:                           FamilyData,
 	identity.ActionChangeOrderRead:                   FamilyData,
 	identity.ActionChangeOrderAuthor:                 FamilyData,
@@ -352,9 +358,9 @@ func sensitiveFamily(family Family) bool {
 }
 
 // accessGivingActions returns the data actions that create a principal, issue
-// a credential, grant a role or let a workload act as a principal. Inside one
-// namespace such an action is confined to it. On the installation it covers
-// every namespace, so it protects a group there as a sensitive action does.
+// a credential, grant a role or let a workload act as a principal. An agent
+// can never hold a role with one of them (IsProtectedRole). On the
+// installation each of them protects a group too (protectsGroup).
 func accessGivingActions() []identity.Action {
 	return []identity.Action{
 		identity.ActionNamespaceManageAccess,
@@ -366,9 +372,9 @@ func accessGivingActions() []identity.Action {
 	}
 }
 
-// protectsInstallWide reports whether action makes a group protected when the
-// group holds it on an object that is not confined to one namespace.
-func protectsInstallWide(action identity.Action) bool {
+// protectsRole reports whether a role that holds action is a protected role,
+// which an agent can never hold.
+func protectsRole(action identity.Action) bool {
 	return IsSensitive(action) || slices.Contains(accessGivingActions(), action)
 }
 
@@ -389,6 +395,54 @@ func readOnlyServer(action identity.Action) bool {
 		identity.ActionServerReadInstances,
 		identity.ActionServerReadGitHost,
 		identity.ActionServerReadFirstAdministrator,
+	}, action)
+}
+
+// protectsGroup reports whether a group that holds action on the
+// installation or on a principal of the installation is protected: each
+// sensitive action, and each data action that is not in readOnlyData. A data
+// action on the installation acts on each namespace. A new data action
+// protects until somebody puts it in readOnlyData.
+//
+// It is wider than protectsRole, which decides the roles that an agent can
+// never hold: it adds each other data action that is not in readOnlyData.
+//
+// Code rule: docs/reference/code-rules.md lists it.
+func protectsGroup(action identity.Action) bool {
+	if IsSensitive(action) {
+		return true
+	}
+
+	family, ok := FamilyOf(action)
+
+	return ok && family == FamilyData && !readOnlyData(action)
+}
+
+// readOnlyData reports whether action is a data action of the roles viewer
+// and auditor. These roles read, and they keep their own saved views. They
+// give no write to a unit and no secret value, so a group that holds one on
+// the installation is not protected, and the identity provider can still
+// manage the group. Each other data action protects, also a read of secrets,
+// logs, plans or settings.
+func readOnlyData(action identity.Action) bool {
+	return slices.Contains([]identity.Action{
+		identity.ActionBlueprintRead,
+		identity.ActionChangeOrderRead,
+		identity.ActionCollectionRead,
+		identity.ActionCollectionReadAccess,
+		identity.ActionJobRead,
+		identity.ActionNamespaceRead,
+		identity.ActionNamespaceReadAccess,
+		identity.ActionNamespaceReadAudit,
+		identity.ActionNamespaceReadGates,
+		identity.ActionNamespaceReadRunners,
+		identity.ActionProfileRead,
+		identity.ActionUnitRead,
+		identity.ActionUnitReadAccess,
+		identity.ActionUnitReadOutputs,
+		identity.ActionViewCreate,
+		identity.ActionViewDelete,
+		identity.ActionViewRead,
 	}, action)
 }
 

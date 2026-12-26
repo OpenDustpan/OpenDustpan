@@ -29,6 +29,7 @@ import (
 // memberships and the access tokens that the expiry ends.
 type Store interface {
 	tempadmin.Store
+	tempadmin.LastAdministratorReader
 	principal.RecordStore
 	principal.GroupStore
 	principal.MemberStore
@@ -70,6 +71,10 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "awaiting review lists only ended records with no mark", test: testAwaitingReview},
 		{name: "a review mark keeps the first time and writes no entry", test: testReviewMarkOnce},
 		{name: "a review mark of a missing or an active record fails", test: testReviewMarkRefused},
+		{name: "last site administrators that expire", test: testLastAdministrators},
+		{name: "last site administrators in a time window", test: testLastAdministratorWindow},
+		{name: "rows that give no access are no site administrator", test: testLastAdministratorNoAccess},
+		{name: "a record whose own grant ended is not listed", test: testLastAdministratorOwnGrant},
 	}
 
 	for _, tc := range cases {

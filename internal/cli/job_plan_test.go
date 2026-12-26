@@ -430,3 +430,24 @@ func TestJobPlanRefusesBadArguments(t *testing.T) {
 		})
 	}
 }
+
+// TestJobPlanShowsAMaskedUnknownValue checks that the command says that an
+// unknown value is masked, and whether the plan holds a part of it.
+func TestJobPlanShowsAMaskedUnknownValue(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
+
+	for side, want := range map[string]string{
+		`{"state":"unknown"}`:                      "(unknown until the apply)",
+		`{"state":"unknown","reason":"sensitive"}`: "(unknown until the apply, and masked: sensitive)",
+		`{"state":"unknown","reason":"sensitive","hiddenPart":true}`: "(masked: sensitive, " +
+			"and a part is unknown until the apply)",
+	} {
+		change := `{"address":"r.a","type":"r","kind":"create","values":[{"path":"/cfg","before":{"state":"absent"},` +
+			`"after":` + side + `}]}`
+
+		got := showPlan(t, planOf(`"create":1`, 0, change))
+		if line := "/cfg: (no value) -> " + want + "\n"; got.Error != "" || !strings.Contains(got.Output, line) {
+			t.Errorf("%s: output %q, error %q; want the line %q", side, got.Output, got.Error, line)
+		}
+	}
+}

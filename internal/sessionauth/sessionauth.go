@@ -43,6 +43,22 @@ var (
 	ErrCSRF      = fmt.Errorf("%w: the X-Dustpan-CSRF header is missing or wrong", identity.ErrDenied)
 )
 
+// Errors of the check against login CSRF. The request carries no credential
+// yet, so neither one is a denial of a principal.
+var (
+	// ErrSignInOtherSite reports a sign-in request that comes from another
+	// site, by its Origin or its Sec-Fetch-Site header.
+	ErrSignInOtherSite = errors.New("the sign-in request comes from another site")
+	// ErrSignInMediaType reports a sign-in request whose body is not
+	// application/json.
+	ErrSignInMediaType = errors.New("the body of the sign-in request is not application/json")
+)
+
+// ErrEndedByTime reports a session that ended only because of its idle limit or
+// its maximum length. It wraps identity.ErrUnauthenticated, so it authorizes
+// nothing.
+var ErrEndedByTime = fmt.Errorf("%w: the session ended by time", identity.ErrUnauthenticated)
+
 // errNoSessions reports a Checker with no session service.
 var errNoSessions = errors.New("sessionauth: no session service")
 
@@ -63,6 +79,8 @@ type Checker struct {
 	onRefused func(ctx context.Context, subject string)
 	// sealer opens the access cookie. Nil gives no fresh fact.
 	sealer session.Sealer
+	// methods finds the sign-in method of a session. See WithStepMethods.
+	methods StepMethods
 }
 
 // Option changes a Checker.
@@ -96,7 +114,10 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 		return nil, errNoSessions
 	}
 
-	c := &Checker{sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil}
+	c := &Checker{
+		sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil,
+		methods: nil,
+	}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -113,11 +134,19 @@ type Caller struct {
 	Match  session.Match
 	Secret session.Secret
 	Fresh  FreshFact
+	// checker is the Checker that authenticated the session.
+	checker *Checker
+}
+
+// SignIn returns the sign-in of the session of c.
+func (c *Caller) SignIn() SignIn {
+	return SignIn{At: c.Match.Session.AuthTime, Provider: c.Match.Session.Provider, checker: c.checker}
 }
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
 // a request with no cookie or a cookie of the wrong form, and a session
-// that Sessions refuses return identity.ErrUnauthenticated. A request from
+// that Sessions refuses return identity.ErrUnauthenticated. A session that ended
+// only by time returns ErrEndedByTime, which wraps it. A request from
 // another site returns ErrOtherSite, and a missing or wrong CSRF value on a
 // method that can change state returns ErrCSRF. The returned principal is
 // not an administrator and has no token ID.
@@ -147,6 +176,15 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 	}
 
 	m, err := c.sessions.Authenticate(r.Context(), secret)
+	if ended, ok := errors.AsType[session.EndedByTimeError](err); ok {
+		// An owner that no session can act as gets the refusal of an active session.
+		if refuseErr := c.refuseOwner(r.Context(), ended.Subject); refuseErr != nil {
+			return identity.Principal{}, none, refuseErr
+		}
+
+		return identity.Principal{}, none, fmt.Errorf("%w: %w", ErrEndedByTime, err)
+	}
+
 	if errors.Is(err, session.ErrUnauthenticated) {
 		return identity.Principal{}, none, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
 	}
@@ -171,7 +209,7 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 
 	access, fresh := c.freshFact(r, &m)
 
-	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
+	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh, checker: c}, nil
 }
 
 // Now returns the time of the clock of the session service, or the system
@@ -186,34 +224,45 @@ func (c *Checker) Now() time.Time {
 	return time.Now().UTC()
 }
 
-// SignInFromBody reports whether a sign-in that starts a session from the
+// SignInFromBody returns nil when a sign-in that starts a session from the
 // body of r may come from where it comes from. It is the check against login
 // CSRF: another site must not sign the browser of a visitor in to an account
 // of the attacker. The request has no session cookie yet, so Authenticate
 // does not check it. The route calls this check before any store or
 // directory call, and refuses a request that fails it.
 //
+//   - The Origin header, when present, must be an allowed origin. "null" is
+//     not one.
+//   - The Sec-Fetch-Site header, when present, must not be cross-site.
 //   - The media type of the body must be application/json. A form of another
 //     site can send only text/plain, application/x-www-form-urlencoded or
 //     multipart/form-data without a CORS preflight, and the server answers
 //     no preflight.
-//   - The Origin header, when present, must be an allowed origin. "null" is
-//     not one.
-//   - The Sec-Fetch-Site header, when present, must not be cross-site.
+//   - None of these headers may be there more than one time. The check would
+//     read the first value only. A browser sends each one time.
 //
-// A request with neither header comes from a client that is not a browser,
+// It returns ErrSignInMediaType for the media type, and ErrSignInOtherSite for
+// the two other headers. A request with neither header comes from a client that is not a browser,
 // for example curl, and passes when its media type is JSON. A nil Checker
 // refuses every request: SignInFromOrigin refuses it.
-func (c *Checker) SignInFromBody(r *http.Request) bool {
-	mediaType, _, err := mime.ParseMediaType(apidesc.Header(r, "Content-Type"))
-	if err != nil || mediaType != jsonMediaType {
-		return false
+func (c *Checker) SignInFromBody(r *http.Request) error {
+	if err := c.SignInFromOrigin(r); err != nil {
+		return err
 	}
 
-	return c.SignInFromOrigin(r)
+	if repeated(r, "Content-Type") {
+		return ErrSignInMediaType
+	}
+
+	mediaType, _, err := mime.ParseMediaType(apidesc.Header(r, "Content-Type"))
+	if err != nil || mediaType != jsonMediaType {
+		return ErrSignInMediaType
+	}
+
+	return nil
 }
 
-// SignInFromOrigin reports whether a sign-in step that takes no body may come
+// SignInFromOrigin returns nil when a sign-in step that takes no body may come
 // from where it comes from. It is the part of SignInFromBody that does not
 // read the media type: the start of a passkey sign-in takes no body, so a
 // client can send it with no Content-Type.
@@ -221,19 +270,34 @@ func (c *Checker) SignInFromBody(r *http.Request) bool {
 //   - The Origin header, when present, must be an allowed origin. "null" is
 //     not one.
 //   - The Sec-Fetch-Site header, when present, must not be cross-site.
+//   - Neither header may be there more than one time.
 //
-// A nil Checker refuses every request.
-func (c *Checker) SignInFromOrigin(r *http.Request) bool {
+// Each refusal is ErrSignInOtherSite. A nil Checker refuses every request.
+func (c *Checker) SignInFromOrigin(r *http.Request) error {
 	// Fail closed: a route that has no checker refuses the sign-in.
 	if c == nil {
-		return false
+		return ErrSignInOtherSite
+	}
+
+	if repeated(r, "Origin") || repeated(r, "Sec-Fetch-Site") {
+		return ErrSignInOtherSite
 	}
 
 	if origin := apidesc.Header(r, "Origin"); origin != "" && !slices.Contains(c.origins, origin) {
-		return false
+		return ErrSignInOtherSite
 	}
 
-	return apidesc.Header(r, "Sec-Fetch-Site") != "cross-site"
+	if apidesc.Header(r, "Sec-Fetch-Site") == "cross-site" {
+		return ErrSignInOtherSite
+	}
+
+	return nil
+}
+
+// repeated reports whether r has the header name more than one time, also with
+// no text or with the same text.
+func repeated(r *http.Request, name string) bool {
+	return len(apidesc.HeaderValues(r, name)) > 1
 }
 
 // jsonMediaType is the only media type of the body of a sign-in.
@@ -274,8 +338,13 @@ func (c *Checker) refuseOwner(ctx context.Context, subject string) error {
 // origin. Without one, a method that can change state must have
 // Sec-Fetch-Site: same-origin, so a request with no Fetch Metadata is
 // refused. Without one, a method that cannot change state passes unless the
-// browser marks it as cross-site.
+// browser marks it as cross-site. A request with one of the two headers more
+// than one time is refused.
 func (c *Checker) sameSite(r *http.Request) bool {
+	if repeated(r, "Origin") || repeated(r, "Sec-Fetch-Site") {
+		return false
+	}
+
 	if origin := apidesc.Header(r, "Origin"); origin != "" {
 		return slices.Contains(c.origins, origin)
 	}
@@ -304,9 +373,15 @@ func changesState(method string) bool {
 type sessionKey struct{}
 
 // WithSession returns ctx marked as the context of a request that the
-// session cookie authenticated.
-func WithSession(ctx context.Context) context.Context {
-	return context.WithValue(ctx, sessionKey{}, true)
+// session cookie authenticated, with the sign-in in of that session. The
+// sign-in is an argument so that no caller marks a session without it: the
+// refusal of an old sign-in names its path from this value. ctx also carries
+// the channel of the console, so an audit entry that a service writes for the
+// request names it.
+func WithSession(ctx context.Context, in SignIn) context.Context {
+	ctx = audit.WithChannel(context.WithValue(ctx, sessionKey{}, true), audit.ChannelConsole)
+
+	return WithSignIn(ctx, in)
 }
 
 // FromSession reports whether WithSession marked ctx.
@@ -333,6 +408,9 @@ func AuditChannel(r *http.Request, header string) audit.Channel {
 type SignIn struct {
 	At       time.Time
 	Provider string
+	// checker finds the sign-in method of Provider. A SignIn that no Checker
+	// made has none.
+	checker *Checker
 }
 
 // signInKey carries the SignIn of the session of a request.
@@ -343,7 +421,7 @@ func WithSignIn(ctx context.Context, in SignIn) context.Context {
 	return context.WithValue(ctx, signInKey{}, in)
 }
 
-// SignInFrom returns the SignIn that WithSignIn set, and false for a context
+// SignInFrom returns the SignIn that WithSession or WithSignIn set, and false for a context
 // that has none, for example the context of a request with an access token.
 func SignInFrom(ctx context.Context) (SignIn, bool) {
 	in, ok := ctx.Value(signInKey{}).(SignIn)

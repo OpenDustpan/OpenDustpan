@@ -196,6 +196,7 @@ func profileErrorTable() []profileErrorRow {
 		{sentinel: profile.ErrNeverStore, status: http.StatusUnprocessableEntity, code: errcode.ProfileNeverStore},
 		{sentinel: profile.ErrFinal, status: http.StatusUnprocessableEntity, code: errcode.ProfileFinal},
 		{sentinel: profile.ErrReference, status: http.StatusUnprocessableEntity, code: errcode.ProfileReference},
+		{sentinel: profile.ErrUnfinished, status: http.StatusServiceUnavailable, code: errcode.ProfileUnfinished},
 		{sentinel: profile.ErrImportCycle, status: http.StatusUnprocessableEntity, code: errcode.ProfileImportCycle},
 		{sentinel: profile.ErrInUse, status: http.StatusConflict, code: errcode.ProfileInUse},
 		{
@@ -231,9 +232,14 @@ func profileErrors(err error) (problem.Problem, bool) {
 	return problem.Pass()
 }
 
-// keepDenied answers the one class of the profile API that wraps a denial and
-// keeps its own code: a refused change of the routing of a profile.
+// keepDenied answers the two classes of the profile API that wrap a denial and
+// keep their own code: a refused change of a flag, and a refused change of the
+// routing of a profile.
 func keepDenied(err error) (problem.Problem, bool) {
+	if errors.Is(err, profile.ErrFlagChange) {
+		return problem.New(http.StatusForbidden, errcode.ProfileFlagChangeNeedsManage, err.Error()), true
+	}
+
 	if routing, ok := errors.AsType[*profile.RoutingError](err); ok {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
 	}

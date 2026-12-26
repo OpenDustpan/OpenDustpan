@@ -664,7 +664,14 @@ func newFixtureWith(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: f.stacks, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       f.stacks,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -677,6 +684,7 @@ func newFixtureWith(
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            f.updates,
 		Tokens:             nil,
 		Checkpoints:        fakeCheckpoints{},
@@ -842,7 +850,14 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: f.stacks, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       f.stacks,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -855,6 +870,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            f.updates,
 		Tokens:             nil,
 		Checkpoints:        fakeCheckpoints{},
@@ -1787,11 +1803,6 @@ func TestTwoInstancesKeepForceEnter(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ReleaseUnfenced is not used by this fake: it saves like SaveWorkspace.
 func (f *fakeWorkspaces) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
@@ -1799,8 +1810,8 @@ func (f *fakeWorkspaces) ReleaseUnfenced(
 	return f.SaveWorkspace(ctx, w, fence)
 }
 
-// SaveReleased saves like SaveWorkspace and keeps the audit entry of the release.
-func (f *fakeWorkspaces) SaveReleased(
+// SaveWorkspaceRecording saves like SaveWorkspace and keeps the audit entry of the release.
+func (f *fakeWorkspaces) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	f.released = append(f.released, e)
