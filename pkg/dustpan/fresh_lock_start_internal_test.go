@@ -55,7 +55,7 @@ func TestFreshAuthLockedOffIsLogged(t *testing.T) {
 func TestFreshAuthUnreadableStopsTheStart(t *testing.T) {
 	t.Parallel()
 
-	srv := testServerWith(lockedOffStart(unreadableSettingStore{}, nil))
+	srv := testServerWith(lockedOffStart(unreadableSettingStore{fixedSettingStore: fixedSettingStore{}}, nil))
 
 	if err := srv.warnFreshAuthLockedOff(t.Context()); !errors.Is(err, errLockTestDown) {
 		t.Fatalf("warnFreshAuthLockedOff with an unreadable setting = %v, want errLockTestDown", err)

@@ -187,8 +187,10 @@ func TestADamagedProviderIsVisible(t *testing.T) {
 
 			// The reason ends with the command that gives a way in, and holds no
 			// route of the request that started the read.
-			if !strings.HasSuffix(entries[i].Reason,
-				". If nobody can sign in, run opendustpan host create-temp-admin --reason <text> <person> on the server host") {
+			if !strings.HasSuffix(
+				entries[i].Reason,
+				". If nobody can sign in, run opendustpan host create-temp-admin --reason <text> <person> on the server host",
+			) {
 				t.Errorf("audit reason = %q, want the command at its end", entries[i].Reason)
 			}
 

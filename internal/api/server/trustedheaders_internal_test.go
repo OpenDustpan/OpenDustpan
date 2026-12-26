@@ -43,7 +43,12 @@ func TestDamagedReasonKeepsTheCommand(t *testing.T) {
 	for _, text := range []string{"iap: x", "iap: " + strings.Repeat("ü", audit.MaxReasonLen)} {
 		got := damagedReason(text, audit.MaxReasonLen)
 		if len(got) > audit.MaxReasonLen || !strings.Contains(got, ": iap: ") || !strings.HasSuffix(got, wayInText) {
-			t.Errorf("reason = %q (%d bytes), want iap, then the command, in %d bytes", got, len(got), audit.MaxReasonLen)
+			t.Errorf(
+				"reason = %q (%d bytes), want iap, then the command, in %d bytes",
+				got,
+				len(got),
+				audit.MaxReasonLen,
+			)
 		}
 	}
 

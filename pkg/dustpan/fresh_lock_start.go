@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -22,7 +23,9 @@ func (s *Server) warnFreshAuthLockedOff(ctx context.Context) error {
 		return fmt.Errorf("read the fresh authentication setting at the start: %w", err)
 	}
 
-	if item.Locked && item.Value != "true" {
+	// A value that does not parse counts as off.
+	on, err := strconv.ParseBool(item.Value)
+	if item.Locked && (err != nil || !on) {
 		s.logger.WarnContext(ctx, "fresh authentication: locked off; sensitive changes need no fresh sign-in. "+
 			"After a recovery, remove this lock and start the server again", slog.String("locked_by", item.LockedBy))
 	}
