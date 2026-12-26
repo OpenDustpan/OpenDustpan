@@ -63,6 +63,13 @@ func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactReque
 		return LogRef{}, fmt.Errorf("%w: job %s has no log version %s", ErrNotFound, j.ID, clip(req.Version))
 	}
 
+	// A proxy log takes no new version, so the service refuses it before it
+	// reads the text. A search of the text would tell the caller whether a
+	// guess is in it. Defense in depth: the store refuses the new version too.
+	if isProxyLog(&j, old.ID) {
+		return LogRef{}, fmt.Errorf("%w: log version %s is a proxy log, which has no later version", ErrInvalid, old.ID)
+	}
+
 	// current is false: the redaction writes the next version before it
 	// redacts this one.
 	err = CheckLogRedaction(old, false, history.CauseRequest)
@@ -239,7 +246,10 @@ func (s *service) replaceLog(ctx context.Context, j *Job, a Actor, lr *logRedact
 		Targets: nil,
 	}
 
-	_, err = s.artifacts.Redact(ctx, r, nil, s.redactEntry(j, a, lr, &next), fence)
+	entry := s.redactEntry(j, a, lr, &next)
+	entry.Channel = audit.ChannelFrom(ctx)
+
+	_, err = s.artifacts.Redact(ctx, r, nil, entry, fence)
 	if err != nil {
 		return LogRef{}, fmt.Errorf(
 			"redact log %s: %w: the new version %s exists, and the log version %s still holds the text; "+

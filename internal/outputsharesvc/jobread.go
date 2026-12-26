@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/jobclaim"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -346,7 +347,9 @@ func (c *Checker) jobGrants(
 	}
 	in := triggerRead(j, req)
 	in.Caller = &caller
-	if err := c.jobs.triggers.Allow(ctx, in); err != nil {
+	// Memberships and roles of both the saver and the caller can change
+	// between the check before a checkpoint load and the final read.
+	if err := c.jobs.triggers.Allow(access.WithoutRequestCache(ctx), in); err != nil {
 		g.outputsErr = triggerCause(err)
 		return g
 	}

@@ -201,7 +201,7 @@ func driftCases(ok poolReader) []phaseCase {
 		invalid("a drift check with a hook", func(s *job.Spec) { s.Steps[0].Role = job.RoleHook }),
 		invalid("a drift check with TF_CLI_ARGS", func(s *job.Spec) { s.Steps[0].Env["TF_CLI_ARGS"] = "-lock=false" }),
 		invalid("a drift check with a plan for an apply", func(s *job.Spec) {
-			s.Steps[0].Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan"}}
+			s.Steps[0].Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil}}
 		}),
 		invalid("a drift check of a plan", func(s *job.Spec) { s.Operation = job.OperationPlan }),
 		invalid("a drift check of an apply", func(s *job.Spec) { s.Operation = job.OperationApply }),
