@@ -52,7 +52,10 @@ func TestRefusesNamespacePrincipalSubjects(t *testing.T) {
 		match := aliceMatch()
 		match.Owner.Subject = subject
 
-		c := newChecker(t, &fakeSessions{err: nil, match: match, calls: 0})
+		var sessions fakeSessions
+
+		sessions.match = match
+		c := newChecker(t, &sessions)
 
 		p, _, err := c.Authenticate(request(t, http.MethodGet, secret.Reveal(), nil))
 		if !errors.Is(err, identity.ErrUnauthenticated) || p.Subject != "" || p.Admin {
