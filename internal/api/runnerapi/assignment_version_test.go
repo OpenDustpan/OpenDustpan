@@ -12,8 +12,8 @@ import (
 )
 
 // assignmentFields lists the JSON fields of protocol.Assignment of each
-// assignment version. A change that adds a field to the assignment adds a row
-// for a new version. runner.AssignmentVersion rises to that version when the
+// assignment version. A field that an
+// older launcher must honor adds a row for a new version. runner.AssignmentVersion rises to that version when the
 // launcher honors its fields. The proxy session has its own
 // message, protocol.ProxyAssignment, so it adds no field here.
 func assignmentFields() map[int][]string {
