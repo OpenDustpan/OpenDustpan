@@ -184,6 +184,15 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 		return newRefusal(http.StatusRequestEntityTooLarge, ReasonBodyTooLarge)
 	}
 
+	// A request in an inspected tunnel uses the slot of its tunnel.
+	if t.kind != kindInspect {
+		to := p.peerOf(hostKey{host: t.host, port: t.port})
+		if !p.acquire(to) {
+			return newRefusal(http.StatusServiceUnavailable, ReasonTooBusy)
+		}
+		defer p.release(to)
+	}
+
 	out := &outbound{req: &http.Request{}, scan: nil}
 	if bref := p.buildRequest(r, t, adm, out); bref != nil {
 		return bref

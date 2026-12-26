@@ -45,7 +45,8 @@ func (l oneConn) Addr() net.Addr { return &net.UnixAddr{Name: "test", Net: "unix
 // TestServeTellsTheState checks that a connection under the idle limit gets each state of
 // the server.
 //
-// Guards under test: ConnState in newServer, and the connection under idleConn in tellState.
+// Guards under test: ConnState in newServer, tellAnswered in untilClose (the first of the two
+// idle states), and the connection under idleConn in tellState.
 func TestServeTellsTheState(t *testing.T) {
 	t.Parallel()
 
@@ -93,7 +94,7 @@ func TestServeTellsTheState(t *testing.T) {
 		}
 
 		if want := []http.ConnState{
-			http.StateNew, http.StateActive, http.StateIdle, http.StateClosed,
+			http.StateNew, http.StateActive, http.StateIdle, http.StateIdle, http.StateClosed,
 		}; !slices.Equal(got, want) {
 			t.Errorf("states = %v, want %v", got, want)
 		}

@@ -93,11 +93,11 @@ type Limits struct {
 	MaxHeaderBytes int
 	// MaxRequestBody is the largest request body.
 	MaxRequestBody int64
-	// MaxConnections is the largest number of tunnels and TLS ends, without the
-	// ones to the server.
+	// MaxConnections is the largest number of tunnels, TLS ends and requests outside
+	// of them, without the ones to the server.
 	MaxConnections int
-	// MaxServerConnections is the largest number of tunnels and TLS ends to the
-	// server.
+	// MaxServerConnections is the largest number of tunnels, TLS ends and requests
+	// outside of them to the server.
 	MaxServerConnections int
 	// HalfClosedTimeout is the idle limit of a tunnel after one of its sides ended.
 	HalfClosedTimeout time.Duration
@@ -436,7 +436,8 @@ func (p *Proxy) shut(c io.Closer) {
 
 // StateConn is a connection that wants to know its state in the server, for example to
 // close a connection with no request before one with a request. A tunnel has the state
-// http.StateHijacked until its end.
+// http.StateHijacked until its end. A connection gets http.StateIdle as soon as its
+// request has an answer, also when the server still waits for the rest of the body.
 type StateConn interface {
 	net.Conn
 	// ServerState runs at each change of the state, and must not wait.
@@ -462,7 +463,22 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 		IdleTimeout:       p.cfg.Limits.IdleTimeout,
 		MaxHeaderBytes:    p.cfg.Limits.MaxHeaderBytes,
 		ConnState:         tellState,
-		ErrorLog:          log.New(io.Discard, "", 0),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, c)
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+}
+
+// connKey is the key of the connection in the context of a request.
+type connKey struct{}
+
+// tellAnswered tells the connection of the request with the context ctx that the request
+// has its answer. The server reads up to 256 KiB of a body that nobody read, and a client
+// that never sends it would else look busy.
+func tellAnswered(ctx context.Context) {
+	if c, ok := ctx.Value(connKey{}).(net.Conn); ok {
+		tellState(c, http.StateIdle)
 	}
 }
 
@@ -471,6 +487,8 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 // request.
 func (p *Proxy) untilClose(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer tellAnswered(r.Context())
+
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 
