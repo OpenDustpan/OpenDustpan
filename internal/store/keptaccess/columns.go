@@ -308,7 +308,7 @@ func signInColumns() []Column {
 			none(ownID, "provider_id"),
 			none(external, "issuer", "client_id", "authorization_url", "token_url", "userinfo_url"),
 			none(ownData, "display_name", "client_secret", "scopes", "auto_create", "enabled", "version", "mode",
-				"subject_claim", "name_claim", "username_claim", "email_claim"),
+				"name_claim", "username_claim", "email_claim"),
 			none(timeText, "created_at_ms", "updated_at_ms"),
 		),
 		table(
