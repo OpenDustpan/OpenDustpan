@@ -126,9 +126,10 @@ func changeChainRecord(t *testing.T, s any, change func(rec *audit.ChainRecord))
 		t.Fatalf("read the audit chain record: %v", err)
 	}
 
-	change(&rec)
+	next := rec
+	change(&next)
 
-	if err := chain.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := chain.SwapChainRecord(t.Context(), rec, next); err != nil {
 		t.Fatalf("save the audit chain record: %v", err)
 	}
 }

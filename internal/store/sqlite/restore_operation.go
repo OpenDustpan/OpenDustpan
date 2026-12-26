@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -771,7 +772,7 @@ func (s *Store) FinishRestore(
 			return err
 		}
 
-		if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+		if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 			return endErr
 		}
 
@@ -794,9 +795,11 @@ func (s *Store) FinishRestore(
 // closeRestore ends the running restore end.ID in the transaction of q. With
 // end.LeaveMaintenance, and when row says that the restore entered
 // maintenance mode, it leaves maintenance mode first.
-func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow) error {
+func (s *Store) closeRestore(
+	ctx context.Context, q *db.Queries, end backup.RestoreEnd, row db.GetRestoreMaintenanceRow,
+) error {
 	if row.MaintenanceEntered != 0 && end.LeaveMaintenance {
-		if err := leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
+		if err := s.leaveAtRestoreEnd(ctx, q, end.ID); err != nil {
 			return err
 		}
 	}
@@ -807,10 +810,15 @@ func closeRestore(ctx context.Context, q *db.Queries, end backup.RestoreEnd, row
 // leaveAtRestoreEnd moves the installation from maintenance to normal
 // operation at the end of restore id, in the transaction of q, with a
 // compare-and-set: a state that is already normal stays. While a change of the
-// audit chain waits, the restore ends and maintenance mode stays.
-func leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
+// audit chain waits, the restore ends and maintenance mode stays: the log then
+// says why, and what ends the mode.
+func (s *Store) leaveAtRestoreEnd(ctx context.Context, q *db.Queries, id backup.RestoreID) error {
 	switch err := checkNoChainWait(ctx, q); {
 	case errors.Is(err, maintenance.ErrHeld):
+		s.logger.WarnContext(ctx, "The installation stays in maintenance mode after the restore, because a change of "+
+			"the audit chain waits. When that change ends, an administrator must leave maintenance mode",
+			slog.String("restore_id", id.String()))
+
 		return nil
 	case err != nil:
 		return fmt.Errorf("leave maintenance mode at the end of restore %s: %w", id, err)
@@ -922,7 +930,7 @@ func (s *Store) failEndedRestore(
 			ID: id, State: backup.RestoreFailed, Error: "", EndedAt: endedAt, DevReport: nil, LeaveMaintenance: leave,
 		}
 
-		out, ended, failErr = failEndedRestoreIn(ctx, q, end)
+		out, ended, failErr = s.failEndedRestoreIn(ctx, q, end)
 
 		return failErr
 	})
@@ -932,7 +940,7 @@ func (s *Store) failEndedRestore(
 
 // failEndedRestoreIn is failEndedRestore in the transaction of q, for the
 // end of the restore end.ID with the error text of its operation.
-func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEnd) (backup.RestoreRecord, bool, error) {
+func (s *Store) failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEnd) (backup.RestoreRecord, bool, error) {
 	var none backup.RestoreRecord
 
 	id := end.ID
@@ -962,7 +970,7 @@ func failEndedRestoreIn(ctx context.Context, q *db.Queries, end backup.RestoreEn
 
 	end.Error = text
 
-	if endErr := closeRestore(ctx, q, end, row); endErr != nil {
+	if endErr := s.closeRestore(ctx, q, end, row); endErr != nil {
 		return none, false, endErr
 	}
 

@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -70,7 +71,7 @@ func newLeaveRace(t *testing.T, st namespace.Store, waits bool) leaveRace {
 		t.Fatalf("enter maintenance mode: %v", err)
 	}
 
-	err := r.on.store.SaveChainRecord(t.Context(), audit.ChainRecord{
+	err := audittest.StoreRecord(t.Context(), r.on.store, audit.ChainRecord{
 		ChangedAt: time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC),
 		ChangedBy: "", State: audit.ChainStateOn, Pending: waits,
 		EnteredMaintenance: waits, MigratingAt: time.Time{}, LogReplaced: false,
@@ -209,6 +210,23 @@ func (s *leavingStore) LeaveMaintenance(ctx context.Context) error {
 	return nil
 }
 
+// enterAfterLeave lets off enter maintenance mode again and store its note, just
+// after a leave of on ended the mode.
+func (r leaveRace) enterAfterLeave(t *testing.T) {
+	t.Helper()
+
+	r.on.maint = maintenanceOf(t, &leavingStore{Store: r.states, after: func() {
+		err := r.states.SetStateIf(t.Context(), maintenance.StateNormal, maintenance.StateMaintenance)
+		if err != nil {
+			t.Errorf("enter for the approval: %v", err)
+		}
+
+		if err = r.off.markEnteredMaintenance(t.Context()); err != nil {
+			t.Errorf("note the entry of the approval: %v", err)
+		}
+	}}, r.on.held)
+}
+
 // TestLostApprovalLeavesTheMaintenanceItEntered withdraws a wait on one
 // instance. After the withdrawal left maintenance mode, an approval on another
 // instance enters the mode again and stores its note. The approval loses. Then
@@ -219,16 +237,12 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 	eachLeaveRace(t, true, func(t *testing.T, r leaveRace) {
 		t.Helper()
 
-		r.on.maint = maintenanceOf(t, &leavingStore{Store: r.states, after: func() {
-			err := r.states.SetStateIf(t.Context(), maintenance.StateNormal, maintenance.StateMaintenance)
-			if err != nil {
-				t.Errorf("enter for the approval: %v", err)
-			}
+		old, err := r.off.store.ChainRecord(t.Context())
+		if err != nil {
+			t.Fatalf("read the record of the approval: %v", err)
+		}
 
-			if err = r.off.markEnteredMaintenance(t.Context()); err != nil {
-				t.Errorf("note the entry of the approval: %v", err)
-			}
-		}}, r.on.held)
+		r.enterAfterLeave(t)
 
 		if err := r.on.startUp(t.Context()); err != nil {
 			t.Fatalf("start: %v", err)
@@ -237,7 +251,8 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false})
 
 		change := audit.ChainChange{At: r.off.chainNow(), By: "alice", To: audit.ChainStateOff}
-		if err := r.off.commitApproval(t.Context(), approver(), change); err == nil {
+		approved := chainMigration{Change: change, Started: audit.ChangeOf(old)}
+		if err := r.off.commitApproval(t.Context(), approver(), approved); err == nil {
 			t.Fatal("the approval won after the withdrawal")
 		}
 
@@ -246,5 +261,34 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 		}
 
 		r.mustEnd(t, leaveEnd{state: maintenance.StateNormal, waits: false})
+	})
+}
+
+// TestEndOfAMigrationKeepsTheNoteOfALaterEntry leaves maintenance mode at the end
+// of a migration on one instance. Then an approval on another instance enters the
+// mode again and stores its note. The first instance must not clear that note, or
+// no instance leaves the mode later.
+func TestEndOfAMigrationKeepsTheNoteOfALaterEntry(t *testing.T) {
+	t.Parallel()
+
+	eachLeaveRace(t, false, func(t *testing.T, r leaveRace) {
+		t.Helper()
+
+		if err := r.on.markEnteredMaintenance(t.Context()); err != nil {
+			t.Fatalf("note the entry of the migration: %v", err)
+		}
+
+		r.enterAfterLeave(t)
+
+		if err := r.on.leaveAfterMigration(t.Context()); err != nil {
+			t.Fatalf("leave after the migration: %v", err)
+		}
+
+		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false})
+
+		rec, err := r.on.store.ChainRecord(t.Context())
+		if err != nil || !rec.EnteredMaintenance {
+			t.Errorf("record = %+v, %v; want the note of the later entry", rec, err)
+		}
 	})
 }
