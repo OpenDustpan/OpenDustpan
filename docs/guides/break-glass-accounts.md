@@ -23,6 +23,9 @@ Each break-glass sign-in does these things in one database transaction:
   administrators. The notification holds the ID of the session and the ID of
   the account.
 
+After the transaction, the server writes one WARN log line with the ID of the
+account, the ID of the session and the reason.
+
 A sign-in without a valid reason, or with a response that fails a check, starts
 no session and writes no notification. It writes an audit entry with the real
 cause.
@@ -212,6 +215,74 @@ The server never uses the default of 1 hour in place of a value that it
 cannot read. The sessions of other people do not read the setting, so they
 are not refused. To find the cause, read the setting with
 `GET /api/dustpan/v1/settings`.
+
+## The audit of each request
+
+The server writes one audit entry for each request that a break-glass session
+makes, before the request does any work. The entry is in the scope `@server`:
+
+- `action`: `session:break-glass-request`.
+- `subject`: the subject of the account.
+- `object`: the session, with the ID of the account and the ID of the session.
+- `reason`: the reason that the person typed at the sign-in. The client does
+  not send it again, so the client cannot change it.
+- `changes`: `method`, and `route`, the pattern of the route, for example
+  `GET /api/dustpan/v1/settings`. The entry holds no value of the path or the
+  query.
+- `outcome`: `success` when the server accepted the session. It does not say
+  that the request changed something. An action that the request makes writes
+  its own entry, as for every other person.
+
+To read the entries of a session, read the installation log and look for the
+ID of the session. The notification `break-glass.used` gives this ID:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/audit/entries?organization=@server"
+```
+
+When the server cannot write the entry, it fails closed. The request answers
+503 with the error code `break-glass.request-unrecorded` and a `Retry-After`
+header, and it does no work. The server writes one ERROR log line and, when the
+write failed, counts the failure in `dustpan_audit_append_failures_total`. Send the request again after
+the wait. If it fails again, find the cause in the log of the server.
+
+`POST /api/server/sign-out` does not need this entry, so a person can sign out
+while the server cannot write the entries of the requests. The end of the
+session writes its own entry with the action `session:sign-out` and the reason.
+The server stores that entry together with the end of the session.
+
+A session with no stored reason answers 401. Sign out, then sign in again with
+a reason.
+
+The server also records a request that it refuses because the session is not
+valid: the session is past its limit, it ended, it has an old session
+generation, the account is disabled, or the session has no reason. The entry
+has the outcome `denied`, and its change `cause` gives the cause. A client can
+repeat such a request, so the server writes the first entry of a 1-minute
+window for each account and counts the others. The next entry gives the count
+in the change `furtherRefusedRequests`. At shutdown the server writes the
+counts that no entry gives yet.
+
+These requests write no such entry:
+
+- A request with a token. It does not use the session.
+- A request that the server refuses before it reads the session, for example a
+  request from another site.
+- The two requests of the sign-in. The sign-in writes its own entry and the
+  alert.
+- A request that the server refuses because it cannot read the limit of the
+  session. It writes the entry `session:break-glass-limit-unread`.
+
+A stream writes one entry at its start. It can go on after the end of the
+session:
+
+- The log of a job goes on for at most 10 minutes after its start.
+- An export of the audit log goes on for at most 30 minutes after its start.
+  The export does not check the session or the grants again.
+
+A page of the console that refreshes its data makes a request each time, and
+each one writes an entry. Close the console when you do not use it.
 
 ## The alert after failed assertions
 

@@ -51,6 +51,10 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		return none, setErr
 	}
 
+	if wireErr := wireBreakGlassRequests(cfg, deps, serverAudit); wireErr != nil {
+		return none, wireErr
+	}
+
 	localUsers, err := newLocalUserService(cfg, principals, settingsSvc, deps.signIn)
 	if err != nil {
 		return none, err

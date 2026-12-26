@@ -24,30 +24,52 @@ var errStoreDown = errors.New("store down")
 type fakeSessions struct {
 	err   error
 	match session.Match
-	calls int
+	entry audit.Entry
+	// signOut is true when the last call was of the sign-out.
+	signOut bool
+	calls   int
 }
 
-func (f *fakeSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+func (f *fakeSessions) Authenticate(_ context.Context, _ session.Secret, e audit.Entry) (session.Match, error) {
 	f.calls++
+	f.entry, f.signOut = e, false
 
 	return f.match, f.err
+}
+
+func (f *fakeSessions) AuthenticateSignOut(
+	ctx context.Context, secret session.Secret, e audit.Entry,
+) (session.Match, error) {
+	m, err := f.Authenticate(ctx, secret, e)
+	f.signOut = true
+
+	return m, err
 }
 
 func aliceMatch() session.Match {
 	return session.Match{
 		Session: session.Session{
-			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: time.Time{}, EndedAt: time.Time{},
-			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
-			Generation: 1,
+			CreatedAt:    time.Time{},
+			LastSeenAt:   time.Time{},
+			AuthTime:     time.Time{},
+			EndedAt:      time.Time{},
+			ID:           "ses-1",
+			PrincipalID:  "prn-1",
+			Provider:     "corp",
+			EndReason:    "",
+			SignInReason: "",
+			SourceIP:     "",
+			UserAgent:    "",
+			Generation:   1,
 		},
 		Owner: session.Owner{
 			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "prn-1", Subject: "corp:alice", DisplayName: "Alice",
 			Kind: principal.KindPerson, BreakGlass: false,
 		},
-		Digest:     session.Digest{},
-		Policy:     session.DefaultPolicy(),
-		Accounts:   session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
-		Generation: 1,
+		Digest:          session.Digest{},
+		Policy:          session.DefaultPolicy(),
+		Accounts:        session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
+		RequestRecorded: false, Generation: 1,
 	}
 }
 
@@ -222,7 +244,7 @@ func TestAuthenticate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := &fakeSessions{err: tc.storeErr, match: aliceMatch(), calls: 0}
+			f := &fakeSessions{err: tc.storeErr, match: aliceMatch(), entry: noEntry(), signOut: false, calls: 0}
 
 			p, caller, err := newChecker(t, f).Authenticate(request(t, tc.method, tc.cookie, tc.headers))
 
@@ -330,7 +352,10 @@ func TestRefuseDevSubjects(t *testing.T) {
 			opts = append(opts, sessionauth.RefuseDevSubjects())
 		}
 
-		c, err := sessionauth.New(&fakeSessions{err: nil, match: match, calls: 0}, []string{consoleOrigin}, opts...)
+		c, err := sessionauth.New(
+			&fakeSessions{err: nil, match: match, entry: noEntry(), signOut: false, calls: 0},
+			[]string{consoleOrigin}, opts...,
+		)
 		if err != nil {
 			t.Fatalf("new checker: %v", err)
 		}
@@ -367,9 +392,12 @@ func TestOnDevRefused(t *testing.T) {
 
 		var got []string
 
-		c, err := sessionauth.New(&fakeSessions{err: nil, match: match, calls: 0}, []string{consoleOrigin},
+		c, err := sessionauth.New(
+			&fakeSessions{err: nil, match: match, entry: noEntry(), signOut: false, calls: 0},
+			[]string{consoleOrigin},
 			sessionauth.RefuseDevSubjects(),
-			sessionauth.OnDevRefused(func(_ context.Context, subject string) { got = append(got, subject) }))
+			sessionauth.OnDevRefused(func(_ context.Context, subject string) { got = append(got, subject) }),
+		)
 		if err != nil {
 			t.Fatalf("new checker: %v", err)
 		}

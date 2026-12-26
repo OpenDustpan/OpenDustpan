@@ -3512,6 +3512,7 @@
           "backup.too-many-unverified",
           "break-glass.limit-unavailable",
           "break-glass.not-found",
+          "break-glass.request-unrecorded",
           "break-glass.self-review",
           "changeorder.agent-denied",
           "changeorder.applying",

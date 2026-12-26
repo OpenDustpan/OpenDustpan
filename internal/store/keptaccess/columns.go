@@ -281,7 +281,7 @@ func signInColumns() []Column {
 			none(ownID, "id"),
 			kept(backup.TablePrincipals, "principal_id"),
 			kept(backup.TableOIDCProviders, "provider"),
-			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation"),
+			none(ownData, "digest", "end_reason", "source_ip", "user_agent", "generation", "sign_in_reason"),
 			none(timeText, "created_at_ms", "last_seen_at_ms", "auth_time_ms", "ended_at_ms"),
 		),
 		table(

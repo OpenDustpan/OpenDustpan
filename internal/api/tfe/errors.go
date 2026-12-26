@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -335,6 +336,14 @@ func classifyNamespace(err error) (errorClass, bool) {
 			detail: detail,
 			code:   errcode.SchemaBinaryBelowMinimum,
 			args:   args,
+		}, true
+	case errors.Is(err, session.ErrRequestUnrecorded):
+		return errorClass{
+			status: http.StatusServiceUnavailable,
+			title:  titleServiceUnavailable,
+			detail: problem.RequestUnrecordedMessage,
+			code:   errcode.BreakGlassRequestUnrecorded,
+			args:   nil,
 		}, true
 	case errors.Is(err, namespace.ErrUnavailable):
 		return errorClass{

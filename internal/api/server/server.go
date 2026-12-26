@@ -584,11 +584,12 @@ func (c *notFoundWriter) Write(p []byte) (int, error) {
 // authenticate resolves the caller of r: the "Authorization: Bearer
 // <token>" header, or, for a request with no Authorization header, the
 // console session cookie. A request with both uses the header and ignores
-// the cookie. The session is nil for a caller with a token.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionCaller, error) {
+// the cookie. The session is nil for a caller with a token. scope is the
+// scope of the route.
+func (h *Handler) authenticate(r *http.Request, scope Scope) (identity.Principal, *sessionCaller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		return h.authenticateSession(r)
+		return h.authenticateSession(r, scope)
 	}
 
 	raw, ok := strings.CutPrefix(header, bearerScheme)

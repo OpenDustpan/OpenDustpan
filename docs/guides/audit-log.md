@@ -498,6 +498,11 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "https://dustpan.example.com/api/audit/entries?organization=@server"
 ```
 
+### Requests of a break-glass session
+
+Each request of a break-glass session writes an entry with the action `session:break-glass-request` in the installation log (`@server`).
+See [The audit of each request](break-glass-accounts.md#the-audit-of-each-request).
+
 ### Refused dev sign-ins
 
 A production installation refuses a session or a token of a dev person. A dev person has a subject that starts with `dev:`, in any case.

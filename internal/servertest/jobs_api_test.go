@@ -371,8 +371,8 @@ func newJobPerson(h *rtHarness, subject string) jobPerson {
 		SourceIP:    "192.0.2.1",
 		UserAgent:   "test",
 		Generation:  0,
-		Stored:      false,
-		Alert:       nil,
+		Stored:      false, Reason: "",
+		Alert: nil,
 	})
 	if err != nil {
 		h.t.Fatal(err)

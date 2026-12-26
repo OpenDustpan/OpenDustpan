@@ -537,6 +537,7 @@ CREATE TABLE sessions (
     auth_time_ms    INTEGER NOT NULL,
     ended_at_ms     INTEGER,
     end_reason      TEXT    NOT NULL DEFAULT '',
+    sign_in_reason  TEXT    NOT NULL DEFAULT '' CHECK (length(sign_in_reason) <= 500),
     source_ip       TEXT    NOT NULL DEFAULT '',
     user_agent      TEXT    NOT NULL DEFAULT ''
 , generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0)) STRICT;
