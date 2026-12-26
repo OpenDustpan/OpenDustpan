@@ -2052,7 +2052,7 @@ func currentSchemaCounts(t *testing.T, units int) schemaCounts {
 
 	return schemaCounts{
 		tables:      len(backup.Tables),
-		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables),
+		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables) + len(backup.DerivedTables()),
 		migrations:  len(names),
 		units:       units,
 	}

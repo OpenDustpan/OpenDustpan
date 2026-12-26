@@ -4482,6 +4482,7 @@ func pkg/backup.DecodeRestoreEvents(stored string) ([]string, error)
 func pkg/backup.DecodeRestoreMaintenance(result []byte) (pkg/backup.RestoreMaintenanceResult, error)
 func pkg/backup.DecodeRestoreSwap(result []byte) (pkg/backup.KeepAccessResult, error)
 func pkg/backup.DecodeRestoreSwapDecision(result []byte) (pkg/backup.SwapDecision, error)
+func pkg/backup.DerivedTables() []string
 func pkg/backup.EffectiveMissingBlobLimit() pkg/backup.MissingBlobLimit
 func pkg/backup.EffectiveRestoreAccessSettingText(text string) string
 func pkg/backup.EncodeRestoreMaintenance(r pkg/backup.RestoreMaintenanceResult) ([]byte, error)
@@ -5761,6 +5762,7 @@ func pkg/stack/stacktest.OutputCiphertextsCaseNames() []string
 func pkg/stack/stacktest.PlacedAll() pkg/stack/stacktest.Membership
 func pkg/stack/stacktest.RunOutputCiphertexts(t *testing.T, newHarness pkg/stack/stacktest.OutputCiphertextsFactory)
 func pkg/store/storetest.AddPortableRows(t *testing.T, files map[string][]byte, descs []pkg/backup.PortableFile, sum pkg/backup.Summary, table string, rows ...map[string]any) (map[string][]byte, []pkg/backup.PortableFile, pkg/backup.Summary)
+func pkg/store/storetest.ApplyStagedAs(t *testing.T, s pkg/backup.Applier, kind pkg/store/storetest.RestoreKind)
 func pkg/store/storetest.BenchLimitGroups(b *testing.B, s pkg/store/storetest.LimitGroupsBenchStore)
 func pkg/store/storetest.BenchUnitLookup(b *testing.B, s pkg/store/storetest.Store)
 func pkg/store/storetest.CheckSwapRetryAfterKeep(t *testing.T, s pkg/store/storetest.StagedAreaStore, settings pkg/setting.Store, install func(hook func(context.Context) error), tc pkg/store/storetest.SwapRetryCase)
@@ -5797,6 +5799,7 @@ func pkg/store/storetest.PortableFiles(t *testing.T, s pkg/store/storetest.Porta
 func pkg/store/storetest.PortableNamespaceRows(t *testing.T, s pkg/store/storetest.PortableStore) map[string]map[string]any
 func pkg/store/storetest.PortableOpener(files map[string][]byte) pkg/backup.PortableOpener
 func pkg/store/storetest.RecordingKey(after error) pkg/stack.NewItemKeyFunc
+func pkg/store/storetest.RestoreKinds() []pkg/store/storetest.RestoreKind
 func pkg/store/storetest.Run(t *testing.T, newStore pkg/store/storetest.Factory)
 func pkg/store/storetest.RunAuditCheck(t *testing.T, newHarness pkg/store/storetest.AuditCheckFactory)
 func pkg/store/storetest.RunAuditCheckInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.AuditCheckMaintenanceStore)
@@ -8147,6 +8150,7 @@ type pkg/store/storetest.Reopener interface{Close() error; Reopen() pkg/store/st
 type pkg/store/storetest.RestartWorld struct{Durable pkg/durable.Store; Restart func(ctx context.Context, id pkg/durable.ID) error; Subscribe func(kinds []pkg/durable.Kind) (<-chan struct{}, func())}
 type pkg/store/storetest.RestoreAreaDropper interface{DropRestoreArea(ctx context.Context, a pkg/backup.StagingArea) error}
 type pkg/store/storetest.RestoreFactory func(t *testing.T) pkg/store/storetest.RestoreStore
+type pkg/store/storetest.RestoreKind struct{Name string; KeepAccess bool}
 type pkg/store/storetest.RestoreReopener interface{Close() error; Reopen() pkg/store/storetest.BackupStore; pkg/store/storetest.RestoreStore}
 type pkg/store/storetest.RestoreStore interface{pkg/store/storetest.BackupStore; pkg/backup.Applier; pkg/backup.Fencer}
 type pkg/store/storetest.RevocationFactory func(t *testing.T) pkg/store/storetest.RevocationStore
@@ -8182,6 +8186,7 @@ type pkg/store/storetest.SupersededMarkAger interface{AgeSupersededMarks(ctx con
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore
 type pkg/store/storetest.SweepPrincipalStore interface{DurableOperationsPort() pkg/durable.Store; pkg/audit.ServerStore; pkg/audit.EntryReader; internal/authgate.NameLockCounter}
+type pkg/store/storetest.TableDumper interface{DumpTable(ctx context.Context, table string) ([]string, error)}
 type pkg/store/storetest.UnitQueryFactory func(t *testing.T) pkg/store/storetest.UnitQueryStore
 type pkg/store/storetest.UnitQueryStore interface{pkg/store/storetest.Store; pkg/store/storetest.WorkspaceStore}
 type pkg/store/storetest.Unwrapper interface{Unwrap() any}
