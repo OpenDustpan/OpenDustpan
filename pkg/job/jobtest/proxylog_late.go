@@ -2,6 +2,7 @@ package jobtest
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -11,6 +12,9 @@ import (
 
 // lateReason is the reason of the audit entry of a late write to a proxy log.
 const lateReason = "proxy-records-late"
+
+// missingRecords is the number of the missing records in the end marks of the cases.
+const missingRecords = 3
 
 // lateCases returns the cases of the writes to a proxy log after the end of its phase.
 func lateCases() []recorderCase {
@@ -274,12 +278,12 @@ func testMark(t *testing.T, h RecorderHarness) {
 	mustAppendProxy(t, h, a, 0, b)
 
 	for range 2 {
-		if err := markProxy(t, h, a, 1, 3); err != nil {
+		if err := markProxy(t, h, a, 1, missingRecords); err != nil {
 			t.Fatalf("MarkProxyLog = %v", err)
 		}
 	}
 
-	if got := proxyLogsOf(t, h, a)[0].Mark; got == nil || got.Batches != 1 || got.Missing != 3 {
+	if got := proxyLogsOf(t, h, a)[0].Mark; got == nil || got.Batches != 1 || got.Missing != missingRecords {
 		t.Errorf("mark = %+v; want 1 batch and 3 missing", got)
 	}
 
@@ -313,11 +317,15 @@ func testMarkInvalid(t *testing.T, h RecorderHarness) {
 	a := openedProxy(t, h, f)
 	mustAppendProxy(t, h, a, 0, proxyBatch(t, proxyrecord.PartStart))
 
-	const huge = int64(1) << 62
+	const (
+		huge = int64(1) << 62
+		// oneMore is one more than the batches of the log.
+		oneMore = 2
+	)
 
 	for _, m := range []job.ProxyLogMark{
 		{Batches: 0, Missing: 0},
-		{Batches: 2, Missing: 0},
+		{Batches: oneMore, Missing: 0},
 		{Batches: -1, Missing: 0},
 		{Batches: 1, Missing: -1},
 		{Batches: 1, Missing: huge},
@@ -353,13 +361,13 @@ func testMarkLate(t *testing.T, h RecorderHarness) {
 	a := endedProxy(t, h, f)
 
 	for range 2 {
-		if err := markProxy(t, h, a, 1, 4); err != nil {
+		if err := markProxy(t, h, a, 1, missingRecords); err != nil {
 			t.Fatalf("late MarkProxyLog = %v", err)
 		}
 	}
 
-	if n, missing := lateEntries(t, h, f, a, "missing"); n != 1 || missing != "4" {
-		t.Errorf("late entries = %d with missing %q; want one with 4", n, missing)
+	if n, missing := lateEntries(t, h, f, a, "missing"); n != 1 || missing != strconv.Itoa(missingRecords) {
+		t.Errorf("late entries = %d with missing %q; want one with %d", n, missing, missingRecords)
 	}
 
 	if err := appendProxy(t, h, a, 1, proxyBatch(t, proxyrecord.PartStart)); !errors.Is(err, job.ErrInvalid) {

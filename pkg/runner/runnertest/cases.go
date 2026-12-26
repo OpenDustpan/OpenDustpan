@@ -773,8 +773,11 @@ func testSessionAfterTakeover(t *testing.T, h Harness) {
 	wantErr(t, "Session after a takeover", err, runner.ErrClaimLost)
 }
 
+// claimSessions are the two sessions of one claim.
+type claimSessions struct{ launcher, proxy runner.Session }
+
 // bothSessions opens a launcher session and a proxy session of the claim of l.
-func bothSessions(t *testing.T, h Harness, l handoff) (runner.Session, runner.Session) {
+func bothSessions(t *testing.T, h Harness, l *handoff) claimSessions {
 	t.Helper()
 
 	secret := runner.HandoffTokenPrefix + randomHex(t)
@@ -796,14 +799,17 @@ func bothSessions(t *testing.T, h Harness, l handoff) (runner.Session, runner.Se
 		return out
 	}
 
-	return open(l.secret, runner.SessionKindLauncher), open(secret, runner.SessionKindProxy)
+	return claimSessions{
+		launcher: open(l.secret, runner.SessionKindLauncher), proxy: open(secret, runner.SessionKindProxy),
+	}
 }
 
 func testLateProxySession(t *testing.T, h Harness) {
 	t.Helper()
 
 	l := handoffSetUp(t, h)
-	launcher, proxy := bothSessions(t, h, l)
+	both := bothSessions(t, h, &l)
+	launcher, proxy := &both.launcher, &both.proxy
 
 	_, err := h.Sessions.LateProxySession(t.Context(), proxy.ID)
 	wantErr(t, "LateProxySession before the end", err, runner.ErrClaimLost)
@@ -834,7 +840,7 @@ func testLateProxySessionReplaced(t *testing.T, h Harness) {
 	t.Helper()
 
 	l := handoffSetUp(t, h)
-	_, proxy := bothSessions(t, h, l)
+	proxy := bothSessions(t, h, &l).proxy
 
 	next, err := h.Domain.Takeover(t.Context(), l.c)
 	if err != nil {
@@ -856,7 +862,7 @@ func testLateProxySessionRetired(t *testing.T, h Harness) {
 	t.Helper()
 
 	l := handoffSetUp(t, h)
-	_, proxy := bothSessions(t, h, l)
+	proxy := bothSessions(t, h, &l).proxy
 
 	if err := h.Domain.End(t.Context(), l.c); err != nil {
 		t.Fatalf("End: %v", err)

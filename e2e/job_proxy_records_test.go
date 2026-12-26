@@ -32,10 +32,13 @@ type proxyRecordsPage struct {
 	More        bool               `json:"more"`
 	Records     []proxyRecordsItem `json:"records"`
 	// Completeness says if records are missing.
-	Completeness struct {
-		State   string `json:"state"`
-		Missing int64  `json:"missing"`
-	} `json:"completeness"`
+	Completeness proxyCompleteness `json:"completeness"`
+}
+
+// proxyCompleteness is the completeness of the records of a phase.
+type proxyCompleteness struct {
+	State   string `json:"state"`
+	Missing int64  `json:"missing"`
 }
 
 // proxyRecordsItem is one request of the answer.
@@ -106,6 +109,9 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 
 	ctx := t.Context()
 	c := claimAPhase(t, env)
+	// With no proxy rule the server opens no log for the records.
+	saveNamespaceProxyRule(t, env)
+
 	handoff := c.runner.ProxyHandoff(ctx, t, c.operation)
 	launcher := env.OpenSession(ctx, t, c.handoff)
 

@@ -95,12 +95,9 @@ func claimedLog(ctx context.Context, tx Tx, pc *job.PhaseClaim, step string) (jo
 	return j, key, nil
 }
 
-// appendLate appends the audit entry of a late write with the key k to a proxy log. It
-// appends nothing for a write under the live claim.
-func appendLate(
-	ctx context.Context, tx Tx, j *job.Job, k job.StepKey, n proxyrecord.RecordCounts, m *job.ProxyLogMark,
-) error {
-	entry := job.LateProxyEntry(j, k, n, m)
+// appendLate appends entry, the audit entry of a late write to a proxy log. It appends
+// nothing for a write under the live claim, which has no entry.
+func appendLate(ctx context.Context, tx Tx, entry *audit.Entry) error {
 	if entry == nil {
 		return nil
 	}
@@ -122,7 +119,7 @@ func (s *Store) MarkProxyLog(ctx context.Context, pc job.PhaseClaim, session str
 		}
 
 		none := proxyrecord.RecordCounts{Allowed: 0, Refused: 0}
-		if auditErr := appendLate(ctx, tx, &j, key, none, &m); auditErr != nil {
+		if auditErr := appendLate(ctx, tx, job.LateProxyEntry(&j, key, none, &m)); auditErr != nil {
 			return auditErr
 		}
 
@@ -220,6 +217,15 @@ func (s *Store) OpenProxyLog(ctx context.Context, pc job.PhaseClaim, o job.Proxy
 	})
 }
 
+// logTemplate returns the log version of l, or nil for a write that brings no new log.
+func logTemplate(l *job.NewLog) *job.LogRef {
+	if l == nil {
+		return nil
+	}
+
+	return &l.Log
+}
+
 // ReserveLogChunk implements job.RecordStore.
 func (s *Store) ReserveLogChunk(
 	ctx context.Context, pc job.PhaseClaim, step string, c job.ChunkReserve, newLog *job.NewLog,
@@ -242,17 +248,12 @@ func (s *Store) ReserveLogChunk(
 			return tx.Chunk(ctx, ns, version, seq)
 		}
 
-		var template *job.LogRef
-		if newLog != nil {
-			template = &newLog.Log
-		}
-
 		// The caps of the log are checked here, against the job row of this
 		// transaction, so a refused chunk keeps no row and no counter.
 		// Defense in depth: the session handler refuses a chunk number at the
 		// step chunk cap too; this check stays so that it does not rely on the
 		// handler, and it is the only check of the byte and phase caps.
-		plan, err = c.Caps.PlanChunk(&j, key, c, template, lookup)
+		plan, err = c.Caps.PlanChunk(&j, key, c, logTemplate(newLog), lookup)
 		if err != nil {
 			return err
 		}
@@ -458,7 +459,7 @@ func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkCo
 			return chunkOutcome{won: false, repeat: false}, countErr
 		}
 
-		if auditErr := appendLate(ctx, tx, &j, key, c.Counts, nil); auditErr != nil {
+		if auditErr := appendLate(ctx, tx, job.LateProxyEntry(&j, key, c.Counts, nil)); auditErr != nil {
 			return chunkOutcome{won: false, repeat: false}, auditErr
 		}
 

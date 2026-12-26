@@ -38,8 +38,17 @@ func reserveFirstChunk(t *testing.T, h RecorderHarness, a *job.Assignment) strin
 	nl := newLogFor(t, h, a, h.Sealer.NewItemKey)
 
 	plan, err := h.Records.ReserveLogChunk(
-		t.Context(), a.Claim, stepPrepare,
-		job.ChunkReserve{Seq: 0, SHA256: hashOf(content), Size: int64(len(content)), Caps: nil, Newest: time.Time{}}, nl,
+		t.Context(),
+		a.Claim,
+		stepPrepare,
+		job.ChunkReserve{
+			Seq:    0,
+			SHA256: hashOf(content),
+			Size:   int64(len(content)),
+			Caps:   nil,
+			Newest: time.Time{},
+		},
+		nl,
 	)
 	if err != nil {
 		t.Fatalf("ReserveLogChunk(0) = %v", err)

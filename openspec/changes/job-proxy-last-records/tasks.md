@@ -8,5 +8,5 @@
 ## 2. The job shows it (the same pull request)
 
 - [x] 2.1 Show the completeness in the job and in the read route, regenerate the API description and the clients. Check: `make clients-check` passes.
-- [ ] 2.2 Update `docs/guides/job-proxy-records.md` and the e2e step. Check: `make docs-lint` and `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` pass.
+- [x] 2.2 Update `docs/guides/job-proxy-records.md` and the e2e step. Check: `make docs-lint` and `go test -tags e2e ./e2e/ -run TestJobProxyRecords -count=1` pass.
 - [ ] 2.3 Run `make check`. Confirmed by: CI.
