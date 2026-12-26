@@ -1,6 +1,7 @@
 package runnerapi_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -19,19 +20,19 @@ func TestOutputsNeededByALaterPhase(t *testing.T) {
 		return job.Step{
 			Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false,
-			Outputs: []job.Output{{Kind: kind, Path: "tfplan"}},
+			Outputs: []job.Output{{Kind: kind, Path: "tfplan", Args: nil}},
 		}
 	}
 	applyStep := job.Step{
 		Name: "apply", Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", "apply"}, Env: nil,
 		Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: true,
-		Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan"}},
+		Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan", Args: nil}},
 	}
 	phase := func(kind job.PhaseKind) job.Phase {
 		return job.Phase{
 			Kind: kind, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: 0,
 		}
 	}
 
@@ -81,5 +82,22 @@ func TestOutputsNeededByALaterPhase(t *testing.T) {
 				t.Fatalf("needed = %t, want %t", got, tc.needed)
 			}
 		})
+	}
+}
+
+// TestAssignmentHoldsTheProgramOfAnOutput checks that the program of an output
+// reaches the launcher as the job names it.
+func TestAssignmentHoldsTheProgramOfAnOutput(t *testing.T) {
+	t.Parallel()
+
+	args := []string{"tofu", "show", "-json", "tfplan"}
+	steps := runnerapi.OutputStepsOf([]job.Step{{
+		Name: "plan", Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan"}, Env: nil,
+		Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false,
+		Outputs: []job.Output{{Kind: job.OutputPlanDisplay, Path: "", Args: args}},
+	}}, job.PhasePlan, nil, 0)
+
+	if len(steps) != 1 || len(steps[0].Outputs) != 1 || !slices.Equal(steps[0].Outputs[0].Args, args) {
+		t.Fatalf("steps = %+v, want one output with the program %v", steps, args)
 	}
 }
