@@ -114,6 +114,8 @@ func newSink() *sink {
 	return &sink{mu: sync.Mutex{}, recs: nil, starts: nil, fail: atomic.Bool{}}
 }
 
+func (*sink) End(int64) error { return nil }
+
 func (s *sink) Write(recs []proxy.Record) error {
 	if s.fail.Load() {
 		return errSinkDown

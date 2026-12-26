@@ -31,6 +31,10 @@ const sendTimeout = 10 * time.Second
 // the job proxy sends the batch again.
 type RecordSender interface {
 	SendRecords(ctx context.Context, seq int, records []proxyrecord.Record) error
+	// EndRecords sends the end mark: the number of the batches that the server took,
+	// and the number of the records that are missing. No batch comes after it. The
+	// errors are the ones of SendRecords.
+	EndRecords(ctx context.Context, batches int, missing int64) error
 }
 
 // SessionSender sends the records with the key of a proxy session.
@@ -50,7 +54,7 @@ func NewSessionSender(client *session.Client, id string, key ed25519.PrivateKey)
 // a later try cannot change is final. A load balancer can answer 403 or 404 for a
 // short time, and a proof can fail until a clock is right again.
 func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []proxyrecord.Record) error {
-	req := protocol.ProxyRecordsRequest{Records: make([]protocol.ProxyRecord, len(records))}
+	req := protocol.ProxyRecordsRequest{Records: make([]protocol.ProxyRecord, len(records)), Last: nil}
 
 	for i := range records {
 		r := &records[i]
@@ -61,6 +65,18 @@ func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []prox
 		}
 	}
 
+	return s.send(ctx, seq, req)
+}
+
+// EndRecords implements RecordSender.
+func (s *SessionSender) EndRecords(ctx context.Context, batches int, missing int64) error {
+	return s.send(ctx, batches, protocol.ProxyRecordsRequest{
+		Records: []protocol.ProxyRecord{}, Last: &protocol.ProxyRecordsLast{Missing: missing},
+	})
+}
+
+// send sends req with the number seq.
+func (s *SessionSender) send(ctx context.Context, seq int, req protocol.ProxyRecordsRequest) error {
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("encode the records: %w", err)
@@ -82,6 +98,8 @@ func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []prox
 	code := refusalCode(err)
 
 	switch {
+	case code == protocol.ErrorRequestAfterEnd:
+		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsLate, seq, err)
 	case code == protocol.ErrorClaimLost:
 		return fmt.Errorf("%w: batch %d: %w", proxy.ErrRecordsEnded, seq, err)
 	case slices.Contains(finalCodes(), code):
@@ -134,6 +152,9 @@ func (s *logSink) Write(recs []proxy.Record) error {
 	return nil
 }
 
+// End implements proxy.Records. The job log shows no completeness.
+func (*logSink) End(int64) error { return nil }
+
 // serverSink is the record sink that sends each record to the server. The core of
 // the job proxy calls it from one goroutine.
 type serverSink struct {
@@ -165,6 +186,20 @@ func (s *serverSink) Write(recs []proxy.Record) error {
 	}
 
 	s.seq++
+
+	return nil
+}
+
+// End implements proxy.Records. A batch whose answer was lost can be on the server and
+// not in seq: the server then refuses the mark, and the job shows records that are not
+// complete.
+func (s *serverSink) End(missing int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+	defer cancel()
+
+	if err := s.sender.EndRecords(ctx, s.seq, missing); err != nil {
+		return fmt.Errorf("send the end of the records: %w", err)
+	}
 
 	return nil
 }

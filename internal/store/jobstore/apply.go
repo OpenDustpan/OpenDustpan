@@ -128,7 +128,7 @@ type applied struct {
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	cur, next, c := a.cur, a.next, a.change
 
-	if err := endProxyLogs(ctx, tx, cur, next, now); err != nil {
+	if err := endProxyLogs(ctx, tx, &phaseEnd{cur: cur, next: next, op: c.End, now: now}); err != nil {
 		return err
 	}
 
@@ -153,16 +153,25 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	return afterChange(ctx, tx, cur, next, c.Event)
 }
 
-// endProxyLogs ends the proxy logs of the phase that the change of cur to next
+// phaseEnd is a change of a job from cur to next at the time now, with the end of its
+// operation, or nil.
+type phaseEnd struct {
+	cur, next *job.Job
+	op        *job.OperationEnd
+	now       time.Time
+}
+
+// endProxyLogs ends the proxy logs of the phase that the change e of a job
 // ends, and appends their audit entry in the transaction tx. A phase ends when
 // the job leaves it or when the job ends. A takeover or a release keeps the
 // phase, so its proxy logs stay open for the entry.
-func endProxyLogs(ctx context.Context, tx Tx, cur, next *job.Job, now time.Time) error {
+func endProxyLogs(ctx context.Context, tx Tx, e *phaseEnd) error {
+	cur, next := e.cur, e.next
 	if next.Current == cur.Current && !next.State.Terminal() {
 		return nil
 	}
 
-	entry := job.EndProxyLogs(next, cur.Current, now)
+	entry := job.EndProxyLogs(next, cur.Current, e.op, e.now)
 	if entry == nil {
 		return nil
 	}

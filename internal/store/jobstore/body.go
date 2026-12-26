@@ -123,9 +123,18 @@ type proxyLogBody struct {
 	RulesDigest string    `json:"rulesDigest"`
 	OpenedAt    time.Time `json:"openedAt"`
 	EndedAt     time.Time `json:"endedAt"`
+	EndedPhase  bool      `json:"endedPhase,omitempty"`
 	Allowed     int64     `json:"allowed"`
 	Refused     int64     `json:"refused"`
 	Log         *logBody  `json:"log"`
+	// Mark is absent from a log with no end mark.
+	Mark *proxyMarkBody `json:"mark,omitempty"`
+}
+
+// proxyMarkBody is the stored form of job.ProxyLogMark.
+type proxyMarkBody struct {
+	Batches int   `json:"batches"`
+	Missing int64 `json:"missing"`
 }
 
 // runAsBody is the stored form of job.RunAs.
@@ -413,8 +422,17 @@ func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
 	for i := range in {
 		l := &in[i]
 		out = append(out, proxyLogBody{
-			Token: l.Token, Owner: l.Owner, Session: l.Session, RulesDigest: l.RulesDigest, OpenedAt: l.OpenedAt,
-			EndedAt: l.EndedAt, Allowed: l.Counts.Allowed, Refused: l.Counts.Refused, Log: encodeLog(l.Log),
+			Token:       l.Token,
+			Owner:       l.Owner,
+			Session:     l.Session,
+			RulesDigest: l.RulesDigest,
+			OpenedAt:    l.OpenedAt,
+			EndedAt:     l.EndedAt,
+			EndedPhase:  l.EndedPhase,
+			Allowed:     l.Counts.Allowed,
+			Refused:     l.Counts.Refused,
+			Log:         encodeLog(l.Log),
+			Mark:        (*proxyMarkBody)(l.Mark),
 		})
 	}
 
@@ -431,9 +449,16 @@ func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
 	for i := range in {
 		b := &in[i]
 		out = append(out, job.ProxyLog{
-			Token: b.Token, Owner: b.Owner, Session: b.Session, RulesDigest: b.RulesDigest, OpenedAt: b.OpenedAt,
-			EndedAt: b.EndedAt, Counts: proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
-			Log: decodeLog(b.Log),
+			Token:       b.Token,
+			Owner:       b.Owner,
+			Session:     b.Session,
+			RulesDigest: b.RulesDigest,
+			OpenedAt:    b.OpenedAt,
+			EndedAt:     b.EndedAt,
+			EndedPhase:  b.EndedPhase,
+			Counts:      proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			Log:         decodeLog(b.Log),
+			Mark:        (*job.ProxyLogMark)(b.Mark),
 		})
 	}
 

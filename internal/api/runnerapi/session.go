@@ -211,7 +211,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
-	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
+	sess, late, err := h.lookupSession(r.Context(), rt, proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
 		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
 
@@ -249,9 +249,33 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseRate(r, sess.Runner, actionSessionRefused)
 	}
 
-	c.session, c.proof, c.contentSHA256 = sess, proof, sum
+	c.session, c.late, c.proof, c.contentSHA256 = sess, late, proof, sum
 
 	return nil
+}
+
+// lookupSession returns the session id. For the records of a job proxy, and for no other
+// route, it also returns a proxy session whose claim ended its operation: the last
+// records come after the call that ends the phase. The late session is nil for a session
+// with a live claim.
+func (h *Handler) lookupSession(
+	ctx context.Context, rt Route, id string,
+) (runner.Session, *runner.LateSession, error) {
+	sess, err := h.handoffs.Session(ctx, id)
+	if err == nil {
+		return sess, nil, nil
+	}
+
+	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
+		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
+	}
+
+	late, err := h.handoffs.LateProxySession(ctx, id)
+	if err != nil {
+		return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", err)
+	}
+
+	return late.Session, &late, nil
 }
 
 // recordSessionRefusal records a refusal of the session layer before the proof

@@ -37,11 +37,28 @@ type fakeSender struct {
 	mu   sync.Mutex
 	errs []error
 	sent []sentBatch
+	// ends are the end marks.
+	ends []sentEnd
+}
+
+// sentEnd is one call of EndRecords.
+type sentEnd struct {
+	batches int
+	missing int64
+}
+
+func (s *fakeSender) EndRecords(_ context.Context, batches int, missing int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ends = append(s.ends, sentEnd{batches: batches, missing: missing})
+
+	return nil
 }
 
 // newSender returns a sender that answers its first calls with errs.
 func newSender(errs ...error) *fakeSender {
-	return &fakeSender{mu: sync.Mutex{}, errs: errs, sent: nil}
+	return &fakeSender{mu: sync.Mutex{}, errs: errs, sent: nil, ends: nil}
 }
 
 func (s *fakeSender) SendRecords(_ context.Context, seq int, records []proxyrecord.Record) error {
@@ -261,11 +278,40 @@ func TestSessionSender(t *testing.T) {
 	}
 }
 
+// TestSessionSenderEnds checks the request of the end mark, and its final answers.
+func TestSessionSenderEnds(t *testing.T) {
+	t.Parallel()
+
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for body, want := range map[string]error{
+		`{"code":"claim-lost","message":"m"}`: proxy.ErrRecordsEnded,
+		`{"code":"conflict","message":"m"}`:   proxy.ErrRecordsRefused,
+		// Another batch can still pass, so this code is not a final error.
+		`{"code":"request-after-end","message":"m"}`: proxy.ErrRecordsLate,
+	} {
+		tr := &answerTransport{status: http.StatusConflict, body: body, last: nil}
+		client := &session.Client{
+			Server: "https://dustpan.test", Transport: tr, Release: "0.4.0", Now: nil, StepUser: nil,
+		}
+
+		wantFinal(t, runnerproxysvc.NewSessionSender(client, "rps-one", key).EndRecords(t.Context(), 7, 12), want)
+
+		if got := string(tr.last.Body); got != `{"records":[],"last":{"missing":12}}` ||
+			tr.last.Path != "/runner/v1/proxy/session/records/7" {
+			t.Errorf("request = %s %s, want the mark with the number 7", tr.last.Path, got)
+		}
+	}
+}
+
 // wantFinal checks that err is the final error want, or no final error for nil.
 func wantFinal(t *testing.T, err, want error) {
 	t.Helper()
 
-	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded, proxy.ErrRecordsLate} {
 		if errors.Is(err, final) != errors.Is(want, final) {
 			t.Errorf("SendRecords = %v, want the final error %v", err, want)
 		}
@@ -402,12 +448,12 @@ func TestServerConnectionSendsTheRecords(t *testing.T) {
 	}
 }
 
-// TestCleanEndOfAPhase checks that the answer claim-lost to the records of the
-// connection that ended the phase is no failure: the job log has no line, and
-// Close gives no error.
+// TestRecordsAfterTheLastTime checks the answer claim-lost, which comes when the server
+// takes no more records of the phase. The job log has no line, because the phase is over.
+// Close names the lost record, also for a connection to the server.
 //
 // Guard under test: ErrRecordsEnded in serverSink and in the queue.
-func TestCleanEndOfAPhase(t *testing.T) {
+func TestRecordsAfterTheLastTime(t *testing.T) {
 	t.Parallel()
 
 	sender := newSender(proxy.ErrRecordsEnded)
@@ -417,8 +463,8 @@ func TestCleanEndOfAPhase(t *testing.T) {
 		t.Errorf("CONNECT to the server = %d, want 200", status)
 	}
 
-	if err := r.srv.Close(); err != nil {
-		t.Errorf("Close = %v, want nil", err)
+	if err := r.srv.Close(); !errors.Is(err, proxy.ErrRecordsLost) {
+		t.Errorf("Close = %v, want %v", err, proxy.ErrRecordsLost)
 	}
 
 	if got := r.log.text(); got != "" || sender.hosts() == "" {
@@ -488,6 +534,12 @@ func TestRefusedRecordsLine(t *testing.T) {
 
 // hangingSender answers only when its context ends.
 type hangingSender struct{}
+
+func (hangingSender) EndRecords(ctx context.Context, _ int, _ int64) error {
+	<-ctx.Done()
+
+	return fmt.Errorf("no answer: %w", ctx.Err())
+}
 
 func (hangingSender) SendRecords(ctx context.Context, _ int, _ []proxyrecord.Record) error {
 	<-ctx.Done()

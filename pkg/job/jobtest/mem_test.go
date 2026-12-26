@@ -1821,7 +1821,7 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return nil
 	}
 
-	if e := job.EndProxyLogs(next, cur.Current, now); e != nil {
+	if e := job.EndProxyLogs(next, cur.Current, c.End, now); e != nil {
 		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
 	}
 
