@@ -322,7 +322,7 @@ func (u updateSave) endsMutating() bool {
 // the namespace.
 func (s *Store) inUpdateSaveTx(ctx context.Context, fence namespace.Fence, save updateSave) error {
 	if save.endsMutating() {
-		return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+		return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
 			return saveUpdateTx(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, save)
 		})
 	}

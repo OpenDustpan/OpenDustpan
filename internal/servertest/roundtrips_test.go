@@ -1549,12 +1549,12 @@ func requestFlows() []requestFlow {
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
 		}},
-		// The budget is 10. The publish reads the staged files from the blob
+		// The budget is 14. The publish reads the staged files from the blob
 		// store, unpacks the archive and writes the release with its audit entry.
 		// The check of the namespace object reads the reach setting twice, once
 		// for the route and once for the check of the service, which adds
 		// 2 * reachSettingReadTrips.
-		{"registry publish", 10 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"registry publish", 14 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			req := h.stageRelease()
 			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
 		}},

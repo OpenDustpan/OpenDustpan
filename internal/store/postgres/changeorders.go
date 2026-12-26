@@ -217,7 +217,7 @@ func (s *Store) CreateChangeOrder(
 		return changeorder.Order{}, err
 	}
 
-	err := s.inFencedUpdateTx(ctx, w.Fence, func(locked auditlock.Tx) error {
+	err := s.inSharedAppendTx(ctx, w.Fence, func(locked auditlock.Tx) error {
 		q := locked.Queries()
 
 		if err := changeorderstore.Create(ctx, changeOrderTx{q: q, locked: locked, lock: true}, o, w); err != nil {
@@ -296,7 +296,7 @@ func (s *Store) endChangeOrder(
 
 	var out changeorder.Order
 
-	err := s.inFencedUpdateTx(ctx, w.Fence, func(locked auditlock.Tx) error {
+	err := s.inSharedAppendTx(ctx, w.Fence, func(locked auditlock.Tx) error {
 		q := locked.Queries()
 
 		var err error

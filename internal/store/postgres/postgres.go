@@ -562,7 +562,7 @@ func (s *Store) ListNamespaces(ctx context.Context) ([]namespace.Namespace, erro
 // stack_tags table, keyed by the new stack ID. The inventory entry is written
 // in the same transaction.
 func (s *Store) CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error {
-	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+	return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
 		return createStackRows(ctx, locked, st, causeOfCreate(fence))
 	})
 }
@@ -721,7 +721,7 @@ func (s *Store) UpdateStackTags(
 		return err
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+	return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
 		q := locked.Queries()
 
 		id, err := q.GetStackID(ctx, db.GetStackIDParams{
@@ -1376,12 +1376,10 @@ const minimumsSQL = `(SELECT array_agg(DISTINCT min_binary_version) FROM schema_
 // readStateAndFenceSQL reads the installation state and the failover version
 // of the namespace in one statement, and holds the namespace row FOR SHARE so
 // a promotion waits until the transaction ends.
-const readStateAndFenceSQL = readStateHeadSQL +
-	`(SELECT failover_version FROM namespaces WHERE name = $1 FOR SHARE), ` + minimumsSQL
-
-// readStateHeadSQL is the start of a statement that reads the installation state
-// and then the fence of a namespace.
-const readStateHeadSQL = `SELECT (SELECT state FROM installation WHERE id = 1), `
+const readStateAndFenceSQL = `SELECT
+	(SELECT state FROM installation WHERE id = 1),
+	(SELECT failover_version FROM namespaces WHERE name = $1 FOR SHARE),
+	` + minimumsSQL
 
 // inTx runs fn in a write transaction. It first takes the shared write lock
 // and reads the installation state, so a write fails with
@@ -1494,61 +1492,34 @@ func (s *Store) runTxHandle(
 func readWritable(
 	ctx context.Context, tx pgx.Tx, readSQL string, fenceName *string, binaryVersion string,
 ) (*int64, error) {
-	var batch pgx.Batch
+	return readWritableThen(ctx, tx, writableRead{sql: readSQL, then: "", fenceName: fenceName}, binaryVersion)
+}
 
-	if err := statementOf(writeLockSQL).queue(&batch, writeLockClass); err != nil {
-		return nil, err
+// writableRead is what readWritableThen runs after it takes the write lock: the read
+// sql and then the statement then, which can be empty. Each one takes fenceName, when
+// it is set, as its only argument.
+type writableRead struct {
+	fenceName *string
+	sql       string
+	then      string
+}
+
+// readWritableThen is readWritable that runs the statement read.then after the read,
+// in the same round trip. A failure of that statement fails the write.
+func readWritableThen(ctx context.Context, tx pgx.Tx, read writableRead, binaryVersion string) (*int64, error) {
+	row, err := read.send(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("read installation state postgres database: %w", readStateCause(ctx, err))
 	}
 
-	readArgs := []any{}
-	if fenceName != nil {
-		readArgs = append(readArgs, *fenceName)
-	}
-
-	if err := statementOf(readSQL).queue(&batch, readArgs...); err != nil {
-		return nil, err
-	}
-
-	var (
-		state    *string
-		version  *int64
-		minimums []string
-	)
-
-	results := sendBatch(ctx, tx, &batch)
-
-	_, lockErr := results.Exec()
-
-	var scanErr error
-
-	if lockErr == nil {
-		row := results.QueryRow()
-
-		if fenceName != nil {
-			scanErr = row.Scan(&state, &version, &minimums)
-		} else {
-			scanErr = row.Scan(&state, &minimums)
-		}
-	}
-
-	if err := errors.Join(lockErr, scanErr, results.Close()); err != nil {
-		// A database that does not answer is not a state that cannot be read:
-		// the write is temporary, and the client tries it again.
-		if unavailable := translate(err); storeerr.Is(unavailable) {
-			return nil, fmt.Errorf("read installation state postgres database: %w", unavailable)
-		}
-
-		return nil, fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
-	}
-
-	if state == nil {
+	if row.state == nil {
 		return nil, fmt.Errorf(
 			"read installation state postgres database: row is missing: %w",
 			maintenance.ErrUnavailable,
 		)
 	}
 
-	parsed, err := maintenance.ParseState(*state)
+	parsed, err := maintenance.ParseState(*row.state)
 	if err != nil {
 		return nil, fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
 	}
@@ -1557,11 +1528,76 @@ func readWritable(
 		return nil, maintenance.ErrInMaintenance
 	}
 
-	if err := checkWriteMinimum(minimums, binaryVersion); err != nil {
+	if err := checkWriteMinimum(row.minimums, binaryVersion); err != nil {
 		return nil, err
 	}
 
-	return version, nil
+	return row.version, nil
+}
+
+// readStateCause returns the error that a write reports when its first round trip
+// failed with err. A caller that went away while the write waited for a lock says
+// nothing about the state. A database that does not answer is not a state that cannot
+// be read: the write is temporary, and the client tries it again.
+func readStateCause(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("wait for the read: %w", ctxErr)
+	}
+
+	if unavailable := translate(err); storeerr.Is(unavailable) {
+		return unavailable
+	}
+
+	return maintenance.ErrUnavailable
+}
+
+// writableRow is the answer of the read of a writableRead.
+type writableRow struct {
+	state    *string
+	version  *int64
+	minimums []string
+}
+
+// send takes the write lock and runs the statements of r in one round trip.
+func (r writableRead) send(ctx context.Context, tx pgx.Tx) (writableRow, error) {
+	var (
+		batch pgx.Batch
+		out   writableRow
+	)
+
+	args := []any{}
+	if r.fenceName != nil {
+		args = append(args, *r.fenceName)
+	}
+
+	err := errors.Join(
+		statementOf(writeLockSQL).queue(&batch, writeLockClass), statementOf(r.sql).queue(&batch, args...),
+	)
+	if r.then != "" {
+		err = errors.Join(err, statementOf(r.then).queue(&batch, args...))
+	}
+
+	if err != nil {
+		return out, err
+	}
+
+	results := sendBatch(ctx, tx, &batch)
+
+	_, lockErr := results.Exec()
+
+	var scanErr error
+
+	if lockErr == nil {
+		dest := []any{&out.state, &out.version, &out.minimums}
+		if r.fenceName == nil {
+			dest = []any{&out.state, &out.minimums}
+		}
+
+		scanErr = results.QueryRow().Scan(dest...)
+	}
+
+	// The close reads the answer of the statement then, too.
+	return out, errors.Join(lockErr, scanErr, results.Close())
 }
 
 // checkWriteMinimum fails a write whose binary is below the highest minimum
@@ -1691,6 +1727,33 @@ func (s *Store) inFencedTx(ctx context.Context, fence namespace.Fence, fn func(q
 		}
 
 		return nil
+	})
+}
+
+// inSharedAppendTx is inFencedTx for a write that appends audit entries, or can
+// append them. It holds the namespace row FOR SHARE and orders its appends with the
+// advisory lock of the audit scope of the namespace. So it waits for other appends,
+// and not for the writes that append nothing. fn must not lock the namespace row FOR
+// UPDATE.
+func (s *Store) inSharedAppendTx(
+	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
+) error {
+	var locked auditlock.Tx
+
+	return s.runTx(ctx, func(*db.Queries) error { return fn(locked) }, func(tx pgx.Tx) error {
+		var err error
+
+		locked, err = auditlock.Shared(ctx, tx, fence,
+			func(ctx context.Context, tx pgx.Tx, ns namespace.Name, order string) (*int64, error) {
+				name := ns.String()
+
+				read := writableRead{sql: readStateAndFenceSQL, then: order, fenceName: &name}
+
+				return readWritableThen(ctx, tx, read, s.binaryVersion)
+			},
+		)
+
+		return err
 	})
 }
 

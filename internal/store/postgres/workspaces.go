@@ -38,7 +38,7 @@ var (
 // CreateWorkspace implements workspace.Store with a fenced insert. The
 // inventory entry is written in the same transaction.
 func (s *Store) CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error {
-	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+	return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
 		return createWorkspaceRows(ctx, locked, w, causeOfCreate(fence))
 	})
 }
@@ -264,7 +264,7 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 		})
 	}
 
-	return s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+	return s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
 		return saveWorkspaceRow(ctx, unitStateTx{q: locked.Queries(), locked: locked, logger: s.logger}, w)
 	})
 }

@@ -158,7 +158,7 @@ func (c stateCommit) commitFinalize(
 		})
 	}
 
-	return c.store.inFencedUpdateTx(ctx, c.fence, func(locked auditlock.Tx) error {
+	return c.store.inSharedAppendTx(ctx, c.fence, func(locked auditlock.Tx) error {
 		return finalizeInTx(ctx, c.store.publication(locked, c.fence), sv, row, expect)
 	})
 }

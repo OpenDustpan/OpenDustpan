@@ -21,8 +21,11 @@ import (
 // the namespace of its entry.
 var ErrNotLocked = errors.New("the transaction does not hold the audit lock of the namespace")
 
-// Tx is a transaction that holds the row of one namespace FOR UPDATE. The zero
-// value holds no lock, and Check refuses it.
+// Tx is a transaction that orders its appends to one namespace. It holds the row of
+// the namespace FOR UPDATE, or FOR SHARE together with the advisory lock of
+// orderSQL. Two of them cannot be open for one namespace at the same time: the two
+// row locks exclude each other, and so do two advisory locks. The zero value holds
+// no lock, and Check refuses it.
 type Tx struct {
 	q  *db.Queries
 	ns namespace.Name
@@ -64,21 +67,28 @@ func Fence(ctx context.Context, q *db.Queries, fence namespace.Fence) (Tx, error
 	return Tx{q: q, ns: fence.Namespace}, nil
 }
 
-// lockColumn is the column of a SELECT that locks the row of the namespace $1 FOR
-// UPDATE and returns its failover version, or NULL for a missing namespace.
-const lockColumn = `(SELECT failover_version FROM namespaces WHERE name = $1 FOR UPDATE)`
+// orderSQL takes the advisory lock that orders the appends of the transactions that
+// hold the row of the namespace $1 FOR SHARE. PostgreSQL gives a new shared row lock
+// at once, also when a writer waits for the exclusive one, so constant shared writes
+// can hold up an exclusive writer without end. The advisory lock has a queue, and a
+// write that appends nothing does not take it.
+//
+// The lock comes after the row of the namespace and before any other row. A holder
+// must not lock the row of the namespace FOR UPDATE later: a transaction that waits
+// for the advisory lock holds the row FOR SHARE, and the two would deadlock.
+const orderSQL = `SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':namespace audit scope:' || $1, 0))`
 
-// FenceWith is Fence for a transaction whose first statement also reads other
-// values, so the lock costs no round trip of its own. The function read runs one
-// SELECT with the given column for the namespace ns in the transaction of q,
-// and returns the value of that column.
-func FenceWith(
-	ctx context.Context, q *db.Queries, fence namespace.Fence,
-	read func(ctx context.Context, column string, ns namespace.Name) (*int64, error),
+// Shared returns the Tx of a transaction that holds the row of the namespace of
+// fence FOR SHARE and the lock of orderSQL. The function lock takes both for ns, in
+// this order and with order as the statement of the second one. It returns the
+// failover version of the row, or nil for a missing namespace.
+func Shared(
+	ctx context.Context, tx pgx.Tx, fence namespace.Fence,
+	lock func(ctx context.Context, tx pgx.Tx, ns namespace.Name, order string) (*int64, error),
 ) (Tx, error) {
 	var none Tx
 
-	version, err := read(ctx, lockColumn, fence.Namespace)
+	version, err := lock(ctx, tx, fence.Namespace, orderSQL)
 	if err != nil {
 		return none, err
 	}
@@ -91,7 +101,7 @@ func FenceWith(
 		return none, namespace.ErrFenced
 	}
 
-	return Tx{q: q, ns: fence.Namespace}, nil
+	return Tx{q: db.New(tx), ns: fence.Namespace}, nil
 }
 
 // Existing locks the row of the namespace ns and compares no version, for a
