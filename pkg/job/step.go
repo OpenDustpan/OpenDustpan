@@ -102,7 +102,8 @@ type StepRecord struct {
 	// takeover, the records of the earlier claims stay.
 	Token int64
 	// ExitCode is the exit code of the process, or -1 when the process
-	// ended on a signal or did not start.
+	// did not start or the launcher lost it. The launcher reports 128 plus the
+	// signal number for a process that a signal ended.
 	ExitCode   int
 	StartedAt  time.Time
 	FinishedAt time.Time
