@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -44,10 +45,20 @@ type Created struct {
 // It returns localuser.ErrInvalid for a user name that does not match
 // localuser.UserNamePattern, localuser.ErrReasonRequired for no reason,
 // audit.ErrInvalidReason for a reason that the audit log refuses, and
-// localuser.ErrAlreadyExists for a user name that a local user holds. When the
-// record or the code fails after the person was made, the person stays with
-// no credential: it cannot sign in, and an administrator can delete it.
+// localuser.ErrAlreadyExists for a user name that a local user holds. It returns
+// identity.ErrJobTokenPhase when a job makes the call. The store makes the
+// person and the record in one transaction, so a refusal of the record leaves
+// no person. When the code fails after them, both stay with no credential: the
+// person cannot sign in, and an administrator can make a new code with
+// StartReset. The user name stays taken.
 func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Created, error) {
+	// Defense in depth: the rule of job tokens and the recorder of the API refuse
+	// this action too. This check relies on neither, so a route that forgets its
+	// authorization still lets no job make a person.
+	if err := identity.RefuseJobChange(a.Entry.JobID); err != nil {
+		return Created{}, err
+	}
+
 	// The user name is checked as it came: the server never changes a name
 	// to make it valid.
 	if err := localuser.ValidateUserName(in.UserName); err != nil {
@@ -69,12 +80,14 @@ func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Crea
 	}
 
 	object := UserObject(userID)
-	pe := s.entry(a.Entry, ActionUserCreated, "", audit.OutcomeSuccess, in.Reason)
 
-	person, err := s.principals.CreateLocalPerson(ctx, pe, userID, in.DisplayName)
+	person, err := s.principals.NewLocalPerson(userID, in.DisplayName)
 	if err != nil {
-		return Created{}, fmt.Errorf("create the person of the local user: %w", err)
+		return Created{}, s.refuse(ctx, a.Entry, on(ActionUserCreated, unknownObject), "display name not valid",
+			fmt.Errorf("make the person of the local user: %w", err))
 	}
+
+	pe := s.entry(a.Entry, ActionUserCreated, principal.Ref(person.ID), audit.OutcomeSuccess, in.Reason)
 
 	u := localuser.User{
 		CreatedAt: s.Now(), PasswordSetAt: time.Time{}, ID: userID, PrincipalID: person.ID, UserName: in.UserName,
@@ -87,7 +100,13 @@ func (s *Service) CreateUser(ctx context.Context, a Actor, in CreateInput) (Crea
 		{Key: "principal", Old: nil, New: person.ID, Layer: "", TakesEffect: ""},
 	}
 
-	if createErr := s.store.CreateUser(ctx, u, ue); createErr != nil {
+	createErr := s.store.CreateUser(ctx, person, u, pe, ue)
+	if errors.Is(createErr, localuser.ErrAlreadyExists) {
+		return Created{}, s.refuse(ctx, a.Entry, on(ActionUserCreated, unknownObject), "user name is taken",
+			fmt.Errorf("create the local user: %w", createErr))
+	}
+
+	if createErr != nil {
 		return Created{}, fmt.Errorf("create the local user: %w", createErr)
 	}
 
