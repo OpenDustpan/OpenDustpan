@@ -123,7 +123,7 @@ func (f *registryFlags) run(
 	if err != nil {
 		return err
 	}
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}

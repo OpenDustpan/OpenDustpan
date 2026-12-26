@@ -902,6 +902,10 @@ const (
 	// tooLate is the time after which a fetch did not end at the short
 	// limit.
 	tooLate = 10 * time.Second
+	// sentLimit is the idle time of a stall test that needs a request with
+	// the token. The idle time starts before the request leaves. On a busy
+	// machine the short limit can end the fetch before that.
+	sentLimit = 2 * time.Second
 )
 
 // limitCase is one limit of the time of a fetch. cancel, when not zero, is
@@ -1123,7 +1127,7 @@ func TestNoErrorHoldsTheToken(t *testing.T) {
 
 				host := serveStalls(t, stall.afterAdvert, stall.headers, stall.part).givesToken()
 				s := local(host)
-				s.timeout, s.idle = otherLimit, shortLimit
+				s.timeout, s.idle = otherLimit, sentLimit
 				h := newHarness(t, s, host)
 
 				return h.fetched(t.Context(), request(testRepository, scriptedCommit()))
