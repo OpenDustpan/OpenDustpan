@@ -1045,6 +1045,27 @@ func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUn
 	return result.RowsAffected(), nil
 }
 
+const checkUploadWorkspace = `-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = $1 AND n.id = $2
+  AND w.id = $3 AND w.deleted_at_ms IS NULL
+FOR SHARE OF w
+`
+
+type CheckUploadWorkspaceParams struct {
+	Namespace   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) CheckUploadWorkspace(ctx context.Context, arg CheckUploadWorkspaceParams) (string, error) {
+	row := q.db.QueryRow(ctx, checkUploadWorkspace, arg.Namespace, arg.NamespaceID, arg.WorkspaceID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const claimDurableOperation = `-- name: ClaimDurableOperation :one
 WITH c AS MATERIALIZED (
   SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
@@ -5904,6 +5925,22 @@ type DeleteProfileRetractionsOfProfileParams struct {
 // The final delete of the retractions of a profile.
 func (q *Queries) DeleteProfileRetractionsOfProfile(ctx context.Context, arg DeleteProfileRetractionsOfProfileParams) error {
 	_, err := q.db.Exec(ctx, deleteProfileRetractionsOfProfile, arg.NamespaceID, arg.ProfileID)
+	return err
+}
+
+const deleteProfileRevisionUnits = `-- name: DeleteProfileRevisionUnits :exec
+DELETE FROM profile_revision_units
+WHERE namespace_id = $1 AND profile_id = $2
+`
+
+type DeleteProfileRevisionUnitsParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The final delete of the sources of each revision of a profile.
+func (q *Queries) DeleteProfileRevisionUnits(ctx context.Context, arg DeleteProfileRevisionUnitsParams) error {
+	_, err := q.db.Exec(ctx, deleteProfileRevisionUnits, arg.NamespaceID, arg.ProfileID)
 	return err
 }
 
@@ -14648,6 +14685,32 @@ func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLease
 	return i, err
 }
 
+const getUploadAttempt = `-- name: GetUploadAttempt :one
+SELECT attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms FROM plan_upload_attempts
+WHERE attempt_id = $1 AND namespace_id = $2
+  AND workspace_id = $3
+`
+
+type GetUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) GetUploadAttempt(ctx context.Context, arg GetUploadAttemptParams) (PlanUploadAttempt, error) {
+	row := q.db.QueryRow(ctx, getUploadAttempt, arg.AttemptID, arg.NamespaceID, arg.WorkspaceID)
+	var i PlanUploadAttempt
+	err := row.Scan(
+		&i.AttemptID,
+		&i.NamespaceID,
+		&i.WorkspaceID,
+		&i.DisplayKey,
+		&i.ApplyKey,
+		&i.CreatedAtMs,
+	)
+	return i, err
+}
+
 const getUploadVersion = `-- name: GetUploadVersion :one
 SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
 FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
@@ -17359,6 +17422,40 @@ func (q *Queries) InsertProfileRevision(ctx context.Context, arg InsertProfileRe
 	return err
 }
 
+const insertProfileRevisionUnit = `-- name: InsertProfileRevisionUnit :exec
+INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8
+)
+`
+
+type InsertProfileRevisionUnitParams struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	Block       string
+	UnitKey     string
+	Tool        string
+	UnitID      string
+	UnitName    string
+}
+
+// One source of a block of a revision. unit_name is the name at the save.
+func (q *Queries) InsertProfileRevisionUnit(ctx context.Context, arg InsertProfileRevisionUnitParams) error {
+	_, err := q.db.Exec(ctx, insertProfileRevisionUnit,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.Number,
+		arg.Block,
+		arg.UnitKey,
+		arg.Tool,
+		arg.UnitID,
+		arg.UnitName,
+	)
+	return err
+}
+
 const insertProfileTag = `-- name: InsertProfileTag :exec
 INSERT INTO profile_tags (namespace_id, profile_id, name, number, updated_by, updated_at_ms)
 VALUES (
@@ -18396,6 +18493,37 @@ func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanaged
 		arg.EveryMs,
 		arg.TimeoutMs,
 		arg.Enabled,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertUploadAttempt = `-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES ($1, $2, $3,
+        $4, $5, $6)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
+func (q *Queries) InsertUploadAttempt(ctx context.Context, arg InsertUploadAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertUploadAttempt,
+		arg.AttemptID,
+		arg.NamespaceID,
+		arg.WorkspaceID,
+		arg.DisplayKey,
+		arg.ApplyKey,
+		arg.CreatedAtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -24622,6 +24750,64 @@ func (q *Queries) ListProfileRetractions(ctx context.Context, arg ListProfileRet
 	return items, nil
 }
 
+const listProfileRevisionUnits = `-- name: ListProfileRevisionUnits :many
+SELECT number, block, unit_key, tool, unit_id, unit_name
+FROM profile_revision_units
+WHERE namespace_id = $1 AND profile_id = $2
+  AND number >= $3 AND number <= $4
+ORDER BY number, block COLLATE "C", unit_key COLLATE "C"
+`
+
+type ListProfileRevisionUnitsParams struct {
+	NamespaceID string
+	ProfileID   string
+	First       int64
+	Last        int64
+}
+
+type ListProfileRevisionUnitsRow struct {
+	Number   int64
+	Block    string
+	UnitKey  string
+	Tool     string
+	UnitID   string
+	UnitName string
+}
+
+// The sources of the revisions from first to last, in the order of the
+// revision, then in the byte order of the block and the key.
+func (q *Queries) ListProfileRevisionUnits(ctx context.Context, arg ListProfileRevisionUnitsParams) ([]ListProfileRevisionUnitsRow, error) {
+	rows, err := q.db.Query(ctx, listProfileRevisionUnits,
+		arg.NamespaceID,
+		arg.ProfileID,
+		arg.First,
+		arg.Last,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileRevisionUnitsRow
+	for rows.Next() {
+		var i ListProfileRevisionUnitsRow
+		if err := rows.Scan(
+			&i.Number,
+			&i.Block,
+			&i.UnitKey,
+			&i.Tool,
+			&i.UnitID,
+			&i.UnitName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProfileRevisions = `-- name: ListProfileRevisions :many
 SELECT namespace_id, profile_id, number, document, document_sha256, author, created_at_ms, reason
 FROM profile_revisions
@@ -26870,6 +27056,40 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 	for rows.Next() {
 		var i ListUnitGateObjectKeysRow
 		if err := rows.Scan(&i.Kind, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnitOwners = `-- name: ListUnitOwners :many
+SELECT id, namespace, 'pulumi'::text AS tool FROM stacks WHERE id = ANY($1::text[])
+UNION ALL
+SELECT id, namespace, 'opentofu'::text AS tool FROM workspaces WHERE id = ANY($1::text[])
+`
+
+type ListUnitOwnersRow struct {
+	ID        string
+	Namespace string
+	Tool      string
+}
+
+// The namespace and the tool of the stacks and workspaces with the IDs ids,
+// the deleted ones too, because a restore brings a deleted one back with its ID.
+func (q *Queries) ListUnitOwners(ctx context.Context, ids []string) ([]ListUnitOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listUnitOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitOwnersRow
+	for rows.Next() {
+		var i ListUnitOwnersRow
+		if err := rows.Scan(&i.ID, &i.Namespace, &i.Tool); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

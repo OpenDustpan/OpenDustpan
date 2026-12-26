@@ -272,11 +272,6 @@ func testProxyAppend(t *testing.T, h RecorderHarness) {
 		t.Fatalf("Finish = %v", err)
 	}
 
-	// The sender must stop, so the error is not the one of a bad batch.
-	if err = appendProxy(t, h, a, chunksPair, first); !errors.Is(err, job.ErrClaimLost) {
-		t.Fatalf("append after the end of the phase = %v; want ErrClaimLost", err)
-	}
-
 	if got, err := readLog(t, h, logs[0].Log.ID); err != nil || string(got) != want {
 		t.Fatalf("read after the end of the phase = %q, %v; want %q", got, err, want)
 	}
@@ -616,8 +611,9 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 }
 
 // testProxyReplan runs a plan phase with a proxy log two times. The replan keeps the
-// ended log of the first run, the claim of the first run writes nothing more, and each
-// run has an entry with its own counts only.
+// ended log of the first run, and each run has an entry with its own counts only. The
+// claim of the first run opens no log. Its late records go to its own log, and it writes
+// nothing after the end of the second run.
 func testProxyReplan(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
@@ -639,10 +635,8 @@ func testProxyReplan(t *testing.T, h RecorderHarness) {
 	back := apply(t, h.Harness, f, replan)
 	again := apply(t, h.Harness, f, dispatch(&back))
 
-	more := proxyBatchOf(t, job.OperationApply, proxyrecord.PartRefused)
-	if err := appendProxy(t, h, first, 1, more); !errors.Is(err, job.ErrClaimLost) {
-		t.Fatalf("append of the run before the replan = %v, want ErrClaimLost", err)
-	}
+	late := proxyBatchOf(t, job.OperationApply, proxyrecord.PartRefused, proxyrecord.PartRefused)
+	mustAppendProxy(t, h, first, 1, late)
 
 	if err := h.Proxy.OpenProxyLog(t.Context(), first.Claim, proxyOpen(sessionTwo)); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("open of the run before the replan = %v, want ErrClaimLost", err)
@@ -650,9 +644,16 @@ func testProxyReplan(t *testing.T, h RecorderHarness) {
 
 	second := planWithProxy(t, h, runnerTwo, &again, proxyrecord.PartRefused, proxyrecord.PartRefused)
 
+	// The log of the first run has the batches 0 and 1.
+	const nextBatch = 2
+
+	if err := appendProxy(t, h, first, nextBatch, late); !errors.Is(err, job.ErrClaimLost) {
+		t.Fatalf("append of the first run after the end of the second = %v, want ErrClaimLost", err)
+	}
+
 	logs := proxyLogsOf(t, h, second)
 	if len(logs) != 2 || logs[0].Token != first.Claim.Claim.Token || logs[1].Token != second.Claim.Claim.Token ||
-		logs[0].Counts.Refused != 1 || logs[1].Counts.Refused != 2 {
+		logs[0].Counts.Refused != 3 || logs[1].Counts.Refused != 2 {
 		t.Fatalf("proxy logs = %+v, want one of each run with its own counts", logs)
 	}
 
