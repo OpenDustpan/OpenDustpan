@@ -244,6 +244,9 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 		},
 		{http.StatusConflict, protocol.ErrorClaimClosureUnproven, []error{workspace.ErrClaimReplace}},
 		{http.StatusConflict, protocol.ErrorClaimEnded, []error{workspace.ErrClaimEnded}},
+		// The runner sends the registration again, and the server reads the
+		// newest plan.
+		{http.StatusServiceUnavailable, protocol.ErrorUnavailable, []error{workspace.ErrClaimPlanChanged}},
 		{http.StatusUnprocessableEntity, protocol.ErrorClaimEmptySet, []error{workspace.ErrClaimEmptySet}},
 		{http.StatusUnprocessableEntity, protocol.ErrorClaimBadBase, []error{workspace.ErrClaimBadBase}},
 		{http.StatusUnprocessableEntity, protocol.ErrorClaimLocked, []error{workspace.ErrClaimLocked}},

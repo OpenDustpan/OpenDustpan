@@ -65,6 +65,41 @@ the person who signed in. It sends the access token in the header
 server reads a bearer secret as a job token. The same job with the same base and the same
 set gets the same claim ID with no second record.
 
+A claim of a job is for the newest stored plan of the job. When the job plans
+again, its old claim does not pass the apply: the server answers 409 with the
+code `claim-required`. The job then registers a claim for its new plan. The
+server ends the old claim in the same transaction and writes an audit entry with
+the reason `claim ended: the job planned again`.
+
+If the job plans again while the server registers the claim, the server answers
+503 and changes nothing. Send the same request again after the new plan is
+stored.
+
+## Strict claims
+
+The server reads the stored plan of the job when it registers the claim. A
+claim whose plan reads a data source is a strict claim: another apply can change
+the thing that the data source reads, and the addresses do not show it. A strict
+claim takes turns with every other claim of the workspace. The server accepts it
+only when these conditions are true:
+
+- No other claim of the workspace is accepted. While the strict claim is
+  accepted, the server refuses every other claim.
+- Its base is the current state version. The server refuses an older base with
+  422 and the code `claim-stale-base`.
+
+A claim whose plan the server cannot read is also a strict claim, with the case
+`data-source-unproven`. The server writes the reason to its log. When the
+database of the jobs does not answer, the server answers 503 and stores no claim.
+Send the same request again. The local wrapper has no stored plan on the server, so
+its claim has no case of its own, but it waits for a strict claim. A blocked job
+does not start again by itself.
+
+The server does not yet merge a state that holds a data resource. It answers the
+state upload of such an apply with 423 and the code
+`state-version.whole-unit-locked`, after the apply made its changes. See
+[Merge concurrent applies](concurrent-applies-merge.md).
+
 ## Renew a claim
 
 A claim of the local wrapper lives for a lease of 90 seconds from its start.
@@ -100,7 +135,10 @@ The answer holds each claim with its state, base, address set, principal,
 job ID, start time, end time, lease end and renewal time, oldest first. The
 state is `accepted`, `ended` or `refused`. A refused claim also holds the
 fields `blockerID`, the ID of the accepted claim that blocks it, and
-`overlapAddress`, the first address that both claims name. A caller who lacks
+`overlapAddress`, the first address that both claims name. When the two claims
+take turns, it holds `refusalCase` in place of the address. A claim of a job
+holds `planID`, the stored plan that the claim is for. A strict claim holds
+`strictCase`, the reason why it takes turns. A caller who lacks
 `job:read` on the workspace gets 404 from this list while the workspace has a
 refused claim. See [Refused claims](refused-claims.md).
 
@@ -114,6 +152,7 @@ refused claim. See [Refused claims](refused-claims.md).
       "addresses": ["aws_instance.a"],
       "principal": "ada",
       "jobID": "job-a1b2c3d4e5f6g7h8i9j0",
+      "planID": "pln-a1b2c3d4e5f6g7h8i9j0",
       "state": "accepted",
       "startedAt": "2026-11-14T12:00:00Z"
     }
@@ -127,6 +166,7 @@ refused claim. See [Refused claims](refused-claims.md).
 | --- | --- | --- |
 | Claim base is touched by a later version on an address of the claim. | Server answers 422 with the code `claim-stale-base` and the touching version. A version touches an address when its claim-bound upload changed the address. Only a version after the base counts. That is a version other than the base that was not finalized before the base. The server orders the versions of a workspace by their finalize time, not by their serial. A forced upload and the restore of an older version commit a lower serial. A restore counts the current state version of each workspace as a touch of every address. So a claim on a base before the restore gets this answer. Plan again from the current state version, then register a new claim. | `tofu plan` |
 | Claim overlaps an accepted claim. | Server answers 409 with the code `claim-overlap` and the blocking claim ID in the message. For a runner job, the server stores a refused claim with the fields `blockerID` and `overlapAddress`, and moves the job to `blocked`. A blocked job does not register again: start a new job after the blocking claim ends. For a claim of the local wrapper, the server stores no claim. Wait for the blocking claim to end, plan again, then register a new claim. See [Refused claims](refused-claims.md). | `GET /runner/v1/workspaces/{id}/claims` |
+| Claim takes turns with an accepted claim. | One of the two claims is a strict claim. Server answers 409 with the code `claim-overlap`, the blocking claim ID and the case in the message. The refused claim of a job has the field `refusalCase`. Wait for the blocking claim to end, then start a new job. See [Refused claims](refused-claims.md). | `GET /runner/v1/workspaces/{id}/claims` |
 | Registration repeats a field or changes its capitalization. | Server answers 400, stores no claim and writes a denied audit entry with the reason `invalid-body`. Send each field one time, with these exact names: `base`, `addresses`, `jobID`, `trigger` and `replace` (a boolean, `true` for a plan with a replace action). The server also refuses a field that it does not know. | `GET /runner/v1/workspaces/{id}/claims` |
 | Claim holds a replace action. | Server answers 409 with the code `claim.closure-unproven` and stores no claim. Registration cannot yet read the stored plans to prove that the replacement is independent. Waiting for other claims to end does not clear this refusal. Do not clear the replacement flag or proceed without an accepted claim. | `GET /runner/v1/workspaces/{id}/claims` |
 | Principal lacks unit:claim-register on the workspace, or unit:read for the list. | Server answers 404, as for a workspace that does not exist: a 403 would tell a caller that the workspace exists. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |

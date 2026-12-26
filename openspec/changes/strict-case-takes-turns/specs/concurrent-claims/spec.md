@@ -18,7 +18,7 @@ When a runner job registers a claim, the server SHALL read the newest stored pla
 
 ### Requirement: Claim holds for one plan
 
-When a runner job registers a claim, the server SHALL store the ID of the stored plan that it read. The server SHALL refuse the apply of a job whose newest stored plan is not the plan of its claim.
+When a runner job registers a claim, the server SHALL store the ID of the newest stored plan of the job, also when it cannot read that plan. When the job holds an accepted claim for an older plan, the server SHALL end that claim in the same transaction. When the plan of the registration is not the newest stored plan of the job in that transaction, the server SHALL end no claim, store no claim and answer 503. The server SHALL refuse the apply of a job whose newest stored plan is not the plan of its claim.
 
 #### Scenario: Plan again in the same job
 - **WHEN** a job registers a claim, plans again, and starts its apply under the first claim
@@ -26,7 +26,23 @@ When a runner job registers a claim, the server SHALL store the ID of the stored
 
 #### Scenario: New claim for the new plan
 - **WHEN** the job registers the same base and addresses again after it planned again
-- **THEN** the server does not answer with the claim of the first plan
+- **THEN** the server ends the claim of the first plan, records why, and accepts a new claim
+
+#### Scenario: Late registration for the older plan
+- **WHEN** a registration that read the first plan reaches the store after the job registered a claim for its second plan
+- **THEN** the server answers 503, and the claim of the second plan stays accepted
+
+#### Scenario: Registration while the job plans again
+- **WHEN** a job that holds an accepted claim registers before its new plan is stored
+- **THEN** the server answers 503, the old claim stays accepted, and the job is not blocked
+
+#### Scenario: Retry while a store fails
+- **WHEN** a job sends its registration again and the server cannot read the same plan any more
+- **THEN** the server answers with the stored claim
+
+#### Scenario: Job store down
+- **WHEN** a job registers a claim and the job store does not answer
+- **THEN** the server answers 503 and stores no claim
 
 ### Requirement: Strict claim takes turns
 

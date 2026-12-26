@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -338,6 +339,8 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit = f.unit
 	// The plan phase stored a plan, so the apply phase may run.
 	j.Phases[0].Plan = storedPlan()
+	// The claim of the job is for this plan.
+	j.Phases[0].Plan.ID = claimplantest.ManagedID(string(id))
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
@@ -493,7 +496,8 @@ func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
 	w := newClaimWorld(t, allowAllAuthorizer{})
 	held := w.registerClaim(t, "job-1", "aws_instance.a")
 
-	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1"); err != nil {
+	planID := claimplantest.ManagedID("job-1")
+	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1", planID); err != nil {
 		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
 	}
 

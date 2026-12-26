@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // sqliteFileScheme is the URL scheme of a SQLite database file.
@@ -201,6 +203,44 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 	tb.Helper()
 
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationRefresh, from: job.PhasePlan, to: job.PhaseApply})
+}
+
+// ReturnToPlanOfJob undoes PassApplyOfJob. The claim of the job names the plan of
+// its plan phase, and the server refuses the end of an apply phase whose claim
+// names another plan. A job that PassApplyOfJob changed has no plan phase, so a
+// test calls this helper before it ends the phase.
+func (e *Env) ReturnToPlanOfJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationPlan, from: job.PhaseApply, to: job.PhasePlan})
+}
+
+// phaseMove is the operation and the kind of the first phase that a stored job
+// gets, and the kind that the phase has before. The steps move with the phase.
+type phaseMove struct {
+	operation job.Operation
+	from      job.PhaseKind
+	to        job.PhaseKind
+}
+
+// stepPhase is the phase of a step in the body of a job whose first phase has the
+// kind kind. The text colon stands between a key and its value: a body that
+// PostgreSQL normalized has a space after the colon.
+func stepPhase(colon string, kind job.PhaseKind) string {
+	return fmt.Sprintf(`"phase"%s%q`, colon, string(kind))
+}
+
+// stepChanges is the mark of the steps of a phase of the kind kind: only the steps
+// of an apply phase can change resources.
+func stepChanges(colon string, kind job.PhaseKind) string {
+	return fmt.Sprintf(`"changesResources"%s%t`, colon, kind == job.PhaseApply)
+}
+
+// moveJobPhase makes the change m in the stored job id.
+func (e *Env) moveJobPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) {
+	tb.Helper()
+
 	var (
 		changed int64
 		err     error
@@ -208,20 +248,20 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 
 	switch e.store {
 	case StoreSQLite:
-		changed, err = e.passSQLiteApply(ctx, tb, id)
+		changed, err = e.moveSQLitePhase(ctx, tb, id, m)
 	case StorePostgres:
-		changed, err = e.passPostgresApply(ctx, tb, id)
+		changed, err = e.movePostgresPhase(ctx, tb, id, m)
 	default:
 		tb.Fatalf("unknown store: %s", e.store)
 	}
 
 	if err != nil || changed != 1 {
-		tb.Fatalf("put job %s in its apply phase: %d rows, %v", id, changed, err)
+		tb.Fatalf("change the phase of job %s from %s to %s: %d rows, %v", id, m.from, m.to, changed, err)
 	}
 }
 
-// passSQLiteApply is PassApplyOfJob on SQLite.
-func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (int64, error) {
+// moveSQLitePhase is moveJobPhase on SQLite.
+func (e *Env) moveSQLitePhase(ctx context.Context, tb testing.TB, id string, m phaseMove) (int64, error) {
 	tb.Helper()
 
 	query := url.Values{}
@@ -241,10 +281,11 @@ func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (in
 	}()
 
 	res, err := conn.ExecContext(ctx,
-		`UPDATE jobs SET body = json_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
-	'"changesResources":false', '"changesResources":true'),
-	'$.spec.operation', 'refresh', '$.phases[0].kind', 'apply')
-WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
+		`UPDATE jobs SET body = json_set(replace(replace(body, ?, ?), ?, ?),
+	'$.spec.operation', ?, '$.phases[0].kind', ?)
+WHERE id = ? AND json_extract(body, '$.phases[0].kind') = ?`,
+		stepPhase(":", m.from), stepPhase(":", m.to), stepChanges(":", m.from), stepChanges(":", m.to),
+		string(m.operation), string(m.to), id, string(m.from))
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}
@@ -257,8 +298,8 @@ WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
 	return changed, nil
 }
 
-// passPostgresApply is PassApplyOfJob on PostgreSQL.
-func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (int64, error) {
+// movePostgresPhase is moveJobPhase on PostgreSQL.
+func (e *Env) movePostgresPhase(ctx context.Context, tb testing.TB, id string, m phaseMove) (int64, error) {
 	tb.Helper()
 
 	conn, err := pgx.Connect(ctx, e.dbURL)
@@ -274,9 +315,11 @@ func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (
 
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
-	jsonb_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
-		'"changesResources":false', '"changesResources":true')::jsonb, '{spec,operation}', '"refresh"'), '{phases,0,kind}', '"apply"')::text
-WHERE id = $1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`, id)
+	jsonb_set(replace(replace(body::jsonb::text, $1::text, $2::text), $3::text, $4::text)::jsonb,
+		'{spec,operation}', to_jsonb($5::text)), '{phases,0,kind}', to_jsonb($6::text))::text
+WHERE id = $7 AND body::jsonb #>> '{phases,0,kind}' = $8`,
+		stepPhase(": ", m.from), stepPhase(": ", m.to), stepChanges(": ", m.from), stepChanges(": ", m.to),
+		string(m.operation), string(m.to), id, string(m.from))
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
 	}

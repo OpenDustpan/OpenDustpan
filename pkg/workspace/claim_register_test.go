@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -192,6 +193,7 @@ func (f *claimFixture) registry() *workspace.ClaimRegistry {
 		Versions:   f.versions,
 		Deleted:    f.deleted,
 		Manual:     nil,
+		Plans:      claimplantest.Managed,
 		Store:      f.store,
 		Now:        func() time.Time { return now },
 		Lease:      0,
@@ -844,14 +846,14 @@ func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
 	first := f.register(t, r, "job-1", "aws_instance.a")
 	refused := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b").Refused
 
-	err := r.ApplyClaim(t.Context(), f.ws, "job-2")
+	err := r.ApplyClaim(t.Context(), f.ws, "job-2", claimplantest.ManagedID("job-2"))
 
 	overlap, _ := errors.AsType[*workspace.OverlapError](err)
 	if overlap == nil || overlap.Refused.ID != refused.ID {
 		t.Fatalf("apply claim of the refused job = %v, want the refusal %s", err, refused.ID)
 	}
 
-	if err := r.ApplyClaim(t.Context(), f.ws, "job-1"); err != nil {
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-1", claimplantest.ManagedID("job-1")); err != nil {
 		t.Fatalf("apply claim of the accepted job = %v, want nil", err)
 	}
 
@@ -860,7 +862,7 @@ func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
 		t.Fatalf("later claim = %+v, want a new accepted claim: the refused claim blocks nothing", later)
 	}
 
-	if err := r.ApplyClaim(t.Context(), f.ws, "job-3"); err != nil {
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-3", claimplantest.ManagedID("job-3")); err != nil {
 		t.Fatalf("apply claim of the later job = %v, want nil", err)
 	}
 }
@@ -913,6 +915,7 @@ func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
 				Versions:   f.versions,
 				Deleted:    f.deleted,
 				Manual:     nil,
+				Plans:      claimplantest.Managed,
 				Store:      &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
 				Now:        func() time.Time { return now },
 				Lease:      0,
@@ -921,7 +924,7 @@ func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
 				t.Fatalf("registry: %v", err)
 			}
 
-			got := r.ApplyClaim(t.Context(), f.ws, "job-1")
+			got := r.ApplyClaim(t.Context(), f.ws, "job-1", claimplantest.ManagedID("job-1"))
 			if !errors.Is(got, tc.want) || (tc.want == nil && got != nil) {
 				t.Fatalf("apply claim = %v, want %v", got, tc.want)
 			}
@@ -1121,7 +1124,8 @@ func TestApplyClaimEmptyJobIDRefused(t *testing.T) {
 
 	f.register(t, r, "", "aws_instance.a")
 
-	if err := r.ApplyClaim(t.Context(), f.ws, ""); !errors.Is(err, workspace.ErrClaimRequired) {
+	err := r.ApplyClaim(t.Context(), f.ws, "", claimplantest.ManagedID(""))
+	if !errors.Is(err, workspace.ErrClaimRequired) {
 		t.Fatalf("apply claim with no job ID = %v, want ErrClaimRequired", err)
 	}
 }

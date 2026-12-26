@@ -548,6 +548,7 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 		Versions:   cfg.States,
 		Deleted:    nil,
 		Manual:     nil,
+		Plans:      nil,
 		Store:      claims,
 		Now:        s.now,
 		Lease:      0,

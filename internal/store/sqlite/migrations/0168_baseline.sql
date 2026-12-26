@@ -1187,9 +1187,15 @@ CREATE TABLE workspace_claims (
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
     blocker_id    TEXT    NOT NULL DEFAULT '',
     overlap_address TEXT  NOT NULL DEFAULT '',
+    strict_case   TEXT    NOT NULL DEFAULT '' CHECK (strict_case IN ('', 'data-source', 'data-source-unproven')),
+    refusal_case  TEXT    NOT NULL DEFAULT '' CHECK (refusal_case IN ('', 'data-source', 'data-source-unproven')),
+    plan_id       TEXT    NOT NULL DEFAULT '',
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
     CHECK ((state = 'refused') = (blocker_id <> '')),
-    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK ((blocker_id = '') = (overlap_address = '' AND refusal_case = '')),
+    CHECK (overlap_address = '' OR refusal_case = ''),
+    CHECK (job_id <> '' OR (strict_case = '' AND plan_id = '')),
+    CHECK (job_id = '' OR plan_id <> '' OR strict_case = 'data-source-unproven'),
     CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;

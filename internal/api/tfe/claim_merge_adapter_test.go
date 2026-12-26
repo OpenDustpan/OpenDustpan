@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -249,6 +250,7 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 			Versions:   store,
 			Deleted:    nil,
 			Manual:     nil,
+			Plans:      claimplantest.Managed,
 			Store:      store,
 			Now:        nil,
 			Lease:      0,

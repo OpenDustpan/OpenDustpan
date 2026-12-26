@@ -6,7 +6,9 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -24,6 +26,8 @@ type MemoryClaimBackend struct {
 	versions   map[workspace.StateVersionID]workspace.StateVersion
 	locked     map[namespace.Name]bool
 	deleted    map[workspace.ID]workspace.Workspace
+	current    map[workspace.ID]workspace.StateVersionID
+	jobs       map[string]job.Job
 }
 
 var _ ClaimBackend = (*MemoryClaimBackend)(nil)
@@ -38,8 +42,27 @@ func NewMemoryClaimBackend() *MemoryClaimBackend {
 		versions:         make(map[workspace.StateVersionID]workspace.StateVersion),
 		locked:           make(map[namespace.Name]bool),
 		deleted:          make(map[workspace.ID]workspace.Workspace),
+		current:          make(map[workspace.ID]workspace.StateVersionID),
+		jobs:             make(map[string]job.Job),
 	}
 	b.MemoryClaimStore = workspace.NewMemoryClaimStore(b)
+	b.SetCurrentVersions(func(_ context.Context, ws workspace.ID) workspace.StateVersionID {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		return b.current[ws]
+	})
+	b.SetNewestPlans(func(ns namespace.Name, jobID string) string {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		j := b.jobs[jobID]
+		if j.Spec.Unit.Namespace() != ns {
+			return ""
+		}
+
+		return j.NewestPlanID()
+	})
 	b.SetManualLocks(func(ctx context.Context, ws workspace.ID) []manuallock.Lock {
 		w, err := b.GetWorkspaceByID(ctx, ws)
 
@@ -73,6 +96,16 @@ func (b *MemoryClaimBackend) CreateNamespace(_ context.Context, ns namespace.Nam
 	return nil
 }
 
+// CreatePlannedJob implements ClaimBackend.
+func (b *MemoryClaimBackend) CreatePlannedJob(_ context.Context, j *job.Job, _ namespace.Fence) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.jobs[string(j.ID)] = *j
+
+	return nil
+}
+
 // CreateWorkspace implements ClaimBackend.
 func (b *MemoryClaimBackend) CreateWorkspace(_ context.Context, w workspace.Workspace, fence namespace.Fence) error {
 	b.mu.Lock()
@@ -95,6 +128,28 @@ func (b *MemoryClaimBackend) CreateStateVersion(
 	defer b.mu.Unlock()
 
 	b.versions[sv.ID] = sv
+
+	return nil
+}
+
+// RecordUploadAttempt implements ClaimBackend. The backend holds no blobs.
+func (b *MemoryClaimBackend) RecordUploadAttempt(
+	context.Context, workspace.StateVersionID, blob.Key, namespace.Fence,
+) (blob.Key, error) {
+	return "", nil
+}
+
+// FinalizeStateVersion implements ClaimBackend: the version becomes the current
+// one of its workspace.
+func (b *MemoryClaimBackend) FinalizeStateVersion(
+	_ context.Context, sv workspace.StateVersion, _ namespace.Fence,
+) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	sv.Status = workspace.StatusFinalized
+	b.versions[sv.ID] = sv
+	b.current[sv.Workspace] = sv.ID
 
 	return nil
 }

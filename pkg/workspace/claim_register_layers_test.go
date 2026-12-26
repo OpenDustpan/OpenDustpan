@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimplan/claimplantest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -137,9 +138,14 @@ func TestClaimRegistryGuardsRefuseBeforeTheStore(t *testing.T) {
 			}
 
 			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-				Workspaces: f.workspaces, Versions: f.versions, Deleted: f.deleted, Manual: c.manual,
-				Store: counting, Now: time.Now,
-				Lease: 0,
+				Workspaces: f.workspaces,
+				Versions:   f.versions,
+				Deleted:    f.deleted,
+				Manual:     c.manual,
+				Plans:      claimplantest.Managed,
+				Store:      counting,
+				Now:        time.Now,
+				Lease:      0,
 			})
 			if err != nil {
 				t.Fatalf("registry: %v", err)
@@ -240,7 +246,14 @@ func TestReleaseByJobRefusesAnUnknownCauseBeforeTheStore(t *testing.T) {
 	store := &endCountingClaimStore{ClaimStore: backend, ends: atomic.Int32{}}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: backend, Versions: backend, Deleted: nil, Manual: nil, Store: store, Now: nil, Lease: 0,
+		Workspaces: backend,
+		Versions:   backend,
+		Deleted:    nil,
+		Manual:     nil,
+		Plans:      claimplantest.Managed,
+		Store:      store,
+		Now:        nil,
+		Lease:      0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
