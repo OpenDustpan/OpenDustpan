@@ -222,6 +222,14 @@ type Tx interface {
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
 	StartOperation(ctx context.Context, req *durable.StartRequest) (string, error)
+	// RestartOperation makes the succeeded operation id pending again, for the
+	// next run of its phase. The claim token stays, so the next claim gets a
+	// larger one and no earlier claim is live again. It removes the recorded
+	// steps of the operation, so that the next run skips none. It changes
+	// nothing for an operation that is pending or runs. It returns
+	// durable.ErrFinished for a failed or canceled operation, and
+	// durable.ErrNotFound for an unknown one.
+	RestartOperation(ctx context.Context, id durable.ID) error
 	// AppendNotice appends n as CloseTx.AppendNotice does.
 	AppendNotice(ctx context.Context, ns namespace.Name, n notify.Notification) error
 	// CancelOperation applies the rules of durable.Store.Cancel to the

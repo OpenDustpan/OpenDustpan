@@ -94,7 +94,7 @@ func (m *Manager) CheckBinding(ctx context.Context, caller identity.Principal, i
 	if in.RunAsID == "" {
 		return nil
 	}
-	if in.Kind != KindFollows || !m.MayBind(ctx, caller, in.RunAsID) || m.tokens == nil {
+	if !in.Kind.allowsBinding() || !m.MayBind(ctx, caller, in.RunAsID) || m.tokens == nil {
 		return ErrRunAs
 	}
 	if _, err := serviceActor(ctx, m.records, in.Namespace, in.RunAsID); err != nil {

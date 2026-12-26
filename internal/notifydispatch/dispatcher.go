@@ -4,7 +4,7 @@
 // due deliveries, checks access with notify.BeforeAttempt and sends through
 // the sender of the sink kind. It records the result with Deliveries.Record,
 // retries with notify.RetryAt, abandons, and suspends a subscription that
-// failed for notify.SuspendAfter.
+// failed for notify.SuspendAfter or whose creator lost access to the scope.
 package notifydispatch
 
 import (

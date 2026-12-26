@@ -65,18 +65,23 @@ that the first release notes must hold.
   character, or a longer reason, now answers 400 `invalid`, and the claim
   stays.
 - A release with another reason writes the audit entry `claim-released`.
+- The reasons `image-pull-failed`, `sandbox-start-failed` and `work-refused`
+  are now refusals, as `step-user-refused` is. The third refusal of a phase
+  fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
-  the launcher of this build send only the two refusal reasons.
+  the launcher of this build send only `step-user-refused` and `launcher-exit`.
 
-### An import of a profile reads its revision and refuses `merge: false`
+### A stored secret of a profile is bound to its entry
 
-- An import with `@<tag>`, `@<number>` or `at` now opens that revision. Earlier
-  builds always opened the newest revision.
-- A save with `merge: false` in an import answers 400. An open of a revision
-  that holds it answers 400 too. Earlier builds saved it and merged the import.
-- A `null` in a later import now removes the value of an earlier import. Earlier
-  builds kept the value.
-- A `null` for a part of a map that an expression computed now answers 400 at the
-  open. Earlier builds kept the value and gave no notice.
-- What to do: remove the key `merge` to merge the import, or remove the import.
-  Check each import that names a revision before you open the profile.
+- The save writes an ID into each entry and each block of `providers`. A
+  `$sealed` text counts as the same secret only with the same `$id` and the same
+  `$access`.
+- These actions now need `profile:open` as well as `profile:write`: a rollback or
+  a tag move to another value of a secret, a new tag on a revision with a secret,
+  a save of a `$sealed` text without its `$id`, and the first change of a profile
+  that has a secret and no IDs. A retract that moves a tag to another value,
+  another ID or another access of a secret needs `profile:open` as well as `profile:manage`.
+- A `$sealed` text that is not canonical base64 answers 400 with
+  `profile.invalid`.
+- What to do: read the profile again before you edit it, and keep the `$id`
+  lines. Give `profile:open` to a principal that moves tags to new secrets.

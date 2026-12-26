@@ -58,7 +58,7 @@ func memoryOfRoutingChanges(t *testing.T, references int) uint64 {
 
 	runtime.ReadMemStats(&start)
 
-	changes := profile.RoutingChanges(before, after)
+	changes := routingChanges(t, before, after)
 
 	runtime.ReadMemStats(&end)
 
@@ -95,7 +95,7 @@ func TestRoutingChangesKeepsPathsApart(t *testing.T) {
 				"two blocks": "  p: {use: x/y, with: {t: " + decoy + "}}\n  q: {use: x/y, with: {t: " + read + "}}\n",
 				"one block":  "  p: {use: x/y, with: {t: " + decoy + ", u: " + read + "}}\n",
 			} {
-				got := profile.RoutingChanges(doc("old", blocks), doc("new", blocks))
+				got := routingChanges(t, doc("old", blocks), doc("new", blocks))
 				if !slices.Contains(got, tc.want) {
 					t.Errorf("%s: changes = %q, want %q", where, got, tc.want)
 				}

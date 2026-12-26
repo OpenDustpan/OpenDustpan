@@ -1,13 +1,17 @@
 package jobtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -21,6 +25,9 @@ func planPartCases() []recorderCase {
 		{"plan parts: an upload with another hash than the stated one is refused and leaves no blob", testPartsBadHash},
 		{"plan parts: a part above the size limit is ErrInvalid and leaves no blob", testPartsTooLarge},
 		{"plan parts: a commit with a wrong hash, size or part changes nothing", testCommitMismatch},
+		{"plan parts: a commit of a damaged stored part changes nothing", testCommitDamaged},
+		{"plan parts: a failed close of a stored part wins over a mismatch", testCommitCloseFailure},
+		{"plan parts: an upload of other content for a stored part is ErrConflict", testPartsRepeatOther},
 		{"plan parts: parts of an uncommitted plan do not read", testPartsUncommittedUnreadable},
 		{"plan parts: a claim that is not live is ErrClaimLost on each call", testPartsClaimLost},
 		{"plan parts: a job cannot stage into or commit the plan of another job", testPartsOtherJob},
@@ -252,6 +259,147 @@ func testCommitMismatch(t *testing.T, h RecorderHarness) {
 	p, err := planRecorder(t, h).CommitPlan(t.Context(), a.Claim, good)
 	if err != nil {
 		t.Fatalf("CommitPlan after the refused commits = %v", err)
+	}
+
+	checkPlanParts(t, &p)
+}
+
+// testCommitDamaged changes the stored blob and not the commit, so only the
+// read of the stored bytes can refuse it.
+func testCommitDamaged(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openPlan(t, h, f, "")
+	putStandardParts(t, h, a)
+
+	keys := planBlobKeys(t, h, f.fence.Namespace)
+	dKey, aKey := keys.display, keys.apply
+	goodDisplay, goodApply := rawBlob(t, h, dKey), rawBlob(t, h, aKey)
+
+	flipped := bytes.Clone(goodApply)
+	flipped[len(flipped)-1] ^= 0x01
+
+	for _, tc := range []struct {
+		name           string
+		display, apply []byte
+	}{
+		{"one changed byte", goodDisplay, flipped},
+		{"parts swapped", goodApply, goodDisplay},
+		{"a cut part", goodDisplay, goodApply[:len(goodApply)-4]},
+		{"bytes after the seal", goodDisplay, append(bytes.Clone(goodApply), 'x')},
+		{"an empty part", goodDisplay, nil},
+	} {
+		replaceRaw(t, h, dKey, tc.display)
+		replaceRaw(t, h, aKey, tc.apply)
+
+		_, err := planRecorder(t, h).CommitPlan(t.Context(), a.Claim, standardClaim())
+		if !errors.Is(err, secret.ErrDecrypt) {
+			t.Errorf("CommitPlan with %s = %v, want ErrDecrypt", tc.name, err)
+		}
+
+		wantNoPlan(t, h, a)
+	}
+
+	replaceRaw(t, h, dKey, goodDisplay)
+
+	if err := h.Blobs.Delete(t.Context(), aKey); err != nil {
+		t.Fatalf("delete %s: %v", aKey, err)
+	}
+
+	_, err := planRecorder(t, h).CommitPlan(t.Context(), a.Claim, standardClaim())
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("CommitPlan with a missing part = %v, want ErrInvalid", err)
+	}
+
+	wantNoPlan(t, h, a)
+
+	// The good parts still commit, so each refusal came from the damage.
+	putPart(t, h, a, job.OutputPlanApply, applyBinary)
+
+	p, err := planRecorder(t, h).CommitPlan(t.Context(), a.Claim, standardClaim())
+	if err != nil {
+		t.Fatalf("CommitPlan after the repair = %v", err)
+	}
+
+	checkPlanParts(t, &p)
+}
+
+// errCloseBlob is the error of a blob store that fails when a read closes.
+var errCloseBlob = errors.New("the blob store failed at close")
+
+// closeFaultBlobs gives blobs whose content reads and whose Close fails.
+type closeFaultBlobs struct{ blob.Store }
+
+func (b closeFaultBlobs) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
+	rc, err := b.Store.Get(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("get: %w", err)
+	}
+
+	return closeFault{ReadCloser: rc}, nil
+}
+
+type closeFault struct{ io.ReadCloser }
+
+func (c closeFault) Close() error { return errors.Join(errCloseBlob, c.ReadCloser.Close()) }
+
+// testCommitCloseFailure commits a wrong hash while the blob store fails. The
+// runner must see the failure, because a mismatch says that its plan is bad.
+func testCommitCloseFailure(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openPlan(t, h, f, "")
+	putStandardParts(t, h, a)
+
+	artifacts, err := job.NewArtifactBlobs(closeFaultBlobs{Store: h.Blobs}, noRefusals{})
+	if err != nil {
+		t.Fatalf("artifact blobs: %v", err)
+	}
+
+	rec, err := job.NewRecorder(job.RecorderConfig{
+		Store: h.Records, Jobs: h.Jobs, Blobs: artifacts, Sealer: h.Sealer, Namespaces: h.Namespaces,
+		Retention: h.Retention, ApplyGate: allowApplyGate{}, DenialAudit: dropDenials{}, Now: time.Now,
+		Log: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("recorder: %v", err)
+	}
+
+	bad := standardClaim()
+	bad[0].SHA256 = hashOf("not the plan")
+
+	for name, parts := range map[string][]job.PlanCommitPart{"good parts": standardClaim(), "a wrong hash": bad} {
+		_, err = rec.CommitPlan(t.Context(), a.Claim, parts)
+		if !errors.Is(err, errCloseBlob) || errors.Is(err, job.ErrHashMismatch) {
+			t.Errorf("CommitPlan of %s with a failed close = %v, want only the close error", name, err)
+		}
+
+		wantNoPlan(t, h, a)
+	}
+}
+
+func testPartsRepeatOther(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openPlan(t, h, f, "")
+	putStandardParts(t, h, a)
+
+	const other = "other content"
+
+	err := planRecorder(t, h).PutPlanPart(
+		t.Context(), a.Claim, job.OutputPlanApply, strings.NewReader(other), hashOf(other),
+	)
+	if !errors.Is(err, job.ErrConflict) {
+		t.Fatalf("PutPlanPart of other content = %v, want ErrConflict", err)
+	}
+
+	// The first content stays.
+	p, err := planRecorder(t, h).CommitPlan(t.Context(), a.Claim, standardClaim())
+	if err != nil {
+		t.Fatalf("CommitPlan after the refused upload = %v", err)
 	}
 
 	checkPlanParts(t, &p)

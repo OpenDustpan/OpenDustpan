@@ -23,14 +23,17 @@ import (
 // request takes. PoolID is the ID of the pool. A pool that no longer exists, or
 // that belongs to another namespace, has no name in the answer.
 type jobResponse struct {
-	ID           string           `json:"id"`
-	Namespace    string           `json:"namespace"`
-	Unit         unitResponse     `json:"unit"`
-	Operation    string           `json:"operation"`
-	Purpose      string           `json:"purpose,omitempty"`
-	Executor     string           `json:"executor"`
-	State        string           `json:"state"`
-	Wait         string           `json:"wait,omitempty"`
+	ID        string       `json:"id"`
+	Namespace string       `json:"namespace"`
+	Unit      unitResponse `json:"unit"`
+	Operation string       `json:"operation"`
+	Purpose   string       `json:"purpose,omitempty"`
+	Executor  string       `json:"executor"`
+	State     string       `json:"state"`
+	Wait      string       `json:"wait,omitempty"`
+	// WaitsFor is the ID of the job or of the change freeze that holds a queued
+	// job, or the kind of the object with the manual lock that holds it.
+	WaitsFor     string           `json:"waitsFor,omitempty"`
 	Reason       string           `json:"reason,omitempty"`
 	Location     locationResponse `json:"location"`
 	Pool         string           `json:"pool,omitempty"`
@@ -46,17 +49,22 @@ type jobResponse struct {
 	// queued or dispatched job reports. The read of one job fills it.
 	MissingLabels map[string]string `json:"missingLabels,omitempty"`
 	// LabelWait tells why the job waits when MissingLabels is not empty.
-	LabelWait    *labelWaitResponse `json:"labelWait,omitempty"`
-	Steps        []stepResponse     `json:"steps"`
-	Phases       []phaseResponse    `json:"phases"`
-	Current      int                `json:"current"`
-	StartedBy    string             `json:"startedBy,omitempty"`
-	Source       string             `json:"source,omitempty"`
-	Agent        string             `json:"agent,omitempty"`
-	AgentMode    string             `json:"agentMode,omitempty"`
-	BreakGlass   *breakGlassBody    `json:"breakGlass,omitempty"`
-	Trigger      *triggerResponse   `json:"trigger,omitempty"`
+	LabelWait  *labelWaitResponse `json:"labelWait,omitempty"`
+	Steps      []stepResponse     `json:"steps"`
+	Phases     []phaseResponse    `json:"phases"`
+	Current    int                `json:"current"`
+	StartedBy  string             `json:"startedBy,omitempty"`
+	Source     string             `json:"source,omitempty"`
+	Agent      string             `json:"agent,omitempty"`
+	AgentMode  string             `json:"agentMode,omitempty"`
+	BreakGlass *breakGlassBody    `json:"breakGlass,omitempty"`
+	Trigger    *triggerResponse   `json:"trigger,omitempty"`
+	// WriteBack is present for a write-back job. Notice is in the answer to its
+	// start only.
+	WriteBack    *writeBackResponse `json:"writeBack,omitempty"`
+	Notice       string             `json:"notice,omitempty"`
 	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
+	Cleanup      *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed       *closedResponse    `json:"closed,omitempty"`
 	Verification string             `json:"verification,omitempty"`
 	Version      int64              `json:"version"`
@@ -107,8 +115,10 @@ type phaseResponse struct {
 }
 
 type stepRecordResponse struct {
-	Name       string     `json:"name"`
-	ExitCode   int        `json:"exitCode"`
+	Name string `json:"name"`
+	// ExitCode is the exit code of the step. It is null while the step has no
+	// result: it runs, or its runner stopped before it reported the end.
+	ExitCode   *int       `json:"exitCode"`
 	StartedAt  *time.Time `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	Log        *logRef    `json:"log,omitempty"`
@@ -200,6 +210,15 @@ type deliveryResponse struct {
 	DeliveredAt   *time.Time `json:"deliveredAt,omitempty"`
 }
 
+// cleanupResponse is what the server did with the branch of a write-back job
+// that ended without success. Reason tells why a branch stays.
+type cleanupResponse struct {
+	State  string    `json:"state"`
+	Branch string    `json:"branch"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
 type closedResponse struct {
 	VersionID string    `json:"versionID"`
 	Commit    string    `json:"commit,omitempty"`
@@ -252,11 +271,28 @@ func (h *Handler) answerStartedJob(ctx context.Context, w http.ResponseWriter, s
 	h.writeStartedJob(ctx, w, status, j, h.freshGuard.Required(ctx))
 }
 
+// answerStart is answerStartedJob for the start itself, with the notice of a
+// write-back.
+func (h *Handler) answerStart(ctx context.Context, w http.ResponseWriter, j *job.Job) {
+	out := h.startedJob(ctx, j, h.freshGuard.Required(ctx))
+	if out.WriteBack != nil {
+		out.Notice = plainTextNotice
+	}
+
+	h.writeJSON(ctx, w, http.StatusCreated, out)
+}
+
 // writeStartedJob is answerStartedJob with the answer of the setting that the
 // caller already read.
 func (h *Handler) writeStartedJob(
 	ctx context.Context, w http.ResponseWriter, status int, j *job.Job, freshRequired bool,
 ) {
+	h.writeJSON(ctx, w, status, h.startedJob(ctx, j, freshRequired))
+}
+
+// startedJob returns the answer of a job that a request changed. A part that the
+// server cannot read stays out, because the change is done.
+func (h *Handler) startedJob(ctx context.Context, j *job.Job, freshRequired bool) jobResponse {
 	out := toJobResponse(j, h.approvers, freshRequired)
 
 	name, err := h.poolName(ctx, j)
@@ -272,7 +308,7 @@ func (h *Handler) writeStartedJob(
 			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	return out
 }
 
 // poolName returns the name of the runner pool of j, or an empty name when the
@@ -371,19 +407,23 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// unitOf maps a unit to its wire shape.
+func unitOf(u identity.Object) unitResponse {
+	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName()}
+}
+
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
 	out := jobResponse{
-		ID:        string(j.ID),
-		Namespace: j.Spec.Unit.Namespace().String(),
-		Unit: unitResponse{
-			ID: j.Spec.Unit.UnitID(), Tool: toolLabel(j.Spec.Unit.Tool()), Name: j.Spec.Unit.UnitName(),
-		},
+		ID:             string(j.ID),
+		Namespace:      j.Spec.Unit.Namespace().String(),
+		Unit:           unitOf(j.Spec.Unit),
 		Operation:      string(j.Spec.Operation),
 		Purpose:        string(j.Spec.Purpose),
 		Executor:       string(j.Spec.Executor),
 		State:          string(j.State),
 		Wait:           string(j.Wait),
+		WaitsFor:       j.WaitsFor,
 		Reason:         j.Reason,
 		Location:       answerLocation(&j.Spec),
 		Pool:           "",
@@ -403,7 +443,10 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		AgentMode:      string(j.AgentMode),
 		BreakGlass:     nil,
 		Trigger:        nil,
-		Delivery:       nil,
+		WriteBack:      writeBackOf(j),
+		Notice:         "",
+		Delivery:       deliveryOf(j.Delivery),
+		Cleanup:        cleanupOf(j),
 		Closed:         nil,
 		Verification:   string(j.Verification),
 		Version:        j.Version,
@@ -431,18 +474,31 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		out.Trigger = &triggerResponse{ID: j.Trigger.ID, Saver: j.Trigger.Saver}
 	}
 
-	if d := j.Delivery; d != nil {
-		out.Delivery = &deliveryResponse{
-			Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
-			MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
-		}
-	}
-
 	if c := j.Closed; c != nil {
 		out.Closed = &closedResponse{VersionID: c.VersionID, Commit: c.Commit, At: c.At}
 	}
 
 	return out
+}
+
+func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
+	if d == nil {
+		return nil
+	}
+
+	return &deliveryResponse{
+		Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
+		MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
+	}
+}
+
+func cleanupOf(j *job.Job) *cleanupResponse {
+	c := j.Cleanup
+	if c == nil || j.Intent == nil {
+		return nil
+	}
+
+	return &cleanupResponse{State: string(c.State), Branch: j.Intent.Branch, Reason: c.Reason, At: c.At}
 }
 
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {
@@ -456,8 +512,13 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	for i := range p.Steps {
 		s := &p.Steps[i]
 		rec := stepRecordResponse{
-			Name: s.Name, ExitCode: s.ExitCode, StartedAt: timeOrNil(s.StartedAt), FinishedAt: timeOrNil(s.FinishedAt),
-			Log: nil, CleanupMode: cleanupModeOf(s.CleanupMode), RunAs: runAsOf(s.RunAs),
+			Name:        s.Name,
+			ExitCode:    exitCodeOf(s),
+			StartedAt:   timeOrNil(s.StartedAt),
+			FinishedAt:  timeOrNil(s.FinishedAt),
+			Log:         nil,
+			CleanupMode: cleanupModeOf(s.CleanupMode),
+			RunAs:       runAsOf(s.RunAs),
 		}
 
 		if l := s.Log; l != nil {
@@ -547,6 +608,16 @@ func cleanupModeOf(m job.CleanupMode) string {
 	}
 
 	return string(mode)
+}
+
+// exitCodeOf returns the exit code of s, or nil for a step that has no result. A
+// stored step with no end holds the code 0, which is not a result.
+func exitCodeOf(s *job.StepRecord) *int {
+	if s.FinishedAt.IsZero() {
+		return nil
+	}
+
+	return &s.ExitCode
 }
 
 // runAsOf returns the response form of r, or nil for none.

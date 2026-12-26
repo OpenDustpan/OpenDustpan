@@ -1,8 +1,9 @@
 # Source filter API
 
-The source filter of a namespace decides which submodules and which Git LFS
-objects a source snapshot holds. A namespace that never set the filter has the
-empty filter: a snapshot holds no submodule and no Git LFS object.
+The source filter of a namespace says which submodules and which Git LFS
+objects a source snapshot may hold. It also names the protected branches. A
+namespace that never set the filter has the empty filter: no submodule, no Git
+LFS object and no protected branch.
 
 The server serves the routes when it has a store of the source filter. The
 SQLite and PostgreSQL stores have one. The actions are the actions of the
@@ -26,16 +27,16 @@ change with the key `sourceFilter`. Its old and new values are the text of the
 filter before and after the change.
 
 The server stores the filter. No fetch reads it yet. A change of the filter
-changes no snapshot that exists.
+changes no snapshot that exists. A job start reads `protectedBranches`.
 
 ## The filter
 
 | Field | Content |
 | --- | --- |
-| `submodules` | A list of URL patterns. The server fetches a submodule whose URL matches a pattern. |
-| `largeFiles` | A list of URL patterns. The server fetches the Git LFS objects of a repository whose URL matches a pattern. |
+| `submodules` | A list of URL patterns. It allows a submodule whose URL matches a pattern. |
+| `largeFiles` | A list of URL patterns. It allows the Git LFS objects of a repository whose URL matches a pattern. |
 | `failOnDenied` | `true` fails the fetch when the commit has a submodule or a Git LFS pointer that the filter does not allow. `false` keeps the gitlink or the pointer file as it is. |
-| `protectedBranches` | A list of exact branch names. The server stores the list. No gate reads it yet. |
+| `protectedBranches` | A list of exact branch names. The start of a job sets `refProtected` with it, and a [state write gate](../guides/state-write-gates.md) can read that fact. |
 
 Each list has at most 64 entries. A list is never `null`.
 

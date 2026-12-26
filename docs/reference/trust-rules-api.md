@@ -188,7 +188,7 @@ rotation holds `overlap`.
 | --- | --- | --- |
 | 400 | `trust-rule.bundle-invalid` | The PEM text or the overlap fails its rules. The message names the index of the CA and the count. The server stores nothing. Change the PEM text and send it again. |
 | 403 | `trust-rule.sign-in-required` | The caller used an access token only. Sign in to the console, then send the request again. |
-| 403 | `mfa.fresh-step-required` | The caller signed in too long ago, or has no console session (the bootstrap admin token has none). Sign in to the console again, then send the request again. To see the sign-in window, send `GET /api/dustpan/v1/me/preferences`. |
+| 403 | `mfa.fresh-step-required` | The caller signed in too long ago, or has no console session (the bootstrap admin token has none). Sign in to the console again, then send the request again. For an old sign-in, the field `reauthenticate` holds the path of the new sign-in. To see the sign-in window, send `GET /api/dustpan/v1/me/preferences`. |
 | 403 | `access.denied` | The caller lacks `namespace:manage-trust-rules`. To see the rules of the namespace, send `GET .../trust-rules`. |
 | 404 | `trust-rule.bundle-not-found` | The namespace has no bundle with the ID. To list the bundle of the namespace, send `GET .../trust-bundles`. |
 | 409 | `trust-rule.bundle-invalid` | The version is the active version. Rotate first, then delete the old version. |

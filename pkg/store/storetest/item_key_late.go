@@ -36,11 +36,18 @@ type LateKeyRig struct {
 // LateKeyFactory returns a fresh rig for one case.
 type LateKeyFactory func(t *testing.T) LateKeyRig
 
-// lateDeadline is the short attempt deadline of the cases, and lateWait is
-// longer than it.
+// LateKeyCase runs one case. A store that can run on a fake clock passes a
+// function that runs test in a synctest bubble: the attempt then does not lose
+// time while a slow machine starts the transaction.
+type LateKeyCase func(t *testing.T, test func(t *testing.T))
+
+// inTimeDeadline is the attempt deadline of the case that commits. No start of
+// a transaction takes that long, also not on a slow machine. lateDeadline is
+// the attempt deadline of the late cases, and lateWait is longer than it.
 const (
-	lateDeadline = 200 * time.Millisecond
-	lateWait     = 600 * time.Millisecond
+	inTimeDeadline = time.Minute
+	lateDeadline   = 2 * time.Second
+	lateWait       = lateDeadline + 400*time.Millisecond
 )
 
 // RunLateItemKeyCommits checks that every write path that can write an item
@@ -49,8 +56,8 @@ const (
 // commit after the deadline of a record written in time, both fail with
 // secret.ErrItemKeyAttemptExpired and leave no record, so the reaper never
 // deletes the blob of a record that commits. The context of each call has no
-// deadline: the store must give the transaction its own.
-func RunLateItemKeyCommits(t *testing.T, newRig LateKeyFactory) {
+// deadline: the store must give the transaction its own. run runs each case.
+func RunLateItemKeyCommits(t *testing.T, run LateKeyCase, newRig LateKeyFactory) {
 	t.Helper()
 
 	cases := []struct {
@@ -68,7 +75,11 @@ func RunLateItemKeyCommits(t *testing.T, newRig LateKeyFactory) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.test(t, newRig(t))
+			run(t, func(t *testing.T) {
+				t.Helper()
+
+				tc.test(t, newRig(t))
+			})
 		})
 	}
 }
@@ -157,13 +168,16 @@ func keyFunc(before, after time.Duration, got *secret.ItemRef) stack.NewItemKeyF
 	}
 }
 
-// createLateUpdate runs CreateUpdate of one update with the item key function
-// fn, and returns the error and the reference that fn got.
-func createLateUpdate(t *testing.T, r LateKeyRig, before, after time.Duration) (secret.ItemRef, lateFixture, error) {
+// createLateUpdate runs CreateUpdate of one update under the attempt deadline
+// with the item key function of keyFunc, and returns the error and the
+// reference that this function got.
+func createLateUpdate(
+	t *testing.T, r LateKeyRig, deadline, before, after time.Duration,
+) (secret.ItemRef, lateFixture, error) {
 	t.Helper()
 
 	f := newLateFixture(t, r)
-	r.SetAttemptDeadline(lateDeadline)
+	r.SetAttemptDeadline(deadline)
 
 	var ref secret.ItemRef
 
@@ -171,6 +185,10 @@ func createLateUpdate(t *testing.T, r LateKeyRig, before, after time.Duration) (
 		Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: "",
 	}, "", 0)
 	err := r.Store.CreateUpdate(t.Context(), u, stack.UpdateKey{NewKey: keyFunc(before, after, &ref)}, f.fence)
+
+	if ref.Item == "" {
+		t.Fatalf("the update did not reach its item key function, so the case proved nothing: %v", err)
+	}
 
 	return ref, f, err
 }
@@ -192,7 +210,7 @@ func wantNoLateRecord(t *testing.T, r LateKeyRig, err error, ref secret.ItemRef)
 func lateUpdateInTime(t *testing.T, r LateKeyRig) {
 	t.Helper()
 
-	ref, f, err := createLateUpdate(t, r, 0, 0)
+	ref, f, err := createLateUpdate(t, r, inTimeDeadline, 0, 0)
 	if err != nil {
 		t.Fatalf("create update in time: %v", err)
 	}
@@ -209,7 +227,7 @@ func lateUpdateInTime(t *testing.T, r LateKeyRig) {
 func lateUpdateWrite(t *testing.T, r LateKeyRig) {
 	t.Helper()
 
-	ref, f, err := createLateUpdate(t, r, lateWait, 0)
+	ref, f, err := createLateUpdate(t, r, lateDeadline, lateWait, 0)
 	wantNoLateRecord(t, r, err, ref)
 
 	if _, getErr := r.Store.GetUpdate(t.Context(), f.ref, "u-late"); getErr == nil {
@@ -220,7 +238,7 @@ func lateUpdateWrite(t *testing.T, r LateKeyRig) {
 func lateUpdateCommit(t *testing.T, r LateKeyRig) {
 	t.Helper()
 
-	ref, f, err := createLateUpdate(t, r, 0, lateWait)
+	ref, f, err := createLateUpdate(t, r, lateDeadline, 0, lateWait)
 	wantNoLateRecord(t, r, err, ref)
 
 	if _, getErr := r.Store.GetUpdate(t.Context(), f.ref, "u-late"); getErr == nil {
@@ -237,7 +255,11 @@ func lateJob(t *testing.T, r LateKeyRig, before, after time.Duration) (secret.It
 	ref := lateRef(t, f.fence, "pln-late")
 	r.SetAttemptDeadline(lateDeadline)
 
+	began := false
+
 	err := r.Jobs.Write(t.Context(), f.fence, func(tx jobstore.Tx) error {
+		began = true
+
 		sleepFor(before)
 
 		if _, err := tx.ItemKeys(f.fence).CreateItemKey(t.Context(), lateRecord(ref)); err != nil {
@@ -248,6 +270,9 @@ func lateJob(t *testing.T, r LateKeyRig, before, after time.Duration) (secret.It
 
 		return nil
 	})
+	if !began {
+		t.Fatalf("the job write did not start, so the case proved nothing: %v", err)
+	}
 
 	return ref, err
 }
