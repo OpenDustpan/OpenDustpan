@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -60,7 +61,7 @@ func raceUpdateWrite(t *testing.T, raw *pgx.Conn, statement string, write func()
 
 	// Each round trip is the pause between two asks. A write that does not
 	// wait ends the loop with its answer.
-	for !blocksASession(t, tx) {
+	for !postgres.BlocksASession(t, tx) {
 		select {
 		case err := <-done:
 			t.Errorf("the write did not wait for the open change: it returned %v", err)

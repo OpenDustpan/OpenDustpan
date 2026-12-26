@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -66,7 +67,7 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 		})
 	}()
 
-	waitUntilBlocked(t, tx, done)
+	postgres.WaitUntilBlocked(t, tx, done)
 
 	select {
 	case <-entered:

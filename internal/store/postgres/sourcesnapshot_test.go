@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/internal/source/sourcetest"
+	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/snapshotstore"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -247,7 +248,7 @@ func TestSourceSnapshotFetchEndsInTheWait(t *testing.T) {
 		done <- result{id: next.ID, created: created, err: beginErr}
 	}()
 
-	waitUntilBlocked(t, tx, done)
+	postgres.WaitUntilBlocked(t, tx, done)
 
 	_, err = tx.Exec(
 		t.Context(),
@@ -345,7 +346,7 @@ func TestSourceSnapshotFetchCannotEndInComplete(t *testing.T) {
 
 	go func() { done <- store.Complete(t.Context(), first.ID, sourcetest.Pack(), fence) }()
 
-	waitUntilBlocked(t, conn, done)
+	postgres.WaitUntilBlocked(t, conn, done)
 
 	do(`SET lock_timeout = '200ms'`)
 

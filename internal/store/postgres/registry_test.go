@@ -294,7 +294,7 @@ func whileNamespaceLocked(
 	done := make(chan error, 1)
 	go func() { done <- call() }()
 
-	waitUntilBlocked(t, tx, done)
+	postgres.WaitUntilBlocked(t, tx, done)
 	changeHolds(t, tx, name, add)
 
 	if err := tx.Commit(t.Context()); err != nil {
