@@ -223,6 +223,7 @@ const (
 	ErrorCodeJobAgentDenied                        ErrorCode = "job.agent-denied"
 	ErrorCodeJobAlreadyApproved                    ErrorCode = "job.already-approved"
 	ErrorCodeJobBaseCommitGone                     ErrorCode = "job.base-commit-gone"
+	ErrorCodeJobCheckUnavailable                   ErrorCode = "job.check-unavailable"
 	ErrorCodeJobConflict                           ErrorCode = "job.conflict"
 	ErrorCodeJobDamaged                            ErrorCode = "job.damaged"
 	ErrorCodeJobFinished                           ErrorCode = "job.finished"
