@@ -156,6 +156,9 @@ func TestStagedChecksRefuseHostileSchema(t *testing.T) {
 		{name: "job artifacts", check: func(s *Store, staging string) error {
 			return checkStagedJobArtifacts(t.Context(), s.pool, staging)
 		}},
+		{name: "file sets", check: func(s *Store, staging string) error {
+			return checkStagedFileSets(t.Context(), s.pool, staging)
+		}},
 	}
 
 	names := []string{

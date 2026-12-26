@@ -19,15 +19,16 @@ Another pull request builds the first refusals of a configuration version (`spec
 
 ## 2. The configuration version and the run
 
-Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
+Three pull requests: 2.1 to 2.3, then 2.4 to 2.6, and then 2.6a to 2.8 with 2.6c.
 
 - [x] 2.1 Conformance first: the suite of the port in `internal/remoterun`, one case for each method and error.
 - [x] 2.2 The two tables, the queries and the adapters. Check: the suite passes on SQLite and PostgreSQL, and the backup covers both tables. A run and a configuration version of two workspaces is refused in the insert.
 - [x] 2.3 SECURITY. The upload token takes one content and ends. Test: `TestUploadTokenOnce` (the same bytes again change nothing, other bytes are refused, and two uploads at the same time store one) and `TestUploadTokenExpired`, sent to the store. Removal test: remove each compare, and its test fails. A restore ends each capability, because a version that waits in the backup can have taken a content after it: `RunBackup`. Denial entry test: part 5 reads the entry of a refused upload.
-- [ ] 2.4 SECURITY. The tar file is sealed and bound to its file set and its unit. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
+- [x] 2.4 SECURITY. The tar file is sealed and bound to its file set and its unit. Test: `TestTarSwap`. Removal test: remove the binding, and it fails. Denial entry: none, the reader fails with an error of the server.
 
-- [ ] 2.5 The table `file_sets` with its port in `pkg/source` and its conformance suite. Check: two units with one digest have two records, and two writes of one key give one record.
-- [ ] 2.6 The history item `file-set`: the expiry, the redaction and the purge of RFC 74 section 8. Check: `historytest.RunRedactor` passes, an upload with no run expires after 24 hours, and a redacted tar file is not readable after a restore.
+- [x] 2.5 The table `file_sets` with its port in `internal/filesets` and its conformance suite. Check: two units with one digest have two records, and two writes of one key give one record.
+- [x] 2.6 The history item `file-set`: the redaction and the purge of RFC 74 section 8. Check: `historytest.RunRedactor` passes, a redacted file set does not open, also when its row lost the mark, and the purge of a unit deletes its rows and its files.
+- [ ] 2.6c The expiry of RFC 74 section 8, and the delete of the redacted files from the live blob store. Check: an upload with no run expires after 24 hours, and a redacted tar file is not readable after a restore. It merges before, or with, the route that takes an upload (5.2).
 - [ ] 2.6b The rows have a bound. A sweep removes a configuration version that no run uses, when its upload never came or was refused, with a record. A workspace has a limit of its runs and versions, with the effective value in the API. Check: a loop of creates and refused uploads reaches the limit and gets a 4xx, and the sweep reads an index and not the whole table. It merges before, or with, the route that creates versions (5.2).
 - [ ] 2.6a SECURITY. The copies of a redacted upload. Test: `TestRedactListsCopies`: three uploads of one content and one of another, a redaction of one lists the other two, and `sameContent` redacts all three. A copy in another unit is never in the answer. Removal test: remove the compare of the unit, and it fails. Denial entry: covered by the redaction routes.
 - [ ] 2.7 The five limits of a pool, with the effective values in the API. Check: a pool with a lower limit refuses an upload that the defaults accept, and the error names the limit and the setting.

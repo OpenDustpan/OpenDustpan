@@ -148,6 +148,7 @@ var devColumnDecisions = map[string]devDecision{
 	},
 	"configuration_versions.created_by": {strip: false, reason: "history text of who made the version"},
 	"remote_runs.created_by":            {strip: false, reason: "history text of who started the run"},
+	"file_sets.created_by":              {strip: false, reason: "history text of who uploaded the files"},
 	"job_freezes.created_by":            {strip: false, reason: "history text of who made the freeze"},
 	"notification_sinks.created_by":     {strip: false, reason: "history text of who made the sink"},
 	"placement_rules.created_by":        {strip: false, reason: "history text of who made the placement rule"},

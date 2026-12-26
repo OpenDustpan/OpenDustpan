@@ -1471,7 +1471,7 @@ CREATE TABLE item_keys (
     id             TEXT    NOT NULL PRIMARY KEY,
     namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
     scope_id       TEXT    NOT NULL,
-    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'file-set')),
     item           TEXT    NOT NULL,
     wrapper_id     TEXT    NOT NULL,
     created_at_ms  INTEGER NOT NULL,
@@ -1624,6 +1624,32 @@ CREATE TABLE trust_rules (
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
 ) STRICT;
 
+-- The file sets: the files of one upload, for the jobs that use them. The row
+-- holds the sealed manifest and names the sealed tar file, which is a blob. The
+-- item is the SHA-256 of the manifest. A row with no tar_blob is a reserve: its
+-- tar file is not stored yet. The table has no reference to a unit, because it
+-- holds the units of every tool. A purge of a unit deletes its rows.
+CREATE TABLE file_sets (
+    namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
+    tool           TEXT    NOT NULL CHECK (tool <> ''),
+    unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
+    item           TEXT    NOT NULL CHECK (length(item) = 64 AND item NOT GLOB '*[^0-9a-f]*'),
+    manifest       BLOB    NOT NULL CHECK (length(manifest) BETWEEN 1 AND 16777216),
+    tar_sha256     TEXT    NOT NULL CHECK (length(tar_sha256) = 64 AND tar_sha256 NOT GLOB '*[^0-9a-f]*'),
+    tar_size       INTEGER NOT NULL CHECK (tar_size >= 1),
+    item_key_id    TEXT    NOT NULL CHECK (item_key_id <> ''),
+    created_by     TEXT    NOT NULL CHECK (created_by <> ''),
+    created_at_ms  INTEGER NOT NULL,
+    tar_blob       TEXT    NOT NULL DEFAULT '',
+    stored_size    INTEGER NOT NULL DEFAULT 0,
+    stored_md5     BLOB    NOT NULL DEFAULT x'',
+    redacted_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (redacted_at_ms >= 0),
+    PRIMARY KEY (namespace_id, tool, unit_id, item),
+    CHECK ((tar_blob = '') = (stored_size = 0)),
+    CHECK (length(stored_md5) = CASE WHEN tar_blob = '' THEN 0 ELSE 16 END),
+    CHECK (tar_blob <> '' OR redacted_at_ms = 0)
+) STRICT;
+
 -- The source snapshots: the code of one commit for the jobs that run it. The
 -- pack is a blob, and the row names it. A backup leaves both tables out and a
 -- restore empties them, so the next job fetches its commit again.
@@ -1716,7 +1742,7 @@ CREATE TABLE redactions (
     namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
     tool           TEXT    NOT NULL CHECK (tool <> ''),
     unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
-    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log', 'file-set')),
     item_id        TEXT    NOT NULL CHECK (item_id <> ''),
     cause          TEXT    NOT NULL CHECK (cause IN ('request', 'retention', 'restore')),
     -- The reason of the person. It holds no text of the match.

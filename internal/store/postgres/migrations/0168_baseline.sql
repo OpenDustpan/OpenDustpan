@@ -854,7 +854,7 @@ CREATE TABLE item_keys (
     CONSTRAINT item_keys_blob_md5_check CHECK ((length(blob_md5) = 16)),
     CONSTRAINT item_keys_blob_size_check CHECK ((blob_size >= 1)),
     CONSTRAINT item_keys_blob_version_check CHECK ((blob_version >= 1)),
-    CONSTRAINT item_keys_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text]))),
+    CONSTRAINT item_keys_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text, 'file-set'::text]))),
     CONSTRAINT item_keys_shredded_at_ms_check CHECK ((shredded_at_ms >= 0))
 );
 
@@ -1534,7 +1534,7 @@ CREATE TABLE redactions (
     CONSTRAINT redactions_id_check CHECK ((substr(id, 1, 4) = 'rdx-'::text AND length(id) BETWEEN 5 AND 100)),
     CONSTRAINT redactions_tool_check CHECK ((tool <> ''::text)),
     CONSTRAINT redactions_unit_id_check CHECK ((unit_id <> ''::text)),
-    CONSTRAINT redactions_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text]))),
+    CONSTRAINT redactions_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text, 'file-set'::text]))),
     CONSTRAINT redactions_item_id_check CHECK ((item_id <> ''::text)),
     CONSTRAINT redactions_cause_check CHECK ((cause = ANY (ARRAY['request'::text, 'retention'::text, 'restore'::text]))),
     CONSTRAINT redactions_actor_subject_check CHECK ((actor_subject <> ''::text)),
@@ -1875,6 +1875,34 @@ CREATE TABLE source_snapshot_jobs (
     job_id text NOT NULL,
     linked_at_ms bigint NOT NULL,
     CONSTRAINT source_snapshot_jobs_job_id_check CHECK ((job_id <> ''::text))
+);
+
+CREATE TABLE file_sets (
+    namespace_id text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    item text NOT NULL,
+    manifest bytea NOT NULL,
+    tar_sha256 text NOT NULL,
+    tar_size bigint NOT NULL,
+    item_key_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    tar_blob text DEFAULT ''::text NOT NULL,
+    stored_size bigint DEFAULT 0 NOT NULL,
+    stored_md5 bytea DEFAULT '\x'::bytea NOT NULL,
+    redacted_at_ms bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT file_sets_created_by_check CHECK ((created_by <> ''::text)),
+    CONSTRAINT file_sets_item_check CHECK ((item ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT file_sets_item_key_id_check CHECK ((item_key_id <> ''::text)),
+    CONSTRAINT file_sets_manifest_check CHECK (((octet_length(manifest) >= 1) AND (octet_length(manifest) <= 16777216))),
+    CONSTRAINT file_sets_redacted_at_ms_check CHECK (((redacted_at_ms >= 0) AND ((tar_blob <> ''::text) OR (redacted_at_ms = 0)))),
+    CONSTRAINT file_sets_stored_md5_check CHECK ((octet_length(stored_md5) = CASE WHEN (tar_blob = ''::text) THEN 0 ELSE 16 END)),
+    CONSTRAINT file_sets_stored_size_check CHECK (((tar_blob = ''::text) = (stored_size = 0))),
+    CONSTRAINT file_sets_tar_sha256_check CHECK ((tar_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT file_sets_tar_size_check CHECK ((tar_size >= 1)),
+    CONSTRAINT file_sets_tool_check CHECK ((tool <> ''::text)),
+    CONSTRAINT file_sets_unit_id_check CHECK ((unit_id <> ''::text))
 );
 
 CREATE TABLE source_snapshots (
@@ -2750,6 +2778,9 @@ ALTER TABLE ONLY sign_in_requests
 ALTER TABLE ONLY source_snapshot_jobs
     ADD CONSTRAINT source_snapshot_jobs_pkey PRIMARY KEY (snapshot_id, job_id);
 
+ALTER TABLE ONLY file_sets
+    ADD CONSTRAINT file_sets_pkey PRIMARY KEY (namespace_id, tool, unit_id, item);
+
 ALTER TABLE ONLY source_snapshots
     ADD CONSTRAINT source_snapshots_pkey PRIMARY KEY (id);
 
@@ -3375,6 +3406,9 @@ ALTER TABLE ONLY sessions
 
 ALTER TABLE ONLY source_snapshot_jobs
     ADD CONSTRAINT source_snapshot_jobs_snapshot_id_fkey FOREIGN KEY (snapshot_id) REFERENCES source_snapshots(id);
+
+ALTER TABLE ONLY file_sets
+    ADD CONSTRAINT file_sets_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY source_snapshots
     ADD CONSTRAINT source_snapshots_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

@@ -7452,6 +7452,45 @@ DELETE FROM drift_results
 WHERE drift_results.unit_id = sqlc.arg(unit_id)
   AND drift_results.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
 
+-- name: GetFileSet :one
+SELECT n.name AS namespace, f.tool, f.unit_id, f.item, f.manifest, f.tar_sha256, f.tar_size, f.item_key_id,
+       f.created_by, f.created_at_ms, f.tar_blob, f.stored_size, f.stored_md5, f.redacted_at_ms
+FROM file_sets AS f
+JOIN namespaces AS n ON n.id = f.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND f.tool = sqlc.arg(tool) AND f.unit_id = sqlc.arg(unit_id)
+  AND f.item = sqlc.arg(item);
+
+-- name: InsertFileSet :exec
+-- The caller checks the fence and the unit in the same transaction.
+INSERT INTO file_sets (
+    namespace_id, tool, unit_id, item, manifest, tar_sha256, tar_size, item_key_id, created_by, created_at_ms
+)
+VALUES (
+    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)),
+    sqlc.arg(tool), sqlc.arg(unit_id), sqlc.arg(item), sqlc.arg(manifest), sqlc.arg(tar_sha256),
+    sqlc.arg(tar_size), sqlc.arg(item_key_id), sqlc.arg(created_by), sqlc.arg(created_at_ms)
+);
+
+-- name: CommitFileSet :execrows
+-- Only a row with no tar file changes, so the first commit stays.
+UPDATE file_sets
+SET tar_blob = sqlc.arg(tar_blob), stored_size = sqlc.arg(stored_size), stored_md5 = sqlc.arg(stored_md5)
+WHERE file_sets.tar_blob = '' AND file_sets.tool = sqlc.arg(tool) AND file_sets.unit_id = sqlc.arg(unit_id)
+  AND file_sets.item = sqlc.arg(item)
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: MarkFileSetRedacted :execrows
+UPDATE file_sets
+SET redacted_at_ms = sqlc.arg(redacted_at_ms)
+WHERE file_sets.redacted_at_ms = 0 AND file_sets.tool = sqlc.arg(tool) AND file_sets.unit_id = sqlc.arg(unit_id)
+  AND file_sets.item = sqlc.arg(item)
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
+-- name: DeleteFileSetsOfUnit :exec
+DELETE FROM file_sets
+WHERE file_sets.tool = sqlc.arg(tool) AND file_sets.unit_id = sqlc.arg(unit_id)
+  AND file_sets.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace));
+
 -- name: InsertItemKey :execrows
 -- The caller checks the fence in the same transaction. A record for the same
 -- item is not written: the caller reads the stored record.

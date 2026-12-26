@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -759,12 +760,15 @@ func insertConfirmedChunks(
 	return nil
 }
 
-// redactInput is the request of RedactItem after its boundary check.
-type redactInput struct {
-	r       history.Redaction
-	e       audit.Entry
-	f       namespace.Fence
-	targets []string
+// RedactInput is the request of a redaction. A store calls Check before it opens
+// a transaction.
+type RedactInput struct {
+	// Entry is the audit entry of the redaction.
+	Entry audit.Entry
+	Fence namespace.Fence
+	// Targets holds the names of the backup targets.
+	Targets   []string
+	Redaction history.Redaction
 }
 
 // RedactItem implements job.RedactionStore. One fenced transaction marks the
@@ -773,9 +777,9 @@ type redactInput struct {
 func (s *Store) RedactItem(
 	ctx context.Context, r history.Redaction, targets []string, e audit.Entry, f namespace.Fence,
 ) (history.Redaction, error) {
-	in := redactInput{r: r, e: e, f: f, targets: targets}
+	in := RedactInput{Redaction: r, Entry: e, Fence: f, Targets: targets}
 
-	if err := checkRedactItem(&in); err != nil {
+	if err := in.Check(secret.ItemKindJobLog, secret.ItemKindPlan); err != nil {
 		return history.Redaction{}, err
 	}
 
@@ -799,62 +803,78 @@ func (s *Store) RedactItem(
 	return stored, nil
 }
 
-// checkRedactItem is the boundary check of RedactItem: the record, the names of
-// its targets, the fence, the kind of the item and the audit entry. It sets the
-// time of the entry to the time of the record.
+// Check is the boundary check of a redaction: the record, the names of its
+// targets, the fence, the kind of the item and the audit entry. The item must
+// have one of the kinds. It sets the time of the entry to the time of the record.
 //
 // Defense in depth: the service and the HTTP handler check the same input, and
 // the transaction checks the fence version. This check stays so that a new
 // caller of the port cannot reach the transaction with a record or an entry of
 // another namespace.
-func checkRedactItem(in *redactInput) error {
-	if err := CheckNewRedaction(in.r, in.targets, in.f); err != nil {
+func (in *RedactInput) Check(kinds ...secret.ItemKind) error {
+	if err := CheckNewRedaction(in.Redaction, in.Targets, in.Fence); err != nil {
 		return err
 	}
 
-	if in.r.Item.Kind != secret.ItemKindJobLog && in.r.Item.Kind != secret.ItemKindPlan {
-		return fmt.Errorf("%w: the store redacts plans and log versions only", history.ErrInvalidRedaction)
+	if !slices.Contains(kinds, in.Redaction.Item.Kind) {
+		return fmt.Errorf("%w: the store redacts items of the kinds %v only", history.ErrInvalidRedaction, kinds)
 	}
 
-	in.e.At = in.r.At
+	in.Entry.At = in.Redaction.At
 
-	if err := in.e.Validate(); err != nil {
+	if err := in.Entry.Validate(); err != nil {
 		return fmt.Errorf("audit entry: %w", err)
 	}
 
-	if in.e.Namespace != in.f.Namespace {
+	if in.Entry.Namespace != in.Fence.Namespace {
 		return fmt.Errorf("%w: the audit entry names another namespace than the fence", audit.ErrInvalidEntry)
 	}
 
 	return nil
 }
 
-// redactTarget is the item that a redaction names, found in the transaction:
-// what it is, the item key that it names, the rule of the job model for it, and
-// the write that marks it redacted. The two kinds of item share the rest of the
+// RedactTarget is the item that a redaction names, found in the transaction:
+// what it is, the item key that it names, the rule of its model for it, and the
+// write that marks it redacted. Every kind of item shares the rest of the
 // redaction.
-type redactTarget struct {
-	// rule returns the error of the rule of the job model (job.CheckPlanRedaction
-	// or job.CheckLogRedaction) for the item.
-	rule func() error
-	// mark writes the redaction time of the item, in the rows that hold it.
-	mark func() error
-	// what names the kind of the item in an error: "plan" or "log version".
-	what string
-	// itemKey is the ID of the item key that the item names.
-	itemKey secret.ItemKeyID
+type RedactTarget struct {
+	// Rule returns the error of the rule of the model for the item, for example
+	// job.CheckPlanRedaction.
+	Rule func() error
+	// Mark writes the redaction time of the item, in the rows that hold it.
+	Mark func() error
+	// What names the kind of the item in an error, for example "plan".
+	What string
+	// ItemKey is the ID of the item key that the item names.
+	ItemKey secret.ItemKeyID
+}
+
+// RedactItemTx is the transaction of a redaction.
+type RedactItemTx interface {
+	RedactionTx
+	// ItemKeys returns the item key records of the transaction under fence.
+	ItemKeys(fence namespace.Fence) secret.ItemKeyTx
 }
 
 // redactItem redacts the plan or the log version that in names, in the
 // transaction tx. The error texts name IDs only: the store never holds the text
 // of a plan or a log, and it never copies a field of one into an error.
-func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction, error) {
-	r := in.r
-
+func redactItem(ctx context.Context, tx Tx, in *RedactInput) (history.Redaction, error) {
 	target, err := redactTargetOf(ctx, tx, in)
 	if err != nil {
 		return history.Redaction{}, err
 	}
+
+	return RedactIn(ctx, tx, in, &target)
+}
+
+// RedactIn redacts the item target that in names, in the transaction tx. The
+// caller checked in with Check and found the item in the same transaction. It
+// returns the earlier record with history.ErrRedacted for a redacted item.
+func RedactIn(
+	ctx context.Context, tx RedactItemTx, in *RedactInput, target *RedactTarget,
+) (history.Redaction, error) {
+	r := in.Redaction
 
 	existing, found, err := tx.RedactionOfItem(ctx, r.Item)
 	if err != nil {
@@ -862,19 +882,19 @@ func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction,
 	}
 
 	if found {
-		return existing, fmt.Errorf("%s %s: %w", target.what, r.Item.Item, history.ErrRedacted)
+		return existing, fmt.Errorf("%s %s: %w", target.What, r.Item.Item, history.ErrRedacted)
 	}
 
-	if ruleErr := target.rule(); ruleErr != nil {
+	if ruleErr := target.Rule(); ruleErr != nil {
 		return history.Redaction{}, ruleErr
 	}
 
-	keyRef, err := redactedKeyRef(ctx, tx, in, &target)
+	keyRef, err := redactedKeyRef(ctx, tx, in, target)
 	if err != nil {
 		return history.Redaction{}, err
 	}
 
-	if markErr := target.mark(); markErr != nil {
+	if markErr := target.Mark(); markErr != nil {
 		return history.Redaction{}, markErr
 	}
 
@@ -882,13 +902,13 @@ func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction,
 		return history.Redaction{}, shredErr
 	}
 
-	written, err := tx.AppendAuditEntry(ctx, in.e)
+	written, err := tx.AppendAuditEntry(ctx, in.Entry)
 	if err != nil {
 		return history.Redaction{}, fmt.Errorf("append audit entry: %w", err)
 	}
 
 	r.AuditHash = written.Hash
-	r.Targets = PendingTargets(in.targets)
+	r.Targets = PendingTargets(in.Targets)
 
 	if insertErr := tx.InsertRedaction(ctx, r); insertErr != nil {
 		return history.Redaction{}, insertErr
@@ -900,32 +920,34 @@ func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction,
 // redactedKeyRef returns the reference of the item key that the redaction in
 // shreds, after it checks that the key is in the namespace of the fence and
 // that the record and the item t name the same key.
-func redactedKeyRef(ctx context.Context, tx Tx, in *redactInput, t *redactTarget) (secret.ItemRef, error) {
-	r := &in.r
+func redactedKeyRef(
+	ctx context.Context, tx RedactItemTx, in *RedactInput, t *RedactTarget,
+) (secret.ItemRef, error) {
+	r := &in.Redaction
 
 	keyRef, err := r.Item.KeyRef()
 	if err != nil {
-		return secret.ItemRef{}, fmt.Errorf("item key reference of %s %s: %w", t.what, r.Item.Item, err)
+		return secret.ItemRef{}, fmt.Errorf("item key reference of %s %s: %w", t.What, r.Item.Item, err)
 	}
 
 	// Defense in depth: the record and the fence name one namespace (the
 	// boundary check), and the item key of an item of another namespace is
 	// never shredded. This check stays so that the shred is scoped to the fence
 	// by itself.
-	if keyRef.Scope.Namespace != in.f.Namespace {
-		return secret.ItemRef{}, fmt.Errorf("shred item key of %s %s: %w", t.what, r.Item.Item,
+	if keyRef.Scope.Namespace != in.Fence.Namespace {
+		return secret.ItemRef{}, fmt.Errorf("shred item key of %s %s: %w", t.What, r.Item.Item,
 			namespace.ErrFenced)
 	}
 
-	key, err := tx.ItemKeys(in.f).GetItemKey(ctx, keyRef)
+	key, err := tx.ItemKeys(in.Fence).GetItemKey(ctx, keyRef)
 	if err != nil && !errors.Is(err, secret.ErrShredded) {
-		return secret.ItemRef{}, fmt.Errorf("item key of %s %s: %w", t.what, r.Item.Item, err)
+		return secret.ItemRef{}, fmt.Errorf("item key of %s %s: %w", t.What, r.Item.Item, err)
 	}
 
 	// The record names the key that it shreds, and the item names the same key.
-	if key.ID != r.ItemKey || t.itemKey != r.ItemKey {
+	if key.ID != r.ItemKey || t.ItemKey != r.ItemKey {
 		return secret.ItemRef{}, fmt.Errorf("%w: the record names another item key than %s %s",
-			history.ErrInvalidRedaction, t.what, r.Item.Item)
+			history.ErrInvalidRedaction, t.What, r.Item.Item)
 	}
 
 	return keyRef, nil
@@ -934,8 +956,8 @@ func redactedKeyRef(ctx context.Context, tx Tx, in *redactInput, t *redactTarget
 // redactTargetOf finds the item that in names, by its ID in the namespace of the
 // fence, and returns it with its rule and its mark. It returns
 // history.ErrItemNotFound when the namespace has no such item.
-func redactTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, error) {
-	if in.r.Item.Kind == secret.ItemKindPlan {
+func redactTargetOf(ctx context.Context, tx Tx, in *RedactInput) (RedactTarget, error) {
+	if in.Redaction.Item.Kind == secret.ItemKindPlan {
 		return planTargetOf(ctx, tx, in)
 	}
 
@@ -944,18 +966,18 @@ func redactTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, 
 
 // logTargetOf returns the target of a log version. The mark sets the redaction
 // time in the job body.
-func logTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, error) {
-	r := in.r
+func logTargetOf(ctx context.Context, tx Tx, in *RedactInput) (RedactTarget, error) {
+	r := in.Redaction
 
 	spot, j, err := logVersionOfItem(ctx, tx, &r)
 	if err != nil {
-		return redactTarget{}, err
+		return RedactTarget{}, err
 	}
 
-	return redactTarget{
-		what: "log version", itemKey: spot.ref.ItemKey,
-		rule: func() error { return job.CheckLogRedaction(spot.ref, spot.current, r.Cause) },
-		mark: func() error {
+	return RedactTarget{
+		What: "log version", ItemKey: spot.ref.ItemKey,
+		Rule: func() error { return job.CheckLogRedaction(spot.ref, spot.current, r.Cause) },
+		Mark: func() error {
 			spot.ref.RedactedAt = r.At
 
 			return save(ctx, tx, &j)
@@ -969,29 +991,29 @@ func logTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, err
 // rule is job.CheckPlanRedaction for the state of that job. The mark sets the
 // redaction time in the body of the plan row, and in the plan of the job when
 // the job still holds the plan.
-func planTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, error) {
-	r := in.r
+func planTargetOf(ctx context.Context, tx Tx, in *RedactInput) (RedactTarget, error) {
+	r := in.Redaction
 
-	notFound := func() (redactTarget, error) {
-		return redactTarget{}, fmt.Errorf("%w: plan %s", history.ErrItemNotFound, r.Item.Item)
+	notFound := func() (RedactTarget, error) {
+		return RedactTarget{}, fmt.Errorf("%w: plan %s", history.ErrItemNotFound, r.Item.Item)
 	}
 
-	row, found, err := tx.Plan(ctx, in.f.Namespace, r.Item.Item)
+	row, found, err := tx.Plan(ctx, in.Fence.Namespace, r.Item.Item)
 	if err != nil {
-		return redactTarget{}, err
+		return RedactTarget{}, err
 	}
 
 	if !found {
 		return notFound()
 	}
 
-	j, err := loadJob(ctx, tx, row.Job, in.f.Namespace)
+	j, err := loadJob(ctx, tx, row.Job, in.Fence.Namespace)
 	if errors.Is(err, job.ErrNotFound) {
 		return notFound()
 	}
 
 	if err != nil {
-		return redactTarget{}, err
+		return RedactTarget{}, err
 	}
 
 	// Defense in depth: the lookup is scoped to the namespace of the fence, and
@@ -1003,7 +1025,7 @@ func planTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, er
 
 	var body planBody
 	if err = json.Unmarshal([]byte(row.Body), &body); err != nil {
-		return redactTarget{}, fmt.Errorf("%w: plan %s: %w", ErrDamaged, row.ID, err)
+		return RedactTarget{}, fmt.Errorf("%w: plan %s: %w", ErrDamaged, row.ID, err)
 	}
 
 	// A plan with no part is a reserve. No plan is stored yet.
@@ -1011,11 +1033,11 @@ func planTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, er
 		return notFound()
 	}
 
-	return redactTarget{
-		what: "plan", itemKey: secret.ItemKeyID(body.ItemKey),
-		rule: func() error { return job.CheckPlanRedaction(j.State) },
-		mark: func() error {
-			return markPlanRedacted(ctx, tx, &planMark{ns: in.f.Namespace, row: row, body: body, j: &j, at: r.At})
+	return RedactTarget{
+		What: "plan", ItemKey: secret.ItemKeyID(body.ItemKey),
+		Rule: func() error { return job.CheckPlanRedaction(j.State) },
+		Mark: func() error {
+			return markPlanRedacted(ctx, tx, &planMark{ns: in.Fence.Namespace, row: row, body: body, j: &j, at: r.At})
 		},
 	}, nil
 }

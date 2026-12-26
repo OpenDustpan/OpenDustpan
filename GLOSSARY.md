@@ -1099,6 +1099,10 @@ _Avoid_: Run (alone), cloud run
 One upload of the configuration of a workspace from the OpenTofu CLI, for remote runs. It waits for its upload, and it takes one content. It belongs to one workspace, and only a remote run of that workspace can plan it. Its files are a file set.
 _Avoid_: Upload (alone), state version (that is the state of a workspace)
 
+**File set**:
+The files of one upload, for the jobs that use them: a manifest and one tar file. The manifest lists each file with its hash, and the SHA-256 of the manifest is the digest that names the file set. A file set belongs to one unit, and two units never share one. The server stores both parts sealed. A redaction makes a file set unreadable and keeps its record.
+_Avoid_: Bundle, archive (that is the file that the client sends), snapshot (that is the code of one commit)
+
 **Job purpose**:
 The field `purpose` of the job spec. It says why a job runs when its operation alone does not say. `drift-check` is the only value. The server fixes it at start, and it selects the phase list of the operation: a drift check has the one phase `plan`. A job with no purpose has the phases of its operation. The purpose never changes what the policy sees: the policy gets the spec with the purpose.
 _Avoid_: Job type, job kind (a kind names a phase or a durable operation)

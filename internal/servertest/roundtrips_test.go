@@ -2110,13 +2110,17 @@ func (m costModel) withoutClaimReads() costModel {
 // directory exists.
 func backupModel() costModel {
 	return costModel{
-		fixed:        47 + attemptClaimTrips + stateBatchReadTrips,
+		fixed:        47 + attemptClaimTrips + stateBatchReadTrips + fileSetBlobRefTrips,
 		perTable:     3 + claimReadTrips,
 		perOther:     1,
 		perMigration: 0,
 		perUnit:      0,
 	}
 }
+
+// fileSetBlobRefTrips is the read of the file sets for the blob references of a
+// backup, one statement. The count does not grow with the file sets.
+const fileSetBlobRefTrips = 1
 
 // stateBatchReadTrips is the number of round trips of the check of the sealed
 // state blobs of one page of a backup: the read of the state versions, of
@@ -2320,7 +2324,7 @@ func restoreModel() costModel {
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips - remoteRunTableTrips +
-			endedBackupMinimumTrips + endedSessionsTrips,
+			endedBackupMinimumTrips + endedSessionsTrips + fileSetTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2603,6 +2607,14 @@ const profileLabelTrips = 2
 // fewer than perTable gives, as for profile_tags. The count does not grow with
 // the units.
 const profileRetractionTrips = 2
+
+// fileSetTableTrips is the change in the fixed part for file_sets, the table of
+// the uploaded file sets. No unit of this test has a file set, so the table holds
+// no row. It adds 9 round trips, 2 fewer than perTable gives, as for
+// profile_tags. The other 3 are one statement each: the check of the staged file
+// sets, and the read of the file sets for the blob references of the staged
+// backup and of the backup that the restore takes before the swap.
+const fileSetTableTrips = 3 - 2
 
 // remoteRunTableTrips is the change in the fixed part for the two tables of the
 // remote runs, configuration_versions and remote_runs. No workspace of this
