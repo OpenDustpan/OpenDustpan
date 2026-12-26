@@ -78,10 +78,21 @@ revoked.
 ### Runners
 
 An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
-`isolation`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
+`isolation`, `network`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
 `lastSeenAt` and `joinedAt`. The status is `online`, `offline`, `draining` or
 `must-rejoin`. A runner with the status `must-rejoin` also has
 `rejoinCommand`, with the URL, the pool and the name filled in.
+
+The field `network` names the network that a step uses. The server gets it
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
+
+- `host`: the network of the machine, for the isolation `process`. A step can
+  reach the services on localhost, the local network, and the metadata service
+  of a cloud machine.
+- `separate`: a network of the sandbox or the pod, for `kubernetes`,
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each
@@ -317,6 +328,15 @@ and the poll looks for other work of the pool. The refusal writes an audit
 entry with the action `runner:claim`, the outcome `denied`, the runner, the
 unit, the job ID and the reason.
 
+A poll never repeats a change. When the lease of a claim lapsed after a step
+that can change resources began, the next claim of that phase is refused. The
+phase and the job fail with a reason that names the step. The refusal writes
+the same audit entry: the action `runner:claim`, the outcome `denied`, the
+runner of the poll, the unit, the job ID and the reason. Read the state of the
+unit before you start a new job. The same applies to a job that a person canceled
+after the change began. When the namespace of the unit no longer exists, the server
+writes a log line and no audit entry.
+
 The launcher of a claim must open its job session within 30 minutes of the
 claim. After that time, a renewal of a claim with no job session gives the
 claim back through the job service, with the same rules as a release, and
@@ -411,7 +431,12 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 and the git credential mode of the pool. It holds no secret. It has no source
 yet. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
-of each part. The plan comes from the job of the claim, never from the request.
+of each part. It also has `applyPath`, the path in the checkout where the steps of
+the apply phase read `plan-apply`. This is the path that the plan phase declared
+for its output `plan-apply`. The plan has no `applyPath` when the plan phase
+declared no such output, more than one, or a path outside the checkout. The
+launcher then starts no step.
+The plan comes from the job of the claim, never from the request.
 The assignment of a plan phase, and of an apply phase with no plan phase right
 before it, has no `plan`.
 
@@ -766,6 +791,22 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
+A runner with the isolation `process` cannot keep proxy rules. The server reads the
+stored isolation of the runner on the handoff path, on the session path and on the
+credential path. For a unit with proxy rules, each of them answers 403 with the code
+`isolation-refused` and writes a denied entry with the same reason. Such a runner gets
+no proxy handoff token, no session and no credential. The proxy rules of the namespace
+count too. The server does not check the isolation when a runner claims the job.
+
+The isolation is what the runner declares when it joins, and the allowlist of the pool
+bounds it. The server cannot measure it. A host that you do not trust can declare
+another kind. To keep such a declaration out, give the join token of a pool only to
+hosts that you trust, and leave `process` out of the `isolation` of the pool.
+
+Only a claim of a unit with proxy rules gets the upstream credential. For another
+claim, the credential path answers 404 with the code `no-upstream`, and the denied
+entry has the reason `no-proxy-rules`.
+
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one
 `runner.session.refused` entry with outcome `denied` and the reason
@@ -786,11 +827,14 @@ Each answer with a status of 400 or more has the body
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
 | `wrong-session-kind` | 403 | The session is of another kind than the path needs. |
+| `isolation-refused` | 403 | The unit has proxy rules, and the isolation of the runner cannot keep them. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
 | `not-found` | 404 | The token, the pool or the claim is not known. |
+| `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
+| `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |

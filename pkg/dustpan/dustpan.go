@@ -82,6 +82,7 @@ import (
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -193,6 +194,11 @@ type settings struct {
 	// limiter: its one key is the fault of the installation, and its entries
 	// have their own label.
 	breakGlassLimitLimiter *denylimit.Limiter
+	// tokenRefusals is the queue of the audit entries of refused access tokens,
+	// with its limiter. It is not the shared limiter: a caller without a valid credential
+	// makes these refusals, so they must not fill the table of the denials of
+	// signed-in principals, and its entries have their own label.
+	tokenRefusals *refusalQueue
 	// devRefusal holds the one recorder of the refused dev sign-ins.
 	devRefusal *devRefusalState
 	// stackRefusals records the refusals of the stack blob scope. newServices
@@ -756,6 +762,13 @@ type Server struct {
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
 	artifactSweeper *job.ArtifactSweeper
+	// writeBackCleaner takes back what a failed write-back job left on the Git
+	// host: the operation job.abandon. It is nil without the ports that it
+	// needs.
+	writeBackCleaner *writebacksvc.Cleaner
+	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
+	// a server that lacks one of its parts.
+	writeBackExecutor *writebacksvc.Service
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
@@ -861,6 +874,7 @@ func defaultSettings() *settings {
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		breakGlassLimitLimiter:  defaultDenialLimiter(),
+		tokenRefusals:           newRefusalQueue(defaultDenialLimiter()),
 		devRefusal:              new(devRefusalState),
 		stackRefusals:           nil,
 		settingsConfig:          settingsConfig{store: nil, declarations: nil, static: nil},
@@ -1305,9 +1319,6 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	reconciler := workers.reconciler
-	artifactSweeper := workers.sweeper
-
 	started := newStartState()
 
 	srv := &Server{
@@ -1342,7 +1353,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
-		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
+		writeBackExecutor: workers.executor,
+		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1358,12 +1371,14 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher, the job reconciler with its artifact sweeper, the token warning
-// service and the notification dispatcher.
+// flusher, the job reconciler with its artifact sweeper, the cleanup of
+// write-back jobs, the token warning service and the notification dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
+	cleaner    *writebacksvc.Cleaner
+	executor   *writebacksvc.Service
 	notifier   notifyRunner
 	// purger purges the deleted profiles whose recovery window ended.
 	purger   profilePurger
@@ -1390,7 +1405,19 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	cleaner, _, err := newWriteBackCleaner(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
+	executor, _, err := newWriteBackExecutor(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	out := assembleWorkersOut{
+		cleaner:    cleaner,
+		executor:   executor,
 		purger:     purger,
 		warnings:   nil,
 		flush:      flushDenials,
@@ -1398,7 +1425,7 @@ func assembleWorkers(
 		sweeper:    artifactSweeper,
 		notifier:   nil,
 	}
-	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
 
@@ -2520,7 +2547,9 @@ func newSessionPolicyService(cfg *settings) (*session.Policies, error) {
 // succeeded, every route answers 503 in the error shape of its adapter,
 // except GET /health/live, which answers 204. GET /health/ready answers 503
 // in this time. A forgotten Start so fails at the first request, and not
-// open. A backup that a request starts waits for a worker. An SDK user who
+// open. A response writer that wraps the one of the server needs an Unwrap
+// method: an unlocked state write that meets the gates is refused when the
+// handler cannot set a read deadline. A backup that a request starts waits for a worker. An SDK user who
 // serves Handler without Run must call Work on the service that Backups
 // returns, or no instance runs the backup. Only Run ends the waiting polls of
 // the runners at a stop: http.Server.Shutdown of your own server can wait up to
@@ -2733,10 +2762,16 @@ func denialFlusher(
 		onAuditFailure: func() { observed.IncAuditAppendFailure() },
 	}
 
+	tokens := tokenRefusalAudit{
+		next: nil, store: serverAudit, queue: cfg.tokenRefusals, logger: cfg.logger, now: cfg.now,
+		onFailure: func() { observed.IncAuditAppendFailure() },
+	}
+
 	return func(ctx context.Context) {
 		flush(ctx)
 		flushGiveBacks(ctx, cfg, serverAudit)
 		breakGlass.flush(ctx)
+		tokens.flush(ctx)
 	}, nil
 }
 
@@ -3254,7 +3289,7 @@ func newPulumiHandler(
 		lookup = regSvc
 	}
 
-	handler, err := pulumi.NewHandler(pulumi.Config{
+	handler, err := pulumi.NewHandlerWithDependents(pulumi.Config{
 		Stacks:        svc.stacks,
 		Updates:       svc.updates,
 		Secrets:       svc.secrets,
@@ -3282,7 +3317,7 @@ func newPulumiHandler(
 		StateGuard:              svc.stateWrite.guard,
 		Placer:                  newStackPlacer(svc),
 		Registry:                lookup,
-	})
+	}, dependentSources(cfg, svc.collections))
 	if err != nil {
 		return nil, fmt.Errorf("api: %w", err)
 	}

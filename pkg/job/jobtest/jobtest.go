@@ -453,6 +453,8 @@ func newJob(unit identity.Object, op job.Operation, key string) *job.Job {
 		Trigger:        nil,
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   job.VerificationNone,
 		IdempotencyKey: key,
 		RequestHash:    "",

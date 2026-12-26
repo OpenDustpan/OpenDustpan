@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/plansummary"
@@ -86,12 +85,13 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
-		AddressGate: routeAddressGate(cfg),
-		Namespaces:  svc.namespaces,
-		Jobs:        cfg.jobStore,
-		Units:       cfg.inventoryReader,
-		Artifacts:   artifacts,
-		PlanReaders: []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		AddressGate:   routeAddressGate(cfg),
+		Namespaces:    svc.namespaces,
+		Jobs:          cfg.jobStore,
+		Units:         cfg.inventoryReader,
+		Artifacts:     artifacts,
+		PlanReaders:   []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		PlanRevealers: []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}, pulumiplan.SummaryRevealer{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
 			Stopping: cfg.streamStop.isStopping,
@@ -205,8 +205,7 @@ func newJobArtifactStore(svc services, cfg *settings) (*job.ArtifactStores, bool
 // FlushError sends the data written so far to the client, so a stream, such as a
 // job log, reaches it before the handler ends. A flush before any header
 // records the status 200 that the server then sends, so the status stays
-// correct in the metrics and the log. It does not expose the other optional
-// methods of the writer below, such as Hijack.
+// correct in the metrics and the log.
 func (w *statusWriter) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
@@ -219,14 +218,9 @@ func (w *statusWriter) FlushError() error {
 	return nil
 }
 
-// SetWriteDeadline limits the time of the next writes of a stream.
-func (w *statusWriter) SetWriteDeadline(t time.Time) error {
-	if err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(t); err != nil {
-		return fmt.Errorf("set write deadline: %w", err)
-	}
-
-	return nil
-}
+// Unwrap returns the writer below, so that http.ResponseController reaches its
+// deadlines. Without it, a deadline that a handler sets has no effect.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // pollStop tells the waiting polls of the runner protocol that the HTTP server
 // shuts down. It comes after the drain, not at its start: a runner polls again
