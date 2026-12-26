@@ -47,20 +47,15 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	default:
 	}
 
-	h.writeRefusal(ctx, w, err, status, body, "")
+	h.writeRefusal(ctx, w, refusedRequest{err: err, status: status, body: body, reason: ""})
 }
 
-// writeRefusal logs the refusal err and answers it with status and body. It is
-// the one place that answers a status of 400 or more, and a gate test checks
-// that, so no refusal comes without its log line. reason is a fixed audit
-// reason of the code, or "": it is never input data.
-func (h *Handler) writeRefusal(
-	ctx context.Context, w http.ResponseWriter, err error, status int, body protocol.Error, reason string,
-) {
-	h.logRefused(ctx, refusedRequest{
-		err: err, status: status, code: body.Code, sent: body.Message, reason: reason,
-	})
-	h.writeJSON(ctx, w, status, body)
+// writeRefusal logs a refusal and answers it. It is the one place that answers a
+// status of 400 or more, and a gate test checks that, so no refusal comes without
+// its log line.
+func (h *Handler) writeRefusal(ctx context.Context, w http.ResponseWriter, refused refusedRequest) {
+	h.logRefused(ctx, refused)
+	h.writeJSON(ctx, w, refused.status, refused.body)
 }
 
 // logFenced logs a fenced write with its wrap context, which the answer never
@@ -72,13 +67,12 @@ func (h *Handler) logFenced(ctx context.Context, err error) {
 	}
 }
 
-// refusedRequest is one refusal for logRefused: the error, and the status, the
-// code and the message of its answer. reason is a fixed audit reason or "".
+// refusedRequest is one refusal: the error, and the status and the body of its
+// answer. reason is a fixed audit reason of the code, or "": it is never input data.
 type refusedRequest struct {
 	err    error
 	status int
-	code   string
-	sent   string
+	body   protocol.Error
 	reason string
 }
 
@@ -98,12 +92,12 @@ func (h *Handler) logRefused(ctx context.Context, refused refusedRequest) {
 		return
 	}
 
-	hasText := refused.sent != refused.err.Error() && refused.sent != internalMessage
+	hasText := refused.body.Message != refused.err.Error() && refused.body.Message != internalMessage
 	if refused.status >= http.StatusInternalServerError && !hasText {
 		return
 	}
 
-	attrs := withRequestID(ctx, slog.Int("status", refused.status), slog.String("code", refused.code))
+	attrs := withRequestID(ctx, slog.Int("status", refused.status), slog.String("code", refused.body.Code))
 	if refused.reason != "" {
 		attrs = append(attrs, slog.String("reason", refused.reason))
 	}

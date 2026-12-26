@@ -78,9 +78,7 @@ func refusals() []refusalRow {
 		{runner.ErrIsolation, protocol.ErrorIsolationRefused, refusedLine, warn},
 		{proxysessionsvc.ErrRulesNotRenderable, protocol.ErrorRulesNotRenderable, refusedLine, warn},
 		{proxysessionsvc.ErrNoUpstream, protocol.ErrorNoUpstream, refusedLine, warn},
-		{&workspace.OverlapError{
-			Blocker: "claim-1", Address: "", Refused: workspace.Claim{},
-		}, protocol.ErrorClaimOverlap, refusedLine, warn},
+		{overlapAt(""), protocol.ErrorClaimOverlap, refusedLine, warn},
 		{workspace.ErrClaimReplace, protocol.ErrorClaimClosureUnproven, refusedLine, warn},
 		{&workspace.TouchedBaseError{Version: "sv-1"}, protocol.ErrorClaimStaleBase, refusedLine, warn},
 		{workspace.ErrClaimEmptySet, protocol.ErrorClaimEmptySet, refusedLine, warn},
@@ -93,6 +91,13 @@ func refusals() []refusalRow {
 		{workspace.ErrClaimInvalid, protocol.ErrorUnprocessable, refusedLine, warn},
 		{workspace.ErrClaimDeleted, protocol.ErrorGone, refusedLine, warn},
 	}
+}
+
+// overlapAt returns the refusal of a claim that overlaps another one at address.
+func overlapAt(address string) error {
+	var refused workspace.Claim
+
+	return &workspace.OverlapError{Blocker: "claim-1", Address: address, Refused: refused}
 }
 
 // TestEachRefusalWritesOneLine checks that each refusal writes one log line with
@@ -117,19 +122,25 @@ func TestEachRefusalWritesOneLine(t *testing.T) {
 				t.Fatalf("code = %q, want %q", body.Code, tc.code)
 			}
 
-			if len(lines) != 1 {
-				t.Fatalf("the log holds %d lines, want 1: %v", len(lines), lines)
-			}
-
-			want := map[string]any{
+			checkLine(t, lines, map[string]any{
 				"msg": tc.line, "level": tc.level.String(), "request_id": lineRequestID, "status": float64(rec.Code),
-			}
-			for key, value := range want {
-				if lines[0][key] != value {
-					t.Errorf("%s = %v, want %v in %v", key, lines[0][key], value, lines[0])
-				}
-			}
+			})
 		})
+	}
+}
+
+// checkLine checks that lines holds one line with the values want.
+func checkLine(t *testing.T, lines []map[string]any, want map[string]any) {
+	t.Helper()
+
+	if len(lines) != 1 {
+		t.Fatalf("the log holds %d lines, want 1: %v", len(lines), lines)
+	}
+
+	for key, value := range want {
+		if lines[0][key] != value {
+			t.Errorf("%s = %v, want %v in %v", key, lines[0][key], value, lines[0])
+		}
 	}
 }
 
@@ -167,8 +178,11 @@ func TestEachCodeHasARefusal(t *testing.T) {
 	t.Parallel()
 
 	// No server sends this code.
-	seen := []string{protocol.ErrorSourceNotReady}
-	for _, tc := range refusals() {
+	rows := refusals()
+	seen := make([]string, 0, len(rows)+1)
+	seen = append(seen, protocol.ErrorSourceNotReady)
+
+	for _, tc := range rows {
 		seen = append(seen, tc.code)
 	}
 
@@ -248,11 +262,11 @@ func TestOnlyWriteRefusalRefuses(t *testing.T) {
 				continue
 			}
 
-			calls, bad := answers(fn)
-			checked += calls
+			n := answers(fn)
+			checked += n.calls
 
-			if bad > 0 {
-				t.Errorf("%s: %s answers %d times without writeRefusal", e.Name(), fn.Name.Name, bad)
+			if n.bad > 0 {
+				t.Errorf("%s: %s answers %d times without writeRefusal", e.Name(), fn.Name.Name, n.bad)
 			}
 		}
 	}
@@ -262,13 +276,16 @@ func TestOnlyWriteRefusalRefuses(t *testing.T) {
 	}
 }
 
-// answers returns the number of calls in fn that write a status, and the number of
-// these calls whose status is not one of the constants of a success.
-func answers(fn *ast.FuncDecl) (int, int) {
-	calls, bad := 0, 0
+// answerCount is the number of calls of a function that write a status, and the
+// number of these calls whose status is not one of the constants of a success.
+type answerCount struct{ calls, bad int }
 
-	ast.Inspect(fn, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
+// answers counts the calls in fn that write a status.
+func answers(fn *ast.FuncDecl) answerCount {
+	var n answerCount
+
+	ast.Inspect(fn, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
@@ -278,25 +295,24 @@ func answers(fn *ast.FuncDecl) (int, int) {
 			return true
 		}
 
-		pkg, _ := sel.X.(*ast.Ident)
 		if sel.Sel.Name == "Error" || sel.Sel.Name == "NotFound" {
-			if pkg != nil && pkg.Name == "http" {
-				bad++
+			if pkg, isName := sel.X.(*ast.Ident); isName && pkg.Name == "http" {
+				n.bad++
 			}
 
 			return true
 		}
 
-		calls++
+		n.calls++
 
 		if !slices.ContainsFunc(call.Args, isSuccess) {
-			bad++
+			n.bad++
 		}
 
 		return true
 	})
 
-	return calls, bad
+	return n
 }
 
 // isSuccess reports whether e is the constant of a status of success.
@@ -322,9 +338,7 @@ func TestTheRefusedLineQuotesNoRequest(t *testing.T) {
 		// Guard under test: the last part of quotedText.
 		"value with no end": {lineRequestID, fmt.Errorf("%w: name \"%s", runner.ErrInvalid, lineSecret)},
 		// Guard under test: the overlap in refusalText.
-		"address of an overlap": {lineRequestID, fmt.Errorf("register: %w", &workspace.OverlapError{
-			Blocker: "claim-1", Address: lineSecret, Refused: workspace.Claim{},
-		})},
+		"address of an overlap": {lineRequestID, fmt.Errorf("register: %w", overlapAt(lineSecret))},
 		// Guard under test: the Debug rule of logRefused. An anonymous caller
 		// causes this line.
 		"anonymous caller": {lineRequestID, fmt.Errorf("proof of %s: %w", lineSecret, runner.ErrBadProof)},
@@ -404,7 +418,8 @@ func TestBodyFaultHidesAnUnknownError(t *testing.T) {
 func TestClientReleaseNamesNoText(t *testing.T) {
 	t.Parallel()
 
-	h := Handler{}
+	var h Handler
+
 	h.release = runner.Release{Major: 1, Minor: 2, Patch: 3, Pre: ""}
 
 	for _, raw := range []string{lineSecret, "99.0.0-" + lineSecret, "1.2." + lineSecret} {
@@ -436,10 +451,9 @@ func TestALogRefusalWritesOneLine(t *testing.T) {
 	h.logger = slog.New(slog.NewTextHandler(&buf, nil))
 
 	refused := invalidLog(logRefusedOutOfOrder, "plan", "chunk 7 is not the next one")
-	h.writeRefusal(
-		requestid.WithContext(t.Context(), lineRequestID), httptest.NewRecorder(),
-		refused, refused.status, refused.body, refused.reason,
-	)
+	h.writeRefusal(requestid.WithContext(t.Context(), lineRequestID), httptest.NewRecorder(), refusedRequest{
+		err: refused, status: refused.status, body: refused.body, reason: refused.reason,
+	})
 
 	for _, want := range []string{
 		refusedLine, "status=" + strconv.Itoa(http.StatusBadRequest), "reason=" + logRefusedOutOfOrder,

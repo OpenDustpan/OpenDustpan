@@ -1563,7 +1563,7 @@ func (h *Handler) putLog(w http.ResponseWriter, r *http.Request, c *call) {
 
 	chunk, err := readLogChunk(r, c)
 	if refused, ok := errors.AsType[*logRefusalError](err); ok {
-		h.refuseLog(w, r, c, &sp, refused, refused)
+		h.refuseLog(w, r, c, &sp, refused)
 
 		return
 	}
@@ -1581,7 +1581,8 @@ func (h *Handler) putLog(w http.ResponseWriter, r *http.Request, c *call) {
 		// A refusal of the recorder gets its own message and an audit entry.
 		// Other errors keep the answer of their sentinel.
 		if refused, ok := logRefusalOf(err, chunk.step, chunk.seq); ok {
-			h.refuseLog(w, r, c, &sp, refused, err)
+			refused.source = err
+			h.refuseLog(w, r, c, &sp, refused)
 
 			return
 		}
@@ -1633,7 +1634,7 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		return chunk, &logRefusalError{
 			reason: logRefusedBodyUnreadable, step: name,
 			cause:  fmt.Errorf("%w: the body is not readable", runner.ErrInvalid),
-			status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
+			source: nil, status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 		}
 	}
 
@@ -1659,7 +1660,7 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 	if err = runner.CheckContentHash(c.contentSHA256, got[:]); err != nil {
 		return chunk, &logRefusalError{
 			reason: logRefusedHashBody, step: name, cause: fmt.Errorf("log chunk: %w", err),
-			status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
+			source: nil, status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 		}
 	}
 
@@ -1694,11 +1695,13 @@ const logCapMessage = "the log of the step or of the phase is at its cap"
 // logRefusalError is the refusal of a log chunk: the audit reason, the checked
 // step name (empty when the name is not valid) and the answer. When cause is
 // not nil, the answer is the answer of cause (writeError), and status and body
-// are not used.
+// are not used. source is the error of the recorder for the log line, or nil when the
+// handler refused the chunk itself.
 type logRefusalError struct {
 	reason string
 	step   string
 	cause  error
+	source error
 	status int
 	body   protocol.Error
 }
@@ -1716,7 +1719,7 @@ func (e *logRefusalError) Error() string {
 // logRefusalOf knows. Its answer is the answer of err.
 func unknownLog(step string, err error) *logRefusalError {
 	return &logRefusalError{
-		reason: logRefusedUnknown, step: step, cause: err,
+		reason: logRefusedUnknown, step: step, cause: err, source: nil,
 		status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""},
 	}
 }
@@ -1725,7 +1728,7 @@ func unknownLog(step string, err error) *logRefusalError {
 // answer 400 invalid with message.
 func invalidLog(reason, step, message string) *logRefusalError {
 	return &logRefusalError{
-		reason: reason, step: step, cause: nil, status: http.StatusBadRequest,
+		reason: reason, step: step, cause: nil, source: nil, status: http.StatusBadRequest,
 		body: protocol.Error{Code: protocol.ErrorInvalid, Message: message, Supported: ""},
 	}
 }
@@ -1778,10 +1781,9 @@ func logRefusalOf(err error, step string, seq int) (*logRefusalError, bool) {
 }
 
 // refuseLog writes the audit entry of the refused log chunk and answers it. A
-// refusal with a cause gets the answer of the cause. err is the error for the log
-// line of a refusal with no cause.
+// refusal with a cause gets the answer of the cause.
 func (h *Handler) refuseLog(
-	w http.ResponseWriter, r *http.Request, c *call, sp *sessionPhase, refused *logRefusalError, err error,
+	w http.ResponseWriter, r *http.Request, c *call, sp *sessionPhase, refused *logRefusalError,
 ) {
 	h.recordLogRefusal(r, c, sp, refused.step, refused.reason)
 
@@ -1791,7 +1793,12 @@ func (h *Handler) refuseLog(
 		return
 	}
 
-	h.writeRefusal(r.Context(), w, err, refused.status, refused.body, refused.reason)
+	line := refusedRequest{err: refused, status: refused.status, body: refused.body, reason: refused.reason}
+	if refused.source != nil {
+		line.err = refused.source
+	}
+
+	h.writeRefusal(r.Context(), w, line)
 }
 
 // sessionLogCaps returns the caps of the log of a job session, from the limits

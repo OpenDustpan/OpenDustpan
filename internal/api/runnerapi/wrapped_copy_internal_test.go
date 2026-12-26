@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // errUnknownDriver is an error that no case of a switch knows.
@@ -190,7 +191,8 @@ func TestRefusedLevel(t *testing.T) {
 
 			h.logger = slog.New(slog.NewTextHandler(&buf, nil))
 			h.logRefused(t.Context(), refusedRequest{
-				err: tc.err, status: http.StatusBadRequest, code: "test.code", sent: "sent text", reason: "",
+				err: tc.err, status: http.StatusBadRequest, reason: "",
+				body: protocol.Error{Code: "test.code", Message: "sent text", Supported: ""},
 			})
 
 			if got := strings.Contains(buf.String(), "runner request refused"); got != (tc.want == slog.LevelWarn) {
