@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -59,6 +60,10 @@ func TestFakeRunnerLifecycle(t *testing.T) {
 
 	if renewed.SessionOpen || renewed.Canceled || !renewed.ExpiresAt.After(time.Now()) {
 		t.Fatalf("renew = %+v, want a later expiry", renewed)
+	}
+
+	if renewed.Lease.Std() != runner.DefaultLease {
+		t.Fatalf("the lease of the renewal = %v, want %v", renewed.Lease.Std(), runner.DefaultLease)
 	}
 
 	endAfterSession(t, e, r, work.Operation, handoff)
@@ -1149,7 +1154,8 @@ const (
 type controlPolicy struct {
 	allowAllAuthorizer
 
-	deny atomic.Pointer[identity.Action]
+	deny    atomic.Pointer[identity.Action]
+	members controlMembers
 }
 
 func (p *controlPolicy) Authorize(
@@ -1172,6 +1178,27 @@ func (p *controlPolicy) Authorize(
 func (e *env) control(method, path, body, key string, want int) []byte {
 	e.t.Helper()
 
+	return e.controlAnswer(method, path, body, key, controlResponse{status: want, replay: nil})
+}
+
+type controlResponse struct {
+	status int
+	replay []string
+}
+
+func (e *env) replayControl(path, key string) {
+	e.t.Helper()
+	e.controlAnswer(
+		http.MethodPost,
+		path,
+		"",
+		key,
+		controlResponse{status: http.StatusNoContent, replay: []string{"true"}},
+	)
+}
+
+func (e *env) controlAnswer(method, path, body, key string, expected controlResponse) []byte {
+	e.t.Helper()
 	req, err := http.NewRequestWithContext(e.t.Context(), method, e.server.URL+path, strings.NewReader(body))
 	if err != nil {
 		e.t.Fatal("build control request")
@@ -1182,10 +1209,11 @@ func (e *env) control(method, path, body, key string, want int) []byte {
 		req.Header.Set("Idempotency-Key", key)
 	}
 
+	want, replay := expected.status, expected.replay
 	status, raw := e.send(req)
 	header := e.last.Load()
-	if status != want || header.Values("Idempotent-Replayed") != nil {
-		e.t.Fatalf("%s status = %d, want %d without a replay", method, status, want)
+	if status != want || !slices.Equal(header.Values("Idempotent-Replayed"), replay) {
+		e.t.Fatalf("%s status = %d, want %d with replay header %v", method, status, want, replay)
 	}
 
 	if status == http.StatusNoContent && len(raw) != 0 {
@@ -1193,20 +1221,34 @@ func (e *env) control(method, path, body, key string, want int) []byte {
 	}
 
 	if status >= http.StatusBadRequest {
-		wantBody := map[int]string{
-			400: `{"message":"the body is not the JSON object of this path","code":400,"errorCode":"request.body-invalid"}`,
-			403: `{"message":"forbidden","code":403,"errorCode":"access.denied"}`,
-			404: `{"message":"not found","code":404,"errorCode":"runner.not-found"}`,
-			409: `{"message":"a runner pool with this name exists: choose another name","code":409,"errorCode":"runner.pool-exists"}`,
-			500: `{"message":"internal error","code":500,"errorCode":"server.internal"}`,
-		}
-		if strings.TrimSpace(string(raw)) != wantBody[status] || header.Values("Location") != nil ||
+		if strings.TrimSpace(string(raw)) != controlError(status, key) || header.Values("Location") != nil ||
 			header.Values("ETag") != nil {
 			e.t.Fatalf("unexpected error body or success header for status %d", status)
 		}
 	}
 
 	return raw
+}
+
+func controlError(status int, key string) string {
+	wantBody := map[int]string{
+		400: `{"message":"the body is not the JSON object of this path","code":400,"errorCode":"request.body-invalid"}`,
+		403: `{"message":"forbidden","code":403,"errorCode":"access.denied"}`,
+		404: `{"message":"not found","code":404,"errorCode":"runner.not-found"}`,
+		409: `{"message":"a runner pool with this name exists: choose another name","code":409,"errorCode":"runner.pool-exists"}`,
+		422: `{"message":"this Idempotency-Key was used with another request: send a new key for a new request","code":422,"errorCode":"request.idempotency-key-reused"}`,
+		500: `{"message":"internal error","code":500,"errorCode":"server.internal"}`,
+	}
+	if key == "pending" {
+		wantBody[409] = `{"message":"the first request with this Idempotency-Key has not ended: retry later","code":409,"errorCode":"request.idempotency-key-in-progress"}`
+	}
+	if key == "lost" {
+		wantBody[409] = `{"message":"a newer request took this Idempotency-Key before this request ended: retry later","code":409,"errorCode":"request.idempotency-key-lost"}`
+	}
+	if len(key) > idempotency.MaxKeyLength {
+		wantBody[400] = `{"message":"the Idempotency-Key must have 1 to 255 printable ASCII characters","code":400,"errorCode":"request.idempotency-key-invalid"}`
+	}
+	return wantBody[status]
 }
 
 func (e *env) controlAudit() []audit.Entry {
@@ -1248,7 +1290,11 @@ func newControlEnv(
 	log := newTestAudit()
 	e := newEnvServing(t, open, func(_ stores, opts *serveOptions) {
 		opts.now, opts.authz = now, &policy
-		opts.mutate = func(cfg *runnerapi.Config) { cfg.Audit = log }
+		opts.mutate = func(cfg *runnerapi.Config) {
+			cfg.Audit = log
+			policy.members.MemberStore = cfg.Members
+			cfg.Members = &policy.members
+		}
 	})
 	return e, &policy, log
 }
@@ -1367,11 +1413,19 @@ func TestRunnerControlRepeatedKey(t *testing.T) {
 			}
 			e.checkControlEvent(4, runner.EventRunnerRetired)
 
-			// A second retire is a store no-op. The handler must still check access.
+			// A fresh key on a retired runner also has a replayable answer.
 			offset.Store(int64(time.Minute))
-			retire(http.StatusNoContent)
+			path := controlBase + "/runners/" + r.id + "/retire"
+			e.replayControl(path, "retire-builder")
+			e.control(http.MethodPost, path, "", "other-key", http.StatusNoContent)
+			e.replayControl(path, "other-key")
+			e.control(http.MethodPost, path, "different", "retire-builder", http.StatusUnprocessableEntity)
 			policy.deny.Store(&manage)
+			policy.members.reads.Store(0)
 			retire(http.StatusForbidden)
+			if policy.members.reads.Load() != 0 {
+				t.Fatal("denied retire read the runner")
+			}
 			checkControlDenial(
 				t,
 				log,
@@ -1383,6 +1437,145 @@ func TestRunnerControlRepeatedKey(t *testing.T) {
 				t.Fatal("repeated retire changed the runner or audit log")
 			}
 		})
+	}
+}
+
+func TestRunnerControlDrainReplay(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+			checkRunnerDrainReplay(t, b)
+		})
+	}
+}
+
+func checkRunnerDrainReplay(t *testing.T, b backend) {
+	t.Helper()
+	var offset atomic.Int64
+	e, policy, log := newControlEnv(
+		t,
+		b.open,
+		func() time.Time { return controlTime().Add(time.Duration(offset.Load())) },
+	)
+	pool := e.createPool()
+	rn := e.newRunner("builder")
+	if status, _ := rn.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatal("join failed")
+	}
+	base := controlBase + "/runners/" + rn.id
+	path := base + "/drain"
+	const key = "same-key"
+	const undo = `{"draining":false}`
+	before := e.controlState(pool, rn.id)
+	e.control(http.MethodPost, path, "", strings.Repeat("x", 256), http.StatusBadRequest)
+	e.control(http.MethodPost, path, `{"canary":true}`, key, http.StatusBadRequest)
+	if !reflect.DeepEqual(before, e.controlState(pool, rn.id)) {
+		t.Fatal("invalid request changed state")
+	}
+	e.control(http.MethodPost, path, "", key, http.StatusNoContent)
+	e.checkControlEvent(before.entries+1, runner.EventRunnerDrained)
+	e.control(http.MethodPost, path, undo, "", http.StatusNoContent)
+	after := e.controlState(pool, rn.id)
+	if after.member.Draining || after.entries != before.entries+2 {
+		t.Fatal("unkeyed drain reversal failed")
+	}
+	e.replayControl(path, key)
+	e.control(http.MethodPost, path, undo, key, http.StatusUnprocessableEntity)
+	manage := identity.ActionNamespaceManageRunners
+	policy.deny.Store(&manage)
+	policy.members.reads.Store(0)
+	e.control(http.MethodPost, path, "", key, http.StatusForbidden)
+	if policy.members.reads.Load() != 0 {
+		t.Fatal("denied drain read the runner")
+	}
+	checkControlDenial(
+		t,
+		log,
+		"acme",
+		manage,
+		"POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain",
+	)
+	if !reflect.DeepEqual(after, e.controlState(pool, rn.id)) {
+		t.Fatal("retry changed runner or audit")
+	}
+	policy.deny.Store(nil)
+	offset.Store(int64(25 * time.Hour))
+	e.control(http.MethodPost, path, "", key, http.StatusNoContent)
+	if !e.controlState(pool, rn.id).member.Draining {
+		t.Fatal("expired key did not run")
+	}
+	e.control(http.MethodPost, base+"/retire", "", key, http.StatusNoContent)
+	e.checkControlEvent(after.entries+2, runner.EventRunnerRetired)
+}
+
+// Drop the first reservation before the write. Only the transaction that
+// appends the audit entry can prevent the effect from committing.
+type lostReservation struct {
+	idempotency.Store
+
+	drop atomic.Bool
+}
+
+func (s *lostReservation) Begin(
+	ctx context.Context,
+	ref idempotency.Ref,
+	material []byte,
+	now time.Time,
+	opts ...idempotency.BeginOption,
+) (idempotency.Result, error) {
+	result, err := s.Store.Begin(ctx, ref, material, now, opts...)
+	if err == nil && ref.Key == "pending" && result.Outcome == idempotency.Started {
+		return s.Store.Begin(ctx, ref, material, now, opts...)
+	}
+	if err == nil && s.drop.Swap(false) {
+		err = s.Abandon(ctx, ref, result.Token)
+	}
+	return result, err
+}
+
+func TestRunnerControlLostReservation(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+			checkRunnerLostReservation(t, b)
+		})
+	}
+}
+
+func checkRunnerLostReservation(t *testing.T, b backend) {
+	t.Helper()
+	var records lostReservation
+	e, _, _ := newControlEnv(t, func(t *testing.T) stores {
+		t.Helper()
+		s := b.open(t)
+		records.Store = s.records
+		s.records = &records
+		return s
+	}, controlTime)
+	pool := e.createPool()
+	rn := e.newRunner("builder")
+	if status, _ := rn.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatal("join failed")
+	}
+	for _, action := range []string{"drain", "retire"} {
+		path := controlBase + "/runners/" + rn.id + "/" + action
+		before := e.controlState(pool, rn.id)
+		e.control(http.MethodPost, path, "", "pending", http.StatusConflict)
+		if !reflect.DeepEqual(before, e.controlState(pool, rn.id)) {
+			t.Fatal("pending request changed state")
+		}
+		records.drop.Store(true)
+		e.control(http.MethodPost, path, "", "lost", http.StatusConflict)
+		if !reflect.DeepEqual(before, e.controlState(pool, rn.id)) {
+			t.Fatal("lost reservation committed a change")
+		}
+		e.control(http.MethodPost, path, "", "lost", http.StatusNoContent)
+		e.replayControl(path, "lost")
+		if e.controlState(pool, rn.id).entries != before.entries+1 {
+			t.Fatal("wrong audit count after retry")
+		}
 	}
 }
 
@@ -1448,58 +1641,92 @@ func (e *env) checkControlEvent(count int, event runner.Event) {
 	}
 }
 
-// Return the real ID with a foreign namespace. If the handler skips the
-// namespace check, the store can retire the real runner with the local fence.
+// A failed read returns a usable row to catch a caller that ignores the error.
 type controlMembers struct {
 	runner.MemberStore
 
-	fail bool
+	fault atomic.Int32
+	reads atomic.Int32
 }
 
-func (m controlMembers) Runner(ctx context.Context, id string) (runner.Runner, error) {
+func (m *controlMembers) Runner(ctx context.Context, id string) (runner.Runner, error) {
+	m.reads.Add(1)
 	row, err := m.MemberStore.Runner(ctx, id)
-	if m.fail {
-		// A caller that ignores the error would have a usable local ID.
+	switch m.fault.Load() {
+	case 1:
+		row.Namespace = "other"
+	case 2:
+		row.ID = "other"
+	case 0:
+		return row, err
+	default:
 		return row, errUnused
 	}
-	row.Namespace = "other"
-
 	return row, err
+}
+
+type controlCaller struct {
+	other atomic.Bool
+}
+
+func (c *controlCaller) AuthenticateToken(ctx context.Context, token string) (identity.Principal, error) {
+	p, err := (adminAuthenticator{}).AuthenticateToken(ctx, token)
+	if err == nil && c.other.Load() {
+		p.Subject = "bea"
+		p.DisplayName = "bea"
+	}
+	return p, err
 }
 
 func TestRunnerControlLookup(t *testing.T) {
 	t.Parallel()
-
-	for _, tc := range []struct {
-		name string
-		fail bool
-		want int
-	}{
-		{"foreign namespace", false, http.StatusNotFound},
-		{"failed read", true, http.StatusInternalServerError},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
-
-			e := newEnvServing(t, openSQLite, func(_ stores, opts *serveOptions) {
-				opts.now = controlTime
-				opts.mutate = func(cfg *runnerapi.Config) {
-					cfg.Members = controlMembers{MemberStore: cfg.Members, fail: tc.fail}
-				}
-			})
-			pool := e.createPool()
-			r := e.newRunner("builder")
-			if status, _ := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
-				t.Fatalf("join status = %d", status)
-			}
-			before := e.controlState(pool, r.id)
-			for _, action := range []string{"drain", "retire"} {
-				e.control(http.MethodPost, controlBase+"/runners/"+r.id+"/"+action, "", "", tc.want)
-			}
-			if !reflect.DeepEqual(before, e.controlState(pool, r.id)) {
-				t.Fatal("failed lookup changed the runner or audit log")
-			}
+			checkRunnerLookup(t, b)
 		})
+	}
+}
+
+func checkRunnerLookup(t *testing.T, b backend) {
+	t.Helper()
+	var members controlMembers
+	var caller controlCaller
+	e := newEnvServing(t, b.open, func(_ stores, opts *serveOptions) {
+		opts.now = controlTime
+		opts.mutate = func(cfg *runnerapi.Config) {
+			members.MemberStore = cfg.Members
+			cfg.Members = &members
+			cfg.Authenticator = &caller
+		}
+	})
+	pool := e.createPool()
+	rn := e.newRunner("builder")
+	if status, _ := rn.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatal("join failed")
+	}
+	for _, action := range []string{"drain", "retire"} {
+		path := controlBase + "/runners/" + rn.id + "/" + action
+		e.control(http.MethodPost, path, "", "local", http.StatusNoContent)
+		caller.other.Store(true)
+		e.control(http.MethodPost, path, "", "local", http.StatusNoContent)
+		e.replayControl(path, "local")
+		caller.other.Store(false)
+		before := e.controlState(pool, rn.id)
+		for _, tc := range []struct {
+			fault int32
+			want  int
+		}{
+			{1, http.StatusNotFound}, {2, http.StatusNotFound}, {3, http.StatusInternalServerError},
+		} {
+			members.fault.Store(tc.fault)
+			e.control(http.MethodPost, path, "", "", tc.want)
+			e.control(http.MethodPost, path, "", "local", tc.want)
+			if !reflect.DeepEqual(before, e.controlState(pool, rn.id)) {
+				t.Fatal("failed lookup changed state")
+			}
+		}
+		members.fault.Store(0)
 	}
 }
 

@@ -49,6 +49,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -447,23 +448,21 @@ func (h *Handler) grantRoutes() []Route {
 	return out
 }
 
-// resolveCollectionPath returns the collection that the path names.
+// resolveCollectionPath returns the collection that the path names. A name
+// that breaks the rules of a collection name answers
+// identity.ErrInvalidObject before the authorization runs.
 func resolveCollectionPath(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
 	ns, err := namespace.ParseName(r.PathValue("namespace"))
 	if err != nil {
 		return identity.Object{}, err
 	}
 
-	obj, err := identity.ParseObject(ns.String() + "/" + r.PathValue("collection"))
+	name, err := collection.ParseName(r.PathValue("collection"))
 	if err != nil {
-		return identity.Object{}, err
+		return identity.Object{}, fmt.Errorf("%w: %w", identity.ErrInvalidObject, err)
 	}
 
-	if !obj.IsCollection() {
-		return identity.Object{}, identity.ErrInvalidObject
-	}
-
-	return obj, nil
+	return identity.CollectionObject(ns, name.String()), nil
 }
 
 // resolveProfilePath returns the profile that the path names by its prf- ID:

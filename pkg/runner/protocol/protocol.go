@@ -222,6 +222,7 @@ const (
 // each.
 const (
 	ErrorWrongSessionKind   = "wrong-session-kind"   // 403: a session of the other kind
+	ErrorIsolationRefused   = "isolation-refused"    // 403: the isolation cannot keep the proxy rules
 	ErrorRulesNotRenderable = "rules-not-renderable" // 422: the proxy does not start
 	ErrorNoUpstream         = "no-upstream"          // 404: the pool has no upstream credential
 )
@@ -343,6 +344,9 @@ type HandoffResponse struct {
 // RenewResponse is the answer to a renewal of a claim.
 type RenewResponse struct {
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Lease is the lease that the renewal started. It is absent when the
+	// server did not renew the claim.
+	Lease Duration `json:"lease,omitempty"`
 	// Canceled is true when a cancel stops the work. The launcher sends
 	// SIGINT to the step, waits for its grace period, sends SIGKILL, and
 	// finishes the phase.
@@ -495,6 +499,12 @@ type Output struct {
 type Plan struct {
 	ID    string     `json:"id"`
 	Parts []PlanPart `json:"parts"`
+	// ApplyPath is the path of the part plan-apply, relative to the directory
+	// of the code location. The step of the plan phase wrote the plan there,
+	// and the launcher writes it there for the steps of the apply phase. It is
+	// empty when the plan phase declares no such output, or more than one. A
+	// launcher refuses a plan with no path.
+	ApplyPath string `json:"applyPath,omitempty"`
 }
 
 // PlanPart is one part of a plan, with the hash of its plain text.

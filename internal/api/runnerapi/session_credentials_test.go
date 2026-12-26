@@ -379,12 +379,10 @@ func dispatchCredentialsJob(t *testing.T, e *env, in credentialsJob) job.Job {
 	return dispatchPlanFixture(t, e, in, nil)
 }
 
-// dispatchPlanFixture can restore a legacy follows job without running a dispatcher.
-func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.TriggerRef) job.Job {
-	t.Helper()
+func planFixture(in credentialsJob) job.Job {
 	pool, unit, timeout, starterID := in.pool, in.unit, in.timeout, in.starterID
 
-	j := job.Job{
+	return job.Job{
 		Intent: nil, Cleanup: nil,
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
@@ -401,8 +399,8 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		State:  job.StateQueued,
-		Wait:   job.WaitNone,
+		State: job.StateQueued,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason: "",
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
@@ -427,11 +425,16 @@ func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.Trigg
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 	}
+}
 
+// dispatchPlanFixture can restore a legacy follows job without running a dispatcher.
+func dispatchPlanFixture(t *testing.T, e *env, in credentialsJob, ref *job.TriggerRef) job.Job {
+	t.Helper()
+	j := planFixture(in)
 	if ref != nil {
-		j.Source, j.Trigger, j.StartedBy = job.SourceTrigger, ref, identity.NamespaceServiceSubject(unit.Namespace())
+		j.Source, j.Trigger, j.StartedBy = job.SourceTrigger, ref, identity.NamespaceServiceSubject(in.unit.Namespace())
 	}
-	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(pool), Version: 1, Input: nil}
+	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(in.pool), Version: 1, Input: nil}
 
 	stored, created, err := e.store.jobs.Create(t.Context(), j, start, e.fence, nil)
 	if err != nil || !created {
