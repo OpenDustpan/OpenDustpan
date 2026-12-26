@@ -32,7 +32,7 @@ func (e *Engine) NeededGroups(ctx context.Context, schema gate.Schema, p gate.Po
 		return nil, fmt.Errorf("%w: %w", gate.ErrInvalid, err)
 	}
 
-	return groupsNeeded(p.Point, c)
+	return groupsNeeded(schema, p.Point, c)
 }
 
 // groupsRead returns the groups with a flag that p names, also as a whole group.
@@ -56,12 +56,17 @@ func groupsRead(p *xast.Policy) []gate.Group {
 
 // groupsNeeded returns the groups with a flag without which the gate p cannot match:
 // no value of the other facts makes it match while the flag of the group is false.
-func groupsNeeded(point gate.DecisionPoint, c *compiled) ([]gate.Group, error) {
+func groupsNeeded(schema gate.Schema, point gate.DecisionPoint, c *compiled) ([]gate.Group, error) {
 	// The zero facts have false in each flag and an empty value in each other fact, as
-	// the service gives them for an unknown group.
+	// the service gives them for an unknown group. Each path set of the schema is false.
 	var zero gate.Facts
 
 	zero.Schema.Subject = string(point)
+	zero.Paths.Touches, zero.Paths.Only = map[gate.ID]bool{}, map[gate.ID]bool{}
+
+	for _, id := range schema.PathSets {
+		zero.Paths.Touches[id], zero.Paths.Only[id] = false, false
+	}
 
 	facts, err := record(&zero)
 	if err != nil {
