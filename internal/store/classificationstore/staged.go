@@ -13,7 +13,7 @@ import (
 var ErrStagedRow = errors.New("staged classification data is not valid")
 
 // StagedRuleQuery and StagedPrincipalQuery read what CheckStagedRule and
-// CheckStagedPrincipal check. Each %s is the table that its argument names: the
+// PrincipalCheck check. Each %s is the table that its argument names: the
 // rules, or the external principals and the principals. An external principal
 // whose principal has no row has a NULL kind.
 const (
@@ -80,14 +80,30 @@ func (p *stagedPrincipal) record(id string) (principal.Principal, error) {
 	return out, nil
 }
 
-// CheckStagedPrincipal reads one row of StagedPrincipalQuery. It returns
-// ErrStagedRow for an external principal that is not valid, for example a
-// person or a break-glass account with a classification.
+// PrincipalCheck checks the staged external principals of one restore.
+type PrincipalCheck struct {
+	// DevDataGoes reports that the data of the dev sign-in in the staged area
+	// never becomes live: the live installation is a production installation, so
+	// a strip removes the data or the swap refuses it. On a dev installation
+	// nothing removes it.
+	DevDataGoes bool
+}
+
+// Row reads one row of StagedPrincipalQuery. It returns ErrStagedRow for an
+// external principal that is not valid: a principal with no row or of a
+// namespace, a person, an agent or a break-glass account with a classification,
+// an owner with no classification, or a value of another form.
+//
+// It checks the form of one row only. It does not find a changed backup whose
+// row is valid, for example a service principal that the API made and that has
+// a classification that no sign-in gave. A removal of that classification makes
+// the principal a person. The caller of a restore decides whether the backup is
+// trusted.
 //
 // Defense in depth: a store checks each row again when it reads it. This check
-// stays so that a changed backup never brings in a person that is marked as a
-// machine, or a machine that a later removal makes a person.
-func CheckStagedPrincipal(scan Scan) error {
+// stays so that a row that is not valid fails the restore, and does not stop the
+// sign-ins after it.
+func (c PrincipalCheck) Row(scan Scan) error {
 	var (
 		row PrincipalRow
 		p   stagedPrincipal
@@ -107,10 +123,10 @@ func CheckStagedPrincipal(scan Scan) error {
 		return err
 	}
 
-	// The restore removes the data of the dev sign-in after this check. A row
-	// with a username alone passes, so that a backup with such data does not
-	// fail here. It gives no classification and no owner.
-	if principal.IsDevSubject(row.Record.Subject) && row.usernameOnly() {
+	// A dev subject is not one of a sign-in provider, so principalOf refuses it.
+	// A row with a username alone passes when the data goes, so that the strip
+	// can report it. It gives no classification and no owner.
+	if c.DevDataGoes && principal.IsDevSubject(row.Record.Subject) && row.usernameOnly() {
 		return nil
 	}
 

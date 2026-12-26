@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/installation"
 )
 
 // TestCheckStagedClassifications proves the check of a restore: the rows that
@@ -32,8 +33,11 @@ func TestCheckStagedClassifications(t *testing.T) {
 				want = backup.ErrCorrupt
 			}
 
-			if err := checkStagedClassifications(t.Context(), s.conn); !errors.Is(err, want) {
-				t.Fatalf("check = %v, want %v", err, want)
+			for _, live := range []installation.Kind{installation.KindProduction, installation.KindDev} {
+				err := checkStagedClassifications(t.Context(), s.conn, live)
+				if !errors.Is(err, want) {
+					t.Errorf("check on a %s installation = %v, want %v", live, err, want)
+				}
 			}
 		})
 	}

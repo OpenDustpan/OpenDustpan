@@ -65,6 +65,7 @@ func RunDevData(t *testing.T, newStore DevDataFactory) {
 		{name: "detect changes nothing and remove proves the staging area clean", test: testDevStripModes},
 		{name: "the swap refuses dev data by itself", test: testDevSwapRefuses},
 		{name: "the swap of a dev installation takes dev data", test: testDevSwapDevInstallation},
+		{name: "a dev installation refuses external values of a dev principal", test: testDevExternalPrincipal},
 		{name: "the swap refuses when it cannot read the live kind", test: testDevSwapUnreadableKind},
 		{
 			name: "a swap that keeps access keeps the live temp admins and takes no staged row",
@@ -1549,6 +1550,31 @@ func testDevSwapDevInstallation(t *testing.T, env *devEnv) {
 
 	if !slices.Contains(column(tableRows(t, dst, "principals"), "subject"), "dev:admin") {
 		t.Fatal("the dev installation lost dev:admin in a restore of a dev backup")
+	}
+}
+
+// testDevExternalPrincipal stages a dev principal with external values, which no
+// sign-in gives. A production installation takes them into the staging area, and
+// its swap refuses them when no strip ran. No strip runs on a dev installation,
+// so its stage refuses them.
+func testDevExternalPrincipal(t *testing.T, env *devEnv) {
+	t.Helper()
+
+	export := env.export(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+	export = export.with(t, "external_principals", DevExternalPrincipalRow("prn-dev"))
+
+	production := env.newStore(t, installation.KindProduction)
+	export.mustStage(t, production)
+
+	if err := production.ApplyStaging(t.Context()); !errors.Is(err, backup.ErrDevBackupRefused) {
+		t.Errorf("swap of a production installation with no strip = %v, want ErrDevBackupRefused", err)
+	}
+
+	opts := backup.StageOptions{BackupKind: installation.KindDev, AllowDev: false, RestoreAt: restoreAt()}
+
+	_, err := export.stage(t, env.newStore(t, installation.KindDev), opts)
+	if !errors.Is(err, backup.ErrCorrupt) {
+		t.Errorf("stage of a dev installation = %v, want ErrCorrupt", err)
 	}
 }
 

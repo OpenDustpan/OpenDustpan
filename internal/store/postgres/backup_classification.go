@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/classificationstore"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/installation"
 )
 
 // pgCopyClassificationTables holds the backup columns of the service
@@ -32,10 +33,12 @@ func pgCopyClassificationTables() []pgCopyTable {
 	}
 }
 
-// checkStagedClassifications checks each classification rule and each
-// external principal of a staged backup with the checks of a
-// stored row. It returns backup.ErrCorrupt for a row that fails.
-func checkStagedClassifications(ctx context.Context, pool pgQuerier, staging string) error {
+// checkStagedClassifications checks each classification rule and each external
+// principal of a staged backup with the checks of a stored row. live is the kind
+// of the live installation. It returns backup.ErrCorrupt for a row that fails.
+func checkStagedClassifications(
+	ctx context.Context, pool pgQuerier, staging string, live installation.Kind,
+) error {
 	rules := fmt.Sprintf(classificationstore.StagedRuleQuery,
 		stagingTable(staging, backup.TableServiceClassificationRules))
 	if err := checkStagedClassificationRows(ctx, pool, rules, classificationstore.CheckStagedRule); err != nil {
@@ -45,7 +48,9 @@ func checkStagedClassifications(ctx context.Context, pool pgQuerier, staging str
 	principals := fmt.Sprintf(classificationstore.StagedPrincipalQuery,
 		stagingTable(staging, backup.TableExternalPrincipals), stagingTable(staging, backup.TablePrincipals))
 
-	return checkStagedClassificationRows(ctx, pool, principals, classificationstore.CheckStagedPrincipal)
+	check := classificationstore.PrincipalCheck{DevDataGoes: live == installation.KindProduction}
+
+	return checkStagedClassificationRows(ctx, pool, principals, check.Row)
 }
 
 // checkStagedClassificationRows runs check on each row of query.
