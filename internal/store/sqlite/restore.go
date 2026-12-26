@@ -486,12 +486,12 @@ func (s *Store) fenceStagedFile(
 		return backup.KeepAccessResult{}, errors.Join(attachErr, s.closer.close(conn))
 	}
 
-	expired, err := applyStagedFence(ctx, conn, s.logger, keep, after)
+	kept, err := applyStagedFence(ctx, conn, s.logger, keep, after)
 	if closeErr := s.closer.close(conn); err != nil || closeErr != nil {
-		return 0, errors.Join(err, closeErr)
+		return backup.KeepAccessResult{}, errors.Join(err, closeErr)
 	}
 
-	return expired, nil
+	return kept, nil
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
