@@ -110,6 +110,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"concurrent appends make one gap-free sequence", testConcurrentAppend},
 		{"concurrent token warnings have one sequence", testConcurrentWarning},
 		{"concurrent moves of one cursor have one winner", testConcurrentCursor},
+		{"concurrent writes with an audit entry all succeed", testConcurrentEntries},
 		{"concurrent claims never take one delivery twice", testConcurrentClaim},
 		{"concurrent redelivers at the last redelivery: exactly one wins", testConcurrentRedeliver},
 		{"enqueue refuses a delivery that names a row of another scope", testEnqueueReferences},

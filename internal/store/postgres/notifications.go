@@ -157,6 +157,10 @@ func scopedTx(
 	w scopedWrite,
 	steps scopedSteps,
 ) error {
+	if err := lockEntryNamespace(ctx, q, fence, w); err != nil {
+		return err
+	}
+
 	scope, err := w.scope(ctx, q)
 	if err != nil {
 		return err
@@ -175,6 +179,28 @@ func scopedTx(
 	}
 
 	return steps.finish()
+}
+
+// lockEntryNamespace locks the namespace row of fence FOR UPDATE for a write with
+// an audit entry. The append reads the last entry of the namespace and adds one
+// to its sequence, so two writes with an entry must not run at the same time. The
+// write takes the lock first: a shared lock that becomes exclusive later can
+// deadlock with another write that does the same. A write with no entry keeps the
+// shared lock of the fence check, so it does not hold up the other writes of the
+// namespace. An entry of @server has the advisory lock of its transaction.
+func lockEntryNamespace(ctx context.Context, q *db.Queries, fence namespace.Fence, w scopedWrite) error {
+	if w.entry == nil || fence.Namespace == "" {
+		return nil
+	}
+
+	// The fence check that follows answers a missing row and compares the
+	// version, so that a fence of another scope keeps its own error.
+	_, err := q.GetFailoverVersionForUpdate(ctx, fence.Namespace.String())
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock namespace: %w", err)
+	}
+
+	return nil
 }
 
 // appendScopedEntry appends e in the transaction of q. A nil entry appends

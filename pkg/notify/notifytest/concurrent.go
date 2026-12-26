@@ -52,6 +52,51 @@ func testConcurrentAppend(t *testing.T, h Harness) {
 	}
 }
 
+// testConcurrentEntries writes many sinks of one namespace at the same time.
+// Each write succeeds, and the audit log has one entry for each.
+func testConcurrentEntries(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+
+	before, err := h.Domain.AuditEntries(t.Context(), shop)
+	if err != nil {
+		t.Fatalf("AuditEntries: %v", err)
+	}
+
+	start := make(chan struct{})
+	errs := make([]error, workers)
+
+	var wg sync.WaitGroup
+
+	for i := range workers {
+		wg.Go(func() {
+			s := sink(fmt.Sprintf("snk-many-%d", i), shop)
+			sealed := fresh(t.Context(), s)
+
+			<-start
+
+			errs[i] = h.Subscriptions.PutSink(t.Context(), s, sealed, fence, manage())
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	if err = errors.Join(errs...); err != nil {
+		t.Fatalf("concurrent PutSink: %v", err)
+	}
+
+	after, err := h.Domain.AuditEntries(t.Context(), shop)
+	if err != nil {
+		t.Fatalf("AuditEntries: %v", err)
+	}
+
+	if len(after) != len(before)+workers {
+		t.Fatalf("audit entries = %d, want %d more than %d", len(after), workers, len(before))
+	}
+}
+
 // testConcurrentCursor moves one cursor from many goroutines, all from the
 // same sequence. Exactly one move wins, and the others get ErrConflict, so
 // two instances never route one notification twice.
