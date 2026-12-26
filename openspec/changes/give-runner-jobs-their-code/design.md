@@ -293,7 +293,7 @@ The step child has six operations today: `mkdir`, `write`, `remove`, `read`, `gr
 | Part | Contract |
 | --- | --- |
 | Arguments | `checkout`, a new name in the allowlist of the operations, and nothing else |
-| Input | one JSON document on the standard input: the commit, the object format, the SHA-256 and the size of the pack, the limits, the time that is left in milliseconds, and the path of the empty directory. The child refuses a time that is missing, not above 0 or above 30 minutes |
+| Input | one JSON document on the standard input: the commit, the object format, the SHA-256 and the size of the pack, the limits, the time that is left in milliseconds, and the path of the empty directory. The child refuses a time that is missing, not above 0 or above 10 minutes |
 | Descriptors | 3: the pack, opened for reading. 4: the spool file, empty, for reading and writing. The child opens no file of the launcher by a path. Both files are in the work directory of the launcher and not on the memory volume, with the mode 0600. The launcher removes the name of each one when it makes it, so nothing stays after the end of the launcher |
 | Directory | the child opens it as the step user with `os.OpenRoot` and refuses a directory that is not empty |
 | Result | one JSON document of at most 64 KiB on the standard output: `{"result":"ok"}`, or `corrupt`, `too-large`, `not-empty` or `failed` with the reason. The launcher refuses another document. The reason can hold names from the repository: the launcher replaces its control characters and cuts it to 1,024 bytes, also when the child did it |

@@ -341,7 +341,9 @@ func timedCheckout(input *CheckoutInput, pack, spool *os.File) error {
 // launcher calls it in its own process when the steps have no user of their
 // own. Only ctx limits its time.
 func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.File) error {
-	root, err := openRoot(input.Directory)
+	// Defense in depth: the launcher makes the directory and refuses a link there; this check
+	// stays so that the code never goes to the target of a link or to another user.
+	root, err := OpenCheckout(input.Directory, os.Geteuid())
 	if err != nil {
 		return err
 	}

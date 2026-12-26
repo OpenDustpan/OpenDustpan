@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
@@ -21,6 +23,8 @@ var (
 	errAnswerSize = errors.New("the answer of the checkout is too large")
 	// errNoDeadline reports a caller that gives no time limit.
 	errNoDeadline = errors.New("the checkout has no time limit")
+	// errPackWritable reports a caller that gives the child a pack that it can change.
+	errPackWritable = errors.New("the pack is open for writing")
 )
 
 // answer keeps the standard output of the operation checkout, up to
@@ -52,6 +56,10 @@ func (s stepIdentity) writeCheckout(
 	end, ok := ctx.Deadline()
 	if !ok {
 		return errNoDeadline
+	}
+
+	if err := checkReadOnly(pack); err != nil {
+		return err
 	}
 
 	if s.user == nil {
@@ -89,6 +97,21 @@ func (s stepIdentity) writeCheckout(
 	case <-ctx.Done():
 		return errors.Join(fmt.Errorf("%w: %w", errCheckout, ctx.Err()), s.endCheckout(cmd.Process.Pid, done))
 	}
+}
+
+// checkReadOnly refuses a pack that is open for writing. The child runs as the user of the
+// steps, and a child that lies could change the pack of the launcher.
+func checkReadOnly(pack *os.File) error {
+	flags, err := unix.FcntlInt(pack.Fd(), unix.F_GETFL, 0)
+	if err != nil {
+		return fmt.Errorf("%w: read the mode of the pack: %w", errCheckout, err)
+	}
+
+	if flags&unix.O_ACCMODE != unix.O_RDONLY {
+		return fmt.Errorf("%w: %w", errCheckout, errPackWritable)
+	}
+
+	return nil
 }
 
 // endCheckout stops the child with the process ID pid and waits for its end. The

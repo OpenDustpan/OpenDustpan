@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,45 @@ func TestRunLimit(t *testing.T) {
 		if got := stepchild.RunLimit(tc.args); got != tc.want {
 			t.Errorf("RunLimit(%q) = %s, want %s", tc.args, got, tc.want)
 		}
+	}
+}
+
+// TestWriteCheckoutRefusesALink proves that the files never go to the target of a link.
+func TestWriteCheckoutRefusesALink(t *testing.T) {
+	t.Parallel()
+
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatalf("make the link: %v", err)
+	}
+
+	in, files := checkoutInput(link), packFiles(t)
+
+	err := stepchild.WriteCheckout(t.Context(), &in, files[3], files[4])
+	if err == nil || !strings.Contains(err.Error(), "open the directory") {
+		t.Errorf("checkout in a link = %v, want a refusal of the directory", err)
+	}
+}
+
+// TestCheckoutChildEndsItself proves that the child has a time limit of its own. The hash
+// of the pack, a file with a hole of 512 MiB, takes much longer than one millisecond.
+func TestCheckoutChildEndsItself(t *testing.T) {
+	t.Parallel()
+
+	in, files := checkoutInput(t.TempDir()), packFiles(t)
+	in.Millis, in.PackSize = 1, 512<<20
+
+	if err := files[3].Truncate(in.PackSize); err != nil {
+		t.Fatalf("make the pack: %v", err)
+	}
+
+	raw, err := stepchild.EncodeCheckout(&in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: nil, files: files}
+	if got := call(f, nil, string(raw), "checkout"); !strings.Contains(got.out, "context deadline exceeded") {
+		t.Errorf("answer = %q, want the end of the time", got.out)
 	}
 }
