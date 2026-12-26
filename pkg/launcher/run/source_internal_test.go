@@ -98,6 +98,24 @@ func TestEndSource(t *testing.T) {
 	}
 }
 
+// TestCodePath proves that the join with the directory of the code location makes no path
+// valid: a path that is not valid stays as it is.
+func TestCodePath(t *testing.T) {
+	t.Parallel()
+
+	r := sourcePhase(t)
+	r.codeDir = "infra"
+
+	for path, want := range map[string]string{
+		"tfplan": "infra/tfplan", "out/tfplan": "infra/out/tfplan",
+		"../infra/tfplan": "../infra/tfplan", "out/../tfplan": "out/../tfplan", "/tfplan": "/tfplan", "": "",
+	} {
+		if got := r.codePath(path); got != want {
+			t.Errorf("codePath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 // TestLate proves that the error of a late source names the time of each part.
 func TestLate(t *testing.T) {
 	t.Parallel()

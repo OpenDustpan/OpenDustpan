@@ -139,6 +139,9 @@ exit code 68.
    does not have, a file, a submodule, or a link that leads out of the checkout ends the phase
    before the first step, with the exit code 68. A link to another directory of the
    checkout is allowed. The steps then run in the directory to which it points.
+6. In a plan phase, it refuses code that has a file, a directory or a link to one
+   at the path of an output. Otherwise a file of the repository could become the
+   plan of the phase. Delete the entry from the repository.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
 of the launcher ends it. After any error, no step starts, and the reason of the
@@ -171,6 +174,10 @@ writes an audit record and a log line that name the step and the number of
 processes that may still run. This launcher release runs no sweep, so end
 those processes on the host. A step that was still starting is
 refused, and the launcher does not start it again.
+
+A job with code does not continue after a restart: the checkout has files, so
+the phase fails with exit code 68 and no step starts. This is also so when all
+steps had ended. Read the state of the unit before you start the job again.
 
 ### The program and the environment of a step
 

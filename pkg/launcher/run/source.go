@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
@@ -33,6 +34,8 @@ const maxCodeDirectory = 512
 var (
 	// errSource reports a source that the launcher refuses.
 	errSource = errors.New("the source is not the source of the assignment")
+	// errOutputTaken reports code with an entry at the path of an output.
+	errOutputTaken = errors.New("the code has an entry at the path of an output of the plan")
 	// errSourceTime reports a source that did not come in time.
 	errSourceTime = errors.New("the source did not come in time")
 	// errSourceStopped reports a cancel, a lost claim or a stop of the launcher.
@@ -68,6 +71,10 @@ func (r *phaseRun) getSource(ctx context.Context, src *protocol.Source) error {
 	err := r.sourceFiles(work, src)
 
 	stop()
+
+	if errors.Is(err, session.ErrClaimLost) {
+		r.markLost()
+	}
 
 	return r.endSource(ctx, err)
 }
@@ -197,6 +204,10 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 		err = r.enterCode(src.Directory)
 	}
 
+	if err == nil {
+		err = r.checkOutputsFree()
+	}
+
 	if err != nil {
 		r.removeCheckout(ctx, err)
 	}
@@ -234,6 +245,37 @@ func (r *phaseRun) enterCode(dir string) error {
 
 	if _, err := r.stepDir(""); err != nil {
 		return fmt.Errorf("%w: %q: %w", stepchild.ErrNoCode, dir, err)
+	}
+
+	return nil
+}
+
+// checkOutputsFree refuses code that has an entry at the path of an output of a plan
+// phase. The launcher stores the file at that path as the plan of the phase, so a file of
+// the commit there could become a plan that no step made. A path that is not valid stays
+// for checkOutputs, which refuses its step.
+func (r *phaseRun) checkOutputsFree() error {
+	if r.sess.Assignment.Phase != string(job.PhasePlan) {
+		return nil
+	}
+
+	for i := range r.sess.Assignment.Steps {
+		for _, o := range r.sess.Assignment.Steps[i].Outputs {
+			if !job.ValidOutputPath(o.Path) {
+				continue
+			}
+
+			f, _, err := r.identity.openPlanFile(r.checkout, r.codePath(o.Path))
+			if errors.Is(err, errPlanFileMissing) {
+				continue
+			}
+
+			if err == nil {
+				closeQuietly(f)
+			}
+
+			return fmt.Errorf("%w: delete %q from the repository", errOutputTaken, o.Path)
+		}
 	}
 
 	return nil

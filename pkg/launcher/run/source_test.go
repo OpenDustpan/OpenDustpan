@@ -666,6 +666,59 @@ func noAnswer(t *testing.T, c *codeServer) func() {
 	}
 }
 
+// TestCodeAtTheOutputPath proves that no file of the commit becomes the plan of the phase:
+// the launcher refuses code with an entry at the path of an output, before a step starts.
+func TestCodeAtTheOutputPath(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ location, kind, path string }{
+		{"infra", planKind, "main.tf"},
+		{"infra", "plan-display", "net/main.tf"},
+		{"", planKind, "live/main.tf"},
+		{"", planKind, "infra"},
+	} {
+		for name, user := range eachUser() {
+			t.Run(tc.location+":"+tc.path+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				c := newCodeServer(t)
+				s := planStep("plan", "exit 1", output(tc.kind, tc.path))
+				s.AllowFailure = true
+				c.assignment.Source.Directory, c.assignment.Steps = tc.location, []protocol.Step{s}
+
+				rc := sourceRun(t, c, user)
+				wantExit(t, rc, launcher.ExitSource)
+				checkNoSource(t, c, rc)
+				wantFailed(
+					t,
+					c.fakeServer,
+					"source: the code has an entry at the path of an output of the plan: delete \""+tc.path+"\" from",
+				)
+
+				if len(c.planParts) != 0 || len(c.commits) != 0 {
+					t.Errorf("the server got the parts %q", c.planParts)
+				}
+			})
+		}
+	}
+}
+
+// TestALostClaimFromTheSourceRoute proves that the launcher reports nothing after the
+// server says at the download that the claim is lost.
+func TestALostClaimFromTheSourceRoute(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	c.answers = []any{refusal(409, protocol.ErrorClaimLost)}
+	rc := sourceRun(t, c, asLauncher)
+	wantExit(t, rc, launcher.ExitClaimLost)
+	checkNoSource(t, c, rc)
+
+	if c.finish != nil || c.finishes != 0 {
+		t.Errorf("finish = %+v after a lost claim, want none", c.finish)
+	}
+}
+
 // renewDuringTheDownload makes c answer each renewal with resp after the start of the
 // download. The launcher needs one good renewal before it asks for the source.
 func renewDuringTheDownload(c *codeServer, resp func() *session.Response) {
