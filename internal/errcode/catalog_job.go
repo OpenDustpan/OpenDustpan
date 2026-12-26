@@ -54,6 +54,8 @@ const (
 	JobSourceFilterUnavailable = "job.source-filter-unavailable"
 	// JobUnsupported means that the server cannot run this kind of job.
 	JobUnsupported = "job.unsupported"
+	// JobPersonNeeded means that only a person can make the request.
+	JobPersonNeeded = "job.person-needed"
 	// JobWrongState means that the state of the job does not allow the request.
 	JobWrongState = "job.wrong-state"
 )
@@ -87,6 +89,7 @@ func jobSpecs() []Spec {
 			"the source filter of the namespace cannot be read, so the server refuses the start",
 		},
 		{JobUnsupported, "the server cannot run this kind of job"},
+		{JobPersonNeeded, "only a person can make the request"},
 		{JobWrongState, "the state of the job does not allow the request"},
 	}
 

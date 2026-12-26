@@ -21,6 +21,7 @@ import (
 type planStore interface {
 	DecidePlan(ctx context.Context, expected *job.Job, d job.PlanDecision, fence namespace.Fence, e audit.Entry) error
 	HoldPlan(ctx context.Context, expected *job.Job, h job.PlanHolder, fence namespace.Fence, e audit.Entry) error
+	StartPlan(ctx context.Context, expected *job.Job, start job.PlanStart, fence namespace.Fence, e audit.Entry) error
 }
 
 // planDecisionCases returns the cases of the decision of a stored plan.
@@ -46,6 +47,9 @@ func planDecisionCases() []suiteCase {
 		{"a new decision replaces one that decides nothing", testReplaceInvalidDecision},
 		{"the gates get a plan with a warn, open approvals or an error once", testReconcileHeldDecision},
 		{"a new cause of the wait gets one entry", testReconcileHoldNewCause},
+		{"a person starts the apply after a warn, and a new plan drops the start", testStartPlan},
+		{"the store refuses a start that does not answer the warn", testStartPlanInvalid},
+		{"a start after a warn of a unit that is gone", testStartPlanUnitGone},
 		{"the reconcile records the refusal when it cannot show the wait", testReconcileHoldFails},
 	}
 }
@@ -54,7 +58,11 @@ func planDecisionCases() []suiteCase {
 // phase that j waits for.
 func decisionFor(j *job.Job, result gate.Result) job.PlanDecision {
 	return job.PlanDecision{
-		Record: gate.NewRecordID(), Result: result, Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{}, Start: nil,
+		Record: gate.NewRecordID(),
+		Result: result,
+		Plan:   j.Phases[j.Current-1].Plan.Binding(),
+		At:     time.Time{},
+		Start:  nil,
 	}
 }
 
@@ -620,6 +628,137 @@ func testReconcileHoldNewCause(t *testing.T, h Harness) {
 		if err != nil || got.Wait != job.WaitPlanGates || got.WaitsFor != string(step.holder) {
 			t.Fatalf("step %d: wait %q for %q, %v; want the holder %q", i, got.Wait, got.WaitsFor, err, step.holder)
 		}
+	}
+}
+
+// warned returns x with a warn as the decision of its job, and the success entry
+// and the start of a person that answer it.
+func warned(t *testing.T, h Harness, x *planRig) job.PlanStart {
+	t.Helper()
+
+	deny := x.e
+	deny.Outcome = audit.OutcomeDenied
+
+	if err := x.store.DecidePlan(t.Context(), &x.q, decisionFor(&x.q, gate.ResultWarn), x.f.fence, deny); err != nil {
+		t.Fatalf("DecidePlan = %v", err)
+	}
+
+	x.q = jobOf(t, h, x.q.ID)
+
+	return job.PlanStart{
+		Decision: x.q.Phases[1].Decision.Record, Subject: "carol", PrincipalID: "prn-carol", At: time.Time{},
+	}
+}
+
+func testStartPlan(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	start := warned(t, h, &x)
+
+	if x.q.Wait != job.WaitPlanGates {
+		t.Fatalf("wait = %q, want %q", x.q.Wait, job.WaitPlanGates)
+	}
+
+	if err := x.store.StartPlan(t.Context(), &x.q, start, x.f.fence, x.e); err != nil {
+		t.Fatalf("StartPlan = %v", err)
+	}
+
+	got := jobOf(t, h, x.q.ID)
+	have := got.Phases[1].Decision.Start
+
+	if have == nil || have.At.IsZero() || got.Wait != job.WaitNone || got.Version != x.q.Version+1 {
+		t.Fatalf("start = %+v, wait %q, version %d; want a start with a time", have, got.Wait, got.Version)
+	}
+
+	start.At = have.At
+	if *have != start {
+		t.Fatalf("start = %+v, want %+v", *have, start)
+	}
+
+	// A second start does not replace the first person.
+	start.Subject = "mallory"
+	if err := x.store.StartPlan(t.Context(), &got, start, x.f.fence, x.e); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("second start = %v, want ErrTransition", err)
+	}
+
+	again := apply(t, h, x.f, change(&got, job.EventReplan))
+	if again.Phases[1].Decision != nil {
+		t.Fatalf("decision after the replan = %+v, want none", again.Phases[1].Decision)
+	}
+
+	next := undecided(t, h, x.f)
+	x.q = next
+	x.e.JobID = string(next.ID)
+	start = warned(t, h, &x)
+
+	if err := x.store.StartPlan(t.Context(), &x.q, start, x.f.fence, x.e); err != nil {
+		t.Fatalf("StartPlan = %v", err)
+	}
+
+	got = jobOf(t, h, next.ID)
+	if after := apply(t, h, x.f, dispatch(&got)); after.State != job.StateDispatched {
+		t.Fatalf("dispatch = %s, want dispatched", after.State)
+	}
+}
+
+func testStartPlanInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	start := warned(t, h, &x)
+
+	for _, tc := range []struct {
+		name string
+		edit func(*job.PlanStart, *audit.Entry, *job.Job)
+		want error
+	}{
+		{
+			"another decision", func(s *job.PlanStart, _ *audit.Entry, _ *job.Job) { s.Decision = gate.NewRecordID() },
+			job.ErrPlanChanged,
+		},
+		{"no person", func(s *job.PlanStart, _ *audit.Entry, _ *job.Job) { s.Subject = "" }, job.ErrInvalid},
+		{
+			"denied entry", func(_ *job.PlanStart, e *audit.Entry, _ *job.Job) { e.Outcome = audit.OutcomeDenied },
+			job.ErrInvalid,
+		},
+		{"entry with no reason", func(_ *job.PlanStart, e *audit.Entry, _ *job.Job) { e.Reason = "" }, job.ErrInvalid},
+		{"old copy", func(_ *job.PlanStart, _ *audit.Entry, q *job.Job) { q.Version-- }, job.ErrConflict},
+	} {
+		s, e, q := start, x.e, x.q
+		tc.edit(&s, &e, &q)
+
+		if err := x.store.StartPlan(t.Context(), &q, s, x.f.fence, e); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: StartPlan = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+
+	checkHoldUnchanged(t, h, &x.q)
+
+	// The gates give no start with a decision.
+	fresh := undecided(t, h, x.f)
+	d := decisionFor(&fresh, gate.ResultWarn)
+	start.Decision, start.At = d.Record, time.Now()
+	d.Start = &start
+	x.e.JobID, x.e.Outcome = string(fresh.ID), audit.OutcomeDenied
+
+	if err := x.store.DecidePlan(t.Context(), &fresh, d, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("decision with a start = %v, want ErrInvalid", err)
+	}
+}
+
+func testStartPlanUnitGone(t *testing.T, h Harness) {
+	t.Helper()
+
+	x := planFixture(t, h)
+	start := warned(t, h, &x)
+
+	if err := h.Domain.RemoveUnit(t.Context(), x.f.fence, x.f.unit); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := x.store.StartPlan(t.Context(), &x.q, start, x.f.fence, x.e); !errors.Is(err, job.ErrUnitGone) {
+		t.Fatalf("StartPlan = %v, want ErrUnitGone", err)
 	}
 }
 

@@ -71,6 +71,12 @@ var operationLabels = map[string]apidesc.Label{
 		"ConfirmJobRequest",
 		apidesc.Named[bindingBody]("JobPlanBinding"),
 	), jobSchema),
+	apidesc.Pattern(http.MethodPost, applyStartsPath): apidesc.Name(
+		"startJobApply",
+		"jobs",
+	).WithStatus(http.StatusCreated).WithETag().On(apidesc.KindUnit).WithBodies(apidesc.Typed[startApplyBody](
+		"StartJobApplyRequest",
+	), jobSchema),
 	apidesc.Pattern(http.MethodPost, redactPath): apidesc.Name(
 		"redactJobLog",
 		"jobs",

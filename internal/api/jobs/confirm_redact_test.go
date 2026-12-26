@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -30,6 +31,7 @@ type fakeActions struct {
 	mu       sync.Mutex
 	confirms []confirmCall
 	redacts  []redactCall
+	starts   []startCall
 	job      job.Job
 	log      job.LogRef
 	err      error
@@ -40,6 +42,27 @@ type confirmCall struct {
 	id      job.ID
 	verdict job.Verdict
 	plan    job.PlanBinding
+}
+
+type startCall struct {
+	actor  job.Actor
+	id     job.ID
+	record gate.RecordID
+}
+
+func (f *fakeActions) StartAfterWarn(
+	_ context.Context, a job.Actor, id job.ID, record gate.RecordID,
+) (job.Job, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.starts = append(f.starts, startCall{actor: a, id: id, record: record})
+
+	if f.err != nil {
+		return job.Job{}, f.err
+	}
+
+	return f.job, nil
 }
 
 type redactCall struct {
@@ -112,7 +135,7 @@ func newActionsRigOf(t *testing.T, mod func(*job.Job), holds ...string) *actions
 
 	closed := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
 	svc := &fakeActions{
-		Starter: nil, mu: sync.Mutex{}, confirms: nil, redacts: nil, job: runningJob(t, testJob), err: nil,
+		Starter: nil, mu: sync.Mutex{}, confirms: nil, redacts: nil, starts: nil, job: runningJob(t, testJob), err: nil,
 		log: job.LogRef{
 			ID: "jlv-2", ItemKey: "", Version: 2, Chunks: 1, SHA256: "", Size: 42, CreatedAt: closed, ClosedAt: closed,
 			ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "ada", Matches: 3,

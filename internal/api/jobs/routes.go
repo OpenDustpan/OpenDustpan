@@ -191,6 +191,17 @@ func (h *Handler) buildRoutes() []Route {
 			},
 			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.confirmJob,
 		}, Route{
+			// The service picks the start action after it read the job, as for a
+			// confirmation. It checks job:read and that action again, the person, the
+			// state and the decision.
+			Method: http.MethodPost, Path: applyStartsPath, Scope: ScopeAuthorized,
+			Reads: []identity.Action{identity.ActionJobRead}, Actions: nil, Filters: nil,
+			Writes: []identity.Action{
+				identity.ActionUnitRunPlan, identity.ActionUnitRunApply, identity.ActionUnitRunDestroy,
+				identity.ActionUnitWriteBack,
+			},
+			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.startApply,
+		}, Route{
 			// The service checks job:read and unit:redact on the unit again, and the
 			// log version.
 			Method: http.MethodPost, Path: redactPath, Scope: ScopeAuthorized,

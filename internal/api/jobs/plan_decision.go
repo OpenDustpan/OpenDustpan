@@ -29,11 +29,23 @@ type decisionResponse struct {
 	// NextEvaluationAt is the first time at which the server asks the gates
 	// again. Only the result error has it.
 	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
+	// StartAction is the action on the unit that a person needs to start the apply
+	// after a warn. The answer has it while the job waits for that start.
+	StartAction string `json:"startAction,omitempty"`
+	// Start is the start of the apply by a person after a warn.
+	Start *applyStartResponse `json:"start,omitempty"`
 	// Gates names each gate in enforce mode that matched or failed. Only a caller who may read
 	// the gates of the namespace gets it, and Cause.
 	Gates []decisionGateResponse `json:"gates,omitempty"`
 	// Cause says why no gate decided, for example because a fact has no source.
 	Cause string `json:"cause,omitempty"`
+}
+
+// applyStartResponse is the start of an apply by a person after a warn.
+type applyStartResponse struct {
+	Subject     string    `json:"subject"`
+	PrincipalID string    `json:"principalID,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 // decisionGateResponse is one gate that matched or failed.
@@ -59,13 +71,40 @@ func decisionOf(d *job.PlanDecision) *decisionResponse {
 	}
 
 	out := &decisionResponse{
-		Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil, Gates: nil, Cause: "",
+		Record: string(
+			d.Record,
+		),
+		Result:           string(d.Result),
+		At:               d.At,
+		NextEvaluationAt: nil,
+		StartAction:      "",
+		Start:            nil,
+		Gates:            nil,
+		Cause:            "",
 	}
 	if next, again := d.NextEvaluation(); again {
 		out.NextEvaluationAt = &next
 	}
 
+	if s := d.Start; s != nil {
+		out.Start = &applyStartResponse{Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At}
+	}
+
 	return out
+}
+
+// fillStartAction names the action that starts the apply of j, when j waits for a
+// person after a warn.
+func fillStartAction(j *job.Job, out *jobResponse) {
+	if j.Current < 0 || j.Current >= len(j.Phases) || out.Phases[j.Current].Decision == nil ||
+		job.QueuedPlanStart(j, j.Phases[j.Current].Decision.Record) != nil {
+		return
+	}
+
+	action, err := job.ConfirmAction(j)
+	if err == nil {
+		out.Phases[j.Current].Decision.StartAction = string(action)
+	}
 }
 
 // fillDecisions adds the gates behind each plan decision of j to out, when p may

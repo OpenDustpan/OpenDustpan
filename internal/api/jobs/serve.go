@@ -470,6 +470,8 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		out.Phases = append(out.Phases, toPhaseResponse(&j.Phases[i], j.StartedBy, policy, freshRequired))
 	}
 
+	fillStartAction(j, &out)
+
 	if j.BreakGlass != nil {
 		bg := breakGlassBody(*j.BreakGlass)
 		out.BreakGlass = &bg

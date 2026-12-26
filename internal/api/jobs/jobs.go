@@ -417,6 +417,8 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobGateEnforced), true
+	case errors.Is(err, job.ErrPersonNeeded):
+		return problem.Refused(err, http.StatusForbidden, errcode.JobPersonNeeded), true
 	case errors.Is(err, job.ErrAgentDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobAgentDenied), true
 	case errors.Is(err, errWrongState):

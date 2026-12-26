@@ -9,6 +9,7 @@ job.log-not-available
 job.no-requirement
 job.not-awaiting-approval
 job.not-found
+job.person-needed
 job.plan-changed
 job.plan-not-available
 job.plan-redacted
