@@ -275,6 +275,66 @@ func readerCases() []readerCase {
 			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonUnitScope,
 		},
 		{
+			// The principal reads the namespace only: the collection check refuses.
+			name:       "a collection with namespace read and no collection read",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          lockNotification(shop, "shop/payments"),
+			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonNoGrant,
+		},
+		{
+			name:       "a collection of another namespace",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true, "alice|collection:read|other/payments": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       lockNotification(shop, "other/payments"),
+			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonCollectionScope,
+		},
+		{
+			name:       "a lock on an object that does not parse",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          lockNotification(shop, "shop/pay\nments"),
+			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonLockObject,
+		},
+		{
+			name:       "a collection with no ID",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true, "alice|collection:read|shop/payments": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       withoutObjectID(lockNotification(shop, "shop/payments")),
+			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonCollectionNoID,
+		},
+		{
+			name:       "a collection that the principal can read",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true, "alice|collection:read|shop/payments": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       lockNotification(shop, "shop/payments"),
+			want:    true, wantErr: nil, wantActor: "", wantReason: "",
+		},
+		{
 			name:       "a unit notification that the principal can read",
 			id:         "",
 			principals: stubPrincipals{p: alice, err: nil},
@@ -292,6 +352,21 @@ func readerCases() []readerCase {
 			want:    true, wantErr: nil, wantActor: "", wantReason: "",
 		},
 	}
+}
+
+// lockNotification returns the notification of a lock on object.
+func lockNotification(scope notify.Scope, object string) notify.Notification {
+	n := readerNotification(scope, object)
+	n.Type = notify.LockHeldTooLong
+
+	return n
+}
+
+// withoutObjectID returns n with no stable ID of its object.
+func withoutObjectID(n notify.Notification) notify.Notification {
+	n.ObjectID = ""
+
+	return n
 }
 
 // canReadID returns the principal ID that a case passes to CanRead.
