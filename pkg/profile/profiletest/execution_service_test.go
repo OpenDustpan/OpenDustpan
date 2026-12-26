@@ -224,6 +224,14 @@ func TestRefusedBlockDeniedAudit(t *testing.T) {
 			strings.Replace(withPlan("tofu"), "[tofu]", "[tofu, "+large+"]", 1),
 			"the execution block is above the limit",
 		},
+		// The seal of the secret writes the document again. The text starts with a space, so
+		// the server writes it in double quotes, and each quote in it then takes two bytes.
+		"above the limit after the seal": {
+			"schemaVersion: 1\nvalues: { region: a, key: { $secret: s3cret } }\nexecution:\n  commands:\n    plan:\n" +
+				"      - name: a\n        role: tool\n        phase: plan\n        args:\n          - tofu\n" +
+				"          - |2-\n              " + strings.Repeat(`"`, execution.MaxBytes*2/3) + "\n",
+			"the execution block is above the limit",
+		},
 		"other field": {withoutBlock + "execution: { hostile: big }\n", "the execution block is not valid"},
 		"no block":    {withoutBlock + "hostile: 1\n", ""},
 	} {

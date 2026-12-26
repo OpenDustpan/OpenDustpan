@@ -1014,6 +1014,14 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 func (r *phaseRun) execStarted(
 	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
 ) stepResult {
+	// Defense in depth: refuseStep and refusePlan check the claim too, and the
+	// wait loop ends a step that runs; this check stays because the launcher
+	// gets the credentials of the step after them, and the claim can end there.
+	// It comes before the limit: a cancel that came first is the reason.
+	if reason := r.endReason(); reason != "" {
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
 	// Defense in depth: runSteps checks the limit before it begins the step. This check
 	// stays because the calls after that one can take time: the begin of the step with its
 	// retries, the local state and the credentials. It does not rely on the first check.
@@ -1022,13 +1030,6 @@ func (r *phaseRun) execStarted(
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 		r.note(log, reason)
 
-		return stepResult{exitCode: -1, reason: reason}
-	}
-
-	// Defense in depth: refuseStep and refusePlan check the claim too, and the
-	// wait loop ends a step that runs; this check stays because the launcher
-	// gets the credentials of the step after them, and the claim can end there.
-	if reason := r.endReason(); reason != "" {
 		return stepResult{exitCode: -1, reason: reason}
 	}
 
