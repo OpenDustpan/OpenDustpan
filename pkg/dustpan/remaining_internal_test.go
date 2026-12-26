@@ -127,7 +127,7 @@ func TestUnitResources(t *testing.T) {
 			tofu,
 			workspaceAnswer(tofu, 0, workspace.ErrClientEncrypted),
 			0,
-			job.ErrStateNotCountable,
+			job.ErrStateEncrypted,
 		},
 		{"a damaged state", tofu, workspaceAnswer(tofu, 0, workspace.ErrInvalidState), 0, job.ErrStateNotCountable},
 		{"a state over the limit", tofu, workspaceAnswer(tofu, 0, workspace.ErrTooLarge), 0, job.ErrStateNotCountable},
@@ -192,6 +192,10 @@ func TestUnitResources(t *testing.T) {
 			got, err := unitResources{units: &fake, stacks: &fake, workspaces: &fake}.Remaining(t.Context(), tc.unit)
 			if got != tc.want || !errors.Is(err, tc.err) {
 				t.Fatalf("Remaining = %d, %v; want %d, %v", got, err, tc.want, tc.err)
+			}
+
+			if errors.Is(err, job.ErrStateEncrypted) && !errors.Is(tc.err, job.ErrStateEncrypted) {
+				t.Fatalf("Remaining = %v; only an encrypted state allows the count of the runner", err)
 			}
 
 			if errors.Is(err, errRemainingStore) && errors.Is(err, job.ErrStateNotCountable) {

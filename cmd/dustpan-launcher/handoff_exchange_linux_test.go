@@ -223,7 +223,7 @@ func exchangeAssignment(server string) protocol.SessionResponse {
 	step := func(name string) protocol.Step {
 		return protocol.Step{
 			Name: name, Role: "hook", Args: []string{"/bin/sh", "-c", `echo "$0" >> order`, name},
-			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 		}
 	}
 

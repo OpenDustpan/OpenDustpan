@@ -144,7 +144,7 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 	for i := range stepCount {
 		srv.steps = append(srv.steps, protocol.Step{
 			Name: "read-" + strconv.Itoa(i), Role: "hook", Args: []string{grep, "NoNewPrivs", "/proc/self/status"},
-			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 		})
 	}
 

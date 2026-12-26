@@ -150,7 +150,7 @@ func TestEachStepOfAPrivilegedLauncherHasNoCapability(t *testing.T) {
 	for i := range stepCount {
 		srv.steps = append(srv.steps, protocol.Step{
 			Name: "read-" + strconv.Itoa(i), Role: "hook", Args: args,
-			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+			Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 		})
 	}
 
@@ -186,7 +186,7 @@ const restartLine = "start it again with no capability"
 func hookStep(name string, args ...string) protocol.Step {
 	return protocol.Step{
 		Name: name, Role: "hook", Args: args,
-		Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+		Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	}
 }
 
