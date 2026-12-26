@@ -10,14 +10,40 @@
 #   SYNC          how the branch takes in main: merge (default), rebase, none
 #   SKIP          space-separated step names to skip, for example "e2e trufflehog"
 #   CLEAN_CACHE   1 also deletes the e2e CLI download cache (default 0)
+#   GOTOOLCHAIN   the Go toolchain (default: auto, the version of
+#                 go.mod); a version older than go.mod gives auto
 #   DUSTPAN_TEST_POSTGRES_URL  PostgreSQL URL for the suites (default: start
 #                              a container and export its URL for the run)
 set -euo pipefail
 
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.4}"
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
+
+# select_toolchain makes sure that an old GOTOOLCHAIN of the environment does
+# not stop the run. go<version of go.mod>+auto takes at least that version, also
+# for a tool that "go install" builds outside this module. The version comes from
+# go.mod at each run, so no version in this file can get old. A version of the
+# caller that is not older than go.mod stays, and so does a value that is not a
+# plain version, for example local.
+select_toolchain() {
+  local want have auto
+  want="$(sed -nE 's/^go[[:space:]]+([0-9][0-9a-z.]*).*/\1/p' go.mod)"
+  auto="${want:+go$want+}auto"
+  if [ "${GOTOOLCHAIN:-auto}" = auto ]; then
+    export GOTOOLCHAIN="$auto"
+    return 0
+  fi
+  have="$(sed -nE 's/^go([0-9]+(\.[0-9]+)+)$/\1/p' <<<"$GOTOOLCHAIN")"
+  if [ -z "$want" ] || [ -z "$have" ] || [ "$have" = "$want" ]; then
+    return 0
+  fi
+  if [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -n 1)" = "$have" ]; then
+    echo "checks-agent: GOTOOLCHAIN=go$have is older than go $want of go.mod, using $auto" >&2
+    export GOTOOLCHAIN="$auto"
+  fi
+}
+
+select_toolchain
 
 SYNC="${SYNC:-merge}"
 SKIP="${SKIP:-}"
@@ -123,6 +149,8 @@ step_sync() {
       print_conflicts
       return 1
     fi
+    # The merge can change the Go version of go.mod.
+    select_toolchain
     return 0
   fi
 
@@ -137,6 +165,7 @@ step_sync() {
     git rebase --abort || true
     return 1
   fi
+  select_toolchain
   return 0
 }
 
@@ -171,9 +200,14 @@ step_postgres() {
   ensure_docker || return 1
   port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
   CONTAINER="checks-agent-pg-$$"
+  # The PostgreSQL suite holds many connections and locks at the same time. The
+  # defaults of the server (100 connections, and one table of 6,400 locks that
+  # all sessions share) are too small for it. The PostgreSQL store job of CI
+  # uses the same two values.
   if ! docker run -d --rm --name "$CONTAINER" -e POSTGRES_PASSWORD=pg --shm-size=1g \
     -p "$port":5432 --tmpfs /var/lib/postgresql \
-    mirror.gcr.io/library/postgres:18 >/dev/null; then
+    mirror.gcr.io/library/postgres:18 \
+    -c max_connections=300 -c max_locks_per_transaction=256 >/dev/null; then
     fail_step "postgres: docker run failed"
     return 1
   fi

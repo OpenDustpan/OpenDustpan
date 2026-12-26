@@ -113,6 +113,7 @@ func newStoredBlobRig(t *testing.T, in storetest.StoredBlobBackupInput) *storete
 				WriteState: nil,
 				FailAudit:  nil,
 				AgeJob:     nil,
+				Outbox:     nil,
 			},
 			Records: jobs, ItemKeys: st.Store, Blobs: live, Wrapper: in.Key,
 		}),
@@ -146,4 +147,19 @@ func TestStoredBlobBackupRegistryFiles(t *testing.T) {
 	t.Parallel()
 
 	storetest.RunStoredBlobBackupRegistryFiles(t, newStoredBlobRig)
+}
+
+func TestRestoreLostFiles(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunRestoreLostFiles(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		st, ok := openBackup(t).(storetest.BlobDeleteStore)
+		if !ok {
+			t.Fatal("the backup store is not a storetest.BlobDeleteStore")
+		}
+
+		return st
+	}, newStoredBlobRig)
 }

@@ -52,7 +52,11 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds, on
+  the installation, one of the actions that give access in a namespace:
+  `namespace:manage-access`, `collection:manage-access`,
+  `unit:manage-access`, `namespace:manage-principals`,
+  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an
@@ -87,6 +91,15 @@ suffix" for each reason that gets this text.
   that the rule lets through writes the normal audit entry of a settings
   change with the changed keys, and the change `freshStep` with the value
   `not asked: the installation has no console sign-in: <condition>`.
+- One change is an exception. A server that has no console sign-in answers 403
+  with the code `mfa.fresh-step-required` to a change of `freshAuthEnabled`
+  from on to off, and writes an audit entry with the outcome `denied`. It
+  answers the same to a delete of the database value `true` under a lock to
+  on. This rule stays because the change turns off each other fresh step. The
+  start option `--fresh-auth-enabled=false`, its variable or its configuration
+  file key turns the setting off there. A restore of a backup also replaces the
+  stored value, and it asks for no fresh step. A lock to on keeps the setting
+  on after a restore.
 - A server that has a console sign-in answers 403 with the code
   `mfa.fresh-step-required` to a change with no fresh authentication
   ([Changes that need a fresh sign-in](../guides/settings.md#changes-that-need-a-fresh-sign-in)).
@@ -112,6 +125,9 @@ suffix" for each reason that gets this text.
   error `receipts-full`, and nothing is stored. A receipt that hits a key of
   an earlier delivery is a duplicate, also when the table is at the bound,
   because it adds no row. A restore leaves the receipts and the counter empty.
+- A receipt and the operation that acts on its event commit together. An event
+  whose operation exists already, and whose receipt is gone, is refused with the
+  reason `already-handled`: nothing is stored and nothing runs.
 
 ## Break-glass accounts
 
@@ -178,7 +194,13 @@ suffix" for each reason that gets this text.
     outcome `denied` and the reason `principal.no-working-break-glass`. In
     maintenance mode it writes the expiry to the revocation journal, and a
     restore replays it with the same rule. It writes the audit entry in the
-    same transaction. This behavior is under owner review.
+    same transaction.
+  - The server warns before a temporary administrator expires as the last site
+    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    from 30 minutes before it. Each time, it writes one audit entry
+    `temp-admin:expiry-warning`. The first time, it also records one
+    notification `site-administrator.last-expiring`. The job runs as the
+    service principal `housekeeping:temp-admin-expiry`, with its stored grant.
 
 ## Grants and roles
 
@@ -431,6 +453,15 @@ records `unit:write` with outcome `denied` in the audit log.
   refuses each list request of a principal whose scope covers every object
   until the number of namespaces with a list is 1000 or fewer
   ([Limits](../guides/ip-allowlists.md#limits)).
+
+## Log of a registry refusal
+
+- The server writes the entry of a refused registry request in the log of the
+  namespace only when the principal holds a grant that applies to the namespace.
+  Otherwise the entry is in the installation log (`@server`), so a principal with
+  no grant cannot add entries to the log of a namespace. The entry with the count
+  of repeated refusals follows the same rule. See Denial entries in
+  `docs/guides/audit-log.md`.
 
 ## Background operations
 

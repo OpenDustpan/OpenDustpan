@@ -226,7 +226,7 @@ case "$1" in
 mkdir) umask 077; /bin/mkdir -- "$2/$3";;
 write) umask 077; /bin/cat > "$2/$3/$4";;
 bind) exit 1;;
-group) ;;
+group|link|check) ;;
 remove) %s;;
 *) exit 1;;
 esac
@@ -376,6 +376,8 @@ func helperCallsOfAStepUser(t *testing.T) {
 
 	for _, want := range []string{
 		"3000:3001 mkdir s-0 profile", "3000:3001 write s-0 profile aws", "3000:3001 bind s-0 helper.sock",
+		"3000:3001 link home", "3000:3001 write s-0 . tofu.tfrc", "3000:3001 check s-0 profile",
+		"3000:3001 check s-0 profile aws",
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("calls = %q, want %q", got, want)

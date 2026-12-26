@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"embed"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -372,6 +371,7 @@ func newServiceBackedHandlerAt(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:      nil,
 		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
@@ -438,7 +438,7 @@ func newServiceBackedHandlerAt(
 		StoreChecks:        checks,
 		FirstAdministrator: newRouteFirstAdmin(t, st, routePrincipals),
 		LockRecorder:       nil,
-		NamespaceRecorder:  nil,
+		NamespaceRecorder:  st,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -464,11 +464,13 @@ const (
 	// testDisablePrincipalID is a service principal that the disable route
 	// disables. The sweep of the seed keeps it: only persons are inactive.
 	testDisablePrincipalID = "prn-routes0000000000005"
-	testGroupID            = "grp-routes0000000000001"
-	testTokenID            = "tok-routes0000000000001"
-	testServiceTokenID     = "tok-routes0000000000002"
-	testOwnTokenID         = "tok-routes0000000000003"
-	testRoleID             = "rol-routes0000000000001"
+	// testLocalPrincipalID is the person of a local user.
+	testLocalPrincipalID = "prn-routes0000000000006"
+	testGroupID          = "grp-routes0000000000001"
+	testTokenID          = "tok-routes0000000000001"
+	testServiceTokenID   = "tok-routes0000000000002"
+	testOwnTokenID       = "tok-routes0000000000003"
+	testRoleID           = "rol-routes0000000000001"
 )
 
 // allowAll allows every action, so the token service passes its own check
@@ -821,6 +823,8 @@ func seedRoutePrincipals(t *testing.T, st *sqlite.Store) *principal.Service {
 			GroupCount:  0, BreakGlass: false,
 		},
 	}
+	seedRouteLocalUser(t, st, at)
+
 	for i := range seeds {
 		if err := st.CreatePrincipal(ctx, seeds[i], storetest.ServerChange(at, "principal:"+seeds[i].ID)); err != nil {
 			t.Fatalf("seed principal: %v", err)
@@ -868,7 +872,7 @@ var routeBodies = map[string]string{
 	"POST /api/server/namespaces":                                  `{"name":"acme"}`,
 	"POST /api/dustpan/v1/store-checks":                            `{"target":"blobs"}`,
 	"POST /api/dustpan/v1/local-users":                             `{"userName":"routeuser","displayName":"","reason":"route test"}`,
-	"POST /api/dustpan/v1/local-users/unlock":                      `{"principal":"` + testPrincipalID + `","reason":"route test"}`,
+	"POST /api/dustpan/v1/local-users/unlock":                      `{"principal":"` + testLocalPrincipalID + `","reason":"route test"}`,
 	"POST /api/dustpan/v1/restores": `{"backupID":"` + string(
 		testBackupID,
 	) + `"}`,
@@ -1390,7 +1394,7 @@ func routeQuery(path string) string {
 	case path == "/api/dustpan/v1/me/access/objects":
 		return "?type=unit"
 	case path == "/api/dustpan/v1/local-users/locks":
-		return "?principal=" + testPrincipalID
+		return "?principal=" + testLocalPrincipalID
 	default:
 		return ""
 	}
@@ -1461,6 +1465,8 @@ func freshAuthRoutes() []string {
 		"POST /api/server/groups/{id}/members",
 		"DELETE /api/server/groups/{id}/members/{principal}",
 		"DELETE /api/server/groups/{id}",
+		"PUT /api/server/groups/{id}/trust",
+		"DELETE /api/server/groups/{id}/trust",
 		"POST /api/dustpan/v1/audit/chain",
 		"POST /api/dustpan/v1/local-users/reset",
 		"POST /api/dustpan/v1/me/password",
@@ -1826,6 +1832,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 	}
 
 	full := &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2021,6 +2028,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2078,6 +2086,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	without, err := newCheckedHandler(t, &apiserver.Config{
+		AddressGate:        nil,
 		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
@@ -2233,8 +2242,6 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 		t.Fatalf("hasher: %v", err)
 	}
 
-	seedRouteLocalUser(t, st)
-
 	svc, err := localusersvc.New(localusersvc.Config{
 		Log:           nil,
 		Store:         st,
@@ -2263,30 +2270,32 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 	return svc
 }
 
-// seedRouteLocalUser gives the seeded person testPrincipalID a local user
-// record with no password, when the store holds that person, so the routes
-// that read or unlock the counts of a local user find one.
-func seedRouteLocalUser(t *testing.T, st *sqlite.Store) {
+// seedRouteLocalUser makes the person testLocalPrincipalID with a local user record
+// and no password, so the routes that read or unlock the counts of a local
+// user find one.
+func seedRouteLocalUser(t *testing.T, st *sqlite.Store, at time.Time) {
 	t.Helper()
 
-	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
+	const id = "lus-route"
+
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: testLocalPrincipalID,
+		Subject: principal.LocalSubjectPrefix + id, DisplayName: "Route Alice", Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
 	u := localuser.User{
-		CreatedAt: at, PasswordSetAt: time.Time{}, ID: "lus-route", PrincipalID: testPrincipalID,
+		CreatedAt: at, PasswordSetAt: time.Time{}, ID: id, PrincipalID: p.ID,
 		UserName: "routealice", CreatedBy: "seed", ChangeRequired: false, Demo: false,
 	}
-	e := audit.Entry{
-		At: at, Namespace: audit.ServerScope, Subject: "seed", IDPSubject: "", TokenID: "",
-		Action: "local-user.created", Object: "local-user:lus-route", Version: "", ValuePath: "", ValueCount: nil,
-		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
-		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
-		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
-		Origin: nil,
-	}
 
-	// A store of another fixture holds no person testPrincipalID: it gets no
-	// local user record.
-	err := st.CreateUser(t.Context(), u, e)
-	if err != nil && !errors.Is(err, localuser.ErrAlreadyExists) && !errors.Is(err, principal.ErrNotFound) {
+	err := st.CreateUser(
+		t.Context(),
+		p,
+		u,
+		storetest.ServerChange(at, principal.Ref(p.ID)),
+		storetest.ServerChange(at, "local-user:"+id),
+	)
+	if err != nil {
 		t.Fatalf("seed the local user: %v", err)
 	}
 }

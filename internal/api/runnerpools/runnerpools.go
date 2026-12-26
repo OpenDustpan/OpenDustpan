@@ -15,7 +15,9 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -41,12 +43,18 @@ const (
 // session cookie of a request with no Authorization header; nil accepts
 // access tokens only.
 type Config struct {
-	Namespaces *namespace.Service
-	Pools      runner.PoolStore
-	Members    runner.MemberStore
+	// Idempotency handles drain and retire. Nil refuses a key.
+	Idempotency *idempotent.Middleware
+	Namespaces  *namespace.Service
+	Pools       runner.PoolStore
+	Members     runner.MemberStore
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -73,12 +81,15 @@ type Config struct {
 
 // Handler serves the runner management API.
 type Handler struct {
+	idem       *idempotent.Middleware
 	namespaces *namespace.Service
 	pools      runner.PoolStore
 	members    runner.MemberStore
 	authn      identity.Authenticator
 	authz      identity.Authorizer
 	guard      *refusal.Recorder
+	// addresses checks the client address before the lookup.
+	addresses  route.AddressChecker
 	audit      audit.Store
 	onAuditErr func()
 	sessions   *sessionauth.Checker
@@ -137,6 +148,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
+		idem:       cfg.Idempotency,
 		namespaces: cfg.Namespaces,
 		pools:      cfg.Pools,
 		members:    cfg.Members,
@@ -145,6 +157,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions:   cfg.Sessions,
 		logger:     cfg.Logger,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("runnerpools"),
+		addresses:  cfg.AddressGate,
 		audit:      cfg.Audit,
 		onAuditErr: cfg.OnAuditFailure,
 		serverURL:  cfg.ServerURL,

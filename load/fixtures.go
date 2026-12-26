@@ -145,7 +145,7 @@ func setAllowlist(
 		Registry: registry, Static: nil,
 		Patch:   setting.Patch{{Key: ipallow.SettingNamespace, Value: list.Encode(), Delete: false}},
 		Entry:   entry,
-		IfMatch: stored.Revision, Fresh: true, AtMs: entry.At.UnixMilli(), Guards: nil,
+		IfMatch: stored.Revision, Fresh: setting.FreshStepPassed, AtMs: entry.At.UnixMilli(), Guards: nil,
 	})
 	if err != nil {
 		return fmt.Errorf("set allowlist: %w", err)
@@ -207,8 +207,9 @@ func seedFixtureJob(ctx context.Context, p ports, unit identity.Object, fence na
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0,
+		State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "", Phases: phases, Current: 0,
 		StartedBy: loadProject, Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
+		Intent: nil, Cleanup: nil,
 		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
 		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
 		StateChangedAt: time.Time{},

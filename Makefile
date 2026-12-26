@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint sdk-surface subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha e2e-step-user upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint sdk-surface subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
@@ -66,7 +66,9 @@ nolint-check: ## Fail when the lines added since BASE (default origin/main) carr
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
 # soak and launcherpid1 check the soak run and the launcher PID 1 steps; make check runs neither.
 ANALYSIS_TAGS := e2e,upgrade,soak,launcherpid1
-NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
+# A version before 2026-12-02 can drop an internal crash of nilaway without a
+# report, and the run then passes. Do not go back to one.
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20261207123437-be94db5d41cc
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to
@@ -220,12 +222,13 @@ trufflehog: ## TruffleHog: verified secrets in the commits after the base branch
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 licenses: ## Each module linked into the binary has a license file to ship, on each release platform.
+	./scripts/third-party-licenses.sh --selftest
 	./scripts/third-party-licenses.sh --check $(RELEASE_PLATFORMS)
 
 # Prose that ADR 14 holds to ASD-STE100. Accepted ADRs before ADR 14 are exempt:
 # ADR 1 forbids editing them.
 STE_LINT  := python3 -I .agents/skills/asd-ste100/scripts/ste-lint.py
-DOCS      := $(wildcard README.md CLAUDE.md .agents/skills/adr/SKILL.md internal/store/AGENTS.md internal/api/AGENTS.md GLOSSARY.md CONTRIBUTING.md SECURITY.md SUPPORT.md docs/guides/*.md docs/reference/*.md docs/explanation/*.md)
+DOCS      := $(wildcard README.md CLAUDE.md .agents/skills/adr/SKILL.md internal/store/AGENTS.md internal/api/AGENTS.md GLOSSARY.md CONTRIBUTING.md SECURITY.md SUPPORT.md docs/guides/*.md docs/reference/*.md docs/explanation/*.md docs/release-notes/README.md docs/release-notes/unreleased/*.md)
 DOCS_ADRS := $(shell ls docs/adr/*.md | awk -F/ 'substr($$3, 1, 4) + 0 >= 14')
 
 # Words that claim quality instead of showing it, and emoji. The list and its
@@ -238,7 +241,10 @@ ADR_DECISIONS := python3 -I scripts/adr-decisions.py
 # "Changed by:" items of their links.
 ADR_INDEX := python3 -I scripts/adr-index.py --changes-from 296
 
-docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisions file of the ADRs, for README, CLAUDE.md, GLOSSARY.md, the community files, the guides, the reference, the explanations and ADRs from 14 on.
+# The release notes: one page, and one file for each later entry.
+RELEASE_NOTES := python3 -I scripts/release-notes.py
+
+docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisions file of the ADRs, for README, CLAUDE.md, GLOSSARY.md, the community files, the guides, the reference, the explanations, the release note entries and ADRs from 14 on.
 	$(STE_LINT) $(DOCS) $(DOCS_ADRS)
 	$(BANNED) --selftest
 	$(BANNED) $(DOCS) $(DOCS_ADRS)
@@ -246,7 +252,13 @@ docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisio
 	$(ADR_DECISIONS) --check
 	python3 -I scripts/adr-index.py --selftest
 	$(ADR_INDEX) --check
+	$(RELEASE_NOTES) --selftest
+	$(RELEASE_NOTES) --check
 	@if grep -rn '^TBD' openspec/specs; then echo 'openspec/specs: a Purpose is a placeholder. Write a real Purpose.'; exit 1; fi
+
+.PHONY: release-notes
+release-notes: ## Print the release notes since the last build: docs/release-notes/unreleased.md, then each entry of docs/release-notes/unreleased/.
+	@$(RELEASE_NOTES)
 
 adr-decisions: ## Write .repowise/decisions.yaml, the accepted decisions for Repowise, from docs/adr. docs-lint fails when the file is not current.
 	$(ADR_DECISIONS)
@@ -514,6 +526,9 @@ else
 	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
 endif
 
+e2e-step-user: ## Run the e2e tests that need a launcher with user 0, and fail when one of them skips (needs sudo when you are not user 0). Not part of check.
+	./scripts/e2e-step-user.sh $(RACE_TEST_FLAGS)
+
 e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
 	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/
 
@@ -578,6 +593,7 @@ pin-frozen: ## Fail when DocumentVersion, info.version or the version line of op
 FILES_BASE ?= origin/main
 
 files-check: ## Refuse a branch that adds a file over 1 MiB or a binary file outside testdata/ without an allowlist line (base FILES_BASE, default origin/main).
+	./scripts/check-files.sh --selftest
 	./scripts/check-files.sh $(FILES_BASE)
 
 ignored-check: ## Fail when a tracked file matches a rule of a .gitignore file.

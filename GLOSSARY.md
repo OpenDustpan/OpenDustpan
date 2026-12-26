@@ -253,7 +253,8 @@ _Avoid_: SDK tests, client e2e
 
 **Forge**:
 A git hosting service with an API, for example GitHub, GitLab or Forgejo. The server uses a forge only through the `Forge` port and a forge connection. Internal term. User-facing text names the service (GitHub, GitLab, Forgejo). Where a generic term is needed, it says Git host.
-_Avoid_: VCS provider, SCM, VCS (alone). In user-facing text: forge
+_Avoid_: VCS provider, SCM, VCS (alone), provider, platform. In user-facing text: forge
+_Copy says_: the name of the host: "GitHub" or "Forgejo". Where the text must cover every kind: "Git host". Never write "forge".
 
 **Forge connection**:
 The credentials that let the server use one forge for a namespace. With them, the server reads files, takes webhooks, posts results and, if allowed, pushes. The server keeps them sealed, not as a setting. The credentials of a token connection, and the key and event secret of a per-namespace GitHub App, are namespace credentials. The key and event secret of the installation-level GitHub App, the default for GitHub, are installation credentials. The operator sets them, and a connection of a namespace holds no credential set of its own. A namespace can have many forge connections, and one of them is the default (ADR 213). User-facing text names the service ("GitHub connection"). Where a generic term is needed, it says Git host connection.
@@ -268,8 +269,9 @@ The one-time request that makes a Git host account link. A person in a console s
 _Avoid_: Pairing code, invite
 
 **Review request**:
-A proposed change on a forge that people review before a merge: a pull request of GitHub or a merge request of GitLab. One change order carries each review request. The review mode of its units decides which approvals count and who merges (ADR 299).
-_Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR
+A proposed change on a forge that people review before a merge: a pull request of GitHub or a merge request of GitLab. A person or OpenDustpan opens it. One change order carries each review request. The review mode of its units decides which approvals count and who merges (ADR 299).
+_Avoid_: Pull request, merge request (except when naming the feature of one forge), PR, MR, change request
+_Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
 
 **Merge state**:
 What the Git host says about whether a review request can merge now: clean, conflict, blocked, behind, unstable, draft or unknown. Only clean means that the Git host lets the review request merge. Unknown means that the Git host did not compute the merge yet, or that the server does not know the value. A caller treats each state except clean as "not mergeable".
@@ -424,21 +426,6 @@ _Avoid_: Tombstone (that is the shred record of a purged unit)
 **Maintenance mode**:
 The installation state in which the tool APIs answer 503 with `Retry-After`: the Pulumi, TFE-compatible and inventory APIs. The installation API and the probes stay available. The server enters it for a restore after the checks pass. An administrator can also enter it with `POST /api/dustpan/v1/maintenance/enter`. The other state is `normal`.
 _Avoid_: Downtime, freeze
-
-**Forge**:
-The Git host where people review and approve changes, such as GitHub, Forgejo or GitLab. A source of the repository model may sit on one.
-_Avoid_: Provider, platform
-_Copy says_: the name of the host: "GitHub" or "Forgejo". Where the text must cover every kind: "Git host". Never write "forge".
-
-**Review request**:
-The change that OpenDustpan sends to a forge for approval, as a pull request or a merge request.
-_Avoid_: Change request, PR (alone)
-_Copy says_: "pull request" for GitHub and Forgejo, "merge request" for GitLab. Where the text must cover both: "pull request or merge request". Never write "review request".
-
-**Write-back**:
-The act of committing an edit that OpenDustpan received through its API to the Git repository that holds the source.
-_Avoid_: Sync back, push-back
-_Copy says_: "commits to <repo> on GitHub", with the repository and the host named.
 
 **Subject**:
 The identifier of a principal that is unique on the whole installation. For a principal that signs in through a provider, it holds the provider ID and the identity provider subject.
@@ -745,7 +732,7 @@ A right that lets one principal use the authority of another. It has two forms: 
 _Avoid_: Impersonation, delegation
 
 **Protected group**:
-A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. They also include the operator family and the configuration of the identity provider and SCIM. The identity provider cannot add members to it unless the group trusts the identity provider.
+A group whose reach holds a sensitive action that is not confined to one namespace. The sensitive actions are access management on the installation, an act-as right on a principal and sign-in settings. Access management on the installation includes a grant on the installation of an action that manages access, principals, tokens or trust rules in a namespace. They also include the operator family and the configuration of the identity provider and SCIM. The identity provider cannot add members to it unless the group trusts the identity provider.
 _Avoid_: Privileged group, admin group
 
 **Full sync**:
@@ -858,6 +845,10 @@ _Copy says_: "write without the lock", with the permission (`unit:write-unlocked
 **State version**:
 One immutable copy of the state of a workspace, with a lineage and a serial.
 _Avoid_: Snapshot, revision, checkpoint
+
+**State generation**:
+The number of times that a workspace got a new current state version. It is 0 for a workspace with no state. The store adds 1 in the transaction that moves the current state version, also when the content is the same. A restore of a backup can set it back.
+_Avoid_: Epoch, write counter, revision
 
 **Client-encryption bit**:
 Whether the client encrypted the content of one state version, held as the type `workspace.ClientEncrypted`. The value `ClientEncryptedYes` marks a content that is the OpenTofu encryption envelope. The value `ClientEncryptedNo` marks a plaintext content. The value `ClientEncryptedUnknown` marks a version that the server stored before it kept the bit. The server writes the bit at the finalize of a version and reads the bit from the row without a state blob read. A version whose bit is unknown has its bit read from the blob. A restored version holds the unknown bit, so the server reads its bit from the blob again.
@@ -1027,7 +1018,7 @@ _Avoid_: Run trigger (except for the TFE-compatible object of that name), webhoo
 _Copy says_: "trigger". On the page of one tool, that tool's own words: "plan" for OpenTofu and "preview" for the Pulumi CLI.
 
 **Last saver**:
-The person who saved a trigger last. The server sets it from the sign-in of the caller at each save, and a client never sends it. Each start that a trigger makes checks that the last saver still holds the actions of a start. The read of an output by a job that a trigger started uses the current grants of the last saver. A last saver whose principal is missing, deleted or disabled gets nothing. A trigger whose last saver lost access needs a new save.
+The person who saved a trigger last. The server sets it from the sign-in of the caller at each save, and a client never sends it. A fire by hand checks that the last saver still holds the actions of a start. The read of an output by a job from such a fire needs the current grants of the last saver and of the caller. An automatic start uses the run-as principal of the trigger, not the last saver. A last saver whose principal is missing, deleted or disabled gets nothing. A trigger whose last saver lost access needs a new save.
 _Avoid_: Owner of the trigger, creator
 _Copy says_: "last saver".
 
@@ -1044,6 +1035,14 @@ _Copy says_: "housekeeping principal".
 **Follows trigger**:
 A trigger of the kind `follows`. It names a source unit. After the source applies, a plan of the unit of the trigger starts. A unit of one tool can follow a unit of another tool. The server refuses a cycle of follows triggers when a person saves one. A follows trigger is a declared dependency edge (ADR 153).
 _Avoid_: Downstream run, chained run, pipeline, dependency (an edge that a read of outputs makes is a dependency, ADR 153)
+
+**Delivery (of a follows trigger)**:
+The planned record for one follows trigger and one final state version of its source unit. The design calls for one pending delivery per enabled follows trigger when an OpenTofu state version becomes final. Each retry uses the same delivery. The server currently refuses automatic starts for follows triggers.
+_Avoid_: Attempt, retry, job
+
+**Outcome of a delivery**:
+The state of the delivery in the planned design. It stays `pending` between attempts. It ends as `started`, `refused`, `canceled`, `superseded` or `expired`. A successful manual fire that names the latest final version also records `started`. A fire without a version leaves deliveries unchanged. The outcome `started` means the server created a plan job. The job can still fail.
+_Avoid_: Job result, plan result, attempt count
 
 **Registry release**:
 One published version of an OpenTofu provider or module in a namespace, with its archives, their SHA-256 hashes and the record of who published it. It never changes after the publish (RFC 101). A module release holds one archive and no signature.
@@ -1133,8 +1132,9 @@ A change freeze on a namespace (ADR 103 decision 4). While it is active, no phas
 _Avoid_: Maintenance mode (that stops the tool APIs of a whole installation), lock
 
 **Write-back**:
-The executor in which OpenDustpan writes a change to git, and the team's existing CI applies it (ADR 100). The change is a direct push or a review request. It runs in the server: each instance claims a deliver phase with a `durable.Runner` (ADR 101 decision 3). It commits through the API of the forge, never with a git client. Each commit has the trailer `Dustpan-Job: <job ID>`. A write-back job does `apply` only, and edits only the config or variable files of the unit. The next final state version of the unit closes the job, after the merge for a review request. A job that sees no such version expires after 14 days by default. OpenDustpan approvals add to the approvals of the forge.
-_Avoid_: Push (alone: a direct push is one of the two deliveries)
+The executor, and the act, in which OpenDustpan writes a change to git, and the team's existing CI applies it (ADR 100). The change is a direct push or a review request. It runs in the server: each instance claims a deliver phase with a `durable.Runner` (ADR 101 decision 3). It commits through the API of the forge, never with a git client. Each commit has the trailer `Dustpan-Job: <job ID>`. A write-back job does `apply` only, and edits only the config or variable files of the unit. The next final state version of the unit closes the job, after the merge for a review request. A job that sees no such version expires after 14 days by default. OpenDustpan approvals add to the approvals of the forge.
+_Avoid_: Push (alone: a direct push is one of the two deliveries), sync back, push-back
+_Copy says_: "commits to <repo> on GitHub", with the repository and the host named.
 
 **Code location**:
 The code of a unit that a job runs on, as the unit settings name it (ADR 100 decision 5, ADR 125). A start request gives the code location, and the server resolves it at start with the commit. A later change of the head of the branch does not change the job. Each phase of a job runs on one commit. A write-back edit must be a path in the directory of the code location (ADR 101 decision 4). No part of that directory can be CI configuration. A review request needs a code location for the unit (ADR 125).
@@ -1143,6 +1143,10 @@ _Avoid_: Source (that is the backend of a unit before an import), repository (al
 **Stored plan**:
 The plan that one plan phase of a job keeps, with an ID that has the prefix `pln-` (ADR 102). It has two parts. `plan-display` is the readable JSON plan that the console shows. `plan-apply` is the plan that the apply phase reads, for example an OpenTofu plan file. Only the runner of the apply phase of the same job reads `plan-apply`, and no person can download it. Each part is one blob with a kind, a size, the SHA-256 of the plaintext and a flag `secret`. The plan records the one state version that it read. It does not change after `PutPlan`. Its own item key seals it, and the server keeps it 400 days from its creation by default (ADR 152). A gate can bind approvals to it. A stale plan never applies: the job goes back to its plan phase. A `pulumi preview` from a workstation is not a stored plan (ADR 152 decision 12).
 _Avoid_: Plan file (that is the `plan-apply` part for OpenTofu), preview, saved plan
+
+**Plan summary**:
+The readable form of one stored plan, in the same words for each tool (`plansummary.UnitSummary`). It lists each resource change with its kind and the values that change, and never the plan document of the tool. A `plansummary.PlanReader` makes it and masks each value that the tool marks as sensitive, and each value that it cannot classify. A `plansummary.PlanRevealer` makes the same summary with the values unmasked.
+_Avoid_: Plan (alone), diff, raw plan
 
 **Plan reserve**:
 The first of the two writes that store a plan (`job.RecordStore.ReservePlan`). In one transaction it records the plan row and the record of its item key. The plan has no part and nobody can read it. The parts seal after the reserve, because the sealer reads the committed record of the key. The second write, `PutPlan`, adds the parts. A plan reserve that nobody fills stays as a row with no part, and the retention sweep deletes it.
@@ -1215,46 +1219,6 @@ _Avoid_: Isolation level, sandbox type, runtime
 **Launcher**:
 The static binary `dustpan-launcher` that runs the steps of one claim inside the Kubernetes Job or the sandbox (ADR 130 decision 1, ADR 134). Each claim is of one phase or one sweep. It is pure Go with no cgo, for Linux on each `GOARCH` of the release. It needs no shell, no git and no C library from the image of the team. It starts each step as an argument list, with no shell, in its own process group. It opens the job session and checks the source snapshot before the first step. It gives credentials to the steps of the role `tool` only, and masks secret values in each log. It is also the credentials helper of OpenTofu and the git credential helper of the mode `forge`. The runner never holds a credential of a step (ADR 133 decision 13). The release of a runner is the release of its launcher (ADR 132 decision 1).
 _Avoid_: Executor (that is write-back or runners, ADR 100 decision 19), runner binary, shim
-
-**Invocation**:
-One run of a tool that the user selects, with its operation and its context (ADR 416 decision 1). The server checks its scope before dispatch. Each authorized invocation gets one disposable environment: one Kubernetes Job with a helper and a workload. The tool decides how much work one invocation does. A change of authority needs a new decision and a fresh environment.
-_Avoid_: Run (alone), execution, call
-
-**Helper**:
-The container of the pod of an operation that keeps the job session and the private files of the claim (ADR 416 decision 3). It makes the privileged checks. It runs the launcher and no user command. It serves the handoff socket on a memory-backed volume and gives credentials to the workload only through that socket (ADR 427 decision 1). It reads a result or a log file from the checkout only after the file checks of ADR 427 decision 3.
-_Avoid_: Sidecar, agent, init container, credentials helper (that is the mode of the launcher that OpenTofu and git start)
-
-**Workload**:
-The container of the pod of an operation that runs all user code (ADR 416 decision 3). User code is preparation, the tool and completion. It runs as a user ID other than the user ID of the helper. It mounts the checkout, the secrets volume and its own temporary home. It never mounts the private volume of the helper or the identity of the coordinator. A report of the workload is never evidence of termination alone (ADR 427 decision 2).
-_Avoid_: Main container, user container, job container, payload
-
-**Supervisor**:
-The process 1 of the workload (ADR 416 decision 3, ADR 414 decision 2). It starts each step and ends the processes of each step when the step ends. It deletes the credentials of a step from the secrets volume at the end of the step. It connects to the handoff socket of the helper with the key of the claim.
-_Avoid_: Init, reaper, entrypoint, wrapper
-
-**Pod check**:
-The runner pool setting that tells which parts of the admitted pod of an operation the coordinator checks (ADR 427 decision 4). `designed`, the default, checks each container, volume and mount that the design names, and ignores a container or a volume that the cluster added. `strict` also refuses each container or volume that the design does not name. The API shows the effective value.
-_Avoid_: Strict mode (alone), admission mode, injection policy
-
-**Invocation**:
-One run of a tool that the user selects, with its operation and its context (ADR 416 decision 1). The server checks its scope before dispatch. Each authorized invocation gets one disposable environment: one Kubernetes Job with a helper and a workload. The tool decides how much work one invocation does. A change of authority needs a new decision and a fresh environment.
-_Avoid_: Run (alone), execution, call
-
-**Helper**:
-The container of the pod of an operation that keeps the job session and the private files of the claim (ADR 416 decision 3). It makes the privileged checks. It runs the launcher and no user command. It serves the handoff socket on a memory-backed volume and gives credentials to the workload only through that socket (ADR 427 decision 1). It reads a result or a log file from the checkout only after the file checks of ADR 427 decision 3.
-_Avoid_: Sidecar, agent, init container, credentials helper (that is the mode of the launcher that OpenTofu and git start)
-
-**Workload**:
-The container of the pod of an operation that runs all user code (ADR 416 decision 3). User code is preparation, the tool and completion. It runs as a user ID other than the user ID of the helper. It mounts the checkout, the secrets volume and its own temporary home. It never mounts the private volume of the helper or the identity of the coordinator. A report of the workload is never evidence of termination alone (ADR 427 decision 2).
-_Avoid_: Main container, user container, job container, payload
-
-**Supervisor**:
-The process 1 of the workload (ADR 416 decision 3, ADR 414 decision 2). It starts each step and ends the processes of each step when the step ends. It deletes the credentials of a step from the secrets volume at the end of the step. It connects to the handoff socket of the helper with the key of the claim.
-_Avoid_: Init, reaper, entrypoint, wrapper
-
-**Pod check**:
-The runner pool setting that tells which parts of the admitted pod of an operation the coordinator checks (ADR 427 decision 4). `designed`, the default, checks each container, volume and mount that the design names, and ignores a container or a volume that the cluster added. `strict` also refuses each container or volume that the design does not name. The API shows the effective value.
-_Avoid_: Strict mode (alone), admission mode, injection policy
 
 **Invocation**:
 One run of a tool that the user selects, with its operation and its context (ADR 416 decision 1). The server checks its scope before dispatch. Each authorized invocation gets one disposable environment: one Kubernetes Job with a helper and a workload. The tool decides how much work one invocation does. A change of authority needs a new decision and a fresh environment.
@@ -1351,8 +1315,12 @@ The facts of one decision point for one unit, in the shape of the fact schema of
 _Avoid_: Policy input
 
 **Approval rule**:
-Data that says who may approve and how many people must approve (ADR 225 decision 1). It names approvers (groups, users and `unitOwners`), a count of 1 to 10, `authorMayApprove` (default `false`), `freshAuthSeconds` and `timeoutSeconds`. A gate names it in its outcome as `approval:<rule>`. The server resolves the rule ID at the scope of the gate, then at each wider scope, never at a narrower one. One rule gives one requirement. `unitOwners` reads only the context at the scope of the rule or at a wider scope. Only a person in a session approves: never an agent, a service principal or a token. The rule stores the ID of each approver group. The group name is only a label.
+Data that says who may approve and how many people must approve (ADR 225 decision 1). It names approvers (groups, users and `unitOwners`), a count of 1 to 10, `authorMayApprove` (default `false`), `freshAuthSeconds` and `timeoutSeconds`. A gate names it in its outcome as `approval:<rule>`. The server resolves the rule ID at the scope of the gate, then at each wider scope, never at a narrower one. One rule gives one requirement. `unitOwners` reads only the context at the scope of the rule or at a wider scope. A person approves in a session. A machine approves a job only when the rule names it (see "Machine approver"). An agent never approves. The rule stores the ID of each approver group. The group name is only a label.
 _Avoid_: Approval policy, quorum
+
+**Machine approver**:
+A service principal, or a person who uses an access token, that a requirement names by the stable ID of its principal in `machineIds` (ADR 435). It can approve a job only. It never approves a job that it started, and never fills a requirement that stores a fresh window. Groups never admit one.
+_Avoid_: Bot approver, robot, token approver
 
 **Approval default**:
 The approval rule that a namespace, a collection or a unit sets for each change below it, with no gate (ADR 225 decision 4). With none set, the default is off and no change needs an approval. Each default holds on its own, and its `unless` exempts a change from that default only. Defaults that name no approvers merge into one requirement `default`, with the highest count and the shortest fresh window. Any holder of the approve action who is not the author can meet it. A default that names approvers is its own requirement `default/<scope>`.
@@ -1527,7 +1495,7 @@ The mark of a value that no consumer may store in a plan or in state. The data s
 _Avoid_: Ephemeral (alone), transient
 
 **Open**:
-The resolve of a profile for one caller: imports, provider blocks, types and checks, with the secret marks (ADR 203). Each open writes one audit entry. An open needs `profile:open`, or a job token for a profile that the job fixed.
+The resolve of a profile for one caller: imports, provider blocks, types and checks, with the secret marks (ADR 203). Each open writes one audit entry. An open needs `profile:open`, or a job session or a job token, for a profile that the job fixed (ADR 451).
 _Avoid_: Read (a read of a profile gives sealed secrets), decrypt
 
 **Open session**:

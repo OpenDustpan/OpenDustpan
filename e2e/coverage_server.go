@@ -46,6 +46,7 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 	tb.Helper()
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
+		AddressGate:        nil,
 		FirstAdministrator: coverageFirstAdministrator{},
 		ProxyRules:         coverageProxyRules(tb),
 		Agent:              nil,
@@ -149,6 +150,11 @@ func consoleAllowEntries() []AllowEntry {
 			CoveringTest: "TestCLIs (checkInventoryUnitByID)",
 			Reason: "Console-only: no CLI reads a unit by its ID. The harness " +
 				"steps read a stack and a workspace by ID.",
+		},
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/dependents",
+			CoveringTest: "TestCLIs (checkInventoryDependents)",
+			Reason:       "No CLI lists declared followers. The harness reads the list for a stack and a workspace.",
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v2/workspaces/{id}",

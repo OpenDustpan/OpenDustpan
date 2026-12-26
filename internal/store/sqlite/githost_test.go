@@ -8,6 +8,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/githoststore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/forge/connectiontest"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -27,7 +29,8 @@ func gitHostHarness(t *testing.T) connectiontest.Harness {
 	base := len(allAuditEntries(t, s, audit.ServerScope))
 
 	return connectiontest.Harness{
-		Store: s.GitHost(),
+		Store:      s.GitHost(),
+		Operations: s.DurableOperations(),
 		Namespace: func(t *testing.T, name string) namespace.Fence {
 			t.Helper()
 
@@ -42,6 +45,18 @@ func gitHostHarness(t *testing.T) connectiontest.Harness {
 			}
 
 			return entries
+		},
+		Settings: s.UnitSettings(),
+		Jobs:     s.Jobs(),
+		Unit: func(t *testing.T, ns, name string) identity.Object {
+			t.Helper()
+
+			return makeUnit(t, s, ns, "opentofu", name)
+		},
+		SetJobState: func(t *testing.T, id job.ID, state job.State) {
+			t.Helper()
+
+			setJobState(t, path, id, state)
 		},
 		SeedReceipts: func(t *testing.T, n int, receivedAt time.Time) {
 			t.Helper()
@@ -95,5 +110,28 @@ ON CONFLICT (id) DO UPDATE SET receipts = receipts + excluded.receipts`
 
 	if _, execErr := conn.ExecContext(t.Context(), count, n, githoststore.MaxEventReceipts); execErr != nil {
 		t.Fatalf("seed receipt count: %v", execErr)
+	}
+}
+
+// setJobState writes the state of the job on a second connection, with no check
+// of the transitions.
+func setJobState(t *testing.T, path string, id job.ID, state job.State) {
+	t.Helper()
+
+	conn, err := openRawDB(path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Errorf("close database: %v", closeErr)
+		}
+	}()
+
+	const update = `UPDATE jobs SET state = ? WHERE id = ?`
+
+	if _, execErr := conn.ExecContext(t.Context(), update, string(state), string(id)); execErr != nil {
+		t.Fatalf("set the state of the job: %v", execErr)
 	}
 }

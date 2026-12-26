@@ -46,10 +46,12 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		DenialLimiter:  nil,
 		Registry: &tfeapi.RegistryConfig{
 			Service:     coverageRegistryService{},
+			Namespaces:  coverageRegistryNamespaces{},
 			Host:        "",
 			DefaultPort: "",
 			URLKeys:     coverageURLKeys{},
 			Now:         nil,
+			Grants:      nil,
 		},
 	})
 	if err != nil {
@@ -304,7 +306,7 @@ func tofuStateAtAllowEntries() []AllowEntry {
 
 // SetOverrides is not used by this fake.
 func (coverageWorkspaces) SetOverrides(
-	context.Context, workspace.ID, namespace.Overrides,
+	context.Context, workspace.ID, namespace.Overrides, audit.Entry,
 ) (workspace.Workspace, error) {
 	return workspace.Workspace{}, workspace.ErrNotFound
 }

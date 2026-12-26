@@ -84,17 +84,20 @@ func runJobSessionLogCap(t *testing.T, store e2e.Store) {
 		})
 	})
 
-	// The refused chunk moved no counter: the end with one chunk and the hash
-	// of chunk 0 succeeds. On the binary server, the job log reader returns
-	// the one chunk too.
-	if !env.InProcess() {
-		if got := env.JobStepLog(ctx, t, e2e.Namespace, c.job, step); got != string(chunk) {
-			t.Fatalf("stored log = %q, want %q", got, chunk)
-		}
-	}
+	run := launched{env: env, job: c.job, handoff: c.handoff, launcher: launcher}
+	run.endsTheOtherSteps(ctx, t)
 
 	finish := protocol.Finish{Succeeded: true, Message: "cap step done"}
 	if status, body := launcher.Post(ctx, t, protocol.PathSessionFinish, finish); status != http.StatusNoContent {
 		t.Fatalf("finish = %d %s, want 204", status, body)
+	}
+
+	// The refused chunk moved no counter: the end with one chunk and the hash
+	// of chunk 0 succeeds. On the binary server, the job log reader returns
+	// the one chunk too. This read is the last step, because it stops the server.
+	if !env.InProcess() {
+		if got := env.JobStepLog(ctx, t, e2e.Namespace, c.job, step); got != string(chunk) {
+			t.Fatalf("stored log = %q, want %q", got, chunk)
+		}
 	}
 }

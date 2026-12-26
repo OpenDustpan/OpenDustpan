@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -69,6 +70,10 @@ type Config struct {
 	Workers       admit.Source
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
+	// AddressGate checks the client address against the IP allowlist of
+	// the namespace in the path, with no policy, before the lookup. Nil
+	// skips that check.
+	AddressGate route.AddressChecker
 	// Audit keeps the entries of the requests that the Authorizer refuses.
 	// Required: a handler that cannot write the entry of a refusal does not
 	// start.
@@ -95,9 +100,11 @@ type Handler struct {
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
-	logger     *slog.Logger
-	mux        *patternMux
-	routes     []Route
+	// addresses checks the client address before the lookup.
+	addresses route.AddressChecker
+	logger    *slog.Logger
+	mux       *patternMux
+	routes    []Route
 }
 
 // NewHandler returns a Handler. Every Config field except Sessions is
@@ -139,14 +146,15 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("triggers"),
+		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		mux:        newPatternMux(),
 		routes:     nil,
 	}
 
 	h.routes = h.buildRoutes()
-	for _, route := range h.routes {
-		h.mux.HandleFunc(route.Method+" "+route.Path, h.enforce(route))
+	for _, rt := range h.routes {
+		h.mux.HandleFunc(rt.Method+" "+rt.Path, h.enforce(rt))
 	}
 
 	return h, nil
@@ -159,15 +167,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool reports
-// that the cookie signed it in. A request with an Authorization header never
+// Authorization header uses the console session cookie, and the caller is
+// its session, nil for a token. A request with an Authorization header never
 // uses the cookie.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+func (h *Handler) authenticate(r *http.Request) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
+		if err != nil {
+			return identity.Principal{}, nil, err
+		}
 
-		return p, err == nil, err
+		return p, &caller, nil
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -176,12 +187,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // errNotFound is the one answer for an unknown namespace, an unknown unit, an

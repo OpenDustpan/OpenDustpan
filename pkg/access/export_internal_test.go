@@ -107,5 +107,33 @@ func (s *Service) GrantWithReferenceForTest(
 
 // RoleReachForTest reports whether the role supplies the reference.
 func (r *grantReference) RoleReachForTest() ([]HeldAction, bool) {
-	return r.roleReach, r.proof == nil
+	return r.roleReach, r.proof == nil && r.principalReach == nil
+}
+
+// PrincipalReachForTest returns only the administrator reference.
+func (r *grantReference) PrincipalReachForTest() []HeldAction {
+	if r.proof != nil || r.roleReach != nil {
+		return nil
+	}
+
+	return r.principalReach
+}
+
+// ProofReachForTest returns the reach of the cover proof, and false when no
+// proof supplies the reference.
+func (r *grantReference) ProofReachForTest() ([]HeldAction, bool) {
+	if r.proof == nil {
+		return nil, false
+	}
+
+	return r.proof.ApprovedReach(), true
+}
+
+// ReachForTest returns the actions of the ordinary reach walk.
+func (s *Service) ReachForTest(ctx context.Context, id string) ([]HeldAction, error) {
+	reach, err := ReachOf(ctx, s.reach, id)
+	if err != nil {
+		return nil, err
+	}
+	return reach.heldActions(), nil
 }

@@ -85,6 +85,7 @@ type OpenService interface {
 	ReadSession(
 		ctx context.Context, a *profile.Actor, ns namespace.Name, id string, paths []string,
 	) (profile.SessionData, error)
+	EndDeniedSession(ctx context.Context, a *profile.Actor, ns namespace.Name, id string)
 }
 
 // DiffService compares two revisions. *profilediff.Service implements it.
@@ -195,6 +196,7 @@ func profileErrorTable() []profileErrorRow {
 		{sentinel: profile.ErrNeverStore, status: http.StatusUnprocessableEntity, code: errcode.ProfileNeverStore},
 		{sentinel: profile.ErrFinal, status: http.StatusUnprocessableEntity, code: errcode.ProfileFinal},
 		{sentinel: profile.ErrReference, status: http.StatusUnprocessableEntity, code: errcode.ProfileReference},
+		{sentinel: profile.ErrUnfinished, status: http.StatusServiceUnavailable, code: errcode.ProfileUnfinished},
 		{sentinel: profile.ErrImportCycle, status: http.StatusUnprocessableEntity, code: errcode.ProfileImportCycle},
 		{sentinel: profile.ErrInUse, status: http.StatusConflict, code: errcode.ProfileInUse},
 		{

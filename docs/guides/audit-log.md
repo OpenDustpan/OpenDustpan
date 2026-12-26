@@ -119,7 +119,8 @@ An entry holds these fields:
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
   here.
-- `reason`: the text that a person gave for the action, else omitted. It has
+- `reason`: the text that a person gave for the action, or a text of the
+  server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
   a control character, a format character or a line or paragraph
   separator, is refused. A force-unlock can carry one.
@@ -143,9 +144,13 @@ An entry holds these fields:
 - Outcome: `success`, `failure` or `denied`.
 - `requestID`: the request ID the server mints. The server returns it in
   the `X-Request-Id` response header and ignores an ID the client sends.
-- `objectID`: the stable ID of the unit that the entry names. The
-  store sets it for each entry on a unit that exists, and for the delete,
-  restore and purge of a unit. The list omits it when the entry has none.
+- `objectID`: the stable ID of the object of the entry, at most 512 bytes.
+  The store sets it for each entry on a unit that exists, and for the delete,
+  restore and purge of a unit. An entry on another object can hold the ID of
+  that object, for example a claim, a collection, a grant, a profile, a
+  trigger, a runner pool, a Git host connection or a change order. `object`
+  can then name the namespace of that object. Not every entry has an object
+  ID, and the list omits it when the entry has none.
 - `prevHash` and `hash`: SHA-256 over a fixed, documented encoding of the
   fields above and `prevHash` (see `ComputeHash` in `pkg/audit`).
   The encoding writes each field as its length in bytes (decimal), a
@@ -250,6 +255,26 @@ lock that it finds. Each release writes one `change` entry with the action
 
 Reads of the audit log itself are not logged yet.
 
+## Override switch entries
+
+Each change of the forced-write switch or the unlocked-write switch writes one
+entry of the kind `change`. The server writes it in the transaction that
+changes the switches, so a change without its entry does not happen.
+
+- `action` and `object`: `namespace:set-overrides` on the namespace for
+  `PUT /api/dustpan/v1/namespaces/{namespace}/override-switches`, and
+  `unit:set-overrides` on the workspace for
+  `PUT /api/v2/workspaces/{id}/override-switches`.
+- `subject` and `tokenID`: the principal that changed the switches and its
+  access token.
+- `changes`: `allowForcedWrites` and `allowUnlockedWrites`, each with its value
+  before the change in `old` and its value after the change in `new`. The entry
+  holds both switches, also when only one changes. An entry from a console
+  session also has `sessionId`.
+
+A request that changes no switch writes no entry. A stack has no override
+switches.
+
 ## Restore entries
 
 Each restore of an older state writes one entry of the kind `change` with the
@@ -348,6 +373,8 @@ Repeated refusals in a window of 1 minute write one entry and a count (see [The 
 Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatible API, the OpenTofu HTTP backend, the inventory, context, audit, profile and runner APIs, and the installation API.
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
+
+A refusal of a registry request has one more rule. The entry is in the log of the namespace only when the principal holds a grant that applies to the namespace. A grant on the namespace, or on a collection or a unit in it, applies. A grant on the installation applies when it gives an action in the namespace. The grant can come through a group. A principal with no such grant writes the entry in the installation log (`@server`), and the `object` still names the namespace. The entry with the count of repeated refusals goes to the same log. When the server cannot read the grants, the entry is in the installation log. A download with a signed file URL names no principal. A bad signature or a wrong host writes its entry in the installation log. The server can also refuse a file when the signature is good, for example a file of a revoked version. That entry is in the log of the namespace, because the server issued the URL for that file.
 A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
@@ -415,7 +442,7 @@ A server that ends in another way loses these counts, and a restart starts with 
 
 ### Refused access token entries
 
-The server refuses a value that has the form of an access token secret. It then writes one entry in the installation log (`@server`). The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
+The server refuses a value that has the form of an access token secret. It then writes an entry in the installation log (`@server`), within the limit below. The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
 
 - `action`: `token:authenticate`. No role holds this action: it names the refusal only.
 - `outcome`: `denied`. `kind`: `change`. `channel`: `api`.
@@ -434,7 +461,8 @@ An entry never holds the value, its digest or a part of it.
 | `expired` | The expiry of the token passed. |
 | `revoked` | The token was revoked. |
 | `disabled` | The inactivity sweep disabled the token. |
-| `principal disabled` | The principal of the token is disabled or deleted. |
+| `principal disabled` | The principal of the token is disabled. |
+| `principal deleted` | The principal of the token was deleted. |
 | `namespace service principal` | The token belongs to a reserved subject, which no token can act as. |
 | `housekeeping principal` | The token belongs to a housekeeping principal, which acts only in the server. No token can act as it. |
 | `token inactive` | The token was not used for longer than the inactivity period of the policy. |
@@ -442,11 +470,28 @@ An entry never holds the value, its digest or a part of it.
 | `unknown kind` | The token has a kind that this version does not know. |
 | `maker without path` | A service token whose maker lost access to its principal. |
 
-A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values gets the rate-limit answer and writes no entry for the refusals over the limit.
+A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values waits before each next lookup, and a refusal after that wait counts here too. Only a request that gets the rate-limit answer, with no lookup, writes no entry here.
 A refused job token writes no entry here: only the access tokens write this entry in this version.
+The server writes the entry after the answer, usually in a few milliseconds. So the time of the answer does not depend on the entry.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 
-To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.
+A client that sends many refused values must not fill the log. These entries have a limit of their own, with a window of 1 minute.
+
+- A refusal that names a token counts for the token, the reason and the client. Another client, another reason or another token has its own entry. A flood of unknown values does not hide it. In one window, the server tracks 64 keys for each token and 4,096 keys in total. After 64 keys of one token, one entry with the token ID and no client gives the count of the others. After 4,096 keys, one entry with the subject `token:unknown` does.
+- A value that no token has counts for the client. An IPv6 client is its `/64` network.
+- The first refusal of a window writes its entry. The server counts each other refusal of the window.
+- The next entry gives the count at the end of its `reason`: `N further refusals since the last entry`.
+- When the client stops, the next refused token of any client after the window writes an entry with the count: `N further refusals in the last window were not recorded one by one; client 192.0.2.9`. This entry has no `requestID`.
+- In an entry with a count, the `reason` starts with the value of the table and holds more text. Search for the start of the `reason`, not for the full text.
+- For unknown values, the server tracks 512 single clients. A new client after that joins an entry for its network (an IPv4 `/24` or an IPv6 `/48`), and the `reason` names the network. After 512 networks, one entry with the subject `token:unknown` gives the count of all the others.
+
+For example, a job sends an expired token 5,000 times in one minute from one address, and then stops. The log gets one entry with the reason `expired`. The next refused token after that minute adds an entry with the count of the others. Each request that got the rate-limit answer is not in the count.
+
+If the audit log is slow, at most 1,024 refusals of stored tokens and 1,024 refusals of unknown values wait. One entry gives the number of the others: `N refusals of unknown values were not recorded one by one: the audit log was too slow, or a write failed`.
+
+When the server stops with a signal, it writes the counts that it still holds, for at most 5 seconds. Then it logs the number of the refusals that have no entry. A server that ends in another way loses the counts and the refusals that wait. Each server process has its own counts.
+
+To find the refusals of one token, read the entries of `@server` and look for the `tokenID`. This needs the action `server:read-audit` on the installation. The newest entries come first, in pages: see [Read the entries](#read-the-entries).
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \
@@ -560,13 +605,44 @@ while :; do
 done
 ```
 
-The server refuses a bad request with status 400 and one of these error codes:
+To read the entries of one object, add `objectID`. Its value is the `objectID`
+of an entry, which is the stable ID of the object, for example the ID of a
+stack, a workspace or a change order. A rename does not change it. An entry
+with no `objectID` never matches.
+
+```sh
+curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+  "https://dustpan.example/api/audit/entries?organization=acme&objectID=stk-example"
+```
+
+The answer has the same shape and pages in the same way. Send the same
+`objectID` with each `pageToken`. An object with no entries in the namespace
+answers an empty list, so the answer does not tell whether the object exists.
+The list with `objectID` needs the same action as the list without it.
+
+You can send `objectID` and `claimID` together. An entry must then match both.
+The server reads a page of the entries of the object first, and then leaves
+out the entries of other claims. So with `claimID` a page can be empty and still
+have a `nextPageToken`. Read on until `nextPageToken` is empty. See
+[Check the audit log](merge-history-and-audit.md#check-the-audit-log).
+
+`GET /api/audit/export` has no `objectID` filter: it always sends the entries
+of all objects.
+
+An `objectID` has 1 to 128 ASCII letters, digits, `-`, `_` and `.`. It does not
+start with `-` or `.`.
+
+The server refuses a bad request with one of these error codes. The status is
+400, and 501 for `audit.object-list-unavailable`:
 
 | Error code | Cause | What to do |
 | --- | --- | --- |
 | `request.page-size-invalid` | `pageSize` is not a number from 1 to 200, or the request sends it twice | Send a number from 1 to 200, or send no `pageSize` for 50 |
 | `request.page-token-invalid` | `pageToken` does not decode, is longer than 4096 bytes, the request sends it twice, or is the token of another namespace or of `@server` | Send the request again without `pageToken` |
 | `request.invalid-query` | `organization` is missing, or the request holds `page[number]` or `page[size]`, which the list no longer reads | Send `organization`, `pageSize` and `pageToken` |
+| `request.invalid-query` | The server cannot read a part of the query, for example a bad percent escape or a semicolon | Percent-encode each value, and send `&` between the pairs |
+| `request.invalid-query` | `objectID` is not valid, or the request sends it twice | Send the `objectID` of one entry |
+| `audit.object-list-unavailable` | The store of this server cannot list the entries of one object | Send the request without `objectID` |
 
 A token works only for the `organization` that made it. The server checks the
 action on the `organization` before it reads `pageSize` or `pageToken`, so a

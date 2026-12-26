@@ -124,10 +124,11 @@ type Change struct {
 	Namespace namespace.Name
 	Ref       ChangeRef
 	Subject   Subject
-	// Source is the kind of the source of the change. At state.write it is
-	// cli for a write from the CLI of a tool, and api for a call of the
-	// tool-neutral API. The empty value counts as api.
-	Source SourceKind
+	// Source is the source of the change, as the server read it. At
+	// state.write only Kind has a meaning: it is cli for a write from the CLI
+	// of a tool, and api for a call of the tool-neutral API. The empty value
+	// counts as api there.
+	Source SourceFacts
 	// Author is the subject of the author, for the rules that do not let
 	// the author approve.
 	Author    string
@@ -152,6 +153,12 @@ type Change struct {
 	// the server holds no new state. It is valid at state.write for a rollback
 	// of one unit only. Nil gives state.available false.
 	State *StateChange
+	// PathSets holds the path sets that hold for the unit of a call of
+	// Producer.Produce, ordered by ID. The Service sets it from the
+	// configuration of the evaluation, so the facts and the record name the
+	// same versions. A caller does not set it: a change.planned with a value
+	// is refused, and state.write does not read it.
+	PathSets []PathSet
 }
 
 // Decision is the result of one evaluation. Record is empty for a decision
@@ -186,9 +193,9 @@ type KindReader interface {
 // Evaluate before the write and writes a refusal in the error shape of its
 // own tool.
 //
-// This version implements the checks of the request, and the job token at
-// state.write. Each other evaluation returns an error that wraps
-// ErrUnavailable, so it refuses and never allows.
+// This version evaluates state.write and change.planned. Each other
+// evaluation returns an error that wraps ErrUnavailable, so it refuses and
+// never allows.
 type Service struct {
 	store      Store
 	engine     Engine
@@ -227,11 +234,16 @@ type ServiceConfig struct {
 }
 
 // NewService returns a Service. It returns ErrInvalid when a port or the
-// logger is nil.
+// logger is nil, for two producers of one group, and for a producer of a group
+// that the service fills itself.
 func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Store == nil || cfg.Engine == nil || cfg.Units == nil || cfg.Subjects == nil || cfg.Fences == nil ||
 		cfg.KindReader == nil || cfg.IsDev == nil || cfg.Log == nil {
 		return nil, fmt.Errorf("%w: the gate service needs each port and a logger", ErrInvalid)
+	}
+
+	if err := checkProducers(cfg.Producers); err != nil {
+		return nil, err
 	}
 
 	now := cfg.Now
@@ -252,6 +264,29 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}, nil
 }
 
+// checkProducers returns ErrInvalid for a producer of facts that the service
+// fills itself, and for a second producer of one group. The service would never
+// call such a producer. It does not refuse a producer of a group that no
+// decision point of this version reads.
+func checkProducers(producers []Producer) error {
+	seen := map[Group]bool{}
+
+	for _, p := range producers {
+		if p == nil {
+			continue
+		}
+
+		g := p.Group()
+		if filledByService(g) || seen[g] {
+			return fmt.Errorf("%w: the facts %s have another producer", ErrInvalid, g)
+		}
+
+		seen[g] = true
+	}
+
+	return nil
+}
+
 // Evaluate produces the facts, evaluates the gates of c.Point for each
 // unit, combines the results, and writes the decision record.
 //
@@ -259,7 +294,9 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 // awaiting-approval. At state.write, a CLI cannot wait, so an approval
 // outcome refuses. A refusal is a *RefusalError that wraps ErrDenied for a
 // deny or an approval at state.write, ErrRuleFailed for a gate in error
-// in enforce mode, or ErrUnavailable when the engine does not answer.
+// in enforce mode, or ErrUnavailable for the engine: it does not answer
+// about a gate in enforce mode that does not skip that, or it gives a bad
+// answer or another error while a gate in enforce mode exists.
 // It returns ErrLimit when the fact document does not fit with each
 // large set empty. It returns ErrInvalid for a change that names no
 // unit or an unknown decision point. The record of a refusal is
@@ -281,13 +318,23 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 // production installation, no dev subject approves. A rule that keeps no
 // approver is unmeetable and denies.
 //
-// This version evaluates the gates of state.write for a unit. It returns an
-// error that wraps ErrUnavailable for each other decision point, and for a
-// change with a BreakGlass when no BreakGlassStore is wired. A change with a
+// Facts that cannot be made at change.planned give a *RefusalError too. Its
+// record has the result error, no gate and no fact document, and names each
+// unit with a Cause.
+//
+// An evaluation that cannot start, that cannot build the facts at state.write,
+// or whose record the store did not take returns an error that is no
+// *RefusalError: no record exists. The caller refuses the change for it too, and
+// writes the refusal to the audit log.
+//
+// This version evaluates the gates of state.write and of change.planned. It
+// returns an error that wraps ErrUnavailable for each other decision point,
+// for a change with a BreakGlass or Holders at change.planned, and for a change with a
+// BreakGlass when no BreakGlassStore is wired. A change with a
 // BreakGlass names one unit and passes a gate in error in enforce mode once,
 // when the store holds a valid pass of the subject for that unit and
-// operation kind. It never passes a deny, an approval or an engine that does
-// not answer.
+// operation kind. It never passes a deny, an approval or an engine failure
+// that stops the change.
 func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 	point, err := ParseDecisionPoint(string(c.Point))
 	if err != nil {
@@ -319,26 +366,12 @@ func (s *Service) Evaluate(ctx context.Context, c Change) (Decision, error) {
 		return Decision{}, fmt.Errorf("evaluate %s: %w", point, err)
 	}
 
-	if point == PointStateWrite && c.Subject.Credential == CredentialJobToken {
-		// The job model decides first. A write that it refuses runs no gate and
-		// writes no record. A write that it allows meets the gates of
-		// state.write as the write of a person does.
-		if denied := jobTokenWrite(c); denied != nil {
-			return Decision{}, denied
-		}
-
-		// A job token has no break-glass pass. Defense in depth: GuardStateWrite
-		// always passes an empty pass; this check stays so that a new caller of
-		// Evaluate cannot give a job token a pass.
-		if c.BreakGlass != "" {
-			return Decision{}, fmt.Errorf("%w: a job token sets no break-glass pass", identity.ErrDenied)
-		}
-
-		return s.evaluateStateWrite(ctx, c, policy)
+	if point == PointStateWrite {
+		return s.evaluateWrite(ctx, c, policy)
 	}
 
-	if point == PointStateWrite {
-		return s.evaluateStateWrite(ctx, c, policy)
+	if point == PointChangePlanned {
+		return s.evaluatePlanned(ctx, c, policy)
 	}
 
 	return Decision{}, errNotImplemented
