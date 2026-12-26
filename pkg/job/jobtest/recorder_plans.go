@@ -478,6 +478,7 @@ func statePlanReadCases() []recorderCase {
 	return []recorderCase{
 		{"plan reads: a replan clears the phase and the old plan still reads", testPlanReadAfterReplan},
 		{"plans: a finished plan phase runs again after a replan", testPlanRunsAgain},
+		{"proxy log: a plan phase that runs again has its own log and entry", testProxyReplan},
 		{"plans: a runner that refused the plan phase can plan again after a replan", testReplanAfterRefusal},
 		{
 			"plan reads: a second plan of the same job after a replan gets its own part keys, and both plans read back",

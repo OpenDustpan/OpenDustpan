@@ -55,7 +55,6 @@ func proxyLogCases() []recorderCase {
 		{"proxy log: each way a phase ends writes one entry", testProxyEntry},
 		{"proxy log: a phase with no job proxy writes no entry", testProxyNoEntry},
 		{"proxy log: a takeover keeps the counts of both claims for one entry", testProxyTakeover},
-		{"proxy log: a plan phase that runs again has its own log and entry", testProxyReplan},
 		{"proxy log: only the end of the retention period may redact it", testProxyRedactionRule},
 	}
 }
