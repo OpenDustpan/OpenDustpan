@@ -10,6 +10,7 @@ Changed by:
 - ADR 430 changes decision 6: a sandbox of a claim with proxy rules has no network.
 - ADR 440 changes decision 2: the isolation `process` has no network namespace.
 - ADR 440 changes decision 6: the sandbox `process` uses the network of the host, and the operator names it.
+- ADR 455 changes decision 7: the sandbox `process` has no memory limit of its own.
 
 ## Context
 
