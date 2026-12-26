@@ -35,19 +35,77 @@ func TestUploadPartsTransport(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := upload(t, tc.request); !errors.Is(got, tc.want) {
+			if got := upload(t, tc.request).err; !errors.Is(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-// upload sends request, closes the sending side and returns the error of Read.
-func upload(t *testing.T, request string) error {
+func TestUploadPartsWithoutContentLength(t *testing.T) {
+	t.Parallel()
+	const chunked = "Transfer-Encoding: chunked\r\n\r\n"
+	const end = "0\r\n\r\n"
+	t.Run("empty chunked", func(t *testing.T) {
+		t.Parallel()
+		checkEmptyUpload(t, upload(t, chunked+end), -1)
+	})
+	t.Run("no length or transfer coding", func(t *testing.T) {
+		t.Parallel()
+		checkEmptyUpload(t, upload(t, "\r\n"), 0)
+	})
+	t.Run("whole chunked frame", func(t *testing.T) {
+		t.Parallel()
+		b := frame("display", "saved")
+		got := upload(t, chunked+fmt.Sprintf("%x\r\n%s\r\n", len(b), b)+end)
+		if got.length != -1 || got.err != nil {
+			t.Fatalf("length %d, error %v, want unknown length and success", got.length, got.err)
+		}
+		if got.display.data != "display" || got.saved.data != "saved" {
+			t.Fatal("wrong bytes staged for the chunked frame")
+		}
+	})
+}
+
+func checkEmptyUpload(t *testing.T, got uploadResult, length int64) {
 	t.Helper()
-	result := make(chan error, 1)
+	if got.length != length {
+		t.Fatalf("parsed length %d, want %d", got.length, length)
+	}
+	if !errors.Is(got.err, uploadframe.ErrInvalid) || got.err.Error() != uploadframe.ErrInvalid.Error() {
+		t.Fatalf("got %v, want %v", got.err, uploadframe.ErrInvalid)
+	}
+	if got.display.calls != 0 || got.saved.calls != 0 {
+		t.Fatal("empty upload reached a staging writer")
+	}
+}
+
+type stage struct {
+	calls int
+	data  string
+}
+
+func (s *stage) Write(p []byte) (int, error) {
+	s.calls++
+	s.data += string(p)
+	return len(p), nil
+}
+
+type uploadResult struct {
+	length         int64
+	display, saved stage
+	err            error
+}
+
+// upload sends a raw POST and closes the sending side.
+func upload(t *testing.T, request string) uploadResult {
+	t.Helper()
+	result := make(chan uploadResult, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		result <- uploadframe.Read(r.Body, r.ContentLength, io.Discard, io.Discard)
+		var got uploadResult
+		got.length = r.ContentLength
+		got.err = uploadframe.Read(r.Body, got.length, &got.display, &got.saved)
+		result <- got
 	}))
 	defer srv.Close()
 	var dialer net.Dialer
