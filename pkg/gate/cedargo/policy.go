@@ -274,6 +274,10 @@ func checkReads(p *xast.Policy) error {
 		if err := checkClauseReads(xast.NewNode(c.Body)); err != nil {
 			return err
 		}
+
+		if err := checkPathSetReads(xast.NewNode(c.Body)); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -333,6 +337,47 @@ func checkClauseReads(body xast.Node) error {
 	}
 
 	return nil
+}
+
+// checkPathSetReads refuses a clause that uses touches or only as a whole
+// record. The clause would read each path set and name none, so the server could
+// not say which path sets the gate depends on.
+func checkPathSetReads(body xast.Node) error {
+	records, named := 0, 0
+
+	xast.Inspect(body, func(n xast.IsNode) bool {
+		acc, ok := n.(xast.NodeTypeAccess)
+		if !ok {
+			return true
+		}
+
+		if isPathSetRecord(acc) {
+			records++
+		} else if isPathSetRecord(acc.Arg) {
+			named++
+		}
+
+		return true
+	})
+
+	if records > named {
+		return fmt.Errorf("%w: context.paths.touches and context.paths.only need the ID of a path set", errPolicy)
+	}
+
+	return nil
+}
+
+// isPathSetRecord reports whether n is context.paths.touches or
+// context.paths.only.
+func isPathSetRecord(n xast.IsNode) bool {
+	acc, ok := n.(xast.NodeTypeAccess)
+	if !ok || acc.Value != "touches" && acc.Value != "only" {
+		return false
+	}
+
+	group, ok := contextGroup(acc.Arg)
+
+	return ok && group == gate.GroupPaths
 }
 
 // contextGroup reports the group g when n is context.g.

@@ -40,7 +40,7 @@ func gated() []errcodetest.Adapter {
 			},
 			// OpenTofu fixes the plain text errors of the HTTP backend. The
 			// runner protocol has its own codes and its own versions.
-			Skip: []string{"writeMaintenanceHTTPBackend", "writeMaintenanceRunner"},
+			Skip: []string{"writeMaintenanceHTTPBackend", "writeMaintenanceRunner", "writeUnreadableHTTPBackend"},
 		},
 		api("inventory", nil, nil),
 		api("issuer", nil, nil),
@@ -56,7 +56,8 @@ func gated() []errcodetest.Adapter {
 		// The runner protocol has its own codes and its own versions.
 		// claimRefused and classifyProtocolRest answer that protocol too:
 		// the apply claim routes report overlap, stale base and closure
-		// with runner codes, not catalog codes.
+		// with runner codes, not catalog codes. recordsRefusalOf and lateRefusalOf
+		// answer the proxy record route of that protocol.
 		api(
 			"runnerapi",
 			nil,
@@ -67,6 +68,8 @@ func gated() []errcodetest.Adapter {
 				"classifySource",
 				"claimRefused",
 				"classifyProtocolRest",
+				"recordsRefusalOf",
+				"lateRefusalOf",
 			},
 		),
 		api("runnerpools", nil, nil),
@@ -168,6 +171,7 @@ func ungated() map[string]string {
 		"auditrequired": "a helper of the adapters; it writes no error answer",
 		"faultlog":      "a helper of the adapters; it writes the log line of a failure and no error answer",
 		"githubwebhook": "the intake of the Git host events; it answers 204 with no body for every request, so it has no error answer",
+		"holdername":    "a helper of the adapters; it writes no error answer",
 		"idempotent":    "a helper of the adapters; its errors reach the error writer of each adapter",
 		"refusal":       "a helper of the adapters; its errors reach the classify functions of each adapter",
 		"tofuhttp":      "the OpenTofu HTTP backend; OpenTofu fixes its error shapes, which have no code field",

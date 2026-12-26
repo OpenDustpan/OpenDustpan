@@ -74,9 +74,9 @@ ASCII characters. The server keeps the record of a key for 24 hours.
   caller can send the `PUT` without a key, because that path needs the action
   only when the connection changes. A workflow engine that retries calls sends
   a key, so its identity needs the action.
-- The server compares a request with the first request by the body, the query
-  and the `If-Match` header. The same key and the same body with another
-  `If-Match` version is another request: it fails with 422 and the code
+- The server compares a request with the first request by the body, the query,
+  the `If-Match` header and the `If-None-Match` header. The same key and the
+  same body with another value of one of these headers is another request: it fails with 422 and the code
   `request.idempotency-key-reused`.
 - The same key with another request fails with 422 and the code
   `request.idempotency-key-reused`.
