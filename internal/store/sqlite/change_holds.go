@@ -76,6 +76,15 @@ func (t *jobTx) OpenHold(
 // lock stops most writers. This check relies on neither, because the job of a
 // hold can have no lock at all.
 func refuseUnderHold(ctx context.Context, q *db.Queries, w changehold.Write, u changehold.Unit, base error) error {
+	held, err := q.HasStandingChangeHold(ctx, u.ID)
+	if err != nil {
+		return fmt.Errorf("look for a change hold: %w", err)
+	}
+
+	if !held {
+		return nil
+	}
+
 	now, err := databaseNow(ctx, q)
 	if err != nil {
 		return err

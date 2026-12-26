@@ -266,9 +266,10 @@ func openHolds() []holdCase {
 // openSuccesses returns the cases in which the phase succeeds, and leaves the hold
 // open because a changing step that may fail did not end by itself.
 func openSuccesses() []holdCase {
-	cases := make([]holdCase, 0, 2)
+	exits := map[string]int{"after a signal": killedExit, "with no exit code": -1}
+	cases := make([]holdCase, 0, len(exits))
 
-	for name, exit := range map[string]int{"after a signal": killedExit, "with no exit code": -1} {
+	for name, exit := range exits {
 		cases = append(cases, holdCase{
 			"success " + name, func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 				t.Helper()

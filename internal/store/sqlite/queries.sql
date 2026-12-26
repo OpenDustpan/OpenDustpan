@@ -581,6 +581,11 @@ WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.
 -- Deletes the change holds of a unit that is purged, with the ended ones.
 DELETE FROM change_holds WHERE unit_id = ?;
 
+-- name: HasStandingChangeHold :one
+-- Reports whether a unit has a hold that did not end. Almost no unit has one, so
+-- the write paths ask this first and read the clock and the rows only for a hold.
+SELECT EXISTS (SELECT 1 FROM change_holds WHERE unit_id = ? AND ended_at_ms IS NULL);
+
 -- name: InsertChangeHold :exec
 -- Stores the hold of one phase. The first row stays: a second step of the phase
 -- adds nothing, and a later claim cannot replace the claim that began it.

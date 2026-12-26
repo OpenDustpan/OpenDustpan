@@ -1493,7 +1493,7 @@ func (s *RestoreService) afterApplyEntries(
 // swapResultOf returns the result of the swap step of op. It returns the zero
 // result when the step has none.
 func swapResultOf(op durable.Operation) (KeepAccessResult, error) {
-	none := KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: nil}
+	var none KeepAccessResult
 
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {

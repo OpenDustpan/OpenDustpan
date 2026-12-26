@@ -15228,6 +15228,19 @@ func (q *Queries) HasSourceSnapshot(ctx context.Context, id string) (bool, error
 	return exists, err
 }
 
+const hasStandingChangeHold = `-- name: HasStandingChangeHold :one
+SELECT EXISTS (SELECT 1 FROM change_holds WHERE unit_id = $1 AND ended_at_ms IS NULL)
+`
+
+// Reports whether a unit has a hold that did not end. Almost no unit has one, so
+// the write paths ask this first and read the clock and the rows only for a hold.
+func (q *Queries) HasStandingChangeHold(ctx context.Context, unitID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasStandingChangeHold, unitID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT COALESCE(MAX(version), 0)::BIGINT
 FROM updates

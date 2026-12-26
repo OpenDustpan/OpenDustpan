@@ -1454,7 +1454,7 @@ func requestFlows() []requestFlow {
 		// of installation grants, which the saver check reads again.
 		{"trigger fire", 183 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
 		{"trigger fire replay", 183 + 1 + 3, (*rtHarness).measureTriggerReplay},
-		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips + changeHoldReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
@@ -1492,7 +1492,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1524,7 +1524,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
+			72 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips + changeHoldReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1568,21 +1568,29 @@ func requestFlows() []requestFlow {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
-		{"pulumi stack import", 75 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			body := `{"version":3,"deployment":` + deployment(3) + `}`
-			h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
-		}},
+		{
+			"pulumi stack import",
+			75 + reachSettingReadTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				body := `{"version":3,"deployment":` + deployment(3) + `}`
+				h.measureStackCall(http.MethodPost, "/import", body, http.StatusOK)
+			},
+		},
 		// The restore appends its audit entry in the transaction that ends the
 		// restore update: one read of the namespace, one read of the last entry
 		// of the chain and one insert.
-		{"pulumi stack restore", 80 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			run := h.startUpdate()
-			h.save(run, 1)
-			h.complete(run)
-			h.measureStackCall(http.MethodPost, "/restore/1", "", http.StatusOK)
-		}},
+		{
+			"pulumi stack restore",
+			80 + reachSettingReadTrips + allowlistSwitchReadTrips + changeHoldReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				run := h.startUpdate()
+				h.save(run, 1)
+				h.complete(run)
+				h.measureStackCall(http.MethodPost, "/restore/1", "", http.StatusOK)
+			},
+		},
 		// The rename appends its audit entry in the transaction of the rename:
 		// one read of the namespace, one read of the last entry of the chain and
 		// one insert.
@@ -2223,6 +2231,11 @@ const registryPublishTrips = 11 + publishHoldTrips + 2*reachSettingReadTrips + a
 // numbers of the request flows are measured with PostgreSQL.
 const allowlistSwitchReadTrips = 1
 
+// changeHoldReadTrips is the number of round trips of the check for a change
+// hold in a write that takes the state lock or starts an update: one query. A
+// unit with no hold needs no more reads.
+const changeHoldReadTrips = 1
+
 // settingReadTrips is the number of round trips of one read of a setting
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then
 // GetSettingsState (Get, :54), two statements.
@@ -2404,13 +2417,21 @@ func restoreModel() costModel {
 			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
 			breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips,
+			endedSessionsTrips + keptRunnerTrips + changeHoldTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// changeHoldTableTrips is the change in the fixed part for the table
+// change_holds. The dev strip counts no rows in it, so it costs 2 round trips
+// fewer than a table in the model. The check of the staged holds is 1 query. The
+// swap reads the clock, merges the holds of the installation, opens the holds
+// that did not end, and reads the held units: 4 more. The runs save no hold, and
+// the count does not grow with the units.
+const changeHoldTableTrips = -2 + 1 + 4
 
 // endedSessionsTrips is the change in the fixed part for the end of the
 // sessions in the swap transaction: it reads the clock of the database, ends
