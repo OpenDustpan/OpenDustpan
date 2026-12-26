@@ -29,6 +29,11 @@ See the proposal for the facts about the CLI. The structure of a job, the claim,
 9. **A first line.** The standard error of a preview is empty, so a long preview would write nothing for minutes. At its start, the log says that the launcher keeps the standard output of the step as the readable plan.
 10. **An older launcher.** It does not know the field `standardOutput`, and it would see an output with an empty path. It refuses the empty path before the step starts, so it never runs the preview and loses the plan. A test keeps this for the oldest release that the server accepts.
 11. **An allowlist of tools.** `checkRunnerTool` stays an allowlist, with the two tools. An unknown tool is refused.
+12. **The secrets of a profile are marked before the upload.** A program can put a secret of a profile into a property and not mark it, and then the preview holds it in plain text. The launcher holds the texts that it hides in the job log. For a job with such texts, it marks each value of the document that contains one, with the rules of issue #6306 for OpenTofu: at least 4 bytes, the encoded forms and the lines of a text, a text inside a longer value, and a text in the key of a map, which marks the whole map.
+    - The mark is the object that Pulumi uses for a secret value (the signature key with the signature of a secret), with the value in it. The server masks this object today and still sees that the value changes. The text `[secret]` in place of the value would make two different values equal, and an approver would see no change.
+    - `internal/pulumiplan` gets one change: a reveal shows the value in the mark, and not the mark. A reveal needs `unit:read-secrets`, as today.
+    - The marking covers the inputs and the outputs of the old and the new state of each step, and the configuration of the stack in the document. Some places cannot hold the mark, for example a URN, an ID or a message in the list `diagnostics`. A message gets the mask of the job log. For a text in another such place, the launcher stores no plan and the phase fails. The reason names the kind of the place, and never the text.
+    - When the launcher cannot read or mark the document completely, it stores no plan and the phase fails. A job with no such texts skips the marking.
 
 ## Security
 
@@ -47,6 +52,7 @@ The text of the preview comes from the program of the team, which can be hostile
 | Launcher: a full disk | a write error during the step | `TestAFullDiskDoesNotBlockTheStep` |
 | Launcher: the reader of the messages | a message without an end, a very deep document, a message with control characters | `TestHostileDiagnostics`, `FuzzDiagnostics` |
 | Launcher: the log of a failed step | a secret value of the profile in a message, a property of the document | `TestFailedCaptureIsMasked`, `TestDocumentNeverInTheLog` |
+| Launcher: the marking of the readable plan | a secret of a profile in a property, in a key, in a longer text, in an encoded form, in a URN | `TestPreviewMarksProfileSecrets`, `TestPreviewThatCannotBeMarked` |
 | Server: the reader of the plan | a document that is not a preview, a very large document | the tests of `internal/pulumiplan`, which exist |
 
 A checked structure makes an output with two sources impossible in the server. The launcher cannot rely on it, because it can meet a server of another version. So its checks stay, each with a test of its own. The masker knows only the values that the launcher got, and not the secrets of the stack. For those, the protection is that the CLI writes `[secret]`, which the proposal shows for five versions, and that only messages go to the log.

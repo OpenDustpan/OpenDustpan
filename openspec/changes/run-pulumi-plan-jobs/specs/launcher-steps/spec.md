@@ -23,3 +23,19 @@ A step of the plan phase with the role `tool` SHALL be able to declare its stand
 #### Scenario: Too much text
 - **WHEN** the step writes more than 256 MiB
 - **THEN** the phase ends as failed with a reason that names the limit, and the launcher stores no plan
+
+### Requirement: The launcher marks the secrets of a profile in a Pulumi preview
+
+For a job that got secrets from a profile, the launcher SHALL mark each value of the preview that contains one of these secrets as a secret value of Pulumi, before it stores the preview as `plan-display`. It SHALL use the same rules as the job log for the texts that count. It SHALL NOT change another value. When it cannot read or mark the whole document, it SHALL store no plan and SHALL end the phase as failed, with a reason that does not hold the secret.
+
+#### Scenario: The program does not mark the secret
+- **WHEN** a program puts a secret of the profile into a property as plain text, and the property changes
+- **THEN** the plan summary shows the property as masked and changed, and a reveal by a person with `unit:read-secrets` shows the value
+
+#### Scenario: The secret is in a longer text or in a key
+- **WHEN** a property contains the secret inside a URL, or a map has a key that contains it
+- **THEN** the plan summary masks the whole property or the whole map
+
+#### Scenario: The secret is in a place that cannot hold the mark
+- **WHEN** the name of a resource contains the secret
+- **THEN** the launcher stores no plan, and the phase ends as failed with a reason that names the kind of the place and not the secret
