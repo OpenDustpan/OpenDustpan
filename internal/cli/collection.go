@@ -30,6 +30,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/collection"
 	namespacedomain "opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -198,8 +199,18 @@ func readAdminTokenFile(path string) ([]string, error) {
 
 // loadAdminTokens reads the admin tokens from the process environment, as
 // namespace create does: the variable holds comma-separated tokens; the file
-// holds tokens separated by commas or new lines.
-func loadAdminTokens() ([]string, error) {
+// holds tokens separated by commas or new lines. It hides the tokens from what
+// the command of ctx prints.
+func loadAdminTokens(ctx context.Context) ([]string, error) {
+	tokens, err := readAdminTokens()
+	servertext.Hide(ctx, tokens...)
+
+	return tokens, err
+}
+
+// readAdminTokens is loadAdminTokens with no effect on the output. Only
+// loadAdminTokens calls it.
+func readAdminTokens() ([]string, error) {
 	if raw := os.Getenv("DUSTPAN_ADMIN_TOKEN"); strings.TrimSpace(raw) != "" {
 		return strings.Split(raw, ","), nil
 	}
@@ -219,8 +230,8 @@ func loadAdminTokens() ([]string, error) {
 // inventoryToken returns the access token of the command from
 // DUSTPAN_ADMIN_TOKEN, or from the file in DUSTPAN_ADMIN_TOKEN_FILE when the
 // variable is empty: the first token, as namespace create does.
-func inventoryToken(command string) (string, error) {
-	tokens, err := loadAdminTokens()
+func inventoryToken(ctx context.Context, command string) (string, error) {
+	tokens, err := loadAdminTokens(ctx)
 	if err != nil && !errors.Is(err, ErrInventoryNoToken) {
 		return "", err
 	}
@@ -353,7 +364,11 @@ func (c *ClientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		transport = c.allowed
 	}
 
-	resp, err := transport.RoundTrip(req)
+	// The filter is below each command. The writers of the binary remove the
+	// admin tokens again and do not rely on it.
+	filtered := servertext.Transport{Next: transport, Proxy: transport.Proxy}
+
+	resp, err := filtered.RoundTrip(req)
 	if err != nil {
 		return nil, tlspolicy.WrapHandshake(err, dest, "--allow-tls12")
 	}
@@ -703,7 +718,7 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -764,7 +779,7 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}

@@ -53,8 +53,9 @@ notification.
 The notification has the severity `warning`. Its object is the object of the
 lock: the stack or workspace for the lock of a tool and for a manual lock on a
 stack or workspace, the collection for a manual lock on a collection, and the
-namespace for a manual lock on the namespace. A person who can read the object
-can read the notification.
+namespace for a manual lock on the namespace. To read the notification, a person
+needs `namespace:read` on the namespace. For a lock on a stack or workspace, the
+person also needs `unit:read` on it.
 
 | Attribute | Value |
 | --- | --- |

@@ -123,9 +123,15 @@ func (s *Server) newWriteBackRunner() (*durable.Runner, error) {
 	return runner, nil
 }
 
-// startWriteBack starts the loops of the cleanup on ctx, or nothing when the
-// server has none.
+// startWriteBack starts the loops of the write-back executor and of its cleanup
+// on ctx. A server without one of them starts no loop for it.
 func (s *Server) startWriteBack(ctx context.Context, sweeps *sync.WaitGroup) error {
+	if s.writeBackExecutor != nil {
+		for range writeBackLoops {
+			sweeps.Go(func() { s.writeBackExecutor.Run(ctx) })
+		}
+	}
+
 	if s.writeBackCleaner == nil {
 		return nil
 	}

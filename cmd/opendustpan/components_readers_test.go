@@ -120,11 +120,11 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make, to the
-	// calls of the write-back cleanup and to the fetch of the code of a job. The worker
+	// calls of the write-back jobs and to the fetch of the code of a job. The worker
 	// component runs the last two.
 	"gitHost": {
-		"newGitHostService": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
-		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "api",
+		"newGitHostService": "all", "newWriteBackExecutor": "all", "newInstallationAPI": "api", "newJobPlanner": "api",
+		"newUnitSettingsHandler": "api", "sourceGitConfig": "all", "gitHostRules": "all",
 	},
 	"oidcProviders": {
 		"bindingOf":             "api",
@@ -184,19 +184,20 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// subscription service of the api component and the dispatcher of the
 	// worker component both read the units of a filter.
 	"sinks": {
-		"allHandlers":            "api",
-		"mountAPI":               "api",
-		"newSinksHandler":        "api",
-		"newNotifyDispatcher":    "worker",
-		"newNotifyWorker":        "worker",
-		"newSubscriptionService": "api",
-		"newProfileAPIs":         "api",
-		"removalAlertServiceOf":  "api",
-		"sinkSenders":            "api",
-		"lockWatchOf":            "worker",
-		"resolveFilterObjects":   "all",
-		"configureTokenWarnings": "worker",
-		"newProfilePurger":       "worker",
+		"allHandlers":                "api",
+		"mountAPI":                   "api",
+		"newSinksHandler":            "api",
+		"newNotifyDispatcher":        "worker",
+		"newNotifyWorker":            "worker",
+		"newSubscriptionService":     "api",
+		"newProfileAPIs":             "api",
+		"removalAlertServiceOf":      "api",
+		"sinkSenders":                "api",
+		"lockWatchOf":                "worker",
+		"resolveFilterObjects":       "all",
+		"configureTokenWarnings":     "worker",
+		"configureLastAdminWarnings": "worker",
+		"newProfilePurger":           "worker",
 	},
 }
 
