@@ -171,6 +171,10 @@ func testFinalStateVersionCloses(t *testing.T, h Harness) {
 
 	delivered := deliver(t, h, f, f.unit, job.DeliveryDirectPush)
 
+	// No state version closed the job, so it has nothing to verify.
+	err = h.Jobs.SetVerification(t.Context(), delivered.ID, verifiedBy(job.RuleContent), f.fence, nil)
+	wantError(t, "SetVerification of an open job", err, job.ErrInvalid)
+
 	// A final write of another unit closes none of this unit.
 	writeStateOf(t, h, f.fence, other, true)
 	assertState(t, h, delivered.ID, job.StateAwaitingState)
