@@ -204,7 +204,7 @@ func TestCreateRefusals(t *testing.T) {
 		{"data after the document", scheduleDoc + ` {}`, nil, http.StatusBadRequest, "request.body-invalid"},
 		{
 			"a body above the limit",
-			`{"kind":"schedule","x":"` + strings.Repeat("a", 17<<10) + `"}`,
+			`{"kind":"schedule","x":"` + strings.Repeat("a", 33<<10) + `"}`,
 			nil,
 			http.StatusBadRequest,
 			"request.body-invalid",

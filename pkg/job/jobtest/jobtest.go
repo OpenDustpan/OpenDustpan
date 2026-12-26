@@ -295,7 +295,7 @@ func Run(t *testing.T, newHarness Factory) {
 	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases(),
-		executionSourceCases())
+		executionSourceCases(), destroyResultCases())
 
 	runCases(t, newHarness, cases)
 
