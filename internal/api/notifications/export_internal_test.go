@@ -96,3 +96,6 @@ func RedeliveryAnswerOf(result any) (string, error) {
 
 	return string(answer.Body), err
 }
+
+// WaitsForHostOf reports whether the history shows the host of the destination for d.
+func WaitsForHostOf(d *notify.Delivery) bool { return showsHost(toDeliveryDocument(d)) }

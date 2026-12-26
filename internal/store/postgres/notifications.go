@@ -1578,6 +1578,9 @@ func (k NotificationStore) Redeliver(
 		// deliveries. The lock comes before the read of the subscription and of the
 		// sink. So that write ends before this one starts to read, or it sees the
 		// pending delivery of this one.
+		//
+		// Defense in depth: this lock stays also where the audit entry of a write
+		// locks the row of the namespace, and it does not rely on that lock.
 		if lockErr := lockSubscription(ctx, q, d.Subscription); lockErr != nil {
 			return lockErr
 		}

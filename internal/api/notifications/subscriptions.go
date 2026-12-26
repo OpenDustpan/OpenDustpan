@@ -819,12 +819,15 @@ func (h *Handler) sinkHost(s *notify.Sink) string {
 	return ""
 }
 
+// showsHost reports whether the history shows a host for d: it can be sent again, and
+// it goes to a sink and not to the contact of a person.
+func showsHost(d deliveryDocument) bool { return d.RedeliverableAt != nil && d.Contact == "" }
+
 // showHosts sets the host of each document of docs that can be sent again. It reads
 // the sinks of ns one time, and only when a document needs it. A document whose sink
 // is gone keeps no host.
 func (h *Handler) showHosts(ctx context.Context, ns namespace.Name, docs []deliveryDocument) error {
-	waiting := func(d deliveryDocument) bool { return d.RedeliverableAt != nil && d.Contact == "" }
-	if !slices.ContainsFunc(docs, waiting) {
+	if !slices.ContainsFunc(docs, showsHost) {
 		return nil
 	}
 
@@ -839,7 +842,7 @@ func (h *Handler) showHosts(ctx context.Context, ns namespace.Name, docs []deliv
 	}
 
 	for i := range docs {
-		if waiting(docs[i]) {
+		if showsHost(docs[i]) {
 			docs[i].SinkHost = hosts[docs[i].Sink]
 		}
 	}

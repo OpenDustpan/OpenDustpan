@@ -122,6 +122,27 @@ func TestHistoryWithoutAHost(t *testing.T) {
 	}
 }
 
+// TestHistoryHostOfAContact checks that a stopped delivery to the contact of a person
+// shows no host, also when its row holds the ID of a destination.
+func TestHistoryHostOfAContact(t *testing.T) {
+	t.Parallel()
+
+	var d notify.Delivery
+
+	d.ID, d.Subscription, d.Sink, d.State = "dlv-1", "sub-1", "snk-1", notify.DeliveryAbandoned
+	d.DeliveredAt = time.UnixMilli(1).UTC()
+
+	if !apinotifications.WaitsForHostOf(&d) {
+		t.Error("a stopped delivery to a destination shows no host")
+	}
+
+	d.Contact = "alice@example.com"
+
+	if apinotifications.WaitsForHostOf(&d) {
+		t.Error("a delivery to a contact shows a host")
+	}
+}
+
 // TestHostOfEachKind checks that only the kinds that send to a URL show a host. An
 // address, a kind that the server does not know and a stored URL show nothing.
 func TestHostOfEachKind(t *testing.T) {
