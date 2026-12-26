@@ -26,7 +26,7 @@ The user path after this change:
 2. **The operation `source.fetch`.** Its handler gets the pack through `internal/gitfetch`, seals it with the data key of the namespace and writes it to the blob store. It records the hash and the size, or the reason of the failure.
 3. **The session route `GET /runner/v1/session/source`** and `Assignment.Source`. It answers `source-not-ready` with `Retry-After` while the fetch runs, and `source-failed` with the reason after a failure.
 4. **A reader of a git pack (`pkg/launcher/internal/gitpack`, new).** It reads a pack of version 2 or 3 with the standard library, resolves each delta, and computes the ID of every object from its content. It holds at most one object in memory, and writes the result of a delta to a spool file.
-5. **The checkout (`pkg/launcher/checkout`, new)** and the download in the launcher. The checkout checks the SHA-256 of the pack, every object, path, mode and link that the commit reaches, and the limits. Only then it writes the files, as the step user when there is one.
+5. **The checkout (`pkg/launcher/internal/checkout`, new)** and the download in the launcher. The checkout checks the SHA-256 of the pack, every object, path, mode and link that the commit reaches, and the limits. Only then it writes the files, as the step user when there is one.
 6. **The job start.** The server resolves the ref to a full commit ID before the start transaction. The transaction stores the commit on the job, links the job to the snapshot and starts `source.fetch`.
 7. **The retention.** A sweep deletes a snapshot 7 days after the end of the last job that names it.
 

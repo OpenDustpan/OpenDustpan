@@ -19,7 +19,8 @@ const (
 // the retention that the api component records and that the worker deletes
 // at, --audit-sink is listed by the api component and shipped to by the
 // worker, --blob-cache-bytes wraps the blob store that the worker reads, and
-// --git-host-allowed-ranges limits the calls of the write-back cleanup too.
+// --git-host-allowed-ranges limits also the calls of the write-back cleanup and the
+// fetch of the code of a job.
 // TestComponentOnlyMatchesReaders in cmd/opendustpan checks each entry
 // against the code that reads the setting.
 //

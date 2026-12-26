@@ -479,7 +479,8 @@ var Settings = []*Setting{
 			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
-			"that can never fit answers 413.",
+			"that can never fit answers 413. One person gets at most one half of the budget, but the only running "+
+			"request of a person can use more.",
 	).WithFile("max-body-bytes-in-flight"),
 	intSetting(
 		"max-plugin-spools", "DUSTPAN_MAX_PLUGIN_SPOOLS", "8",
