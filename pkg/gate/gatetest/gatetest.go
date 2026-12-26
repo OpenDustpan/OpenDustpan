@@ -983,6 +983,14 @@ func engineEvaluateCases(fx *fixtures) []EngineCase {
 			Checks:   "A gate with unless { principal in OpenDustpan::Group::\"sre\" } does not match a principal with the group sre.",
 		},
 		{
+			Name:     "unknown-facts-are-named",
+			Method:   gate.Engine.NeededGroups,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "known-only"), pid(fx.acme, "unknown-too")},
+			Want:     gate.ErrInvalid,
+			Checks:   "NeededGroups and Unchecked name no group for a gate that matches while the flag of the group is false. They name only groups with a flag. NeededGroups refuses a policy that Check refuses with ErrInvalid, and it ends with the context.",
+		},
+		{
 			Name:     "source-kind-trigger",
 			Method:   gate.Engine.Evaluate,
 			Scopes:   []gate.Scope{fx.acme},

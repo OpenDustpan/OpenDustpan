@@ -102,6 +102,11 @@ type Answer struct {
 	// Diagnostics holds each policy that gave an error. A policy with a
 	// diagnostic is not in Matched.
 	Diagnostics []Diagnostic
+	// Unchecked holds the groups of facts that a gate could not check, for each gate that did not match and that reads
+	// or needs facts
+	// whose flag available is false in the request. It decides nothing. An adapter
+	// that cannot tell leaves it empty.
+	Unchecked map[PolicyID][]Group
 }
 
 // Engine is the policy engine port: the linked Cedar adapter and the
@@ -133,6 +138,11 @@ type Engine interface {
 	// guard refuses a change that the text could make it lift. It returns
 	// nil for any other text, which Check then refuses with a diagnostic.
 	CheckLimitMembership(ctx context.Context, text string) error
+	// NeededGroups returns the groups with the flag available without which the gate p
+	// cannot match: no value of the other facts makes p match while the flag is
+	// false. It returns nil when it cannot tell, and ErrInvalid for a policy that
+	// Check refuses. The answer decides nothing: a save warns with it.
+	NeededGroups(ctx context.Context, schema Schema, p Policy) ([]Group, error)
 	// Evaluate evaluates set for each request, and returns one answer for
 	// each request in request order. An error of one policy, also a policy
 	// that does not compile, is a diagnostic of each answer, never an error

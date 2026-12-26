@@ -51,3 +51,7 @@ When a gate reads a group of facts that is not available and does not match, the
 #### Scenario: Save of a gate that cannot match
 - **WHEN** a person saves a `deny` gate whose condition cannot match while the plan is unknown
 - **THEN** the server stores the gate, and the answer warns about it
+
+#### Scenario: Caller who may not read the gates
+- **WHEN** a caller without `namespace:read-gates` reads the job
+- **THEN** the answer names no gate that did not check the plan

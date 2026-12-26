@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -306,6 +307,9 @@ type gateBody struct {
 	AcceptHeldLocks bool             `json:"acceptHeldLocks,omitempty"`
 	CheckedWith     *checkedWithBody `json:"checkedWith,omitempty"`
 	Version         int64            `json:"version,omitempty"`
+	// Warnings is a field of the answer of a save only: each entry names facts
+	// without which the gate cannot match.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // gateListBody is the answer of the list route of the gates.
@@ -340,6 +344,7 @@ func gateOf(g gate.Gate) gateBody {
 		ID: string(g.ID), DecisionPoint: string(g.DecisionPoint), Condition: g.Condition, Unless: g.Unless,
 		Outcome: string(g.Outcome), Message: g.Message, Mode: string(g.Mode), OnError: string(g.OnError),
 		Final: g.Final, Reason: "", AcceptHeldLocks: false, CheckedWith: checked, Version: g.Version,
+		Warnings: nil,
 	}
 }
 
@@ -498,7 +503,7 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 		return
 	}
 
-	if in.ID != "" {
+	if in.ID != "" || in.Warnings != nil {
 		h.writeError(ctx, w, errInvalidBody)
 
 		return
@@ -544,7 +549,25 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 	}
 
 	w.Header().Set("ETag", etag(stored.Version))
-	h.writeJSON(ctx, w, http.StatusOK, gateOf(stored))
+
+	out := gateOf(stored)
+	out.Warnings = h.gateWarnings(ctx, stored)
+
+	h.writeJSON(ctx, w, http.StatusOK, out)
+}
+
+// gateWarnings returns the warnings of the answer of a save. The gate is stored, so
+// a check that fails is a warning too, and not an error.
+func (h *Handler) gateWarnings(ctx context.Context, g gate.Gate) []string {
+	warnings, err := h.gates.GateWarnings(ctx, g)
+	if err != nil {
+		h.logger.WarnContext(ctx, "the check of a stored gate for facts that it needs failed",
+			slog.String("gate", string(g.ID)), slog.String("error", err.Error()))
+
+		return []string{"The server stored the gate, but it could not find out which facts the gate needs to match."}
+	}
+
+	return warnings
 }
 
 // gateFrom builds the gate of a request body. The values are not checked

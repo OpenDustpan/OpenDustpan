@@ -306,19 +306,24 @@ func (s *ConfigService) deleteObject(ctx context.Context, ref ObjectRef, e audit
 // checkGate type-checks g against the fact schema of its decision point, and
 // returns g with the engine and the schema that it passed.
 func (s *ConfigService) checkGate(ctx context.Context, g Gate) (Gate, error) {
-	version := SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}
+	schema := schemaOfGate(&g)
 
-	if err := s.checkPolicy(ctx, Schema{Version: version, PathSets: nil}, gatePolicy(&g)); err != nil {
+	if err := s.checkPolicy(ctx, schema, gatePolicy(&g)); err != nil {
 		return Gate{}, err
 	}
 
-	g.CheckedWith = CheckedWith{Engine: s.engine.Version(), Schema: version}
+	g.CheckedWith = CheckedWith{Engine: s.engine.Version(), Schema: schema.Version}
 	// The caller never sets these two. The state is computed at load, and no
 	// path set can be read until the path sets have a route.
 	g.State = ""
 	g.Reads = nil
 
 	return g, nil
+}
+
+// schemaOfGate returns the fact schema against which a save checks g.
+func schemaOfGate(g *Gate) Schema {
+	return Schema{Version: SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}, PathSets: nil}
 }
 
 // checkPolicy asks the engine to check p, and returns a *CheckError for a

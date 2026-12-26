@@ -13,7 +13,7 @@ The path of the administrator:
 
 | Error | What the person sees | The call that helps |
 | --- | --- | --- |
-| The plan has no readable part | The decision has the result `warn` and names the facts that are not available | `GET /api/dustpan/v1/namespaces/{namespace}/gate-decisions/{id}` |
+| The plan has no readable part | The decision has the result `warn` and names the facts that are not available | `GET /api/dustpan/v1/namespaces/{namespace}/decision-records/{id}` |
 | A gate denies the plan | The job is `failed` and its reason names the decision record | The same call |
 
 Evidence:

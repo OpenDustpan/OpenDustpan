@@ -183,8 +183,11 @@ func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []ga
 // compiledSet is the Cedar policy set of a gate.PolicySet.
 type compiledSet struct {
 	stateIndependent []gate.PolicyID
-	policies         *cedar.PolicySet
-	byID             map[cedar.PolicyID]gate.PolicyID
+	// unknowable holds the groups that each gate reads or needs, and whose facts can
+	// be unknown.
+	unknowable map[gate.PolicyID][]gate.Group
+	policies   *cedar.PolicySet
+	byID       map[cedar.PolicyID]gate.PolicyID
 	// refused holds the policies that the engine refuses. They are a
 	// diagnostic of each answer.
 	refused []gate.Diagnostic
@@ -201,7 +204,7 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 
 	answer := gate.Answer{
 		RequestID: r.ID, Matched: nil, Diagnostics: slices.Clone(cs.refused),
-		StateIndependent: slices.Clone(cs.stateIndependent),
+		StateIndependent: slices.Clone(cs.stateIndependent), Unchecked: nil,
 	}
 
 	for _, reason := range diag.Reasons {
@@ -217,6 +220,8 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 		)
 	}
 
+	answer.Unchecked = cs.uncheckedOf(&answer, creq.Context)
+
 	sortAnswer(&answer)
 
 	return answer, nil
@@ -228,6 +233,7 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, error) {
 	cs := &compiledSet{
 		stateIndependent: nil,
+		unknowable:       map[gate.PolicyID][]gate.Group{},
 		policies:         cedar.NewPolicySet(),
 		byID:             make(map[cedar.PolicyID]gate.PolicyID, len(set.Policies)),
 		refused:          nil,
@@ -256,6 +262,12 @@ func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, 
 		if c.stateIndependent {
 			cs.stateIndependent = append(cs.stateIndependent, p.ID)
 		}
+
+		if groups := slices.Concat(c.unknowable.read, c.unknowable.needed); len(groups) > 0 {
+			slices.Sort(groups)
+			cs.unknowable[p.ID] = slices.Compact(groups)
+		}
+
 		cs.policies.Add(id, c.policy)
 	}
 

@@ -69,12 +69,20 @@ func record(t *testing.T, ns namespace.Name, change gate.ChangeRef, at time.Time
 				{
 					Policy: gate.PolicyID{Scope: gate.InstallationScope(), ID: "builtin/plan-readable"}, Version: 1,
 					Mode: gate.ModeEnforce, Outcome: gate.OutcomeDeny, Matched: false, Error: false, Diagnostic: "",
-					Skipped: false, BrokenBy: "", Message: "",
+					Skipped: false, BrokenBy: "", Message: "", Note: "",
 				},
 				{
-					Policy: gate.PolicyID{Scope: scope, ID: "cost-cap"}, Version: 2, Mode: gate.ModeEvaluate,
-					Outcome: gate.ApprovalOutcome("dba-review"), Matched: true, Error: false, Diagnostic: "",
-					Skipped: false, BrokenBy: "audit-7", Message: "cost goes up by 150",
+					Policy:     gate.PolicyID{Scope: scope, ID: "cost-cap"},
+					Version:    2,
+					Mode:       gate.ModeEvaluate,
+					Outcome:    gate.ApprovalOutcome("dba-review"),
+					Matched:    true,
+					Error:      false,
+					Diagnostic: "",
+					Skipped:    false,
+					BrokenBy:   "audit-7",
+					Message:    "cost goes up by 150",
+					Note:       "The gate did not check the plan.",
 				},
 			},
 			Cause:  "",
@@ -136,7 +144,7 @@ func accessRecord(t *testing.T, ns namespace.Name, subject string, limit gate.Po
 	r.Action = "state.read"
 	r.Units[0].Gates = []gate.PolicyResult{{
 		Policy: limit, Version: 1, Mode: gate.ModeEnforce, Outcome: gate.OutcomeDeny, Matched: true, Error: false,
-		Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+		Diagnostic: "", Skipped: false, BrokenBy: "", Message: "", Note: "",
 	}}
 	r.Requirements = nil
 	r.Result = gate.ResultDeny

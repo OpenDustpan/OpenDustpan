@@ -9,8 +9,8 @@
 
 ## 2. The visible unknown
 
-- [ ] 2.1 The decision and the record name each gate that read a group that is not available and did not match. Check: a test of the three forms of a count gate, with a known and with an unknown plan.
-- [ ] 2.2 The answer of a save warns about a `deny` or an approval gate that cannot match while a group is not available. Check: a handler test and an e2e step.
+- [x] 2.1 The decision and the record name each gate that read a group that is not available and did not match. The job answer shows it to a caller who may read the gates. Check: `TestChangePlannedNamesTheGateThatCouldNotCheck`, `TestGetJobNamesTheGatesOfTheDecision` and `TestGetJobHidesTheGates`.
+- [x] 2.2 The answer of a save warns about a `deny` or an approval gate that cannot match while a group is not available. Check: `TestNeededGroups`, `TestGatePutWarnsAboutFactsThatTheGateNeeds` and the step `gateRoutesWarnings` of `TestGateRoutes`.
 
 ## 3. The proof with the real tools
 

@@ -89,7 +89,7 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 		call:     call,
 		resource: resource,
 		limits:   cfg.AccessLimits,
-		answer:   Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
+		answer:   Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil, Unchecked: nil},
 		facts: AccessFacts{
 			Schema:         accessSchema(),
 			Principal:      PrincipalFacts{Kind: subject.Kind, Credential: subject.Credential},
@@ -152,7 +152,7 @@ func (lc *limitCheck) verdict() limitVerdict {
 	for _, l := range lc.limits {
 		pr := PolicyResult{
 			Policy: l.PolicyID(), Version: l.Version, Mode: ModeEnforce, Outcome: OutcomeDeny, Matched: false,
-			Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+			Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "", Note: "",
 		}
 
 		for _, d := range lc.answer.Diagnostics {

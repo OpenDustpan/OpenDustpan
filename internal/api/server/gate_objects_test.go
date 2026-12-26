@@ -52,6 +52,7 @@ type gateObjectDoc struct {
 	CheckedWith   *checkedWithDoc `json:"checkedWith"`
 	Policy        string          `json:"policy"`
 	Version       int64           `json:"version"`
+	Warnings      []string        `json:"warnings"`
 }
 
 type checkedWithDoc struct {
@@ -148,6 +149,46 @@ func TestGatePutShowsTheEffectiveValues(t *testing.T) {
 			got,
 		)
 	}
+}
+
+// TestGatePutWarnsAboutFactsThatTheGateNeeds proves that the answer of a save warns
+// about a gate that cannot match while the plan is unknown, that the gate is stored,
+// and that the read of the gate has no warning.
+func TestGatePutWarnsAboutFactsThatTheGateNeeds(t *testing.T) {
+	t.Parallel()
+
+	for condition, want := range map[string]int{
+		"context.plan.available && context.plan.destroy > 0":  1,
+		"!context.plan.available || context.plan.destroy > 0": 0,
+	} {
+		_, h := newGateHandler(t, adminGates())
+		url := gateBase + "acme/gates/no-destroy"
+		doc := `{"decisionPoint":"change.planned","condition":"` + condition + `","outcome":"deny","message":"No"}`
+
+		for _, tc := range []struct {
+			method, body string
+			want         int
+		}{{http.MethodPut, doc, want}, {http.MethodGet, "", 0}} {
+			rec := serveGate(t, h, gateCall{tc.method, url, tc.body, ""})
+			wantStatus(t, rec, http.StatusOK)
+
+			var got gateObjectDoc
+
+			decodeGateJSON(t, rec, &got)
+
+			if len(got.Warnings) != tc.want || got.Version != 1 {
+				t.Errorf("%s %s = %+v, want %d warnings and version 1", tc.method, condition, got, tc.want)
+			}
+
+			if tc.want == 1 && !strings.Contains(got.Warnings[0], "context.plan.available") {
+				t.Errorf("warning = %q, want it to name the flag", got.Warnings[0])
+			}
+		}
+	}
+
+	_, h := newGateHandler(t, adminGates())
+	doc := `{"decisionPoint":"change.planned","condition":"true","outcome":"deny","message":"No","warnings":["x"]}`
+	wantStatus(t, serveGate(t, h, gateCall{http.MethodPut, gateBase + "acme/gates/g", doc, ""}), http.StatusBadRequest)
 }
 
 // TestGateRoutesRefusals proves that a request that is not valid answers its

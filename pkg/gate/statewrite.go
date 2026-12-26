@@ -674,6 +674,10 @@ func checkAnswerPolicies(a *Answer, policies []Policy) error {
 		named = append(named, a.Diagnostics[i].Policy)
 	}
 
+	for id := range a.Unchecked {
+		named = append(named, id)
+	}
+
 	for _, id := range named {
 		if !sent(id) {
 			return fmt.Errorf("%w: the engine answer names the policy %s, which was not asked", ErrUnavailable, id)
@@ -845,7 +849,7 @@ func (r *gateRun) gateResult(pr *PolicyResult, g *Gate, u *unitEval, answer *Ans
 func newPolicyResult(g *Gate) PolicyResult {
 	return PolicyResult{
 		Policy: g.PolicyID(), Version: g.Version, Mode: g.Mode, Outcome: g.Outcome, Matched: false,
-		Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "",
+		Error: false, Diagnostic: "", Skipped: false, BrokenBy: "", Message: "", Note: "",
 	}
 }
 
@@ -860,6 +864,12 @@ func (r *gateRun) readAnswer(pr *PolicyResult, answer *Answer) {
 	if !pr.Error && slices.Contains(answer.Matched, pr.Policy) {
 		pr.Matched = true
 	}
+
+	if pr.Error || pr.Matched {
+		return
+	}
+
+	pr.Note = uncheckedNote(answer.Unchecked[pr.Policy])
 }
 
 // enforce adds the effect of the enforced gate g to eff.

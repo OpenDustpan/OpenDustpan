@@ -26,6 +26,33 @@ func TestStarterPacks(t *testing.T) {
 	}
 }
 
+// TestStarterPacksHoldAnUnknownChange proves that no gate of a pack lets a change pass
+// because the server does not know facts.
+func TestStarterPacksHoldAnUnknownChange(t *testing.T) {
+	t.Parallel()
+
+	packs, err := gatepack.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range packs {
+		g := &packs[i].File.Gate
+		schema := gate.Schema{
+			Version: gate.SchemaVersion{Subject: string(g.DecisionPoint), Major: 1, Minor: 0}, PathSets: nil,
+		}
+		p := gate.Policy{
+			ID: g.PolicyID(), Version: 1, Kind: gate.PolicyGate, Point: g.DecisionPoint, Condition: g.Condition,
+			Unless: g.Unless, Text: "",
+		}
+
+		groups, err := cedargo.New().NeededGroups(t.Context(), schema, p)
+		if err != nil || len(groups) != 0 {
+			t.Errorf("pack %s: NeededGroups() = %v, %v, want none", packs[i].ID, groups, err)
+		}
+	}
+}
+
 func TestStarterPackRefusals(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*gatepack.Pack){

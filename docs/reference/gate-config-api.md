@@ -150,7 +150,10 @@ use this condition:
 ```
 
 A condition such as `context.plan.available && context.plan.destroy > 0` does not match
-a plan that the server cannot read. Use it only when such a plan may go on.
+a plan that the server cannot read. Use it only when such a plan may go on. The
+answer of the save warns about it. When such a gate then lets an unknown plan go on,
+the decision record has a `note` at the gate: `The gate did not check the plan,
+because the server does not know it.` The job shows the same text under `unchecked`.
 
 The plan is unknown when the runner stored no readable part (`plan-display`), when a
 person redacted the plan, when the plan is larger than 64 MiB, or when it holds
@@ -381,6 +384,11 @@ names both.
 An answer also holds `id`, `version`, and `checkedWith`: the `engine` and the
 `schema` that the gate passed when the server saved it. An answer shows the
 effective `mode` and `onError`, also when the request left them empty.
+
+The answer of a save can hold `warnings`. The server stored the gate, but a change
+passes it while the server does not know some facts, for example the plan. Each
+warning names the flag, such as `context.plan.available`. Only a gate that denies or
+needs an approval gives this warning. Do not send `warnings` in a request.
 
 The server checks the condition and the `unless` clause against the fact schema
 of the decision point before it stores the gate. A gate that does not parse, that

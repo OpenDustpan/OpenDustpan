@@ -31,6 +31,7 @@ var errPolicy = errors.New("policy refused")
 type compiled struct {
 	policy           *cedar.Policy
 	stateIndependent bool
+	unknowable       unknowableGroups
 }
 
 // build returns the Cedar policy of p, checked against ts. It returns an
@@ -66,7 +67,13 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 		return nil, fmt.Errorf("%w: %w", errPolicy, err)
 	}
 
+	groups, groupsErr := unknowableGroupsOf(p, xp)
+	if groupsErr != nil {
+		return nil, groupsErr
+	}
+
 	return &compiled{
+		unknowable:       groups,
 		policy:           cedar.NewPolicyFromAST(toRoot(xp)),
 		stateIndependent: p.Kind == gate.PolicyGate && p.Point == gate.PointStateWrite && independentOfState(xp),
 	}, nil
