@@ -1,7 +1,9 @@
 package profile
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,12 +14,12 @@ func TestDigestTellsNodesApart(t *testing.T) {
 	t.Parallel()
 
 	sum := func(source string) digest {
-		root, err := decodeRoot([]byte(source))
+		head, err := decodeHead([]byte(source))
 		if err != nil {
-			t.Fatalf("decodeRoot(%q): %v", source, err)
+			t.Fatalf("decodeHead(%q): %v", source, err)
 		}
 
-		return nodeDigests{}.of(root)
+		return nodeDigests{}.of(head.Content[0])
 	}
 
 	for _, pair := range [][2]string{
@@ -52,15 +54,104 @@ func TestDigestTellsNodesApart(t *testing.T) {
 	}
 }
 
+// keyForms are texts of keys. Some of them give one key for a reader.
+func keyForms() []string {
+	return []string{
+		"null",
+		"Null",
+		"NULL",
+		"~",
+		"'null'",
+		"'~'",
+		"1",
+		"0x1",
+		"01",
+		"1.0",
+		"0.0",
+		"-0.0",
+		"010",
+		"8",
+		"1.1",
+		"1.10",
+		"'1'",
+		"true",
+		"True",
+		"TRUE",
+		"'true'",
+		"yes",
+		"a",
+		"'a'",
+		"A",
+		"!!str a",
+		"!!str 1", "!!null x",
+	}
+}
+
+// TestKeysOfValuesKeepTheirText writes keys that are one number into a map of values,
+// where each key is a path.
+func TestKeysOfValuesKeepTheirText(t *testing.T) {
+	t.Parallel()
+
+	entries := parsed(t, "values:\n  a: { 1.1: x, 1.10: x, 1: x, 1.0: x, 010: x, 8: x }\n").Entries()
+	if len(entries) != 6 {
+		t.Errorf("%d entries, want 6: %+v", len(entries), entries)
+	}
+}
+
+// TestNoKeyReplacesAnother puts each pair of key forms into a map at each place that an
+// open reads as one value. The parser refuses the pair, or the value holds both keys.
+func TestNoKeyReplacesAnother(t *testing.T) {
+	t.Parallel()
+
+	refused := 0
+
+	for _, a := range keyForms() {
+		for _, b := range keyForms() {
+			for _, place := range []string{"{ $value: { %s: 1, %s: 2 } }", "[ { %s: 1, %s: 2 } ]"} {
+				switch n := keysIn(t, fmt.Sprintf(place, a, b)); n {
+				case 0:
+					refused++
+				case pairSize:
+				default:
+					t.Errorf("the keys %s and %s give %d keys, want 2 or a refusal", a, b, n)
+				}
+			}
+		}
+	}
+
+	if all := 2 * len(keyForms()) * len(keyForms()); refused == 0 || refused == all {
+		t.Errorf("the parser refused %d of %d maps", refused, all)
+	}
+}
+
+// keysIn returns the number of keys that an open sees in the map of text, or 0 when the
+// parser refuses it.
+func keysIn(t *testing.T, text string) int {
+	t.Helper()
+
+	d, err := ParseDocument([]byte("schemaVersion: 1\nvalues:\n  m: " + text + "\n"))
+	if errors.Is(err, ErrInvalid) {
+		return 0
+	}
+
+	if err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+
+	value := d.Entries()[0].Value
+	if list, ok := value.([]any); ok {
+		value = list[0]
+	}
+
+	return reflect.ValueOf(value).Len()
+}
+
 // TestDigestTellsKeysApartAsTheReaderDoes compares each pair of forms of a key. Two
 // forms can share a digest only when the reader of the values gives them one path.
 func TestDigestTellsKeysApartAsTheReaderDoes(t *testing.T) {
 	t.Parallel()
 
-	keys := []string{
-		"null", "Null", "NULL", "~", "'null'", "'~'", "1", "0x1", "01", "1.0", "'1'", "true", "True", "TRUE",
-		"'true'", "yes", "a", "'a'", "A", "!!str a", "!!str 1", "!!null x",
-	}
+	keys := keyForms()
 	path := func(key string) string {
 		entries := parsed(t, "values:\n  "+key+": x\n").Entries()
 		if len(entries) != 1 {

@@ -73,13 +73,14 @@ func TestServeCheckAcceptsValidNetFlags(t *testing.T) {
 	}
 }
 
-// TestServeRefusesAStrayArgument proves that serve names an argument that is
-// not a flag, so a typo does not start the server with a default.
+// TestServeRefusesAStrayArgument proves that serve refuses an argument that is
+// not a flag, so a typo does not start the server with a default. The error does
+// not show the argument, which can be a database URL.
 func TestServeRefusesAStrayArgument(t *testing.T) {
 	t.Parallel()
 
 	err := serveWith(t.Context(), []string{"extra-arg"}, io.Discard, false, time.Millisecond)
-	if err == nil || !errors.Is(err, errServeArgument) || !strings.Contains(err.Error(), `"extra-arg"`) {
-		t.Fatalf("serve extra-arg = %v, want errServeArgument that names the argument", err)
+	if err == nil || !errors.Is(err, errServeArgument) || strings.Contains(err.Error(), "extra-arg") {
+		t.Fatalf("serve extra-arg = %v, want errServeArgument without the argument", err)
 	}
 }

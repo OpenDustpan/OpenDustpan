@@ -145,7 +145,7 @@ func testValueEmptyOversize(t *testing.T) {
 	}
 }
 
-// testValueCanceled checks that a canceled context is a reference.
+// testValueCanceled checks that a canceled context is an unfinished run.
 func testValueCanceled(t *testing.T) {
 	t.Parallel()
 
@@ -155,12 +155,12 @@ func testValueCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrReference) {
-		t.Errorf("eval error = %v, want ErrReference", err)
+	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrUnfinished) {
+		t.Errorf("eval error = %v, want ErrUnfinished", err)
 	}
 }
 
-// testValueTimeout checks that a timeout is a reference.
+// testValueTimeout checks that the deadline of the caller is an unfinished run.
 func testValueTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -172,7 +172,7 @@ func testValueTimeout(t *testing.T) {
 
 	<-ctx.Done()
 
-	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrReference) {
-		t.Errorf("eval error = %v, want ErrReference", err)
+	if _, err := eval.Eval(ctx, `values.n`, values); !errors.Is(err, profile.ErrUnfinished) {
+		t.Errorf("eval error = %v, want ErrUnfinished", err)
 	}
 }

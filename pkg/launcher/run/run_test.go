@@ -766,7 +766,15 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 			return nil
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false})
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    true,
+				SessionOpen: false,
+			},
+		)
 	}
 
 	wantExit(t, config(t, f), launcher.ExitOK)
@@ -796,7 +804,13 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 		return refusal(409, protocol.ErrorClaimLost)
 	}
 
-	wantExit(t, config(t, f), launcher.ExitClaimLost)
+	// The clock stands still, so the lease never ends: only the answer of the
+	// server can end the step before its timeout.
+	f.assignment.Steps[0].Timeout = protocol.FromStd(20 * time.Second)
+	cfg := config(t, f)
+	cfg.Clock = func() (time.Duration, error) { return 0, nil }
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
 	wantGone(t, childOf(t, f.log("wait")))
 
 	if f.finishes != 0 || len(f.ends) != 0 {

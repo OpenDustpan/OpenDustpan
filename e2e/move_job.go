@@ -189,7 +189,9 @@ func movedJobBody(tb testing.TB, stored string, stack StackRef) string {
 
 // PassApplyOfJob makes the stored job id a refresh job in its apply phase, with
 // direct SQL in the database of the in-process server. It changes the operation
-// of the spec and the kind of the first phase in the body, and nothing else. The
+// of the spec, the kind of the first phase and the phase of each plan step in the
+// body, and marks the steps as steps that can change resources. It changes nothing
+// else. A success of an apply phase needs such a step. The
 // column current_changes keeps the value of the plan, so two jobs of one unit
 // can be in this state at the same time.
 //
@@ -239,7 +241,9 @@ func (e *Env) passSQLiteApply(ctx context.Context, tb testing.TB, id string) (in
 	}()
 
 	res, err := conn.ExecContext(ctx,
-		`UPDATE jobs SET body = json_set(body, '$.spec.operation', 'refresh', '$.phases[0].kind', 'apply')
+		`UPDATE jobs SET body = json_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
+	'"changesResources":false', '"changesResources":true'),
+	'$.spec.operation', 'refresh', '$.phases[0].kind', 'apply')
 WHERE id = ? AND json_extract(body, '$.phases[0].kind') = 'plan'`, id)
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)
@@ -270,7 +274,8 @@ func (e *Env) passPostgresApply(ctx context.Context, tb testing.TB, id string) (
 
 	tag, err := conn.Exec(ctx,
 		`UPDATE jobs SET body = jsonb_set(
-	jsonb_set(body::jsonb, '{spec,operation}', '"refresh"'), '{phases,0,kind}', '"apply"')::text
+	jsonb_set(replace(replace(body, '"phase":"plan"', '"phase":"apply"'),
+		'"changesResources":false', '"changesResources":true')::jsonb, '{spec,operation}', '"refresh"'), '{phases,0,kind}', '"apply"')::text
 WHERE id = $1 AND body::jsonb #>> '{phases,0,kind}' = 'plan'`, id)
 	if err != nil {
 		return 0, fmt.Errorf("update the job: %w", err)

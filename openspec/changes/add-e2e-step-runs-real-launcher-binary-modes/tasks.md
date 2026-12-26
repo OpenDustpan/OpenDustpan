@@ -4,11 +4,13 @@
 
 ## 1. Failing tests and build
 
-- [ ] 1.1 Write failing tests for static build, strict flags with code 64, copy mode and both helper modes in cmd/dustpan-launcher/binary_test.go. Check: TestStaticBinary fails on main
+- [ ] 1.1 Write failing tests for the static build, strict flags with exit code 64, copy mode and both helper modes. The original check required `TestStaticBinary` to fail on main.
+  - On `4df5363f2`, `TestBinaryFlags` rejects malformed run and copy flags with exit code 64. `TestBinaryHelpers` checks the OpenTofu and Git helpers (#5645). `TestBinaryCopy` checks the first copy, a failed replacement and a retry (#5809). All three pass in `cmd/dustpan-launcher/binary_test.go`.
+  - `TestStaticBinary` passes in `cmd/dustpan-launcher/static_test.go` (#5735). This result does not establish a failure on the earlier main.
 - [ ] 1.2 Write failing tests for run order, exit 0, exit 65, handoff channels, URL checks, default dirs in pkg/launcher/launcher_test.go. Check: TestLauncherRunOrder fails on main
 - [ ] 1.3 Write failing tests for credentials, timeouts, masking and secrets directory in pkg/launcher/volume_test.go. Check: TestLauncherCredentials fails on main
 - [ ] 1.4 Wire cmd/dustpan-launcher to the four modes with no new logic in cmd. Check: TestLauncherParseUsage
-- [ ] 1.5 Add the release build, static check and dependency check in cmd/dustpan-launcher/deps_test.go. Check: go list -deps check fails on a SQL driver import
+- [x] 1.5 Verify the release build and the static and dependency checks for `cmd/dustpan-launcher`. The Makefile target `build-launcher` sets `CGO_ENABLED=0` and embeds `main.version`. `TestStaticBinary` checks the ELF machine and the absence of `PT_INTERP` and `PT_DYNAMIC` on Linux amd64 and arm64. On `4df5363f2`, `TestLinkedDependencies` in `deps_test.go` passed. With a temporary Go overlay that imported `github.com/jackc/pgx/v5/stdlib`, it rejected both that driver and `database/sql`. It passed again without the overlay.
 - [ ] 1.6 SECURITY. Build the secrets directory guard in the NEW file pkg/launcher/secretsdir.go: it checks tmpfs or ramfs backing, mode 0700 for the directory and mode 0600 for files. Check: TestSecretsDirGuard
 - [ ] 1.7 SECURITY. Write a hostile test in the NEW file pkg/launcher/secretsdir_test.go that points the secrets directory at a disk path and at a path with a wrong mode, and checks that the launcher refuses before any step starts. Check: TestSecretsDirRefusesHostilePath
 - [ ] 1.8 SECURITY. Build the masker in pkg/launcher/mask.go (StreamMasker, Add at line 68): it replaces each secret of 4 or more bytes with [masked], also when the secret crosses a chunk end. Check: TestStreamMaskerChunkEnds
