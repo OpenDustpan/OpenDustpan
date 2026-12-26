@@ -40,6 +40,8 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.logRefused(ctx, err, status, body.Code, body.Message)
 
 	switch {
+	case body.Code == protocol.ErrorSourceNotReady:
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	case errors.Is(err, errRequestRate):
 		w.Header().Set("Retry-After", "1")
 	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
@@ -163,7 +165,7 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	case errors.Is(err, runner.ErrVersionAhead):
 		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionAhead, runner.ErrVersionAhead)
 	default:
-		return classifyProxy(err, mk)
+		return classifySource(err, mk)
 	}
 }
 

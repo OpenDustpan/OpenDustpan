@@ -35,6 +35,7 @@ func protocolPaths() map[string]identity.Action {
 		protocol.PathSessionPlanUpload: identity.ActionRunnerClaim,
 		protocol.PathSessionPlanCommit: identity.ActionRunnerClaim,
 		protocol.PathSessionPlanPart:   identity.ActionRunnerClaim,
+		protocol.PathSessionSource:     identity.ActionRunnerClaim,
 
 		protocol.PathClaimProxyHandoff:       identity.ActionRunnerClaim,
 		protocol.PathProxySession:            identity.ActionRunnerClaim,
