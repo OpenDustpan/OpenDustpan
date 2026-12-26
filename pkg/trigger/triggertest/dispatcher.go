@@ -39,7 +39,7 @@ func dispatcherCases() []suiteCase {
 			caseUpstreamPoolDenied,
 		},
 		{
-			"dispatcher: a schedule slot without a runner pool starts no job, and the refusal is audited",
+			"dispatcher: a schedule slot without a run-as principal gets one refusal before the pool check",
 			caseScheduledPool,
 		},
 		{"dispatcher: scheduled starts the plan of one slot once", caseScheduled},
