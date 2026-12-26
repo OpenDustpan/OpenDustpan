@@ -107,6 +107,15 @@ func TestWriteErrorCodes(t *testing.T) {
 			errcode.PrincipalRemovalAlertUnrecorded, nil,
 			"the removal alert and its audit entry could not be written",
 		},
+		{
+			"audit chain changed first", audit.ErrChainRecordChanged, http.StatusConflict,
+			errcode.AuditChainChanged, nil, audit.ErrChainRecordChanged.Error(),
+		},
+		{
+			"audit chain changed first and the mode stays",
+			errors.Join(audit.ErrChainRecordChanged, maintenance.ErrUnavailable), http.StatusConflict,
+			errcode.AuditChainChanged, nil, "",
+		},
 		{"unclassified", errUnclassified, http.StatusInternalServerError, errcode.ServerInternal, nil, ""},
 	}
 
