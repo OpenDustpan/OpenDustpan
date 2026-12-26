@@ -170,9 +170,7 @@ func request() *gatepasssvc.Request {
 func signedIn(t *testing.T, age time.Duration) context.Context {
 	t.Helper()
 
-	return sessionauth.WithSignIn(
-		sessionauth.WithSession(t.Context()), sessionauth.SignIn{At: now().Add(-age), Provider: "corp"},
-	)
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: now().Add(-age), Provider: "corp"})
 }
 
 func TestIssueGivesOnePassForTheWriteOfTheRecord(t *testing.T) {
@@ -447,7 +445,7 @@ func TestIssueNeedsAFreshSession(t *testing.T) {
 		{"a session with no sign-in time", func(t *testing.T) context.Context {
 			t.Helper()
 
-			return sessionauth.WithSession(t.Context())
+			return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""})
 		}, gatepasssvc.ErrSignInRequired},
 	}
 
