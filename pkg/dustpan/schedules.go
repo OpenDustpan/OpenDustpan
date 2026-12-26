@@ -554,6 +554,7 @@ func (s *Server) newJobRunner() (*durable.Scheduler, *durable.Runner, error) {
 	scheduler, err := durable.NewScheduler(durable.SchedulerConfig{
 		Store:         s.tracked(),
 		Schedules:     specs,
+		Owner:         s.durableOwner,
 		MaxFirstDelay: 0,
 		ErrorBackoff:  durable.Backoff{Base: 0, Max: 0},
 		Logger:        s.logger,
