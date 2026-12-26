@@ -207,6 +207,7 @@ type Handler struct {
 	pollRate      *limiter
 	sessionRate   *limiter
 	polls         sync.Map
+	ignored       ignoredLog
 	mux           *patternMux
 	routes        []Route
 	plans         job.PlanRecorder
@@ -227,6 +228,15 @@ func (cfg Config) handlerClock() func() time.Time {
 	}
 
 	return func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+}
+
+// pollInterval returns the time between two looks for a job in one poll.
+func (cfg Config) pollInterval() time.Duration {
+	if cfg.PollInterval <= 0 {
+		return defaultPollInterval
+	}
+
+	return cfg.PollInterval
 }
 
 // handoffTokenChecker is the read-only check of a handoff token. The session
@@ -350,11 +360,6 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	now := cfg.handlerClock()
 
-	interval := cfg.PollInterval
-	if interval <= 0 {
-		interval = defaultPollInterval
-	}
-
 	h := &Handler{
 		namespaces:          cfg.Namespaces,
 		pools:               cfg.Pools,
@@ -380,11 +385,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 		release:             cfg.Release,
 		serverURL:           cfg.ServerURL,
 		now:                 now,
-		interval:            interval,
+		interval:            cfg.pollInterval(),
 		stopping:            cfg.Stopping,
 		pollRate:            newLimiter(pollLimit),
 		sessionRate:         newLimiter(sessionLimit),
 		polls:               sync.Map{},
+		ignored:             ignoredLog{mu: sync.Mutex{}, seen: nil},
 		mux:                 newPatternMux(),
 		routes:              nil,
 		plans:               cfg.Plans,

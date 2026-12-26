@@ -217,7 +217,15 @@ func TestLeaseRequestsRefuseATokenWhoseMakerLostThePath(t *testing.T) {
 	}
 
 	f := newUpdateFixtureWithAuthenticator(t, allowAll(), makerAuthn{}, fixtureOptions{
-		manual: nil, checker: svc, limit: 0, cutoff: 0, replayer: nil, guard: nil, placer: nil, placement: nil,
+		manual:    nil,
+		jobs:      nil,
+		checker:   svc,
+		limit:     0,
+		cutoff:    0,
+		replayer:  nil,
+		guard:     nil,
+		placer:    nil,
+		placement: nil,
 	})
 	paths, lease := startWithToken(t, f, "service-token")
 

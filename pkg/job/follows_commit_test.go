@@ -1,0 +1,78 @@
+package job_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// newCodeFollows returns an automatic start of a unit whose settings name a branch.
+func newCodeFollows(t *testing.T) (*followsFixture, *codePorts) {
+	t.Helper()
+
+	p := newCodePorts(branchHead(), nil)
+
+	return newFollows(t, p.install(func(*job.StartRequest) job.Location {
+		return job.Location{Connection: "gh-1", Repository: "acme/infra", Ref: "main", Directory: "", Revision: ""}
+	})), p
+}
+
+// TestFollowsStartFixesTheCommit proves that an automatic start stores the commit of
+// the branch, that a retry gives the same job with no call to the Git host, and that a
+// new service with the same subject gets a conflict and not that job.
+func TestFollowsStartFixesTheCommit(t *testing.T) {
+	t.Parallel()
+
+	x, p := newCodeFollows(t)
+
+	first, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil || !created || first.Spec.Location.Revision != headCommit ||
+		first.Spec.RevisionSource() != job.RevisionBranch || len(p.fetched) != 1 {
+		t.Fatalf("start = commit %q from %q, created %v, %d snapshots, %v", first.Spec.Location.Revision,
+			first.Spec.RevisionSource(), created, len(p.fetched), err)
+	}
+
+	p.resolve = func(context.Context) (commit, error) { return commit{ID: nextCommit, Branch: true}, nil }
+
+	again, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil || created || again.ID != first.ID || again.Spec.Location.Revision != headCommit {
+		t.Errorf("retry = %s at %q, created %v, %v; want the first job", again.ID, again.Spec.Location.Revision,
+			created, err)
+	}
+
+	x.service.ID, x.ids.id, x.row.RunAsID = "prn-new", "prn-new", "prn-new"
+	x.admission.Expected = x.row
+
+	other, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, job.ErrKeyConflict) || other.ID != "" {
+		t.Errorf("a new service with the subject = the job %q, %v; want ErrKeyConflict", other.ID, err)
+	}
+
+	if len(p.asked) != 1 {
+		t.Errorf("%d calls to the Git host, want 1", len(p.asked))
+	}
+}
+
+// TestFollowsStartChecksAfterTheGitHost proves that a trigger that a person turns off
+// while the Git host answers starts no job.
+//
+// Guard under test: checkStartWrite, which reads the evidence again before the write.
+func TestFollowsStartChecksAfterTheGitHost(t *testing.T) {
+	t.Parallel()
+
+	x, p := newCodeFollows(t)
+	p.resolve = func(context.Context) (commit, error) {
+		x.row.Enabled = false
+
+		return branchHead(), nil
+	}
+
+	_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, identity.ErrDenied) || created || len(p.asked) != 1 || len(x.store.creates) != 0 {
+		t.Errorf("start = created %v, %v, with %d writes; want ErrDenied and no write", created, err,
+			len(x.store.creates))
+	}
+}

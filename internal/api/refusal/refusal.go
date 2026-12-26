@@ -782,15 +782,9 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
-	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", pending.Suppressed)
-
-	if pending.Network != "" {
-		network, first := Clean(pending.Network, maxSubjectBytes), Clean(pending.First, maxSubjectBytes)
-		e.Reason = fmt.Sprintf(
-			"%d further refusals of clients of network %s were not recorded one by one; first client %s",
-			pending.Suppressed, network, first,
-		)
-	}
+	pending.Network = Clean(pending.Network, maxSubjectBytes)
+	pending.First = Clean(pending.First, maxSubjectBytes)
+	e.Reason = pending.Reason()
 
 	return e
 }
@@ -800,7 +794,7 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 func overflowEntry(suppressed int) audit.Entry {
 	e := baseEntry(audit.ServerScope, suppressedSubject, "denials:suppressed")
 	e.Object = "denials of untracked principals"
-	e.Reason = fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed)
+	e.Reason = denylimit.OverflowReason(suppressed)
 
 	return e
 }

@@ -787,8 +787,9 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Tim
 	}
 
 	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	// job plans again while it stays queued. A dispatch ends each wait, so the
+	// reason of the wait goes.
+	if to.Terminal() || c.Event == job.EventReplan || c.Event == job.EventDispatch {
 		next.Reason = c.Reason
 	}
 }
@@ -1672,6 +1673,15 @@ func copyJob(j *job.Job) job.Job {
 			}
 		}
 
+		out.Phases[i].ProxyLogs = slices.Clone(out.Phases[i].ProxyLogs)
+
+		for k := range out.Phases[i].ProxyLogs {
+			if l := out.Phases[i].ProxyLogs[k].Log; l != nil {
+				c := *l
+				out.Phases[i].ProxyLogs[k].Log = &c
+			}
+		}
+
 		if p := out.Phases[i].Plan; p != nil {
 			c := *p
 			c.Parts = slices.Clone(p.Parts)
@@ -1825,7 +1835,19 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		next.StateChangedAt = now
 	}
 
-	return m.afterChange(ctx, cur, next, c.Event)
+	if err := m.afterChange(ctx, cur, next, c.Event); err != nil {
+		return err
+	}
+
+	if next.Current == cur.Current && !next.State.Terminal() {
+		return nil
+	}
+
+	if e := job.EndProxyLogs(next, cur.Current, now); e != nil {
+		m.audit[e.Namespace] = append(m.audit[e.Namespace], *e)
+	}
+
+	return nil
 }
 
 // checkEntries refuses entries of another namespace. It also gives the forced

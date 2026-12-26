@@ -84,17 +84,17 @@ func codeFilter() source.Filter {
 	return source.Filter{Submodules: nil, LargeFiles: nil, FailOnDenied: false, ProtectedBranches: []string{"main"}}
 }
 
-// codeRig returns a rig whose planner plans the location of the request, and
-// whose resolver answers c and err.
-func codeRig(t *testing.T, c commit, err error, opts ...rigOption) (*rig, *codePorts) {
-	t.Helper()
-
-	p := &codePorts{
+// newCodePorts returns ports whose resolver answers c and err.
+func newCodePorts(c commit, err error) *codePorts {
+	return &codePorts{
 		svcStore: nil, filterErr: nil, entries: nil, asked: nil, named: nextCommit, fetched: nil, storeErr: nil,
 		resolve: func(context.Context) (commit, error) { return c, err },
 	}
+}
 
-	r := newRig(t, append([]rigOption{func(cfg *job.ServiceConfig, r *rig) {
+// install puts p into a rig whose planner plans the location that at returns.
+func (p *codePorts) install(at func(req *job.StartRequest) job.Location) rigOption {
+	return func(cfg *job.ServiceConfig, r *rig) {
 		p.svcStore = r.store
 		cfg.Store = p
 		cfg.ResolveCommit, cfg.SourceFilter = p.Commit, p.Filter
@@ -102,13 +102,22 @@ func codeRig(t *testing.T, c commit, err error, opts ...rigOption) (*rig, *codeP
 		plan := r.planner.spec
 		r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
 			s := plan(u, req)
-			s.Location = req.Location
+			s.Location = at(req)
 
 			return s
 		}
-	}}, opts...)...)
+	}
+}
 
-	return r, p
+// codeRig returns a rig whose planner plans the location of the request, and
+// whose resolver answers c and err.
+func codeRig(t *testing.T, c commit, err error, opts ...rigOption) (*rig, *codePorts) {
+	t.Helper()
+
+	p := newCodePorts(c, err)
+	ofRequest := func(req *job.StartRequest) job.Location { return req.Location }
+
+	return newRig(t, append([]rigOption{p.install(ofRequest)}, opts...)...), p
 }
 
 func codeRequest(r *rig, ref, revision string) job.StartRequest {

@@ -194,6 +194,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		secrets:              nil,
 		secretKeys:           nil,
 		secretWrapper:        nil,
+		agentKeys:            nil,
 		workspaces:           nil,
 		backups:              nil,
 		restores:             nil,

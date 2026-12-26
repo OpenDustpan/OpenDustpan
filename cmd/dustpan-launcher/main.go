@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/defaultlog"
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
@@ -37,6 +38,11 @@ const helperFailed = 1
 var errWorkDirFlag = errors.New("the work directory is not valid")
 
 func main() {
+	// net/http writes the bytes of an answer that it did not expect to the
+	// default logger. These bytes can hold a token, also one that the launcher
+	// does not know yet, so no mask can remove it.
+	defaultlog.Redirect(newLogger(os.Stderr, run.NewLogMask()))
+
 	os.Exit(int(start(os.Args, os.Stdout, os.Stderr)))
 }
 
@@ -57,21 +63,32 @@ func start(argv []string, stdout, stderr io.Writer) launcher.ExitCode {
 
 // newLogger answers the logger of the launcher: text on stderr, through the
 // guard that escapes hidden runes, because argv and errors can hold values
-// from outside.
-func newLogger(stderr io.Writer) *slog.Logger {
-	return slog.New(logguard.New(slog.NewTextHandler(stderr, nil))).With(slog.String("program", launcher.Binary))
+// from outside. mask is below the handler, so that no record of the launcher
+// goes around it: not one of the audit, and not one of another package.
+func newLogger(stderr io.Writer, mask *run.LogMask) *slog.Logger {
+	text := slog.NewTextHandler(mask.Writer(stderr), nil)
+
+	return slog.New(logguard.New(text)).With(slog.String("program", launcher.Binary))
 }
 
 // launch runs one start of the binary and returns its exit code. Its
 // messages go to stderr; they never hold a secret.
 func launch(argv []string, stderr io.Writer) launcher.ExitCode {
-	log := newLogger(stderr)
+	mask := run.NewLogMask()
 
 	if err := harden(); err != nil {
-		log.Error("protect the launcher process", slog.Any("error", err))
+		newLogger(stderr, mask).Error("protect the launcher process", slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
+
+	return launchMasked(argv, stderr, mask)
+}
+
+// launchMasked is launch after the protection of the process. It makes the one
+// logger of the run from mask, so each mode writes through the same mask.
+func launchMasked(argv []string, stderr io.Writer, mask *run.LogMask) launcher.ExitCode {
+	log := newLogger(stderr, mask)
 
 	// The proxy mode and the forward mode have their own command lines, so
 	// they are chosen by name before any parse of the modes of the steps.
@@ -84,11 +101,11 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		}
 	}
 
-	return launchMode(argv, stderr, log)
+	return launchMode(argv, stderr, log, mask)
 }
 
 // launchMode runs one mode of the command line that launcher.Parse reads.
-func launchMode(argv []string, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
+func launchMode(argv []string, stderr io.Writer, log *slog.Logger, mask *run.LogMask) launcher.ExitCode {
 	args, err := launcher.Parse(argv)
 	if err != nil {
 		log.Error("read the command line", slog.Any("error", err))
@@ -106,7 +123,7 @@ func launchMode(argv []string, stderr io.Writer, log *slog.Logger) launcher.Exit
 	case launcher.ModeSweepHelper:
 		return sweepHelperMode(&args, stderr)
 	case launcher.ModeRun:
-		return runMode(&args, log)
+		return runMode(&args, log, mask)
 	default:
 		log.Error("unknown mode", slog.String("mode", string(args.Mode)))
 
@@ -190,13 +207,13 @@ func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 }
 
 // runMode runs one claimed phase.
-func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
+func runMode(args *launcher.Args, log *slog.Logger, mask *run.LogMask) launcher.ExitCode {
 	drop := func() error { return dropCapabilities(log) }
 	if code := dropWithoutStepUser(args.StepUser, log, drop); code != launcher.ExitOK {
 		return code
 	}
 
-	return runModeWith(args, log, run.Run, probeIsolation)
+	return runModeWith(args, log, mask, run.Run, probeIsolation)
 }
 
 // phaseFunc runs the claimed phase.
@@ -208,7 +225,9 @@ type probeFunc func(*launcher.Args, *slog.Logger) launcher.ExitCode
 // runModeWith runs one claimed phase through runPhase. A test gives its own
 // runPhase to observe the call, and its own probe, so that the test does not
 // depend on the environment of the process.
-func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, probe probeFunc) launcher.ExitCode {
+func runModeWith(
+	args *launcher.Args, log *slog.Logger, mask *run.LogMask, runPhase phaseFunc, probe probeFunc,
+) launcher.ExitCode {
 	// The isolation probe of a proxied claim runs before the launcher
 	// prepares anything else, so a sandbox with a route around the job proxy
 	// ends before any step starts, and the claim keeps nothing of the run.
@@ -276,12 +295,22 @@ func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, prob
 		Server: args.Server, Transport: transport, Release: release(), Now: nil, StepUser: stepUserOf(args),
 	}
 
-	return runPhase(context.Background(), &run.Config{
-		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
-		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil, Clock: nil,
-		StepState: state, Audit: logAudit{log: log},
+	cfg := phaseConfig(args, log, mask)
+	cfg.Client, cfg.Handoff, cfg.Stop, cfg.StepState = client, handoff, stop, state
+
+	return runPhase(context.Background(), cfg)
+}
+
+// phaseConfig returns the configuration of a phase with the values of the command
+// line. Its LogMask is the mask below log, so the tokens that the run gets are
+// masked in the records of each other package too.
+func phaseConfig(args *launcher.Args, log *slog.Logger, mask *run.LogMask) *run.Config {
+	return &run.Config{
+		Client: nil, Handoff: "", WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, LogMask: mask,
+		Stop: nil, Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil, Clock: nil,
+		StepState: nil, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
-	})
+	}
 }
 
 // prepareStepState opens the step state store below workDir. It returns the

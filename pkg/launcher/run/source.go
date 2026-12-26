@@ -43,23 +43,42 @@ var (
 	errCheckoutStuck = errors.New("the checkout did not end")
 )
 
+// noCodeNote is the line in the log of a job with no source.
+const noCodeNote = "the job has no code: the steps run in an empty directory"
+
 // runWork gets the source of the job and runs its steps. It returns the outcome of
 // the phase and the exit code after the report.
 func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitCode) {
 	src := r.sess.Assignment.Source
 	if src == nil {
 		r.log.WarnContext(ctx, "the assignment has no source: the steps run in an empty checkout")
+		r.codeNotes = []string{noCodeNote}
 	} else {
 		if err := r.getSource(ctx, src); err != nil {
 			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
 
 			return protocol.Finish{
-				Succeeded: false, Message: "source: " + stepchild.OneReason(err.Error()),
+				Succeeded: false, Message: "source: " + stepchild.OneReason(r.sourceReason(err)),
 			}, launcher.ExitSource
 		}
 	}
 
 	return r.runSteps(ctx), launcher.ExitOK
+}
+
+// sourceReason returns the text of err for the report of the phase. For code that never
+// comes, it is the reason of the server: the person who reads the job needs it, for
+// example for a repository that does not exist. The log gets the text of err only.
+//
+// Defense in depth: the server makes the reason with no token; the mask stays so that a
+// server that quotes the request puts no token into the job.
+func (r *phaseRun) sourceReason(err error) string {
+	failed, ok := errors.AsType[*session.SourceFailedError](err)
+	if !ok {
+		return err.Error()
+	}
+
+	return r.mask.text(failed.Reason())
 }
 
 // getSource downloads the pack of src and writes the files of its commit to the
@@ -194,7 +213,7 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 
 	times.checkout = r.now()
 
-	err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
+	r.codeNotes, err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: stepchild.DefaultCheckoutLimits(), Millis: 0, Directory: r.checkout,
 		Code: src.Directory, Outputs: planPaths(&r.sess.Assignment),

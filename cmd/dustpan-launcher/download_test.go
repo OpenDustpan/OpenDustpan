@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/callerror"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -64,8 +66,8 @@ func newDownloader(t *testing.T) *httpTransport {
 		t.Fatalf("newTransport: %v", err)
 	}
 
-	tr.client.Transport = srv.Client().Transport
-	tr.client.Timeout = 100 * time.Millisecond
+	tr.client = callerror.NewClient(srv.Client().Transport, 100*time.Millisecond)
+	tr.download = callerror.NewClient(srv.Client().Transport, 0)
 
 	return tr
 }
@@ -131,5 +133,27 @@ func TestDownloadRefusal(t *testing.T) {
 		if got, err := tr.Download(t.Context(), getFrom(path), &out, 1000); err == nil {
 			t.Errorf("Download(%q) = %+v, want an error", path, got)
 		}
+	}
+}
+
+// quotingWriter is a writer whose error has a text of its own.
+type quotingWriter struct{}
+
+func (quotingWriter) Write([]byte) (int, error) { return 0, errQuoting }
+
+// errQuoting is an error with a text that must not reach a log.
+var errQuoting = errors.New("cannot write the bytes of the peer")
+
+// TestDownloadErrorsAreSafe proves that no error of a download has a text of its cause.
+//
+// Guard under test: callerror.Safe in Download.
+func TestDownloadErrorsAreSafe(t *testing.T) {
+	t.Parallel()
+
+	_, err := newDownloader(t).Download(t.Context(), getFrom("/ok"), quotingWriter{}, 1000)
+
+	safe, ok := errors.AsType[session.SafeError](err)
+	if !ok || !errors.Is(err, errQuoting) || strings.Contains(safe.SafeText(), "bytes of the peer") {
+		t.Errorf("Download = %v, want a safe text and the cause", err)
 	}
 }
