@@ -27439,6 +27439,27 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 	return i, err
 }
 
+const lockDurableSchedule = `-- name: LockDurableSchedule :one
+SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1
+FOR UPDATE
+`
+
+// Reads the schedule and locks its row until the end of the transaction, so
+// the interval that an ensure compares is the interval that it replaces. The
+// lock also orders the ensure of a binary that does not take the lock of the
+// audit scope @server.
+func (q *Queries) LockDurableSchedule(ctx context.Context, name string) (DurableSchedule, error) {
+	row := q.db.QueryRow(ctx, lockDurableSchedule, name)
+	var i DurableSchedule
+	err := row.Scan(
+		&i.Name,
+		&i.IntervalMs,
+		&i.NextRunAtMs,
+		&i.LastClaimedAtMs,
+	)
+	return i, err
+}
+
 const lockGateRefusal = `-- name: LockGateRefusal :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `

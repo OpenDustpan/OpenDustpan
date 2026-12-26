@@ -145,7 +145,7 @@ func restoreSchedule() durable.ScheduleSpec {
 func mustEnsureSchedule(t *testing.T, s durable.ScheduleStore) {
 	t.Helper()
 
-	if _, err := s.EnsureSchedule(t.Context(), restoreSchedule()); err != nil {
+	if _, err := s.EnsureSchedule(t.Context(), restoreSchedule(), "test"); err != nil {
 		t.Fatalf("ensure schedule: %v", err)
 	}
 }

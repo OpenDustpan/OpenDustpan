@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
@@ -100,6 +101,20 @@ func TestDurableScheduleConformance(t *testing.T) {
 				t.Cleanup(s.Close)
 
 				return s.DurableOperations()
+			},
+			ServerEntries: func(t *testing.T) []audit.Entry {
+				t.Helper()
+
+				page, listErr := first.List(
+					t.Context(),
+					audit.ServerScope,
+					audit.Page{Size: audit.MaxPageSize, Before: 0},
+				)
+				if listErr != nil {
+					t.Fatalf("list the entries of the installation: %v", listErr)
+				}
+
+				return page.Entries
 			},
 		}
 	})

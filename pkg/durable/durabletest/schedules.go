@@ -2,10 +2,13 @@ package durabletest
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
@@ -21,6 +24,9 @@ type ScheduleHarness struct {
 	// Open returns a new handle on the database of the harness, with the
 	// clock skew of its instance, as Harness.Open does.
 	Open func(t *testing.T, skew time.Duration) ScheduledStore
+	// ServerEntries returns the audit entries of the installation scope in
+	// the database of the harness, in any order.
+	ServerEntries func(t *testing.T) []audit.Entry
 }
 
 // ScheduleFactory returns a fresh schedule harness for one case.
@@ -29,6 +35,9 @@ type ScheduleFactory func(t *testing.T) ScheduleHarness
 // tickInterval is the interval of the schedules of the cases. A case that
 // waits for a tick waits about this long.
 const tickInterval = 400 * time.Millisecond
+
+// ensurer is the instance that ensures the schedules of the cases.
+const ensurer = "ins-suite"
 
 // RunSchedules executes the conformance suite for durable.ScheduleStore
 // against harnesses from newHarness.
@@ -44,6 +53,10 @@ func RunSchedules(t *testing.T, newHarness ScheduleFactory) {
 		{"a tick uses the stored interval", testTickStoredInterval},
 		{"concurrent claims of one tick give one operation", testTickRace},
 		{"concurrent ensures of one schedule all succeed", testEnsureRace},
+		{"an ID that is not an instance ID is refused", testEnsureHostileInstance},
+		{"an interval counts in whole milliseconds", testIntervalMilliseconds},
+		{"a changed interval gives one entry with both intervals", testIntervalChange},
+		{"concurrent ensures with one new interval give one entry", testIntervalChangeRace},
 		{"missed ticks collapse into one run", testMissedTicks},
 		{"an instance clock ahead cannot claim a tick early", testTickClockSkew},
 		{"a shorter interval moves the next run closer", testScheduleShorterInterval},
@@ -64,12 +77,26 @@ func scheduleSpec(name string, interval time.Duration) durable.ScheduleSpec {
 func mustEnsure(t *testing.T, s durable.ScheduleStore, spec durable.ScheduleSpec) durable.Schedule {
 	t.Helper()
 
-	sc, err := s.EnsureSchedule(t.Context(), spec)
+	return mustReplace(t, s, spec, 0)
+}
+
+// mustReplace ensures spec as the instance ensurer, and fails the test unless
+// the call replaced the interval old, or none when old is 0.
+func mustReplace(
+	t *testing.T, s durable.ScheduleStore, spec durable.ScheduleSpec, old time.Duration,
+) durable.Schedule {
+	t.Helper()
+
+	got, err := s.EnsureSchedule(t.Context(), spec, ensurer)
 	if err != nil {
 		t.Fatalf("EnsureSchedule(%q): %v", spec.Name, err)
 	}
 
-	return sc
+	if got.Replaced != old {
+		t.Fatalf("EnsureSchedule(%q) replaced the interval %v, want %v", spec.Name, got.Replaced, old)
+	}
+
+	return got.Schedule
 }
 
 func mustTick(t *testing.T, s durable.ScheduleStore, spec durable.ScheduleSpec) durable.Tick {
@@ -95,7 +122,7 @@ func testScheduleValidates(t *testing.T, h ScheduleHarness) {
 		{Name: "s", Kind: kindA, Version: 0, Interval: 0, Input: nil},
 		{Name: "s", Kind: kindA, Version: 0, Interval: time.Millisecond - 1, Input: nil},
 	} {
-		if _, err := s.EnsureSchedule(t.Context(), spec); !errors.Is(err, durable.ErrInvalid) {
+		if _, err := s.EnsureSchedule(t.Context(), spec, ensurer); !errors.Is(err, durable.ErrInvalid) {
 			t.Errorf("EnsureSchedule(%+v) error = %v, want ErrInvalid", spec, err)
 		}
 
@@ -104,12 +131,75 @@ func testScheduleValidates(t *testing.T, h ScheduleHarness) {
 		}
 	}
 
+	_, err := s.EnsureSchedule(t.Context(), scheduleSpec("s", time.Second), "")
+	if !errors.Is(err, durable.ErrInvalid) {
+		t.Errorf("EnsureSchedule with no instance: error = %v, want ErrInvalid", err)
+	}
+
 	if _, err := s.GetSchedule(t.Context(), "missing"); !errors.Is(err, durable.ErrNotFound) {
 		t.Errorf("GetSchedule of an unknown schedule: error = %v, want ErrNotFound", err)
 	}
 
 	if _, err := s.ClaimTick(t.Context(), scheduleSpec("missing", time.Second)); !errors.Is(err, durable.ErrNotFound) {
 		t.Errorf("ClaimTick of an unknown schedule: error = %v, want ErrNotFound", err)
+	}
+}
+
+// testEnsureHostileInstance proves that no call writes an instance ID that can
+// break a line of the log or that a database refuses, and that a refused call
+// changes nothing.
+func testEnsureHostileInstance(t *testing.T, h ScheduleHarness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	mustEnsure(t, s, scheduleSpec("sweep", time.Hour))
+
+	for name, by := range map[string]string{
+		"a line feed":          "ins-a\nlevel=INFO msg=forged",
+		"a carriage return":    "ins-a\rx",
+		"NUL":                  "ins-a\x00",
+		"an escape character":  "ins-a\x1b[2K",
+		"a text direction":     "ins-a\u202eb",
+		"a zero width space":   "ins-a\u200bb",
+		"a line separator":     "ins-a\u2028b",
+		"invalid UTF-8":        "ins-a\xff",
+		"a surrogate in UTF-8": "ins-a\xed\xa0\x80",
+		"129 bytes":            strings.Repeat("a", 129),
+	} {
+		_, err := s.EnsureSchedule(t.Context(), scheduleSpec("sweep", 2*time.Hour), by)
+		if !errors.Is(err, durable.ErrInvalid) {
+			t.Errorf("EnsureSchedule with %s in the instance ID: error = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if got, err := s.GetSchedule(t.Context(), "sweep"); err != nil || got.Interval != time.Hour {
+		t.Errorf("schedule after the refused calls = %+v, %v; want the interval 1h", got, err)
+	}
+
+	if entries := intervalEntries(t, h); len(entries) != 0 {
+		t.Errorf("entries after the refused calls = %+v, want none", entries)
+	}
+
+	longest := strings.Repeat("a", 128)
+	if _, err := s.EnsureSchedule(t.Context(), scheduleSpec("sweep", 2*time.Hour), longest); err != nil {
+		t.Errorf("EnsureSchedule with an instance ID of 128 bytes: error = %v, want nil", err)
+	}
+}
+
+// testIntervalMilliseconds proves that two intervals that are equal in whole
+// milliseconds, rounded up, are one interval.
+func testIntervalMilliseconds(t *testing.T, h ScheduleHarness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	mustEnsure(t, s, scheduleSpec("sweep", time.Second))
+
+	if got := mustEnsure(t, s, scheduleSpec("sweep", time.Second-1)); got.Interval != time.Second {
+		t.Errorf("interval after an ensure with 1 s minus 1 ns = %v, want 1s", got.Interval)
+	}
+
+	if entries := intervalEntries(t, h); len(entries) != 0 {
+		t.Errorf("entries = %+v, want none", entries)
 	}
 }
 
@@ -220,13 +310,13 @@ func testEnsureRace(t *testing.T, h ScheduleHarness) {
 	stores := []ScheduledStore{h.Open(t, 0), h.Open(t, 0)}
 	spec := scheduleSpec("sweep-race", time.Hour)
 
-	schedules := make([]durable.Schedule, racers)
+	schedules := make([]durable.EnsuredSchedule, racers)
 	errs := make([]error, racers)
 
 	var wg sync.WaitGroup
 
 	for i := range racers {
-		wg.Go(func() { schedules[i], errs[i] = stores[i%len(stores)].EnsureSchedule(t.Context(), spec) })
+		wg.Go(func() { schedules[i], errs[i] = stores[i%len(stores)].EnsureSchedule(t.Context(), spec, ensurer) })
 	}
 
 	wg.Wait()
@@ -236,14 +326,107 @@ func testEnsureRace(t *testing.T, h ScheduleHarness) {
 			t.Fatalf("EnsureSchedule %d: error = %v, want nil", i, errs[i])
 		}
 
-		if schedules[i].Name != spec.Name || schedules[i].Interval != spec.Interval {
-			t.Fatalf("schedule %d = %+v, want name %q and interval %v", i, schedules[i], spec.Name, spec.Interval)
+		got := schedules[i].Schedule
+		if got.Name != spec.Name || got.Interval != spec.Interval || schedules[i].Replaced != 0 {
+			t.Fatalf("schedule %d = %+v, want name %q, interval %v and no replaced interval", i, schedules[i],
+				spec.Name, spec.Interval)
 		}
 	}
 
 	got, err := stores[1].GetSchedule(t.Context(), spec.Name)
 	if err != nil || got.Interval != spec.Interval {
 		t.Fatalf("GetSchedule after the race = %+v, %v; want one schedule with interval %v", got, err, spec.Interval)
+	}
+}
+
+// testIntervalChange proves that a changed interval is never silent: the call
+// answers the old interval, and one audit entry names the schedule, the
+// instance and both intervals. A call with the stored interval writes nothing.
+func testIntervalChange(t *testing.T, h ScheduleHarness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	mustEnsure(t, s, scheduleSpec("sweep", time.Hour))
+	mustEnsure(t, s, scheduleSpec("other", time.Hour))
+	mustEnsure(t, s, scheduleSpec("sweep", time.Hour))
+
+	if entries := intervalEntries(t, h); len(entries) != 0 {
+		t.Fatalf("entries with no changed interval = %+v, want none", entries)
+	}
+
+	mustReplace(t, s, scheduleSpec("sweep", 2*time.Hour), time.Hour)
+	mustEnsure(t, s, scheduleSpec("sweep", 2*time.Hour))
+
+	entries := intervalEntries(t, h)
+	if len(entries) != 1 {
+		t.Fatalf("%d entries after one changed interval, want 1: %+v", len(entries), entries)
+	}
+
+	checkIntervalEntry(t, entries[0], time.Hour, 2*time.Hour)
+}
+
+// testIntervalChangeRace proves that the interval that a call compares is the
+// interval that it replaces: of concurrent calls with one new interval, one
+// answers the old interval and writes the entry.
+func testIntervalChangeRace(t *testing.T, h ScheduleHarness) {
+	t.Helper()
+
+	stores := []ScheduledStore{h.Open(t, 0), h.Open(t, 0)}
+	mustEnsure(t, stores[0], scheduleSpec("sweep", time.Hour))
+
+	replaced := make([]time.Duration, racers)
+	errs := make([]error, racers)
+
+	var wg sync.WaitGroup
+
+	for i := range racers {
+		wg.Go(func() {
+			got, err := stores[i%len(stores)].EnsureSchedule(t.Context(), scheduleSpec("sweep", 2*time.Hour), ensurer)
+			replaced[i], errs[i] = got.Replaced, err
+		})
+	}
+
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("concurrent ensures: %v", err)
+	}
+
+	slices.Sort(replaced)
+
+	if replaced[racers-1] != time.Hour || replaced[racers-2] != 0 {
+		t.Fatalf("replaced intervals = %v, want 1h exactly once and 0 for the others", replaced)
+	}
+
+	entries := intervalEntries(t, h)
+	if len(entries) != 1 {
+		t.Fatalf("%d entries after concurrent calls with one new interval, want 1: %+v", len(entries), entries)
+	}
+
+	checkIntervalEntry(t, entries[0], time.Hour, 2*time.Hour)
+}
+
+// intervalEntries returns the entries of changed intervals in the database.
+func intervalEntries(t *testing.T, h ScheduleHarness) []audit.Entry {
+	t.Helper()
+
+	return slices.DeleteFunc(h.ServerEntries(t), func(e audit.Entry) bool {
+		return e.Action != audit.ActionChangeScheduleInterval
+	})
+}
+
+// checkIntervalEntry fails the test unless e records that the instance
+// ensurer replaced the interval old of the schedule sweep with next.
+func checkIntervalEntry(t *testing.T, e audit.Entry, old, next time.Duration) {
+	t.Helper()
+
+	if e.Subject != ensurer || e.Object != "sweep" || e.Reason == "" || e.At.IsZero() || len(e.Changes) != 1 {
+		t.Fatalf("entry = %+v, want the instance %s, the object sweep, a reason, a time and one change", e, ensurer)
+	}
+
+	c := e.Changes[0]
+	if c.Key != "interval" || c.Old == nil || *c.Old != old.String() || c.New != next.String() {
+		t.Fatalf("change = %+v, want the interval from %v to %v", c, old, next)
 	}
 }
 
@@ -343,7 +526,7 @@ func testScheduleShorterInterval(t *testing.T, h ScheduleHarness) {
 
 	short := scheduleSpec("sweep", tickInterval)
 
-	sc := mustEnsure(t, s, short)
+	sc := mustReplace(t, s, short, time.Hour)
 	if sc.Interval != tickInterval || sc.Wait() > tickInterval+clockSlack {
 		t.Fatalf("schedule after a shorter interval = %+v, want the next run at most %v away", sc, tickInterval)
 	}

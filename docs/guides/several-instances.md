@@ -156,6 +156,20 @@ You can replace the instances of one installation one at a time. A release can s
 
 Each instance writes one row at start-up: its instance ID, the version of its binary and its start time. A clean stop deletes the row. The row is not a lease. Nothing renews it, and nothing reads it to decide that an instance is live. An instance that dies without a clean stop leaves its row.
 
+### A changed interval of a schedule
+
+A release can run a background job more or less often than the release before it. The interval is one value for the installation: the last start sets it for all instances. When a start changes the interval, the server logs this warning:
+
+```text
+level=WARN msg="this start changed the interval of a schedule for all instances" schedule=inactivity-disable old_interval=7h0m0s new_interval=1h0m0s instance_id=ins-...
+```
+
+The worker can write this line up to 1 minute after its start. The server also writes an entry to the installation log. See [Schedule interval entries](audit-log.md#schedule-interval-entries).
+
+One warning for each schedule after an update needs no action. If the warning comes back with the two intervals swapped, an instance of the other version started again. Finish the update, so that all instances have one version.
+
+A version without this warning changes the interval too, but its log has no line about it. So the same warning can come back, with the same two intervals, each time that an instance of this version starts after such an instance.
+
 ### Give each instance a stable name
 
 By default, each start makes a new instance ID. So an instance that stops after a crash, an out-of-memory kill or a container restart leaves its row. Set `--instance-name` (`DUSTPAN_INSTANCE_NAME`) to give an instance a stable name. The row of the instance then uses the name in place of the instance ID. When the instance starts again with the same name, it replaces its own row, so no old row stays.

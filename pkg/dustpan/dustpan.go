@@ -94,6 +94,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -2858,8 +2859,8 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	}
 
 	for _, spec := range s.jobSchedules() {
-		if _, err := s.durable.EnsureSchedule(ctx, spec); err != nil {
-			return fmt.Errorf("ensure schedule %s: %w", spec.Name, err)
+		if err := durable.Ensure(ctx, s.durable, spec, s.durableOwner, s.logger); err != nil {
+			return fmt.Errorf("start without the worker component: %w", err)
 		}
 	}
 

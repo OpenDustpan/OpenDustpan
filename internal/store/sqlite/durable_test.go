@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 )
@@ -49,6 +50,16 @@ func TestDurableScheduleConformance(t *testing.T) {
 				}
 
 				return ops
+			},
+			ServerEntries: func(t *testing.T) []audit.Entry {
+				t.Helper()
+
+				page, listErr := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+				if listErr != nil {
+					t.Fatalf("list the entries of the installation: %v", listErr)
+				}
+
+				return page.Entries
 			},
 		}
 	})

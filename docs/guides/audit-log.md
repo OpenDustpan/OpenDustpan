@@ -114,11 +114,13 @@ An entry holds these fields:
   declares it in the `Dustpan-Channel` header). Unknown values are `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
-  its own: `startup` and `config-file` (see "Settings entries").
+  its own: `startup` (see "Settings entries" and "Schedule interval entries")
+  and `config-file` (see "Settings entries").
 - `changes`: the keys of the entry with their values, else omitted. Each
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
-  here.
+  here. A `startup` entry of a changed schedule holds the interval (see
+  "Schedule interval entries").
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
@@ -560,6 +562,18 @@ A sensitive setting (the database URL and each secret) shows only `set` or
 `not set`, never the value. When the server cannot write the start entry,
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
+
+## Schedule interval entries
+
+Each background job has a schedule, and the database holds one interval for it.
+When the start of a server changes this interval, the server writes one entry to the installation log (`@server`). The entry and the change are one transaction.
+
+- The action is `server:change-schedule-interval`, the kind is `change` and the channel is `startup`.
+- The subject is the ID of the server process that started. The object is the name of the schedule.
+- `changes` holds the key `interval` with the `old` and the `new` interval, for example `7h0m0s` and `1h0m0s`.
+- `reason` says why the server made the change.
+
+A start with the interval that the database holds writes no entry.
 
 ## Read the entries
 

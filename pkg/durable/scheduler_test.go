@@ -1,8 +1,11 @@
 package durable_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +25,7 @@ func schedulerConfig(store durable.ScheduleStore, rnd float64, specs ...durable.
 	return durable.SchedulerConfig{
 		Store:         store,
 		Schedules:     specs,
+		Owner:         "ins-test",
 		MaxFirstDelay: 0,
 		ErrorBackoff:  durable.Backoff{Base: 10 * time.Millisecond, Max: 20 * time.Millisecond},
 		Logger:        nil,
@@ -130,7 +134,19 @@ func TestNewSchedulerValidates(t *testing.T) {
 	bad := ok
 	bad.Interval = 0
 
+	noOwner := schedulerConfig(store, 0, ok)
+	noOwner.Owner = ""
+
+	longOwner := schedulerConfig(store, 0, ok)
+	longOwner.Owner = strings.Repeat("a", 129)
+
+	lineFeed := schedulerConfig(store, 0, ok)
+	lineFeed.Owner = "ins-test\nlevel=ERROR"
+
 	cases := map[string]durable.SchedulerConfig{
+		"no owner":       noOwner,
+		"a long owner":   longOwner,
+		"a line feed":    lineFeed,
 		"no store":       schedulerConfig(nil, 0, ok),
 		"no schedule":    schedulerConfig(store, 0),
 		"bad schedule":   schedulerConfig(store, 0, bad),
@@ -140,6 +156,49 @@ func TestNewSchedulerValidates(t *testing.T) {
 	for name, cfg := range cases {
 		if _, err := durable.NewScheduler(cfg); !errors.Is(err, durable.ErrInvalid) {
 			t.Errorf("%s: NewScheduler error = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// TestEnsureWarnsOfAChangedInterval proves that the start that changes the
+// interval of a schedule logs one warning with the schedule and both
+// intervals, and that a start with the stored interval logs nothing.
+func TestEnsureWarnsOfAChangedInterval(t *testing.T) {
+	t.Parallel()
+
+	store := durabletest.NewMem().ScheduleStore(0)
+
+	for _, tc := range []struct {
+		name     string
+		interval time.Duration
+		want     string
+	}{
+		{"a new schedule", time.Hour, ""},
+		{"the stored interval", time.Hour, ""},
+		{
+			"another interval", time.Minute, `level=WARN msg="this start changed the interval of a schedule for all ` +
+				`instances" schedule=sweep old_interval=1h0m0s new_interval=1m0s instance_id=ins-test` + "\n",
+		},
+		{"the new interval", time.Minute, ""},
+	} {
+		var out bytes.Buffer
+
+		log := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{
+			AddSource: false, Level: nil, ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+				if a.Key == slog.TimeKey {
+					return slog.Group("")
+				}
+
+				return a
+			},
+		}))
+
+		if err := durable.Ensure(t.Context(), store, sweepSpec(tc.interval), "ins-test", log); err != nil {
+			t.Fatalf("%s: Ensure: %v", tc.name, err)
+		}
+
+		if out.String() != tc.want {
+			t.Errorf("%s: log = %q, want %q", tc.name, out.String(), tc.want)
 		}
 	}
 }
