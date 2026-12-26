@@ -96,6 +96,12 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
+A block of `providers` or `rotators` cannot have the key `neverStore` yet. A
+create or a save of a document with this key answers 400, also when its value is
+`false`. The key would mark each output of the block, and no open reads it. A
+rollback to a revision with this key answers 400 too. A save that takes the key
+from a stored block is a routing change, so it needs `profile:open`.
+
 A key under `values` is never empty. A map in a list or in
 a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
@@ -478,7 +484,7 @@ audit entry holds the change `rollback to` with the revision.
 
 | Answer | When |
 | --- | --- |
-| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
