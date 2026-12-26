@@ -115,7 +115,7 @@ func TestNoCountStartsAfterALostClaim(t *testing.T) {
 
 	r.markLost()
 
-	res := r.countAfter(t.Context(), &r.sess.Assignment.Steps[0], exec.Command("true"), log, done)
+	res := r.countAfter(t.Context(), &r.sess.Assignment.Steps[0], exec.CommandContext(t.Context(), "true"), log, done)
 	if res != done || started || r.resourcesLeft != nil {
 		t.Errorf("result = %+v, started %t, count %+v; want the result of the step and no start",
 			res, started, r.resourcesLeft)
