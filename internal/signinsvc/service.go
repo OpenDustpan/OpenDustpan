@@ -568,8 +568,9 @@ func (s *Service) admit(ctx context.Context, req *Request) (principal.Source, *r
 //
 // Defense in depth: the start of the server does the same check. This check does
 // not rely on it, because a restore can remove or replace the record while the
-// server runs. A stored provider has no check here: its record and its settings
-// are in the same database, and the start of its session checks the settings.
+// server runs. A stored provider has no check here: a restore and a
+// rebind change its record and its settings together. The start of its session
+// checks only that the provider is on.
 func (s *Service) bindProvider(ctx context.Context, req *Request) error {
 	if req.Provider.Stored {
 		return nil

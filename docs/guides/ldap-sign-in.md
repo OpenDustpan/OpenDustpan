@@ -364,6 +364,9 @@ the record while the server runs. When the restored backup is from before the
 provider and has none of its people, the next sign-in writes the record. In
 maintenance mode the server cannot write it, so that sign-in fails.
 
+Each such refused sign-in counts as a failure for the lockout, also with the
+correct password.
+
 While the record is missing, the server refuses the ID for an OpenID Connect or
 OAuth 2.0 provider too. Else that provider would take these people.
 
@@ -378,8 +381,7 @@ gets a new principal, or the principal of another person.
    old URL. The server does not start with the new URL before the rebind. When
    fresh authentication is on and all administrators sign in through this
    directory, use the old URL. The people of the
-   directory cannot sign in during this time. A process that still runs with the
-   old URL continues to use the old directory until it stops.
+   directory cannot sign in during this time.
 2. Send the rebind with an access token of a site administrator, or with the
    token of the static administrator:
 
@@ -391,6 +393,8 @@ gets a new principal, or the principal of another person.
    ```
 
 3. Start the server with the new `--ldap-url` and the same `--ldap-provider`.
+   Until then, a process that still runs with the old URL refuses each sign-in
+   of the provider, also of an administrator.
 
 The answer shows what changed:
 

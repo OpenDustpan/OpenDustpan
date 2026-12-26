@@ -527,9 +527,10 @@ the keys `reason`, `provider` and `method`. The reason is one of these:
   bytes`: the answer was good, and the server refused the person. These
   refusals answer `403` with the reason.
 - `sign-in provider does not match its record`: the database has another
-  issuer or directory URL for the provider, for example after a restore. Or
+  issuer or directory URL for the provider, for example after a restore or a
+  rebind. Or
   the record is gone and people signed in before. The server log has the
-  values and the fix.
+  values and says what to do.
 - `assertion names another provider than the route` and `assertion method is
   not the method of the provider`: the method returned a person of another
   provider or of another kind than the provider of the route.
