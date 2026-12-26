@@ -119,7 +119,8 @@ func coverageStoreSignIn(
 
 	signIn := coverageSignIn(
 		coverageSignInService(tb, st, principals, sessions), sessions, coverageProviderAdmin(tb, st), code,
-		coveragePasskeys(tb, st))
+		coveragePasskeys(tb, st),
+	)
 	signIn.Rebind = coverageRebind(tb, st)
 
 	return signIn
