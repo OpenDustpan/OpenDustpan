@@ -129,8 +129,8 @@ A damaged provider is not a way to sign in. While the setting
 takes away the last sound provider. It also refuses to restore a backup that has
 this setting at `false` and only damaged providers. When the setting is empty (the
 default), the server does not refuse these changes, but the password sign-in stays
-off while an enabled damaged provider is there. So repair the damaged
-provider, or send a `DELETE` for it, before you disable the last sound one.
+off while an enabled damaged provider is there. So repair or
+disable the damaged provider before you disable the last sound one.
 
 A damaged provider does not turn the password sign-in on. It still counts as an
 identity provider of the installation, so damage alone never makes a password
@@ -161,19 +161,19 @@ ways in:
    locked off` at each start. The audit entry of the start names the setting,
    its value and its source.
 
-Each of them can repair the provider, or send a `DELETE` for it and make it again. The ERROR
-line and the audit entry name the command of the third way.
+Each of them can repair the provider. The ERROR line and the audit entry name
+the command of the third way.
 
-While `signIn.localPassword.enabled` is `false`, the server refuses a disable
-or a `DELETE` of the provider when no sound provider is there. It answers 409 with
-`local-user.no-sign-in-path`. Repair the provider, or make a sound provider
-first. No change repairs a damaged `mode`: make a sound provider, then send a
-`DELETE` for the damaged one.
+No change repairs a damaged `mode`. Make a sound provider with another ID, then
+disable the damaged one. While `signIn.localPassword.enabled` is `false`, the
+server refuses to disable the damaged provider when no sound provider is there.
+It answers 409 with `local-user.no-sign-in-path`.
 
 The API gives the reason in `damage`, also when `enabled` is true. It names the
 settings that it cannot read in `unreadable`, for example
-`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`, or
-send a `DELETE` for the provider.
+`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`. If
+you do not need the provider, set `"enabled": false`. A `DELETE` works only when
+no person has a sign-in identity of the provider.
 
 A removed header writes a denied audit entry. Its reason starts with
 `sign-in.untrusted-proxy` and names the provider and the address of the

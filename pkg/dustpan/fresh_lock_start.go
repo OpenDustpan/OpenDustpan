@@ -24,7 +24,7 @@ func (s *Server) warnFreshAuthLockedOff(ctx context.Context) error {
 
 	if item.Locked && item.Value != "true" {
 		s.logger.WarnContext(ctx, "fresh authentication: locked off; sensitive changes need no fresh sign-in. "+
-			"Start the server without this option after a recovery", slog.String("locked_by", item.LockedBy))
+			"After a recovery, remove this lock and start the server again", slog.String("locked_by", item.LockedBy))
 	}
 
 	return nil
