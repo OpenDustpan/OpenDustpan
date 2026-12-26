@@ -151,7 +151,7 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 		next.Phases[next.Current].FinishedAt = now
 	}
 
-	err = moveEffects(ctx, tx, move{cur: &j, next: &next, event: "", at: now}, func() error {
+	err = moveEffects(ctx, tx, move{cur: &j, next: &next, event: "", end: nil, at: now}, func() error {
 		return cancelRestored(ctx, tx, j.ID, len(j.Phases))
 	})
 	if err != nil {
