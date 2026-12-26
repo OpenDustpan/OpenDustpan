@@ -541,25 +541,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	}
 
 	for i := range p.Steps {
-		s := &p.Steps[i]
-		rec := stepRecordResponse{
-			Name:        s.Name,
-			ExitCode:    exitCodeOf(s),
-			StartedAt:   timeOrNil(s.StartedAt),
-			FinishedAt:  timeOrNil(s.FinishedAt),
-			Log:         nil,
-			CleanupMode: cleanupModeOf(s.CleanupMode),
-			RunAs:       runAsOf(s.RunAs),
-		}
-
-		if l := s.Log; l != nil {
-			rec.Log = &logRef{
-				ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(),
-				Redacted: !l.RedactedAt.IsZero(),
-			}
-		}
-
-		out.Steps = append(out.Steps, rec)
+		out.Steps = append(out.Steps, toStepRecordResponse(&p.Steps[i]))
 	}
 
 	if pl := p.Plan; pl != nil {
@@ -603,6 +585,28 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	}
 
 	return out
+}
+
+// toStepRecordResponse returns the response form of the record of one step.
+func toStepRecordResponse(s *job.StepRecord) stepRecordResponse {
+	rec := stepRecordResponse{
+		Name:        s.Name,
+		ExitCode:    exitCodeOf(s),
+		StartedAt:   timeOrNil(s.StartedAt),
+		FinishedAt:  timeOrNil(s.FinishedAt),
+		Log:         nil,
+		CleanupMode: cleanupModeOf(s.CleanupMode),
+		RunAs:       runAsOf(s.RunAs),
+	}
+
+	if l := s.Log; l != nil {
+		rec.Log = &logRef{
+			ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(),
+			Redacted: !l.RedactedAt.IsZero(),
+		}
+	}
+
+	return rec
 }
 
 // timeOrNil returns nil for the zero time, so that a field that was never
