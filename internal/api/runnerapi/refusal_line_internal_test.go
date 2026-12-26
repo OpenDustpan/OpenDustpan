@@ -111,7 +111,7 @@ func TestEachRefusalWritesOneLine(t *testing.T) {
 		t.Run(tc.code+"/"+tc.err.Error(), func(t *testing.T) {
 			t.Parallel()
 
-			rec, lines := refuse(requestid.WithContext(t.Context(), lineRequestID), t, tc.err)
+			rec, lines := refuse(requestid.WithContext(verifiedContext(t), lineRequestID), t, tc.err)
 
 			var body protocol.Error
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -339,9 +339,8 @@ func TestTheRefusedLineQuotesNoRequest(t *testing.T) {
 		"value with no end": {lineRequestID, fmt.Errorf("%w: name \"%s", runner.ErrInvalid, lineSecret)},
 		// Guard under test: the overlap in refusalText.
 		"address of an overlap": {lineRequestID, fmt.Errorf("register: %w", overlapAt(lineSecret))},
-		// Guard under test: the Debug rule of logRefused. An anonymous caller
-		// causes this line.
-		"anonymous caller": {lineRequestID, fmt.Errorf("proof of %s: %w", lineSecret, runner.ErrBadProof)},
+		// Guard under test: the Debug rule of logRefused.
+		"failed proof": {lineRequestID, fmt.Errorf("proof of %s: %w", lineSecret, runner.ErrBadProof)},
 		// Guard under test: safeRequestID.
 		"request ID": {lineSecret, runner.ErrRetired},
 		// Guard under test: the answer holds this text, so the line has the code only.
@@ -350,7 +349,7 @@ func TestTheRefusedLineQuotesNoRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, lines := refuse(requestid.WithContext(t.Context(), tc.id), t, tc.err)
+			_, lines := refuse(requestid.WithContext(verifiedContext(t), tc.id), t, tc.err)
 			if len(lines) != 1 {
 				t.Fatalf("the log holds %d lines, want 1", len(lines))
 			}
@@ -451,7 +450,7 @@ func TestALogRefusalWritesOneLine(t *testing.T) {
 	h.logger = slog.New(slog.NewTextHandler(&buf, nil))
 
 	refused := invalidLog(logRefusedOutOfOrder, "plan", "chunk 7 is not the next one")
-	h.writeRefusal(requestid.WithContext(t.Context(), lineRequestID), httptest.NewRecorder(), refusedRequest{
+	h.writeRefusal(requestid.WithContext(verifiedContext(t), lineRequestID), httptest.NewRecorder(), refusedRequest{
 		err: refused, status: refused.status, body: refused.body, reason: refused.reason,
 	})
 

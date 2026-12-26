@@ -125,7 +125,7 @@ func checkWrappedAnswer(t *testing.T, tc wrappedCase, err error, wrap string) {
 	// A refusal that an anonymous caller can cause logs its line at Debug without
 	// the wrap text. Defense in depth: this check stays so that a new Debug case
 	// cannot log the text of its error.
-	if refusedLevel(err) == slog.LevelDebug {
+	if refusedLevel(verifiedContext(t), err) == slog.LevelDebug {
 		if strings.Contains(logged, wrap) {
 			t.Fatalf("log = %q, must not hold the wrap text %q", logged, wrap)
 		}
@@ -158,8 +158,8 @@ func TestWriteErrorUnknownAnswer(t *testing.T) {
 	}
 }
 
-// TestRefusedLevel proves the level of a refusal: Debug for an error that an
-// anonymous caller can cause, Warn for the others.
+// TestRefusedLevel proves the level of a refusal of a verified caller: Debug for a
+// failed proof and for an unknown object, Warn for the others.
 func TestRefusedLevel(t *testing.T) {
 	t.Parallel()
 
@@ -180,7 +180,7 @@ func TestRefusedLevel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := refusedLevel(tc.err); got != tc.want {
+			if got := refusedLevel(verifiedContext(t), tc.err); got != tc.want {
 				t.Fatalf("level = %v, want %v", got, tc.want)
 			}
 
@@ -190,7 +190,7 @@ func TestRefusedLevel(t *testing.T) {
 			)
 
 			h.logger = slog.New(slog.NewTextHandler(&buf, nil))
-			h.logRefused(t.Context(), refusedRequest{
+			h.logRefused(verifiedContext(t), refusedRequest{
 				err: tc.err, status: http.StatusBadRequest, reason: "",
 				body: protocol.Error{Code: "test.code", Message: "sent text", Supported: ""},
 			})

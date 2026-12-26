@@ -310,7 +310,9 @@ When the runner API refuses a request, the server writes the line `runner reques
 The line also holds the `status` and the `code` of the answer.
 It can hold `error`, when the answer does not give the full reason.
 A value that the client sent in quotes shows as `[removed]`.
-A refusal that a caller with no credentials can cause logs at `debug`, for example a proof that is not valid.
+A refusal before the server verifies the key or the token of the caller logs at `debug`, with no `error`.
+Examples are a release that the server does not accept and a proof that is not valid.
+Thus a caller with no credentials cannot fill the log.
 An answer with a status of 500 or more has the line `runner request failed`.
 
 ## Send the application log to other targets

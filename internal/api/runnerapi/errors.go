@@ -82,7 +82,7 @@ type refusedRequest struct {
 // or more: such a refusal gets a second line only when its error has a text
 // that the answer does not hold.
 //
-// A refusal that any anonymous caller can cause logs at Debug without the text
+// A refusal before the server verified the caller logs at Debug without the text
 // of its error, so that a flood of forged requests does not fill the log and no
 // wrapped secret reaches it. Other refusals log at Warn, with the text when the
 // answer does not hold it. The message of an answer can name a value of the
@@ -102,7 +102,7 @@ func (h *Handler) logRefused(ctx context.Context, refused refusedRequest) {
 		attrs = append(attrs, slog.String("reason", refused.reason))
 	}
 
-	level := refusedLevel(refused.err)
+	level := refusedLevel(ctx, refused.err)
 
 	// Defense in depth: a caller without credentials causes a Debug line, and the
 	// wrap of its error can hold a session or proof detail. The line names no
@@ -144,10 +144,15 @@ func refusalText(err error) string {
 	return logtext.Clean(quotedText.ReplaceAllLiteralString(err.Error(), "[removed]"))
 }
 
-// refusedLevel returns the log level of a refusal. Debug is for the errors
-// that a caller without credentials can cause: no sign-in, a proof that does
-// not verify, an unknown runner. All other refusals are Warn.
-func refusedLevel(err error) slog.Level {
+// refusedLevel returns the log level of a refusal. It is Debug until a proof or a
+// token of the request verified, whatever the error is, so that a new refusal cannot
+// let a caller without credentials fill the log. After that, it is Debug for a
+// failed sign-in or proof and for an object that does not exist, and Warn for the others.
+func refusedLevel(ctx context.Context, err error) slog.Level {
+	if !callerVerified(ctx) {
+		return slog.LevelDebug
+	}
+
 	if errors.Is(err, identity.ErrUnauthenticated) || errors.Is(err, runner.ErrBadProof) ||
 		errors.Is(err, runner.ErrNotFound) {
 		return slog.LevelDebug

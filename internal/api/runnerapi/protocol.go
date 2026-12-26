@@ -48,6 +48,8 @@ func (h *Handler) join(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	markVerified(ctx)
+
 	if req.Pool != pool.ID {
 		h.writeError(ctx, w, h.refuseJoin(r, joinRefusedPool, tok.ID,
 			fmt.Errorf("%w: the join token is for another pool", runner.ErrInvalid)))

@@ -45,7 +45,8 @@ type routeHandler func(w http.ResponseWriter, r *http.Request, c *call)
 // its scope, and only then runs the handler.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := withCaller(r.Context())
+		r = r.WithContext(ctx)
 		c := new(call)
 
 		// Defense in depth: the handler of a credential path sets no cache
@@ -197,6 +198,8 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 	if err != nil {
 		return h.refuseRequest(r, requestRefusedProofKey, "", err)
 	}
+
+	markVerified(ctx)
 
 	// The proof verified, so the entries from here name the runner.
 	switch {

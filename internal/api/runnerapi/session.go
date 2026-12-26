@@ -100,6 +100,8 @@ func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 		return tokenErr
 	}
 
+	markVerified(r.Context())
+
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
 		reason = sessionRefusedStore
 		if errors.Is(err, runner.ErrReplay) {
@@ -229,6 +231,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
+
+	markVerified(r.Context())
 
 	// The proof came first, so a caller without the key learns nothing about
 	// the kind of the session. A launcher session never reaches a path of the
