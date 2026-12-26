@@ -11,7 +11,7 @@ import (
 )
 
 // TestGuideListsEachAccessGivingAction keeps the table of the guide equal to
-// the actions that protect a group on the installation.
+// the data actions that an agent can never hold.
 func TestGuideListsEachAccessGivingAction(t *testing.T) {
 	t.Parallel()
 
