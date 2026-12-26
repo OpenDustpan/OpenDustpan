@@ -18,11 +18,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile/provider"
 )
 
-// Env is one call of Open: the inputs, the token source and the texts that no
+// Env is one call of Open: the inputs, the token source, the origin and the texts that no
 // error and no identity may hold.
 type Env struct {
 	Inputs provider.Value
 	Tokens provider.TokenSource
+	// Origin says for whom the call runs. It is zero for an adapter that needs none.
+	Origin provider.Origin
 	// Secrets are texts of the fake that must not leave in an error, for
 	// example a credential or a byte of an answer. The suite adds each
 	// secret input and each token that the adapter got.
@@ -54,6 +56,8 @@ type Harness struct {
 	// with the inputs of Valid. It is empty for an adapter that mints no
 	// token.
 	Audience string
+	// NeedsOrigin says that the adapter refuses a call with the zero Origin.
+	NeedsOrigin bool
 	// Refused holds inputs that Check refuses. Open must refuse them too,
 	// with no call to the token source.
 	Refused []provider.Value
@@ -69,6 +73,8 @@ func RunProvider(t *testing.T, h *Harness) {
 	t.Run("invalid inputs", func(t *testing.T) { t.Parallel(); testCheckInputs(t, h) })
 	t.Run("refused inputs request no token", func(t *testing.T) { t.Parallel(); testRefused(t, h) })
 	t.Run("open", func(t *testing.T) { t.Parallel(); testOpen(t, h) })
+	t.Run("dynamic outputs", func(t *testing.T) { t.Parallel(); testDynamicOutputs(t, h) })
+	t.Run("zero origin", func(t *testing.T) { t.Parallel(); testZeroOrigin(t, h) })
 	t.Run("errors", func(t *testing.T) { t.Parallel(); testErrors(t, h) })
 	t.Run("deadline", func(t *testing.T) { t.Parallel(); testDeadline(t, h) })
 }
@@ -160,7 +166,7 @@ func testCheckInputs(t *testing.T, h *Harness) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			checkRefusal(t, h.New(t), in, secrets(env, nil))
+			checkRefusal(t, h.New(t), in, env.Origin, secrets(env, nil))
 		})
 	}
 }
@@ -171,21 +177,33 @@ func testRefused(t *testing.T, h *Harness) {
 	for i, in := range h.Refused {
 		t.Run(fmt.Sprintf("case %d", i), func(t *testing.T) {
 			t.Parallel()
-			checkRefusal(t, h.New(t), in, nil)
+			checkRefusal(t, h.New(t), in, h.Valid(t).Origin, nil)
 		})
 	}
 }
 
 // Call Open directly so that neither Check nor the registry can hide a missing guard.
-func checkRefusal(t *testing.T, p provider.Provider, in provider.Value, hidden []string) {
+func checkRefusal(t *testing.T, p provider.Provider, in provider.Value, origin provider.Origin, hidden []string) {
 	t.Helper()
 
 	tokens := &Recorder{Next: nil, mu: sync.Mutex{}, calls: nil, values: nil}
-	env := Env{Inputs: in, Tokens: nil, Secrets: hidden}
+	env := Env{Inputs: in, Tokens: nil, Origin: origin, Secrets: hidden}
 	err := p.Check(maps.Clone(in))
 	checkFailure(t, "Check", err, profile.ErrInvalid, secrets(env, tokens.Values()))
 
-	res, err := p.Open(t.Context(), provider.Request{Inputs: maps.Clone(in), Claims: nil, Tokens: tokens, Login: nil})
+	if d, ok := p.(provider.DynamicOutputs); ok {
+		outs, outErr := d.Outputs(maps.Clone(in))
+		checkFailure(t, "Outputs", outErr, profile.ErrInvalid, secrets(env, nil))
+
+		if outs != nil {
+			t.Error("Outputs answered outputs for invalid inputs")
+		}
+	}
+
+	res, err := p.Open(
+		t.Context(),
+		request(Env{Inputs: maps.Clone(in), Tokens: nil, Origin: origin, Secrets: nil}, tokens),
+	)
 	checkFailure(t, "Open", err, profile.ErrInvalid, secrets(env, tokens.Values()))
 	checkEmpty(t, res)
 
@@ -210,13 +228,13 @@ func testOpen(t *testing.T, h *Harness) {
 	env := h.Valid(t)
 	tokens := &Recorder{Next: env.Tokens, mu: sync.Mutex{}, calls: nil, values: nil}
 
-	res, err := p.Open(t.Context(), provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil})
+	res, err := p.Open(t.Context(), request(env, tokens))
 	if err != nil {
 		t.Fatal("Open failed for valid inputs")
 	}
 
-	if err := provider.CheckResult(p.Kind(), &spec, &res, h.Now()); err != nil {
-		t.Error("CheckResult refused the result")
+	if err := checkResult(p, env.Inputs, &res, h.Now()); err != nil {
+		t.Error("the check of the result refused the result")
 	}
 
 	checkRequiredOutputs(t, &spec, res.Value)
@@ -238,6 +256,102 @@ func testOpen(t *testing.T, h *Harness) {
 
 	if h.CheckResult != nil {
 		h.CheckResult(t, env, res)
+	}
+}
+
+// request returns the request of env. The adapter gets its token source from tokens.
+func request(env Env, tokens provider.TokenSource) provider.Request {
+	return provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil, Origin: env.Origin}
+}
+
+// checkResult checks res as Run does: against the outputs that the adapter declares for
+// the inputs in, or against its spec.
+func checkResult(p provider.Provider, in provider.Value, res *provider.Result, now time.Time) error {
+	d, ok := p.(provider.DynamicOutputs)
+	if !ok {
+		spec := p.Spec()
+		if err := provider.CheckResult(p.Kind(), &spec, res, now); err != nil {
+			return fmt.Errorf("result: %w", err)
+		}
+
+		return nil
+	}
+
+	outs, err := d.Outputs(in)
+	if err != nil {
+		return fmt.Errorf("outputs: %w", err)
+	}
+
+	if err := provider.CheckDynamicResult(p.Kind(), outs, res, now); err != nil {
+		return fmt.Errorf("result: %w", err)
+	}
+
+	return nil
+}
+
+// testDynamicOutputs checks that the declared outputs are valid, and that they depend
+// on the inputs only.
+func testDynamicOutputs(t *testing.T, h *Harness) {
+	t.Helper()
+
+	p := h.New(t)
+
+	d, ok := p.(provider.DynamicOutputs)
+	if !ok {
+		return
+	}
+
+	outs, err := d.Outputs(h.Valid(t).Inputs)
+	if err != nil {
+		t.Fatal("Outputs refused valid inputs")
+	}
+
+	if provider.CheckDeclared(p.Kind(), outs) != nil {
+		t.Error("CheckDeclared refused the declared outputs")
+	}
+
+	again, err := d.Outputs(h.Valid(t).Inputs)
+	if err != nil || !sameOutputs(outs, again) {
+		t.Error("Outputs answered other outputs for the same inputs")
+	}
+}
+
+// sameOutputs reports whether a and b declare the same outputs in any order.
+func sameOutputs(a, b []provider.Output) bool {
+	byPath := func(x, y provider.Output) int { return slices.Compare(x.Path, y.Path) }
+
+	return slices.EqualFunc(slices.SortedFunc(slices.Values(a), byPath), slices.SortedFunc(slices.Values(b), byPath),
+		func(x, y provider.Output) bool { return x.Secret == y.Secret && slices.Equal(x.Path, y.Path) })
+}
+
+func zeroOrigin() provider.Origin {
+	var o provider.Origin
+
+	return o
+}
+
+// testZeroOrigin calls Open directly with no origin, as wiring with a fault would.
+func testZeroOrigin(t *testing.T, h *Harness) {
+	t.Helper()
+
+	env := h.Valid(t)
+	if !h.NeedsOrigin {
+		if !env.Origin.IsZero() {
+			t.Error("the harness has an origin for an adapter that needs none")
+		}
+
+		return
+	}
+
+	env.Origin = zeroOrigin()
+	tokens := &Recorder{Next: env.Tokens, mu: sync.Mutex{}, calls: nil, values: nil}
+
+	res, err := h.New(t).Open(t.Context(), request(env, tokens))
+	checkFailure(t, "Open", err, profile.ErrMissingDependency, secrets(env, tokens.Values()))
+	checkEmpty(t, res)
+
+	if len(tokens.Audiences()) != 0 {
+		t.Error("Open requested a token with no origin")
 	}
 }
 
@@ -264,7 +378,7 @@ func testErrors(t *testing.T, h *Harness) {
 
 			res, err := p.Open(
 				t.Context(),
-				provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil},
+				request(env, tokens),
 			)
 			checkFailure(t, "Open", err, tc.Want, secrets(env, tokens.Values()))
 			checkEmpty(t, res)
@@ -290,7 +404,7 @@ func testDeadline(t *testing.T, h *Harness) {
 		limit, stop := context.WithTimeout(t.Context(), deadline+grace)
 		defer stop()
 
-		res, err := p.Open(ctx, provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil})
+		res, err := p.Open(ctx, request(env, tokens))
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			t.Error("Open returned before the deadline")
 		}

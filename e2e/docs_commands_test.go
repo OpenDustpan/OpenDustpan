@@ -336,7 +336,9 @@ func TestDocsJobsRedactSectionNamesRealRoutes(t *testing.T) {
 		`"$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"`,
 		`"$SERVER/api/audit/entries?organization={namespace}`,
 		`"substitutions":[{"match":`,
-		"job.wrong-state", "job.not-found", "`pending`", "`[redacted]`",
+		"job.wrong-state", "job.not-found", "`[redacted]`",
+		// No code deletes the sealed log after a redaction, so the page must say so.
+		"encrypted bytes yet", "Rotate each secret that was in the log.",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the redact section lacks %q", want)

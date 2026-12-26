@@ -187,9 +187,12 @@ func (s *Service) CollectionID(ctx context.Context, obj identity.Object) (string
 		return "", false, fmt.Errorf("collection id of %s: %w", obj, identity.ErrInvalidObject)
 	}
 
+	// Defense in depth: the routes with a collection in the path check the name
+	// too. A reference in a query or a body has only the wider rules of
+	// identity.ParseObject. This check does not rely on either.
 	name, err := ParseName(obj.CollectionName())
 	if err != nil {
-		return "", false, fmt.Errorf("collection id of %s: %w", obj, err)
+		return "", false, fmt.Errorf("collection id of %s: %w: %w", obj, identity.ErrInvalidObject, err)
 	}
 
 	c, err := s.store.GetCollection(ctx, Ref{Namespace: obj.Namespace(), Name: name})

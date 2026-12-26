@@ -641,6 +641,53 @@ func TestStartRefusalOfAFailedUnitReadHidesTheDriver(t *testing.T) {
 	}
 }
 
+// TestStartAnswersAFailedUnitReadAsUnavailable proves that a failed read of the
+// unit answers 503 with a fixed text, although the error also matches the
+// refusal of a missing unit, and that a failed read of the gates stays a 403.
+func TestStartAnswersAFailedUnitReadAsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		err      error
+		status   int
+		wantCode string
+	}{
+		{
+			name: "a failed read of the unit",
+			err: fmt.Errorf("create job: %w: %w: %w: %s",
+				job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, errDriver.Error()),
+			status: http.StatusServiceUnavailable, wantCode: "job.check-unavailable",
+		},
+		{
+			name:   "a failed read of the gates",
+			err:    fmt.Errorf("%w: %w", job.ErrGateEnforced, job.ErrCheckUnavailable),
+			status: http.StatusForbidden, wantCode: "job.gate-enforced",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			starter.err = tt.err
+			h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
+
+			rec := post(t, h, testToken, goodBody)
+			if rec.Code != tt.status || !strings.Contains(rec.Body.String(), `"errorCode":"`+tt.wantCode+`"`) {
+				t.Fatalf("answer = %d %s, want %d with %s", rec.Code, rec.Body.String(), tt.status, tt.wantCode)
+			}
+
+			for _, secret := range []string{"hunter2", "/var/lib/secret/path", "driver:"} {
+				if strings.Contains(rec.Body.String(), secret) {
+					t.Fatalf("body = %s, want no driver text %q", rec.Body.String(), secret)
+				}
+			}
+		})
+	}
+}
+
 // TestStartAnswersApplyAndDestroyAsUnsupported proves that the route passes the
 // operation of an apply and of a destroy to the service, and that the answer
 // of the service for them ("plans only") reaches the caller as 422 with the
@@ -793,6 +840,45 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 				t.Fatalf("reason %q holds the text of the error", e.Reason)
 			}
 		})
+	}
+}
+
+// failedGateReadError gives the handler both matches and the fixed public text.
+type failedGateReadError struct{}
+
+func (failedGateReadError) Error() string {
+	return "an enforced gate covers the unit: the gates of the unit cannot be read, so the start is refused"
+}
+
+func (failedGateReadError) Unwrap() []error {
+	return []error{job.ErrGateEnforced, job.ErrCheckUnavailable}
+}
+
+func TestStartGateReadFailure(t *testing.T) {
+	t.Parallel()
+
+	starter := newFakeStarter(t)
+	starter.err = failedGateReadError{}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
+
+	rec := post(t, h, testToken, goodBody)
+	want := `{"message":"` + starter.err.Error() + `",` +
+		`"code":403,"errorCode":"job.gate-enforced"}` + "\n"
+
+	if rec.Code != http.StatusForbidden || rec.Header().Get("Location") != "" || rec.Body.String() != want {
+		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if len(entries.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(entries.entries))
+	}
+
+	e := entries.entries[0]
+	if e.Subject != "ada" || e.Namespace != "acme" || e.Action != string(identity.ActionUnitRunPlan) ||
+		e.Object != "opentofu:acme/net" || e.Outcome != audit.OutcomeDenied ||
+		e.Reason != "an enforced gate covers the unit on POST "+jobsURLPattern {
+		t.Fatalf("unexpected refusal: %+v", e)
 	}
 }
 

@@ -11,6 +11,9 @@ const (
 	// GitHostAppNoRotation means that the registration of the GitHub App has no open rotation of the event secret,
 	// so there is nothing to confirm.
 	GitHostAppNoRotation = "git-host.app-no-rotation"
+	// GitHostConnectionInUse means that the settings of a stack or a workspace, or a job that has not ended, name the
+	// Git host connection, so the server does not delete it.
+	GitHostConnectionInUse = "git-host.connection-in-use"
 	// GitHostInstallationNotAssigned means that the operator did not assign the installation of the Git host to the
 	// namespace.
 	GitHostInstallationNotAssigned = "git-host.installation-not-assigned"
@@ -58,6 +61,11 @@ func gitHostSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: GitHostAppNotRegistered, Meaning: "the operator has not registered the GitHub App", Args: nil},
+		{
+			Code:    GitHostConnectionInUse,
+			Meaning: "the settings of a stack or a workspace, or a job that has not ended, name the Git host connection",
+			Args:    nil,
+		},
 		{
 			Code:    GitHostInstallationNotAssigned,
 			Meaning: "the operator did not assign the installation of the Git host to the namespace",

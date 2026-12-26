@@ -135,9 +135,22 @@ type launcherPhase struct {
 // launcherStep is the record of a step of launcherPhase.
 type launcherStep struct {
 	Name        string       `json:"name"`
-	ExitCode    int          `json:"exitCode"`
+	ExitCode    *int         `json:"exitCode"`
 	CleanupMode string       `json:"cleanupMode"`
 	Log         *launcherLog `json:"log"`
+}
+
+// endedWith reports whether the step has the exit code want. A step with no result
+// has none.
+func (s *launcherStep) endedWith(want int) bool { return s.ExitCode != nil && *s.ExitCode == want }
+
+// result names the exit code of the step for a message.
+func (s *launcherStep) result() string {
+	if s.ExitCode == nil {
+		return "no result"
+	}
+
+	return "exit " + strconv.Itoa(*s.ExitCode)
 }
 
 // launcherLog is the log of launcherStep.
@@ -160,8 +173,8 @@ func checkLauncherJob(body string) error {
 	names := make([]string, 0, len(doc.Phases[0].Steps))
 
 	for _, s := range doc.Phases[0].Steps {
-		if s.ExitCode != 0 || s.Log == nil || !s.Log.Closed {
-			return fmt.Errorf("%w: step %s: exit %d, log %+v", errLauncherRun, s.Name, s.ExitCode, s.Log)
+		if !s.endedWith(0) || s.Log == nil || !s.Log.Closed {
+			return fmt.Errorf("%w: step %s: %s, log %+v", errLauncherRun, s.Name, s.result(), s.Log)
 		}
 
 		if s.CleanupMode != "subreaper" {
@@ -182,27 +195,41 @@ func checkLauncherJob(body string) error {
 func buildLauncherBinary(t *testing.T) string {
 	t.Helper()
 
-	bin := filepath.Join(t.TempDir(), launcher.Binary)
+	return buildProgram(t, launcher.Binary, "opendustpan.org/opendustpan/cmd/dustpan-launcher")
+}
+
+// buildProgram builds the static program of the package pkg and returns its path.
+// The file has the name name.
+func buildProgram(t *testing.T, name, pkg string) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), name)
 
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find the go tool: %v", err)
 	}
 
-	cmd := process(goBin, []string{"build", "-o", bin, "opendustpan.org/opendustpan/cmd/dustpan-launcher"},
+	cmd := process(goBin, []string{"build", "-o", bin, pkg},
 		append(os.Environ(), "CGO_ENABLED=0"))
 
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the launcher: %v\n%s", err, out)
+		t.Fatalf("build %s: %v\n%s", name, err, out)
 	}
 
 	return bin
 }
 
-// writePlan is the part of a tofu shim that writes the plan file which the
-// argument -out names. The launcher fails a plan phase that leaves no plan file.
-const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+// answerShow is the part of a tofu shim that answers the command show with a
+// readable plan and does nothing else.
+const answerShow = `if [ "$1" = show ]; then echo '{}'; exit; fi
 `
+
+// writePlan is the part of a tofu shim that writes the plan file which the
+// argument -out names, and the readable plan of the command show. The launcher
+// fails a plan phase that leaves one of them out.
+const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+` + answerShow
 
 // runLauncher runs the launcher binary in the mode run against env, with the
 // handoff token on the pipe of file descriptor 3, and returns its exit code
@@ -450,7 +477,7 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 	// The launcher ended, so the process is gone, or it would have outlived
 	// the launcher: the sweep ended it and the launcher reaped it.
 	if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
-		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee", pid, kerr)
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee:\n%s", pid, kerr, stderr)
 	}
 
 	readsThePhase(t, env, c.job)
@@ -554,7 +581,8 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 	}
 
 	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +
-		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n"
+		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n" +
+		"parent=" + parent + "\narg=[show]\narg=[-json]\narg=[tfplan]\n"
 	if string(got) != want {
 		t.Fatalf("the shim saw:\n%s\nwant:\n%s", got, want)
 	}

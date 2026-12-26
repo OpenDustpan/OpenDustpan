@@ -30,6 +30,19 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, logPath): apidesc.Name("getJobLog", "jobs").On(apidesc.KindUnit).WithQuery(
 		apidesc.IntegerParam("after", "The seq of the last entry that the client has. The stream starts after it."),
 	).WithBodies(apidesc.NoBody, apidesc.Typed[logEntry]("JobLogEntry")),
+	apidesc.Pattern(http.MethodGet, proxyRecordsPath): apidesc.Name(
+		"listJobProxyRecords",
+		"jobs",
+	).On(apidesc.KindUnit).WithQuery(
+		apidesc.StringParam("phase", "The phase of the job: plan, apply or deliver."),
+		apidesc.IntegerParam("after", "The seq of the last record that the client has. The page starts after it."),
+		apidesc.IntegerParam("limit", "The largest number of records on the page."),
+	).WithBodies(apidesc.NoBody, apidesc.Typed[proxyRecordsResponse](
+		"JobProxyRecords",
+		apidesc.Named[proxyRecordResponse]("JobProxyRecord"),
+		apidesc.DeclareOpenEnum[recordEnd]("JobProxyRecordEnd", string(endRecorded), string(endNotRecorded),
+			string(endNotRead)),
+	)),
 	apidesc.Pattern(http.MethodGet, planSummaryPath): apidesc.Name(
 		"getJobPlanSummary",
 		"jobs",
@@ -49,6 +62,10 @@ var operationLabels = map[string]apidesc.Label{
 		apidesc.Named[locationRequest]("JobLocationRequest"),
 		apidesc.Named[editRequest]("JobEdit"),
 	), jobSchema),
+	apidesc.Pattern(http.MethodGet, editsPath): apidesc.Name("getJobEdits", "jobs").On(apidesc.KindUnit).
+		WithBodies(apidesc.NoBody, apidesc.Typed[editsResponse](
+			"JobEdits", apidesc.Named[editValueResponse]("JobEditValue"),
+		)),
 	apidesc.Pattern(http.MethodPost, approvalsPath): apidesc.Name(
 		"approveJob",
 		"jobs",
@@ -142,6 +159,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[editFileResponse]("JobEditFile"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
+	apidesc.Named[tokenLimitResponse]("JobTokenLimit"),
 }
 
 // jobSchema is the body that the routes answer with for a job.

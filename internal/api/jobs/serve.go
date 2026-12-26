@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -23,14 +24,17 @@ import (
 // request takes. PoolID is the ID of the pool. A pool that no longer exists, or
 // that belongs to another namespace, has no name in the answer.
 type jobResponse struct {
-	ID           string           `json:"id"`
-	Namespace    string           `json:"namespace"`
-	Unit         unitResponse     `json:"unit"`
-	Operation    string           `json:"operation"`
-	Purpose      string           `json:"purpose,omitempty"`
-	Executor     string           `json:"executor"`
-	State        string           `json:"state"`
-	Wait         string           `json:"wait,omitempty"`
+	ID        string       `json:"id"`
+	Namespace string       `json:"namespace"`
+	Unit      unitResponse `json:"unit"`
+	Operation string       `json:"operation"`
+	Purpose   string       `json:"purpose,omitempty"`
+	Executor  string       `json:"executor"`
+	State     string       `json:"state"`
+	Wait      string       `json:"wait,omitempty"`
+	// WaitsFor is the ID of the job or of the change freeze that holds a queued
+	// job, or the kind of the object with the manual lock that holds it.
+	WaitsFor     string           `json:"waitsFor,omitempty"`
 	Reason       string           `json:"reason,omitempty"`
 	Location     locationResponse `json:"location"`
 	Pool         string           `json:"pool,omitempty"`
@@ -58,21 +62,70 @@ type jobResponse struct {
 	Trigger    *triggerResponse   `json:"trigger,omitempty"`
 	// WriteBack is present for a write-back job. Notice is in the answer to its
 	// start only.
-	WriteBack    *writeBackResponse `json:"writeBack,omitempty"`
-	Notice       string             `json:"notice,omitempty"`
-	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
-	Cleanup      *cleanupResponse   `json:"cleanup,omitempty"`
-	Closed       *closedResponse    `json:"closed,omitempty"`
-	Verification string             `json:"verification,omitempty"`
-	Version      int64              `json:"version"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
+	WriteBack *writeBackResponse `json:"writeBack,omitempty"`
+	Notice    string             `json:"notice,omitempty"`
+	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
+	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
+	Closed    *closedResponse    `json:"closed,omitempty"`
+	// TokenLimit is what the job token can do in the current phase. A job that
+	// can have no live job token has none.
+	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
+	Verification string              `json:"verification,omitempty"`
+	Version      int64               `json:"version"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+}
+
+// tokenLimitResponse is the limit of the job token of a job. Actions are the
+// actions on the unit of the job, and StartupReads are the reads that the tool
+// makes at its start for the organization of the job.
+type tokenLimitResponse struct {
+	Actions      []string `json:"actions"`
+	StartupReads []string `json:"startupReads"`
+}
+
+// tokenLimitOf returns the limit that the server applies to the job token of j
+// in its current phase. It returns nil when no job token of j can be live, for
+// example while the job waits for an approval: the phase that waits has no token
+// yet, and the answer must not show rights that nothing has.
+func tokenLimitOf(j *job.Job) *tokenLimitResponse {
+	if j.Spec.Executor != job.ExecutorRunner || !jobtoken.JobStateLive(j.State) {
+		return nil
+	}
+
+	allowed := identity.JobTokenPlanActions()
+	if j.PassedApply() {
+		allowed = identity.JobTokenApplyActions()
+	}
+
+	out := &tokenLimitResponse{
+		Actions: make([]string, 0, len(allowed)), StartupReads: identity.JobTokenStartupReads(),
+	}
+
+	for _, action := range allowed {
+		out.Actions = append(out.Actions, string(action))
+	}
+
+	return out
 }
 
 type unitResponse struct {
 	ID   string `json:"id"`
 	Tool string `json:"tool"`
 	Name string `json:"name"`
+	// Deleted is true when the stack or the workspace of a damaged job is
+	// deleted. Tool and Name are then empty.
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// toUnitResponse maps the object of a job to its wire shape. deleted is the ID
+// of the unit when it is deleted, else empty.
+func toUnitResponse(obj identity.Object, deleted string) unitResponse {
+	if deleted != "" {
+		return unitResponse{ID: deleted, Tool: "", Name: "", Deleted: true}
+	}
+
+	return unitOf(obj)
 }
 
 type locationResponse struct {
@@ -109,11 +162,24 @@ type phaseResponse struct {
 	Approvals    []approvalResponse   `json:"approvals"`
 	StartedAt    *time.Time           `json:"startedAt,omitempty"`
 	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// ProxyRecords says if the connection records of the phase are complete. It is
+	// absent for a phase with no job proxy.
+	ProxyRecords *recordsCompleteness `json:"proxyRecords,omitempty"`
+}
+
+// recordsCompleteness says if the server has each connection record of a phase.
+type recordsCompleteness struct {
+	// State is pending, complete or not-complete.
+	State string `json:"state"`
+	// Missing is the number of the missing records, or null when it is not known.
+	Missing *int64 `json:"missing"`
 }
 
 type stepRecordResponse struct {
-	Name       string     `json:"name"`
-	ExitCode   int        `json:"exitCode"`
+	Name string `json:"name"`
+	// ExitCode is the exit code of the step. It is null while the step has no
+	// result: it runs, or its runner stopped before it reported the end.
+	ExitCode   *int       `json:"exitCode"`
 	StartedAt  *time.Time `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	Log        *logRef    `json:"log,omitempty"`
@@ -236,7 +302,7 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, _ identity.Prin
 // the job. A failed read of the pool answers 500, and never a document with a
 // silent blank in place of the name.
 func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
-	out := toJobResponse(j, h.approvers, h.freshGuard.Required(ctx))
+	out := h.jobResponse(j, h.freshGuard.Required(ctx))
 
 	name, err := h.poolName(ctx, j)
 	if err != nil {
@@ -288,7 +354,7 @@ func (h *Handler) writeStartedJob(
 // startedJob returns the answer of a job that a request changed. A part that the
 // server cannot read stays out, because the change is done.
 func (h *Handler) startedJob(ctx context.Context, j *job.Job, freshRequired bool) jobResponse {
-	out := toJobResponse(j, h.approvers, freshRequired)
+	out := h.jobResponse(j, freshRequired)
 
 	name, err := h.poolName(ctx, j)
 	if err != nil {
@@ -402,19 +468,48 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// jobResponse maps a job to its wire shape, with the values that need the clock.
+func (h *Handler) jobResponse(j *job.Job, freshRequired bool) jobResponse {
+	out := toJobResponse(j, h.approvers, freshRequired)
+
+	for i := range out.Phases {
+		out.Phases[i].ProxyRecords = proxyRecordsCompleteness(j, &j.Phases[i], h.clock())
+	}
+
+	return out
+}
+
+// toStepResponses maps the steps of a job to their wire shape.
+func toStepResponses(steps []job.Step) []stepResponse {
+	out := make([]stepResponse, 0, len(steps))
+
+	for i := range steps {
+		s := &steps[i]
+		out = append(out, stepResponse{
+			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
+		})
+	}
+
+	return out
+}
+
+// unitOf maps a unit to its wire shape.
+func unitOf(u identity.Object) unitResponse {
+	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName(), Deleted: false}
+}
+
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
 	out := jobResponse{
-		ID:        string(j.ID),
-		Namespace: j.Spec.Unit.Namespace().String(),
-		Unit: unitResponse{
-			ID: j.Spec.Unit.UnitID(), Tool: toolLabel(j.Spec.Unit.Tool()), Name: j.Spec.Unit.UnitName(),
-		},
+		ID:             string(j.ID),
+		Namespace:      j.Spec.Unit.Namespace().String(),
+		Unit:           unitOf(j.Spec.Unit),
 		Operation:      string(j.Spec.Operation),
 		Purpose:        string(j.Spec.Purpose),
 		Executor:       string(j.Spec.Executor),
 		State:          string(j.State),
 		Wait:           string(j.Wait),
+		WaitsFor:       j.WaitsFor,
 		Reason:         j.Reason,
 		Location:       answerLocation(&j.Spec),
 		Pool:           "",
@@ -425,7 +520,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		RequiredLabels: requiredLabelsOf(&j.Spec),
 		MissingLabels:  nil,
 		LabelWait:      nil,
-		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),
+		Steps:          toStepResponses(j.Spec.Steps),
 		Phases:         make([]phaseResponse, 0, len(j.Phases)),
 		Current:        j.Current,
 		StartedBy:      j.StartedBy,
@@ -439,17 +534,11 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Delivery:       deliveryOf(j.Delivery),
 		Cleanup:        cleanupOf(j),
 		Closed:         nil,
+		TokenLimit:     tokenLimitOf(j),
 		Verification:   string(j.Verification),
 		Version:        j.Version,
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
-	}
-
-	for i := range j.Spec.Steps {
-		s := &j.Spec.Steps[i]
-		out.Steps = append(out.Steps, stepResponse{
-			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
-		})
 	}
 
 	for i := range j.Phases {
@@ -497,14 +586,19 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
 		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt),
+		FinishedAt: timeOrNil(p.FinishedAt), ProxyRecords: nil,
 	}
 
 	for i := range p.Steps {
 		s := &p.Steps[i]
 		rec := stepRecordResponse{
-			Name: s.Name, ExitCode: s.ExitCode, StartedAt: timeOrNil(s.StartedAt), FinishedAt: timeOrNil(s.FinishedAt),
-			Log: nil, CleanupMode: cleanupModeOf(s.CleanupMode), RunAs: runAsOf(s.RunAs),
+			Name:        s.Name,
+			ExitCode:    exitCodeOf(s),
+			StartedAt:   timeOrNil(s.StartedAt),
+			FinishedAt:  timeOrNil(s.FinishedAt),
+			Log:         nil,
+			CleanupMode: cleanupModeOf(s.CleanupMode),
+			RunAs:       runAsOf(s.RunAs),
 		}
 
 		if l := s.Log; l != nil {
@@ -594,6 +688,16 @@ func cleanupModeOf(m job.CleanupMode) string {
 	}
 
 	return string(mode)
+}
+
+// exitCodeOf returns the exit code of s, or nil for a step that has no result. A
+// stored step with no end holds the code 0, which is not a result.
+func exitCodeOf(s *job.StepRecord) *int {
+	if s.FinishedAt.IsZero() {
+		return nil
+	}
+
+	return &s.ExitCode
 }
 
 // runAsOf returns the response form of r, or nil for none.
