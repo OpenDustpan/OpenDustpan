@@ -126,10 +126,13 @@ func TestPlanPaths(t *testing.T) {
 
 	var first, second protocol.Step
 
-	first.Outputs = []protocol.Output{{Kind: "plan-apply", Path: "tfplan"}, {Kind: "plan-display", Path: "../x"}}
+	first.Outputs = []protocol.Output{
+		{Kind: "plan-apply", Path: "tfplan", Needed: false},
+		{Kind: "plan-display", Path: "../x", Needed: false},
+	}
 	second.Outputs = []protocol.Output{
-		{Kind: "plan-display", Path: "out/plan.json"},
-		{Kind: "plan-apply", Path: "tfplan"},
+		{Kind: "plan-display", Path: "out/plan.json", Needed: false},
+		{Kind: "plan-apply", Path: "tfplan", Needed: false},
 	}
 
 	for phase, want := range map[job.PhaseKind][]string{
