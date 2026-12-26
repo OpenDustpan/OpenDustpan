@@ -42,17 +42,47 @@ func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 
 	plantUncheckedRestore(ctx, t, env, uncheckedRestoreID)
 
+	checkMaintenanceNames(ctx, t, env)
+	checkBareAnswersHide(ctx, t, env)
+	checkLeaveNeedsTheRestore(ctx, t, env)
+
+	want := "restore " + uncheckedRestoreID + ": " + uncheckedRestoreCode
+
+	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/audit/entries?organization=@server", "")
+	if err != nil || status != http.StatusOK || !strings.Contains(body, want) {
+		t.Fatalf(
+			"GET audit answers %d, error %v, want the leave entry of %s: %s",
+			status,
+			err,
+			uncheckedRestoreID,
+			body,
+		)
+	}
+
+	if backupID != "" {
+		checkRestoreEndsUnchecked(ctx, t, env, backupID)
+	}
+}
+
+// uncheckedAnswer is the unchecked restore of the maintenance answer.
+type uncheckedAnswer struct {
+	ID      string `json:"id"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// checkMaintenanceNames proves that the maintenance answer names the restore and
+// the code, and holds no stored error.
+func checkMaintenanceNames(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
 	status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/maintenance", "")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("GET maintenance answers %d %s, error %v, want 200", status, body, err)
 	}
 
 	var doc struct {
-		UncheckedRestore struct {
-			ID      string `json:"id"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"uncheckedRestore"`
+		UncheckedRestore uncheckedAnswer `json:"uncheckedRestore"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
@@ -64,6 +94,12 @@ func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 		strings.Contains(body, "planted") {
 		t.Fatalf("GET maintenance answers %s, want the restore with its code and no stored error", body)
 	}
+}
+
+// checkBareAnswersHide proves that a caller with no credential does not learn
+// the restore.
+func checkBareAnswersHide(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
 
 	for _, path := range []string{"/health/live", "/health/ready", "/api/dustpan/v1/maintenance"} {
 		_, body, err := env.ServerAPIStatusBare(ctx, http.MethodGet, path)
@@ -74,17 +110,6 @@ func checkUncheckedRestore(ctx context.Context, t *testing.T, env *e2e.Env) {
 		if strings.Contains(body, uncheckedRestoreID) || strings.Contains(body, uncheckedRestoreCode) {
 			t.Fatalf("GET %s with no credential names the restore: %s", path, body)
 		}
-	}
-
-	checkLeaveNeedsTheRestore(ctx, t, env)
-
-	status, body, err = env.ServerAPIStatus(ctx, http.MethodGet, "/api/audit/entries?organization=@server", "")
-	if err != nil || status != http.StatusOK || !strings.Contains(body, "restore "+uncheckedRestoreID+": "+uncheckedRestoreCode) {
-		t.Fatalf("GET audit answers %d, error %v, want the leave entry of %s: %s", status, err, uncheckedRestoreID, body)
-	}
-
-	if backupID != "" {
-		checkRestoreEndsUnchecked(ctx, t, env, backupID)
 	}
 }
 
@@ -99,7 +124,10 @@ func checkLeaveNeedsTheRestore(ctx context.Context, t *testing.T, env *e2e.Env) 
 	for _, body := range []string{"", `{"uncheckedRestore":"rst-bbbbbbbbbbbbbbbbbbbb"}`} {
 		status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost, leavePath, body)
 		if err != nil || status != http.StatusConflict ||
-			!strings.Contains(answer, "maintenance.restore-unchecked") || !strings.Contains(answer, uncheckedRestoreID) {
+			!strings.Contains(
+				answer,
+				"maintenance.restore-unchecked",
+			) || !strings.Contains(answer, uncheckedRestoreID) {
 			t.Fatalf("POST leave %q answers %d %s, error %v, want 409 with the restore", body, status, answer, err)
 		}
 	}
@@ -152,26 +180,7 @@ VALUES ('` + id + `', 'failed', 'bkp-unchecked00000001', 1, 2, 'planted check', 
 
 	file, ok := strings.CutPrefix(dsn, "sqlite:")
 	if !ok {
-		conn, err := pgx.Connect(ctx, dsn)
-		if err != nil {
-			t.Fatalf("connect to the database: %v", err)
-		}
-
-		defer func() {
-			if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil {
-				t.Errorf("close the database: %v", closeErr)
-			}
-		}()
-
-		// The store keeps the restores in its control schema.
-		const path = `SELECT set_config('search_path', current_schema() || '_control', false)`
-		if _, err := conn.Exec(ctx, path); err != nil {
-			t.Fatalf("select the control schema: %v", err)
-		}
-
-		if _, err := conn.Exec(ctx, columns+"TRUE)"); err != nil {
-			t.Fatalf("plant the restore: %v", err)
-		}
+		plantInPostgres(ctx, t, dsn, columns+"TRUE)")
 
 		return
 	}
@@ -191,6 +200,33 @@ VALUES ('` + id + `', 'failed', 'bkp-unchecked00000001', 1, 2, 'planted check', 
 	}()
 
 	if _, err := conn.ExecContext(ctx, columns+"1)"); err != nil {
+		t.Fatalf("plant the restore: %v", err)
+	}
+}
+
+// plantInPostgres runs insert in the control schema of the PostgreSQL database
+// at dsn.
+func plantInPostgres(ctx context.Context, t *testing.T, dsn, insert string) {
+	t.Helper()
+
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to the database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("close the database: %v", closeErr)
+		}
+	}()
+
+	// The store keeps the restores in its control schema.
+	const path = `SELECT set_config('search_path', current_schema() || '_control', false)`
+	if _, err := conn.Exec(ctx, path); err != nil {
+		t.Fatalf("select the control schema: %v", err)
+	}
+
+	if _, err := conn.Exec(ctx, insert); err != nil {
 		t.Fatalf("plant the restore: %v", err)
 	}
 }
