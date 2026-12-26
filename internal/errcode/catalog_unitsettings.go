@@ -1,5 +1,7 @@
 package errcode
 
+import "slices"
+
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
@@ -20,9 +22,9 @@ const (
 	UnitSettingsProfileUnknown = "unit-settings.profile-unknown"
 )
 
-// unitSettingsSpecs are the codes of the settings of a unit.
+// unitSettingsSpecs are the codes of the settings of a unit, with those of its execution settings.
 func unitSettingsSpecs() []Spec {
-	return []Spec{
+	return slices.Concat(executionSpecs(), []Spec{
 		{
 			Code:    UnitSettingsBulkSize,
 			Meaning: "a bulk call names no unit, or more units than the limit",
@@ -51,5 +53,5 @@ func unitSettingsSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: UnitSettingsProfileUnknown, Meaning: "the namespace has no profile with the ID", Args: nil},
-	}
+	})
 }
