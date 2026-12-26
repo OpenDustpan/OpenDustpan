@@ -105,7 +105,9 @@ type WorkspaceDeleter interface {
 type OverrideWriter interface {
 	// SetOverrides replaces the override switches of the unit (ADR 44,
 	// decision 6).
-	SetOverrides(ctx context.Context, id workspace.ID, ov namespace.Overrides) (workspace.Workspace, error)
+	SetOverrides(
+		ctx context.Context, id workspace.ID, ov namespace.Overrides, e audit.Entry,
+	) (workspace.Workspace, error)
 }
 
 // WorkspaceReader is what the workspace routes need: create, read and list.
@@ -524,8 +526,8 @@ type notFoundWriter struct {
 	registry bool
 }
 
-// Unwrap lets http.ResponseController find the connection, so that the time limit of
-// a large body works.
+// Unwrap returns the writer below, so that http.ResponseController reaches
+// its flush and its deadlines.
 func (c *notFoundWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 // WriteHeader swallows a 404 without the JSON:API or the JSON media type and

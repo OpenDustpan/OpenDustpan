@@ -50,7 +50,9 @@ type body struct {
 	// armed says that the connection has a deadline of this body.
 	armed bool
 	// closed says that the handler ended, so the connection is not ours.
-	closed  bool
+	closed bool
+	// done says that nothing of the body is left, or that its time is up.
+	done    bool
 	refusal error
 }
 
@@ -79,6 +81,7 @@ func newBody(w http.ResponseWriter, r *http.Request, hold *share.Hold, n, capaci
 		served:   served(r),
 		armed:    false,
 		closed:   false,
+		done:     r.Body == nil || r.Body == http.NoBody,
 		refusal:  nil,
 	}
 }
@@ -235,7 +238,7 @@ func (b *body) expire() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.armed = false
+	b.armed, b.done = false, true
 }
 
 // deadline needs the lock. A writer of a real server that hides the deadline is an
@@ -248,15 +251,16 @@ func (b *body) deadline(t time.Time) error {
 	return nil
 }
 
-// shut ends the body for each later read. A read that still runs in another
-// goroutine leaves no deadline on the connection.
+// shut ends the body for each later read. The HTTP server reads the rest of a body
+// after the handler and has no time limit for it, so an unread rest gets a deadline.
+// The HTTP server removes it before the next request of the connection.
 func (b *body) shut() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.armed {
-		// The connection of a failed clear is broken, so there is nothing to do.
-		_ = b.deadline(time.Time{}) == nil
+	if !b.closed && !b.done {
+		// The connection of a failed call is broken, so there is nothing to do.
+		_ = b.deadline(b.now().Add(discardTime)) == nil
 	}
 
 	b.armed, b.closed = false, true
@@ -283,6 +287,15 @@ func (b *body) refused() error {
 
 func (b *body) fail(err error) error {
 	b.err = err
+
+	if errors.Is(err, io.EOF) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		b.done = true
+
+		return err
+	}
 
 	if errors.Is(err, ErrSlow) || noMemory(err) {
 		b.mu.Lock()

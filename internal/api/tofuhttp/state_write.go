@@ -244,17 +244,9 @@ const StateReadTimeout = 30 * time.Second
 func (h *Handler) readWriteState(
 	ctx context.Context, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
-	limit := h.ws.MaxStateBytes()
-
-	lease.FinishIn(StateReadTimeout)
-
-	plain, err := readCharged(io.LimitReader(r.Body, limit+1), lease)
+	plain, err := readInTime(r, stateRead{limit: h.ws.MaxStateBytes(), timeout: StateReadTimeout, lease: lease})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
-	}
-
-	if int64(len(plain)) > limit {
-		return nil, nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, limit)
+		return nil, nil, err
 	}
 
 	rc, err := h.ws.ReadWriteChange(ctx, id, plain)
@@ -279,6 +271,33 @@ func (h *Handler) readWriteState(
 	return plain, &gate.StateChange{
 		Current: string(rc.Current), Resources: rc.Resources, Removed: rc.Removed, Unavailable: "",
 	}, nil
+}
+
+// stateRead bounds the read of one body: its size, its time and the memory
+// budget that it charges.
+type stateRead struct {
+	lease   *bodygate.Lease
+	limit   int64
+	timeout time.Duration
+}
+
+// readInTime reads the body of a write that meets the gates, at most the size
+// limit and for at most the timeout of b. The lease sets and removes the deadline of
+// the connection: a writer that cannot set it refuses the write, and the rest of a
+// refused body keeps a deadline.
+func readInTime(r *http.Request, b stateRead) ([]byte, error) {
+	b.lease.FinishIn(b.timeout)
+
+	plain, err := readCharged(io.LimitReader(r.Body, b.limit+1), b.lease)
+	if err != nil {
+		return nil, fmt.Errorf("read the state of the write: %w", err)
+	}
+
+	if int64(len(plain)) > b.limit {
+		return nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, b.limit)
+	}
+
+	return plain, nil
 }
 
 // holdsNamedLock reports whether lockID names the current lock of ws and

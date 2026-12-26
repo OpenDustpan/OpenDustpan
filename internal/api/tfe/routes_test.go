@@ -2783,8 +2783,3 @@ func TestCollectionGrantListsOnlyReadableWorkspaces(t *testing.T) {
 		t.Fatalf("workspace list holds %d items, want 0", len(doc.Data))
 	}
 }
-
-// SetOverrides is not used by this fake.
-func (stubNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}

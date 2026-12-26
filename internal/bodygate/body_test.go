@@ -372,8 +372,8 @@ func TestReadAfterRelease(t *testing.T) {
 	<-reading
 	lease.Release()
 
-	if !c.deadline.IsZero() {
-		t.Error("the deadline of the running read stays on the connection")
+	if left := c.deadline.Sub(newClock().now()); left != 10*time.Second {
+		t.Errorf("the rest of the body has %v, want 10 seconds", left)
 	}
 
 	// The next request of the connection sets its own deadline.
@@ -440,5 +440,43 @@ func TestBodyThatNeverFits(t *testing.T) {
 
 	if err := lease.Discard(1 << 20); err != nil || c.count != 0 {
 		t.Errorf("discard = %v with %d chunks left, want none", err, c.count)
+	}
+}
+
+// TestUnreadRestHasADeadline proves that the HTTP server does not wait for ever for the
+// rest of a body that the handler did not read. A whole body leaves no deadline.
+func TestUnreadRestHasADeadline(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		bytes int64
+		want  bool
+	}{
+		"no read": {0, true}, "a part": {2000, true}, "all bytes and no end": {3000, true}, "all": {4000, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := slow(1000, 3)
+			lease, body := openBody(t, bodygate.NewWithClock(0, c.now), c, "", 3000)
+
+			if _, err := io.CopyN(io.Discard, body, tc.bytes); err != nil && !errors.Is(err, io.EOF) {
+				t.Fatal(err)
+			}
+
+			lease.Release()
+
+			if got := c.deadline.Sub(c.now()) == 10*time.Second; got != tc.want || c.deadline.IsZero() == tc.want {
+				t.Errorf("deadline %v at %v, want one: %t", c.deadline, c.now(), tc.want)
+			}
+
+			// A second release must not touch the next request of the connection.
+			c.deadline = time.Time{}
+			lease.Release()
+
+			if !c.deadline.IsZero() {
+				t.Error("a second release sets a deadline")
+			}
+		})
 	}
 }

@@ -108,7 +108,8 @@ func (l *Lease) Grow(n int64) bool { return l.Charge(n) == nil }
 
 // Release frees everything the lease holds and ends the body, once. Later calls do
 // nothing. A read after it gives an error and does not touch the connection, which
-// can already serve another request.
+// can already serve another request. An unread rest of the body must arrive in a short
+// time.
 func (l *Lease) Release() {
 	l.hold.Release()
 	l.body.shut()
