@@ -70,7 +70,7 @@ func newPathSetService(t *testing.T) (*gate.ConfigService, *pathSetStore) {
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil,
 		Engine:      &fakeEngine{Engine: nil, diags: nil, err: nil, membershipErr: nil, checks: nil, schema: nil},
-		LimitGroups: allowReach, Now: configNow,
+		LimitGroups: allowReach, Fresh: nil, Now: configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)

@@ -17,7 +17,8 @@ var pathSetRead = regexp.MustCompile(
 	`\b(?:touches|only)(?:"\s*\])?\s*(?:\[\s*"([a-z0-9][a-z0-9-]{0,62})"\s*\]|\.\s*([a-z][a-z0-9]{0,62})\b)`,
 )
 
-// checkGateReads checks the policy p of a gate against the fact schema version,
+// checkGateReads checks the policy p, of a gate or of an entry of an ownership
+// rule, against the fact schema version,
 // and returns the IDs of the path sets that p reads, in order. The store refuses
 // an ID that does not resolve at the scope of the gate, in the transaction of
 // the write. It returns a *CheckError for a policy that the engine refuses, and
@@ -26,7 +27,12 @@ var pathSetRead = regexp.MustCompile(
 func (s *ConfigService) checkGateReads(ctx context.Context, version SchemaVersion, p Policy) ([]ID, error) {
 	named := namedPathSets(p.Condition, p.Unless)
 	if len(named) > MaxPathSetsPerScope {
-		return nil, fmt.Errorf("%w: the gate names %d path sets, above %d", ErrLimit, len(named), MaxPathSetsPerScope)
+		return nil, fmt.Errorf(
+			"%w: the condition names %d path sets, above %d",
+			ErrLimit,
+			len(named),
+			MaxPathSetsPerScope,
+		)
 	}
 
 	if err := s.checkPolicy(ctx, Schema{Version: version, PathSets: named}, p); err != nil {

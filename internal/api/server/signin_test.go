@@ -358,6 +358,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Users:       testApprovers{},
 		Engine:      engine,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Fresh:       nil,
 		Now:         clock.Now,
 	})
 	if err != nil {

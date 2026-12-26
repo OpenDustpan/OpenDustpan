@@ -1139,6 +1139,7 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 		Users:       testApprovers{},
 		Engine:      nil,
 		LimitGroups: limitgroups.NewReach(authz).CheckLimitGroupReach,
+		Fresh:       nil,
 		Now:         nil,
 	})
 	if err != nil {

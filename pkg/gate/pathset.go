@@ -47,8 +47,15 @@ func (p PathSet) Validate() error {
 			ErrInvalid, MaxPathSetGlobs, len(p.Globs))
 	}
 
+	return validateGlobs("globs", p.Globs)
+}
+
+// validateGlobs returns an error that wraps ErrInvalid for a repeated glob and
+// for a glob outside the glob grammar, and one that wraps ErrLimit above
+// MaxPathSetBytes. field is the name of the list in the message.
+func validateGlobs(field string, globs []string) error {
 	size := 0
-	for _, g := range p.Globs {
+	for _, g := range globs {
 		size += len(g)
 	}
 
@@ -56,15 +63,15 @@ func (p PathSet) Validate() error {
 		return fmt.Errorf("%w: the globs hold %d bytes, above %d", ErrLimit, size, MaxPathSetBytes)
 	}
 
-	seen := make(map[string]struct{}, len(p.Globs))
+	seen := make(map[string]struct{}, len(globs))
 
-	for i, g := range p.Globs {
+	for i, g := range globs {
 		if reason := globProblem(g); reason != "" {
-			return fmt.Errorf("%w: globs[%d] %.200q %s", ErrInvalid, i, g, reason)
+			return fmt.Errorf("%w: %s[%d] %.200q %s", ErrInvalid, field, i, g, reason)
 		}
 
 		if _, ok := seen[g]; ok {
-			return fmt.Errorf("%w: globs[%d] %.200q is in the path set two times", ErrInvalid, i, g)
+			return fmt.Errorf("%w: %s[%d] %.200q is in the list two times", ErrInvalid, field, i, g)
 		}
 
 		seen[g] = struct{}{}
