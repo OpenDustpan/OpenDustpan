@@ -80,7 +80,8 @@ const (
 	// PathSessionSource streams the source snapshot of the job: the raw
 	// git pack, with the headers HeaderCommit and HeaderPackSHA256. The
 	// answer is 409 with ErrorSourceNotReady and a Retry-After while the
-	// server still gets the pack from the forge.
+	// server still gets the pack from the forge, and 409 with
+	// ErrorSourceFailed when the pack never comes.
 	PathSessionSource = Prefix + "/session/source"
 	// PathSessionSourceObject streams one large file object of the
 	// snapshot (Git LFS). Path parameter: {oid}.
@@ -211,6 +212,7 @@ const (
 	ErrorCanceled           = "canceled"            // 409: stop the step with the grace period
 	ErrorConflict           = "conflict"            // 409
 	ErrorSourceNotReady     = "source-not-ready"    // 409 with Retry-After
+	ErrorSourceFailed       = "source-failed"       // 409: the code of the job never comes, and the message says why
 	ErrorPlanStale          = "plan-stale"          // 409: the phase failed
 	ErrorVersionUnsupported = "version-unsupported" // 426
 	ErrorVersionAhead       = "version-ahead"       // 426: retry with backoff

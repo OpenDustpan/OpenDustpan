@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -99,9 +100,11 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		FreshGuard: freshGuard,
 		// setJobExecution sets the source of the execution settings.
 		Execution: nil,
+		// The reconcile: setJobParts sets it.
+		DispatchQueued: nil,
 	}
 
-	if err := setJobSources(&svcCfg, svc, cfg); err != nil {
+	if err := setJobParts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
 	}
 
@@ -113,13 +116,22 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	return starter, nil
 }
 
-// setJobSources sets the ports of c that need a check of their own: the source filters, the
-// execution settings and the store of the job logs.
-func setJobSources(c *job.ServiceConfig, svc services, cfg *settings) error {
+// setJobParts sets the ports of c that the server can lack: the source filters,
+// the execution settings, the dispatch at an approval and the store of the job logs.
+func setJobParts(c *job.ServiceConfig, svc services, cfg *settings) error {
 	setJobRefProtected(c, cfg)
 
 	if err := setJobExecution(c, cfg); err != nil {
 		return err
+	}
+
+	reconciler, err := newJobReconciler(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if reconciler != nil {
+		c.DispatchQueued = approvalDispatch{dispatch: reconciler.DispatchQueued}.run
 	}
 
 	return setJobArtifacts(c, svc, cfg)
@@ -138,6 +150,24 @@ func setJobExecution(c *job.ServiceConfig, cfg *settings) error {
 	}
 
 	return nil
+}
+
+// approvalDispatchTimeout bounds the dispatch that follows an approval, because the
+// answer of the approval waits for it.
+const approvalDispatchTimeout = 10 * time.Second
+
+// approvalDispatch dispatches a job after the approval that opened its last gate.
+type approvalDispatch struct {
+	dispatch func(context.Context, job.ID) error
+}
+
+// run dispatches the job id with a new context of the server, with a time limit. The
+// dispatch acts as a principal of the server, so it gets no value of a request.
+func (a approvalDispatch) run(id job.ID) error {
+	ctx, cancel := context.WithTimeout(context.Background(), approvalDispatchTimeout)
+	defer cancel()
+
+	return a.dispatch(ctx, id)
 }
 
 // newJobExecutors builds the executors of jobs, and the planner that picks one.

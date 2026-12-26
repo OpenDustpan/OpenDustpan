@@ -62,7 +62,7 @@ func sessionAnswer(t *testing.T, job string) string {
 		Assignment: protocol.Assignment{
 			Namespace: "acme", Unit: "opentofu/acme/net", Tool: "opentofu", Job: job, Phase: "plan", Sweep: "",
 			ServerURL: "https://dustpan.example.com", Source: nil, Plan: nil, GitCredentials: "none", GitHelper: "",
-			Profile: "", Steps: []protocol.Step{{
+			Profile: "", TimeLimit: 0, Steps: []protocol.Step{{
 				Name: "tool", Role: "tool", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0, AllowFailure: false,
 				ChangesResources: false, Outputs: nil,
 			}},
