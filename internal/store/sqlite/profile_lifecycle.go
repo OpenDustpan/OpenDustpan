@@ -122,12 +122,47 @@ func deletedProfileRow(ctx context.Context, q *db.Queries, nsID string, id profi
 	return row, nil
 }
 
+// DeletedNewest implements profile.Store.
+func (p *Profiles) DeletedNewest(
+	ctx context.Context, ns namespace.Name, id profile.ID,
+) (profile.Profile, profile.Revision, error) {
+	p.store.mu.RLock()
+	defer p.store.mu.RUnlock()
+
+	var (
+		deleted profile.Profile
+		newest  profile.Revision
+	)
+
+	err := p.store.inReadTx(ctx, func(q *db.Queries) error {
+		nsID, err := profileNamespaceID(ctx, q, ns)
+		if err != nil {
+			return err
+		}
+
+		row, err := deletedProfileRow(ctx, q, nsID, id)
+		if err != nil {
+			return err
+		}
+
+		deleted = profileOf(ns, row)
+		newest, err = readRevision(ctx, q, nsID, id, int(row.Latest))
+
+		return err
+	})
+	if err != nil {
+		return profile.Profile{}, profile.Revision{}, err
+	}
+
+	return deleted, newest, nil
+}
+
 // Restore implements profile.Store.
 func (p *Profiles) Restore(
 	ctx context.Context, at profile.Anchor, fence namespace.Fence, e []audit.Entry,
 ) (profile.Profile, error) {
-	if at.Latest != 0 {
-		return profile.Profile{}, fmt.Errorf("%w: a restore names no revision", profile.ErrInvalid)
+	if at.Latest < 1 {
+		return profile.Profile{}, fmt.Errorf("%w: a restore names the newest revision", profile.ErrInvalid)
 	}
 
 	p.store.mu.RLock()
@@ -143,18 +178,11 @@ func (p *Profiles) Restore(
 			return err
 		}
 
-		row, err := deletedProfileRow(ctx, q, nsID, at.ID)
+		now := e[0].At.UnixMilli()
+
+		row, err := restorableProfile(ctx, q, nsID, at, now)
 		if err != nil {
 			return err
-		}
-
-		now := e[0].At.UnixMilli()
-		if row.PurgeAfterMs <= now {
-			return fmt.Errorf("%w: the recovery window of %s ended", profile.ErrNotFound, at.ID)
-		}
-
-		if checkErr := checkProfileRestorable(ctx, q, nsID, row); checkErr != nil {
-			return checkErr
 		}
 
 		n, err := q.RestoreProfile(ctx, db.RestoreProfileParams{NamespaceID: nsID, ID: string(at.ID), NowMs: now})
@@ -177,6 +205,29 @@ func (p *Profiles) Restore(
 	}
 
 	return restored, nil
+}
+
+// restorableProfile reads the deleted profile at.ID, and refuses it when its
+// recovery window ended at nowMs, when its newest revision is not at.Latest, or
+// for a reason of checkProfileRestorable.
+func restorableProfile(
+	ctx context.Context, q *db.Queries, nsID string, at profile.Anchor, nowMs int64,
+) (db.Profile, error) {
+	row, err := deletedProfileRow(ctx, q, nsID, at.ID)
+	if err != nil {
+		return db.Profile{}, err
+	}
+
+	if row.PurgeAfterMs <= nowMs {
+		return db.Profile{}, fmt.Errorf("%w: the recovery window of %s ended", profile.ErrNotFound, at.ID)
+	}
+
+	if int(row.Latest) != at.Latest {
+		return db.Profile{}, fmt.Errorf("%w: the newest revision is %d, not %d", profile.ErrConflict, row.Latest,
+			at.Latest)
+	}
+
+	return row, checkProfileRestorable(ctx, q, nsID, row)
 }
 
 // checkProfileRestorable refuses the restore of the deleted profile row: a live
