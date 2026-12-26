@@ -233,8 +233,9 @@ the roles and the grants of the backup, not the leaked token.
     - **A1, A2 and A4: the live list stays as it is.** The restore does not compute
       what both sides allow, and it takes nothing from the backup.
       - **The cost: a list that somebody made wider after the backup stays wide.** This
-        is so for a hostile change too. So these records are the exception to
-        decision 2.
+        is so for a hostile change too. "Wider" includes a list that somebody emptied or
+        deleted, and a switch that somebody turned off. So these records are the
+        exception to decision 2.
       - When the live data does not hold the namespace, the stack, the workspace or the
         pool, the backup decides.
     - **A1 is for later.** No route writes a connection document yet, so the server
@@ -253,8 +254,13 @@ the roles and the grants of the backup, not the leaked token.
         that neither side gave. Example: somebody revokes a grant on `team-b`, and then
         moves a workspace into `team-b`. With the live collection and the old grant, the
         person could read the workspace.
-      - The build must settle one case: the backup holds another collection with the
-        name of the live one.
+      - The restore compares collections by the ID. The backup can hold another
+        collection with the name of the live one. The restore never joins the two by
+        name, because the grants of one would then cover the units of the other. It
+        refuses, or it renames one of them. The OpenSpec change of the build selects
+        which.
+      - A stack or workspace that goes back to the collection of the backup leaves the
+        locks and gates of its live collection.
     - **A4 has three places.** The switch and the list of the installation and the list
       of each namespace are settings, so this holds in each restore. The list of a token
       is in an access table. In a restore that replaces the access tables, a token that
@@ -263,7 +269,8 @@ the roles and the grants of the backup, not the leaked token.
       - The check before the restore shows the difference in both directions: what the
         live list allows and the backup does not, and the reverse. It compares the
         address ranges, not the text of the entries. After a yes, this shows a list that
-        somebody made wider and that stays wide.
+        somebody made wider and that stays wide. An empty list of a namespace lets every
+        address pass, so the check shows it as "all addresses".
       - Today the lists of the backup come in. So the check also warns when the two
         lists have no address in common, or when the list of the backup does not hold
         the address of the caller. The warning names the start option
@@ -302,6 +309,8 @@ the roles and the grants of the backup, not the leaked token.
       policy, 0 for the age of a sign-in asks for a new sign-in at each step. So 0 is the
       strictest value there.
     - A switch that disables unused tokens or accounts is stricter when it is on.
+    - For the age of a sign-in, the restore compares the effective values. A field with
+      no value means the default of 15 minutes.
     - A restore into an installation that never held a namespace is the exception, as in
       decision 9. The policies of the backup apply there.
     - Later: when a route can delete the sponsor of an agent (`agent_sponsor`), a deleted
@@ -324,6 +333,9 @@ the roles and the grants of the backup, not the leaked token.
     - The carry-over of signatures is a value, not a stop. The backup decides it.
     - A kept row can name an approval rule or a set of paths that the backup does not
       hold. The restore brings that row over too.
+    - A kept approval rule can name approvers that a restore with the access tables of
+      the backup does not hold. Then nobody can approve, and the change stays stopped.
+      The result counts these rules.
     - A namespace has at most one active freeze, and an object has at most one manual
       lock. When both sides hold one, the live one stays.
     - A gate that somebody only changed after the backup is not covered. The result
@@ -447,8 +459,10 @@ for that part.
    - Gain: an access that somebody took away does not come back, except through a
      collection in a restore that replaces the access tables.
    - **Cost: a list that somebody made wider after the backup stays wide, also after a
-     hostile change.** The check before the restore shows the difference for the IP
-     allowlists. A person must make the list narrower again.
+     hostile change.** "Wider" includes a list that somebody emptied or deleted, and a
+     switch that somebody turned off. A person must make the list narrower again. For the
+     IP allowlists, the check before the restore shows on which side more addresses can
+     pass. For the egress allowlist and the proxy rules, it shows only a count.
    - Cost: a restore does not repair a wrong delete of a sharing rule or a key. A person
      makes it again.
    - With no: the backup decides, as today. The restore guide tells the operator what
