@@ -719,7 +719,7 @@ func newUpdateFixtureWithCutoff(
 		authz,
 		tokenAuthenticator{},
 		fixtureOptions{
-			manual:    nil,
+			manual: nil, jobs: nil,
 			checker:   nil,
 			limit:     limit,
 			cutoff:    cutoff,
@@ -736,7 +736,9 @@ func newUpdateFixtureWithCutoff(
 // access token that started an update, and the journal replayer (nil builds
 // no checkpoint).
 type fixtureOptions struct {
-	manual   stack.ManualLocks
+	manual stack.ManualLocks
+	// jobs is the job port of the update service. Nil refuses each job.
+	jobs     jobPort
 	checker  stack.TokenChecker
 	limit    int
 	cutoff   int
@@ -784,7 +786,9 @@ func newUpdateFixtureWithAuthenticator(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store: stores, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -808,6 +812,7 @@ func newUpdateFixtureWithAuthenticator(
 		Sealer:             sealer,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        opts.manual,
+		JobWrites:          opts.jobs,
 		Updates:            mem.resolving(stacks),
 		Checkpoints:        mem,
 		Events:             mem,
@@ -3088,6 +3093,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
+		JobWrites:          nil,
 		Updates:            mem.resolving(stacks),
 		Checkpoints:        mem,
 		Events:             mem,

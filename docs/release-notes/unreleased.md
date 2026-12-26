@@ -55,6 +55,17 @@ that the first release notes must hold.
   entries, use the chain check, `GET /api/audit/check`, which reports the
   number of entries that it checked.
 
+### The runner protocol ignores unknown fields
+
+- Each path of `/runner/v1` ignores a field of a request that the server does
+  not know. Earlier builds answered 400 `invalid`. A wrong name of a field now
+  reads as a missing field. A body can have at most 256 unknown fields,
+  with values of 64 KiB together.
+- `POST /runner/v1/session/steps/{step}/end` answers 400 `invalid` when the body
+  has no `exitCode`. Earlier builds read a missing `exitCode` as 0.
+- What to do: send `exitCode` in each step end. The launcher of this build
+  always sends it.
+
 ### The reason of a claim release is checked
 
 - `POST /runner/v1/claims/{operation}/release` checks a reason that is not
@@ -70,3 +81,18 @@ that the first release notes must hold.
   fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only `step-user-refused` and `launcher-exit`.
+
+### A stored secret of a profile is bound to its entry
+
+- The save writes an ID into each entry and each block of `providers`. A
+  `$sealed` text counts as the same secret only with the same `$id` and the same
+  `$access`.
+- These actions now need `profile:open` as well as `profile:write`: a rollback or
+  a tag move to another value of a secret, a new tag on a revision with a secret,
+  a save of a `$sealed` text without its `$id`, and the first change of a profile
+  that has a secret and no IDs. A retract that moves a tag to another value,
+  another ID or another access of a secret needs `profile:open` as well as `profile:manage`.
+- A `$sealed` text that is not canonical base64 answers 400 with
+  `profile.invalid`.
+- What to do: read the profile again before you edit it, and keep the `$id`
+  lines. Give `profile:open` to a principal that moves tags to new secrets.

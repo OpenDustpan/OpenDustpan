@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
@@ -121,10 +120,7 @@ func (h *Handler) mayReadCaller(r *http.Request) (bool, error) {
 		return false, unrecorded(err)
 	}
 
-	ctx := withPrincipal(r.Context(), p)
-	if caller != nil {
-		ctx = context.WithValue(ctx, sessionKey{}, *caller)
-	}
+	ctx := withCaller(r.Context(), p, caller)
 
 	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil, nil
 }

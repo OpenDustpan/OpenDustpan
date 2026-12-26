@@ -243,11 +243,13 @@ type settings struct {
 	// issuerStore keeps the signing keys and the settings of the OIDC issuer
 	// of each namespace, or is nil. issuerBaseURL is the host of the issuer URL,
 	// and issuerOutbox receives its notices.
-	issuerStore   profile.IssuerStore
-	issuerBaseURL string
-	issuerOutbox  notify.Outbox
-	sinks         sinkSettings
-	jobStore      job.Store
+	issuerStore profile.IssuerStore
+	// sourceSnapshots keeps the code of the runner jobs.
+	sourceSnapshots sourceSnapshotSettings
+	issuerBaseURL   string
+	issuerOutbox    notify.Outbox
+	sinks           sinkSettings
+	jobStore        job.Store
 	// jobTokenStore keeps the job tokens that the server issues to the runner
 	// sessions of a job, or is nil when the server issues none. With a store,
 	// the authenticator chain resolves a job token behind its own failure
@@ -688,6 +690,7 @@ type Server struct {
 	secrets       *secret.Service
 	secretKeys    secret.KeyStore
 	secretWrapper secret.Wrapper
+	agentKeys     agentKeyStore
 	workspaces    *workspace.Service
 	manualLocks   *manuallock.Service // Only the tests read it.
 	backups       *backup.Service
@@ -777,6 +780,8 @@ type Server struct {
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
+	// sourceFetches gets the code of the runner jobs.
+	sourceFetches sourceFetchRunners
 	// supersededSweeper deletes the marked checkpoint blobs that a later save
 	// replaced: the schedule stack.superseded-checkpoint-sweep. It is nil
 	// without the update service.
@@ -907,6 +912,7 @@ func defaultSettings() *settings {
 		inventoryReader:          nil,
 		profiles:                 defaultProfileSettings(),
 		issuerStore:              nil,
+		sourceSnapshots:         sourceSnapshotSettings{store: nil},
 		issuerBaseURL:            "",
 		issuerOutbox:             nil,
 		sinks:                    defaultSinkSettings(),
@@ -1328,7 +1334,6 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 	}
 
 	started := newStartState()
-
 	srv := &Server{
 		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
@@ -1340,6 +1345,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		secrets:       svc.secrets,
 		secretKeys:    cfg.secretKeys,
 		secretWrapper: cfg.secretWrapper,
+		agentKeys:     nil,
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
@@ -1360,7 +1366,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		signInProviders: bindingOf(cfg, mount.signIn),
 		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
-		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
+		durableOwner: durableOwner(cfg), profilePurger: workers.purger, sourceFetches: workers.fetches,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
 		writeBackExecutor: workers.executor,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
@@ -1373,6 +1379,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
 
+	srv.bindAgentKeys(cfg)
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
@@ -1388,6 +1395,8 @@ type assembleWorkersOut struct {
 	cleaner    *writebacksvc.Cleaner
 	executor   *writebacksvc.Service
 	notifier   notifyRunner
+	// fetches gets the code of the runner jobs.
+	fetches sourceFetchRunners
 	// purger purges the deleted profiles whose recovery window ended.
 	purger        profilePurger
 	warnings      *tokenwarnsvc.Service
@@ -1414,6 +1423,11 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	fetches, err := newSourceFetchRunners(cfg, svc, observed)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	cleaner, _, err := newWriteBackCleaner(svc, cfg)
 	if err != nil {
 		return assembleWorkersOut{}, err
@@ -1434,6 +1448,7 @@ func assembleWorkers(
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,
 		notifier:      nil,
+		fetches:       fetches,
 	}
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
@@ -2420,6 +2435,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
@@ -2860,6 +2876,7 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 		// The notification dispatcher stops with the sweeps, in the worker
 		// component only.
 		s.startNotifyDispatcher(ctx, sweeps)
+		s.startSourceFetches(ctx, sweeps)
 
 		return s.startSweeps(ctx, sweeps)
 	}
