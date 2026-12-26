@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 
@@ -68,7 +69,9 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 	ctx := r.Context()
 
 	// Nothing is used until the server can answer the assignment.
-	if h.proxies == nil || h.operations == nil {
+	// Fail closed: a server that cannot store the records of the job proxy
+	// opens no proxy session, so no request passes without a record.
+	if h.proxies == nil || h.operations == nil || h.recorder == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: this server serves no job proxy", runner.ErrNotFound))
 
 		return
@@ -111,6 +114,8 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	sp, err := h.phaseOf(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -125,6 +130,12 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		ServerHost: h.serverHost(),
 	})
 	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err = h.openLogForRules(ctx, &sp, sess.ID, &assignment); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -182,14 +193,23 @@ func (h *Handler) upstreamCredential(w http.ResponseWriter, r *http.Request, c *
 }
 
 // serverHost returns the host of the public URL of the server, for the tunnel
-// rule of the job proxy.
+// rule of the job proxy. It has the port when that is not 443.
 func (h *Handler) serverHost() string {
 	u, err := url.Parse(h.serverURL)
 	if err != nil {
 		return ""
 	}
 
-	return u.Hostname()
+	port := u.Port()
+	if port == "" && u.Scheme == "http" {
+		port = "80"
+	}
+
+	if port == "" || port == "443" {
+		return u.Hostname()
+	}
+
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // proxyAssignmentOf returns the wire form of a.
