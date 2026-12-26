@@ -267,7 +267,10 @@ type Store interface {
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
 	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
+	// are not terminal, or the namespace MaxOpenPerNamespace. It returns
+	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
+	// of the namespace of fence. When the store cannot read the unit, the error
+	// also matches ErrCheckUnavailable and holds no text of the driver.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
@@ -335,7 +338,9 @@ type Store interface {
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
 	//     caller applies EventReplan.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
-	//     current state version of the unit, at each claim.
+	//     current state version of the unit, at each claim. It also clears
+	//     the plan of an earlier claim of the phase, which a takeover or a
+	//     release left. That plan stays as after EventReplan.
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its

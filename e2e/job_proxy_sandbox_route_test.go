@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -387,6 +388,11 @@ func proxyHandoffDocument(t *testing.T, opened *runnerproxysvc.Opened, credentia
 			"upstreamURL":   opened.Assignment.UpstreamURL,
 		},
 		"credential": credential,
+		// The server of the document does not resolve, so no record leaves the
+		// proxy. The test reads the job log only.
+		"session": map[string]any{
+			"server": "https://dustpan.test:9443", "id": "rps-route", "seed": make([]byte, ed25519.SeedSize),
+		},
 		"upstream": map[string]any{
 			"username": opened.Upstream.Username,
 			"password": opened.Upstream.Password,

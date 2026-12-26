@@ -272,10 +272,13 @@ func TestWithSessionMarksTheContext(t *testing.T) {
 		t.Fatal("FromSession of a plain context = true, want false")
 	}
 
-	if !sessionauth.FromSession(
-		sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
-	) {
+	ctx := sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""})
+	if !sessionauth.FromSession(ctx) {
 		t.Fatal("FromSession of a marked context = false, want true")
+	}
+
+	if got := audit.ChannelFrom(ctx); got != audit.ChannelConsole {
+		t.Fatalf("channel of a marked context = %q, want console", got)
 	}
 }
 

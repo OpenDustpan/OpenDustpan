@@ -16,6 +16,14 @@ import (
 func serveRestoreState(t *testing.T, state string) *httptest.Server {
 	t.Helper()
 
+	return serveRestoreAnswer(t, state, "")
+}
+
+// serveRestoreAnswer is serveRestoreState with more, the text of more fields
+// of the read answer. It is empty or starts with a comma.
+func serveRestoreAnswer(t *testing.T, state, more string) *httptest.Server {
+	t.Helper()
+
 	write := func(w http.ResponseWriter, body string) {
 		if _, err := w.Write([]byte(body)); err != nil {
 			t.Errorf("write the answer: %v", err)
@@ -33,7 +41,7 @@ func serveRestoreState(t *testing.T, state string) *httptest.Server {
 				errText = "backup data is corrupt"
 			}
 
-			write(w, `{"id":"rst-test","state":"`+state+`","backupID":"bkp-aaa","error":"`+errText+`"}`)
+			write(w, `{"id":"rst-test","state":"`+state+`","backupID":"bkp-aaa","error":"`+errText+`"`+more+`}`)
 		default:
 			http.NotFound(w, r)
 		}

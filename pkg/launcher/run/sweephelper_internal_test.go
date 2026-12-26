@@ -523,7 +523,9 @@ func TestEndStepFailsClosedAtTheHelperBound(t *testing.T) {
 	step := stepOf()
 	log := launcher.NewMasker(func([]byte) error { return nil })
 
-	res := r.endStep(t.Context(), &step, cmd, log, pr)
+	res := r.endStep(t.Context(), &startedStep{step: &step, cmd: cmd, log: log, pr: pr, pw: pw}, func() error {
+		return pump(pr, log)
+	})
 	if res.exitCode != -1 || res.reason == "" {
 		t.Errorf("result = %+v, want exit code -1 and a reason", res)
 	}
