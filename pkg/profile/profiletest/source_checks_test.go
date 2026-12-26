@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
@@ -370,6 +371,32 @@ func TestUnitOutputsRefusalNeedsItsEntry(t *testing.T) {
 	}
 }
 
+// vanishingNamespace is a finder that finds no unit and deletes the namespace.
+type vanishingNamespace struct{ memUnits }
+
+func (v vanishingNamespace) Unit(ctx context.Context, ref identity.Object) (identity.Object, error) {
+	v.m.mu.Lock()
+	delete(v.m.namespaces, ref.Namespace())
+	v.m.mu.Unlock()
+
+	return v.memUnits.Unit(ctx, ref)
+}
+
+// TestUnitOutputsRefusalNeedsItsFence shows the same for a namespace that goes
+// away before the entry.
+func TestUnitOutputsRefusalNeedsItsFence(t *testing.T) {
+	t.Parallel()
+
+	f := newSourceFixture(t)
+	f.m.purgeUnit(t, f.network)
+	f.build(t, grantsFunc(f.grants), profile.WithUnits(vanishingNamespace{memUnits{m: f.m, err: nil}}))
+
+	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
+	if !errors.Is(err, namespace.ErrNotFound) || errors.Is(err, profile.ErrUnknownObject) {
+		t.Errorf("error = %v, want only the error of the namespace", err)
+	}
+}
+
 // TestUnitOutputsWithoutAPort shows that a server that finds no stack and no
 // workspace refuses a save and a rollback of a block.
 func TestUnitOutputsWithoutAPort(t *testing.T) {
@@ -381,13 +408,21 @@ func TestUnitOutputsWithoutAPort(t *testing.T) {
 	newest := f.storeRevision(t, importDoc())
 	f.build(t, grantsFunc(f.grants), nil)
 
+	before := len(f.m.entries[f.ns])
+
 	_, err := saveAs(t, f.openFixture, "author", "app", unitReadOf(goodUnit, "[a]"))
-	if !errors.Is(err, profile.ErrProvider) {
-		t.Errorf("save error = %v, want ErrProvider", err)
+	if !errors.Is(err, profile.ErrProvider) || len(f.m.entries[f.ns]) != before+1 {
+		t.Errorf("save error = %v with %d entries, want ErrProvider with 1", err, len(f.m.entries[f.ns])-before)
 	}
 
-	if _, err := f.rollback(t, newest, old); !errors.Is(err, profile.ErrProvider) {
-		t.Errorf("rollback error = %v, want ErrProvider", err)
+	_, err = f.rollback(t, newest, old)
+	if !errors.Is(err, profile.ErrProvider) || len(f.m.entries[f.ns]) != before+2 {
+		t.Errorf("rollback error = %v with %d entries, want ErrProvider with 2", err, len(f.m.entries[f.ns])-before)
+	}
+
+	if e := lastEntry(t, f.openFixture); e.Outcome != audit.OutcomeFailure ||
+		e.Action != string(identity.ActionUnitReadOutputs) {
+		t.Errorf("entry = %s %s, want a failure of unit:read-outputs", e.Action, e.Outcome)
 	}
 
 	if _, err := saveAs(t, f.openFixture, "author", "app", importDoc()); err != nil {

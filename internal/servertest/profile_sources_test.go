@@ -107,8 +107,9 @@ func TestProfileRollbackChecksADeletedSource(t *testing.T) {
 		}
 
 		refusal := h.postApp(person, "/rollback", back, http.StatusForbidden)
-		if !strings.Contains(refusal, `"errorCode":"access.denied"`) || !strings.Contains(refusal, place) {
-			t.Errorf("rollback to a %s source = %s, want access.denied with the place", state, refusal)
+		if !strings.Contains(refusal, `"errorCode":"access.denied"`) || !strings.Contains(refusal, place) ||
+			!strings.Contains(refusal, `"errorArgs":{"action":"unit:read-outputs","objectKind":"unit"}`) {
+			t.Errorf("rollback to a %s source = %s, want access.denied with the place and the action", state, refusal)
 		}
 	}
 

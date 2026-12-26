@@ -59,7 +59,7 @@ type Problem struct {
 	Values []errcode.Value
 	// denialArgs are the arguments of the answer of a denial that the catalog
 	// does not declare: the action that the caller lacks and the kind of the
-	// object. denied sets them for a denial that names the two, and the writer
+	// object. Denied sets them for a denial that names the two, and the writer
 	// adds them to the body of a code that declares no argument.
 	denialArgs map[string]any
 	Message    string
@@ -375,6 +375,18 @@ func (wr Writer) denied(err error) Problem {
 		}
 	}
 
+	if p, ok := Denied(err, ""); ok {
+		return p
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+}
+
+// Denied returns the answer 403 access.denied to a denial that names the
+// missing action, with the action and the kind of the object as its arguments. An
+// empty message gives the standard text. It returns false for a refusal with a
+// code of its own, and for a denial that names no action.
+func Denied(err error, message string) (Problem, bool) {
 	// A denial of the typed error names the missing action and the kind of
 	// the object. It never names the object itself: the caller may not see
 	// it. The arguments stay out of the catalog, because a denial that does
@@ -386,15 +398,18 @@ func (wr Writer) denied(err error) Problem {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			p := answer(http.StatusForbidden, errcode.AccessDenied,
-				"forbidden: you need the action "+string(denial.Action)+" on this "+denial.ObjectKind())
+			if message == "" {
+				message = "forbidden: you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
+			}
+
+			p := answer(http.StatusForbidden, errcode.AccessDenied, message)
 			p.denialArgs = args
 
-			return p
+			return p, true
 		}
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	return Pass()
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the

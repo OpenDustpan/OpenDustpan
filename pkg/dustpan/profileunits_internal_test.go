@@ -143,6 +143,38 @@ func TestProfileStoredUnit(t *testing.T) {
 	}
 }
 
+// TestProfileStoredUnitOfAnotherTool gives a stored stack the ID of a workspace. The
+// answer is a fault and never an unknown unit, which a rollback skips.
+func TestProfileStoredUnitOfAnotherTool(t *testing.T) {
+	t.Parallel()
+
+	stored, err := identity.UnitObject("pulumi", "acme", "app/prod")
+	if err != nil {
+		t.Fatalf("unit reference: %v", err)
+	}
+
+	for name, answers := range map[string][]error{"live": {nil}, "restored": {job.ErrNotFound, nil}} {
+		u := profileUnits{
+			units:   &liveAnswers{t: t, answers: answers, calls: 0},
+			deleted: noDeletedUnit{DeletedReader: nil},
+		}
+
+		_, err := u.StoredUnit(t.Context(), stored.WithUnitID("wks-1"))
+		if !errors.Is(err, errSourceTool) || errors.Is(err, profile.ErrUnknownObject) {
+			t.Errorf("%s: error = %v, want errSourceTool only", name, err)
+		}
+	}
+}
+
+// noDeletedUnit is a store with no deleted unit.
+type noDeletedUnit struct{ inventory.DeletedReader }
+
+func (noDeletedUnit) GetDeletedUnit(context.Context, namespace.Name, string, string) (inventory.DeletedEntry, error) {
+	var none inventory.DeletedEntry
+
+	return none, inventory.ErrNotFound
+}
+
 // TestProfileUnitFault shows that a fault never reads as an unknown unit.
 func TestProfileUnitFault(t *testing.T) {
 	t.Parallel()

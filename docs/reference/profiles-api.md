@@ -98,7 +98,9 @@ the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
-`values` and read it with `${ values.<path> }`. The
+`values` and read it with `${ values.<path> }`. The `use` of a provider block
+is plain text: an expression there answers 400, also in a rollback to an older
+revision that has one. The
 server writes the document again from its tree when the document has a
 `$secret`. Each value and the order of keys stay. The spacing and the quotes can
 change, and a folded text (`>`) becomes a literal text (`|`). Comments stay, but

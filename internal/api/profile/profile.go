@@ -243,11 +243,9 @@ func keepDenied(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusForbidden, errcode.ProfileRoutingChangeNeedsOpen, routing.Error()), true
 	}
 
-	if source, ok := errors.AsType[*profile.SourceError](err); ok &&
-		errcode.Forbidden(err) == errcode.AccessDenied {
-		return problem.New(http.StatusForbidden, errcode.AccessDenied,
-			source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
-				" on this stack or workspace"), true
+	if source, ok := errors.AsType[*profile.SourceError](err); ok {
+		return problem.Denied(err, source.Path+": you need the action "+string(identity.ActionUnitReadOutputs)+
+			" on this stack or workspace")
 	}
 
 	return problem.Pass()

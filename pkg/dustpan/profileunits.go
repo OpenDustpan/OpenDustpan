@@ -11,6 +11,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
+// errSourceTool reports a stored source whose ID is that of another tool.
+var errSourceTool = errors.New("the stored source has another tool")
+
 // profileUnits finds the stacks and workspaces for the profile service
 // (profile.WithUnits). It finds the same live ones as a job start.
 type profileUnits struct {
@@ -31,7 +34,7 @@ func (u profileUnits) Unit(ctx context.Context, ref identity.Object) (identity.O
 func (u profileUnits) StoredUnit(ctx context.Context, stored identity.Object) (identity.Object, error) {
 	unit, err := u.units.UnitByID(ctx, stored.Namespace(), stored.UnitID())
 	if !errors.Is(err, job.ErrNotFound) {
-		return unit, profileUnitError(err)
+		return sameTool(unit, stored, err)
 	}
 
 	unit, err = u.deletedUnit(ctx, stored)
@@ -43,7 +46,22 @@ func (u profileUnits) StoredUnit(ctx context.Context, stored identity.Object) (i
 	// gone only when it is still not live.
 	unit, err = u.units.UnitByID(ctx, stored.Namespace(), stored.UnitID())
 
-	return unit, profileUnitError(err)
+	return sameTool(unit, stored, err)
+}
+
+// sameTool returns the answer unit and err of a read by the ID of stored. The read
+// does not take the tool, so a damaged row could name a unit of another tool. That
+// is a fault, and never an unknown unit: a rollback skips an unknown one.
+func sameTool(unit, stored identity.Object, err error) (identity.Object, error) {
+	if err != nil {
+		return unit, profileUnitError(err)
+	}
+
+	if unit.Tool() != stored.Tool() {
+		return identity.Object{}, fmt.Errorf("%w: the source %s has the ID of %s", errSourceTool, stored, unit)
+	}
+
+	return unit, nil
 }
 
 // deletedUnit finds the deleted unit of stored, under its last name. It returns
