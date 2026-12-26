@@ -330,8 +330,15 @@ type denial struct {
 
 // fakeDenials records each denial.
 type fakeDenials struct {
-	mu  sync.Mutex
-	all []denial
+	mu     sync.Mutex
+	all    []denial
+	failed []failedCheck
+}
+
+// failedCheck is one entry of a check that failed with err.
+type failedCheck struct {
+	check denial
+	err   error
 }
 
 func (f *fakeDenials) Deny(_ context.Context, p identity.Principal, a identity.Action, obj identity.Object, _ string) {
@@ -339,6 +346,17 @@ func (f *fakeDenials) Deny(_ context.Context, p identity.Principal, a identity.A
 	defer f.mu.Unlock()
 
 	f.all = append(f.all, denial{subject: p.Subject, action: a, object: obj.String()})
+}
+
+// Undecided records the entry of a failed check, with its error.
+func (f *fakeDenials) Undecided(
+	_ context.Context, p identity.Principal, a identity.Action, obj identity.Object, err error,
+) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	d := denial{subject: p.Subject, action: a, object: obj.String()}
+	f.failed = append(f.failed, failedCheck{check: d, err: err})
 }
 
 func (f *fakeDenials) list() []denial {
@@ -388,7 +406,7 @@ func newEnv(t *testing.T) *env {
 		svc: nil, store: newFakeStore(), units: fakeUnits{},
 		people:  &fakePeople{mu: sync.Mutex{}, recs: map[string]principal.Principal{}},
 		authz:   &fakeAuthz{mu: sync.Mutex{}, grants: map[string][]identity.Object{}, fail: ""},
-		denials: &fakeDenials{mu: sync.Mutex{}, all: nil},
+		denials: &fakeDenials{mu: sync.Mutex{}, all: nil, failed: nil},
 		now:     &clock{mu: sync.Mutex{}, at: t0()},
 	}
 

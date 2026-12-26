@@ -1,0 +1,77 @@
+{
+  "commit": "d1c4696e4196b30341bd6831f1eaead0585ce936",
+  "files": {
+    "v1.35.0-standalone-strict/configmap-v1.json": {
+      "sha256": "ad35bc60ba31e96be7c755a3da31c202ea1a8774d2d31aac622e8208b3cf9c37",
+      "upstream_sha256": "e0eaddebd677c08aa092b2da2264d86ac4fc34eed112b9fac2945b3f00c1e9b1"
+    },
+    "v1.35.0-standalone-strict/cronjob-batch-v1.json": {
+      "sha256": "a49e600a907a1347e730c513d4736d639ab3fc07ff18c2d0b5f3a704bd8250ce",
+      "upstream_sha256": "df6e1fe99d94e35944027b7bc4317039f22f49cff40c4eb1dc0b54f02fcf8940"
+    },
+    "v1.35.0-standalone-strict/deployment-apps-v1.json": {
+      "sha256": "74f5069f589bedbf19a5263794bd5dce75d0be9ebed3d98904f43ab3cb2bba03",
+      "upstream_sha256": "46dc7cc4bec2c9a62400491e2b8057635afbfa6838999c518f7bea5c621a989b"
+    },
+    "v1.35.0-standalone-strict/ingress-networking-v1.json": {
+      "sha256": "bb136c6b1d5a0d84f6ac975432ed8c8c0b9f7256a3b751c9a7bc9eb39d56dfec",
+      "upstream_sha256": "4e0f63ad84c2bf22565e489d1f4b885ddaa9f6bf7cff1ddd562553760afe4d79"
+    },
+    "v1.35.0-standalone-strict/networkpolicy-networking-v1.json": {
+      "sha256": "1f4e3d79a0d9ffb829e8a77ebb6bd94ac4f9f03440ce734162ec7ea779edef49",
+      "upstream_sha256": "f6324cc464f62228b0418f438d167208e4f86c7e3677ba30f608e79a8b26ba79"
+    },
+    "v1.35.0-standalone-strict/persistentvolumeclaim-v1.json": {
+      "sha256": "3daf5541fc7f1e4780430f4b5381d749cbbf5dd5e781f85a55bc600222860f92",
+      "upstream_sha256": "6136871ac0337f11a48da5231a2807407c7386967e3432f344141b902f6a538c"
+    },
+    "v1.35.0-standalone-strict/poddisruptionbudget-policy-v1.json": {
+      "sha256": "745dd709449619cd401535b6f06532c1b28dfa877f7fdc42ef48f1df16160bf1",
+      "upstream_sha256": "da73f50ad0264d73f668eecaa9959da65afe2846602a7a5c8fd51f7799d6a258"
+    },
+    "v1.35.0-standalone-strict/service-v1.json": {
+      "sha256": "9570e0320452008b939a7ffe52c3efe6fac9b0c978977ffde5fc888aa3e4d6f7",
+      "upstream_sha256": "8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b"
+    },
+    "v1.35.0-standalone-strict/serviceaccount-v1.json": {
+      "sha256": "9a4de937beff93b00a9b3d178fc87fc2ba41e29462cd041db355263f568fe88e",
+      "upstream_sha256": "8193d6c3561475c6d3d5c44e1faedb1df53905373d904bc17015694326d659cf"
+    },
+    "v1.37.0-standalone-strict/configmap-v1.json": {
+      "sha256": "c110616d4df883a16c044e3dd74e0a3584a8b5eb3478d534fb61f447fdb40933",
+      "upstream_sha256": "fed751af12c2873a7db2b4cd1294c2959497fda8520f1fc8e5d21adf967ad72e"
+    },
+    "v1.37.0-standalone-strict/cronjob-batch-v1.json": {
+      "sha256": "169b5e3c7945d15cd20cf7fc4df493f969d9bc82969eebc7e4d5e461c757c82f",
+      "upstream_sha256": "84c4990d07d34fb8f7b62f1fda442e8ba25da93dc77bb737c4a901e4d6ae8780"
+    },
+    "v1.37.0-standalone-strict/deployment-apps-v1.json": {
+      "sha256": "8f197385047b14289899cd74d91773c4f8d30d9c30982cd53619eaa6a051866b",
+      "upstream_sha256": "0b64451c0b8c36ea06dfebf952718810ae24a07779fb0ed2a6b03f1cc8735a54"
+    },
+    "v1.37.0-standalone-strict/ingress-networking-v1.json": {
+      "sha256": "bb136c6b1d5a0d84f6ac975432ed8c8c0b9f7256a3b751c9a7bc9eb39d56dfec",
+      "upstream_sha256": "4e0f63ad84c2bf22565e489d1f4b885ddaa9f6bf7cff1ddd562553760afe4d79"
+    },
+    "v1.37.0-standalone-strict/networkpolicy-networking-v1.json": {
+      "sha256": "1f4e3d79a0d9ffb829e8a77ebb6bd94ac4f9f03440ce734162ec7ea779edef49",
+      "upstream_sha256": "f6324cc464f62228b0418f438d167208e4f86c7e3677ba30f608e79a8b26ba79"
+    },
+    "v1.37.0-standalone-strict/persistentvolumeclaim-v1.json": {
+      "sha256": "ef4313f6509dc855cf192418afe8f50f8a9b37fa3488ee0109b5ccc0daebea8e",
+      "upstream_sha256": "71ef77ba30d96ec6d07bcfd8af9884ab83f4d877484579cad7f517804216bc1c"
+    },
+    "v1.37.0-standalone-strict/poddisruptionbudget-policy-v1.json": {
+      "sha256": "6e5bd844c1231a18e5a50af08adb4b69029276d79695a2eb58f155972e030ccc",
+      "upstream_sha256": "0f7e20f2683a2c5a1b890a14f8837d41c70dd0237eb44ba1f4204ae9c2138f4d"
+    },
+    "v1.37.0-standalone-strict/service-v1.json": {
+      "sha256": "9570e0320452008b939a7ffe52c3efe6fac9b0c978977ffde5fc888aa3e4d6f7",
+      "upstream_sha256": "8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b"
+    },
+    "v1.37.0-standalone-strict/serviceaccount-v1.json": {
+      "sha256": "9a4de937beff93b00a9b3d178fc87fc2ba41e29462cd041db355263f568fe88e",
+      "upstream_sha256": "8193d6c3561475c6d3d5c44e1faedb1df53905373d904bc17015694326d659cf"
+    }
+  }
+}

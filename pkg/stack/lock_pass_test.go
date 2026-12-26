@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/jobwritestest"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -94,7 +95,7 @@ func TestAStartGivesTheStoreThePhaseOfItsJob(t *testing.T) {
 }
 
 // withUpdateStore returns the update service of f with the manual lock port
-// locks and the update store updates.
+// locks and the update store updates. The service lets each job write.
 func withUpdateStore(
 	t *testing.T, f updatesFixture, locks stack.ManualLocks, updates stack.UpdateStore,
 ) *stack.Updates {
@@ -103,7 +104,8 @@ func withUpdateStore(
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
 		SupersededGrace: nil, CheckpointSweep: stacktest.CheckpointSweep(t), Membership: stacktest.PlacedAll(),
 		Sealer: secrettest.NewMemorySealer(), BlobGuard: blobguardtest.None{}, ManualLocks: locks,
-		Updates: updates, Tokens: nil, Checkpoints: f.store, Events: f.store, Namespaces: f.namespaces,
+		JobWrites: jobwritestest.AnyJob[stack.ID]{},
+		Updates:   updates, Tokens: nil, Checkpoints: f.store, Events: f.store, Namespaces: f.namespaces,
 		Stacks: f.store, Blobs: f.blobs, Refusals: stacktest.NewRefusals(), Now: f.clock.Now, Logger: nil,
 		MaxCheckpointBytes: 1024, Journal: nil, Replayer: nil, OnDeleteWait: nil,
 	})
