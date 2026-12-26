@@ -70,6 +70,24 @@ func (c *denialClock) now() time.Time { return time.Unix(0, c.unixNano.Load()) }
 // passWindow moves the clock past the end of each open window.
 func (c *denialClock) passWindow() { c.unixNano.Add(int64(2 * denylimit.DefaultWindow)) }
 
+// TestRefusedChangeOrderNamesTheConsole covers the change orders, which the sweep
+// misses: they read the units of the body before they refuse the caller.
+func TestRefusedChangeOrderNamesTheConsole(t *testing.T) {
+	t.Parallel()
+
+	s := newStaleServer(t)
+	s.addReader(t)
+
+	log := s.newEntryReader(t)
+	start := sessionStart{person: readerPerson, provider: "corp", age: time.Minute}
+	body := `{"title":"release","units":["` + s.values["{unit_id}"] + `"]}`
+
+	if log.checkChannel(t, start, readerSubject,
+		"POST /api/dustpan/v1/namespaces/{namespace}/change-orders", body) == 0 {
+		t.Fatal("the refused change order wrote no audit entry")
+	}
+}
+
 // minSessionEntries is a count of audit entries that both persons of the sweep
 // are above. A sweep that no longer reaches the routes is below it.
 const minSessionEntries = 100
@@ -82,21 +100,24 @@ const minSessionEntries = 100
 func TestDenialCountNamesNoChannel(t *testing.T) {
 	t.Parallel()
 
-	for name, writer := range map[string]string{
-		"the shared recorder": "GET /api/server/principals",
-		"the runner protocol": "POST /runner/v1/session/steps/{step}/end",
+	for name, writer := range map[string]struct{ person, pattern string }{
+		"the shared recorder": {readerPerson, "GET /api/server/principals"},
+		"the registry": {
+			consolePerson, "POST /api/dustpan/v1/namespaces/{namespace}/registry/releases/{kind}/{name}/{version}/yank",
+		},
+		"the runner protocol": {readerPerson, "POST /runner/v1/session/steps/{step}/end"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			checkDenialCount(t, writer)
+			checkDenialCount(t, writer.person, writer.pattern)
 		})
 	}
 }
 
 // checkDenialCount makes three refusals of one key, ends the window, and checks
-// the count that the request writer writes.
-func checkDenialCount(t *testing.T, writer string) {
+// the count that the request of person to pattern writes.
+func checkDenialCount(t *testing.T, person, pattern string) {
 	t.Helper()
 
 	clock := newDenialClock()
@@ -111,7 +132,7 @@ func checkDenialCount(t *testing.T, writer string) {
 	}
 
 	clock.passWindow()
-	s.send(t, start, writer,
+	s.send(t, sessionStart{person: person, provider: "corp", age: time.Minute}, pattern,
 		staleRequest{headers: map[string]string{"Dustpan-Channel": "console"}, query: "", body: `{}`})
 
 	const want = "2 further refusals in the last window were not recorded one by one; they can come from any channel"
