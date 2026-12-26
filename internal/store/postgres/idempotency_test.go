@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -89,6 +90,19 @@ func (d sealedDB) RecordCount(t *testing.T) int {
 	return n
 }
 
+func (d sealedDB) ChangeRows(t *testing.T, query string) {
+	t.Helper()
+	d.exec(t, query)
+}
+
+func (d sealedDB) FailAttach(t *testing.T) {
+	t.Helper()
+	d.exec(t, `CREATE FUNCTION fail_attach() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'attachment failed'; END; $$;
+ CREATE TRIGGER fail_attach AFTER UPDATE OF fingerprint ON idempotency_records
+ FOR EACH ROW EXECUTE FUNCTION fail_attach()`)
+}
+
 // exec runs the statement query on the schema.
 func (d sealedDB) exec(t *testing.T, query string) {
 	t.Helper()
@@ -137,9 +151,11 @@ func TestIdempotencySealedKey(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	idempotencytest.RunSealed(t, func(t *testing.T) idempotencytest.SealedDB {
+	factory := func(t *testing.T) idempotencytest.SealedDB {
 		t.Helper()
 
 		return sealedDB{url: isolatedURL(t, base)}
-	})
+	}
+	idempotencytest.RunSealed(t, factory)
+	storefixture.RunStream(t, factory)
 }
