@@ -34,6 +34,10 @@ func restoreUncheckedCases() []restoreCase {
 			test: testLeaveUnchecked,
 		},
 		{name: "the hold of the server refuses the leave of an unchecked restore", test: testLeaveUncheckedHeld},
+		{
+			name: "a chain change that starts to wait refuses the leave of an unchecked restore",
+			test: testLeaveUncheckedChainWait,
+		},
 		{name: "a refused leave of an unchecked restore changes nothing", test: testLeaveUncheckedRefused},
 		{name: "a leave that names no restore does not end the mode of an unchecked restore", test: testLeaveUnnamed},
 		{
@@ -196,6 +200,28 @@ func testLeaveUncheckedHeld(t *testing.T, newStore RestoreFactory) {
 	mustState(t, r.st, maintenance.StateMaintenance)
 }
 
+// testLeaveUncheckedChainWait marks a waiting change of the audit chain, as
+// another instance does after the service read the hold.
+func testLeaveUncheckedChainWait(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r, id, b := uncheckedRig(t, newStore, false)
+	entry := leaveEntry()
+
+	changeChainRecord(t, r.st, func(rec *audit.ChainRecord) { rec.Pending = true })
+
+	if err := b.LeaveUnchecked(t.Context(), id, entry); !errors.Is(err, maintenance.ErrHeld) {
+		t.Errorf("leave while a change waits: %v, want ErrHeld", err)
+	}
+
+	mustState(t, r.st, maintenance.StateMaintenance)
+	r.mustUnchecked(t, id)
+
+	if n := r.restoreEntries(t, "leave maintenance mode"); n != 0 {
+		t.Errorf("audit entries of the refused leave = %d, want 0", n)
+	}
+}
+
 func testLeaveUncheckedRefused(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
@@ -238,6 +264,7 @@ func testLeaveUnnamed(t *testing.T, newStore RestoreFactory) {
 	r, id, _ := uncheckedRig(t, newStore, false)
 
 	mustKeptBy(t, r.st.SetStateIf(t.Context(), maintenance.StateMaintenance, maintenance.StateNormal), id)
+	mustKeptBy(t, r.st.LeaveMaintenance(t.Context()), id)
 	mustState(t, r.st, maintenance.StateMaintenance)
 	r.mustUnchecked(t, id)
 }

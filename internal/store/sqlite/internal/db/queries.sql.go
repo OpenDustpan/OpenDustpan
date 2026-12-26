@@ -454,6 +454,18 @@ func (q *Queries) AdvanceWorkspaceBlameCursor(ctx context.Context, arg AdvanceWo
 	return result.RowsAffected()
 }
 
+const auditChainWaits = `-- name: AuditChainWaits :one
+SELECT pending FROM audit_chain_state WHERE id = 1
+`
+
+// Whether a change of the audit chain waits.
+func (q *Queries) AuditChainWaits(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, auditChainWaits)
+	var pending int64
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const blobKeyNamed = `-- name: BlobKeyNamed :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM checkpoints AS c
@@ -844,6 +856,17 @@ func (q *Queries) ClaimNotificationSinkRef(ctx context.Context, arg ClaimNotific
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const clearAuditChainMaintenanceNote = `-- name: ClearAuditChainMaintenanceNote :exec
+UPDATE audit_chain_state SET entered_maintenance = 0 WHERE id = 1 AND entered_maintenance = 1
+`
+
+// Clears the note that the chain entered maintenance mode, at the start and at
+// the end of a stay in maintenance mode.
+func (q *Queries) ClearAuditChainMaintenanceNote(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, clearAuditChainMaintenanceNote)
+	return err
 }
 
 const clearGitHostDefault = `-- name: ClearGitHostDefault :execrows

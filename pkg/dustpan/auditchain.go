@@ -895,11 +895,9 @@ func (c *auditChain) leaveForCancel(ctx context.Context, rec audit.ChainRecord) 
 		c.logKeptByRestore(ctx, err)
 	}
 
+	// The leave cleared the stored note in its transaction. A write here could
+	// clear the note of another instance that entered maintenance mode since.
 	rec.EnteredMaintenance = false
-
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
-		return rec, err
-	}
 
 	return rec, nil
 }
@@ -1216,7 +1214,7 @@ func (c *auditChain) logKeptByRestore(ctx context.Context, err error) {
 
 // leaveAfterMigration leaves maintenance mode after a migration. It leaves
 // only when the chain entered maintenance mode itself, else it keeps the
-// maintenance mode of the operator.
+// maintenance mode of the operator. The leave clears the stored note.
 func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 	if c.maint == nil {
 		return nil
@@ -1237,12 +1235,6 @@ func (c *auditChain) leaveAfterMigration(ctx context.Context) error {
 		}
 
 		c.logKeptByRestore(ctx, err)
-	}
-
-	rec.EnteredMaintenance = false
-
-	if err := c.store.SaveChainRecord(ctx, rec); err != nil {
-		return fmt.Errorf("save audit chain state: %w", err)
 	}
 
 	return nil

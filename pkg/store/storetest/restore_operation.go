@@ -36,6 +36,9 @@ func restoreOperationCases() []restoreCase {
 		{name: "a stale, canceled or foreign fence cannot write a restore row", test: testRestoreOpFenceRefused},
 		{name: "a restore enters maintenance mode under its fence and confirms it", test: testRestoreOpEnter},
 		{name: "raced work moves back to normal and records no step", test: testRestoreOpEnterRaced},
+		{name: "a waiting chain change keeps the maintenance mode of a restore", test: testRestoreOpHeldLeave},
+		{name: "a leave while a chain change waits changes nothing", test: testLeaveWhileAChangeWaits},
+		{name: "a leave clears the maintenance note of the chain", test: testLeaveClearsTheChainNote},
 		{
 			name: "a restore confirms the maintenance mode of an operator as not entered",
 			test: testRestoreOpEnterOperator,
@@ -881,7 +884,7 @@ func testRestoreOpEnter(t *testing.T, newStore RestoreFactory) {
 	// The leave clears the flag, and its confirm records the leave step.
 	leave := held.Claim.Step(backup.RestoreStepLeaveMaintenance)
 
-	err = ops.SetRestoreMaintenance(ctx, leave, id, maintenance.StateMaintenance, maintenance.StateNormal)
+	err = ops.LeaveRestoreMaintenance(ctx, leave, id)
 	if err != nil {
 		t.Fatalf("leave under the fence: %v", err)
 	}
@@ -957,6 +960,52 @@ func testRestoreOpEnterRaced(t *testing.T, newStore RestoreFactory) {
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)
+	}
+
+	mustState(t, s, maintenance.StateMaintenance)
+}
+
+// testRestoreOpHeldLeave marks a waiting change of the audit chain after the
+// restore entered maintenance mode, as a start of another instance does. The
+// leave step and the end of the restore keep maintenance mode for the change.
+func testRestoreOpHeldLeave(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ops := restorePortsOf(t, s).ops
+	id := mustStartRestoreOp(t, ops)
+	held := mustClaimRestoreOp(t, s.DurableOperationsPort(), "instance-a")
+	leave := held.Claim.Step(backup.RestoreStepLeaveMaintenance)
+
+	enterByRestore(t, ops, held, id)
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { rec.Pending = true })
+
+	if err := ops.LeaveRestoreMaintenance(t.Context(), leave, id); !errors.Is(err, maintenance.ErrHeld) {
+		t.Errorf("leave while a change waits: %v, want ErrHeld", err)
+	}
+
+	if entered, err := ops.RestoreMaintenanceEntered(t.Context(), id); err != nil || !entered {
+		t.Errorf("maintenance flag after the refused leave = %t, %v, want true", entered, err)
+	}
+
+	mustState(t, s, maintenance.StateMaintenance)
+
+	stale := leave
+	stale.Token++
+
+	if err := ops.LeaveRestoreMaintenance(t.Context(), stale, id); !errors.Is(err, durable.ErrClaimLost) {
+		t.Errorf("leave with another claim: %v, want ErrClaimLost", err)
+	}
+
+	_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
+		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
+	})
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+
+	if row := mustGetRestore(t, s, id); row.State != backup.RestoreFailed {
+		t.Errorf("restore after the finish = %+v, want failed", row)
 	}
 
 	mustState(t, s, maintenance.StateMaintenance)

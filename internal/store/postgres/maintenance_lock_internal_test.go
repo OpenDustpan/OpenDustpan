@@ -107,6 +107,84 @@ func newLockNamespace() namespace.Namespace {
 	}
 }
 
+// TestLeaveWaitsForTheWaitOfAChange leaves maintenance mode while another
+// transaction marks a waiting change and did not commit. The leave must wait for
+// that transaction and then keep the mode.
+func TestLeaveWaitsForTheWaitOfAChange(t *testing.T) {
+	t.Parallel()
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+	ctx := t.Context()
+
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	if _, err = tx.Exec(ctx, "UPDATE audit_chain_state SET pending = true"); err != nil {
+		t.Fatalf("mark the change: %v", err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- s.LeaveMaintenance(ctx) }()
+
+	assertBlocked(t, done, "leave")
+	commit(t, tx)
+
+	if err = <-done; !errors.Is(err, maintenance.ErrHeld) {
+		t.Errorf("leave after the change started to wait: %v, want ErrHeld", err)
+	}
+
+	if got, getErr := s.GetState(ctx); getErr != nil || got != maintenance.StateMaintenance {
+		t.Errorf("installation state = %q, %v, want maintenance", got, getErr)
+	}
+}
+
+// TestLeaveLocksTheStateBeforeTheChain proves the lock order of a leave. The swap
+// of a restore locks the installation state and then drops the old record of the
+// chain. A leave that holds the record while it waits for the state deadlocks
+// with it.
+func TestLeaveLocksTheStateBeforeTheChain(t *testing.T) {
+	t.Parallel()
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+	ctx := t.Context()
+
+	if err := s.SetState(ctx, maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	if _, err = s.queries.WithTx(tx).LockInstallationState(ctx); err != nil {
+		t.Fatalf("lock the installation state: %v", err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- s.LeaveMaintenance(ctx) }()
+
+	assertBlocked(t, done, "leave")
+
+	if _, err = tx.Exec(ctx, "LOCK TABLE audit_chain_state IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
+		t.Fatalf("the leave holds the record of the chain while it waits for the state: %v", err)
+	}
+
+	commit(t, tx)
+
+	if err = <-done; err != nil {
+		t.Errorf("leave after the other transaction ended: %v", err)
+	}
+}
+
 // TestEnterGivesUpWhenAWriteDoesNotEnd proves that an enter does not wait
 // without limit for a write transaction that holds the shared write lock: it
 // reports maintenance.ErrBusy after the lock timeout, changes nothing,

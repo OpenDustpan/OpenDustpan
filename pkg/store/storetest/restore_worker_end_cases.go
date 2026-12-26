@@ -124,12 +124,12 @@ func (l endingLive) AppendRestoreAudit(
 func (l endingLive) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
 ) error {
-	err := l.RestoreLive.SetRestoreMaintenance(ctx, f, id, expected, next)
-	if next == maintenance.StateNormal {
-		return l.after(ctx, commitLeave, err)
-	}
+	return l.after(ctx, "", l.RestoreLive.SetRestoreMaintenance(ctx, f, id, expected, next))
+}
 
-	return l.after(ctx, "", err)
+// LeaveRestoreMaintenance implements backup.RestoreOperations.
+func (l endingLive) LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
+	return l.after(ctx, commitLeave, l.RestoreLive.LeaveRestoreMaintenance(ctx, f, id))
 }
 
 // ConfirmRestoreMaintenance implements backup.RestoreOperations.

@@ -116,6 +116,7 @@ func Run(t *testing.T, newStore Factory) {
 		},
 		{name: "a sweep with a refused entry changes nothing", test: testSweepRefused},
 		{name: "a host recovery writes the person, grant, record and token", test: testHostRecovery},
+		{name: "a host recovery works in maintenance mode", test: testHostRecoveryInMaintenance},
 		{name: "a failed host recovery changes nothing", test: testHostRecoveryRollsBack},
 		{
 			name: "a host recovery while a restore checks changes nothing",

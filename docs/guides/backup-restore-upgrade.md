@@ -304,7 +304,8 @@ The answer holds no detail of the failed check. Read the error text in
     https://dustpan.example/api/dustpan/v1/maintenance/leave
   ```
 
-  The server writes an audit entry that names the restore and its code.
+  The server writes an audit entry that names the person who left the mode, the
+  restore and its code.
 
 A leave that names no restore, or another one, answers 409 with the code
 `maintenance.restore-unchecked` and the ID of the restore that keeps the mode.
@@ -318,7 +319,10 @@ A change of the audit chain does not end this maintenance mode either.
 
 The restore can replace the access tables, so your own access token can stop
 working. The bootstrap administrator token is a setting of the server and still
-works.
+works. If the restored access tables hold no administrator that you can use, make
+a temporary administrator on the host with `opendustpan host create-temp-admin`.
+See [Host recovery](host-recovery.md). The command works in maintenance mode.
+Then use the token of that person for one of the 2 ways out.
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop

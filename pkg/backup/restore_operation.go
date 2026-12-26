@@ -467,12 +467,19 @@ type RestoreOperations interface {
 	// and sets the maintenance flag of the checking or applying restore id to
 	// next == maintenance.StateMaintenance, in one transaction. It checks f
 	// and records no step. It returns the errors of SetStateIf after the
-	// errors of the fence and the row. The step RestoreStepLeaveMaintenance runs
-	// after the checks of the live data, so in this step the move to normal
-	// clears the marks of the restores with unchecked data first.
+	// errors of the fence and the row.
 	SetRestoreMaintenance(
 		ctx context.Context, f durable.StepFence, id RestoreID, expected, next maintenance.State,
 	) error
+
+	// LeaveRestoreMaintenance leaves maintenance mode with the rules of
+	// maintenance.Store.LeaveMaintenance, and clears the maintenance flag of
+	// the checking or applying restore id, in one transaction. It checks f
+	// and records no step. It returns the errors of LeaveMaintenance after the
+	// errors of the fence and the row. A restore leaves only after its live data
+	// passed the checks, so it clears the marks of the restores with unchecked
+	// data first.
+	LeaveRestoreMaintenance(ctx context.Context, f durable.StepFence, id RestoreID) error
 
 	// ConfirmRestoreMaintenance checks that the installation state is want,
 	// and records the step of f in one transaction. The result is
@@ -594,6 +601,7 @@ type RestoreOperations interface {
 	// LeaveUncheckedRestore moves the installation from maintenance mode to
 	// normal operation, clears the mark of the restore id and appends entry to
 	// the audit log, in one transaction. It changes nothing and returns
+	//   - maintenance.ErrHeld while a change of the audit chain waits;
 	//   - maintenance.ErrStateChanged when the installation is not in
 	//     maintenance mode;
 	//   - maintenance.ErrNoUncheckedRestore when no restore keeps the mode;

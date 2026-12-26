@@ -72,6 +72,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: Restore follows the lease with fencing token and keeps control tables outside the swap.
 - Conflict: none.
 
+**ADR 38: Restore through the server, in maintenance mode** (decision 9 is not owner-tagged).
+
+- Decisions that apply: 9 (current for the end of maintenance mode).
+- Quote: "The server leaves maintenance mode when the restore ends, also after a failure."
+- Effect: After a failure between the swap and the end of the checks of the live data, the server keeps maintenance mode until an administrator ends it or a new restore passes its checks.
+- Conflict: yes. RFC 151 asks the project owner about this change. The part of section 6 that keeps the mode does not merge before the answer.
+
 **ADR 280: Milestone 7: high availability on one database** (owner-tagged (all decisions)).
 
 - Decisions that apply: 3 (current).

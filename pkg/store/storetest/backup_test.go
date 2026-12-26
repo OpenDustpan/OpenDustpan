@@ -2303,6 +2303,11 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 	return nil
 }
 
+// LeaveMaintenance implements maintenance.Store.
+func (s *fakeBackupStore) LeaveMaintenance(ctx context.Context) error {
+	return s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal)
+}
+
 // SetStateIf implements maintenance.Store.
 func (s *fakeBackupStore) SetStateIf(
 	_ context.Context, expected, next maintenance.State,
