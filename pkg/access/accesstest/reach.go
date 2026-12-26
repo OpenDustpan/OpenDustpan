@@ -1197,6 +1197,198 @@ func sensitiveGroupCases(t *testing.T, s reachStore, server identity.Object) []p
 	return out
 }
 
+// dataActionProtects says for each data action whether a group that holds it
+// on the installation is protected. A new data action needs a row here, so
+// that somebody decides it: checkDataActionsDecided fails without the row.
+func dataActionProtects() map[identity.Action]bool {
+	return map[identity.Action]bool{
+		identity.ActionBlueprintPublish:                  true,
+		identity.ActionBlueprintRead:                     false,
+		identity.ActionBlueprintRetire:                   true,
+		identity.ActionChangeOrderAuthor:                 true,
+		identity.ActionChangeOrderRead:                   false,
+		identity.ActionCollectionCreate:                  true,
+		identity.ActionCollectionCreateUnit:              true,
+		identity.ActionCollectionDelete:                  true,
+		identity.ActionCollectionManageAccess:            true,
+		identity.ActionCollectionRead:                    false,
+		identity.ActionCollectionReadAccess:              false,
+		identity.ActionCollectionSetContext:              true,
+		identity.ActionCollectionUpdate:                  true,
+		identity.ActionJobApprove:                        true,
+		identity.ActionJobCancel:                         true,
+		identity.ActionJobCleanUp:                        true,
+		identity.ActionJobRead:                           false,
+		identity.ActionJobReadLogs:                       true,
+		identity.ActionJobReadPlans:                      true,
+		identity.ActionJobReconcile:                      true,
+		identity.ActionNamespaceAdmin:                    true,
+		identity.ActionNamespaceManageAccess:             true,
+		identity.ActionNamespaceManageAgentRuns:          true,
+		identity.ActionNamespaceManageFreezes:            true,
+		identity.ActionNamespaceManageGates:              true,
+		identity.ActionNamespaceManageGitHostConnections: true,
+		identity.ActionNamespaceManageIssuer:             true,
+		identity.ActionNamespaceManageNotifications:      true,
+		identity.ActionNamespaceManagePlacementRules:     true,
+		identity.ActionNamespaceManagePrincipalTokens:    true,
+		identity.ActionNamespaceManagePrincipals:         true,
+		identity.ActionNamespaceManageProxyRules:         true,
+		identity.ActionNamespaceManageRunners:            true,
+		identity.ActionNamespaceManageSettings:           true,
+		identity.ActionNamespaceManageTrustRules:         true,
+		identity.ActionNamespaceRead:                     false,
+		identity.ActionNamespaceReadAccess:               false,
+		identity.ActionNamespaceReadAudit:                false,
+		identity.ActionNamespaceReadGates:                false,
+		identity.ActionNamespaceReadGitHostConnections:   true,
+		identity.ActionNamespaceReadPlacementRules:       true,
+		identity.ActionNamespaceReadRunners:              false,
+		identity.ActionNamespaceReadSettings:             true,
+		identity.ActionNamespaceSetContext:               true,
+		identity.ActionNamespaceSetOverrides:             true,
+		identity.ActionNamespaceUseGitHostConnection:     true,
+		identity.ActionProfileManage:                     true,
+		identity.ActionProfileOpen:                       true,
+		identity.ActionProfilePurge:                      true,
+		identity.ActionProfileRead:                       false,
+		identity.ActionProfileWrite:                      true,
+		identity.ActionRegistryManage:                    true,
+		identity.ActionRegistryManageKeys:                true,
+		identity.ActionRegistryPublish:                   true,
+		identity.ActionRegistryRead:                      true,
+		identity.ActionUnitClaimRegister:                 true,
+		identity.ActionUnitDecrypt:                       true,
+		identity.ActionUnitDefineSteps:                   true,
+		identity.ActionUnitDeleteForced:                  true,
+		identity.ActionUnitEncrypt:                       true,
+		identity.ActionUnitLock:                          true,
+		identity.ActionUnitManage:                        true,
+		identity.ActionUnitManageAccess:                  true,
+		identity.ActionUnitManageProxyRules:              true,
+		identity.ActionUnitManageSharing:                 true,
+		identity.ActionUnitMove:                          true,
+		identity.ActionUnitPurge:                         true,
+		identity.ActionUnitRead:                          false,
+		identity.ActionUnitReadAccess:                    false,
+		identity.ActionUnitReadOutputs:                   false,
+		identity.ActionUnitReadSecrets:                   true,
+		identity.ActionUnitRedact:                        true,
+		identity.ActionUnitRestore:                       true,
+		identity.ActionUnitRunApply:                      true,
+		identity.ActionUnitRunDestroy:                    true,
+		identity.ActionUnitRunPlan:                       true,
+		identity.ActionUnitSetContext:                    true,
+		identity.ActionUnitSetOverrides:                  true,
+		identity.ActionUnitWrite:                         true,
+		identity.ActionUnitWriteBack:                     true,
+		identity.ActionUnitWriteForced:                   true,
+		identity.ActionUnitWriteUnlocked:                 true,
+		identity.ActionViewCreate:                        false,
+		identity.ActionViewDelete:                        false,
+		identity.ActionViewRead:                          false,
+	}
+}
+
+// checkDataActionsDecided proves that dataActionProtects has one row for each
+// data action, and no row for another action.
+func checkDataActionsDecided(t *testing.T) {
+	t.Helper()
+
+	decided := dataActionProtects()
+	actions := access.Actions(access.FamilyData)
+
+	for _, action := range actions {
+		if _, ok := decided[action]; !ok {
+			t.Errorf("data action %q has no row in dataActionProtects: decide whether a group "+
+				"that holds it on the installation is protected", action)
+		}
+	}
+
+	if len(decided) != len(actions) {
+		t.Errorf("dataActionProtects has %d rows for %d data actions", len(decided), len(actions))
+	}
+}
+
+// dataGroupCases stores one group per data action, with a custom role that
+// holds only that action on the installation, and returns the rows of the
+// protected check.
+func dataGroupCases(t *testing.T, s reachStore, server identity.Object) []protectedCase {
+	t.Helper()
+
+	checkDataActionsDecided(t)
+
+	decided := dataActionProtects()
+	actions := access.Actions(access.FamilyData)
+	out := make([]protectedCase, 0, len(actions))
+
+	for i, action := range actions {
+		id := fmt.Sprintf("grp-data-action-%d", i)
+		role := newRole("rol-"+id, "rol-"+id, action)
+
+		mustCreateRole(t, s, role)
+		mustCreateMemberGroup(t, s, id, id, "prn-outsider")
+		mustCreateGrant(
+			t,
+			s,
+			newGrant("grt-"+id, access.Subject{Kind: access.SubjectGroup, ID: id}, role.ID, server),
+		)
+
+		out = append(out, protectedCase{
+			name: "the group holds " + string(action) + " on the installation", group: id, want: decided[action],
+		})
+	}
+
+	return out
+}
+
+// dataRoleGroupCases stores one group per built-in data role on the
+// installation, and the same role on one namespace, and returns the rows of
+// the protected check. A role that only reads does not protect. No role on
+// one namespace protects.
+func dataRoleGroupCases(
+	t *testing.T, s reachStore, server, ns identity.Object,
+) ([]protectedCase, []causeCase) {
+	t.Helper()
+
+	roles := []struct {
+		id   string
+		want bool
+	}{
+		{id: access.RoleViewer, want: false},
+		{id: access.RoleAuditor, want: false},
+		{id: access.RoleSecretViewer, want: true},
+		{id: access.RolePlanner, want: true},
+		{id: access.RoleWriter, want: true},
+		{id: access.RoleMaintainer, want: true},
+		{id: access.RoleAdmin, want: true},
+	}
+
+	rows := make([]protectedCase, 0, 2*len(roles))
+	causes := make([]causeCase, 0, len(roles))
+
+	for _, role := range roles {
+		wide := mustCreateMemberGroup(t, s, "grp-wide-"+role.id, "grp-wide-"+role.id, "prn-outsider")
+		one := mustCreateMemberGroup(t, s, "grp-one-"+role.id, "grp-one-"+role.id, "prn-outsider")
+
+		mustCreateGrant(t, s, newGrant("grt-wide-"+role.id, wide, role.id, server))
+		mustCreateGrant(t, s, newGrant("grt-one-"+role.id, one, role.id, ns))
+
+		rows = append(rows,
+			protectedCase{name: role.id + " on the installation", group: wide.ID, want: role.want},
+			protectedCase{name: role.id + " on one namespace", group: one.ID, want: false},
+		)
+
+		if role.want {
+			causes = append(causes, causeCase{
+				group: wide.ID, grant: "grt-wide-" + role.id, object: server.String(), action: "",
+			})
+		}
+	}
+
+	return rows, causes
+}
+
 // readOnlyServerGroupCases stores one group per read-only server action,
 // with a custom role that holds only that action on the installation, and
 // returns the rows of the protected check. A read-only action cannot raise
@@ -1381,8 +1573,8 @@ type causeCase struct {
 	group  string
 	grant  string
 	object string
-	// action is the action that the cause must name, or "" for any
-	// sensitive action. checkProtectionCauses compares it.
+	// action is the action that the cause must name, or "" for any action
+	// that protects a group. checkProtectionCauses compares it.
 	action identity.Action
 }
 
@@ -1483,8 +1675,8 @@ func checkCause(t *testing.T, tc *causeCase, got causeAnswer) {
 	case got.grantID != tc.grant || got.held.Object.String() != tc.object || len(got.actAs) != 0:
 		t.Errorf("cause of group %q = %+v, want grant %q on %q with no act-as path",
 			tc.group, got, tc.grant, tc.object)
-	case tc.action == "" && !access.IsSensitive(got.held.Action):
-		t.Errorf("cause action of group %q = %q, want a sensitive action", tc.group, got.held.Action)
+	case !access.IsSensitive(got.held.Action) && !dataActionProtects()[got.held.Action]:
+		t.Errorf("cause action of group %q = %q, want an action that protects", tc.group, got.held.Action)
 	default:
 		// The cause is the one that tc names.
 	}
@@ -1645,8 +1837,9 @@ func checkGroupProtectedErrors(t *testing.T, s reachStore) {
 }
 
 // testGroupProtected checks the protected check of a group: the group is
-// protected when the reach of the group alone holds a sensitive action on the
-// installation or on a principal of the installation. A grant inside one
+// protected when the reach of the group alone holds, on the installation or on
+// a principal of the installation, a sensitive action or a data action that is
+// not on the read-only list. A grant inside one
 // namespace, a grant on a principal of one namespace, and the grants of a
 // member as a person leave the group unprotected.
 func testGroupProtected(t *testing.T, s access.Store) {
@@ -1691,6 +1884,25 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	mustCreateGrant(t, rs, newGrant(
 		"grt-other", principalSubject("prn-other"), access.RoleInstallationOperator, server,
 	))
+
+	// The group holds no data role itself. It can act as a service principal
+	// of the installation that holds one.
+	mustCreateService(t, rs, "prn-writer", "ci-writer")
+	mustCreateGrant(t, rs, newGrant(
+		"grt-writer", principalSubject("prn-writer"), access.RoleWriter, server,
+	))
+	actAsData := mustCreateMemberGroup(t, rs, "grp-act-as-data", "grp-act-as-data", "prn-outsider")
+	mustCreateGrant(t, rs, newGrant(
+		"grt-act-as-data", actAsData, access.RoleTokenManager, identity.PrincipalObject("prn-writer"),
+	))
+
+	// One grant gives a data action and a sensitive action. The cause names the
+	// sensitive one, also when the data action comes first by name.
+	mixed := mustCreateMemberGroup(t, rs, "grp-mixed", "grp-mixed", "prn-outsider")
+	mixedRole := newRole("rol-mixed", "rol-mixed", identity.ActionCollectionCreate, identity.ActionServerBackup)
+	mustCreateRole(t, rs, mixedRole)
+	mustCreateGrant(t, rs, newGrant("grt-mixed", mixed, mixedRole.ID, server))
+
 	mustCreateSensitiveGrantOn(t, rs, inNamespace, acme)
 	mustCreateSensitiveGrantOn(t, rs, collection, payments)
 
@@ -1715,7 +1927,12 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	named := []protectedCase{
 		{name: "a group with no grant is not protected", group: none.ID, want: false},
 		{name: "an operator grant of a member as a person does not protect its group", group: member.ID, want: false},
-		{name: "a data action on the installation is not sensitive", group: data.ID, want: false},
+		{name: "a read-only data role on the installation does not protect", group: data.ID, want: false},
+		{
+			name:  "a group that can act as a service principal with a data role is protected",
+			group: actAsData.ID,
+			want:  true,
+		},
 		{name: "an operator action on a namespace is not sensitive", group: inNamespace.ID, want: false},
 		{name: "an operator action on a collection is not sensitive", group: collection.ID, want: false},
 		{name: "a delegation action on a principal of the installation is sensitive", group: ofServer.ID, want: true},
@@ -1738,11 +1955,17 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	readOnly := readOnlyServerGroupCases(t, rs, server)
 	delegating := delegatingGroupCases(t, rs, server, acme)
 
-	cases := make([]protectedCase, 0, len(named)+len(actions)+len(readOnly)+len(delegating))
+	dataActions := dataGroupCases(t, rs, server)
+	dataRoles, dataCauses := dataRoleGroupCases(t, rs, server, acme)
+
+	cases := make([]protectedCase, 0,
+		len(named)+len(actions)+len(readOnly)+len(delegating)+len(dataActions)+len(dataRoles))
 	cases = append(cases, named...)
 	cases = append(cases, delegating...)
 	cases = append(cases, actions...)
 	cases = append(cases, readOnly...)
+	cases = append(cases, dataActions...)
+	cases = append(cases, dataRoles...)
 
 	cfg := reachConfig(rs)
 
@@ -1755,9 +1978,11 @@ func testGroupProtected(t *testing.T, s access.Store) {
 	}
 
 	checkProtectedGroups(t, cfg, cases)
-	checkProtectionCauses(t, cfg, []causeCase{
+	checkProtectionCauses(t, cfg, append(dataCauses, []causeCase{
 		{group: none.ID, grant: "", object: "", action: ""},
 		{group: data.ID, grant: "", object: "", action: ""},
+		{group: mixed.ID, grant: "grt-mixed", object: server.String(), action: identity.ActionServerBackup},
+		{group: actAsData.ID, grant: "grt-act-as-data", object: "principal:prn-writer", action: ""},
 		{group: ofServer.ID, grant: "grt-principal", object: "principal:prn-deploy", action: ""},
 		// The edge grant is itself sensitive on a principal of the
 		// installation, and it is the shortest cause.
@@ -1766,7 +1991,7 @@ func testGroupProtected(t *testing.T, s access.Store) {
 			group: "grp-delegating-0-server", grant: "grt-grp-delegating-0-server", object: server.String(),
 			action: identity.ActionNamespaceManageAccess,
 		},
-	}, actions)
+	}...), actions)
 
 	checkGroupProtectedObjects(t, rs, []protectedObjectCase{
 		{group: inNamespace.ID, obj: acme}, {group: collection.ID, obj: payments},

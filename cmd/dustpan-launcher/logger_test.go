@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 )
 
 // valueError is an error whose text is the test value.
@@ -22,7 +23,7 @@ func TestLoggerEscapesHiddenRunes(t *testing.T) {
 
 	var b strings.Builder
 
-	newLogger(&b).Error("protect the launcher process", slog.Any("error", valueError("a\r\nX")))
+	newLogger(&b, run.NewLogMask()).Error("protect the launcher process", slog.Any("error", valueError("a\r\nX")))
 
 	out := b.String()
 	line := strings.TrimSuffix(out, "\n")

@@ -29,7 +29,7 @@ func SameEditStart(first, next *Job) bool {
 // create. This lookup does not rely on it, and two requests at the same time
 // need it.
 func (s *service) replay(
-	ctx context.Context, a Actor, source SourceKind, unit identity.Object, req *StartRequest,
+	ctx context.Context, a Actor, origin startOrigin, unit identity.Object, req *StartRequest,
 ) (Job, bool, error) {
 	var none, next Job
 
@@ -46,7 +46,8 @@ func (s *service) replay(
 		return none, false, nil
 	}
 
-	next.Spec.Unit, next.Spec.Edits, next.RequestHash = unit, req.Edits, requestHash(source, req)
+	next.Spec.Unit, next.Spec.Edits = unit, req.Edits
+	next.RequestHash = requestHash(origin.source, req, origin.starterID)
 	if !SameEditStart(&first, &next) {
 		return none, false, ErrKeyConflict
 	}

@@ -172,7 +172,7 @@ func TestNoStartAfterTheLastCheck(t *testing.T) {
 
 			var log launcher.Masker
 
-			res := r.execStarted(t.Context(), &step, exec.CommandContext(t.Context(), "true"), log)
+			res := r.execStarted(t.Context(), &step, exec.CommandContext(t.Context(), "true"), log, nil)
 			if res.reason != tc.want {
 				t.Fatalf("execStarted = %+v, want %q", res, tc.want)
 			}
