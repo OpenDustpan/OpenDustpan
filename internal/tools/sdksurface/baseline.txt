@@ -510,6 +510,8 @@ pkg/job: DenialAuditor is not reachable
 pkg/job: DirectSwitches is not reachable
 pkg/job: DurableClaimer is not reachable
 pkg/job: DurableRecorder is not reachable
+pkg/job: ExecutionReason is not reachable
+pkg/job: ExecutionResolver is not reachable
 pkg/job: Executor is not reachable
 pkg/job: FenceSource is not reachable
 pkg/job: FinalVersion is not reachable
@@ -544,7 +546,10 @@ pkg/job: RecorderConfig is not reachable
 pkg/job: RedactRequest is not reachable
 pkg/job: RedactionStore is not reachable
 pkg/job: RefProtected is not reachable
+pkg/job: Replayer is not reachable
 pkg/job: Requirement is not reachable
+pkg/job: ResolvedExecution is not reachable
+pkg/job: RevisionCheck is not reachable
 pkg/job: Service is not reachable
 pkg/job: ServiceConfig is not reachable
 pkg/job: StartDenier is not reachable

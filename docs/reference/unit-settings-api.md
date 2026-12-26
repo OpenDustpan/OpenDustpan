@@ -46,8 +46,8 @@ A `PUT` needs more actions when its body asks for them:
 | `unit:define-steps` on the unit | The body changes the custom steps, or the source or the profile of the execution settings. |
 | `profile:read` on the profile | The body selects a profile that the record did not select. |
 
-A `DELETE` of settings that select a profile needs `unit:define-steps` too,
-because the unit then runs other commands.
+A `DELETE` of settings that have custom steps or select a profile needs
+`unit:define-steps` too, because the unit then runs other commands.
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
@@ -71,7 +71,8 @@ ASCII characters. The server keeps the record of a key for 24 hours.
 - Before it answers, a replay checks the actions again. A caller who lost an
   action gets 403 and not the stored answer. With a key, a `PUT` of the settings
   needs `namespace:use-git-host-connection` for each connection that the body
-  names, and `unit:define-steps` when the body sets steps. A replay cannot
+  names, and `unit:define-steps` when the body sets steps or an execution source.
+  It needs `profile:read` on the profile that the body names. A replay cannot
   compare the body with the record that the first request changed.
 - This rule has a cost. A caller who holds `unit:manage` but not
   `namespace:use-git-host-connection` cannot send a `PUT` with a key that names

@@ -219,12 +219,15 @@ func (x *Execution) readProfile(ctx context.Context, ns namespace.Name, out Sour
 	}
 
 	doc, err := profile.ParseDocument(r.Document)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, execution.ErrLimit):
+		return out, refuseLimit(out.Profile, out.Revision)
+	case err != nil:
 		// The text of the error can hold a part of the document, so the refusal has none.
 		return out, refuse(out.Source, out.Revision, job.ExecutionInvalid,
 			"revision "+strconv.Itoa(r.Number)+" of the profile "+out.Profile+
-				" is not a valid document: save a new one",
-		)
+				" is not a valid document: save a new one")
 	}
 
 	text, ok, err := doc.ExecutionText()
@@ -244,8 +247,7 @@ func readBlock(out Source, text []byte) (Source, error) {
 
 	switch {
 	case errors.Is(err, execution.ErrLimit):
-		return out, refuse(out.Source, out.Revision, job.ExecutionLimit,
-			"the execution block of the profile "+out.Profile+" is too large")
+		return out, refuseLimit(out.Profile, out.Revision)
 	case err != nil:
 		return out, refuse(out.Source, out.Revision, job.ExecutionInvalid,
 			"the execution block of the profile "+out.Profile+" is not valid")
@@ -271,4 +273,10 @@ func refuse(source job.ExecutionSource, revision int, reason job.ExecutionReason
 	}
 
 	return &job.ExecutionRefusedError{Reason: reason, Source: source, Version: version, Detail: detail}
+}
+
+// refuseLimit is the refusal of a block above the limit.
+func refuseLimit(id string, revision int) error {
+	return refuse(job.SourceProfile, revision, job.ExecutionLimit,
+		"the execution block of the profile "+id+" is too large")
 }

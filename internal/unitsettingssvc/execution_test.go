@@ -318,7 +318,7 @@ func TestLimitOfTheBlock(t *testing.T) {
 	r.profiles.save(profileOne, strings.Replace(blockPlan, "tofu, plan", strings.Repeat("a", execution.MaxBytes), 1))
 
 	_, err := r.execOf(t).Resolve(t.Context(), startOf(r.unit, job.OperationPlan))
-	if got := refusalOf(t, err); got.Reason != job.ExecutionInvalid && got.Reason != job.ExecutionLimit {
+	if got := refusalOf(t, err); got.Reason != job.ExecutionLimit {
 		t.Errorf("refusal = %+v", got)
 	}
 }
@@ -480,6 +480,12 @@ func TestUsable(t *testing.T) {
 
 	if err := x.Usable(t.Context(), "acme", profileOne, 1); err != nil {
 		t.Errorf("live revision = %v, want nil", err)
+	}
+
+	// The number 0 reads the newest revision in the store. That one is live here, so only
+	// the check of the number refuses it.
+	if got := refusalOf(t, x.Usable(t.Context(), "acme", profileOne, 0)); got.Reason != job.ExecutionPlanRevision {
+		t.Errorf("number zero with a live revision: refusal = %+v", got)
 	}
 
 	r.profiles.retract(profileOne)

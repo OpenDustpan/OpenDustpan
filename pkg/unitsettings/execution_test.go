@@ -1,6 +1,7 @@
 package unitsettings_test
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -103,7 +104,7 @@ func TestExecutionDefaultHasOneStoredForm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(a) != string(b) {
+	if !bytes.Equal(a, b) {
 		t.Errorf("stored forms differ: %s and %s", a, b)
 	}
 }
