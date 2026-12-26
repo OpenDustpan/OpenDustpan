@@ -483,7 +483,7 @@ is on, the server ends the membership and does not suspend it.
 A claim add also runs the cover check of a member add through the API. A group
 can hold `principal:manage-tokens` on a service principal of the installation.
 Such a group is protected, so a claim can add a member only when the group
-trusts the identity provider. The reach of the person that the claim adds must
+trusts the identity provider, or while full sync is on. The reach of the person that the claim adds must
 then cover the reach of that service principal. A disabled service principal
 counts as if it were enabled. If the reach does not cover it, the claim adds no
 membership, and the audit entry `group-claim:refuse-member` has the reason
