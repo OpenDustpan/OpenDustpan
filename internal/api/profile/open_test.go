@@ -433,7 +433,9 @@ func openWithKey(t *testing.T, f fixture, body string) response {
 func wantSessions(t *testing.T, f fixture, want int) {
 	t.Helper()
 
-	n, err := f.store.ProfileSessions().Sweep(t.Context(), time.Now().Add(24*time.Hour), 100)
+	afterAll := time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+	n, err := f.store.ProfileSessions().Sweep(t.Context(), afterAll, 100)
 	if err != nil || n != want {
 		t.Errorf("sessions in the store = %d, %v, want %d", n, err, want)
 	}
