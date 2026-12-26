@@ -408,7 +408,7 @@ func TestLoopRecordsTheEndOfRenewalsOnAnOpenSession(t *testing.T) {
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {ok(protocol.RenewResponse{
 			ExpiresAt:   testNow().Add(lease),
-			Lease:       protocol.FromStd(runner.DefaultLease),
+			Lease:       0,
 			Canceled:    false,
 			SessionOpen: true,
 		})},
