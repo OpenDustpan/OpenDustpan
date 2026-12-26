@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // The tools that the unit hooks make units of.
@@ -30,7 +31,8 @@ const (
 // workspaces.
 type WorkspaceUnits interface {
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	workspace.Store
+	workspace.StateStore
 	PurgeWorkspace(ctx context.Context, id workspace.ID, fence namespace.Fence, dueBy time.Time, e audit.Entry) error
 }
 
@@ -316,8 +318,8 @@ func (u unitHooks) remove(t *testing.T, p outputshare.Placement) {
 	var err error
 
 	if p.Unit.Tool() == ToolOpenTofu {
-		err = u.s.DeleteWorkspace(
-			t.Context(),
+		err = workspacetest.ForceDelete(
+			t.Context(), u.s,
 			workspace.Ref{Namespace: ns, Name: workspace.Name(p.Unit.UnitName())},
 			fence,
 			d,

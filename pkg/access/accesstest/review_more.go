@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // reviewMemberships returns one active membership from each source.
@@ -478,7 +479,7 @@ func testReviewUnits(t *testing.T, s access.Store) {
 
 	ref := workspace.Ref{Namespace: "acme", Name: name}
 	deletion := inventory.Deletion{Entry: gone, PurgeAfter: gone.At.Add(time.Hour)}
-	if delErr := us.DeleteWorkspace(ctx, ref, ns.Fence(), deletion); delErr != nil {
+	if delErr := workspacetest.ForceDelete(ctx, us, ref, ns.Fence(), deletion); delErr != nil {
 		t.Fatalf("delete workspace: %v", delErr)
 	}
 

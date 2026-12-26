@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // queuedApply makes a job of the live workspace "network" that waits in the
@@ -67,8 +68,13 @@ func TestReconcileEndsAnApplyOfADeletedUnit(t *testing.T) {
 
 	entry := nsChange(env.ns.CreatedAt, env.ns.Name, "delete")
 
-	err = env.store.DeleteWorkspace(t.Context(), workspace.Ref{Namespace: env.ns.Name, Name: name}, env.ns.Fence(),
-		inventory.Deletion{Entry: entry, PurgeAfter: env.ns.CreatedAt.Add(time.Hour)})
+	err = workspacetest.ForceDelete(
+		t.Context(),
+		env.store,
+		workspace.Ref{Namespace: env.ns.Name, Name: name},
+		env.ns.Fence(),
+		inventory.Deletion{Entry: entry, PurgeAfter: env.ns.CreatedAt.Add(time.Hour)},
+	)
 	if err != nil {
 		t.Fatalf("delete the workspace: %v", err)
 	}

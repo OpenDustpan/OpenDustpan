@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -231,8 +232,24 @@ func (h *Handler) deleteWorkspace(
 		return
 	}
 
-	entry := changeEntry(r, p, obj, identity.ActionUnitManage)
-	if err := h.workspaces.Delete(ctx, workspace.Ref{Namespace: ns, Name: name}, entry); err != nil {
+	ref := workspace.Ref{Namespace: ns, Name: name}
+
+	size, err := h.workspaces.StateSize(ctx, ref)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// The count reads the state as a stream. A large state costs the fixed
+	// buffers, a small one its size, and a workspace with no state nothing.
+	release, ok := h.hold(w, r, min(size, bodygate.StreamCost))
+	if !ok {
+		return
+	}
+	defer release()
+
+	if err := h.forceDelete(r, p, obj, ref); err != nil {
 		h.guard.RecordFollowerRefusal(r, p, obj, err)
 		h.writeError(ctx, w, err)
 
@@ -240,6 +257,65 @@ func (h *Handler) deleteWorkspace(
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// forceDelete deletes the workspace ref as tofu workspace delete -force asks. A
+// workspace that still manages resources, or whose state the server cannot
+// read, needs the action unit:delete-forced, and the audit entry names that
+// action. A refusal writes a denied audit entry. A workspace with no resources
+// needs unit:manage only, which the route checked.
+func (h *Handler) forceDelete(
+	r *http.Request, p identity.Principal, obj identity.Object, ref workspace.Ref,
+) error {
+	ctx := r.Context()
+	entry := changeEntry(r, p, obj, identity.ActionUnitManage)
+
+	checked, err := h.workspaces.CheckState(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("count the resources of workspace %s: %w", ref, err)
+	}
+
+	if checked.NeedsOverride() {
+		if err := h.authorizeOverride(r, p, obj); err != nil {
+			return err
+		}
+
+		entry.Action = string(identity.ActionUnitDeleteForced)
+	}
+
+	if err := h.workspaces.ForceDelete(ctx, ref, checked, entry); err != nil {
+		if !errors.Is(err, workspace.ErrDeleteOverride) {
+			return fmt.Errorf("force the delete of workspace %s: %w", ref, err)
+		}
+
+		// The service counts again. It can find that the state needs the override
+		// when the first count did not, for example when the content was lost in
+		// between. A caller without the action gets the refusal and its audit
+		// entry. A caller with the action runs the command again.
+		if err := h.authorizeOverride(r, p, obj); err != nil {
+			return err
+		}
+
+		return fmt.Errorf("force the delete of workspace %s: %w", ref, workspace.ErrStateChanged)
+	}
+
+	return nil
+}
+
+// authorizeOverride checks unit:delete-forced on obj. A refusal writes a denied
+// audit entry and returns workspace.ErrDeleteOverride: OpenTofu prints the detail
+// of the answer, which names the action and the next command.
+func (h *Handler) authorizeOverride(r *http.Request, p identity.Principal, obj identity.Object) error {
+	err := h.guard.Authorize(r.Context(), r, p, identity.ActionUnitDeleteForced, obj)
+	if errors.Is(err, identity.ErrDenied) {
+		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, workspace.ErrDeleteOverride)
+	}
+
+	if err != nil {
+		return fmt.Errorf("authorize %s: %w", identity.ActionUnitDeleteForced, err)
+	}
+
+	return nil
 }
 
 // readWorkspace serves GET /api/v2/organizations/{organization}/workspaces/{workspace}.

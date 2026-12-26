@@ -829,8 +829,14 @@ func (r *blobDeleteRig) purgeWorkspace(t *testing.T, w workspace.Workspace) name
 
 	object := "opentofu:acme/" + w.Ref.Name.String()
 
-	if err := r.workspaces.Delete(t.Context(), w.Ref, r.blobDeleteEntry("unit:manage", object)); err != nil {
-		t.Fatalf("delete workspace: %v", err)
+	deleteErr := workspacetest.CheckedDelete(
+		t.Context(),
+		r.workspaces,
+		w.Ref,
+		r.blobDeleteEntry("unit:manage", object),
+	)
+	if deleteErr != nil {
+		t.Fatalf("delete workspace: %v", deleteErr)
 	}
 
 	nsID, err := r.workspaces.PurgeDeleted(t.Context(), r.ns.Name, w.ID, r.blobDeleteEntry("unit:purge", object))

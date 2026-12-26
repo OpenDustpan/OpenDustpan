@@ -31,7 +31,9 @@ type recordingDeleter struct {
 	entries *[]audit.Entry
 }
 
-func (d recordingDeleter) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
+func (d recordingDeleter) ForceDelete(
+	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
+) error {
 	*d.entries = append(*d.entries, e)
 
 	if ref.Name.String() == "followers" {
@@ -42,7 +44,7 @@ func (d recordingDeleter) Delete(ctx context.Context, ref workspace.Ref, e audit
 		return errAppendBoom
 	}
 
-	return d.stubWorkspaces.Delete(ctx, ref, e)
+	return d.stubWorkspaces.ForceDelete(ctx, ref, checked, e)
 }
 
 // TestDeleteWorkspace proves the workspace delete route (ADR 47): a delete

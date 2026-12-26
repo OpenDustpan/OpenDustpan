@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 const (
@@ -1101,7 +1102,7 @@ func TestGateRoutesFollowTheUnit(t *testing.T) {
 	del := inventory.Deletion{Entry: gateTestEntry("workspace:delete"), PurgeAfter: time.Now().Add(time.Hour)}
 	ref := workspace.Ref{Namespace: "acme", Name: "net"}
 
-	if err = st.DeleteWorkspace(t.Context(), ref, ns.Fence(), del); err != nil {
+	if err = workspacetest.ForceDelete(t.Context(), st, ref, ns.Fence(), del); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 
@@ -1415,7 +1416,7 @@ func reusedNameStartsClean(t *testing.T, st *sqlite.Store, h http.Handler) {
 
 	del := inventory.Deletion{Entry: gateTestEntry("workspace:delete"), PurgeAfter: time.Now().Add(time.Hour)}
 
-	err = st.DeleteWorkspace(t.Context(), workspace.Ref{Namespace: "acme", Name: "net"}, ns.Fence(), del)
+	err = workspacetest.ForceDelete(t.Context(), st, workspace.Ref{Namespace: "acme", Name: "net"}, ns.Fence(), del)
 	if err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}

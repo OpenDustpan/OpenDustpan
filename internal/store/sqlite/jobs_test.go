@@ -32,6 +32,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // jobDomain makes the rows that the job stores need, on the real
@@ -223,7 +224,7 @@ func (d *jobDomain) RemoveUnit(ctx context.Context, fence namespace.Fence, unit 
 			return fmt.Errorf("workspace name: %w", err)
 		}
 		ref := workspace.Ref{Namespace: unit.Namespace(), Name: name}
-		if err = d.s.DeleteWorkspace(ctx, ref, fence, deletion); err != nil {
+		if err = workspacetest.ForceDelete(ctx, d.s, ref, fence, deletion); err != nil {
 			return fmt.Errorf("delete workspace: %w", err)
 		}
 

@@ -108,10 +108,12 @@ func (c *writeCounter) RestoreExpecting(
 	return c.stubWorkspaces.RestoreExpecting(ctx, id, from, by, want)
 }
 
-func (c *writeCounter) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
+func (c *writeCounter) ForceDelete(
+	ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry,
+) error {
 	c.bump()
 
-	return c.stubWorkspaces.Delete(ctx, ref, e)
+	return c.stubWorkspaces.ForceDelete(ctx, ref, checked, e)
 }
 
 func (c *writeCounter) count() int {

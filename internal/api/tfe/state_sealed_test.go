@@ -185,10 +185,17 @@ func sealedTestBlobs(t *testing.T) *fs.Store {
 	return blobs
 }
 
+// sealedStores is the store of a workspace service that seals state.
+type sealedStores interface {
+	workspace.Store
+	workspace.StateStore
+	workspace.ClaimStore
+}
+
 // sealedTestWorkspaces returns a workspace service that seals state.
 func sealedTestWorkspaces(
 	t *testing.T,
-	store *sqlite.Store,
+	store sealedStores,
 	namespaces *namespace.Service,
 	secrets *secret.Service,
 	blobs *fs.Store,

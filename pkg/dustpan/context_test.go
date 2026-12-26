@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // The tokens sign in the fixed test principals.
@@ -532,8 +533,14 @@ func TestContextWorkspaceSurvivesRename(t *testing.T) {
 		Origin:        nil,
 	}
 
-	if err = w.srv.Workspaces().Delete(t.Context(), workspace.Ref{Namespace: "acme", Name: oldName}, e); err != nil {
-		t.Fatalf("delete workspace: %v", err)
+	deleteErr := workspacetest.CheckedDelete(
+		t.Context(),
+		w.srv.Workspaces(),
+		workspace.Ref{Namespace: "acme", Name: oldName},
+		e,
+	)
+	if deleteErr != nil {
+		t.Fatalf("delete workspace: %v", deleteErr)
 	}
 
 	e.Action = "workspace:restore"

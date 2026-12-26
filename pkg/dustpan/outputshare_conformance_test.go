@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // grantAuthorizer allows exactly the grants that the suite gave. The cases of
@@ -517,7 +518,7 @@ func (r *outputShareRig) deleteUnit(t *testing.T, unit outputshare.Placement) {
 		}
 
 		ref := workspace.Ref{Namespace: unit.Unit.Namespace(), Name: name}
-		if err := r.svc.Workspaces.Delete(t.Context(), ref, entry); err != nil {
+		if err := workspacetest.CheckedDelete(t.Context(), r.svc.Workspaces, ref, entry); err != nil {
 			t.Fatalf("delete %s: %v", unit.Unit, err)
 		}
 	case "pulumi":

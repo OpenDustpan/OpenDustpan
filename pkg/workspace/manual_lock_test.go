@@ -492,7 +492,7 @@ func TestDeleteMeetsTheManualLock(t *testing.T) {
 			f := newFixture(t)
 			svc := withManualLocks(t, f, tc.locks)
 
-			err := svc.Delete(t.Context(), f.ws.Ref, retentionEntry())
+			err := workspacetest.CheckedDelete(t.Context(), svc, f.ws.Ref, retentionEntry())
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Delete = %v, want %v", err, tc.wantErr)
 			}
@@ -679,8 +679,14 @@ func TestDeleteFailsClosedWhenTheWorkspaceCannotBeRead(t *testing.T) {
 		t.Fatalf("service: %v", err)
 	}
 
-	if delErr := svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); !errors.Is(delErr, errManualLockRead) {
-		t.Fatalf("Delete = %v, want the read error", delErr)
+	deleteErr := workspacetest.CheckedDelete(
+		t.Context(),
+		svc,
+		f.ws.Ref,
+		retentionEntry(),
+	)
+	if !errors.Is(deleteErr, errManualLockRead) {
+		t.Fatalf("Delete = %v, want the read error", deleteErr)
 	}
 
 	if _, getErr := f.svc.GetByID(t.Context(), f.ws.ID); getErr != nil {
@@ -717,7 +723,7 @@ func TestRestoreMeetsTheNamespaceLock(t *testing.T) {
 
 			f := newFixture(t)
 
-			if err := f.svc.Delete(t.Context(), f.ws.Ref, retentionEntry()); err != nil {
+			if err := workspacetest.CheckedDelete(t.Context(), f.svc, f.ws.Ref, retentionEntry()); err != nil {
 				t.Fatalf("Delete: %v", err)
 			}
 

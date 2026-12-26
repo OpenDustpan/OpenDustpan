@@ -53,6 +53,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 
 	cases := slices.Concat(
 		workspaceCases(),
+		deleteGuardCases(),
 		batchReadCases(),
 		releaseAuditCases(),
 		overrideAuditCases(),
@@ -75,6 +76,14 @@ func batchReadCases() []workspaceCase {
 	return []workspaceCase{
 		{name: "the read of many state versions returns the versions that exist", test: testGetStateVersions},
 		{name: "the read of many workspaces returns the live workspaces", test: testGetWorkspacesByID},
+	}
+}
+
+// deleteGuardCases returns the cases of the guard of a workspace delete.
+func deleteGuardCases() []workspaceCase {
+	return []workspaceCase{
+		{name: "delete checks the count that the caller gives", test: testDeleteWorkspaceChecksTheCount},
+		{name: "delete refuses a state that changed after the count", test: testDeleteWorkspaceAfterAStateWrite},
 	}
 }
 
@@ -3453,8 +3462,8 @@ func testDeleteWorkspace(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("finalize state version: %v", err)
 	}
 
-	err := s.DeleteWorkspace(
-		t.Context(),
+	err := workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -3468,8 +3477,8 @@ func testDeleteWorkspace(t *testing.T, s WorkspaceStore) {
 
 	unlockTestWorkspace(t, s, ns, w.Ref)
 
-	err = s.DeleteWorkspace(
-		t.Context(),
+	err = workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -3494,8 +3503,8 @@ func testDeleteWorkspace(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("inventory entries after delete = %+v, want none", entries)
 	}
 
-	err = s.DeleteWorkspace(
-		t.Context(),
+	err = workspacetest.ForceDelete(
+		t.Context(), s,
 		w.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -3508,8 +3517,8 @@ func testDeleteWorkspace(t *testing.T, s WorkspaceStore) {
 	}
 
 	ghost := workspace.Ref{Namespace: ns.Name, Name: mustWorkspaceName(t, "ghost")}
-	err = s.DeleteWorkspace(
-		t.Context(),
+	err = workspacetest.ForceDelete(
+		t.Context(), s,
 		ghost,
 		ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -3524,8 +3533,8 @@ func testDeleteWorkspace(t *testing.T, s WorkspaceStore) {
 	stale := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion + 1}
 	other := createTestWorkspace(t, s, ns, "other")
 
-	err = s.DeleteWorkspace(
-		t.Context(),
+	err = workspacetest.ForceDelete(
+		t.Context(), s,
 		other.Ref,
 		stale,
 		inventory.Deletion{Entry: deleteEntry(stale.Namespace), PurgeAfter: purgeAt()},
@@ -3542,6 +3551,110 @@ func testDeleteWorkspace(t *testing.T, s WorkspaceStore) {
 	}
 }
 
+// testDeleteWorkspaceChecksTheCount sends hostile counts straight to the store,
+// as a caller that skips the service can. Each refusal keeps the workspace.
+func testDeleteWorkspaceChecksTheCount(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+
+	counted := func(id workspace.ID, current workspace.StateVersionID, n workspace.ResourceCount) workspace.CheckedState {
+		checked, err := workspace.NewCheckedState(id, current, n)
+		if err != nil {
+			t.Fatalf("new checked state: %v", err)
+		}
+
+		return checked
+	}
+
+	const forced = "unit:delete-forced"
+
+	some, lost := counted(w.ID, "", workspace.ResourcesSome), counted(w.ID, "", workspace.ResourcesNotReadable)
+	none := counted(w.ID, "", workspace.ResourcesNone)
+
+	for _, tc := range []struct {
+		name    string
+		checked workspace.CheckedState
+		mode    workspace.DeleteMode
+		action  string
+		want    error
+	}{
+		{"zero count, forced", workspace.CheckedState{}, workspace.DeleteForced, forced, workspace.ErrInvalid},
+		{"zero count, safe", workspace.CheckedState{}, workspace.DeleteSafe, forced, workspace.ErrInvalid},
+		{"unknown mode", none, workspace.DeleteForced + 1, forced, workspace.ErrInvalid},
+		{"resources, safe", some, workspace.DeleteSafe, forced, workspace.ErrHasResources},
+		{"not readable, safe", lost, workspace.DeleteSafe, forced, workspace.ErrStateNotReadable},
+		{"resources, another action", some, workspace.DeleteForced, "unit:manage", workspace.ErrDeleteOverride},
+		{"not readable, another action", lost, workspace.DeleteForced, "unit:manage", workspace.ErrDeleteOverride},
+		{
+			"another workspace", counted("ws-other", "", workspace.ResourcesNone), workspace.DeleteForced, forced,
+			workspace.ErrStateChanged,
+		},
+		{
+			"another state", counted(w.ID, "sv-other", workspace.ResourcesNone), workspace.DeleteSafe, forced,
+			workspace.ErrStateChanged,
+		},
+		{"no resources, safe", none, workspace.DeleteSafe, "unit:manage", nil},
+	} {
+		entry := deleteEntry(ns.Name)
+		entry.Action = tc.action
+
+		err := s.DeleteWorkspace(
+			t.Context(), w.Ref, workspace.DeleteGuard{State: tc.checked, Mode: tc.mode}, ns.Fence(),
+			inventory.Deletion{Entry: entry, PurgeAfter: purgeAt()},
+		)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("%s: delete = %v, want %v", tc.name, err, tc.want)
+		}
+
+		if _, err := s.GetWorkspace(t.Context(), w.Ref); tc.want != nil && err != nil {
+			t.Fatalf("%s: the refused delete removed the workspace: %v", tc.name, err)
+		}
+	}
+}
+
+// testDeleteWorkspaceAfterAStateWrite writes a state after the count. The count
+// says nothing about the new state, so each mode refuses, also with the action of
+// the override.
+func testDeleteWorkspaceAfterAStateWrite(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+
+	checked, err := workspace.NewCheckedState(w.ID, "", workspace.ResourcesNone)
+	if err != nil {
+		t.Fatalf("new checked state: %v", err)
+	}
+
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+	pending := createPendingVersion(t, s, ns, newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1)))
+
+	if err = finalizeRecorded(t, s, ns.Fence(), finalizedVersion(pending, now().Add(2*time.Hour), "v1")); err != nil {
+		t.Fatalf("finalize state version: %v", err)
+	}
+
+	unlockTestWorkspace(t, s, ns, w.Ref)
+
+	entry := deleteEntry(ns.Name)
+	entry.Action = "unit:delete-forced"
+
+	for _, mode := range []workspace.DeleteMode{workspace.DeleteSafe, workspace.DeleteForced} {
+		err = s.DeleteWorkspace(
+			t.Context(), w.Ref, workspace.DeleteGuard{State: checked, Mode: mode}, ns.Fence(),
+			inventory.Deletion{Entry: entry, PurgeAfter: purgeAt()},
+		)
+		if !errors.Is(err, workspace.ErrStateChanged) {
+			t.Fatalf("delete with mode %d = %v, want ErrStateChanged", mode, err)
+		}
+	}
+
+	if _, err = s.GetWorkspace(t.Context(), w.Ref); err != nil {
+		t.Fatalf("the refused delete removed the workspace: %v", err)
+	}
+}
+
 // testDeletedWorkspaceNameIsFree proves a new workspace can take the name of a
 // deleted one at once, with a new ID and no state, and that the lists and the
 // inventory show only live workspaces under their own names. The deleted
@@ -3552,8 +3665,8 @@ func testDeletedWorkspaceNameIsFree(t *testing.T, s WorkspaceStore) {
 	ns := newWorkspaceNamespace(t, s, "acme")
 	gone := createTestWorkspace(t, s, ns, "network")
 
-	err := s.DeleteWorkspace(
-		t.Context(),
+	err := workspacetest.ForceDelete(
+		t.Context(), s,
 		gone.Ref,
 		ns.Fence(),
 		inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()},
@@ -4289,8 +4402,8 @@ func testGetWorkspacesByID(t *testing.T, s WorkspaceStore) {
 	_ = createTestWorkspace(t, s, ns, "unnamed")
 	gone := createTestWorkspace(t, s, ns, "gone")
 
-	deleteErr := s.DeleteWorkspace(
-		t.Context(), gone.Ref, ns.Fence(),
+	deleteErr := workspacetest.ForceDelete(
+		t.Context(), s, gone.Ref, ns.Fence(),
 		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
 	)
 	if deleteErr != nil {

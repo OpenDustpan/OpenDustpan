@@ -93,12 +93,20 @@ type StateLocator interface {
 
 // WorkspaceDeleter is what the workspace delete route needs.
 type WorkspaceDeleter interface {
-	// Delete soft-deletes the workspace called ref (ADR 47). It returns
+	// StateSize returns the size of the current state of ref, or 0 for no state.
+	// It opens no content, so it also answers for a damaged state.
+	StateSize(ctx context.Context, ref workspace.Ref) (int64, error)
+	// CheckState counts the managed resources of the current state of ref.
+	CheckState(ctx context.Context, ref workspace.Ref) (workspace.CheckedState, error)
+	// ForceDelete soft-deletes the workspace called ref, whose state checked
+	// describes. It returns workspace.ErrDeleteOverride when the state needs the
+	// action unit:delete-forced and e names another action,
+	// workspace.ErrStateChanged when another state is current,
 	// workspace.ErrLocked while the workspace is locked,
 	// workspace.ErrPendingState while it has a pending state version, and
 	// workspace.ErrNotFound if no live workspace has ref. The store appends
-	// the audit entry e in the delete transaction (ADR 60, fail closed).
-	Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error
+	// the audit entry e in the delete transaction, so both happen or neither.
+	ForceDelete(ctx context.Context, ref workspace.Ref, checked workspace.CheckedState, e audit.Entry) error
 }
 
 // OverrideWriter is what the override switch route needs.

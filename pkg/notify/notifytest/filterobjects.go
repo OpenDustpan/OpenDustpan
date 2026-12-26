@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // filterUnitStore is the part of a SQL store that makes, renames and deletes
@@ -23,7 +24,8 @@ import (
 // notify.FilterObjects.
 type filterUnitStore interface {
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	workspace.Store
+	workspace.StateStore
 	CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error
 	RenameStack(ctx context.Context, oldRef stack.Ref, newName stack.Name, fence namespace.Fence, e audit.Entry) error
 	CreateCollection(ctx context.Context, c collection.Collection, fence namespace.Fence, e audit.Entry) error
@@ -127,7 +129,7 @@ func deleteFilterWorkspace(t *testing.T, h Harness, fence namespace.Fence) {
 	d := inventory.Deletion{PurgeAfter: filterAt().Add(time.Hour), Entry: filterEntry(fence.Namespace, filterWorkspace)}
 	ref := workspace.Ref{Namespace: fence.Namespace, Name: workspace.Name(filterWorkspace)}
 
-	if err := h.Units.DeleteWorkspace(t.Context(), ref, fence, d); err != nil {
+	if err := workspacetest.ForceDelete(t.Context(), h.Units, ref, fence, d); err != nil {
 		t.Fatalf("delete workspace: %v", err)
 	}
 }

@@ -329,9 +329,24 @@ func (stubWorkspaces) Get(_ context.Context, ref workspace.Ref) (workspace.Works
 	}
 }
 
-// Delete soft-deletes acme/web, answers ErrLocked for acme/locked,
+// StateSize answers that no workspace has a state.
+func (stubWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) { return 0, nil }
+
+// CheckState answers that no workspace manages resources.
+func (stubWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	checked, err := workspace.NewCheckedState("ws-stub", "", workspace.ResourcesNone)
+	if err != nil {
+		return workspace.CheckedState{}, fmt.Errorf("checked state: %w", err)
+	}
+
+	return checked, nil
+}
+
+// ForceDelete soft-deletes acme/web, answers ErrLocked for acme/locked,
 // ErrPendingState for acme/pending, and ErrNotFound for every other workspace.
-func (stubWorkspaces) Delete(_ context.Context, ref workspace.Ref, _ audit.Entry) error {
+func (stubWorkspaces) ForceDelete(
+	_ context.Context, ref workspace.Ref, _ workspace.CheckedState, _ audit.Entry,
+) error {
 	switch {
 	case ref.Namespace.String() != "acme":
 		return namespace.ErrNotFound
@@ -1881,7 +1896,15 @@ func (errorWorkspaces) Create(_ context.Context, _ workspace.Ref, _ workspace.Pl
 	return workspace.Workspace{}, errTestInternal
 }
 
-func (errorWorkspaces) Delete(_ context.Context, _ workspace.Ref, _ audit.Entry) error {
+func (errorWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return 0, errTestInternal
+}
+
+func (errorWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	return workspace.CheckedState{}, errTestInternal
+}
+
+func (errorWorkspaces) ForceDelete(context.Context, workspace.Ref, workspace.CheckedState, audit.Entry) error {
 	return errTestInternal
 }
 

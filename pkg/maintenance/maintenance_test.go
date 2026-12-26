@@ -455,7 +455,9 @@ func (f *fakeWorkspaces) SaveWorkspace(
 }
 
 // DeleteWorkspace implements workspace.Store.
-func (*fakeWorkspaces) DeleteWorkspace(context.Context, workspace.Ref, namespace.Fence, inventory.Deletion) error {
+func (*fakeWorkspaces) DeleteWorkspace(
+	context.Context, workspace.Ref, workspace.DeleteGuard, namespace.Fence, inventory.Deletion,
+) error {
 	return workspace.ErrNotFound
 }
 

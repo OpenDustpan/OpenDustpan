@@ -691,7 +691,15 @@ func (p pagingWorkspaces) UploadActor(ctx context.Context, id workspace.StateVer
 	return workspace.UploadActor{Workspace: sv.Workspace, Holder: sv.Holder, Job: sv.Origin.Job}, err
 }
 
-func (pagingWorkspaces) Delete(_ context.Context, _ workspace.Ref, _ audit.Entry) error {
+func (pagingWorkspaces) StateSize(context.Context, workspace.Ref) (int64, error) {
+	return 0, workspace.ErrNotFound
+}
+
+func (pagingWorkspaces) CheckState(context.Context, workspace.Ref) (workspace.CheckedState, error) {
+	return workspace.CheckedState{}, workspace.ErrNotFound
+}
+
+func (pagingWorkspaces) ForceDelete(context.Context, workspace.Ref, workspace.CheckedState, audit.Entry) error {
 	return workspace.ErrNotFound
 }
 

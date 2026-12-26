@@ -140,9 +140,29 @@ func (b *MemoryClaimBackend) SaveWorkspace(_ context.Context, w workspace.Worksp
 	return nil
 }
 
+// GetWorkspace implements DeleteStore.
+func (b *MemoryClaimBackend) GetWorkspace(_ context.Context, ref workspace.Ref) (workspace.Workspace, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for id := range b.workspaces {
+		if b.workspaces[id].Ref == ref {
+			return b.workspaces[id], nil
+		}
+	}
+
+	return workspace.Workspace{}, workspace.ErrNotFound
+}
+
+// CurrentStateVersion implements DeleteStore. The backend keeps no current
+// version, and its DeleteWorkspace does not compare one.
+func (*MemoryClaimBackend) CurrentStateVersion(context.Context, workspace.ID) (workspace.StateVersion, error) {
+	return workspace.StateVersion{}, workspace.ErrNoState
+}
+
 // DeleteWorkspace implements ClaimBackend: a deleted workspace is missing.
 func (b *MemoryClaimBackend) DeleteWorkspace(
-	_ context.Context, ref workspace.Ref, _ namespace.Fence, _ inventory.Deletion,
+	_ context.Context, ref workspace.Ref, _ workspace.DeleteGuard, _ namespace.Fence, _ inventory.Deletion,
 ) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

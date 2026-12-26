@@ -50,7 +50,7 @@ type claimSeeder interface {
 	// SaveWorkspace stores w, for the case that locks a workspace.
 	SaveWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	// DeleteWorkspace soft-deletes the workspace of ref.
-	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
+	deleteStore
 	// PutLock puts a manual lock, as the lock store does.
 	PutLock(ctx context.Context, l manuallock.Lock, fence namespace.Fence, e audit.Entry) error
 }
@@ -2049,7 +2049,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 
 	d := inventory.Deletion{Entry: claimEntry(w.acme), PurgeAfter: claimNow().Add(time.Hour)}
 
-	if err := w.backend.DeleteWorkspace(t.Context(), gone.Ref, w.acme, d); err != nil {
+	if err := ForceDelete(t.Context(), w.backend, gone.Ref, w.acme, d); err != nil {
 		t.Fatalf("delete the workspace: %v", err)
 	}
 

@@ -165,6 +165,15 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.writeClassError(ctx, w, class)
 }
 
+// The details of the refusals of a workspace delete. They are constants: the
+// detail names no workspace, because OpenTofu looks for words in it.
+const (
+	deleteOverrideDetail = "The workspace was not deleted. Its state still lists resources, or the server cannot " +
+		"read the state. If the state lists resources, run tofu destroy first. If not, ask an administrator " +
+		"with the action unit:delete-forced to delete the workspace."
+	stateChangedDetail = "The state changed during the delete. Run the command again."
+)
+
 // writeManualLock answers 409 for a request that a manual lock refuses, with
 // the code lock.locked and its arguments. detail is the text of the refusal.
 func (h *Handler) writeManualLock(
@@ -392,6 +401,11 @@ func classifyConflict(err error) (errorClass, bool) {
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
 			code: errcode.WorkspacePendingStateVersion, args: nil,
 		}, true
+	case errors.Is(err, workspace.ErrStateChanged):
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: stateChangedDetail,
+			code: errcode.WorkspaceStateChanged, args: nil,
+		}, true
 	case errors.Is(err, workspace.ErrConcurrentModification):
 		return errorClass{
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
@@ -459,6 +473,11 @@ func classifyAccess(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusUnauthorized, title: titleUnauthorized, detail: "unauthenticated",
 			code: errcode.Unauthenticated(err), args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrDeleteOverride):
+		return errorClass{
+			status: http.StatusForbidden, title: titleForbidden, detail: deleteOverrideDetail,
+			code: errcode.WorkspaceDeleteOverride, args: nil,
 		}, true
 	case errors.Is(err, workspace.ErrOverrideRefused):
 		// The detail names the switch and the action that allow the override.
