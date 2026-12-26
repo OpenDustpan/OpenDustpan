@@ -159,11 +159,19 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 	return false
 }
 
-// WriteDamagedRefusal writes the answer of the wrapper for a damaged job of
-// unit whose state column holds state. It skips the sign-in, the checks of the
+// DamagedRow is what the resolver found for a damaged job: the object that authorizes a
+// request, the ID of the unit when it is deleted, and the state column.
+type DamagedRow struct {
+	Object  identity.Object
+	Deleted string
+	State   job.State
+}
+
+// WriteDamagedRefusal writes the answer of the wrapper for a damaged job
+// of row. It skips the sign-in, the checks of the
 // route and the resolver, so a test of it proves what the answer checks alone.
 func WriteDamagedRefusal(
-	ctx context.Context, h *Handler, w http.ResponseWriter, unit identity.Object, deleted string, state job.State,
+	ctx context.Context, h *Handler, w http.ResponseWriter, row DamagedRow,
 ) {
 	var (
 		stub job.Job
@@ -172,8 +180,15 @@ func WriteDamagedRefusal(
 	)
 
 	h.writeError(ctx, w, h.damagedRefusal(ctx, p, &target{
-		sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true, damagedState: state,
-		deletedUnit: deleted,
+		sessionOwner: nil,
+		signIn:       nil,
+		proof:        nil,
+		ns:           ns,
+		job:          stub,
+		obj:          row.Object,
+		damaged:      true,
+		damagedState: row.State,
+		deletedUnit:  row.Deleted,
 	}))
 }
 

@@ -93,7 +93,12 @@ func refuseDamagedAlone(t *testing.T, authz identity.Authorizer, state job.State
 	h, _ := damagedReadRig(t, "acme", testUnit, unitsOf(testUnit), authz)
 
 	rec := httptest.NewRecorder()
-	jobsapi.WriteDamagedRefusal(t.Context(), h.Handler, rec, unitOf(t, "acme", testUnit), "", state)
+	jobsapi.WriteDamagedRefusal(
+		t.Context(),
+		h.Handler,
+		rec,
+		jobsapi.DamagedRow{Object: unitOf(t, "acme", testUnit), Deleted: "", State: state},
+	)
 
 	return rec
 }
@@ -120,7 +125,14 @@ func TestDamagedRefusalOfADeletedUnit(t *testing.T) {
 			h, _ := damagedReadRig(t, "acme", testUnit, unitsOf("unt-live"), newAuthorizer(tc.holds))
 			rec := httptest.NewRecorder()
 			jobsapi.WriteDamagedRefusal(
-				t.Context(), h.Handler, rec, identity.NamespaceObject("acme"), testUnit, job.StateRunning,
+				t.Context(),
+				h.Handler,
+				rec,
+				jobsapi.DamagedRow{
+					Object:  identity.NamespaceObject("acme"),
+					Deleted: testUnit,
+					State:   job.StateRunning,
+				},
 			)
 
 			body := rec.Body.String()
