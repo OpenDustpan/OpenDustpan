@@ -123,15 +123,26 @@ type decisionResponse struct {
 	Record string    `json:"record"`
 	Result string    `json:"result"`
 	At     time.Time `json:"at"`
+	// NextEvaluationAt is the first time at which the server asks the gates
+	// again. Only the result error has it.
+	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
 }
 
-// decisionOf returns the answer for d, or nil for a phase with no decision.
+// decisionOf returns the answer for d, or nil for a phase with no valid decision.
 func decisionOf(d *job.PlanDecision) *decisionResponse {
-	if d == nil {
+	// Defense in depth: the store validates a decision before it keeps it. This
+	// check stays so that a restored row cannot put text into the answer. Such a
+	// decision decides nothing. The check does not rely on the store.
+	if d.Validate() != nil {
 		return nil
 	}
 
-	return &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At}
+	out := &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil}
+	if next, again := d.NextEvaluation(); again {
+		out.NextEvaluationAt = &next
+	}
+
+	return out
 }
 
 type stepRecordResponse struct {

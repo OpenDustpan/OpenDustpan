@@ -129,8 +129,8 @@ a person, name each value:
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs
 `namespace:manage-gates` on the namespace. It takes no body. It adds the gate of
 the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
-no change. The server does not evaluate gates at `change.planned` for a job yet,
-so the gate of the pack `change-plan` writes no decision record in this version.
+no change. The server evaluates gates at `change.planned` for the stored plan of a
+runner job, before the apply. The decision record shows if the gate matched.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \
