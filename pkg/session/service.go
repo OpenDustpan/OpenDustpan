@@ -40,6 +40,20 @@ const TouchEvery = time.Minute
 // session of a disabled principal.
 var ErrUnauthenticated = errors.New("session is not valid")
 
+// EndedByTimeError reports a session that ended only because of its idle limit
+// or its maximum length. It wraps ErrUnauthenticated. Subject is the subject of
+// the owner, so that a caller that refuses some owners can refuse them here too.
+type EndedByTimeError struct {
+	Subject string
+	Status  Status
+}
+
+// Error names the limit that ended the session, and never the owner.
+func (e EndedByTimeError) Error() string { return ErrUnauthenticated.Error() + ": " + string(e.Status) }
+
+// Unwrap returns ErrUnauthenticated.
+func (EndedByTimeError) Unwrap() error { return ErrUnauthenticated }
+
 // InactivityRule answers whether the user account of the owner o of a
 // session is past the inactivity period of p at now, by the rule that also
 // refuses an access token of that account: the account disable is on, the
@@ -200,7 +214,8 @@ func (s *Sessions) Start(ctx context.Context, e audit.Entry, in Start) (Session,
 // who is not disabled and whose account is not past the inactivity period.
 // The policies come from the same read as the session. It records the use
 // at most once in TouchEvery. It returns ErrUnauthenticated otherwise, and
-// then records no use.
+// then records no use. The error is an EndedByTimeError when time is the only
+// cause: a session that ended for another cause too does not get it.
 func (s *Sessions) Authenticate(ctx context.Context, secret Secret) (Match, error) {
 	m, err := s.store.GetSessionByDigest(ctx, DigestOf(secret))
 	if errors.Is(err, ErrNotFound) {
@@ -217,25 +232,8 @@ func (s *Sessions) Authenticate(ctx context.Context, secret Secret) (Match, erro
 		return Match{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
 
-	if status := m.Session.StatusAt(now, limits); status != StatusActive {
-		return Match{}, fmt.Errorf("%w: %s", ErrUnauthenticated, status)
-	}
-
-	if m.Owner.Kind != principal.KindPerson || !m.Owner.DisabledAt.IsZero() {
-		return Match{}, fmt.Errorf("%w: the principal cannot sign in", ErrUnauthenticated)
-	}
-
-	// A password write, a reset or another change of the credentials adds 1
-	// to the session generation of the person, so each session of the person
-	// that carries an older generation ends here. A generation of 0 is a
-	// session from before the generation existed: no principal has it, so it
-	// fails closed too.
-	if m.Session.Generation == 0 || m.Session.Generation != m.Generation {
-		return Match{}, fmt.Errorf("%w: %w", ErrUnauthenticated, ErrGenerationChanged)
-	}
-
-	if s.inactivity != nil && s.inactivity.AccountInactive(m.Owner, m.Accounts, now) {
-		return Match{}, fmt.Errorf("%w: the user account is inactive", ErrUnauthenticated)
+	if err := s.refusal(&m, now, limits); err != nil {
+		return Match{}, err
 	}
 
 	if err := s.touch(ctx, m.Session, now, limits); err != nil {
@@ -317,6 +315,40 @@ func (s *Sessions) PruneRequests(ctx context.Context) (int64, error) {
 	}
 
 	return n, nil
+}
+
+// refusal returns the reason why the session of m cannot authenticate at now
+// under limits, or nil.
+func (s *Sessions) refusal(m *Match, now time.Time, limits Limits) error {
+	status := m.Session.StatusAt(now, limits)
+	if status == StatusEnded {
+		return fmt.Errorf("%w: %s", ErrUnauthenticated, status)
+	}
+
+	if m.Owner.Kind != principal.KindPerson || !m.Owner.DisabledAt.IsZero() {
+		return fmt.Errorf("%w: the principal cannot sign in", ErrUnauthenticated)
+	}
+
+	// A password write, a reset or another change of the credentials adds 1
+	// to the session generation of the person, so each session of the person
+	// that carries an older generation ends here. A generation of 0 is a
+	// session from before the generation existed: no principal has it, so it
+	// fails closed too.
+	if m.Session.Generation == 0 || m.Session.Generation != m.Generation {
+		return fmt.Errorf("%w: %w", ErrUnauthenticated, ErrGenerationChanged)
+	}
+
+	if s.inactivity != nil && s.inactivity.AccountInactive(m.Owner, m.Accounts, now) {
+		return fmt.Errorf("%w: the user account is inactive", ErrUnauthenticated)
+	}
+
+	// The time limits come last, so that a session with another cause to end
+	// never says that only time ended it.
+	if status != StatusActive {
+		return EndedByTimeError{Subject: m.Owner.Subject, Status: status}
+	}
+
+	return nil
 }
 
 // entry completes the entry of the caller for one change of the record

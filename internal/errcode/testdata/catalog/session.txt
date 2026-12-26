@@ -1,1 +1,2 @@
+session.ended-by-time
 session.reason-required
