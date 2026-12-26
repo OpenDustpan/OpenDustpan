@@ -5,7 +5,9 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -519,7 +521,7 @@ func tofuProducerRoute(e *e2e.Entry, producerID string) (string, error) {
 
 // crossToolProgram is a Pulumi program that reads the outputs of the producer
 // workspace with the remote state reference of the terraform package. The
-// token is a test token of this run, and the step that runs it is redacted.
+// token is a test token of this run, and the step that runs it masks the token.
 func crossToolProgram(host, token string) string {
 	return "name: " + e2e.Project + "\nruntime: yaml\n" +
 		"variables:\n" +
@@ -555,12 +557,14 @@ func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, plugin
 		installPlugin(t, env, plugins.yaml, "language", "yaml", e2e.YAMLPluginVersion)
 	}
 
+	installYAMLRuntime(ctx, t, env, pulumiCLI)
+
 	env.WritePulumiProject(t, crossToolProgram(env.Host(), env.TokenA()))
 	env.Step(ctx, t, step("share init cross-tool reader", nil, "stack", "init", reader, "--no-select"))
 	up := step("share up cross-tool reader",
 		checkTofuReadPath(env, "share up cross-tool reader", producerID),
 		"up", "--yes", "--non-interactive", "--stack", reader)
-	env.Step(ctx, t, redacted(withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true")))
+	env.StepMasked(ctx, t, withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true"), env.TokenA())
 	env.Step(ctx, t, step("share output cross-tool reader", contains(shareVPC),
 		"stack", "output", "--json", "--stack", reader))
 }
@@ -575,6 +579,28 @@ func installPlugin(t *testing.T, env *e2e.Env, archive string, plugin ...string)
 	result, err := env.Run(t.Context(), nil, append(args, "--exact", "--file", archive)...)
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("install Pulumi plugin %v from verified archive: exit %d, error %v", plugin, result.ExitCode, err)
+	}
+}
+
+// installYAMLRuntime installs the YAML language plugin when the archive of the
+// CLI does not have it. Newer CLIs download it at the first use, and the step
+// across tools turns that download off.
+func installYAMLRuntime(ctx context.Context, t *testing.T, env *e2e.Env, cli e2e.Install) {
+	t.Helper()
+
+	_, err := os.Stat(filepath.Join(cli.Dir, "pulumi-language-yaml"))
+	if err == nil {
+		return
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("look for the YAML language plugin of pulumi %s: %v", cli.Version, err)
+	}
+
+	result, err := env.Run(ctx, nil, "plugin", "install", "language", "yaml")
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("install the YAML language plugin for pulumi %s: exit %d, error %v\n%s",
+			cli.Version, result.ExitCode, err, result.Stderr)
 	}
 }
 

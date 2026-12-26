@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
@@ -83,7 +84,7 @@ func TestOperationLeaseReachesRestore(t *testing.T) {
 	c := servertest.Start(t, 1, dustpan.WithBackupTarget(target, "test"), dustpan.WithOperationLease(lease))
 
 	id := startBackup(t, c, 0)
-	if got := waitBackup(t, c, 0, id, 30*time.Second); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, 0, id, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s), want succeeded", got.State, got.Error)
 	}
 

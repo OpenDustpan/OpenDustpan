@@ -110,14 +110,17 @@ The launcher cannot create, remove or signal anything that the step user owns,
 because it has no capability for it. It starts a short-lived child of itself,
 `dustpan-step-child`, for each such action. The child runs as the step user with
 an empty environment, does one action and ends. It ends after five seconds at
-most, and the launcher waits six seconds.
+most, and the launcher waits as long.
 
 | Action | What the child does |
 | --- | --- |
 | Make a directory | Makes the checkout, the home, the temporary directory and the directory of each step with mode 0700. It refuses a directory that exists. |
 | Remove | Removes the directory of a step with what it holds. |
 | Read | Checks the working directory `dir` of a step in the checkout. |
-| Write | Writes one credential file, at most 64 KiB, with mode 0600. It never replaces a file and never follows a link. |
+| Write | Writes one credential file or CLI configuration file, at most 64 KiB, with mode 0600. It never replaces a file and never follows a link. |
+| Check | Checks the type, the owner and the mode of a directory or a file that an earlier child made. |
+| Open and create | Opens or makes the plan file in the checkout and gives it to the launcher. It refuses a link out of the checkout and a checkout that is a link. |
+| Link | Links the OpenTofu credentials helper and the Pulumi plugin directory. |
 | Bind | Binds the helper socket with mode 0600 and gives it to the launcher. |
 | Signal | Sends `SIGINT` or `SIGKILL` to the process group of a step. |
 
@@ -170,8 +173,9 @@ that claim. The claim ends when the lease expires, and the next poll takes the
 operation over.
 
 The server counts each release with the reason `step-user-refused` or
-`launcher-exit` for a phase. The third one fails the phase with the reason
-`the runner refused this phase 3 times.` Read the job to see the reason and the
+`launcher-exit` for a phase. The third one fails the phase. The reason of the job
+starts with `the runner refused this phase 3 times.` and names the last refusal.
+Read the job to see the reason and the
 `runAs` of each step:
 
 ```sh
