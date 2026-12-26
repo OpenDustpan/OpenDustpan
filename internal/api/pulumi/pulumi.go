@@ -349,8 +349,36 @@ type deltaCheckpointConfig struct {
 	CheckpointCutoffSizeBytes int `json:"checkpointCutoffSizeBytes"`
 }
 
+// schemaVersionCapability advertises the newest format version of a deployment
+// that the server keeps. The CLI reads it as deployment-schema-version. For a
+// server without it, the CLI writes version 3 and leaves out the features that
+// a CLI must know to read the state.
+const schemaVersionCapability = "deployment-schema-version"
+
+// schemaVersionConfig is the configuration of the format version capability as
+// the CLI reads it.
+type schemaVersionConfig struct {
+	Version int `json:"version"`
+}
+
+const (
+	// schemaVersionCapabilityVersion is the version of the capability itself.
+	schemaVersionCapabilityVersion = 1
+	// newestSchemaVersion is the newest format version of a deployment. The
+	// journal replay writes it too.
+	newestSchemaVersion = 4
+)
+
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	caps := []apiCapabilityConfig{{Capability: batchEncryptionCapability, Version: 0, Configuration: nil}}
+
+	if cfg, err := json.Marshal(schemaVersionConfig{Version: newestSchemaVersion}); err == nil {
+		caps = append(caps, apiCapabilityConfig{
+			Capability:    schemaVersionCapability,
+			Version:       schemaVersionCapabilityVersion,
+			Configuration: cfg,
+		})
+	}
 
 	if h.deltaCutoff > 0 {
 		cfg, err := json.Marshal(deltaCheckpointConfig{CheckpointCutoffSizeBytes: h.deltaCutoff})

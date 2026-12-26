@@ -387,8 +387,10 @@ type historyResponse struct {
 }
 
 // exportedDeployment is the stack's state as the CLI expects it: the schema
-// version and the opaque deployment.
+// version, the features that a CLI must know to read it, and the opaque
+// deployment.
 type exportedDeployment struct {
+	Features   []string        `json:"features,omitempty"`
 	Deployment json.RawMessage `json:"deployment,omitempty"`
 	Version    int             `json:"version,omitempty"`
 }
@@ -875,6 +877,7 @@ func (h *Handler) exportStack(w http.ResponseWriter, r *http.Request, _ identity
 	if err != nil {
 		if errors.Is(err, stack.ErrNoState) {
 			h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+				Features:   nil,
 				Deployment: json.RawMessage(nullDeployment),
 				Version:    emptyDeploymentVersion,
 			})
@@ -888,6 +891,7 @@ func (h *Handler) exportStack(w http.ResponseWriter, r *http.Request, _ identity
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+		Features:   cp.Features,
 		Deployment: rebindSecretsProvider(cp.Deployment, ref),
 		Version:    cp.SchemaVersion,
 	})
@@ -922,6 +926,7 @@ func (h *Handler) exportStackVersion(
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, exportedDeployment{
+		Features:   cp.Features,
 		Deployment: rebindSecretsProvider(cp.Deployment, ref),
 		Version:    cp.SchemaVersion,
 	})

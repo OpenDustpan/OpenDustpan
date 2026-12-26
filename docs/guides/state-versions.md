@@ -97,6 +97,38 @@ prints:
 
 A stack without state answers 200 with the version 3 and `"deployment": null`.
 
+### Use several Pulumi CLI versions on one stack
+
+When a program uses refresh before update, view resources, resource hooks,
+`replaceWith`, snippets, an extension of a parameterized provider or a string
+that is not valid UTF-8, or when a resource is tainted, the state gets the
+version 4 with a list of these `features`, and each CLI on the stack must then
+be new enough to know them: v3.254.0 or later knows all of them.
+
+```json
+{
+  "version": 4,
+  "features": ["replaceWith"],
+  "deployment": {}
+}
+```
+
+A CLI that does not know a feature in the list stops and names it. It does not
+change the state. `pulumi up` prints this error:
+
+```text
+the stack 'dev' uses features that are not supported by this version of the Pulumi CLI: replaceWith.
+```
+
+Another command, for example `pulumi destroy`, can print this text:
+
+```text
+this stack's deployment needs support for the following features: replaceWith
+```
+
+Install a newer Pulumi CLI and run the command again. A stack that uses none of
+these features stays at version 3.
+
 ## The final version
 
 The final version is the version that ends a run:

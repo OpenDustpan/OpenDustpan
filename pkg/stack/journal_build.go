@@ -218,7 +218,8 @@ func (s *Updates) builtCheckpoint(ref Ref, u Update, document []byte) (Checkpoin
 		Invalid:       false,
 	}
 
-	if err := s.validate(in); err != nil {
+	in, err := s.validate(in)
+	if err != nil {
 		return Checkpoint{}, fmt.Errorf("built checkpoint of update %s: %w", u.ID, err)
 	}
 

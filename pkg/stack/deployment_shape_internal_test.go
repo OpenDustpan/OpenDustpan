@@ -7,6 +7,7 @@ package stack
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -136,7 +137,7 @@ func FuzzDeploymentShape(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, deployment []byte, seq int64) {
-		if checkDeploymentShape(deployment, seq) != nil {
+		if _, err := checkDeploymentShape(deployment, seq); err != nil {
 			return
 		}
 
@@ -162,7 +163,7 @@ func benchShape(b *testing.B, size int, seq int64) {
 	b.ResetTimer()
 
 	for b.Loop() {
-		if err := checkDeploymentShape(body, seq); err != nil {
+		if _, err := checkDeploymentShape(body, seq); err != nil {
 			b.Fatalf("check the shape: %v", err)
 		}
 	}
@@ -203,7 +204,7 @@ func TestDeploymentShapeRefusesTextThatIsNotUTF8(t *testing.T) {
 		{name: "a lone surrogate escape in the envelope", body: `{"deployment":{"x":"\udfff"}}`, seq: 1, ok: false},
 		{name: "a surrogate pair", body: `{"x":"\ud83d\ude00"}`, seq: 0, ok: true},
 	} {
-		err := checkDeploymentShape([]byte(tc.body), tc.seq)
+		_, err := checkDeploymentShape([]byte(tc.body), tc.seq)
 		if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrInvalidUpdate)) {
 			t.Errorf("%s: checkDeploymentShape = %v, want ok %t or ErrInvalidUpdate", tc.name, err, tc.ok)
 		}
@@ -229,9 +230,48 @@ func TestDeploymentShapeRefusesASequencedSaveWithNoDeployment(t *testing.T) {
 		{name: "the member name in another case", body: `{"Deployment":{}}`, seq: 1, ok: true},
 		{name: "an unsequenced save with no envelope", body: `{}`, seq: 0, ok: true},
 	} {
-		err := checkDeploymentShape([]byte(tc.body), tc.seq)
+		_, err := checkDeploymentShape([]byte(tc.body), tc.seq)
 		if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrInvalidUpdate)) {
 			t.Errorf("%s: checkDeploymentShape = %v, want ok %t or ErrInvalidUpdate", tc.name, err, tc.ok)
+		}
+	}
+}
+
+// TestDeploymentShapeReturnsTheFeaturesOfAnEnvelope checks that a sequenced save
+// gives the features of its envelope, and that a list that the CLI cannot read,
+// or that is over a limit, is refused.
+func TestDeploymentShapeReturnsTheFeaturesOfAnEnvelope(t *testing.T) {
+	t.Parallel()
+
+	list := func(n int) string { return `"a"` + strings.Repeat(`,"a"`, n-1) }
+
+	for _, tc := range []struct {
+		name     string
+		features string
+		seq      int64
+		want     []string
+		ok       bool
+	}{
+		{name: "two features", features: `["taint","views"]`, seq: 1, want: []string{"taint", "views"}, ok: true},
+		{name: "a feature that no CLI knows", features: `["x-new"]`, seq: 1, want: []string{"x-new"}, ok: true},
+		{name: "no features", features: `null`, seq: 1, want: nil, ok: true},
+		{name: "a second list", features: `["a"],"Features":["b"]`, seq: 1, want: []string{"b"}, ok: true},
+		{name: "an unsequenced save", features: `["taint"]`, seq: 0, want: nil, ok: true},
+		{name: "a string", features: `"taint"`, seq: 1, want: nil, ok: false},
+		{name: "a number in the list", features: `["taint",1]`, seq: 1, want: nil, ok: false},
+		{name: "a NUL character", features: `["a\u0000"]`, seq: 1, want: nil, ok: false},
+		{name: "a long name", features: `["` + strings.Repeat("a", maxFeatureBytes+1) + `"]`, seq: 1, want: nil, ok: false},
+		{name: "too many", features: "[" + list(maxFeatures+1) + "]", seq: 1, want: nil, ok: false},
+	} {
+		body := `{"version":4,"features":` + tc.features + `,"deployment":{}}`
+
+		got, err := checkDeploymentShape([]byte(body), tc.seq)
+		if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrInvalidUpdate)) {
+			t.Errorf("%s: err = %v, want ok %t or ErrInvalidUpdate", tc.name, err, tc.ok)
+		}
+
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: features = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
