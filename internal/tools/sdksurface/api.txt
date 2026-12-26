@@ -7028,7 +7028,7 @@ type pkg/launcher.Disposition string
 type pkg/launcher.Emit func(masked []byte) error
 type pkg/launcher.EnvInput struct{Path string; Home string; Tmp string; Dustpan map[string]string; Step map[string]string; Tool map[string]string}
 type pkg/launcher.ExitCode int
-type pkg/launcher.ForwardFlags struct{Listen string; Socket string}
+type pkg/launcher.ForwardFlags struct{Listen string; Socket string; VsockPort string}
 type pkg/launcher.Masker interface{Add(value []byte) error; Close() error; Mask(p []byte) error}
 type pkg/launcher.MemoryVolume interface{Prepare(dir string) (string, error)}
 type pkg/launcher.Mode string
