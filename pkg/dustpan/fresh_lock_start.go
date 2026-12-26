@@ -23,9 +23,9 @@ func (s *Server) warnFreshAuthLockedOff(ctx context.Context) error {
 		return fmt.Errorf("read the fresh authentication setting at the start: %w", err)
 	}
 
-	// A value that does not parse counts as off.
+	// A value that does not parse still needs the fresh step, so it gets no line.
 	on, err := strconv.ParseBool(item.Value)
-	if item.Locked && (err != nil || !on) {
+	if item.Locked && err == nil && !on {
 		s.logger.WarnContext(ctx, "fresh authentication: locked off; sensitive changes need no fresh sign-in. "+
 			"After a recovery, remove this lock and start the server again", slog.String("locked_by", item.LockedBy))
 	}
