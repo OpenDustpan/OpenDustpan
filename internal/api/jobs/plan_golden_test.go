@@ -13,14 +13,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
-// TestPlanSummaryAnswers compares the whole answer for a real plan of each tool
-// with a golden file. The console uses these files as its test data.
+// TestPlanSummaryAnswers compares the whole answer with a golden file, for a
+// real plan of each tool and for a plan with sensitive values that are unknown
+// in a part and in full. The console uses these files as its test data.
 func TestPlanSummaryAnswers(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, object, plan string }{
 		{"opentofu", "opentofu:acme/net", "../../tofuplan/testdata/summary/plan.json"},
 		{"pulumi", "pulumi:acme/net/prod", "../../pulumiplan/testdata/preview.json"},
+		{"opentofu-hidden-part", "opentofu:acme/net", "testdata/hidden-part-plan.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

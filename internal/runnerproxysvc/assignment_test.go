@@ -122,7 +122,7 @@ func wantRefused(t *testing.T, a *protocol.ProxyAssignment) {
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
 		TLS:        tlspolicy.Policy{},
-		Assignment: *a, Upstream: nil, Log: newLogBuf(), Resolver: nil,
+		Assignment: *a, Upstream: nil, Records: newSender(), Log: newLogBuf(), Resolver: nil,
 	})
 	if err == nil {
 		closeQuiet(srv)
@@ -148,8 +148,14 @@ func TestUpstreamCredentialNeedsUpstream(t *testing.T) {
 
 	cred := &protocol.UpstreamCredentialResponse{Username: "pool", Password: probeText}
 	cfg := &runnerproxysvc.Config{
-		TLS:        tlspolicy.Policy{},
-		Assignment: assignment(inspectRule(testHost, 443)), Upstream: cred, Log: newLogBuf(), Resolver: nil,
+		TLS: tlspolicy.Policy{},
+		Assignment: assignment(
+			inspectRule(testHost, 443),
+		),
+		Upstream: cred,
+		Records:  newSender(),
+		Log:      newLogBuf(),
+		Resolver: nil,
 	}
 
 	_, err := runnerproxysvc.New(cfg)
@@ -194,7 +200,14 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 		res := answering([]string{"127.0.0.1"}, testHost)
 		r := startLoopbackWith(
 			t,
-			&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: cred, Log: nil, Resolver: res},
+			&runnerproxysvc.Config{
+				TLS:        tlspolicy.Policy{},
+				Assignment: a,
+				Upstream:   cred,
+				Records:    newSender(),
+				Log:        nil,
+				Resolver:   res,
+			},
 		)
 
 		c, _, status := r.connect(t, testHost+":443")
@@ -217,7 +230,14 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 		res := answering([]string{"127.0.0.1", "10.0.0.1"}, testHost)
 		r := startLoopbackWith(
 			t,
-			&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: cred, Log: nil, Resolver: res},
+			&runnerproxysvc.Config{
+				TLS:        tlspolicy.Policy{},
+				Assignment: a,
+				Upstream:   cred,
+				Records:    newSender(),
+				Log:        nil,
+				Resolver:   res,
+			},
 		)
 
 		_, _, status := r.connect(t, testHost+":443")
@@ -234,4 +254,18 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 			t.Errorf("upstream connections went from %d to %d, want no change", before, got)
 		}
 	})
+}
+
+// TestNewNeedsARecordSender checks that no job proxy starts with no way to send
+// its records.
+func TestNewNeedsARecordSender(t *testing.T) {
+	t.Parallel()
+
+	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
+		TLS: tlspolicy.Policy{}, Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Records: nil,
+		Log: newLogBuf(), Resolver: nil,
+	})
+	if srv != nil || !errors.Is(err, runnerproxysvc.ErrNoRecords) {
+		t.Errorf("New = %v, %v; want %v", srv, err, runnerproxysvc.ErrNoRecords)
+	}
 }

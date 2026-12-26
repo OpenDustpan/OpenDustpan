@@ -206,6 +206,14 @@ func (e *Env) PassApplyOfJob(ctx context.Context, tb testing.TB, id string) {
 	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationRefresh, from: job.PhasePlan, to: job.PhaseApply})
 }
 
+// PassDestroyOfJob is PassApplyOfJob for a destroy job. The server starts no destroy
+// job for a runner yet, because no launcher reads the plan of an apply phase.
+func (e *Env) PassDestroyOfJob(ctx context.Context, tb testing.TB, id string) {
+	tb.Helper()
+
+	e.moveJobPhase(ctx, tb, id, phaseMove{operation: job.OperationDestroy, from: job.PhasePlan, to: job.PhaseApply})
+}
+
 // ReturnToPlanOfJob undoes PassApplyOfJob. The claim of the job names the plan of
 // its plan phase, and the server refuses the end of an apply phase whose claim
 // names another plan. A job that PassApplyOfJob changed has no plan phase, so a

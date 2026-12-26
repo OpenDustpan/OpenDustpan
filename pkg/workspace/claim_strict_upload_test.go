@@ -359,7 +359,7 @@ func TestWriteDuringStrictClaim(t *testing.T) {
 			return beginAndUpload(workspace.WithJob(ctx, "job-z"), f, content)
 		},
 		"streamed write": func(ctx context.Context, f fixture, _ workspace.StateVersionID) error {
-			return streamState(ctx, f, content)
+			return streamNextState(ctx, f, content)
 		},
 		"restore": func(ctx context.Context, f fixture, base workspace.StateVersionID) error {
 			_, err := f.svc.Restore(ctx, f.ws.ID, base, "alice", restoreTemplate(f.ws))
@@ -436,7 +436,7 @@ func TestStrictJobWriteAfterAnotherVersion(t *testing.T) {
 		t.Fatalf("lock: %v", err)
 	}
 
-	err := streamState(workspace.WithJob(t.Context(), "job-a"), f, strictUpload())
+	err := streamNextState(workspace.WithJob(t.Context(), "job-a"), f, strictUpload())
 	if !errors.Is(err, workspace.ErrBaseSuperseded) {
 		t.Fatalf("write = %v, want ErrBaseSuperseded", err)
 	}
@@ -511,7 +511,7 @@ func TestStrictJobWritesItsOwnState(t *testing.T) {
 	f, base := strictFixture(t, strictBase())
 	ctx := workspace.WithJob(t.Context(), "job-a")
 
-	if err := streamState(ctx, f, strictUpload()); err != nil {
+	if err := streamNextState(ctx, f, strictUpload()); err != nil {
 		t.Fatalf("write of the job of the claim: %v", err)
 	}
 
@@ -520,7 +520,7 @@ func TestStrictJobWritesItsOwnState(t *testing.T) {
 		t.Fatalf("current = %s, want the state of job-a", first.ID)
 	}
 
-	if err := streamState(ctx, f, strings.Replace(strictUpload(), "a1", "a2", 1)); err != nil {
+	if err := streamNextState(ctx, f, strings.Replace(strictUpload(), "a1", "a2", 1)); err != nil {
 		t.Fatalf("second write of the job of the claim: %v", err)
 	}
 }
@@ -543,8 +543,8 @@ func beginAndUpload(ctx context.Context, f fixture, content string) error {
 	return err
 }
 
-// streamState streams content with the next serial under the lock of alice.
-func streamState(ctx context.Context, f fixture, content string) error {
+// streamNextState streams content with the next serial under the lock of alice.
+func streamNextState(ctx context.Context, f fixture, content string) error {
 	w, err := f.svc.GetByID(ctx, f.ws.ID)
 	if err != nil {
 		return err

@@ -568,7 +568,7 @@ func tofuResourceBase(obj map[string]any) string {
 		base.WriteString(".")
 	}
 
-	if tofuField(obj, modeFieldName) == dataModeName {
+	if tofuField(obj, "mode") == modeData {
 		base.WriteString("data.")
 	}
 
