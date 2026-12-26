@@ -290,8 +290,11 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j 
 		p.consumer.Unit = j.Spec.Unit
 		// Defense in depth: the claim can change after authentication.
 		// Check it again before reading the service or its grants.
-		if jobclaim.Recheck(ctx, req.Caller, j) != nil {
+		if err := jobclaim.Recheck(ctx, req.Caller, j); err != nil {
 			p.followErr = errTriggerStart
+			if class := c.claimCause(ctx, req.Caller, err); class != "" {
+				p.followErr = class
+			}
 			return p
 		}
 		err := c.jobs.CheckFollowsAuthority(ctx, j, req)

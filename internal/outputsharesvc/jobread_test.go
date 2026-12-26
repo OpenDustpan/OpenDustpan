@@ -1,6 +1,7 @@
 package outputsharesvc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -105,6 +106,7 @@ type jobReadFixture struct {
 	jobs    *liveJob
 	units   currentUnits
 	clock   *moveClock
+	logs    *bytes.Buffer
 }
 
 // moveClock is a clock that a test moves forward.
@@ -168,13 +170,13 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 		t.Fatal(err)
 	}
 	reads = reads.WithTriggers(triggers, nil)
-	rig := newCheckerRig(t)
+	rig, logs := newCheckerRig(t), new(bytes.Buffer)
 	rig.checker, err = outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		Authorizer: rig.authz,
 		States:     rig.states,
 		Namespaces: rig.ns,
 		Audit:      rig.audit,
-		Logger:     slog.New(slog.DiscardHandler),
+		Logger:     slog.New(slog.NewTextHandler(logs, nil)),
 		Now:        clock.Now,
 		JobReads:   reads,
 	})
@@ -182,7 +184,7 @@ func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *job
 		t.Fatal(err)
 	}
 	return &jobReadFixture{
-		reads: reads, checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock,
+		reads: reads, checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock, logs: logs,
 	}
 }
 

@@ -346,20 +346,21 @@ func (f *jobReadFixture) verifyClaim(_ context.Context, caller identity.Principa
 var errClaimDriver = errors.New("claim-driver-canary")
 
 type claimRefusalCase struct {
-	name string
-	err  error
+	name  string
+	err   error
+	class string
 }
 
 func TestFollowsClaimRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []claimRefusalCase{
-		{"missing", nil},
-		{"unbound", nil},
-		{"closed", nil},
-		{"closed during check", nil},
-		{"changed", jobclaim.ErrChanged},
-		{"unavailable", jobclaim.ErrUnavailable},
-		{"driver", errClaimDriver},
+		{"missing", nil, classStart},
+		{"unbound", nil, classStart},
+		{"closed", nil, classStart},
+		{"closed during check", nil, classStart},
+		{"changed", jobclaim.ErrChanged, classStart},
+		{"unavailable", jobclaim.ErrUnavailable, classStore},
+		{"driver", errClaimDriver, classStore},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -373,13 +374,13 @@ func (tc claimRefusalCase) run(t *testing.T) {
 	f := newFollowsRead(t)
 	ctx := jobclaim.WithRequest(t.Context())
 	if tc.name == "missing" {
-		f.wantClaimRefusal(ctx, t)
+		f.wantClaimRefusal(ctx, t, tc.class)
 		return
 	}
 	ctx, release := jobclaim.Capture(ctx, []identity.Action{identity.ActionUnitReadOutputs})
 	defer release()
 	if tc.name == "unbound" {
-		f.wantClaimRefusal(ctx, t)
+		f.wantClaimRefusal(ctx, t, tc.class)
 		return
 	}
 	jobclaim.Bind(ctx, func(checkCtx context.Context, caller identity.Principal, consumer *job.Job) error {
@@ -394,10 +395,10 @@ func (tc claimRefusalCase) run(t *testing.T) {
 	if tc.name == "closed" {
 		release()
 	}
-	f.wantClaimRefusal(ctx, t)
+	f.wantClaimRefusal(ctx, t, tc.class)
 }
 
-func (f *followsRead) wantClaimRefusal(ctx context.Context, t *testing.T) {
+func (f *followsRead) wantClaimRefusal(ctx context.Context, t *testing.T, class string) {
 	t.Helper()
 	source := new(recordingSource)
 	reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
@@ -413,20 +414,25 @@ func (f *followsRead) wantClaimRefusal(ctx context.Context, t *testing.T) {
 		f.rules.calls != 0 || f.states.calls != 0 || source.reads != 0 {
 		t.Fatal("claim refusal returned data or consulted a protected dependency")
 	}
-	f.wantClaimError(t, err)
+	f.wantClaimError(t, err, class)
 	if len(f.audit.entries) != 1 {
 		t.Fatalf("audit entries %d, want 1", len(f.audit.entries))
 	}
-	f.wantGrantAudit(t, classStart)
+	f.wantGrantAudit(t, class)
 	f.wantClaimAudit(t)
+	logs := f.logs.String()
+	if strings.Contains(logs, "check of the claim of a job could not complete") != (class == classStore) ||
+		strings.Contains(logs, errClaimDriver.Error()) {
+		t.Fatalf("the log must name an outage only, without driver text: %q", logs)
+	}
 }
 
-func (f *followsRead) wantClaimError(t *testing.T, err error) {
+func (f *followsRead) wantClaimError(t *testing.T, err error, class string) {
 	t.Helper()
 	denial, ok := errors.AsType[*outputshare.DeniedError](err)
 	if !ok || errors.Is(err, errClaimDriver) ||
 		denial.Consumer != f.jobs.current.Spec.Unit || denial.Producer != f.request.Producer.Unit ||
-		denial.Err == nil || denial.Err.Error() != identity.ErrDenied.Error()+": "+classStart ||
+		denial.Err == nil || denial.Err.Error() != identity.ErrDenied.Error()+": "+class ||
 		err.Error() != "check the job read of outputs: read of the outputs of opentofu:acme/prod "+
 			"by a job of pulumi:acme/project/test denied by the grant check" {
 		t.Fatal("unexpected claim refusal")

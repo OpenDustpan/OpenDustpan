@@ -155,7 +155,7 @@ func TestTriggerClaimAtOutputScope(t *testing.T) {
 	t.Parallel()
 	now := func() time.Time { return time.UnixMilli(1_790_000_000_000) }
 	for _, tc := range []claimCase{
-		{"bound", nil, nil, 3, startRefusal},
+		{"bound", nil, nil, 4, startRefusal},
 		{"unbound", nil, nil, 0, callerRefusal},
 		{"operation", func(j *job.Job) { j.Phases[0].Operation = "op-2" }, nil, 1, callerRefusal},
 		{"invalid phase", func(j *job.Job) { j.Current = -1 }, nil, 1, callerRefusal},
