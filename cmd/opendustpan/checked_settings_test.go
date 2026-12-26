@@ -296,7 +296,7 @@ func caBundle(t *testing.T) string {
 
 	template.SerialNumber = big.NewInt(1)
 	template.Subject.CommonName = "test"
-	template.NotAfter = time.Now().Add(time.Hour)
+	template.NotAfter = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 	template.IsCA = true
 	template.BasicConstraintsValid = true
 
