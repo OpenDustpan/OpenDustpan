@@ -160,6 +160,7 @@ The delivery worker requests one audit entry per recorded outcome that requires 
 | A newer final version at the commit | `superseded` | none, the row names the newer version | none |
 | `job.ErrLimit` | stays `pending` | `job.limit` in the row, no entry | after the wait |
 | A failed read or write of a store, a timeout, a failed read of the freezes, a failed write of the audit entry | stays `pending` | `unavailable` in the row, no entry | after the wait |
+| `context.Canceled` that matches no row above: the worker stops | no change | none | at the stored time, the end of the claim plus the wait |
 | An error that the table does not name | stays `pending` | `internal` in the row, no entry | after the wait |
 | 24 hours after the publication | `expired` | the code of the last try, or `not-tried` | none |
 | `namespace.ErrFenced` | no change | none | the installation that holds the namespace tries |
@@ -359,7 +360,7 @@ Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, (`namespace_i
   "expiresAt": "2026-12-23T08:00:00Z"}}
 ```
 
-With the reason `job.limit`, `limit` holds the full limit, for example `{"name": "namespace", "maxOpenJobs": 1000}`. An ended delivery has `endedAt` in place of `nextAttemptAt` and `expiresAt`. `started` adds `job.id`, and `superseded` adds `newerVersion`. A trigger with no delivery has no field `delivery`. A caller that cannot read the source gets `"deliveryHidden": true` and no other field, and the server reads no delivery. The list route does not return deliveries. For a row that `Damaged` reports, `delivery` holds only the stored `state`, which the `CHECK` of the table limits to the six outcomes, and `"damaged": true`. After the refusal it also holds the reason `trigger.delivery-corrupt`. The route never returns bytes that fail a check.
+With the reason `job.limit`, `limit` holds the full limit, for example `{"name": "namespace", "maxOpenJobs": 1000}`. An ended delivery has `endedAt` in place of `nextAttemptAt` and `expiresAt`. `started` adds `job.id`, and `superseded` adds `newerVersion`. A trigger with no delivery has no field `delivery`. A caller that cannot read the source gets `"deliveryHidden": true` and no other field, and the server reads no delivery. The list route does not return deliveries. For a row that `Damaged` reports, `delivery` holds only the stored `state`, which the `CHECK` of the table limits to the six outcomes, and `"damaged": true`. After the refusal it also holds the reason `trigger.delivery-corrupt`. A superseded one also holds `newerVersion` when that value passes its own check, because no audit entry names it. The route never returns bytes that fail a check.
 
 **`PUT .../triggers/{trigger_id}`** answers with `canceledDeliveries`, a number, 0 or 1.
 
