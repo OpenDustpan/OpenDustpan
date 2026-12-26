@@ -100,6 +100,10 @@ func runPathSetRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		"installation": "/api/dustpan/v1",
 	} {
 		pathSetLifecycle(ctx, t, env, level, scope+"/path-sets")
+		strictCreateOnly(ctx, t, env, strictObject{
+			level: level, item: scope + "/path-sets/once", doc: pathSetNetworkDoc, other: pathSetDocsDoc,
+			stored: `"modules/net/**"`,
+		})
 	}
 
 	pathSetRefusals(ctx, t, env, base)
@@ -119,7 +123,7 @@ func pathSetCall(ctx context.Context, t *testing.T, env *e2e.Env, s pathSetStep)
 	t.Helper()
 
 	status, body := env.FreshAdminHeaderedStatus(ctx, t, e2e.HeaderedSessionRequest{
-		Method: s.method, Path: s.path, Body: s.body, IfMatch: s.ifMatch, UserAgent: "",
+		Method: s.method, Path: s.path, Body: s.body, IfMatch: s.ifMatch, IfNoneMatch: "", UserAgent: "",
 	})
 	if status != s.want || !strings.Contains(body, s.text) {
 		t.Fatalf("%s %s with If-Match %s answers %d (%s), want %d with %s",
@@ -165,6 +169,39 @@ func pathSetLifecycle(ctx context.Context, t *testing.T, env *e2e.Env, level, li
 	} {
 		pathSetCall(ctx, t, env, s)
 	}
+}
+
+// strictObject is an object whose replace needs its version. The server makes it
+// from doc, and must not replace it with other. A read of it holds stored.
+type strictObject struct {
+	level, item, doc, other, stored string
+}
+
+// strictCreateOnly proves that a put with If-None-Match: * makes the object o one
+// time, and that a second one changes nothing.
+func strictCreateOnly(ctx context.Context, t *testing.T, env *e2e.Env, o strictObject) {
+	t.Helper()
+
+	for _, s := range []struct {
+		doc, ifMatch string
+		want         int
+		text         string
+	}{
+		{o.doc, `"1"`, http.StatusBadRequest, "request.if-none-match-invalid"},
+		{o.doc, "", http.StatusOK, `"version":1`},
+		{o.other, "", http.StatusPreconditionFailed, "gate.object-exists"},
+	} {
+		status, body := env.FreshAdminHeaderedStatus(ctx, t, e2e.HeaderedSessionRequest{
+			Method: http.MethodPut, Path: o.item, Body: s.doc, IfMatch: s.ifMatch, IfNoneMatch: "*", UserAgent: "",
+		})
+		if status != s.want || !strings.Contains(body, s.text) {
+			t.Fatalf("%s create-only put of %s with If-Match %s = %d (%s), want %d with %s",
+				o.level, o.item, s.ifMatch, status, body, s.want, s.text)
+		}
+	}
+
+	pathSetCall(ctx, t, env, pathSetStep{http.MethodGet, o.item, "", "", http.StatusOK, o.stored})
+	pathSetCall(ctx, t, env, pathSetStep{http.MethodDelete, o.item, "", `"1"`, http.StatusNoContent, ""})
 }
 
 // pathSetRefusals sends the writes that the server must refuse, and proves that
