@@ -64,18 +64,26 @@ Both delivery failures gave SQLSTATE `54000`, 2712 bytes against a B-tree limit 
 
 This assumes standard 8 KiB PostgreSQL B-tree v4 pages and UTF-8 SQLite. The budget gives up some malformed keys that fit with short headers or compression. The same decision works on both stores without a compression test. Smaller pages, engine limits on whole rows and storage failures are outside this guarantee. A Go constructor cannot constrain restored SQL rows. See PostgreSQL 16, “B-Tree Indexes” and “TOAST”, SQLite “Built-In Scalar SQL Functions” (length), and ADRs 250, 267 and 362.
 
-**One record per source with skips.** Under the existing lock order, partition one snapshot of matching rows. A concurrent save must not change the set between the insert and the count. Keep supersession independent of this filter. The table `follows_skips` has one row for each source unit, with the primary key (`namespace_id`, `source_unit_id`). It holds the version ID, the count of skipped followers, `publications` (how many publications with a skip no audit entry reports yet) and `reported_at_ms` (0 until then). The reason is the constant `trigger.delivery-key-too-wide` in the code.
+**One record per source with skips.** Under the existing lock order, partition one snapshot of matching rows. A concurrent save must not change the set between the insert and the count. Keep supersession independent of this filter. The table `follows_skips` has one row for each source unit, with the primary key (`namespace_id`, `source_unit_id`). It holds the version ID, the count of skipped followers, `publications` (how many publications with a skip no audit entry reports yet), `first_skip_ms` (the store time of the first of them) and `reported_at_ms` (0 until the report). The reason is the constant `trigger.delivery-key-too-wide` in the code.
 
-- A publication with a skip writes the row in its transaction. For another version than the stored one it replaces the version and the count, sets `reported_at_ms` to 0, and sets `publications` to 1 after a report or raises it by 1 before one. For the stored version it changes nothing. So a repeat of a publication, also after a lost commit reply, adds nothing.
+- A publication with a skip writes the row in its transaction. For another version than the stored one it replaces the version and the count, sets `reported_at_ms` to 0, and sets `publications` to 1 and `first_skip_ms` to the present after a report, or raises `publications` by 1 before one. For the stored version it changes nothing. So a repeat of a publication, also after a lost commit reply, adds nothing.
 - A repeat must reuse the committed decision before reading a changed follower set. A new version selects afresh. A failed insert or record write rolls back the whole publication. Propagate a sanitized failure and allow the normal state retry.
 
-**An operator reads the skip in the audit log.** The state write holds the namespace row in share mode and cannot append in order, so the delivery worker reports the skip. `DeliveryStore.ReportSkip` takes one row with `reported_at_ms` 0 of the fenced namespace, oldest version ID first, sets `reported_at_ms` and appends one audit entry in one transaction. `DueNamespaces` also returns a namespace with such a row. The worker calls it once for each namespace of a round, before `Claim`, so a report never takes the turn of a delivery.
+**An operator reads the skip in the audit log.** The state write holds the namespace row in share mode and cannot append in order, so the delivery worker reports the skip. `DeliveryStore.ReportSkip` takes the row of one source with `reported_at_ms` 0 in the fenced namespace, sets `reported_at_ms` and appends one audit entry in one transaction. `DueNamespaces` does not change: the worker reads the namespaces with an unreported record with their own statement once in each minute, so a record that waits for the limiter does not keep the worker busy. `DeliveryStore.UnreportedSkips` lists the source unit IDs of such rows of a namespace, the oldest `first_skip_ms` first and at most 50. The worker reads it once for each namespace of a round, before `Claim`. A report does not count as work for the round, and an error of a report does not stop `Claim` for that namespace.
 
-- The entry is `denied`, with the subject `system`, the action of an automatic start and the reason `trigger.delivery-key-too-wide`. The object is the source unit with its stable ID, and `Version` is the version. `ValueCount` is the count of skipped followers of that version. `Changes` holds `publications` with the number of publications since the last report.
-- It names no follower: no trigger ID, name, sample or driver error. The present permission to read the audit log of the namespace covers it. The page on triggers in the user documentation names the reason and says that the row of the trigger is damaged, so a person must save or delete that trigger.
+A person who writes state can repeat the skip with each new version. So the worker asks the shared denial limiter before it reports a source, with the namespace, the source unit ID and the reason as the key (ADR 382 decision 3). When the limiter gives no write, the worker leaves the record unreported, and `publications` keeps the count in the database. The next report carries it, also after a restart of the server. When the append fails, the worker calls `Limiter.Release`.
+
+- The entry is `denied`, with the subject `system`, the action of an automatic start and the reason `trigger.delivery-key-too-wide`. The object is the source unit with its stable ID, and `Version` is the last version with a skip. `Changes` holds `skipped-followers` with the count for that version, and `publications` with the number of publications since the last report.
+- It names no follower: no trigger ID, name, sample or driver error. The present permission to read the audit log of the namespace covers it.
+- **The repair.** Only damage or a direct change of the database makes such a trigger, because each route refuses a trigger ID over 64 bytes. For the same reason no route can save or delete it. So `docs/guides/follows-triggers.md` names the reason and tells the operator to find the row in the database, with a statement that selects the triggers with an ID over 64 bytes and shows their target unit ID, and to delete it there. The page gives the statement for each store.
 - A failed append or update rolls back both, and the next round tries again. A skipped row has no try, no delivery and no outcome. Do not expose the record through a trigger read or report a start.
 
-**The life of the record.** The table has at most one row for each source unit, so it needs no cleanup by age. The delete of the unit, its move to another namespace and the delete of the namespace delete the row in the same transaction. The audit entry stays. The portable backup leaves the table out and names it in its list of such tables: a restored version starts no follower, and the installation that made the backup reports its own skips. A restore ends with an empty table.
+**The life of the record.** The table has at most one row for each source unit, so it needs no cleanup by age. No record goes unreported:
+
+- The delete of the unit and its move to another namespace append the entry of an unreported record in their own transaction, in the namespace that the unit leaves, and then delete the record. They do not ask the limiter, because a unit goes one time.
+- The delete of a namespace deletes the record with the audit log of that namespace.
+- The portable backup holds the table. The staged check refuses a row with a bad ID, a count below 1 or a negative time. The restore keeps the rows, and the worker reports the unreported ones. A record starts no follower.
+- A failover moves the table with the database. The installation that holds the namespace reports.
 
 **Cost.** The source index `triggers_source` finds the followers (default limit 50). The partition adds byte counts and at most one write of a skip record to the delivery insert, supersession and existing cleanup.
 
@@ -138,7 +146,7 @@ At or after publication plus 24 hours a matching live claim can only record expi
 
 For the worker, this closes the interval of task 2.5. A plan that is committed first stands. A grant that is revoked later still blocks the reads of that plan.
 
-**Lock order**, the same in each transaction: the grant lock, the fence (the namespace row), `unit_state` of the source, the trigger rows, the delivery rows in the order of the trigger ID, the job rows. A transaction can skip a step, but it never goes back. This is the order of `inLockedFencedAuditedTxOf` on main, which no transaction may reverse. The job transaction of main takes the namespace row and no grant lock. So `CreateForDelivery` needs its own job transaction, which takes the grant lock first.
+**Lock order**, the same in each transaction: the grant lock, the fence (the namespace row), `unit_state` of the source, the trigger rows, the delivery rows in the order of the trigger ID, the skip record of the source, the job rows. A transaction can skip a step, but it never goes back. This is the order of `inLockedFencedAuditedTxOf` on main, which no transaction may reverse. The job transaction of main takes the namespace row and no grant lock. So `CreateForDelivery` needs its own job transaction, which takes the grant lock first.
 
 **The cost of the grant lock.** The lock is the advisory lock of the scope `@server`, one for the whole installation. Each automatic start waits for each grant write and each audit write of `@server`, and they wait for it. The transaction makes no call outside the database, and a process runs at most 4 tries, so the time is short. A fire by hand does not take the lock.
 
@@ -285,8 +293,7 @@ Times are Unix milliseconds in the store and RFC 3339 in UTC in the JSON, as in 
 
 ```go
 type DeliveryStore interface {
-	// DueNamespaces returns up to limit namespaces with a due delivery or an
-	// unreported skip, after
+	// DueNamespaces returns up to limit namespaces with a due delivery, after
 	// the namespace after, in ID order, and continues at the first one. Each
 	// value holds the ID, for the next call, and the name.
 	DueNamespaces(ctx context.Context, after namespace.ID, limit int) ([]DueNamespace, error)
@@ -302,9 +309,15 @@ type DeliveryStore interface {
 	// ErrDeliveryProof, ErrDeliveryLost, ErrDeliveryExpired for an end other
 	// than expired, namespace.ErrFenced and audit.ErrInvalidEntry.
 	End(ctx context.Context, d DeliveryTry, end DeliveryEnd, fence namespace.Fence, e audit.Entry) error
-	// ReportSkip marks one unreported skip record of the namespace and appends
-	// its audit entry. It returns ErrNotFound for none and namespace.ErrFenced.
-	ReportSkip(ctx context.Context, fence namespace.Fence) error
+	// UnreportedSkips returns up to limit source unit IDs with an unreported
+	// skip, the oldest first.
+	UnreportedSkips(ctx context.Context, ns namespace.ID, limit int) ([]string, error)
+	// SkipNamespaces returns the namespaces with an unreported skip, with the
+	// rules of DueNamespaces.
+	SkipNamespaces(ctx context.Context, after namespace.ID, limit int) ([]DueNamespace, error)
+	// ReportSkip marks the unreported skip of the source and appends its audit
+	// entry. It returns ErrNotFound for none and namespace.ErrFenced.
+	ReportSkip(ctx context.Context, fence namespace.Fence, sourceUnitID string) error
 	// LastDelivery returns the newest delivery of the trigger, or ErrNotFound.
 	LastDelivery(ctx context.Context, ns namespace.Name, id ID) (Delivery, error)
 }
@@ -372,7 +385,7 @@ StartForDelivery(ctx context.Context, d DeliveryRef, runAs Actor, req StartReque
 
 Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, (`namespace_id`, `source_unit_id`) for the pending rows, and (`namespace_id`, `ended_at_ms`) for the rows that are `refused`, `canceled`, `superseded` or `expired`. The three are partial indexes. A `CHECK` holds the list of outcomes and the two rules on `job_id` and `newer_version_id`. The server writes these columns itself, so the `CHECK` cannot meet a value of a trigger row.
 
-`follows_skips`, primary key (`namespace_id`, `source_unit_id`): `version_id`, `follower_count`, `publications` and `reported_at_ms`. A `CHECK` keeps the two counts above 0. A partial index on `namespace_id` holds the rows with `reported_at_ms` 0.
+`follows_skips`, primary key (`namespace_id`, `source_unit_id`): `version_id`, `follower_count`, `publications`, `first_skip_ms` and `reported_at_ms`. A `CHECK` keeps the two counts above 0. A partial index on `namespace_id` holds the rows with `reported_at_ms` 0.
 
 `unit_state` gets `restored_version_id TEXT NOT NULL DEFAULT ''`. The present index `triggers_source` finds the followers.
 
