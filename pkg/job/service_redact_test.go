@@ -413,7 +413,8 @@ func TestServiceActionsRedactRetry(t *testing.T) {
 				t.Errorf("answer = %+v, %v, want jlv-2 with %d matches", got, err, tc.matches)
 			}
 
-			if tc.refused && (!errors.Is(err, job.ErrOtherRedaction) || !strings.Contains(err.Error(), "new redaction")) {
+			if tc.refused &&
+				(!errors.Is(err, job.ErrOtherRedaction) || !strings.Contains(err.Error(), "new redaction")) {
 				t.Errorf("answer = %+v, %v, want ErrOtherRedaction that asks for a new redaction", got, err)
 			}
 

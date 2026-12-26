@@ -574,8 +574,19 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 // answer returns a Problem whose code takes no argument.
 func answer(status int, code, message string) Problem {
 	return Problem{
-		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, Positions: nil, answer: errcode.Answer{}, cause: "",
+		Status:         status,
+		Code:           code,
+		Values:         nil,
+		denialArgs:     nil,
+		Message:        message,
+		RetryAfter:     0,
+		Reauthenticate: "",
+		NoSignIn:       false,
+		Units:          nil,
+		HeldLocks:      nil,
+		Positions:      nil,
+		answer:         errcode.Answer{},
+		cause:          "",
 	}
 }
 
