@@ -256,6 +256,9 @@ func TestProxyRecordsRecorderErrors(t *testing.T) {
 		"not the next": {
 			&job.ChunkError{Rule: job.ChunkOutOfOrder, Next: 0}, http.StatusBadRequest, protocol.ErrorInvalid, "out-of-order",
 		},
+		"a request after the end": {
+			fmt.Errorf("late: %w", job.ErrLateRequest), http.StatusBadRequest, protocol.ErrorRequestAfterEnd, "late",
+		},
 		"lost claim":  {job.ErrClaimLost, http.StatusConflict, protocol.ErrorClaimLost, ""},
 		"no database": {namespace.ErrUnavailable, http.StatusServiceUnavailable, protocol.ErrorUnavailable, ""},
 	} {
