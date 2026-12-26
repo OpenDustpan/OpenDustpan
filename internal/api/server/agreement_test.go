@@ -352,6 +352,15 @@ func deleteWithKey(t *testing.T, handler testHandler, path string) *httptest.Res
 	return rec
 }
 
+// wantNoReplay checks that rec refuses the caller and is no stored answer.
+func wantNoReplay(t *testing.T, name string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if rec.Code != http.StatusForbidden || replayed(rec) {
+		t.Errorf("repeat %s = %d, replayed %t, want 403, false", name, rec.Code, replayed(rec))
+	}
+}
+
 // TestAgreementDeleteKeyReplays proves for each delete that a repeat with the
 // same key gets the stored answer and writes nothing, and that a caller without
 // the action or without a recent sign-in gets 403 and not the stored answer.
@@ -386,17 +395,10 @@ func TestAgreementDeleteKeyReplays(t *testing.T) {
 				t.Errorf("audit entries after the repeat = %d, want %d", got, written)
 			}
 
-			if refused := deleteWithKey(t, denied, path); refused.Code != http.StatusForbidden || replayed(refused) {
-				t.Errorf("repeat without %s = %d, replayed %t, want 403, false",
-					action, refused.Code, replayed(refused))
-			}
+			wantNoReplay(t, "without the action", deleteWithKey(t, denied, path))
 
 			handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return true }))
-
-			if refused := deleteWithKey(t, handler, path); refused.Code != http.StatusForbidden || replayed(refused) {
-				t.Errorf("repeat without a recent sign-in = %d, replayed %t, want 403, false",
-					refused.Code, replayed(refused))
-			}
+			wantNoReplay(t, "without a recent sign-in", deleteWithKey(t, handler, path))
 		})
 	}
 }
