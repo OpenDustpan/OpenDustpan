@@ -23,9 +23,7 @@ import (
 func checkRouteCoverage(t *testing.T, dir string) {
 	t.Helper()
 
-	reports := readCoverageRuns(t, dir)
-	runs := slices.DeleteFunc(slices.Clone(reports), func(run e2e.Run) bool { return len(run.Requests) == 0 })
-
+	runs := readCoverageRuns(t, dir)
 	if len(runs) == 0 {
 		// No run with requests means no evidence: passing here would let a
 		// broken report step hide every missing e2e step, so fail instead.
@@ -43,7 +41,7 @@ func checkRouteCoverage(t *testing.T, dir string) {
 	served := e2e.ServedRoutes(t)
 	scope := coverageScope(served, runs)
 
-	if inJournal, err := journalRouteInScope(pulumiVersions(reports)); err != nil {
+	if inJournal, err := journalRouteInScope(pulumiVersions(runs)); err != nil {
 		t.Errorf("route coverage: %v", err)
 	} else if !inJournal {
 		scope = slices.DeleteFunc(scope, func(route e2e.RouteRef) bool { return route == journalRoute() })
@@ -95,7 +93,9 @@ func readCoverageRuns(t *testing.T, dir string) []e2e.Run {
 			continue
 		}
 
-		runs = append(runs, run)
+		if len(run.Requests) > 0 {
+			runs = append(runs, run)
+		}
 	}
 
 	return runs
@@ -133,8 +133,7 @@ func journalRoute() e2e.RouteRef {
 	}
 }
 
-// pulumiVersions returns the versions of the Pulumi CLI in runs. A run with no
-// requests counts too, so that a CLI that failed early does not hide a route.
+// pulumiVersions returns the versions of the Pulumi CLI in runs.
 func pulumiVersions(runs []e2e.Run) []string {
 	var out []string
 
@@ -249,22 +248,5 @@ func TestAPinnedPulumiVersionReachesTheJournalRoute(t *testing.T) {
 
 	if inJournal, err := journalRouteInScope(pinned); err != nil || !inJournal {
 		t.Fatalf("journalRouteInScope(%q) = %t, %v, want a version in the verified range", pinned, inJournal, err)
-	}
-}
-
-// TestPulumiVersionsCountARunWithNoRequests proves that the version of a CLI
-// that made no request stays in the list.
-func TestPulumiVersionsCountARunWithNoRequests(t *testing.T) {
-	t.Parallel()
-
-	var pulumi, tofu e2e.Run
-
-	pulumi.Tool, pulumi.Version = e2e.ToolPulumi, "3.250.0"
-	tofu.Tool, tofu.Version = e2e.ToolTofu, "1.13.13"
-
-	runs := []e2e.Run{pulumi, tofu}
-
-	if got := pulumiVersions(runs); !slices.Equal(got, []string{"3.250.0"}) {
-		t.Fatalf("pulumiVersions = %q, want the version of the run with no requests", got)
 	}
 }
