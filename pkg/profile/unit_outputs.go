@@ -37,30 +37,79 @@ const (
 
 var unitKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
-// checkUnitOutputs checks the inputs of each block of d that reads the outputs
-// of units, for a save of a profile of ns. It resolves no unit and checks no
-// grant. It returns ErrInvalid, with the path of the input. ParseDocument does
-// not know the namespace, so it does not call this.
-func (d *Document) checkUnitOutputs(ns namespace.Name) error {
+// unitSources checks the inputs of each block of d that reads the outputs of
+// units, for a save of a profile of ns, and returns the source that each key
+// names, in the order of the text and with no stable ID. It resolves no unit
+// and checks no grant. It returns ErrInvalid, with the path of the input.
+// ParseDocument does not know the namespace, so it does not call this.
+func (d *Document) unitSources(ns namespace.Name) ([]UnitRead, error) {
+	var out []UnitRead
+
+	for _, b := range d.unitBlocks() {
+		units, err := checkUnitBlock(ns, topProviders+"."+blockName(b.name), b.node)
+		if err != nil {
+			return nil, err
+		}
+
+		for i := range units {
+			units[i].Block = b.name
+		}
+
+		out = append(out, units...)
+	}
+
+	return out, nil
+}
+
+// unitKeys returns the block and the key of each source that d names, in their
+// order and with no unit. It checks no input, so it also reads the text of an
+// old revision.
+func (d *Document) unitKeys() []UnitRead {
+	var out []UnitRead
+
+	for _, b := range d.unitBlocks() {
+		with := mapGet(b.node, blockWith)
+		if with == nil {
+			continue
+		}
+
+		units := mapGet(with, withUnits)
+		if units == nil || units.Kind != yaml.MappingNode {
+			continue
+		}
+
+		for i := 0; i < len(units.Content); i += pairSize {
+			out = append(out, UnitRead{Block: b.name, Key: units.Content[i].Value, Unit: identity.Object{}})
+		}
+	}
+
+	slices.SortFunc(out, func(a, b UnitRead) int { return compareUnits(&a, &b) })
+
+	return out
+}
+
+// unitBlock is a provider block that reads the outputs of units.
+type unitBlock struct {
+	name string
+	node *yaml.Node
+}
+
+func (d *Document) unitBlocks() []unitBlock {
 	blocks := mapGet(d.root, topProviders)
 	if blocks == nil {
 		return nil
 	}
 
+	var out []unitBlock
+
 	for i := 0; i < len(blocks.Content); i += pairSize {
-		name, block := blocks.Content[i].Value, blocks.Content[i+1]
-
-		use := useOf(block)
-		if use == nil || use.Value != useUnitOutputs {
-			continue
-		}
-
-		if err := checkUnitBlock(ns, topProviders+"."+blockName(name), block); err != nil {
-			return err
+		use := useOf(blocks.Content[i+1])
+		if use != nil && use.Value == useUnitOutputs {
+			out = append(out, unitBlock{name: blocks.Content[i].Value, node: blocks.Content[i+1]})
 		}
 	}
 
-	return nil
+	return out
 }
 
 // blockName returns the name of a block for an error text. A name that is long
@@ -73,69 +122,86 @@ func blockName(name string) string {
 	return name
 }
 
-func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) error {
+// checkUnitBlock checks a block and returns its sources, with no block name.
+func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) ([]UnitRead, error) {
 	// The allowlist below refuses this key too. It is a known key of a block, so the
 	// answer says that the block does not have it yet.
 	if mapGet(block, blockNever) != nil {
-		return fmt.Errorf("%w: %s.%s is not supported on this block yet: remove the key", ErrInvalid, path, blockNever)
+		return nil, fmt.Errorf(
+			"%w: %s.%s is not supported on this block yet: remove the key",
+			ErrInvalid,
+			path,
+			blockNever,
+		)
 	}
 
 	// An allowlist, so a flag on the block fails the save: a run of an untrusted ref
 	// never gets an output.
 	keys, err := onlyKeys(path, block, blockUse, blockWith, blockTimeout)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	with, err := onlyKeys(path+"."+blockWith, keys[blockWith], withUnits)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	units, path := with[withUnits], path+"."+blockWith+"."+withUnits
 	if units == nil || units.Kind != yaml.MappingNode {
-		return fmt.Errorf("%w: %s must be a map of stacks and workspaces", ErrInvalid, path)
+		return nil, fmt.Errorf("%w: %s must be a map of stacks and workspaces", ErrInvalid, path)
 	}
 
 	if n := len(units.Content) / pairSize; n < 1 || n > maxBlockUnits {
-		return fmt.Errorf("%w: %s has %d stacks and workspaces: give 1 to %d", ErrInvalid, path, n, maxBlockUnits)
+		return nil, fmt.Errorf("%w: %s has %d stacks and workspaces: give 1 to %d", ErrInvalid, path, n, maxBlockUnits)
 	}
+
+	out := make([]UnitRead, 0, len(units.Content)/pairSize)
 
 	for i := 0; i < len(units.Content); i += pairSize {
 		key := units.Content[i].Value
 		if !unitKeyRe.MatchString(key) {
-			return fmt.Errorf("%w: %s: the key %s must have 1 to 64 letters, digits or _, and no digit at the start",
-				ErrInvalid, path, ident.Echo(key))
+			return nil, fmt.Errorf(
+				"%w: %s: the key %s must have 1 to 64 letters, digits or _, and no digit at the start",
+				ErrInvalid,
+				path,
+				ident.Echo(key),
+			)
 		}
 
-		if err := checkUnitRead(ns, path+"."+key, units.Content[i+1]); err != nil {
-			return err
+		unit, err := checkUnitRead(ns, path+"."+key, units.Content[i+1])
+		if err != nil {
+			return nil, err
 		}
+
+		out = append(out, UnitRead{Block: "", Key: key, Unit: unit})
 	}
 
-	return nil
+	return out, nil
 }
 
-// checkUnitRead checks the unit and the output names of one key of units.
-func checkUnitRead(ns namespace.Name, path string, n *yaml.Node) error {
+// checkUnitRead checks the unit and the output names of one key of units, and
+// returns the unit.
+func checkUnitRead(ns namespace.Name, path string, n *yaml.Node) (identity.Object, error) {
 	keys, err := onlyKeys(path, n, unitRef, unitOutputs)
 	if err != nil {
-		return err
+		return identity.Object{}, err
 	}
 
-	if err := checkUnitRef(ns, path+"."+unitRef, keys[unitRef]); err != nil {
-		return err
+	unit, err := checkUnitRef(ns, path+"."+unitRef, keys[unitRef])
+	if err != nil {
+		return identity.Object{}, err
 	}
 
 	path += "." + unitOutputs
 
 	names := keys[unitOutputs]
 	if names == nil || names.Kind != yaml.SequenceNode {
-		return fmt.Errorf("%w: %s must be a list of output names", ErrInvalid, path)
+		return identity.Object{}, fmt.Errorf("%w: %s must be a list of output names", ErrInvalid, path)
 	}
 
 	if c := len(names.Content); c < 1 || c > maxUnitOutputs {
-		return fmt.Errorf("%w: %s has %d names: give 1 to %d", ErrInvalid, path, c, maxUnitOutputs)
+		return identity.Object{}, fmt.Errorf("%w: %s has %d names: give 1 to %d", ErrInvalid, path, c, maxUnitOutputs)
 	}
 
 	seen := make(map[string]bool, len(names.Content))
@@ -143,29 +209,29 @@ func checkUnitRead(ns namespace.Name, path string, n *yaml.Node) error {
 	for i, n := range names.Content {
 		name, err := outputName(fmt.Sprintf("%s[%d]", path, i), n)
 		if err != nil {
-			return err
+			return identity.Object{}, err
 		}
 
 		if seen[name] {
-			return fmt.Errorf("%w: %s has the name %q two times", ErrInvalid, path, name)
+			return identity.Object{}, fmt.Errorf("%w: %s has the name %q two times", ErrInvalid, path, name)
 		}
 
 		seen[name] = true
 	}
 
-	return nil
+	return unit, nil
 }
 
-// checkUnitRef checks that n is the plain text of a unit reference in ns.
-func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) error {
+// checkUnitRef returns the unit reference in ns that n is the plain text of.
+func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) (identity.Object, error) {
 	text, err := plainText(path, n)
 	if err != nil {
-		return err
+		return identity.Object{}, err
 	}
 
 	obj, err := identity.ParseObject(text)
 	if err != nil || !obj.IsUnit() {
-		return fmt.Errorf(
+		return identity.Object{}, fmt.Errorf(
 			"%w: %s: %s is not a stack or a workspace: write <tool>:<namespace>/<name>",
 			ErrInvalid,
 			path,
@@ -174,7 +240,7 @@ func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) error {
 	}
 
 	if obj.Namespace() != ns {
-		return fmt.Errorf(
+		return identity.Object{}, fmt.Errorf(
 			"%w: %s: %s is not in the namespace %s of the profile",
 			ErrInvalid,
 			path,
@@ -183,7 +249,7 @@ func checkUnitRef(ns namespace.Name, path string, n *yaml.Node) error {
 		)
 	}
 
-	return nil
+	return obj, nil
 }
 
 // outputName returns the name of an output that n holds.

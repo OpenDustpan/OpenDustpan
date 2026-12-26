@@ -63,6 +63,8 @@ func newProfilePurger(svc services, cfg *settings) (profilePurger, error) {
 		authorizer: cfg.authorizer, sessions: nil, policies: nil, idempotency: nil, denialLimiter: nil,
 		onFailure: nil, logger: cfg.logger, now: cfg.now, retention: cfg.softDeleteRetention,
 		addressGate: nil, notifier: outbox, fresh: freshPolicyOf(cfg),
+		// The purge saves no profile.
+		units: nil,
 	})
 	if err != nil {
 		return none, fmt.Errorf("profile purge: %w", err)

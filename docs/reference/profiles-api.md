@@ -614,8 +614,9 @@ errors, `errorCode`.
 | --- | --- |
 | 400 | A bad name, document, body or query value. A read of a profile, a tag or a revision that does not exist, or a computed name in `profiles[...]` |
 | 401 | No valid token |
-| 403 | The caller lacks the action (`access.denied`). The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
+| 403 | The caller lacks the action (`access.denied`). A save or a rollback of a block with `use: outputs/opendustpan` needs `unit:read-outputs` on each stack and workspace that the block reads. The IP allowlist refuses the address (`access.ip-not-allowed`). A session check fails (`session.csrf`, `session.other-site`). A routing change lacks `profile:open` (`profile.routing-change-needs-open`). A console session has an old sign-in (`mfa.fresh-step-required`) |
 | 404 | An unknown namespace, profile, revision, tag or session |
+| 404 | A save of a block with `use: outputs/opendustpan` that names a stack or a workspace that does not exist, or that the caller cannot see (`profile.object-not-found`) |
 | 409 | A name in use, or a tag or labels that another request changed at the same time (`profile.conflict`) |
 | 409 | A request with a key whose first request has not ended, or a replay of an open key (`request.idempotency-key-replayed-secret`) |
 | 409 | A delete of a profile that a live profile imports or reads (`profile.in-use`), or of a profile with deletion protection (`profile.deletion-protected`) |

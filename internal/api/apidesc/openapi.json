@@ -3751,6 +3751,7 @@
           "profile.limit",
           "profile.never-store",
           "profile.not-found",
+          "profile.object-not-found",
           "profile.provider",
           "profile.reference",
           "profile.routing-change-needs-open",

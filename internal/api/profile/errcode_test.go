@@ -57,6 +57,10 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusServiceUnavailable, errcode.MaintenanceInMaintenance,
 		},
 		{"unknown profile", profile.ErrNotFound, http.StatusNotFound, errcode.ProfileNotFound},
+		{
+			"unknown source", profile.ErrUnknownObject,
+			http.StatusNotFound, errcode.ProfileObjectNotFound,
+		},
 		{"schema version", profile.ErrSchemaVersion, http.StatusUnprocessableEntity, errcode.ProfileSchemaVersion},
 		{"provider block", profile.ErrProvider, http.StatusUnprocessableEntity, errcode.ProfileProvider},
 		{

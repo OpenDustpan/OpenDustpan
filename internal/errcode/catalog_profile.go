@@ -35,6 +35,9 @@ const (
 	// ProfileDeletionProtected means that the deletion protection of the
 	// profile is on.
 	ProfileDeletionProtected = "profile.deletion-protected"
+	// ProfileObjectNotFound means that a stack or a workspace that the profile
+	// names does not exist, or that the caller cannot see it.
+	ProfileObjectNotFound = "profile.object-not-found"
 )
 
 // profileSpecs are the codes of the profiles.
@@ -62,5 +65,10 @@ func profileSpecs() []Spec {
 		{Code: ProfileImportCycle, Meaning: "the imports of the profile make a cycle", Args: nil},
 		{Code: ProfileInUse, Meaning: "a live profile imports or reads the profile", Args: nil},
 		{Code: ProfileDeletionProtected, Meaning: "the deletion protection of the profile is on", Args: nil},
+		{
+			Code:    ProfileObjectNotFound,
+			Meaning: "a stack or a workspace that the profile names does not exist, or the caller cannot see it",
+			Args:    nil,
+		},
 	}
 }
