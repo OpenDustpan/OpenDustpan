@@ -389,13 +389,10 @@ func TestRestoreIntoAnAllowedWideDatabase(t *testing.T) {
 	path := writeDatabaseStub(t)
 	requireNoError(t, "chmod live", os.Chmod(path, wideMode()))
 
-	st, err := Open(t.Context(), path, WithAllowWideFileMode())
-	requireNoError(t, "open", err)
-	t.Cleanup(func() { requireNoError(t, "close", st.Close()) })
-
+	st := openTestStore(t, path, WithAllowWideFileMode())
 	staged := storetest.StageRestoreArea(t, st)
 
-	_, err = st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+	_, err := st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
 	requireNoError(t, "apply", err)
 }
 
@@ -455,10 +452,7 @@ func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			st, err := Open(t.Context(), writeDatabaseStub(t))
-			requireNoError(t, "open", err)
-			t.Cleanup(func() { requireNoError(t, "close", st.Close()) })
-
+			st := openTestStore(t, writeDatabaseStub(t))
 			staged := storetest.StageRestoreArea(t, st)
 
 			path, err := st.areaPath(staged.Area)
