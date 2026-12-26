@@ -2,9 +2,9 @@ package profile_test
 
 import (
 	"context"
-	"errors"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
