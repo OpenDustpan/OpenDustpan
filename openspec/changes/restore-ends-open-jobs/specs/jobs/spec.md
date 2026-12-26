@@ -55,6 +55,22 @@ A restore SHALL end each open apply, each open destroy and each open write-back 
 - **WHEN** a person reads a job that was open in the backup
 - **THEN** the field `restored` names the time of the restore and the state of the job in the backup
 
+### Requirement: A restore starts the cleanup of a write-back that it ends
+
+When a restore ends a write-back that a claim had, whose delivery is a review request, it SHALL start the cleanup of the job in the same transaction, as each other end without success does. The cancel of the operations of the job SHALL NOT end that cleanup. A direct push SHALL stay, and the reason of the job SHALL name its trailer.
+
+#### Scenario: Backup during a write-back
+
+- **GIVEN** a backup with a running write-back that has an intent for its commit and a review request as its delivery
+- **WHEN** an operator restores the backup
+- **THEN** the job is `failed`, and the cleanup closes the review request and deletes the branch
+
+#### Scenario: Merged after the backup
+
+- **GIVEN** the same backup, and a person who merged the review request after the backup
+- **WHEN** an operator restores the backup
+- **THEN** the cleanup changes nothing on the Git host, and the job says why
+
 ### Requirement: A late report after a restore changes nothing and keeps its result
 
 The server SHALL refuse each request of a runner for a job that a restore ended or removed, and the refusal SHALL say so. For a step end and a finish with a valid proof, the server SHALL write one audit entry with the exit code or the outcome, also when the lease of the claim passed. The entry SHALL hold no message of the runner. The rate limit of the session SHALL apply. The server SHALL keep no row for a step that the job does not have.

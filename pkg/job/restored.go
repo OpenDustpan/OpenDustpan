@@ -98,7 +98,7 @@ func (j *Job) AfterRestore() (State, string) {
 	// The intent is stored before the commit, so the commit can exist.
 	if j.Intent != nil {
 		return StateFailed, fmt.Sprintf("a restore ended this job during or after its commit on the branch %q: "+
-			"the result is not known, so examine the branch before you start a new job", j.Intent.Branch)
+			"the result is not known. ", j.Intent.Branch) + afterCommit(j)
 	}
 
 	if j.State == StateRunning {
@@ -106,6 +106,17 @@ func (j *Job) AfterRestore() (State, string) {
 	}
 
 	return StateCanceled, ReasonRestored
+}
+
+// afterCommit tells what follows for the branch of the write-back j. The server
+// cleans up after a review request. Nobody can undo a direct push.
+func afterCommit(j *Job) string {
+	if j.Spec.Delivery == DeliveryReviewRequest {
+		return "The server closes the review request and deletes the branch, but it keeps the work of a person. " +
+			"Read the field cleanup for the result"
+	}
+
+	return fmt.Sprintf("Search the branch for the trailer %q before you start a new job", TrailerJob+": "+string(j.ID))
 }
 
 // EndedByRestore reports whether a restore ended j. A job that only has the

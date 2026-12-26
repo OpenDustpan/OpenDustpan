@@ -102,16 +102,30 @@ func TestAfterRestoreOfAWriteBack(t *testing.T) {
 			t.Errorf("%s with no commit: reason %q, want %q", state, reason, job.ReasonRestored)
 		}
 
+		j.ID = "job-1"
 		j.Intent = &job.DeliveryIntent{Branch: "opendustpan/net", Changes: "abc"}
 
-		got, reason := j.AfterRestore()
-		if got != job.StateFailed || !strings.Contains(reason, `"opendustpan/net"`) ||
-			!strings.Contains(reason, "the result is not known") {
-			t.Errorf("%s after the commit began: %s %q, want failed with the branch", state, got, reason)
-		}
+		for delivery, next := range map[job.Delivery]string{
+			job.DeliveryReviewRequest: "The server closes the review request",
+			job.DeliveryDirectPush:    `Search the branch for the trailer "` + job.TrailerJob + `: job-1"`,
+		} {
+			j.Spec.Delivery = delivery
 
-		if err := audit.ValidateReason(reason); err != nil {
-			t.Errorf("reason: %v", err)
+			got, reason := j.AfterRestore()
+			if got != job.StateFailed || !strings.Contains(reason, `"opendustpan/net"`) ||
+				!strings.Contains(reason, "the result is not known") || !strings.Contains(reason, next) {
+				t.Errorf(
+					"%s after the commit began: %s %q, want failed with the branch and %q",
+					state,
+					got,
+					reason,
+					next,
+				)
+			}
+
+			if err := audit.ValidateReason(reason); err != nil {
+				t.Errorf("reason: %v", err)
+			}
 		}
 	}
 }

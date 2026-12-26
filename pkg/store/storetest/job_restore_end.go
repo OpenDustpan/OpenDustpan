@@ -56,10 +56,17 @@ type restoredJobCase struct {
 	// locked is true when the restore must lock the workspace, because the
 	// change of the job began.
 	locked bool
+	// delivery is the delivery of a write-back. A write-back with a claim has an
+	// intent too, so its commit can exist.
+	delivery job.Delivery
+	claimed  bool
+	// cleaned is true when the restore must start the cleanup of the review
+	// request and of the branch.
+	cleaned bool
 }
 
 const (
-	reasonStartAgain = "a restore ended this job: start a new job to make a new plan"
+	reasonStartAgain = "so examine its stack or workspace, then start a new job"
 	reasonNotKnown   = "the result is not known"
 )
 
@@ -70,6 +77,7 @@ func restoredJobCases() []restoredJobCase {
 		return restoredJobCase{
 			name: name, operation: job.OperationApply, purpose: "", executor: job.ExecutorRunner,
 			state: state, began: began, want: want, ended: true, reason: reason, locked: began,
+			delivery: "", claimed: false, cleaned: false,
 		}
 	}
 
@@ -100,18 +108,21 @@ func restoredJobCases() []restoredJobCase {
 
 	writeBack := cases[0]
 	writeBack.name, writeBack.executor = "a queued write-back", job.ExecutorWriteBack
+	writeBack.delivery = job.DeliveryDirectPush
 
 	cases = append(cases, destroy, writeBack)
+	cases = append(cases, claimedWriteBacks(writeBack)...)
 
 	keep := func(name string, op job.Operation, purpose job.Purpose, state job.State) restoredJobCase {
 		return restoredJobCase{
 			name: name, operation: op, purpose: purpose, executor: job.ExecutorRunner, state: state,
 			began: false, want: state, ended: false, reason: "", locked: false,
+			delivery: "", claimed: false, cleaned: false,
 		}
 	}
 
 	waiting := keep("a write-back that waits for its state", job.OperationApply, "", job.StateAwaitingState)
-	waiting.executor = job.ExecutorWriteBack
+	waiting.executor, waiting.delivery = job.ExecutorWriteBack, job.DeliveryDirectPush
 
 	return append(cases,
 		keep("a queued plan", job.OperationPlan, "", job.StateQueued),
@@ -120,6 +131,25 @@ func restoredJobCases() []restoredJobCase {
 		keep("an apply that ended", job.OperationApply, "", job.StateSucceeded),
 		waiting,
 	)
+}
+
+// claimedWriteBacks returns the write-backs whose commit can exist. The server
+// cleans up after a review request, and nobody can undo a direct push.
+func claimedWriteBacks(template restoredJobCase) []restoredJobCase {
+	var out []restoredJobCase
+
+	for _, state := range []job.State{job.StateRunning, job.StateCanceling} {
+		for _, delivery := range []job.Delivery{job.DeliveryReviewRequest, job.DeliveryDirectPush} {
+			c := template
+			c.name = fmt.Sprintf("a write-back with a commit, %s, %s", state, delivery)
+			c.state, c.delivery, c.claimed = state, delivery, true
+			c.want, c.reason = job.StateFailed, reasonNotKnown
+			c.cleaned = delivery == job.DeliveryReviewRequest
+			out = append(out, c)
+		}
+	}
+
+	return out
 }
 
 // RunJobRestoreEnd proves that no job of a backup changes real resources after
@@ -470,7 +500,13 @@ func (c *restoredJobCase) job(t *testing.T, unit identity.Object) job.Job {
 	j.Current = len(kinds) - 1
 
 	if c.executor == job.ExecutorWriteBack {
-		j.Spec.Steps, j.Spec.Delivery = nil, job.DeliveryDirectPush
+		j.Spec.Steps, j.Spec.Delivery = nil, c.delivery
+	}
+
+	if c.claimed {
+		j.Phases[j.Current].Claims, j.Phases[j.Current].Executor = 1, "server"
+		j.Phases[j.Current].StartedAt = time.Now().UTC().Truncate(time.Millisecond)
+		j.Intent = &job.DeliveryIntent{Branch: "opendustpan/network", Changes: "abc123"}
 	}
 
 	if c.began {
@@ -515,6 +551,38 @@ func checkRestoredJobs(t *testing.T, b JobBackup, jobs []seededJob) {
 		}
 
 		checkRestoreMark(t, c, got.Restored)
+		checkCleanup(t, store, c, got.StateChangedAt)
+	}
+}
+
+// checkCleanup checks that the store holds an open operation for the cleanup of
+// c, with the time of the end in its key, when the restore must start one. The
+// cancel of the operations of the job must not end it.
+func checkCleanup(t *testing.T, store jobEndStore, c *seededJob, ended time.Time) {
+	t.Helper()
+
+	ops, err := store.DurableOperationsPort().List(
+		t.Context(), durable.Filter{Kind: job.KindAbandon, States: []durable.State{durable.StatePending}, Limit: 200},
+	)
+	if err != nil {
+		t.Fatalf("list the cleanups: %v", err)
+	}
+
+	var found bool
+
+	for i := range ops {
+		id, ok := job.AbandonedJob(ops[i].Key)
+		if !ok || id != c.id {
+			continue
+		}
+
+		if ops[i].Key == job.AbandonKey(c.id, ended) && !ops[i].CancelRequested {
+			found = true
+		}
+	}
+
+	if found != c.cleaned {
+		t.Errorf("%s: open cleanup %t, want %t", c.name, found, c.cleaned)
 	}
 }
 

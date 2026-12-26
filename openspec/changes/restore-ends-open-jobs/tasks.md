@@ -15,6 +15,7 @@
 - [x] 3.1 SECURITY. Refuse a late report and keep its result in the audit log. Check: `TestLateReportAfterARestore`, `TestLateReportTwiceKeepsOneEntry`, `TestForgedLateReportKeepsNoResult`, `TestRestoredJobGetsNoMoreTime`.
 - [x] 3.2 SECURITY. Refuse the apply claim of a job that a restore ended, on each layer alone. Check: the case of the job tokens in the restore suite, the operations and the claims in `TestJobRestoreEnds`, each on both stores, and `TestRestoredJobGetsNoClaim` for the route.
 - [x] 3.3 SECURITY. Limit the late reports: the rate of the session, and no row for an unknown step. Check: `TestLateReportsHaveTheRateOfTheSession`, `TestLateReportOfAnUnknownStepKeepsNoMark`.
+- [x] 3.4 Start the cleanup of a write-back that the restore ends. Check: `TestJobRestoreEnds`.
 
 ## 4. User path
 

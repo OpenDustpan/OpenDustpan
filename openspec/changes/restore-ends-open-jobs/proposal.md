@@ -19,6 +19,7 @@ The console needs no change to show the reason of the job and the lock.
 ## What changes
 
 - The swap of a restore ends each open apply, each open destroy and each open write-back that is not yet in git. A job whose change did not begin ends `canceled` when no runner had it, and `failed` when a runner had it. A job whose change began ends `failed`, and its reason says that the result is not known.
+- The swap starts the cleanup of a write-back that a claim had and that opens a review request.
 - The swap locks the workspace of a job whose change began. Only a force-unlock ends that lock. A later restore keeps it.
 - A plan, a refresh and a drift check stay open. They change nothing.
 - Each open job gets the mark of the restore.

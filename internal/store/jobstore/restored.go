@@ -160,6 +160,15 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 		return "", err
 	}
 
+	// The cleanup starts after the cancel of the operations of the phases. Its
+	// start key holds the time of this end, so an operation of an earlier end
+	// does not stand in for it.
+	if next.NeedsAbandon() {
+		if err := followUp(ctx, tx, &next, job.KindAbandon); err != nil {
+			return "", err
+		}
+	}
+
 	e := restoredEntry(r, next.Reason, now)
 	e.Object, e.ObjectID = j.Spec.Unit.String(), j.Spec.Unit.UnitID()
 
