@@ -3,7 +3,7 @@ package sqlite
 import (
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/store/storetest"
+	"opendustpan.org/opendustpan/internal/store/storetest"
 )
 
 // TestLastingAdministratorConformance runs the suite of the site administrator

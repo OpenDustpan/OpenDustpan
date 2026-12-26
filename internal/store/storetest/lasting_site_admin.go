@@ -17,13 +17,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // LastingAdministratorHarness is what RunLastingAdministrator needs: a store,
 // and a function that runs one statement that both SQL dialects take. The
 // cases seed records that only a sign-in or a host command makes.
 type LastingAdministratorHarness struct {
-	Store     BreakGlassWriteStore
+	Store     storetest.BreakGlassWriteStore
 	Providers session.ProviderConfigStore
 	// SetFacts gives the store the values of the configuration.
 	SetFacts func(facts signinpath.Facts)
@@ -38,6 +39,11 @@ const (
 	keeperID = "prn-keeper"
 	otherID  = "prn-other"
 )
+
+// lastingNow is the time of each write of the cases.
+func lastingNow() time.Time {
+	return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC)
+}
 
 // lastingCase is one state of the second site administrator. refused tells
 // whether the disable of the first one is then refused.
@@ -307,7 +313,7 @@ func lastingWrites() []lastingWrite {
 		return func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
 
-			return h.ClaimTx(t.Context(), ServerChange(now(), "group:"+group), func(tx groupclaims.Tx) error {
+			return h.ClaimTx(t.Context(), storetest.ServerChange(lastingNow(), "group:"+group), func(tx groupclaims.Tx) error {
 				return write(t.Context(), tx)
 			})
 		}
@@ -322,7 +328,7 @@ func lastingWrites() []lastingWrite {
 		{name: "delete of a principal", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
 
-			return h.Store.DeletePrincipal(t.Context(), keeperID, ServerChange(now(), "principal:"+keeperID))
+			return h.Store.DeletePrincipal(t.Context(), keeperID, storetest.ServerChange(lastingNow(), "principal:"+keeperID))
 		}},
 		{name: "revoke of a grant", viaGroup: false, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
@@ -333,14 +339,14 @@ func lastingWrites() []lastingWrite {
 				t.Context(),
 				"grt-"+keeperID,
 				fence,
-				ServerChange(now(), "grant:grt-"+keeperID),
+				storetest.ServerChange(lastingNow(), "grant:grt-"+keeperID),
 				nil,
 			)
 		}},
 		{name: "delete of a group", viaGroup: true, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
 
-			return h.Store.DeleteGroup(t.Context(), group, ServerChange(now(), "group:"+group))
+			return h.Store.DeleteGroup(t.Context(), group, storetest.ServerChange(lastingNow(), "group:"+group))
 		}},
 		{name: "end of a membership", viaGroup: true, run: func(t *testing.T, h LastingAdministratorHarness) error {
 			t.Helper()
@@ -349,19 +355,19 @@ func lastingWrites() []lastingWrite {
 				t.Context(),
 				group,
 				keeperID,
-				ServerChange(now(), principal.MemberRef(group, keeperID)),
+				storetest.ServerChange(lastingNow(), principal.MemberRef(group, keeperID)),
 			)
 		}},
 		{name: "end of a membership by a group claim", viaGroup: true, run: claim(
 			func(ctx context.Context, tx groupclaims.Tx) error {
-				_, err := tx.EndMember(ctx, group, keeperID, now())
+				_, err := tx.EndMember(ctx, group, keeperID, lastingNow())
 
 				return err
 			},
 		)},
 		{name: "suspension of a membership by a group claim", viaGroup: true, run: claim(
 			func(ctx context.Context, tx groupclaims.Tx) error {
-				_, err := tx.SuspendMember(ctx, group, keeperID, now())
+				_, err := tx.SuspendMember(ctx, group, keeperID, lastingNow())
 
 				return err
 			},
@@ -393,13 +399,13 @@ func lastingBreakGlassWrites() []lastingWrite {
 		) error {
 			t.Helper()
 
-			n, err := principal.BreakGlassDisableNotice(keeperID, actor, actor, now())
+			n, err := principal.BreakGlassDisableNotice(keeperID, actor, actor, lastingNow())
 			if err != nil {
 				t.Fatalf("notice of the disable: %v", err)
 			}
 
 			return notices(t, h).DisableBreakGlassWithNotice(
-				t.Context(), keeperID, ServerChange(now(), "principal:"+keeperID), n,
+				t.Context(), keeperID, storetest.ServerChange(lastingNow(), "principal:"+keeperID), n,
 			)
 		}},
 		{name: "delete of a break-glass account", viaGroup: false, run: func(
@@ -407,13 +413,13 @@ func lastingBreakGlassWrites() []lastingWrite {
 		) error {
 			t.Helper()
 
-			n, err := principal.BreakGlassDeleteNotice(keeperID, actor, actor, now())
+			n, err := principal.BreakGlassDeleteNotice(keeperID, actor, actor, lastingNow())
 			if err != nil {
 				t.Fatalf("notice of the delete: %v", err)
 			}
 
 			return notices(t, h).DeleteBreakGlassWithNotice(
-				t.Context(), keeperID, ServerChange(now(), "principal:"+keeperID), n,
+				t.Context(), keeperID, storetest.ServerChange(lastingNow(), "principal:"+keeperID), n,
 			)
 		}},
 	}
@@ -495,7 +501,7 @@ func wantLastingWrite(t *testing.T, h LastingAdministratorHarness, w lastingWrit
 func disableAdministrator(t *testing.T, h LastingAdministratorHarness, id string) error {
 	t.Helper()
 
-	return h.Store.DisablePrincipal(t.Context(), id, ServerChange(now(), "principal:"+id))
+	return h.Store.DisablePrincipal(t.Context(), id, storetest.ServerChange(lastingNow(), "principal:"+id))
 }
 
 // seeds runs each seed in order.
@@ -580,23 +586,23 @@ func seedAdministrator(t *testing.T, h LastingAdministratorHarness, id, subject 
 	t.Helper()
 
 	p := principal.Principal{
-		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{}, ID: id, Subject: subject, DisplayName: id,
+		CreatedAt: lastingNow(), UpdatedAt: lastingNow(), DisabledAt: time.Time{}, ID: id, Subject: subject, DisplayName: id,
 		Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
 		BreakGlass: breakGlass,
 	}
 
-	if err := h.Store.CreatePrincipal(t.Context(), p, ServerChange(now(), "principal:"+id)); err != nil {
+	if err := h.Store.CreatePrincipal(t.Context(), p, storetest.ServerChange(lastingNow(), "principal:"+id)); err != nil {
 		t.Fatalf("create the person %q: %v", id, err)
 	}
 
 	grant := access.Grant{
-		ExpiresAt: nil, CreatedAt: now(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
+		ExpiresAt: nil, CreatedAt: lastingNow(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	}
 	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
 
-	err := h.Store.CreateGrant(t.Context(), grant, fence, ServerChange(now(), "grant:grt-"+id), nil)
+	err := h.Store.CreateGrant(t.Context(), grant, fence, storetest.ServerChange(lastingNow(), "grant:grt-"+id), nil)
 	if err != nil {
 		t.Fatalf("give %q the role: %v", id, err)
 	}
@@ -629,12 +635,12 @@ func addPasskey(t *testing.T, h LastingAdministratorHarness, id string) {
 	t.Helper()
 
 	key := mfa.Passkey{
-		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-" + id, PersonID: id,
+		CreatedAt: lastingNow(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-" + id, PersonID: id,
 		Name: "key", CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(), Transports: nil,
 		AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
-	if err := h.Store.AddPasskey(t.Context(), key, ServerChange(now(), "passkey:pky-"+id)); err != nil {
+	if err := h.Store.AddPasskey(t.Context(), key, storetest.ServerChange(lastingNow(), "passkey:pky-"+id)); err != nil {
 		t.Fatalf("add the passkey: %v", err)
 	}
 }
@@ -660,8 +666,8 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 		const id = "corp"
 
 		p := session.ProviderConfig{
-			CreatedAt:    now(),
-			UpdatedAt:    now(),
+			CreatedAt:    lastingNow(),
+			UpdatedAt:    lastingNow(),
 			ID:           id,
 			Mode:         session.ModeOIDC,
 			Issuer:       "https://" + id + ".idp.example",
@@ -678,7 +684,7 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 			Enabled:    enabled,
 		}
 
-		err := h.Providers.CreateProviderConfig(t.Context(), p, ServerChange(now(), "sign-in-provider:"+id))
+		err := h.Providers.CreateProviderConfig(t.Context(), p, storetest.ServerChange(lastingNow(), "sign-in-provider:"+id))
 		if err != nil {
 			t.Fatalf("create the provider %q: %v", id, err)
 		}
