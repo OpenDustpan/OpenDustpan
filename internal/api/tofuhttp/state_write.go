@@ -426,6 +426,21 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
+	h.releaseForced(w, r, c, &writeTarget{obj: obj, ws: ws}, expect)
+}
+
+// releaseForced does the force-unlock of target for a caller that may do it. It still
+// names the job of the caller to the service, and records the refusal of a job by the
+// service.
+//
+// Defense in depth: the guard refuses each force-unlock by a job before this step.
+// These two parts do not rely on it.
+func (h *Handler) releaseForced(
+	w http.ResponseWriter, r *http.Request, c call, target *writeTarget, expect workspace.Lock,
+) {
+	ctx := r.Context()
+	obj, ws := target.obj, target.ws
+
 	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
