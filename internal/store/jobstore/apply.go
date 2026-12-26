@@ -128,7 +128,7 @@ type applied struct {
 func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 	cur, next, c := a.cur, a.next, a.change
 
-	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, at: now}, func() error {
+	return moveEffects(ctx, tx, move{cur: cur, next: next, event: c.Event, end: c.End, at: now}, func() error {
 		if err := closeLate(ctx, tx, next, c.Event); err != nil {
 			return err
 		}
@@ -153,10 +153,12 @@ type moveTx interface {
 }
 
 // move is a move of a job from cur to next at the time at. event is the event
-// that caused it, or empty for the end of a job by a restore.
+// that caused it, or empty for the end of a job by a restore. end is the end of the
+// operation of the phase, or nil.
 type move struct {
 	cur, next *job.Job
 	event     job.Event
+	end       *job.OperationEnd
 	at        time.Time
 }
 
@@ -166,7 +168,7 @@ type move struct {
 // operations of the phases in the way of the caller, and can still change the
 // state of the job.
 func moveEffects(ctx context.Context, tx moveTx, m move, operations func() error) error {
-	if err := endProxyLogs(ctx, tx, m.cur, m.next, m.at); err != nil {
+	if err := endProxyLogs(ctx, tx, &phaseEnd{cur: m.cur, next: m.next, op: m.end, now: m.at}); err != nil {
 		return err
 	}
 
@@ -188,16 +190,25 @@ func moveEffects(ctx context.Context, tx moveTx, m move, operations func() error
 	return nil
 }
 
-// endProxyLogs ends the proxy logs of the phase that the change of cur to next
+// phaseEnd is a change of a job from cur to next at the time now, with the end of its
+// operation, or nil.
+type phaseEnd struct {
+	cur, next *job.Job
+	op        *job.OperationEnd
+	now       time.Time
+}
+
+// endProxyLogs ends the proxy logs of the phase that the change e of a job
 // ends, and appends their audit entry in the transaction tx. A phase ends when
 // the job leaves it or when the job ends. A takeover or a release keeps the
 // phase, so its proxy logs stay open for the entry.
-func endProxyLogs(ctx context.Context, tx moveTx, cur, next *job.Job, now time.Time) error {
+func endProxyLogs(ctx context.Context, tx moveTx, e *phaseEnd) error {
+	cur, next := e.cur, e.next
 	if next.Current == cur.Current && !next.State.Terminal() {
 		return nil
 	}
 
-	entry := job.EndProxyLogs(next, cur.Current, now)
+	entry := job.EndProxyLogs(next, cur.Current, e.op, e.now)
 	if entry == nil {
 		return nil
 	}

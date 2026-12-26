@@ -211,7 +211,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
-	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
+	sess, late, err := h.lookupSession(r.Context(), rt, proof.Subject)
 	if err != nil {
 		return h.refuseLookup(r, rt, lateProof{body: c.body, sum: sum, proof: proof}, err)
 	}
@@ -237,11 +237,11 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return errWrongSessionKind
 	}
 
-	if rt.Scope == ScopeSessionKey && !h.sessionRate.allow(sess.ID, h.now()) {
+	if !h.sessionRate.allow(sess.ID, h.now()) {
 		return h.refuseRate(r, sess.Runner, actionSessionRefused)
 	}
 
-	c.session, c.proof, c.contentSHA256 = sess, proof, sum
+	c.session, c.late, c.proof, c.contentSHA256 = sess, late, proof, sum
 
 	return nil
 }
@@ -262,6 +262,30 @@ func (h *Handler) refuseLookup(r *http.Request, rt Route, in lateProof, err erro
 	h.recordSessionRefusal(r, rt, in.proof.Subject, err)
 
 	return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
+}
+
+// lookupSession returns the session id. For the records of a job proxy, and for no other
+// route, it also returns a proxy session whose claim ended its operation: the last
+// records come after the call that ends the phase. The late session is nil for a session
+// with a live claim.
+func (h *Handler) lookupSession(
+	ctx context.Context, rt Route, id string,
+) (runner.Session, *runner.LateSession, error) {
+	sess, err := h.handoffs.Session(ctx, id)
+	if err == nil {
+		return sess, nil, nil
+	}
+
+	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
+		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
+	}
+
+	late, err := h.handoffs.LateProxySession(ctx, id)
+	if err != nil {
+		return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", err)
+	}
+
+	return late.Session, &late, nil
 }
 
 // recordSessionRefusal records a refusal of the session layer before the proof

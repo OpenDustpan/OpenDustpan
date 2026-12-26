@@ -154,7 +154,7 @@ type EndedSession struct {
 	Job string
 }
 
-// SessionReader reads job sessions. SessionStore holds it.
+// SessionReader is the part of SessionStore that reads a job session for a request.
 type SessionReader interface {
 	// Session returns the session id, or ErrNotFound. It returns
 	// ErrClaimLost when the claim of the session is no longer live, so a
@@ -167,6 +167,14 @@ type SessionReader interface {
 	// and ErrRetired as Session does. Its result is no Session: nothing may
 	// write or read under it.
 	EndedSession(ctx context.Context, id string) (EndedSession, error)
+	// LateProxySession returns the session id of a job proxy whose claim ended its
+	// operation, with the job and the phase of the claim. It is only for the records
+	// that a job proxy sends after the end of its phase: the caller checks the time.
+	// It returns ErrNotFound for an unknown session, and ErrRetired when an
+	// administrator retired the runner. It returns ErrClaimLost for a session of
+	// another kind, for an operation that did not end, and for a claim that a later
+	// claim of the operation replaced.
+	LateProxySession(ctx context.Context, id string) (LateSession, error)
 }
 
 // SessionStore is the persistence port for handoff tokens and job sessions.
@@ -383,6 +391,15 @@ type ClaimRecord struct {
 	ClaimedAt time.Time
 	// HasSession is true when the claim has a job session.
 	HasSession bool
+}
+
+// LateSession is the session of a job proxy whose claim ended its operation.
+type LateSession struct {
+	Session Session
+	// Job is the ID of the job of the claim, or empty for a sweep, and Phase is the
+	// index of its phase.
+	Job   string
+	Phase int
 }
 
 // JoinAudit returns the audit entries of a join, from its result. The
