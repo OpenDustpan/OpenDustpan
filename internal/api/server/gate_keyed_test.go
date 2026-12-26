@@ -81,6 +81,49 @@ func TestGateKeyReplayChecksTheAuthorization(t *testing.T) {
 	}
 }
 
+// TestCreateOnlyPutWithAKey proves for each kind of object that a repeat of a
+// create-only put with its key gets the stored answer and not a refusal, that
+// the key without If-None-Match is another request, and that a new key gets the
+// refusal of an object that exists.
+func TestCreateOnlyPutWithAKey(t *testing.T) {
+	t.Parallel()
+
+	for _, res := range gateScenarioResources() {
+		t.Run(res.singular, func(t *testing.T) {
+			t.Parallel()
+
+			e := newOwnershipKeyEnv(t)
+			create := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("If-None-Match", "*")
+				e.ServeHTTP(w, r)
+			})
+
+			item := gateBase + "acme/" + res.segment
+			if !res.single {
+				item += "/once"
+			}
+
+			call := gateCall{http.MethodPut, item, res.doc, ""}
+
+			first := serveGate(t, keyedGate{h: create, key: "k"}, call)
+			wantStatus(t, first, http.StatusOK)
+			wantReplayOf(t, first, serveGate(t, keyedGate{h: create, key: "k"}, call))
+
+			plain := serveGate(t, keyedGate{h: e, key: "k"}, call)
+			wantStatus(t, plain, http.StatusUnprocessableEntity)
+			wantCode(t, plain, errcode.RequestIdempotencyKeyReused)
+
+			again := serveGate(t, keyedGate{h: create, key: "new"}, call)
+			wantStatus(t, again, http.StatusPreconditionFailed)
+			wantCode(t, again, errcode.GateObjectExists)
+
+			if n := e.changes(t); n != 1 {
+				t.Errorf("audit entries of the writes = %d, want 1", n)
+			}
+		})
+	}
+}
+
 // TestApprovalDefaultKeyWithNothingToDelete proves that a delete of no approval
 // default stores its answer: a repeat does not delete a default that was made
 // after it. With If-Match the handler does not read the default, so the delete
