@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -57,6 +58,18 @@ func invalidRecords(reason, message string) *recordsRefusalError {
 	return &recordsRefusalError{
 		reason: reason, status: http.StatusBadRequest, code: protocol.ErrorInvalid, message: message,
 	}
+}
+
+// openLogForRules opens the proxy log of a claim with a proxy rule. A claim with no proxy
+// rule starts no job proxy, so nothing would end its log.
+func (h *Handler) openLogForRules(
+	ctx context.Context, sp *sessionPhase, session string, assignment *proxysessionsvc.Assignment,
+) error {
+	if len(assignment.Rules) == 0 {
+		return nil
+	}
+
+	return h.openProxyLog(ctx, sp, session, assignment.RulesDigest)
 }
 
 // openProxyLog opens the proxy log of the proxy session in the phase of sp.
@@ -109,6 +122,8 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 
 		return
 	}
+
+	h.noteRunner(ctx, c.session.Runner, in.ignored)
 
 	if in.mark != nil {
 		err = h.recorder.MarkProxyLog(ctx, sp.claim, c.session.ID, *in.mark)
@@ -209,6 +224,8 @@ type proxyBatch struct {
 	seq   int
 	batch proxyrecord.RecordBatch
 	mark  *job.ProxyLogMark
+	// ignored is the number of the fields of the body that the server does not know.
+	ignored int
 }
 
 // readProxyRecords checks the number and the body of a batch.
@@ -228,21 +245,15 @@ func readProxyRecords(number string, body []byte) (proxyBatch, *recordsRefusalEr
 	}
 
 	req := protocol.ProxyRecordsRequest{Records: nil, Last: nil}
-	if err = decodeBody(body, &req); err != nil {
+	// A field that the server does not know is not in req, so no record and no log gets it.
+	ignored, err := decodeBody(body, &req)
+	if err != nil {
 		// The text of a decode error can hold a part of the body.
 		return none, invalidRecords(recordsRefusedDecode, "the batch of proxy records is not valid JSON of its form")
 	}
 
 	if req.Last != nil {
-		if len(req.Records) != 0 {
-			return none, invalidRecords(recordsRefusedMark, "an end mark has no proxy records")
-		}
-
-		// The number of the mark is the number of the batches before it. The recorder
-		// checks the two numbers.
-		return proxyBatch{
-			seq: seq, batch: none.batch, mark: &job.ProxyLogMark{Batches: seq, Missing: req.Last.Missing},
-		}, nil
+		return readProxyMark(seq, &req, ignored)
 	}
 
 	// The end mark of a full log is the only request with this number.
@@ -264,7 +275,29 @@ func readProxyRecords(number string, body []byte) (proxyBatch, *recordsRefusalEr
 		return none, invalidRecords(recordsRefusedContent, err.Error())
 	}
 
-	return proxyBatch{seq: seq, batch: batch, mark: nil}, nil
+	return proxyBatch{seq: seq, batch: batch, mark: nil, ignored: ignored}, nil
+}
+
+// readProxyMark checks the end mark of req, a request with the number seq.
+func readProxyMark(seq int, req *protocol.ProxyRecordsRequest, ignored int) (proxyBatch, *recordsRefusalError) {
+	var none proxyBatch
+
+	if len(req.Records) != 0 {
+		return none, invalidRecords(recordsRefusedMark, "an end mark has no proxy records")
+	}
+
+	// A missing or misspelled number must not read as 0, which says that the records
+	// are complete.
+	if req.Last.Missing == nil {
+		return none, invalidRecords(recordsRefusedMark, "an end mark needs the number of the missing records")
+	}
+
+	// The number of the mark is the number of the batches before it. The recorder
+	// checks the two numbers.
+	return proxyBatch{
+		seq: seq, batch: none.batch, mark: &job.ProxyLogMark{Batches: seq, Missing: *req.Last.Missing},
+		ignored: ignored,
+	}, nil
 }
 
 // recordsOf returns the domain form of the records of a request. It checks

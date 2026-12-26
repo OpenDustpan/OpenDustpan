@@ -114,6 +114,8 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	sp, err := h.phaseOf(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -133,13 +135,10 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
-	// A claim with no proxy rule starts no job proxy, so nothing would end its log.
-	if len(assignment.Rules) > 0 {
-		if err = h.openProxyLog(ctx, &sp, sess.ID, assignment.RulesDigest); err != nil {
-			h.writeError(ctx, w, err)
+	if err = h.openLogForRules(ctx, &sp, sess.ID, &assignment); err != nil {
+		h.writeError(ctx, w, err)
 
-			return
-		}
+		return
 	}
 
 	h.logger.InfoContext(ctx, "job proxy opened a proxy session", slog.String("session", sess.ID),

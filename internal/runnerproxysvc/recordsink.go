@@ -71,7 +71,7 @@ func (s *SessionSender) SendRecords(ctx context.Context, seq int, records []prox
 // EndRecords implements RecordSender.
 func (s *SessionSender) EndRecords(ctx context.Context, batches int, missing int64) error {
 	return s.send(ctx, batches, protocol.ProxyRecordsRequest{
-		Records: []protocol.ProxyRecord{}, Last: &protocol.ProxyRecordsLast{Missing: missing},
+		Records: []protocol.ProxyRecord{}, Last: &protocol.ProxyRecordsLast{Missing: &missing},
 	})
 }
 

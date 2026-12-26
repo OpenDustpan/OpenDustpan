@@ -20,6 +20,10 @@ The job proxy SHALL send an end mark after its last batch, with the number of re
 - **WHEN** an end mark names a number that is not the number of the stored batches
 - **THEN** the server refuses the mark
 
+#### Scenario: End mark with no number
+- **WHEN** an end mark has no number of missing records, or has it under a name that the server does not know
+- **THEN** the server refuses the end mark with 400, and the phase does not show its records as complete
+
 ### Requirement: Records after the end of the phase
 
 The server SHALL take the records and the end mark of the proxy session that ended the phase for at most 30 seconds after the end, with the same limits as each other batch, and SHALL write one audit entry for each of them. It SHALL refuse the batch when a request in it started after the end of the phase.

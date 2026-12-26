@@ -326,6 +326,7 @@ func (p *followsPlan) checkReplaceDenied(
 		Kind:      p.row.Kind,
 		Frequency: p.row.Frequency,
 		SourceID:  p.row.Source.ID,
+		Paths:     p.row.Paths,
 		RunAsID:   p.row.RunAsID,
 		Enabled:   false,
 	}

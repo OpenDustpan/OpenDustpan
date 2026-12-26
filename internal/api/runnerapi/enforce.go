@@ -31,6 +31,9 @@ type call struct {
 	// proxy records gets one.
 	late    *runner.LateSession
 	handoff protocol.SessionRequest
+	// handoffIgnored is the number of members of the handoff request that the
+	// server does not know.
+	handoffIgnored int
 	// contentSHA256 is the signed hash of the body of an upload. The handler
 	// compares it with the hash of the bytes that it got.
 	contentSHA256 []byte

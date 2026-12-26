@@ -643,8 +643,9 @@ type ProxyRecordsRequest struct {
 
 // ProxyRecordsLast is the end mark of the records of a job proxy.
 type ProxyRecordsLast struct {
-	// Missing is the number of the records that the job proxy could not send.
-	Missing int64 `json:"missing"`
+	// Missing is the number of the records that the job proxy could not send. The
+	// server refuses an end mark without it.
+	Missing *int64 `json:"missing"`
 }
 
 // ProxyRecord is one part of the record of one request. It has no field for a

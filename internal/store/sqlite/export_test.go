@@ -3,9 +3,11 @@ package sqlite //nolint:testpackage // The white-box template state is unexporte
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -294,6 +296,34 @@ func CountRunnerControlRows(ctx context.Context, s *Store) (map[string]int64, er
 	}
 
 	return counts, nil
+}
+
+// DumpTable returns the rows of table as text, in the order of the text.
+func DumpTable(ctx context.Context, s *Store, table string) ([]string, error) {
+	columns, err := s.liveColumns(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+
+	fields := make([]string, 0, len(columns))
+	for _, column := range columns {
+		fields = append(fields, `quote("`+column+`")`)
+	}
+
+	query := `SELECT json_group_array(line) FROM (SELECT ` + strings.Join(fields, ` || ',' || `) +
+		` AS line FROM "` + table + `" ORDER BY 1)`
+
+	var text string
+	if err := statementOf(query).queryRow(ctx, s.conn).Scan(&text); err != nil {
+		return nil, fmt.Errorf("read table %s: %w", table, err)
+	}
+
+	var lines []string
+	if err := json.Unmarshal([]byte(text), &lines); err != nil {
+		return nil, fmt.Errorf("decode the rows of table %s: %w", table, err)
+	}
+
+	return lines, nil
 }
 
 // SetItemKeyAttemptDeadline makes the attempt deadline of each item key

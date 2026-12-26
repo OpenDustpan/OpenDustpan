@@ -178,7 +178,7 @@ func newAutomaticStart(t *testing.T) *automaticStart {
 		ID: "f1", Kind: trigger.KindFollows, Source: s.source, Enabled: true,
 		Unit:      graph.Unit{Namespace: ns.Name, Tool: target.Tool(), ID: target.UnitID()},
 		Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: service.ID,
+		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: service.ID, Paths: trigger.StoredPaths(""),
 	}}
 
 	return s

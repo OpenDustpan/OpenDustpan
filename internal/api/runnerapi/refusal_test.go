@@ -119,7 +119,7 @@ func TestRunnerRequestsAreRefused(t *testing.T) {
 		},
 		{
 			"a body that is not the poll request",
-			func() (int, []byte) { return r.call(protocol.PathPoll, map[string]any{"unknown": 1}) },
+			func() (int, []byte) { return r.call(protocol.PathPoll, map[string]any{"Wait": 1}) },
 			http.StatusBadRequest, protocol.ErrorInvalid,
 		},
 		{
