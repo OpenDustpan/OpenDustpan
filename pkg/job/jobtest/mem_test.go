@@ -1413,6 +1413,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	if c.Event == job.EventClaim && next.Current < len(next.Phases) && next.Phases[next.Current].Kind == job.PhasePlan {
 		next.Phases[next.Current].StateVersion = ""
+		next.Phases[next.Current].Plan = nil
 	}
 
 	if f, ok := changes[c.Event]; ok {

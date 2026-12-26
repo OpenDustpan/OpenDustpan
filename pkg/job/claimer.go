@@ -1352,12 +1352,24 @@ func (c *DurableClaimer) checkFence(ctx context.Context, pc *PhaseClaim, j *Job)
 }
 
 // claimEntries returns the audit entries of the claim op of the current
-// phase of j: the entry of runner:claim for a phase that changes resources,
-// and none for a phase that changes nothing. A takeover is a claim too. The
-// entry commits with the event of the claim. The end of a phase, a release and
+// phase of j: the entry of runner:claim for a phase that changes resources and
+// for a claim that drops the plan of an earlier claim, and none for another phase
+// that changes nothing. A takeover is a claim too. The entry commits with the event of the claim. The end of a phase, a
+// release and
 // a renewal write none.
 func (c *DurableClaimer) claimEntries(op *durable.Operation, j *Job) []audit.Entry {
-	if j.Current >= len(j.Phases) || !j.Phases[j.Current].Kind.Changes() {
+	if j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	if p.Kind == PhasePlan && p.Plan != nil {
+		reason := "the job drops the plan " + p.Plan.ID + " of an earlier claim, because the phase plans again"
+
+		return []audit.Entry{c.claimEntry(op, j, audit.OutcomeSuccess, reason)}
+	}
+
+	if !p.Kind.Changes() {
 		return nil
 	}
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -39,6 +40,10 @@ func statePlanCases() []recorderCase {
 		{"plans: PutPlan stores the plan with the hashes, the state version and the retention", testPlanPut},
 		{"plans: a state write after the claim fails the phase with ErrPlanStale", testPutPlanStale},
 		{"plans: a takeover records the state version again, and the plan reads it", testPlanTakeover},
+		{
+			"plans: a takeover drops the plan of the lost claim, and the new claim stores its own",
+			testPlanTakeoverStored,
+		},
 		{"plans: PutPlan and a state write in parallel agree", testPlanAndStateWrite},
 	}
 }
@@ -327,6 +332,80 @@ func testPlanTakeover(t *testing.T, h RecorderHarness) {
 	p := putPlan(t, h, second)
 	if p.StateVersion != current {
 		t.Fatalf("plan state version = %q, want %q: the takeover read it again", p.StateVersion, current)
+	}
+}
+
+// testPlanTakeoverStored takes a plan phase again that stored its plan, after its lease
+// ended and after its runner gave it back. The plan of the earlier claim never counts as
+// the plan of the new one, and the audit log names it.
+func testPlanTakeoverStored(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+
+	for i, lose := range []func(a *job.Assignment){
+		func(a *job.Assignment) { lapse(t, h.Harness, a) },
+		func(a *job.Assignment) {
+			if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+				t.Fatalf("Release = %v", err)
+			}
+		},
+	} {
+		j := dispatched(t, h.Harness, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
+		first := claimOf(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+		old := putPlan(t, h, first)
+
+		lose(first)
+
+		second, err := claimAgainOf(t, h.Harness, runnerTwo, runnerKind(&j))
+		if err != nil {
+			t.Fatalf("second claim = %v", err)
+		}
+
+		checkDroppedPlan(t, h, f, second, &old)
+
+		// A late write of the earlier claim never brings its plan back.
+		_, err = h.Recorder.PutPlan(t.Context(), first.Claim, planParts("a", "b"))
+		if !errors.Is(err, job.ErrClaimLost) {
+			t.Fatalf("PutPlan by the earlier claim = %v, want ErrClaimLost", err)
+		}
+
+		p, err := h.Recorder.PutPlan(t.Context(), second.Claim, planParts("new display", "new apply"))
+		if err != nil {
+			t.Fatalf("PutPlan by the new claim = %v", err)
+		}
+
+		if got := jobOf(t, h.Harness, j.ID).Phases[0].Plan; p.ID == old.ID || got == nil || got.ID != p.ID {
+			t.Fatalf("plan of the phase = %+v, want the new plan %s and not %s", got, p.ID, old.ID)
+		}
+
+		assertPart(t, h, old.ID, job.OutputPlanApply, applyBinary)
+		assertPart(t, h, p.ID, job.OutputPlanApply, "new apply")
+	}
+}
+
+// checkDroppedPlan checks that the phase of the claim a has no plan, and that one entry
+// of the claim names the plan old that it dropped.
+func checkDroppedPlan(t *testing.T, h RecorderHarness, f fixture, a *job.Assignment, old *job.PlanRef) {
+	t.Helper()
+
+	if got := jobOf(t, h.Harness, a.Claim.Job).Phases[0].Plan; a.Job.Phases[0].Plan != nil || got != nil {
+		t.Fatalf("plan after the claim = %+v, stored %+v, want none", a.Job.Phases[0].Plan, got)
+	}
+
+	named := 0
+
+	entries := claimEntriesOf(t, h.Harness, f)
+	for i := range entries {
+		e := &entries[i]
+		if e.JobID == string(a.Claim.Job) && e.Subject == runnerTwo && e.Outcome == audit.OutcomeSuccess &&
+			strings.Contains(e.Reason, old.ID) {
+			named++
+		}
+	}
+
+	if named != 1 {
+		t.Fatalf("%d entries name the dropped plan %s, want 1", named, old.ID)
 	}
 }
 

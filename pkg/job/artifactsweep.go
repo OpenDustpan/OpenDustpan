@@ -66,7 +66,7 @@ const (
 // ArtifactNames is what the rows of one job name in the blob store.
 type ArtifactNames struct {
 	// Plans holds the ID of each plan row of the job: a stored plan, a plan
-	// that a replan cleared and a reserved plan with no part yet.
+	// that a replan or a later claim cleared and a reserved plan with no part yet.
 	Plans []string
 	// Parts holds, for each stored plan of Plans, the kinds of the parts that
 	// its manifest names. A plan that is not in Parts, or that has no kind in

@@ -94,7 +94,7 @@ newest job.
 
 The sweep keeps these blobs:
 
-- each part of a plan whose row exists, also a plan that a replan cleared and
+- each part of a plan whose row exists, also a plan that a replan or a later claim cleared and
   a reserved plan with no part yet,
 - the blob of each chunk that a log version counts,
 - each blob younger than the grace period,

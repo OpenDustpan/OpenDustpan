@@ -335,7 +335,9 @@ type Store interface {
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
 	//     caller applies EventReplan.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
-	//     current state version of the unit, at each claim.
+	//     current state version of the unit, at each claim. It also clears
+	//     the plan of an earlier claim of the phase, which a takeover or a
+	//     release left. That plan stays as after EventReplan.
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its
