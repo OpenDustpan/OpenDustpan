@@ -877,6 +877,27 @@ func faSeamRows() []faSeamRow {
 	}
 }
 
+// TestRefusedSessionOfTheStoreNamesTheSignIn makes the store refuse the session
+// that the handler accepted. The answer names the sign-in of that session.
+func TestRefusedSessionOfTheStoreNamesTheSignIn(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{firstadmin.ErrSessionInvalid, firstadmin.ErrStaleSignIn} {
+		f := newFAFixture(t)
+		f.spy.fail = cause
+
+		rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(faWrongCode), asSession("alice"))
+		faWant(t, cause.Error(), rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+		var body faErrorBody
+		decodeInto(t, rec.Body.String(), &body)
+
+		if body.Reauthenticate != "/api/server/sign-in/corp?fresh=1" {
+			t.Errorf("%v: reauthenticate = %q, want the sign-in of the session", cause, body.Reauthenticate)
+		}
+	}
+}
+
 // TestUnavailableServiceGivesA500WithNoDetail makes the service fail with an
 // error that no row of the mapping names, and with ErrUnavailable. The answer
 // is a 500 that holds nothing of the cause and no coded text. A mutant that

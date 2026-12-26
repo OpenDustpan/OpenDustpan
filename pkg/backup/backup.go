@@ -80,6 +80,10 @@ const (
 	// it: the code lives 10 minutes and names a person of the installation
 	// that made it. The marker table, TableFirstAdministrator, travels.
 	TableFirstAdministratorCodes = "first_administrator_codes"
+	// TableFollowsDeliveries stays empty until publication. Before the
+	// first writer ships, move it out of EmptiedTables and handle restore.
+	TableFollowsDeliveries = "follows_deliveries"
+
 	// TableGateBreakGlassPasses holds the break-glass passes of gates in
 	// error. A pass lives 15 minutes and is used once, so a backup leaves it
 	// out and a restore empties it: a restored pass that a write used after
@@ -190,9 +194,9 @@ const TableTOTPFactors = "mfa_totp_factors"
 //nolint:gochecknoglobals // The shared frozen table list: Go has no constant slices, and both adapters use this one source.
 var Tables = []string{
 	portTableNamespaces,
-	"stacks",
+	portTableStacks,
 	"stack_tags",
-	"updates",
+	portTableUpdates,
 	"checkpoints",
 	"checkpoint_supersedes",
 	"update_events",
@@ -217,7 +221,7 @@ var Tables = []string{
 	"gate_records",
 	"blob_purges",
 	"workspaces",
-	"state_versions",
+	portTableStateVersions,
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,

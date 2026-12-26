@@ -695,6 +695,7 @@ func hostileOperation(change func(o *apidesc.Operation)) apidesc.Operation {
 		IdempotencyKey:  false,
 		IfMatch:         false,
 		IfMatchRequired: false,
+		CreateOnly:      false,
 		ETag:            false,
 		Query:           nil,
 		Statuses:        []int{200},

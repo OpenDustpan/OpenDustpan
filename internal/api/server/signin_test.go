@@ -452,7 +452,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Agreement:          &apiserver.Agreement{Store: st, SigningKeyID: ""},
 		StoreChecks:        nil,
 		LockRecorder:       nil,
-		NamespaceRecorder:  nil,
+		NamespaceRecorder:  st,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

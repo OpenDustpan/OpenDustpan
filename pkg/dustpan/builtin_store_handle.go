@@ -76,7 +76,14 @@ type AccessStorePorts interface {
 	principalStorePorts
 	accesstoken.Store
 	hostRecoveryStorePorts
+	tempAdminStorePorts
+}
+
+// tempAdminStorePorts holds the records of the temporary administrators and
+// the read of those that end as the last site administrator.
+type tempAdminStorePorts interface {
 	tempadmin.Store
+	tempadmin.LastAdministratorReader
 }
 
 // auditStorePorts holds the ports of the audit log.

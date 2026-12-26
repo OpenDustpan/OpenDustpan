@@ -131,6 +131,7 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	// A tool can fail after it wrote its plan, so the server shows no plan while
 	// the phase runs.
 	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+	run.endsTheSteps(ctx, t, run.launcher.Assignment.Steps)
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
 	})
