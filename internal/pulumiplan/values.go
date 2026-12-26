@@ -125,11 +125,12 @@ func isComputed(text string) bool {
 // hide returns the masked node of value. A value with an unknown part stays
 // unknown, so that a mask never hides that the plan leaves something open.
 func hide(reason plansummary.MaskReason, value map[string]any) *planread.Node {
+	known := classifier{reveal: true}.object(value).Known()
 	if !holdsUnknown(value) {
-		return planread.Masked(reason, value)
+		return planread.MaskedWith(reason, value, known)
 	}
 
-	return planread.MaskedUnknown(reason, 1, classifier{reveal: true}.object(value).Known())
+	return planread.MaskedUnknown(reason, 1, known)
 }
 
 // holdsUnknown reports whether a part of value is not known before the apply.

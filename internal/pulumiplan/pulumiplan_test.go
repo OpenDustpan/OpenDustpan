@@ -408,24 +408,73 @@ func TestUnknownPartWithNoMask(t *testing.T) {
 	}
 }
 
-// TestRevealUnknownSignature checks that the reveal shows an object as unknown
-// when the preview does not know its signature, and does not show the mark that
-// Pulumi writes for an unknown value.
-func TestRevealUnknownSignature(t *testing.T) {
+// TestRevealOddSignature checks the reveal of an object with a signature that is
+// no constant of Pulumi. An unknown signature leaves the object open, and the
+// text that Pulumi writes for a secret stays masked. The reveal shows neither
+// text.
+func TestRevealOddSignature(t *testing.T) {
 	t.Parallel()
 
-	body := previewWith(stepOf("update", `,"oldState":{"type":"r","inputs":{"a":"zq-old"}},`+
-		`"newState":{"type":"r","inputs":{"a":{"`+sigKey+`":"`+computed+`","user":"zq-user"}}}`))
+	for name, tc := range map[string]struct {
+		signature string
+		state     plansummary.ValueState
+		reason    plansummary.MaskReason
+		hidden    bool
+	}{
+		"unknown":           {computed, plansummary.ValueUnknown, "", true},
+		"a text for secret": {"[secret]", plansummary.ValueMasked, plansummary.MaskNotStored, false},
+	} {
+		body := previewWith(stepOf("update", `,"oldState":{"type":"r","inputs":{"a":"zq-old"}},`+
+			`"newState":{"type":"r","inputs":{"a":{"`+sigKey+`":"`+tc.signature+`","user":"zq-user"}}}`))
 
-	summary, err := pulumiplan.SummaryRevealer{}.Reveal(t.Context(), bytes.NewReader(body))
-	if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
-		t.Fatalf("Reveal = %+v, %v; want one value", summary, err)
+		summary, err := pulumiplan.SummaryRevealer{}.Reveal(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Errorf("%s: Reveal = %+v, %v; want one value", name, summary, err)
+
+			continue
+		}
+
+		got := summary.Changes[0].Values[0].After
+		if got.State() != tc.state || got.Reason() != tc.reason || got.HiddenPart() != tc.hidden || got.JSON() != nil {
+			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want %s %q, %t and no content",
+				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.state, tc.reason, tc.hidden)
+		}
 	}
+}
 
-	got := summary.Changes[0].Values[0].After
-	if got.State() != plansummary.ValueUnknown || !got.HiddenPart() || got.JSON() != nil {
-		t.Errorf("after = %s, hidden part %t, content %s; want unknown, a hidden part and no content",
-			got.State(), got.HiddenPart(), got.JSON())
+// TestSummaryMaskedPartOfAnUnknownValue checks an object with an unknown field
+// beside a field that the reader masks. The summary says that the preview holds a
+// part of the object only when the masked field has a content.
+func TestSummaryMaskedPartOfAnUnknownValue(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		field  string
+		hidden bool
+	}{
+		"a secret with no content":             {`{"` + sigKey + `":"` + secretSig + `"}`, false},
+		"a secret with a null":                 {`{"` + sigKey + `":"` + secretSig + `","value":null}`, false},
+		"a secret whose value Pulumi left out": {`{"` + sigKey + `":"` + secretSig + `","value":"[secret]"}`, false},
+		"an unknown signature, an empty value": {`{"` + sigKey + `":"0000","value":{}}`, false},
+		"a secret with a content":              {`{"` + sigKey + `":"` + secretSig + `","value":"zq-user"}`, true},
+		"a signature that is no text":          {`{"` + sigKey + `":7}`, true},
+	} {
+		body := previewWith(stepOf("update", `,"oldState":{"type":"r","inputs":{"a":"zq-old"}},`+
+			`"newState":{"type":"r","inputs":{"a":{"p":`+tc.field+`,"id":"`+computed+`"}}}`))
+
+		summary, err := pulumiplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+		if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+			t.Errorf("%s: %+v, %v; want one value", name, summary, err)
+
+			continue
+		}
+
+		got := summary.Changes[0].Values[0].After
+		if got.State() != plansummary.ValueUnknown || got.Reason() == "" || got.HiddenPart() != tc.hidden ||
+			got.JSON() != nil {
+			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown, a reason, %t and no content",
+				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.hidden)
+		}
 	}
 }
 

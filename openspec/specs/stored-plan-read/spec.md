@@ -38,7 +38,7 @@ The server SHALL answer a tool-neutral summary of the stored plan of one job to 
 - **THEN** the change has the kind `delete`, and `deposed` holds the key of the copy
 
 ### Requirement: The summary shows what the plan leaves open
-The server SHALL show each value that the plan leaves unknown as `unknown`, before the other values of its change, and SHALL count them for the change and for the plan before it applies a limit. The answer SHALL say whether the plan holds a part of such a value that the answer does not show. When the server also masks the value, the answer SHALL give the reason of the mask. A null, an empty object or list, and a text with an unknown part do not count as such a part.
+The server SHALL show each value that the plan leaves unknown as `unknown`, before the other values of its change, and SHALL count them for the change and for the plan before it applies a limit. The answer SHALL say whether the plan holds a part of such a value that the answer does not show. When the server also masks the value, the answer SHALL give the reason of the mask. A null, an empty object or list, a text with an unknown part, a secret that the tool left out of the plan, and a text that the tool writes to mark the kind of a value do not count as such a part.
 
 #### Scenario: A secret that the plan does not hold
 - **GIVEN** a Pulumi preview with `[secret]` for one input

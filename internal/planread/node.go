@@ -102,11 +102,17 @@ func MaskedUnknown(reason plansummary.MaskReason, count int, known bool) *Node {
 // Masked returns the node of a masked value. The node keeps only a hash of
 // value, to see whether the two sides differ.
 func Masked(reason plansummary.MaskReason, value any) *Node {
+	return MaskedWith(reason, value, HoldsKnown(value))
+}
+
+// MaskedWith is Masked for a value in which a tool writes constants of its own.
+// known says whether value holds something apart from those constants.
+func MaskedWith(reason plansummary.MaskReason, value any, known bool) *Node {
 	n := newNode(nodeMasked)
 	n.reason = reason
 	n.digest = DigestOf(value)
 	n.opaque = reason == plansummary.MaskNotStored
-	n.known = HoldsKnown(value) && !n.opaque
+	n.known = known && !n.opaque
 
 	return n
 }
