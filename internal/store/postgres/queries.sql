@@ -7272,7 +7272,9 @@ SELECT count(*) FROM inventory
 WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id);
 
 -- name: ExpireDueFollowsDelivery :one
--- Only after Claim validates the locked candidate. A lease taken just
+-- Only after refuseBadHistory and the claim check of the locked candidate.
+-- Defense in depth: the conditions on the history do not rely on either.
+-- A lease taken just
 -- before the deadline can keep the row out of the due set past 24 hours.
 -- Return the stored reason for the audit in this transaction.
 UPDATE follows_deliveries

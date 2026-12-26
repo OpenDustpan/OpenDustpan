@@ -160,17 +160,16 @@ func (f DeliveryTerminal) checkExpiryReasons(t *testing.T, fence namespace.Fence
 	f.insert(r)
 	f.expireOnce(t, fence, r, DueNow)
 	r.LimitName, r.LimitValue = "", 0
-	for _, reason := range []string{waitInternal, waitUnavailable} {
-		r.VersionID, r.Reason = reason, reason
+	for _, reason := range []string{"", waitInternal, waitUnavailable} {
+		r.VersionID, r.Reason = "wait-"+reason, reason
 		f.insert(r)
 		f.expireOnce(t, fence, r, DueNow)
 	}
 }
 
-func (f DeliveryTerminal) rejectBadHistory(t *testing.T, fence namespace.Fence) {
-	t.Helper()
-	before := f.Count("SELECT count(*) FROM audit_entries")
-	for name, change := range map[string]func(*DueRow){
+// badHistories returns a change for each history that no wait can write.
+func badHistories() map[string]func(*DueRow) {
+	return map[string]func(*DueRow){
 		"unknown":     func(r *DueRow) { r.Reason, r.LimitName, r.LimitValue = invalidWaitField, "", 0 },
 		"no-limit":    func(r *DueRow) { r.LimitValue = 0 },
 		"wrong-limit": func(r *DueRow) { r.LimitName = invalidWaitField },
@@ -178,8 +177,18 @@ func (f DeliveryTerminal) rejectBadHistory(t *testing.T, fence namespace.Fence) 
 		"extra-count": func(r *DueRow) { r.Reason, r.LimitName = waitUnavailable, "" },
 		"success":     func(r *DueRow) { r.StartedBy = invalidWaitField },
 		"time":        func(r *DueRow) { r.EndedAtMs = 1 },
-		"closed":      func(r *DueRow) { r.Outcome = expiredCandidate },
-	} {
+	}
+}
+
+// rejectBadHistory sends each bad row to the statement alone. The statement
+// must not rely on the check that runs before it.
+func (f DeliveryTerminal) rejectBadHistory(t *testing.T, fence namespace.Fence) {
+	t.Helper()
+	before := f.Count("SELECT count(*) FROM audit_entries")
+	changes := badHistories()
+	changes["closed"] = func(r *DueRow) { r.Outcome = expiredCandidate }
+	changes["publication"] = func(r *DueRow) { r.PublishedAtMs = 0 }
+	for name, change := range changes {
 		r := expiryCandidate()
 		r.VersionID = name
 		change(&r)
@@ -190,4 +199,34 @@ func (f DeliveryTerminal) rejectBadHistory(t *testing.T, fence namespace.Fence) 
 	if f.Count("SELECT count(*) FROM audit_entries") != before {
 		t.Fatal("invalid history wrote an audit entry")
 	}
+}
+
+// CheckBadHistory puts a valid aged row behind each bad one. The bad row must
+// end with one denial, so that the next selection reaches the valid row.
+func (f DeliveryTerminal) CheckBadHistory(t *testing.T) {
+	t.Helper()
+	f.Seed(`INSERT INTO namespaces(name,id,primary_installation,failover_version,created_at_ms)
+ VALUES ('team','ns-one','eu-west',1,1)`)
+	fence := namespace.Fence{Namespace: corruptScope, FailoverVersion: 1}
+	for name, change := range badHistories() {
+		bad, good := expiryCandidate(), expiryCandidate()
+		bad.VersionID, good.VersionID = "bad-"+name, "good-"+name
+		change(&bad)
+		f.insert(bad)
+		f.insert(good)
+		f.want(t, bad)
+		before := f.Count("SELECT count(*) FROM audit_entries")
+		if err := f.End(fence, fence, nil, DueNow); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		f.checkTerminal(t, bad)
+		events, err := f.Audit.List(t.Context(), fence.Namespace, audit.Page{Size: 1, Before: 0})
+		if err != nil || len(events.Entries) != 1 || events.Entries[0].Reason != corruptReason ||
+			f.Count("SELECT count(*) FROM audit_entries") != before+1 {
+			t.Fatalf("%s: want one denial of the damaged row", name)
+		}
+		f.want(t, good)
+		f.expireOnce(t, fence, good, DueNow)
+	}
+	f.checkExpiryReasons(t, fence)
 }

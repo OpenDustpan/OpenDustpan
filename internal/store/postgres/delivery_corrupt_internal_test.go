@@ -68,6 +68,37 @@ func TestFollowsDeliveryDueExpiry(t *testing.T) {
 	terminalFixture(t, s, expireDueFixture).CheckDueExpiry(t)
 }
 
+func TestFollowsDeliveryBadHistory(t *testing.T) {
+	t.Parallel()
+	s := openPlanStore(t)
+	terminalFixture(t, s, endDueFixture).CheckBadHistory(t)
+}
+
+// endDueFixture runs the checks of a selected row in the order that a claim
+// needs. It never writes a claim.
+func endDueFixture(
+	ctx context.Context,
+	q *db.Queries,
+	fence namespace.Fence,
+	row db.FollowsDelivery,
+	now int64,
+) error {
+	if ended, err := refuseBadHistory(ctx, q, fence, row, now); ended || err != nil {
+		return err
+	}
+	id := trigger.ID(row.TriggerID)
+	_, err := id.ClaimDelivery(namespace.ID(row.NamespaceID), trigger.DeliveryClaimRow{
+		NamespaceID: namespace.ID(row.NamespaceID), TriggerID: id, VersionID: row.VersionID,
+		SourceUnitID: row.SourceUnitID, TargetUnitID: row.TargetUnitID, RunAsID: row.RunAsID,
+		Outcome: row.Outcome, PublishedAtMS: row.PublishedAtMs, NextAttemptMS: row.NextAttemptMs,
+		AttemptCount: row.AttemptCount, ClaimID: row.ClaimID,
+	}, "claim-new", now)
+	if !errors.Is(err, trigger.ErrDeliveryExpired) {
+		return err
+	}
+	return expireDueFixture(ctx, q, fence, row, now)
+}
+
 // expireDueFixture tests the statement and fallback audit in the same
 // transaction. Production Claim must validate the candidate before deciding
 // to expire it and resolve the actor and configurer under the lock.
