@@ -4,7 +4,7 @@ Status: accepted · 2026-12-22. Decision 1 records the answer of the project own
 
 Changes:
 
-- Changes ADR 100 decision 7: a phase that fails during a cancel, or a last phase that succeeds, ends the job `canceled` when no change began.
+- Changes ADR 100 decision 7: a phase that fails, or a last phase that succeeds, during a cancel ends the job `canceled` with no change.
 - Changes ADR 100 decision 14: a canceled direct push whose commit began ends `failed`.
 - Changes ADR 101 decision 13: the same rule applies to a phase that a runner reports as failed after a cancel.
 
@@ -45,9 +45,9 @@ as canceled".
    - A direct push began, or the job has a record of a delivery. Its commit can be
      on the branch of a person. The reason names the trailer to search for. The
      commit of a review request does not count when the executor gives back its
-     claim or loses it: it is only on the branch of the job. The server starts the
-     cleanup of that branch, and the job shows if the branch stays. When the open of
-     the review request began, a person can have merged it, so it counts.
+     claim or loses it: it is only on the branch of the job. The server then
+     cleans up that branch, and the job shows if the branch stays. When the open of
+     the review request began, it counts, because a person can merge it at once.
    - The executor reports the failure of a deliver phase, or of another phase that
      can change resources, with no record of a step.
 
