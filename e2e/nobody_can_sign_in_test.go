@@ -120,6 +120,10 @@ func recoveryCases() []recoveryCase {
 			store: lite, name: "provider in wrong hands, maintenance mode", fresh: false, env: local,
 			run: (*recoveryRun).hostileProvider,
 		},
+		{
+			store: lite, name: "provider in wrong hands, no password sign-in", fresh: false, env: local,
+			run: (*recoveryRun).hostileProviderWithNoPassword,
+		},
 		{store: pg, name: "password, fresh off", fresh: false, env: local, run: (*recoveryRun).lostPassword},
 		{store: pg, name: "provider broken, fresh on", fresh: true, env: sso, run: (*recoveryRun).brokenProvider},
 	}
@@ -1124,11 +1128,62 @@ func (r *recoveryRun) hostileProvider(t *testing.T) {
 
 	r.temporaryAdministrator(t)
 	r.disablesLastProvider(t)
+	r.disablesPerson(t, id)
+	r.passes(t, pageStep("3", "maintenance/leave"), `"state": "normal"`)
+	r.recoversFromHostile(t)
+}
+
+// hostileProviderWithNoPassword is hostileProvider while the password sign-in
+// is off. The server refuses the disable of the last provider, and maintenance
+// mode refuses the change of the setting, so the server leaves the mode first.
+func (r *recoveryRun) hostileProviderWithNoPassword(t *testing.T) {
+	t.Helper()
+
+	id := r.storedAdministrator(t)
+	r.setPasswordSignInOff(t)
+	r.call(t, http.MethodPost, "/api/dustpan/v1/maintenance/enter", "", http.StatusOK)
+
+	r.temporaryAdministrator(t)
+
+	disable := pageStep("3", "enabled: false").with("<provider>", e2e.StoredSignInProvider)
+
+	r.fails(t, disable, "local-user.no-sign-in-path")
+	r.fails(t, pageStep("3", "REVISION="), "maintenance.in-maintenance")
+	r.passes(t, pageStep("3", "maintenance/leave"), `"state": "normal"`)
+	r.passes(t, pageStep("3", "REVISION="), `"value": "true"`)
+	r.disablesLastProvider(t)
+	r.disablesPerson(t, id)
+	r.recoversFromHostile(t)
+}
+
+// setPasswordSignInOff sets the password sign-in to "false".
+func (r *recoveryRun) setPasswordSignInOff(t *testing.T) {
+	t.Helper()
+
+	_, tag := passkeysReadFreshAuth(t, r.env)
+
+	resp, err := r.env.ServerAPIStatusKeyed(t.Context(), e2e.TypedRequest{
+		Token: r.env.AdminToken(), Method: http.MethodPatch, Path: installSettingsRoute,
+		ContentType: "application/merge-patch+json", Body: `{"signIn.localPassword.enabled":"false"}`, IfMatch: tag,
+	}, e2e.NewIdempotencyKey())
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("turn the password sign-in off = %d, %v: %s", resp.Status, err, resp.Body)
+	}
+}
+
+// disablesPerson lists the people of the provider and disables the person.
+func (r *recoveryRun) disablesPerson(t *testing.T, id string) {
+	t.Helper()
 
 	r.passes(t, pageStep("3", "?prefix=<provider>:").with("<provider>", e2e.StoredSignInProvider),
 		`"id": "`+id+`"`, `"disabledAt": null`)
 	r.passes(t, pageStep("3", "/disable").with("<principal ID>", id), `"disabledAt": "20`)
-	r.passes(t, pageStep("3", "maintenance/leave"), `"state": "normal"`)
+}
+
+// recoversFromHostile makes the new administrator, and proves that nobody can
+// enable the provider while its person is off.
+func (r *recoveryRun) recoversFromHostile(t *testing.T) {
+	t.Helper()
 
 	r.newUser(t)
 	r.newAdministrator(t)
