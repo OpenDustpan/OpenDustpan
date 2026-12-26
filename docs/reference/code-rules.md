@@ -464,12 +464,13 @@ records `unit:write` with outcome `denied` in the audit log.
   other people.
 - A body that needs more memory than the whole budget while it arrives gets 413,
   because another try cannot succeed.
-- With the default settings, one account cannot keep the budget from others. Two
-  accounts together can, for up to 5 minutes at a time. Each account needs two bodies
-  that take 32 MiB of memory each, and must then continue to send at least 64 KiB in
-  each 3 seconds. When you raise `--max-checkpoint-bytes`, `--max-secret-batch-bytes`
-  or `--max-state-bytes`, raise the budget too. Else one account can hold all of it
-  with one large body. [Find who fills the memory of large
+- With the default settings, one account cannot fill the budget. It can hold about
+  68 MiB with one full batch of secrets, so an equally large batch of another person
+  can get 503 in that time. Two accounts together can fill the budget, for up to 5
+  minutes at a time. For this they must continue to send at least 64 KiB in each 3
+  seconds for each body. When you raise `--max-checkpoint-bytes`,
+  `--max-secret-batch-bytes` or `--max-state-bytes`, raise the budget too. Else one
+  account can hold all of it with one large body. [Find who fills the memory of large
   requests](../guides/observe.md#find-who-fills-the-memory-of-large-requests) tells what
   an administrator does then.
 - One person gets at most one half of the budget. A service account counts as a

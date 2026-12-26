@@ -289,7 +289,7 @@ groups:
 ## Request log
 
 One middleware writes one line for each request.
-Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter` and, for a signed-in request, `subject`.
+Each line holds `method`, `route`, `status`, `duration_ms`, `bytes`, `request_id`, `adapter`, `client_ip` when the server knows the address and, for a signed-in request, `subject`.
 The route is the pattern only, never the path.
 Probe and metrics requests log at `debug`.
 `--log-level` (`DUSTPAN_LOG_LEVEL`) sets the level.
