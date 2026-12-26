@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 )
 
 // FixCommand is the one command that writes the description again after a
@@ -298,6 +300,9 @@ var requestHeaders = map[string]string{
 var requestCookies = map[string]string{
 	SessionCookie: "the security scheme sessionCookie",
 	AccessCookie:  "the security scheme accessCookie",
+	// A client only sends back what the start of the sign-in set, as a browser
+	// does with each cookie.
+	signinchallenge.Cookie: "not described: set by the start of a passkey sign-in and sent back by the browser",
 }
 
 // RequestHeaders returns a copy of the list of the request headers that a

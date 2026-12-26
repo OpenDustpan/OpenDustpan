@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -72,24 +71,21 @@ func errorCodeOf(rec *httptest.ResponseRecorder) string {
 }
 
 // budgetCase is a route of the sign-in with a WebAuthn credential and the
-// requests that spend its budget. A refusal with a code in allowed does not
-// end the spend.
+// count of the requests that spend its budget.
 type budgetCase struct {
-	name    string
-	target  string
-	allowed []string
-	limit   int
+	name   string
+	target string
+	limit  int
 }
 
 // spendBudget sends the requests of tc from the peer untrusted, each with a new
-// X-Forwarded-For value. It fails the test if the budget refuses one of them,
-// except with a code in tc.allowed.
+// X-Forwarded-For value. It fails the test if the budget refuses one of them.
 func spendBudget(t *testing.T, h http.Handler, tc *budgetCase, untrusted string) {
 	t.Helper()
 
 	for i := range tc.limit {
 		rec := webauthnPost(t, h, tc.target, untrusted, "203.0.113."+strconv.Itoa(i+1))
-		if rec.Code == http.StatusTooManyRequests && !slices.Contains(tc.allowed, errorCodeOf(rec)) {
+		if rec.Code == http.StatusTooManyRequests {
 			t.Fatalf("request %d was refused before the budget was spent: %s", i+1, rec.Body)
 		}
 	}
@@ -108,12 +104,9 @@ func TestWebauthnGatesUseTheResolvedSourceAddress(t *testing.T) {
 
 	for _, tc := range []budgetCase{
 		// 20 failed responses refuse the address on the next request.
-		{"failed responses", webauthnFinishRoute, nil, 20},
-		// A start spends a unit of a budget of 30, also when the count of open
-		// challenges of the address (20) refuses it. So 20 starts work, the
-		// next 10 are refused by that count and spend the budget, and the
-		// start after them is refused by the budget of starts.
-		{"starts", webauthnBeginRoute, []string{errcode.MFASignInSourceLimit}, 30},
+		{"failed responses", webauthnFinishRoute, 20},
+		// 30 starts spend the budget of starts of the address.
+		{"starts", webauthnBeginRoute, 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

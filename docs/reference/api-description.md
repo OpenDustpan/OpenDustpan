@@ -105,6 +105,9 @@ because the browser or the proxy sets them, or because they change no answer:
 - `User-Agent` and `Dustpan-Channel`: the server writes them to the audit
   record only.
 
+The description does not show the cookie `__Host-dustpan_passkey` either. The
+start of a passkey sign-in sets it, and the browser sends it back at the end.
+
 The server reads no other request header and no other cookie on a route in the
 description. This covers the code of the routes and the code that they call.
 

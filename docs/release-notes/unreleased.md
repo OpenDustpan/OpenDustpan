@@ -70,3 +70,15 @@ that the first release notes must hold.
   fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
   the launcher of this build send only `step-user-refused` and `launcher-exit`.
+
+### The end of a passkey sign-in needs the cookie of its start
+
+- `POST /api/dustpan/v1/sign-in/passkey/begin` stores no challenge. It sets the
+  sealed cookie `__Host-dustpan_passkey`, and
+  `POST /api/dustpan/v1/sign-in/passkey/finish` refuses a request without it.
+- The counts of open sign-in challenges for each source address, each site
+  group and the installation are gone, with the error code
+  `mfa.sign-in-source-limit`. The budgets of each source address stay.
+- The schema baseline of both databases changes.
+- What to do: a browser needs no change. A client that is not a browser must
+  send the cookie back. For a `dev` database, run `opendustpan dev reset`.

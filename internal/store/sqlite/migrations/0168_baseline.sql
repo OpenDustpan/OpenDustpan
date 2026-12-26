@@ -1934,17 +1934,12 @@ CREATE TABLE local_user_resets (
 
 CREATE TABLE passkey_challenges (
     digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    kind          TEXT    NOT NULL CHECK (kind IN ('register', 'sign-in', 'second-factor', 'fresh')),
-    principal_id  TEXT    NOT NULL DEFAULT '' CHECK (length(principal_id) <= 128),
+    kind          TEXT    NOT NULL CHECK (kind IN ('register', 'second-factor', 'fresh')),
+    principal_id  TEXT    NOT NULL CHECK (length(principal_id) BETWEEN 1 AND 128),
     pending_id    TEXT    NOT NULL DEFAULT '' CHECK (length(pending_id) <= 128),
     session_id    TEXT    NOT NULL DEFAULT '' CHECK (length(session_id) <= 128),
-    source        TEXT    NOT NULL DEFAULT '' CHECK (length(source) <= 64 AND source NOT GLOB '*[^ -~]*'),
-    source_group  TEXT    NOT NULL DEFAULT '' CHECK (length(source_group) <= 64 AND source_group NOT GLOB '*[^ -~]*'),
     created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000),
-    CHECK ((kind = 'sign-in') = (principal_id = '')),
-    CHECK ((kind = 'sign-in') = (source <> '')),
-    CHECK ((kind = 'sign-in') = (source_group <> ''))
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000)
 ) STRICT;
 
 CREATE TABLE passkeys (
@@ -2480,9 +2475,6 @@ CREATE INDEX placement_rules_order ON placement_rules (namespace, position);
 CREATE INDEX local_user_resets_expiry ON local_user_resets (expires_at_ms);
 
 CREATE INDEX passkey_challenges_expiry ON passkey_challenges (expires_at_ms);
-CREATE INDEX passkey_challenges_kind_expiry ON passkey_challenges (kind, expires_at_ms);
-CREATE INDEX passkey_challenges_source ON passkey_challenges (source, expires_at_ms);
-CREATE INDEX passkey_challenges_source_group ON passkey_challenges (source_group, expires_at_ms);
 
 CREATE INDEX passkeys_principal ON passkeys (principal_id, created_at_ms, id);
 CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors (person_id) WHERE pending = 0;

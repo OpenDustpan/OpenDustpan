@@ -182,13 +182,9 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), fmt.Errorf("passkey gate: %w", err)
 	}
 
-	passkeyBeginGate, err := authgate.NewRefusing(authgate.Config{
-		Next: refuseAll{}, Charge: nil, Logger: env.logger, Now: env.now,
-		Failures: env.failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
-		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
-	})
+	passkeyBeginGate, err := newPasskeyBeginGate(env.failures, env.logger, env.now)
 	if err != nil {
-		return nil, noSignInGates(), fmt.Errorf("passkey begin gate: %w", err)
+		return nil, noSignInGates(), err
 	}
 
 	gates := signInGates{
@@ -322,6 +318,27 @@ func newPasskeyFailureGate(
 // passkeyBeginGateScope names the budget of the begins of a passkey sign-in in
 // the shared count.
 const passkeyBeginGateScope = "passkeybegin"
+
+// newPasskeyBeginGate returns the gate of the begins of a passkey sign-in. It
+// refuses a source over the budget at once, with no wait. It counts no begins
+// of all sources together: over the count of sources that it tracks, it
+// forgets the source that it saw least recently, and a new source always gets a
+// full budget. So a flood from many sources never refuses the sign-in of a
+// break-glass account from another source.
+func newPasskeyBeginGate(
+	failures authgate.FailureCounter, logger *slog.Logger, now func() time.Time,
+) (*authgate.Gate, error) {
+	gate, err := authgate.NewRefusing(authgate.Config{
+		Next: refuseAll{}, Charge: nil, Logger: logger, Now: now,
+		Failures: failures, Window: 0, CounterErrors: nil, Scope: passkeyBeginGateScope,
+		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passkey begin gate: %w", err)
+	}
+
+	return gate, nil
+}
 
 // refuseAll is the Next of the sign-in gate. The sign-in routes never look
 // up a token through that gate; if one does, it gets no principal.

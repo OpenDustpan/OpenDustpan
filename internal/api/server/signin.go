@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -137,8 +138,7 @@ type SignIn struct {
 	// passkey sign-in uses. Nil mounts no passkey sign-in route.
 	PasskeySignIn PasskeySignInService
 	// PasskeyBeginLimiter is the per-address budget of the begins of a passkey
-	// sign-in. Each begin writes a challenge row. Nil mounts no passkey
-	// sign-in route.
+	// sign-in. Nil mounts no passkey sign-in route.
 	PasskeyBeginLimiter SignInLimiter
 	// PasskeyLimiter is the per-address budget of the failed responses of a
 	// passkey sign-in. Nil mounts no passkey sign-in route.
@@ -157,6 +157,9 @@ type SignIn struct {
 	// Sealer seals the access cookie of each sign-in and opens it on each
 	// request that the session cookie authenticated. Required.
 	Sealer session.Sealer
+	// ChallengeSealer seals the challenge cookie of a passkey sign-in and opens it
+	// at the end. Nil mounts no passkey sign-in route.
+	ChallengeSealer signinchallenge.Sealer
 }
 
 // StoredProviders finds the sign-in providers that the API keeps.
@@ -190,6 +193,8 @@ type signInState struct {
 	devAdmin          identity.Principal
 	// sealer seals the access cookie of each sign-in.
 	sealer session.Sealer
+	// challengeSealer seals the challenge cookie of a passkey sign-in.
+	challengeSealer signinchallenge.Sealer
 	// methods finds the sign-in method of a session.
 	methods sessionauth.StepMethods
 }
@@ -282,6 +287,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		passwordProviders: passwordProviders,
 		checker:           checker,
 		sealer:            cfg.Sealer,
+		challengeSealer:   cfg.ChallengeSealer,
 		methods:           cfg.StepMethod,
 		devCode:           cfg.DevCode,
 		devAdmin:          cfg.DevAdmin,

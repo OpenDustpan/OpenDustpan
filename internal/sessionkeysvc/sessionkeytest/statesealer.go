@@ -1,13 +1,16 @@
 package sessionkeytest
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"maps"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinchallenge"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -42,6 +45,15 @@ func samplePending(now time.Time) session.PendingClaims {
 	}
 }
 
+// sampleChallenge returns the claims of a passkey sign-in of now.
+func sampleChallenge(now time.Time) signinchallenge.Claims {
+	now = ms(now)
+
+	return signinchallenge.Claims{
+		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), Kind: "sign-in", Challenge: fill(0x66),
+	}
+}
+
 // stateKinds returns the kinds of the state sealer and of the cookie sealer
 // by name, so a case can seal one kind and open it as another.
 func stateKinds() map[string]stateKind {
@@ -70,6 +82,20 @@ func stateKinds() map[string]stateKind {
 			},
 			open: func(ctx context.Context, h RingHarness, raw string) error {
 				_, err := h.Ring.StateSealer().OpenPending(ctx, raw, h.Clock.Now())
+
+				return err
+			},
+		},
+		"challenge": {
+			seal: func(t *testing.T, h RingHarness) string {
+				t.Helper()
+				v, err := h.Ring.StateSealer().SealChallenge(t.Context(), sampleChallenge(h.Clock.Now()))
+				wantOK(t, err)
+
+				return v
+			},
+			open: func(ctx context.Context, h RingHarness, raw string) error {
+				_, err := h.Ring.StateSealer().OpenChallenge(ctx, raw, h.Clock.Now())
 
 				return err
 			},
@@ -137,6 +163,7 @@ func RunStateSealer(t *testing.T, factory func(t *testing.T) RingHarness) {
 	cases := stateSealerCases()
 	maps.Copy(cases, stateBoundaryCases())
 	maps.Copy(cases, crossKindCases())
+	maps.Copy(cases, challengeCases())
 
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -164,12 +191,15 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 }
 
 // stateBoundaryCases returns the boundary and changed-value cases of each of
-// OpenRequest, OpenPending and OpenNonce.
+// OpenRequest, OpenPending, OpenChallenge and OpenNonce.
 func stateBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 	out := map[string]func(t *testing.T, h RingHarness){}
 
 	for _, kind := range []struct{ op, name string }{
-		{op: "OpenRequest", name: "request"}, {op: "OpenPending", name: "pending"}, {op: "OpenNonce", name: "nonce"},
+		{op: "OpenRequest", name: "request"},
+		{op: "OpenPending", name: "pending"},
+		{op: "OpenNonce", name: "nonce"},
+		{op: "OpenChallenge", name: "challenge"},
 	} {
 		k := stateKinds()[kind.name]
 
@@ -251,6 +281,22 @@ func crossKindCases() map[string]func(t *testing.T, h RingHarness) {
 			{"forge", "nonce"},
 		},
 		"ARefreshCookieDoesNotOpenAsAForgeOrAnAccessCookie": {{"refresh", "forge"}, {"refresh", "access"}},
+		"NoOtherKindOpensAsAChallenge": {
+			{"request", "challenge"},
+			{"pending", "challenge"},
+			{"nonce", "challenge"},
+			{"access", "challenge"},
+			{"refresh", "challenge"},
+			{"forge", "challenge"},
+		},
+		"AChallengeOpensAsNoOtherKind": {
+			{"challenge", "request"},
+			{"challenge", "pending"},
+			{"challenge", "nonce"},
+			{"challenge", "access"},
+			{"challenge", "refresh"},
+			{"challenge", "forge"},
+		},
 	}
 
 	out := map[string]func(t *testing.T, h RingHarness){}
@@ -269,6 +315,103 @@ func crossKindCases() map[string]func(t *testing.T, h RingHarness) {
 	}
 
 	return out
+}
+
+// challengeCases returns the cases of the challenge cookie alone.
+func challengeCases() map[string]func(t *testing.T, h RingHarness) {
+	return map[string]func(t *testing.T, h RingHarness){
+		"ChallengeRoundTrip":                                  stateChallengeRoundTrip,
+		"AChallengeAtItsExpiryIsExpired":                      stateAChallengeAtItsExpiryIsExpired,
+		"SealChallengeRefusesClaimsWithAnEmptyField":          stateSealChallengeRefusesEmptyClaims,
+		"OpenChallengeRefusesAPlaintextThatNoSealMakes":       stateOpenChallengeRefusesPlantedValues,
+		"TheSealedChallengeFitsInACookieAndHoldsNoPlainValue": stateTheSealedChallengeHoldsNoPlainValue,
+	}
+}
+
+func stateChallengeRoundTrip(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := sampleChallenge(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealChallenge(t.Context(), in)
+	wantOK(t, err)
+
+	got, err := h.Ring.StateSealer().OpenChallenge(t.Context(), v, in.ExpiresAt.Add(-time.Millisecond))
+	wantOK(t, err)
+
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("OpenChallenge = %+v, want %+v", got, in)
+	}
+}
+
+func stateAChallengeAtItsExpiryIsExpired(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := sampleChallenge(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealChallenge(t.Context(), in)
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenChallenge(t.Context(), v, in.ExpiresAt)
+	wantIs(t, err, session.ErrCookieExpired)
+}
+
+func stateSealChallengeRefusesEmptyClaims(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	noExpiry, noKind, noChallenge := sampleChallenge(h.Clock.Now()), sampleChallenge(h.Clock.Now()),
+		sampleChallenge(h.Clock.Now())
+	noExpiry.ExpiresAt, noKind.Kind, noChallenge.Challenge = time.Time{}, "", [signinchallenge.Size]byte{}
+
+	for _, c := range []signinchallenge.Claims{noExpiry, noKind, noChallenge} {
+		_, err := h.Ring.StateSealer().SealChallenge(t.Context(), c)
+		wantIs(t, err, session.ErrInvalid)
+	}
+}
+
+// stateOpenChallengeRefusesPlantedValues opens values that hold a good key and
+// the right purpose, and a plaintext that SealChallenge never makes.
+func stateOpenChallengeRefusesPlantedValues(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	p := h.PlantKey(t)
+	exp := `"expiresAt":` + itoa(ms(h.Clock.Now()).Add(time.Minute).UnixMilli())
+	good := `"challenge":"` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x66}, signinchallenge.Size)) + `"`
+	short := `"challenge":"` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x66}, 16)) + `"`
+	zero := `"challenge":"` + base64.StdEncoding.EncodeToString(make([]byte, signinchallenge.Size)) + `"`
+
+	open := func(plain string) error {
+		_, err := h.Ring.StateSealer().OpenChallenge(
+			t.Context(), p.Seal(signinchallenge.Cookie, []byte(plain)), h.Clock.Now(),
+		)
+
+		return err
+	}
+
+	wantOK(t, open(`{`+exp+`,"kind":"sign-in",`+good+`}`))
+	wantIs(t, open(`{`+exp+`,"kind":"sign-in",`+good+`,"admin":true}`), session.ErrCookieOpen)
+	wantIs(t, open(`{`+exp+`,"kind":"sign-in",`+short+`}`), session.ErrCookieOpen)
+	wantIs(t, open(`{`+exp+`,"kind":"sign-in",`+zero+`}`), session.ErrCookieOpen)
+	wantIs(t, open(`{`+exp+`,"kind":"sign-in"}`), session.ErrCookieOpen)
+	wantIs(t, open(`{`+exp+`,`+good+`}`), session.ErrCookieOpen)
+	wantIs(t, open(`{"expiresAt":0,"kind":"sign-in",`+good+`}`), session.ErrCookieExpired)
+}
+
+func stateTheSealedChallengeHoldsNoPlainValue(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := sampleChallenge(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealChallenge(t.Context(), in)
+	wantOK(t, err)
+
+	if len(v) > session.MaxCookieValue {
+		t.Fatalf("the sealed challenge has %d bytes, over %d", len(v), session.MaxCookieValue)
+	}
+
+	if strings.Contains(v, base64.StdEncoding.EncodeToString(in.Challenge[:])[:16]) {
+		t.Fatal("the sealed challenge holds the plain challenge")
+	}
 }
 
 func stateNonceRoundTrip(t *testing.T, h RingHarness) {
@@ -430,7 +573,7 @@ func stateAMACTokenInTheCookieFormDoesNotOpenAsStateOrNonce(t *testing.T, h Ring
 
 	raw := macTokenInCookieForm(t, h)
 
-	for _, name := range []string{"request", "pending", "nonce"} {
+	for _, name := range []string{"request", "pending", "challenge", "nonce"} {
 		wantOpenRefused(t, stateKinds()[name].open(t.Context(), h, raw))
 	}
 }

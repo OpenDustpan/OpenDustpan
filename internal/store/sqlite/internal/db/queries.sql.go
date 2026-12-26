@@ -1909,61 +1909,6 @@ func (q *Queries) CountOpenOperationsOfKinds(ctx context.Context, arg CountOpenO
 	return count, err
 }
 
-const countOpenPasskeyChallenges = `-- name: CountOpenPasskeyChallenges :one
-SELECT COUNT(*) FROM passkey_challenges WHERE kind = ? AND expires_at_ms > ?
-`
-
-type CountOpenPasskeyChallengesParams struct {
-	Kind        string
-	ExpiresAtMs int64
-}
-
-// The challenges of one kind that have not expired at the given time.
-func (q *Queries) CountOpenPasskeyChallenges(ctx context.Context, arg CountOpenPasskeyChallengesParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOpenPasskeyChallenges, arg.Kind, arg.ExpiresAtMs)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countOpenPasskeyChallengesBySource = `-- name: CountOpenPasskeyChallengesBySource :one
-SELECT COUNT(*) FROM passkey_challenges WHERE kind = ? AND source = ? AND expires_at_ms > ?
-`
-
-type CountOpenPasskeyChallengesBySourceParams struct {
-	Kind        string
-	Source      string
-	ExpiresAtMs int64
-}
-
-// The challenges of one kind from one source that have not expired at the
-// given time.
-func (q *Queries) CountOpenPasskeyChallengesBySource(ctx context.Context, arg CountOpenPasskeyChallengesBySourceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOpenPasskeyChallengesBySource, arg.Kind, arg.Source, arg.ExpiresAtMs)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countOpenPasskeyChallengesBySourceGroup = `-- name: CountOpenPasskeyChallengesBySourceGroup :one
-SELECT COUNT(*) FROM passkey_challenges WHERE kind = ? AND source_group = ? AND expires_at_ms > ?
-`
-
-type CountOpenPasskeyChallengesBySourceGroupParams struct {
-	Kind        string
-	SourceGroup string
-	ExpiresAtMs int64
-}
-
-// The challenges of one kind from one site group that have not expired at the
-// given time.
-func (q *Queries) CountOpenPasskeyChallengesBySourceGroup(ctx context.Context, arg CountOpenPasskeyChallengesBySourceGroupParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOpenPasskeyChallengesBySourceGroup, arg.Kind, arg.SourceGroup, arg.ExpiresAtMs)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countOpenRunnerJoinTokens = `-- name: CountOpenRunnerJoinTokens :one
 SELECT COUNT(*)
 FROM runner_join_tokens
@@ -3304,9 +3249,8 @@ func (q *Queries) CreatePasskey(ctx context.Context, arg CreatePasskeyParams) (i
 }
 
 const createPasskeyChallenge = `-- name: CreatePasskeyChallenge :execrows
-INSERT INTO passkey_challenges (digest, kind, principal_id, pending_id, session_id, source, source_group,
-                                created_at_ms, expires_at_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO passkey_challenges (digest, kind, principal_id, pending_id, session_id, created_at_ms, expires_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
@@ -3316,8 +3260,6 @@ type CreatePasskeyChallengeParams struct {
 	PrincipalID string
 	PendingID   string
 	SessionID   string
-	Source      string
-	SourceGroup string
 	CreatedAtMs int64
 	ExpiresAtMs int64
 }
@@ -3329,8 +3271,6 @@ func (q *Queries) CreatePasskeyChallenge(ctx context.Context, arg CreatePasskeyC
 		arg.PrincipalID,
 		arg.PendingID,
 		arg.SessionID,
-		arg.Source,
-		arg.SourceGroup,
 		arg.CreatedAtMs,
 		arg.ExpiresAtMs,
 	)
@@ -31803,7 +31743,7 @@ func (q *Queries) TakeBlobDeleteLease(ctx context.Context, arg TakeBlobDeleteLea
 }
 
 const takePasskeyChallenge = `-- name: TakePasskeyChallenge :one
-DELETE FROM passkey_challenges WHERE digest = ? RETURNING digest, kind, principal_id, pending_id, session_id, source, source_group, created_at_ms, expires_at_ms
+DELETE FROM passkey_challenges WHERE digest = ? RETURNING digest, kind, principal_id, pending_id, session_id, created_at_ms, expires_at_ms
 `
 
 // The delete of a challenge returns it, so that a challenge works once,
@@ -31817,8 +31757,6 @@ func (q *Queries) TakePasskeyChallenge(ctx context.Context, digest string) (Pass
 		&i.PrincipalID,
 		&i.PendingID,
 		&i.SessionID,
-		&i.Source,
-		&i.SourceGroup,
 		&i.CreatedAtMs,
 		&i.ExpiresAtMs,
 	)
