@@ -44,22 +44,27 @@ func TestCheckNamespaceName(t *testing.T) {
 			t.Parallel()
 
 			err := checkPortableValue(portTableNamespaces, "name", tc.value)
-			if tc.ok {
-				if err != nil {
-					t.Fatalf("check = %v, want no error", err)
-				}
-
-				return
+			if tc.ok != (err == nil) {
+				t.Fatalf("check = %v, want no error %t", err, tc.ok)
 			}
 
-			if !errors.Is(err, ErrCorrupt) || !errors.Is(err, namespace.ErrInvalidName) {
-				t.Fatalf("check = %v, want ErrCorrupt and namespace.ErrInvalidName", err)
-			}
-
-			const longest = 1000
-			if text := err.Error(); len(text) > longest || strings.ContainsAny(text, "\r\n\x00\x1b") {
-				t.Errorf("error text = %.200q with %d bytes, want one short line", text, len(text))
+			if err != nil {
+				checkNameRefusal(t, err)
 			}
 		})
+	}
+}
+
+// checkNameRefusal checks that err is the refusal of a name, in one short line.
+func checkNameRefusal(t *testing.T, err error) {
+	t.Helper()
+
+	if !errors.Is(err, ErrCorrupt) || !errors.Is(err, namespace.ErrInvalidName) {
+		t.Errorf("check = %v, want ErrCorrupt and namespace.ErrInvalidName", err)
+	}
+
+	const longest = 1000
+	if text := err.Error(); len(text) > longest || strings.ContainsAny(text, "\r\n\x00\x1b") {
+		t.Errorf("error text = %.200q with %d bytes, want one short line", text, len(text))
 	}
 }

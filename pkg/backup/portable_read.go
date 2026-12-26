@@ -241,20 +241,30 @@ func checkManualLockReason(value any) error {
 // unit settings.
 func checkPortableValue(table, column string, value any) error {
 	switch {
-	case table == portTableNamespaces && column == "id":
-		return checkNamespaceID(value)
-	case table == portTableNamespaces && column == "name":
-		return checkNamespaceName(value)
-	case table == portTableNamespaces && column == portColOutputSharingDefault:
-		return checkOutputSharingDefault(value)
-	case table == portTableNamespaces && column == portColSourceFilter:
-		return checkSourceFilter(value)
+	case table == portTableNamespaces:
+		return checkNamespaceValue(column, value)
 	case table == portTableManualLocks && column == portColReason:
 		return checkManualLockReason(value)
 	case table == TablePersonPreferences && column == portColDocument:
 		return checkPreferencesDocument(value)
 	default:
 		return checkOtherValue(table, column, value)
+	}
+}
+
+// checkNamespaceValue runs the check of the column of a namespace that has one.
+func checkNamespaceValue(column string, value any) error {
+	switch column {
+	case "id":
+		return checkNamespaceID(value)
+	case "name":
+		return checkNamespaceName(value)
+	case portColOutputSharingDefault:
+		return checkOutputSharingDefault(value)
+	case portColSourceFilter:
+		return checkSourceFilter(value)
+	default:
+		return nil
 	}
 }
 
