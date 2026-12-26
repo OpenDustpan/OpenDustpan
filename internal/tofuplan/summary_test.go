@@ -381,6 +381,32 @@ func TestSummaryUnknownSensitive(t *testing.T) {
 	}
 }
 
+// TestSummaryUnknownPartWithNoMask checks a text that becomes an object with an
+// unknown part. Nothing is masked, so the summary shows the text. It says that
+// the plan holds a part of the object, and does not show this part.
+func TestSummaryUnknownPartWithNoMask(t *testing.T) {
+	t.Parallel()
+
+	body := planWith(`{"actions":["update"],"before":{"a":"zq-old"},"before_sensitive":{},` +
+		`"after":{"a":{"user":"zq-user"}},"after_unknown":{"a":{"id":true}},"after_sensitive":{"a":{}}}`)
+
+	summary, err := tofuplan.SummaryReader{}.Summarize(t.Context(), bytes.NewReader(body))
+	if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+		t.Fatalf("Summarize = %+v, %v; want one value", summary, err)
+	}
+
+	got := summary.Changes[0].Values[0]
+	if string(got.Before.JSON()) != `"zq-old"` {
+		t.Errorf("before = %s, want the old text", got.Before.JSON())
+	}
+
+	if got.After.State() != plansummary.ValueUnknown || got.After.Reason() != "" || !got.After.HiddenPart() ||
+		got.After.JSON() != nil {
+		t.Errorf("after = %s %q, hidden part %t, content %s; want unknown with no reason, a hidden part and no content",
+			got.After.State(), got.After.Reason(), got.After.HiddenPart(), got.After.JSON())
+	}
+}
+
 func TestSummaryTooLarge(t *testing.T) {
 	t.Parallel()
 

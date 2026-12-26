@@ -163,6 +163,7 @@ approve a plan in its first 24 hours only.
 | `(masked: unclassified)` | The server cannot tell if the value is a secret. The reveal shows it when the plan holds it. |
 | `(masked: not-stored)` | The plan does not hold the value, so nobody can see it. It can also be unknown. |
 | `(unknown until the apply)` | The tool knows the value only after the apply. |
+| `(a part is unknown until the apply, and the plan holds the other part)` | Nothing here is masked, but the summary cannot compare the two sides part by part. This occurs, for example, when a text becomes an object. The summary does not show the part that the plan holds, and the reveal does not show it either. |
 | `(unknown until the apply, and masked: sensitive)` | The tool knows the value only after the apply, and one side of the change is or holds a secret. The reveal shows nothing more. The reason can also be `unclassified`. |
 | `(masked: sensitive, and a part is unknown until the apply)` | The plan holds one part of the value, and the tool knows the other part only after the apply. The reveal shows the part that the plan holds when the change changes that part, except when the two sides have different types. The reason can also be `unclassified`. |
 | `(no value)` | The value does not exist on this side. |

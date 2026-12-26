@@ -418,7 +418,7 @@ func (n *Node) show(reason plansummary.MaskReason) plansummary.PlanValue {
 	case n.open > 0 && reason != "":
 		return plansummary.MaskedUnknownValue(n.unknownReason(reason), n.known)
 	case n.open > 0:
-		return plansummary.UnknownValue()
+		return plansummary.UnknownValue(n.known)
 	case n.state == nodeAbsent:
 		return plansummary.AbsentValue()
 	case reason != "":

@@ -381,6 +381,10 @@ func TestCompareMaskedUnknown(t *testing.T) {
 		hidden        bool
 	}{
 		"not masked":          {planread.Scalar("x"), planread.Unknown(1), "", false},
+		"a part with no mask": {planread.Scalar("x"), partly, "", true},
+		"only a null with no mask": {
+			planread.Scalar("x"), planread.Object(fields{"a": planread.Unknown(1), "b": planread.Absent()}), "", false,
+		},
 		"sensitive":           {planread.Scalar("x"), planread.SensitiveUnknown(1), plansummary.MaskSensitive, false},
 		"hidden with a part":  {planread.Absent(), partly.Hidden(), plansummary.MaskSensitive, true},
 		"hidden two times":    {planread.Absent(), partly.Hidden().Hidden(), plansummary.MaskSensitive, true},
