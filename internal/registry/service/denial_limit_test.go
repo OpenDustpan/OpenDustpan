@@ -130,7 +130,8 @@ func TestDenialLimiter_FlushWritesCount(t *testing.T) {
 }
 
 // flushReason is the reason of the flush entry of a count of 2.
-const flushReason = "2 further refusals in the last window were not recorded one by one"
+const flushReason = "2 further refusals in the last window were not recorded one by one; " +
+	"they can come from any channel"
 
 // checkServerFlush lets the window of a key of the installation scope end with
 // a count, and checks the flush entry in the installation scope.
@@ -157,7 +158,8 @@ func checkServerFlush(t *testing.T) {
 	checkDenial(t, got[1], "not-found")
 
 	flush := got[2]
-	if flush.Subject != subject || flush.Reason != flushReason || flush.Outcome != audit.OutcomeDenied ||
+	if flush.Subject != subject || flush.Reason != flushReason || flush.Channel != audit.ChannelAPI ||
+		flush.Outcome != audit.OutcomeDenied ||
 		flush.Object != "registry-service:invalid-request" {
 		t.Fatalf("flush entry = %+v, want the count of %s with the reason %q", flush, subject, flushReason)
 	}
@@ -196,7 +198,8 @@ func checkNamespaceFlush(t *testing.T) {
 	}
 
 	flush := inNS[0]
-	if flush.Subject != "other" || flush.Reason != flushReason || flush.Namespace != acme ||
+	if flush.Subject != "other" || flush.Reason != flushReason || flush.Channel != audit.ChannelAPI ||
+		flush.Namespace != acme ||
 		flush.Object != "http:plugin" {
 		t.Fatalf("flush entry = %+v, want the count of other in %s with the reason %q", flush, acme, flushReason)
 	}

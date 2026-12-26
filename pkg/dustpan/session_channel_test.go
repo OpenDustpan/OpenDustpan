@@ -19,12 +19,14 @@ import (
 // writes refuse the empty object, so the test covers refusals and reads. A
 // change needs its own case.
 //
-// The clock of the limit on repeated denials stands still. So no request writes
-// the count of the earlier requests, which has no channel of its own.
+// The clock of the limit on repeated denials moves past the window before each
+// request. So each refusal writes its own entry, and no refusal waits as a count,
+// which has no channel of its own. The speed of the machine changes nothing.
 func TestEverySessionEntryNamesTheConsole(t *testing.T) {
 	t.Parallel()
 
-	s := newStaleServer(t, dustpan.WithDenialClock(fixedDenialTime))
+	clock := newDenialClock()
+	s := newStaleServer(t, dustpan.WithDenialClock(clock.now))
 	s.addReader(t)
 
 	log := s.newEntryReader(t)
@@ -36,6 +38,8 @@ func TestEverySessionEntryNamesTheConsole(t *testing.T) {
 		total := 0
 
 		for _, pattern := range s.patterns {
+			clock.passWindow()
+
 			total += log.checkChannel(t, sessionStart{person: tc.person, provider: "corp", age: time.Minute},
 				tc.subject, pattern, `{}`)
 		}
@@ -51,24 +55,52 @@ func TestEverySessionEntryNamesTheConsole(t *testing.T) {
 	}
 }
 
-func fixedDenialTime() time.Time { return time.Unix(1_790_000_000, 0) }
+// denialClock is a clock for the limit on repeated denials that only the test moves.
+type denialClock struct{ unixNano atomic.Int64 }
+
+func newDenialClock() *denialClock {
+	c := &denialClock{unixNano: atomic.Int64{}}
+	c.unixNano.Store(time.Unix(1_790_000_000, 0).UnixNano())
+
+	return c
+}
+
+func (c *denialClock) now() time.Time { return time.Unix(0, c.unixNano.Load()) }
+
+// passWindow moves the clock past the end of each open window.
+func (c *denialClock) passWindow() { c.unixNano.Add(int64(2 * denylimit.DefaultWindow)) }
 
 // minSessionEntries is a count of audit entries that both persons of the sweep
 // are above. A sweep that no longer reaches the routes is below it.
-const minSessionEntries = 50
+const minSessionEntries = 100
 
 // TestDenialCountNamesNoChannel proves what the entry with the count of an ended
 // window says. A console session made each refusal, but the count can stand for
 // refusals of any channel: the entry has the channel api, and its reason says that
-// this is not the source.
+// this is not the source. The APIs share the limit, so each API that writes the
+// count of another one must say the same.
 func TestDenialCountNamesNoChannel(t *testing.T) {
 	t.Parallel()
 
-	var ahead atomic.Int64
+	for name, writer := range map[string]string{
+		"the shared recorder": "GET /api/server/principals",
+		"the runner protocol": "POST /runner/v1/session/steps/{step}/end",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	s := newStaleServer(t, dustpan.WithDenialClock(func() time.Time {
-		return fixedDenialTime().Add(time.Duration(ahead.Load()))
-	}))
+			checkDenialCount(t, writer)
+		})
+	}
+}
+
+// checkDenialCount makes three refusals of one key, ends the window, and checks
+// the count that the request writer writes.
+func checkDenialCount(t *testing.T, writer string) {
+	t.Helper()
+
+	clock := newDenialClock()
+	s := newStaleServer(t, dustpan.WithDenialClock(clock.now))
 	s.addReader(t)
 
 	log := s.newEntryReader(t)
@@ -78,8 +110,9 @@ func TestDenialCountNamesNoChannel(t *testing.T) {
 		log.checkChannel(t, start, readerSubject, "POST /api/server/namespaces", `{"name":"globex"}`)
 	}
 
-	ahead.Store(int64(2 * denylimit.DefaultWindow))
-	s.send(t, start, "GET /api/server/principals", staleRequest{headers: nil, query: "", body: ""})
+	clock.passWindow()
+	s.send(t, start, writer,
+		staleRequest{headers: map[string]string{"Dustpan-Channel": "console"}, query: "", body: `{}`})
 
 	const want = "2 further refusals in the last window were not recorded one by one; they can come from any channel"
 

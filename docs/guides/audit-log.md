@@ -114,8 +114,9 @@ An entry holds these fields:
   session has the channel `console`, also when the client declares another
   one. Three kinds of entries can have the channel `api` for such a request:
   the use of a break-glass pass, an entry that the server writes for its
-  own follow-up work, and an entry with the count of [repeated denials](#the-limit-on-repeated-denials). A request with an access token can declare its
-  channel in the `Dustpan-Channel` header (`api` or `console`). Unknown
+  own follow-up work, and an entry that has only the count of
+  [repeated denials](#the-limit-on-repeated-denials). A request with an
+  access token can declare its channel in the `Dustpan-Channel` header (`api` or `console`). Unknown
   values are `api`. The approval, the cancel and the log redaction of a job,
   the connect of the built-in agent and a request for a blueprint do not read
   this header: with an access token, their channel is `api`.
@@ -421,7 +422,7 @@ For each principal, action, API, kind of object and namespace, the server writes
 It counts each other denial of that key in the window and writes nothing for it.
 The count goes out in the `reason` of the first entry of the next window (`N further refusals since the last entry`).
 When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
-The `channel` of an entry with such a count is always `api`. It does not say where the refusals came from, because one count can stand for refusals of a console session and of an access token.
+The `channel` of this last entry is always `api`. It does not say where the refusals came from, because one count can stand for refusals of a console session and of an access token.
 In the same way, `N further refusals since the last entry` can count refusals of another channel than the one of its entry.
 The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opentofu`).
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
@@ -527,7 +528,7 @@ The overflow slot has a window of 1 minute.
 Then the limit of 1 entry for each person for each hour does not hold.
 When the refusals of the person stop, the first denial of any principal after the hour writes an entry.
 The `object` of this entry is the key `signin/server`.
-The entry holds the count (`N further refusals in the last window were not recorded one by one`).
+The entry holds the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
 When the server stops with a signal, it writes the counts that it still holds.
 A dev installation, and a person whose subject does not start with `dev:`, write no such entry.
 
