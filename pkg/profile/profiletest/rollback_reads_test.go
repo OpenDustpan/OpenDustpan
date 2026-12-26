@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
 
@@ -24,7 +25,8 @@ func TestRollbackHidesTheReads(t *testing.T) {
 		plain  = "schemaVersion: 1\n"
 		back   = "schemaVersion: 1\nimports: [app]\n"
 		hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
-		answer = "the reads of revision 1 do not pass the checks of a save: authorize profile:read: permission denied"
+		answer = "the reads of revision 1 do not pass the checks of a save: " +
+			"authorize profile:read: permission denied: profile:read on profile/acme/"
 	)
 
 	for name, tc := range map[string]struct {
@@ -43,47 +45,72 @@ func TestRollbackHidesTheReads(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
-
-			p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("app", plain, ""))
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			target := f.target(profile.RefByID(p.ID))
-
-			change := profile.Change{Base: 1, Document: []byte(plain + "description: new\n"), Reason: ""}
-			if _, _, err = f.svc.Save(t.Context(), actor("admin"), target, change); err != nil {
-				t.Fatal(err)
-			}
+			target := f.appWithOldText(t, tc.doc)
 
 			if tc.base != "" {
-				if _, _, err = f.svc.Create(t.Context(), actor("admin"), f.ns,
-					newProfileInput("hidden-base", tc.base, "")); err != nil {
-					t.Fatal(err)
-				}
+				f.createDoc(t, "hidden-base", tc.base)
 			}
 
-			f.m.profiles[p.ID].revisions[0].Document = []byte(tc.doc)
+			want := answer + string(target.Ref.ID)
+			if got := f.refusedRollback(t, target, "writeonly", tc.outcome); got != want {
+				t.Errorf("rollback with no profile:read = %q, want %q", got, want)
+			}
 
-			for subject, want := range map[string]string{"writeonly": answer, "writer": tc.cause} {
-				before := len(f.m.entries[f.ns])
-
-				_, _, err = f.svc.Rollback(t.Context(), actor(subject), target, 2, 1)
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("rollback by %s = %v, want %q", subject, err, want)
-				}
-
-				if subject == "writeonly" && err != nil && strings.Contains(err.Error(), "hidden-base") {
-					t.Errorf("rollback by %s = %v, want no name of the document", subject, err)
-				}
-
-				entries := f.m.entries[f.ns]
-				if len(entries) != before+1 || entries[len(entries)-1].Outcome != tc.outcome {
-					t.Errorf("%s: %d new audit entries, want one with the outcome %s", subject, len(entries)-before, tc.outcome)
-				}
+			if got := f.refusedRollback(t, target, "writer", tc.outcome); !strings.Contains(got, tc.cause) {
+				t.Errorf("rollback by a writer = %q, want %q", got, tc.cause)
 			}
 		})
 	}
+}
+
+// createDoc creates the profile name with the document doc as the administrator.
+func (f fixture) createDoc(t *testing.T, name, doc string) profile.Profile {
+	t.Helper()
+
+	p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput(name, doc, ""))
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+
+	return p
+}
+
+// appWithOldText creates the profile app with two revisions, and puts doc into
+// revision 1, as a save of an earlier time stored it.
+func (f fixture) appWithOldText(t *testing.T, doc string) profile.Target {
+	t.Helper()
+
+	p := f.createDoc(t, "app", "schemaVersion: 1\n")
+	target := f.target(profile.RefByID(p.ID))
+
+	change := profile.Change{Base: 1, Document: []byte("schemaVersion: 1\ndescription: new\n"), Reason: ""}
+	if _, _, err := f.svc.Save(t.Context(), actor("admin"), target, change); err != nil {
+		t.Fatalf("save app: %v", err)
+	}
+
+	f.m.profiles[p.ID].revisions[0].Document = []byte(doc)
+
+	return target
+}
+
+// refusedRollback rolls target back to revision 1 as subject. It checks that the
+// refusal writes one audit entry with outcome, and answers the text of the error.
+func (f fixture) refusedRollback(t *testing.T, target profile.Target, subject string, outcome audit.Outcome) string {
+	t.Helper()
+
+	before := len(f.m.entries[f.ns])
+
+	_, _, err := f.svc.Rollback(t.Context(), actor(subject), target, 2, 1)
+	if err == nil {
+		t.Fatalf("rollback by %s passes, want a refusal", subject)
+	}
+
+	entries := f.m.entries[f.ns]
+	if len(entries) != before+1 || entries[len(entries)-1].Outcome != outcome {
+		t.Errorf("%s: %d new audit entries, want one with the outcome %s", subject, len(entries)-before, outcome)
+	}
+
+	return err.Error()
 }
 
 // TestRollbackHidesADeepImport rolls back to a revision whose chain of imports
@@ -100,12 +127,7 @@ func TestRollbackHidesADeepImport(t *testing.T) {
 	create := func(name, doc string) profile.Target {
 		t.Helper()
 
-		p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput(name, doc, ""))
-		if err != nil {
-			t.Fatalf("create %s: %v", name, err)
-		}
-
-		return f.target(profile.RefByID(p.ID))
+		return f.target(profile.RefByID(f.createDoc(t, name, doc).ID))
 	}
 	save := func(target profile.Target, doc string) {
 		t.Helper()
@@ -134,7 +156,8 @@ func TestRollbackHidesADeepImport(t *testing.T) {
 	}
 
 	_, _, err := f.svc.Rollback(t.Context(), actor("writeonly"), app, 2, 1)
-	if !errors.Is(err, identity.ErrDenied) || errors.Is(err, profile.ErrLimit) || strings.Contains(err.Error(), "level-") {
+	if !errors.Is(err, identity.ErrDenied) || errors.Is(err, profile.ErrLimit) ||
+		strings.Contains(err.Error(), "level-") {
 		t.Errorf("rollback with no profile:read = %v, want a denial with no name of the chain", err)
 	}
 }
@@ -144,11 +167,6 @@ func TestRollbackHidesADeepImport(t *testing.T) {
 // no refusal, and it does not carry the refusal as an error.
 func TestRollbackFaults(t *testing.T) {
 	t.Parallel()
-
-	const (
-		plain  = "schemaVersion: 1\n"
-		hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
-	)
 
 	for name, tc := range map[string]struct {
 		breakIt func(f fixture, checks *faultyChecks)
@@ -164,24 +182,11 @@ func TestRollbackFaults(t *testing.T) {
 			t.Parallel()
 
 			f, checks := newFaultyFixture(t)
-
-			p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("app", plain, ""))
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			target := f.target(profile.RefByID(p.ID))
-
-			change := profile.Change{Base: 1, Document: []byte(plain + "description: new\n"), Reason: ""}
-			if _, _, err = f.svc.Save(t.Context(), actor("admin"), target, change); err != nil {
-				t.Fatal(err)
-			}
-
-			f.m.profiles[p.ID].revisions[0].Document = []byte(hidden)
+			target := f.appWithOldText(t, "schemaVersion: 1\nimports: [hidden-base]\n")
 			before := len(f.m.entries[f.ns])
 			tc.breakIt(f, checks)
 
-			_, _, err = f.svc.Rollback(t.Context(), actor("writeonly"), target, 2, 1)
+			_, _, err := f.svc.Rollback(t.Context(), actor("writeonly"), target, 2, 1)
 			if !errors.Is(err, tc.want) || errors.Is(err, profile.ErrInvalid) || errors.Is(err, identity.ErrDenied) {
 				t.Errorf("rollback = %v, want only the fault %v", err, tc.want)
 			}
@@ -194,24 +199,74 @@ func TestRollbackFaults(t *testing.T) {
 }
 
 // TestSaveRefusalNeedsItsEntry proves that a create and a save with a read that
-// the checks refuse answer the fault when the audit entry cannot be written.
+// the checks refuse answer the fault when the audit entry cannot be written. The
+// write of the entry has a fault, or the read of the namespace before it.
 func TestSaveRefusalNeedsItsEntry(t *testing.T) {
 	t.Parallel()
 
 	const hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
 
+	for name, tc := range map[string]struct {
+		breakIt func(m *mem)
+		want    error
+	}{
+		"the entry":     {func(m *mem) { m.failAppend = true }, errAppend},
+		"the namespace": {func(m *mem) { delete(m.namespaces, "acme") }, namespace.ErrNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			p := f.create(t)
+			tc.breakIt(f.m)
+
+			_, _, createErr := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("app", hidden, ""))
+			_, _, saveErr := f.svc.Save(t.Context(), actor("admin"), f.target(profile.RefByID(p.ID)),
+				profile.Change{Base: 1, Document: []byte(hidden), Reason: ""})
+
+			for call, err := range map[string]error{"create": createErr, "save": saveErr} {
+				if !errors.Is(err, tc.want) || errors.Is(err, profile.ErrInvalid) {
+					t.Errorf("%s = %v, want only the fault %v", call, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// brokenRevisions is a store whose read of a revision of the profile id has a
+// fault.
+type brokenRevisions struct {
+	*mem
+
+	id profile.ID
+}
+
+func (b *brokenRevisions) Revision(
+	ctx context.Context, ns namespace.Name, id profile.ID, at profile.At,
+) (profile.Revision, error) {
+	if id == b.id {
+		return profile.Revision{}, errCheck
+	}
+
+	return b.mem.Revision(ctx, ns, id, at)
+}
+
+// TestSaveNeedsTheWholeWalk saves an import of a profile whose own import the
+// store cannot read. The walk is not complete, so the save fails.
+func TestSaveNeedsTheWholeWalk(t *testing.T) {
+	t.Parallel()
+
 	f := newFixture(t)
-	p := f.create(t)
-	f.m.failAppend = true
 
-	_, _, createErr := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("app", hidden, ""))
-	_, _, saveErr := f.svc.Save(t.Context(), actor("admin"), f.target(profile.RefByID(p.ID)),
-		profile.Change{Base: 1, Document: []byte(hidden), Reason: ""})
+	deep := f.createDoc(t, "deep", "schemaVersion: 1\n")
+	f.createDoc(t, "base", "schemaVersion: 1\nimports: [deep]\n")
 
-	for call, err := range map[string]error{"create": createErr, "save": saveErr} {
-		if !errors.Is(err, errAppend) || errors.Is(err, profile.ErrInvalid) {
-			t.Errorf("%s = %v, want only the fault of the audit log", call, err)
-		}
+	broken, _ := newServiceOf(t, &brokenRevisions{mem: f.m, id: deep.ID}, f.m)
+
+	_, _, err := broken.Create(t.Context(), actor("admin"), f.ns,
+		newProfileInput("app", "schemaVersion: 1\nimports: [base]\n", ""))
+	if !errors.Is(err, errCheck) {
+		t.Errorf("create = %v, want the fault of the store", err)
 	}
 }
 
@@ -223,22 +278,10 @@ func TestSaveReadsAPurgedProfile(t *testing.T) {
 
 	f := newFixture(t)
 
-	var deep profile.ID
+	deep := f.createDoc(t, "hidden-deep", "schemaVersion: 1\n")
+	f.createDoc(t, "base", "schemaVersion: 1\nimports: [hidden-deep]\n")
 
-	for _, in := range [][2]string{
-		{"hidden-deep", "schemaVersion: 1\n"}, {"base", "schemaVersion: 1\nimports: [hidden-deep]\n"},
-	} {
-		p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput(in[0], in[1], ""))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if deep == "" {
-			deep = p.ID
-		}
-	}
-
-	f.m.profiles[deep].revisions = nil
+	f.m.profiles[deep.ID].revisions = nil
 
 	_, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns,
 		newProfileInput("app", "schemaVersion: 1\nimports: [base]\n", ""))
@@ -272,18 +315,27 @@ func newFaultyFixture(t *testing.T) (fixture, *faultyChecks) {
 	t.Helper()
 
 	f := newFixture(t)
+	svc, checks := newServiceOf(t, f.m, f.m)
+	f.svc = svc
+
+	return f, checks
+}
+
+// newServiceOf returns a service on store, with the other ports of m and an
+// authorizer that a test can break.
+func newServiceOf(t *testing.T, store profile.Store, m *mem) (*profile.Service, *faultyChecks) {
+	t.Helper()
+
 	checks := &faultyChecks{grants: grants{"admin": {read, write, open, manage}, "writeonly": {write}}, fail: ""}
 
 	svc, err := profile.NewService(profile.Config{
-		Store: f.m, Namespaces: memNamespaces{m: f.m}, Sealer: scopedSealer{}, Audit: memAudit{m: f.m},
-		Authorizer: checks, Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil,
+		Store: store, Namespaces: memNamespaces{m: m}, Sealer: scopedSealer{}, Audit: memAudit{m: m},
+		Authorizer: checks, Sessions: memSessions{m: m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil,
 		Retention: 0, Logger: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 
-	f.svc = svc
-
-	return f, checks
+	return svc, checks
 }

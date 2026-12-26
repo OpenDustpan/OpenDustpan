@@ -231,7 +231,8 @@ func TestRollbackHidesAnImport(t *testing.T) {
 			gone.code, gone.body, exists.code, exists.body)
 	}
 
-	if got := rollback("writer"); got.code != http.StatusBadRequest || !strings.Contains(got.body, "no profile b exists") {
+	got := rollback("writer")
+	if got.code != http.StatusBadRequest || !strings.Contains(got.body, "no profile b exists") {
 		t.Errorf("rollback by a writer with b gone = %d %s, want 400 with the cause", got.code, got.body)
 	}
 }
