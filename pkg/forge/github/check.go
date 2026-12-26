@@ -394,12 +394,19 @@ func (f *gitHub) answer(c call, resp *http.Response) (response, error) {
 }
 
 // networkError maps an error of the HTTP client. An address that the rules
-// refuse is a bad connection, and any other error is a GitHub that does
+// refuse is a bad connection with forge.ErrAddressRefused, and any other error is a GitHub that does
 // not answer.
+//
+// The HTTP client refuses a redirect with egress.ErrRefused too. The Git host answered
+// then, and the rules did not refuse its address, so the redirect comes first.
 func networkError(err error) error {
+	var redirect *redirectError
+
 	switch {
+	case errors.As(err, &redirect):
+		return fmt.Errorf("%w: GitHub answered with a redirect", forge.ErrInvalid)
 	case errors.Is(err, egress.ErrRefused):
-		return fmt.Errorf("%w: the outbound rules refuse the GitHub address", forge.ErrInvalid)
+		return fmt.Errorf("%w: %w", forge.ErrInvalid, forge.ErrAddressRefused)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return forge.Unavailable(0, "the call to GitHub did not end in time")
 	default:

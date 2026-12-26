@@ -715,7 +715,7 @@ outcome `denied` and one of these reasons:
 | `git-connection-refused` | The connection does not exist, or the server may not use it for the namespace. |
 | `git-token-not-scoped` | The connection cannot give a token for one repository that expires within one hour. A connection that authenticates with its own token is such a connection. |
 | `git-address-invalid` | The git address of the repository is not an `https` address with a host and no user. |
-| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. |
+| `git-token-refused` | The Git host refused the token, for example because the repository does not exist. Or the outbound address rules of the server refused the API address of the Git host. |
 
 When the Git host does not answer, the server issues no job token, writes an
 audit entry with the outcome `failure`, and answers 5xx. The launcher asks

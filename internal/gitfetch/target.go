@@ -92,7 +92,9 @@ func (*Fetcher) withToken(ctx context.Context, conn forge.Forge, name, address s
 
 	tok, err := conn.RepoToken(ctx, name)
 	if err != nil {
-		return target{}, forgeError("get a token for the repository", err)
+		// The target has the address for the audit entry of a refusal.
+		return target{url: address, credential: nil, secrets: nil},
+			forgeError("get a token for the repository", err)
 	}
 
 	cred, err := gitwire.NewCredential(u.Host, tok.Username, tok.Value)
