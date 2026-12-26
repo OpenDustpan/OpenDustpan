@@ -51,6 +51,9 @@ type UpdateRow struct {
 	JobOperation string
 	JobClaim     int64
 	JobFence     int64
+	// ReadAtMs is the clock of the store at the read of one update, or 0 when
+	// the query does not read it. A write leaves it 0.
+	ReadAtMs int64
 }
 
 // CheckpointRow is the column representation of a checkpoint. Features is a
@@ -131,6 +134,7 @@ func ToUpdateRow(u stack.Update, stackID stack.ID) (UpdateRow, error) {
 		TokenID:          u.TokenID,
 		JobID:            u.JobID,
 		GitHead:          u.GitHead,
+		ReadAtMs:         0,
 		JobOperation:     u.JobClaim.Operation,
 		JobClaim:         u.JobClaim.Token,
 		JobFence:         u.JobClaim.Fence,
@@ -165,6 +169,7 @@ func FromUpdateRow(row UpdateRow, ref stack.Ref) (stack.Update, error) {
 		CreatedAt: FromMillis(row.CreatedAtMs),
 		StartedAt: FromOptionalMillis(row.StartedAtMs),
 		EndedAt:   FromOptionalMillis(row.EndedAtMs),
+		ReadAt:    FromOptionalMillis(row.ReadAtMs),
 		Lease:     stack.Lease{ExpiresAt: FromOptionalMillis(row.LeaseExpiresAtMs), Digest: lease},
 		ID:        stack.UpdateID(row.ID),
 		Kind:      kind,

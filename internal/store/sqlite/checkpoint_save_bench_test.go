@@ -181,6 +181,7 @@ func (f *benchSaveFixture) startBenchUpdate(b *testing.B, id string) stack.Updat
 		CreatedAt:       time.Now().UTC(),
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:              stack.UpdateID(id),
 		Kind:            stack.KindUpdate,

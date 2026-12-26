@@ -577,6 +577,8 @@ func (s *fakeBackupStore) GetUpdate(
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
+	u.ReadAt = time.Now()
+
 	return u, nil
 }
 

@@ -13490,7 +13490,8 @@ const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
        u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
-       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes,
+       CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) AS read_at_ms
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE u.stack_id = ? AND u.id = ?
@@ -13525,10 +13526,13 @@ type GetUpdateRow struct {
 	GitHead          string
 	CliVersion       string
 	CheckpointBytes  int64
+	ReadAtMs         int64
 }
 
 // The checkpoint size is the stored uncompressed size: the checkpoints table
 // holds one row for each update, so the join finds at most one row.
+// read_at_ms is the clock of the database, so the lease of the update has one
+// clock on every instance.
 func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdateRow, error) {
 	row := q.db.QueryRowContext(ctx, getUpdate, arg.StackID, arg.ID)
 	var i GetUpdateRow
@@ -13556,6 +13560,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.GitHead,
 		&i.CliVersion,
 		&i.CheckpointBytes,
+		&i.ReadAtMs,
 	)
 	return i, err
 }

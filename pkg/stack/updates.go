@@ -87,7 +87,8 @@ type UpdateStore interface {
 	CreateUpdate(ctx context.Context, u Update, key UpdateKey, fence namespace.Fence) error
 	// GetUpdate returns the update with its CreatedBy, RestoredFrom and
 	// CheckpointBytes, or ErrUpdateNotFound. CheckpointBytes is the size in
-	// bytes of the checkpoint the update saved, or 0 when it saved none.
+	// bytes of the checkpoint the update saved, or 0 when it saved none. ReadAt
+	// is the clock of the store, read in the statement that reads the row.
 	GetUpdate(ctx context.Context, ref Ref, id UpdateID) (Update, error)
 	// StartUpdate persists the started u and returns it with Version assigned:
 	// one more than the highest version of any update of the stack if
@@ -525,6 +526,7 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		CreatedAt:      s.clock(),
 		StartedAt:      time.Time{},
 		EndedAt:        time.Time{},
+		ReadAt:         time.Time{},
 		Lease:          Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:             UpdateID(ident.NewID("")),
 		Kind:           plan.Kind,
@@ -657,8 +659,6 @@ func (s *Updates) StartBy(
 		return Started{}, err
 	}
 
-	now := s.clock()
-
 	// Defense in depth: the store refuses the start under a manual lock in the
 	// transaction of the start, and sees a lock that commits after this check.
 	// This check stays so that the refusal does not rely on the store.
@@ -670,7 +670,7 @@ func (s *Updates) StartBy(
 		}
 	}
 
-	u, err = u.start(now, Lease{ExpiresAt: now.Add(DefaultLease), Digest: tok.Digest()})
+	u, err = u.start(tok.Digest())
 	if err != nil {
 		return Started{}, err
 	}
@@ -704,10 +704,10 @@ func (s *Updates) StartBy(
 	return Started{Token: tok, Update: u}, nil
 }
 
-// Renew extends the update's lease to d from now.
+// Renew extends the update's lease to d from now, on the clock of the database.
 func (s *Updates) Renew(ctx context.Context, ref Ref, id UpdateID, tok token.Token, d time.Duration) (Update, error) {
-	return s.leaseTransition(ctx, ref, id, tok, func(u Update, now time.Time) (Update, error) {
-		return u.renew(tok, now, d)
+	return s.leaseTransition(ctx, ref, id, tok, func(u Update) (Update, error) {
+		return u.renew(tok, d)
 	})
 }
 
@@ -1977,14 +1977,14 @@ func (s *Updates) restoreInput(ctx context.Context, ref Ref, version int64) (Che
 // change that moves it on.
 type transitionOp struct {
 	read   func(context.Context, Ref, UpdateID) (Update, error)
-	change func(Update, time.Time) (Update, error)
+	change func(Update) (Update, error)
 	// save writes the changed update. A lease request saves with
 	// SaveLeasedUpdate, and a cancel, which needs no lease, with SaveUpdate.
 	save func(context.Context, Update, namespace.Fence) error
 }
 
 func (s *Updates) transition(
-	ctx context.Context, ref Ref, id UpdateID, change func(Update, time.Time) (Update, error),
+	ctx context.Context, ref Ref, id UpdateID, change func(Update) (Update, error),
 ) (Update, error) {
 	return s.transitionFrom(ctx, ref, id, transitionOp{read: s.Get, change: change, save: s.updates.SaveUpdate})
 }
@@ -1992,7 +1992,7 @@ func (s *Updates) transition(
 // leaseTransition is transition for a lease request: the update it changes
 // must still pass the access token check and the job check of leaseGet.
 func (s *Updates) leaseTransition(
-	ctx context.Context, ref Ref, id UpdateID, tok token.Token, change func(Update, time.Time) (Update, error),
+	ctx context.Context, ref Ref, id UpdateID, tok token.Token, change func(Update) (Update, error),
 ) (Update, error) {
 	read := func(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 		return s.leaseGet(ctx, ref, id, tok)
@@ -2027,7 +2027,7 @@ func (s *Updates) applyOnce(
 
 	before := u.Revision
 
-	u, err = op.change(u, s.clock())
+	u, err = op.change(u)
 	if err != nil {
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
@@ -2072,7 +2072,7 @@ func (s *Updates) authorizedIn(
 		return Update{}, namespace.Namespace{}, err
 	}
 
-	if err := u.authorize(tok, s.clock()); err != nil {
+	if err := u.authorize(tok); err != nil {
 		return Update{}, namespace.Namespace{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
 
@@ -2225,7 +2225,7 @@ func (s *Updates) completeJournaled(
 		return Update{}, err
 	}
 
-	if _, err := u.complete(tok, s.clock(), status); err != nil {
+	if _, err := u.complete(tok, status); err != nil {
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
 
@@ -2239,8 +2239,8 @@ func (s *Updates) completeJournaled(
 		return Update{}, err
 	}
 
-	return s.leaseTransition(ctx, ref, id, tok, func(u Update, now time.Time) (Update, error) {
-		return u.complete(tok, now, status)
+	return s.leaseTransition(ctx, ref, id, tok, func(u Update) (Update, error) {
+		return u.complete(tok, status)
 	})
 }
 
@@ -2259,7 +2259,7 @@ func (s *Updates) completeAudited(
 		return Update{}, err
 	}
 
-	if _, err := u.complete(tok, s.clock(), StatusSucceeded); err != nil {
+	if _, err := u.complete(tok, StatusSucceeded); err != nil {
 		return Update{}, fmt.Errorf("update %s of %s: %w", id, ref, err)
 	}
 
@@ -2277,8 +2277,8 @@ func (s *Updates) completeAudited(
 
 	return s.transitionFrom(ctx, ref, id, transitionOp{
 		read: read,
-		change: func(u Update, now time.Time) (Update, error) {
-			return u.complete(tok, now, StatusSucceeded)
+		change: func(u Update) (Update, error) {
+			return u.complete(tok, StatusSucceeded)
 		},
 		// The holder of the lease of the restore makes this save, so the store
 		// checks the job as SaveLeasedUpdate does.
@@ -2301,8 +2301,8 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 		return Update{}, err
 	}
 
-	return s.transition(ctx, ref, id, func(u Update, now time.Time) (Update, error) {
-		return u.cancel(now)
+	return s.transition(ctx, ref, id, func(u Update) (Update, error) {
+		return u.cancel()
 	})
 }
 

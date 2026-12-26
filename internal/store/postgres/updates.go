@@ -146,11 +146,21 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		return stack.Update{}, fmt.Errorf("select update: %w", readConflict(err))
 	}
 
-	return fromUpdateRow(row, ref)
+	// The columns of the row are those of an active update and the clock.
+	return fromUpdateRow(db.ActiveUpdateRow{
+		StackID: row.StackID, ID: row.ID, Kind: row.Kind, DryRun: row.DryRun, Status: row.Status,
+		Version: row.Version, Revision: row.Revision, LeaseDigest: row.LeaseDigest,
+		LeaseExpiresAtMs: row.LeaseExpiresAtMs, CreatedAtMs: row.CreatedAtMs, StartedAtMs: row.StartedAtMs,
+		EndedAtMs: row.EndedAtMs, CreatedBy: row.CreatedBy, RestoredFrom: row.RestoredFrom,
+		JournalVersion: row.JournalVersion, TokenID: row.TokenID, JobID: row.JobID,
+		JobOperation: row.JobOperation, JobClaim: row.JobClaim, JobFence: row.JobFence,
+		GitHead: row.GitHead, CliVersion: row.CliVersion, CheckpointBytes: row.CheckpointBytes,
+	}, row.ReadAtMs, ref)
 }
 
-// fromUpdateRow returns the update of ref that row holds.
-func fromUpdateRow(row db.GetUpdateRow, ref stack.Ref) (stack.Update, error) {
+// fromUpdateRow returns the update of ref that row holds. readAtMs is the clock
+// of the database at the read, or 0 for a list, which reads no clock.
+func fromUpdateRow(row db.ActiveUpdateRow, readAtMs int64, ref stack.Ref) (stack.Update, error) {
 	return codec.FromUpdateRow(codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -175,6 +185,7 @@ func fromUpdateRow(row db.GetUpdateRow, ref stack.Ref) (stack.Update, error) {
 		CLIVersion:       row.CliVersion,
 		JournalVersion:   row.JournalVersion,
 		CheckpointBytes:  row.CheckpointBytes,
+		ReadAtMs:         readAtMs,
 	}, ref)
 }
 
@@ -408,7 +419,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", readConflict(err))
 	}
 
-	return fromUpdateRow(db.GetUpdateRow(row), ref)
+	return fromUpdateRow(row, 0, ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -451,6 +462,7 @@ func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name)
 			CLIVersion:       rows[i].CliVersion,
 			JournalVersion:   rows[i].JournalVersion,
 			CheckpointBytes:  rows[i].CheckpointBytes,
+			ReadAtMs:         0, // A list decides no lease, and a zero time ends a lease.
 		}, ref)
 		if err != nil {
 			return nil, err
@@ -516,7 +528,7 @@ func listUpdatesWith(ctx context.Context, q *db.Queries, ref stack.Ref, page sta
 	updates := make([]stack.Update, 0, len(rows))
 
 	for i := range rows {
-		u, err := fromUpdateRow(db.GetUpdateRow(rows[i]), ref)
+		u, err := fromUpdateRow(db.ActiveUpdateRow(rows[i]), 0, ref)
 		if err != nil {
 			return nil, err
 		}

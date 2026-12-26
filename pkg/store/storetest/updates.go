@@ -58,6 +58,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		name string
 	}{
 		{name: "update round trip", test: testUpdateRoundTrip},
+		{name: "a read of an update gives the clock of the database", test: testUpdateReadAt},
 		{name: "the state writes of a stack in no collection are refused", test: testNoCollectionRefusesStateWrites},
 		{name: "an ended update keeps its identity and its end", test: testUpdateCompletion},
 		{name: "update keeps the access token that started it", test: testUpdateTokenIDRoundTrip},
@@ -328,6 +329,39 @@ func (f fixture) create(t *testing.T, ref stack.Ref, id string, plan stack.Plan)
 	return u
 }
 
+// testUpdateReadAt checks that GetUpdate gives the clock of the database, and
+// not a time of the caller or of the row: it lies between two reads of that
+// clock.
+func testUpdateReadAt(t *testing.T, f fixture) {
+	t.Helper()
+
+	clock, ok := f.s.(blob.DatabaseClock)
+	if !ok {
+		t.Fatalf("store %T does not read the clock of the database", f.s)
+	}
+
+	u := f.run(t, f.ref, "u1", mutating())
+
+	before, err := clock.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock before the read: %v", err)
+	}
+
+	got, err := f.s.GetUpdate(t.Context(), f.ref, u.ID)
+	if err != nil {
+		t.Fatalf("get update: %v", err)
+	}
+
+	after, err := clock.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("clock after the read: %v", err)
+	}
+
+	if got.ReadAt.Before(before) || got.ReadAt.After(after) {
+		t.Fatalf("ReadAt = %v, want a time from %v to %v", got.ReadAt, before, after)
+	}
+}
+
 // newUpdate returns a new, not-started update of ref with the given creator
 // and restore source, not yet persisted.
 func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, restoredFrom int64) stack.Update {
@@ -337,6 +371,7 @@ func newUpdate(ref stack.Ref, id string, plan stack.Plan, createdBy string, rest
 		CreatedAt:       now(),
 		StartedAt:       time.Time{},
 		EndedAt:         time.Time{},
+		ReadAt:          time.Time{},
 		Lease:           stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:              stack.UpdateID(id),
 		Kind:            plan.Kind,

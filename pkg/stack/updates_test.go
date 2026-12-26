@@ -259,6 +259,12 @@ func (m *memUpdates) GetUpdate(ctx context.Context, _ stack.Ref, id stack.Update
 		return stack.Update{}, stack.ErrUpdateNotFound
 	}
 
+	if m.dbNow != nil {
+		u.ReadAt = m.dbNow()
+	} else {
+		u.ReadAt = time.Now()
+	}
+
 	return m.withSize(u), nil
 }
 
