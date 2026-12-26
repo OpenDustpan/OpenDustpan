@@ -316,8 +316,7 @@ func (h *Handler) createWorkspace(
 
 	// The job of a job token decides whether a manual lock of the namespace
 	// applies to the create: the phase of a job that started before the lock
-	// passes it, as on the OpenTofu HTTP backend. Any other token passes no
-	// job.
+	// passes it, as on the OpenTofu HTTP backend. A person passes no job.
 	placement, err := h.placer.Place(ctx, tofuunit.PlaceRequest{
 		Request: r, Principal: p, Ref: ref.ref, Project: ref.project, Guard: h.guard,
 		Namespaces: h.namespaces, Workspaces: h.workspaces,
@@ -328,7 +327,26 @@ func (h *Handler) createWorkspace(
 		return
 	}
 
-	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobTokenID()), ref.ref, placement)
+	h.createPlaced(w, r, p, &placedCreate{obj: obj, ref: ref.ref, placement: placement})
+}
+
+// placedCreate is a create whose placement the placer checked.
+type placedCreate struct {
+	obj       identity.Object
+	ref       workspace.Ref
+	placement workspace.Placement
+}
+
+// createPlaced makes the workspace of c and answers it.
+//
+// Defense in depth: the route and the placer refuse each create by a job. The service
+// gets each mark of a job token too, and does not rely on them.
+func (h *Handler) createPlaced(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, c *placedCreate,
+) {
+	ctx := r.Context()
+
+	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobMark()), c.ref, c.placement)
 	if err != nil {
 		if errors.Is(err, workspace.ErrAlreadyExists) {
 			h.writeClassError(ctx, w, errorClass{
@@ -342,7 +360,7 @@ func (h *Handler) createWorkspace(
 		// Defense in depth: the Placer refuses a create with no complete
 		// placement and records its own refusal; this entry does not rely on it,
 		// so a defect of the Placer still leaves an entry.
-		h.recordServiceNoCollection(r, p, obj, err)
+		h.recordServiceNoCollection(r, p, c.obj, err)
 		h.writeError(ctx, w, err)
 
 		return

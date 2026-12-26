@@ -106,11 +106,10 @@ func refuseForceUnlock(w lockedByWorkspaces, job *string) {
 	}
 }
 
-// TestJobForceUnlockAuditsTheRefusalOfTheService makes the workspace service
-// refuse the force-unlock of a job while the authorizer and the guard allow it.
-// The call names the job to the service, answers 403 and writes one denied
-// unit:write-forced entry.
-func TestJobForceUnlockAuditsTheRefusalOfTheService(t *testing.T) {
+// TestJobForceUnlockStopsBeforeTheService sends the force-unlock of a job while the
+// authorizer and the guard allow it. The handler answers 403 alone, writes one denied
+// unit:write-forced entry and does not call the service.
+func TestJobForceUnlockStopsBeforeTheService(t *testing.T) {
 	t.Parallel()
 
 	var job string
@@ -128,8 +127,13 @@ func TestJobForceUnlockAuditsTheRefusalOfTheService(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusForbidden || job != "job-a" {
-		t.Fatalf("force-unlock answers %d for the job %q, want 403 for job-a: %s", rec.Code, job, rec.Body)
+	if rec.Code != http.StatusForbidden || job != "" {
+		t.Fatalf(
+			"force-unlock answers %d with a call for the job %q, want 403 and no call: %s",
+			rec.Code,
+			job,
+			rec.Body,
+		)
 	}
 
 	checkDenied(t, entries, identity.ActionUnitWriteForced)
@@ -171,7 +175,7 @@ func (s jobSeen) LockForJobInCollection(
 	return none, fmt.Errorf("lock: %w", workspace.ErrJobWrite)
 }
 
-// TestServiceSeesEachJobMark locks, declares state, unlocks and force-unlocks as a
+// TestServiceSeesEachJobMark locks, declares state and unlocks as a
 // principal with only one mark of a job token, while the authorizer and the guard
 // allow it. The service gets a job that no job has, so it does not take the caller
 // for a person. The declare runs in a free workspace, because the handler refuses a
@@ -197,11 +201,6 @@ func TestServiceSeesEachJobMark(t *testing.T) {
 				t.Helper()
 
 				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"unlock", http.NoBody)
-			},
-			"force-unlock": func(t *testing.T) *http.Request {
-				t.Helper()
-
-				return httptest.NewRequestWithContext(t.Context(), http.MethodPost, actions+"force-unlock", http.NoBody)
 			},
 		} {
 			t.Run(caller+"/"+name, func(t *testing.T) {

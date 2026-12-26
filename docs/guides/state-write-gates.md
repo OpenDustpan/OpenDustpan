@@ -157,6 +157,9 @@ decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
+An apply job cannot restore an older version. It can import a deployment, and the
+content of this import can be old. The gates check the import as each other write.
+
 A job token never changes the tags of a stack or a manual lock, in any phase. It
 also never changes a grant, even when the person who started the job is an
 administrator. The server answers `403` with the code `access.denied`, and the
