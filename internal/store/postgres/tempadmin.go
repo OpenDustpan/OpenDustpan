@@ -191,13 +191,8 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 
 	at := codec.Millis(e.At)
 
-	ended, err := q.EndTempAdmin(ctx, db.EndTempAdminParams{EndedAtMs: nullMillis(at), PrincipalID: principalID})
-	if err != nil {
-		return false, fmt.Errorf("end temporary administrator: %w", err)
-	}
-
-	if ended == 0 {
-		return false, tempadmin.ErrExpired
+	if err = markTempAdminEnded(ctx, q, principalID, at); err != nil {
+		return false, err
 	}
 
 	disable := db.DisablePrincipalForExpiryParams{DisabledAtMs: at, ID: principalID}
@@ -237,6 +232,21 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 	}
 
 	return false, expiryDisableNotice(ctx, q, principalID, e, disabled)
+}
+
+// markTempAdminEnded marks the record of principalID as ended at the time at. It
+// returns ErrExpired when the record ended already.
+func markTempAdminEnded(ctx context.Context, q *db.Queries, principalID string, at int64) error {
+	ended, err := q.EndTempAdmin(ctx, db.EndTempAdminParams{EndedAtMs: nullMillis(at), PrincipalID: principalID})
+	if err != nil {
+		return fmt.Errorf("end temporary administrator: %w", err)
+	}
+
+	if ended == 0 {
+		return tempadmin.ErrExpired
+	}
+
+	return nil
 }
 
 // tempAdminOf converts a row into its domain record.

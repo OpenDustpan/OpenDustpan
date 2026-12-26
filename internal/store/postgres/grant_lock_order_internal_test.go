@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -118,36 +116,6 @@ VALUES ('prn-sub-1', 'local:prn-sub-1', 2, 1, 'admin', 'outage')`)
 SELECT 'grt-' || $1::text || '-' || i, $2::text || ':prn-sub-1', $2::text, 'prn-sub-1', 'role-' || i, $1::text, $1::text,
   'namespace', $1::text, 1, 2
 FROM generate_series(1, $3::int) AS i`, ns, string(end.kind), n)
-	}
-}
-
-// waitForWaiter waits until another session waits for a lock of tx. It fails when
-// done has an answer first.
-func waitForWaiter(t *testing.T, tx pgx.Tx, done <-chan error) {
-	t.Helper()
-
-	for {
-		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatalf("clear the activity snapshot: %v", err)
-		}
-
-		var waiting int
-
-		err := tx.QueryRow(t.Context(),
-			`SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`).Scan(&waiting)
-		if err != nil {
-			t.Fatalf("ask for the lock waiters: %v", err)
-		}
-
-		if waiting > 0 {
-			return
-		}
-
-		select {
-		case err := <-done:
-			t.Fatalf("the write did not wait for the namespace: it returned %v", err)
-		default:
-		}
 	}
 }
 
