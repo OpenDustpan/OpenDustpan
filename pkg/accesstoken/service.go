@@ -769,7 +769,8 @@ func refuseOwner(m Match, lookupErr error) error {
 		return refuse(ReasonPrincipalDisabled, m.Token.ID, nil)
 	default:
 		return refuseReservedTokenOwner(
-			reservedOwner{id: m.Owner.ID, subject: m.Owner.Subject, breakGlass: m.Owner.BreakGlass}, m.Token.ID)
+			reservedOwner{id: m.Owner.ID, subject: m.Owner.Subject, breakGlass: m.Owner.BreakGlass}, m.Token.ID,
+		)
 	}
 }
 

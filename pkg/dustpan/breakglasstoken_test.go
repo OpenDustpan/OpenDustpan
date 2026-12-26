@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
@@ -125,6 +126,29 @@ func (g glassServer) lastEntry(t *testing.T) audit.Entry {
 	return e
 }
 
+// awaitEntry returns the last audit entry of the installation when it has the
+// action. The server writes the refusal of a token after its answer, so the entry
+// can come later than the answer. A missing entry fails the test.
+func (g glassServer) awaitEntry(t *testing.T, action string) audit.Entry {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	for {
+		e := g.lastEntry(t)
+		if e.Action == action {
+			return e
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("last entry = %+v, want the action %s", e, action)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // TestBreakGlassSessionMakesNoAccessToken checks through the served handler that
 // a break-glass session gets no access token, by a create or by a rotation, and
 // that it can list and revoke a token that the account already has.
@@ -180,7 +204,7 @@ func TestBreakGlassTokenAuthenticatesNothing(t *testing.T) {
 		}
 	}
 
-	if e := g.lastEntry(t); e.Action != accesstoken.ActionAuthenticate || e.Outcome != audit.OutcomeDenied ||
+	if e := g.awaitEntry(t, accesstoken.ActionAuthenticate); e.Outcome != audit.OutcomeDenied ||
 		e.TokenID != glassToken || e.Reason != string(accesstoken.ReasonBreakGlass) {
 		t.Errorf("entry = %+v, want the refusal of %s with the reason %q", e, glassToken, accesstoken.ReasonBreakGlass)
 	}
