@@ -22,6 +22,7 @@ const (
 	colAttempt           = "attempt"
 	backupColProbeID     = "probe_id"
 	backupColName        = "name"
+	backupColPurpose     = "purpose"
 	backupColDescription = "description"
 	backupColIssuer      = "issuer"
 	backupColNameKey     = "name_key"
@@ -742,13 +743,18 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 	}
 }
 
-// sqliteJobSweepTables lists the table of the place of the walk of the job
-// artifact sweep: a backup leaves it out, and a restore empties it.
-func sqliteJobSweepTables() []sqliteBackupTable {
+// sqliteSweepTables lists the table of the place of the walk of the job
+// artifact sweep and the table of the holds on the content blobs of the
+// registry: a backup leaves them out, and a restore empties them.
+func sqliteSweepTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   backup.TableJobArtifactSweepCursor,
 			columns: []string{"id", "after_job_id", backupColUpdatedAtMs},
+		},
+		{
+			table:   backup.TableRegistryBlobHolds,
+			columns: []string{backupColNamespaceID, "sha256", backupColHolder, backupColPurpose, backupColExpiresAtMs},
 		},
 	}
 }
@@ -758,7 +764,7 @@ func sqliteJobSweepTables() []sqliteBackupTable {
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
-		sqliteJobSweepTables(),
+		sqliteSweepTables(),
 		sqliteSessionKeyTables(),
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
@@ -996,7 +1002,6 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"authorization_url",
 				"token_url",
 				"userinfo_url",
-				"subject_claim",
 				"name_claim",
 				"username_claim",
 				"email_claim",
@@ -1197,6 +1202,10 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
 				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
 			},
+		},
+		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
 		},
 		{
 			table: "agent_secret_items",
