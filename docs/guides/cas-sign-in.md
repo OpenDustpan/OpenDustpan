@@ -222,6 +222,10 @@ For each row of the table, the browser gets the same answer: 400 with
 `sign-in failed: start the sign-in again`. No session starts. The audit log
 holds one entry with the reason from the table.
 
+A callback address with a query that does not parse, for example with `%ZZ` in
+the ticket, gets 400 with the code `request.invalid-query`. The server refuses
+it before the sign-in starts, so the audit log holds no entry for it.
+
 A disabled person gets 403 with the reason. With `"autoCreate": false`, a person
 with no principal gets 403 too. A disabled provider answers 404, and a provider
 that cannot start answers 502.
