@@ -129,3 +129,22 @@ func TestPassableKind(t *testing.T) {
 		}
 	}
 }
+
+// TestPassKeyNeedsAStableID gives the key of a pass a unit with no stable ID
+// directly, because the read of the unit refuses such a unit before.
+func TestPassKeyNeedsAStableID(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = NewBreakGlassKey("prn-alice", unit, OperationApply); !errors.Is(err, ErrInvalid) {
+		t.Errorf("NewBreakGlassKey with no stable ID = %v, want ErrInvalid", err)
+	}
+
+	if _, err = NewBreakGlassKey("prn-alice", unit.WithUnitID("ws-1"), OperationApply); err != nil {
+		t.Errorf("NewBreakGlassKey with a stable ID = %v, want nil", err)
+	}
+}
