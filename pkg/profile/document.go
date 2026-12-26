@@ -23,6 +23,8 @@ const (
 	keyType        = "$type"
 	keyDescription = "$description"
 	keyNeverStore  = "$neverStore"
+	keyID          = "$id"
+	keyEntryAccess = "$access"
 )
 
 // Top-level keys of a document.
@@ -55,7 +57,18 @@ const (
 type Entry struct {
 	// Path joins the keys with ".". A "." or "\" in a key is written with a
 	// leading "\".
-	Path        string
+	Path string
+	// ID is the stable ID of an entry map. A plain value with no entry map has
+	// none.
+	ID string
+	// Access says which jobs get a static secret. It is empty when the entry has
+	// no $access.
+	Access string
+	// AllowUntrustedPreviews gives a read secret to the plan of an untrusted ref.
+	AllowUntrustedPreviews bool
+	// AllowReviewUnitApplies gives a write secret to the applies of a review unit.
+	AllowReviewUnitApplies bool
+
 	Secret      bool
 	Final       bool
 	NeverStore  bool
@@ -81,6 +94,9 @@ type Document struct {
 	root   *yaml.Node
 	text   []byte
 	leaves []leafNode
+	blocks []blockNode
+	// changed reports that the tree is not the text.
+	changed bool
 	// index finds a path under values.
 	index nodeIndex
 }
@@ -109,7 +125,15 @@ func ParseDocument(text []byte) (*Document, error) {
 		return nil, err
 	}
 
-	d := &Document{head: head, root: head.Content[0], text: slices.Clone(text), leaves: nil, index: nodeIndex{}}
+	d := &Document{
+		head:    head,
+		root:    head.Content[0],
+		text:    slices.Clone(text),
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+		index:   nodeIndex{},
+	}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
@@ -192,8 +216,10 @@ func decodeSealed(n *yaml.Node) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s is missing", ErrInvalid, keySealed)
 	}
 
+	// Only the canonical text counts, so one secret has one text: the decoder
+	// ignores line ends, and accepts padding bits that are not zero.
 	raw, err := base64.StdEncoding.DecodeString(n.Value)
-	if err != nil {
+	if err != nil || base64.StdEncoding.EncodeToString(raw) != n.Value {
 		return nil, fmt.Errorf("%w: %s is not base64", ErrInvalid, keySealed)
 	}
 
@@ -202,8 +228,8 @@ func decodeSealed(n *yaml.Node) ([]byte, error) {
 
 // Seal replaces each $secret by $sealed. seal turns the plain texts into
 // ciphertexts, one for each text, in order. It returns the text to store.
-// A document with no $secret is returned as written. Otherwise the document
-// is written again from its tree: comments and the order of keys stay, and
+// A document with no $secret and no new ID is returned as written. Otherwise the
+// document is written again from its tree: comments and the order of keys stay, and
 // spacing may change.
 func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, error) {
 	var nodes []*yaml.Node
@@ -215,7 +241,7 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 	}
 
 	if len(nodes) == 0 {
-		return d.text, nil
+		return d.storedText()
 	}
 
 	plain := make([][]byte, len(nodes))
@@ -251,20 +277,40 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 	return d.encode()
 }
 
+// storedText returns the text as written, or the text of the tree when the tree
+// has changed.
+func (d *Document) storedText() ([]byte, error) {
+	if d.changed {
+		return d.encode()
+	}
+
+	return d.text, nil
+}
+
 // RoutingChanges returns what a change from before to after changes in where
 // a block sends secrets: a difference in a block of providers or rotators,
 // in imports, in exports, or in a path that a block reads. It works on the
 // syntax of the two documents. It errs on the side of reporting too much: a
 // computed index counts as a read of the whole subtree. A nil before is an
-// empty document. Each item names the block, the import or the path.
+// empty document. Each item names the block, the import or the path. The IDs of
+// entries and of login blocks are no part of the comparison.
+//
+// Two more things are routing changes: a stored secret that before does not hold
+// with the same entry ID, bytes and access, and a login block with the ID of
+// another block.
 //
 // The function reads is the method Reads of the Evaluator that computes the
 // expressions of an open. An expression that it refuses counts as a read of all
 // values.
 func RoutingChanges(before, after *Document, reads func(source string) ([][]string, error)) []string {
+	return diffRouting(before, after, arrival{plain: nil, noID: nil}, readOnce(reads)).changes
+}
+
+// diffRouting is RoutingChanges for a document that arrived in a request, where a
+// $secret is no stored secret.
+func diffRouting(before, after *Document, arrived arrival, reads readsOf) routingDiff {
 	b, a := before.orEmpty(), after.orEmpty()
-	reads = readOnce(reads)
-	sums := nodeDigests{}
+	sums := newDigests(true)
 
 	var out []string
 
@@ -288,7 +334,18 @@ func RoutingChanges(before, after *Document, reads func(source string) ([][]stri
 		maps.Copy(tainted, doc.taint(reads, readers...))
 	}
 
-	return append(out, changedReads(b, a, tainted, sums)...)
+	diff := routingDiff{changes: append(out, changedReads(b, a, tainted, sums)...), missingIDs: nil}
+	diff.add(movedBlockIDs(b, a)...)
+
+	for _, s := range unboundSecrets(b, a, arrived) {
+		diff.add(s.at)
+
+		if arrived.noID[s.id] {
+			diff.missingIDs = append(diff.missingIDs, s.at)
+		}
+	}
+
+	return diff
 }
 
 // changedReads returns the paths of reads whose value differs between the two
@@ -387,7 +444,8 @@ func blockChanges(b, a *Document, group string, sums nodeDigests) []string {
 	var changed []string
 
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if sums.of(blockOf(b, group, name)) != sums.of(blockOf(a, group, name)) {
+		bn, an := withoutBlockID(group, blockOf(b, group, name)), withoutBlockID(group, blockOf(a, group, name))
+		if sums.of(bn) != sums.of(an) {
 			changed = append(changed, group+"."+name)
 		}
 	}
@@ -425,6 +483,9 @@ func (d *Document) check() error {
 		func() error { return checkChecks(seen[topChecks]) },
 		func() error { return checkNoEntryKeys(seen) },
 		func() error { return d.collectLeaves(seen[topValues]) },
+		func() error { return d.collectBlocks(seen[topProviders]) },
+		d.checkUniqueIDs,
+		d.checkFlaggedBlocks,
 	}
 
 	for _, c := range checks {
@@ -490,7 +551,7 @@ func noEntryKeysInMap(n *yaml.Node, path string) error {
 func (d *Document) encode() ([]byte, error) {
 	var buf bytes.Buffer
 
-	want := nodeDigests{}.of(d.root)
+	want := newDigests(false).of(d.root)
 	prepare(d.root)
 
 	enc := yaml.NewEncoder(&buf)
@@ -516,7 +577,7 @@ func (d *Document) encode() ([]byte, error) {
 // checkWritten refuses a text whose digest is not want.
 func checkWritten(text []byte, want digest) error {
 	head, err := decodeHead(text)
-	if err != nil || (nodeDigests{}).of(head.Content[0]) != want {
+	if err != nil || newDigests(false).of(head.Content[0]) != want {
 		return fmt.Errorf("%w: the server cannot write this document again with the same values: "+
 			"write each text of more than one line, and each empty key, in double quotes", ErrInvalid)
 	}
@@ -554,7 +615,15 @@ func (d *Document) orEmpty() *Document {
 		return d
 	}
 
-	return &Document{head: nil, root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, index: nil}
+	return &Document{
+		head:    nil,
+		root:    newNode(yaml.MappingNode, tagMap, ""),
+		text:    nil,
+		leaves:  nil,
+		blocks:  nil,
+		changed: false,
+		index:   nil,
+	}
 }
 
 type secretNode struct {
@@ -646,7 +715,19 @@ func newNode(kind yaml.Kind, tag, value string) *yaml.Node {
 
 func newEntry(path string) Entry {
 	return Entry{
-		Path: path, Secret: false, Final: false, NeverStore: false, Description: "", Kind: "", Value: nil,
+		Path:   path,
+		ID:     "",
+		Access: "",
+
+		AllowUntrustedPreviews: false,
+		AllowReviewUnitApplies: false,
+
+		Secret:      false,
+		Final:       false,
+		NeverStore:  false,
+		Description: "",
+		Kind:        "",
+		Value:       nil,
 	}
 }
 

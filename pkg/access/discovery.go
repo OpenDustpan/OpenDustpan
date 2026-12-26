@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -31,16 +32,11 @@ var ErrInvalidDiscoveryGrantID = fmt.Errorf("%w: discovery grant ID", ErrInvalid
 func DiscoveryGrantID(
 	ctx context.Context, authz identity.Authorizer, p identity.Principal, ns namespace.Name,
 ) (string, bool, error) {
-	namer, ok := authz.(interface {
-		DiscoveryGrantID(
-			ctx context.Context, p identity.Principal, ns namespace.Name,
-		) (string, error)
-	})
-	if !ok {
+	id, err := identity.DiscoveryGrantOf(ctx, authz, p, ns)
+	if errors.Is(err, identity.ErrGrantsNotNamed) {
 		return "", false, nil
 	}
 
-	id, err := namer.DiscoveryGrantID(ctx, p, ns)
 	if err != nil {
 		return "", true, err
 	}
@@ -92,6 +88,25 @@ func (a *Authorizer) DiscoveryGrantID(ctx context.Context, p identity.Principal,
 	}
 
 	return "", nil
+}
+
+// GrantID returns the stable ID of one grant that gives p action on obj, and the
+// empty string when no grant gives it. It decides nothing: a caller asks it after
+// Authorize allowed the action, to name the reason. An administrator holds
+// each action through no grant.
+func (a *Authorizer) GrantID(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) (string, error) {
+	if p.Admin {
+		return "", nil
+	}
+
+	held, err := a.heldActions(ctx, p, obj)
+	if err != nil {
+		return "", err
+	}
+
+	return held.set[action], nil
 }
 
 // findDiscoveryGrant returns the stable ID of one grant that allows the

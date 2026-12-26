@@ -377,8 +377,8 @@ const installGrantCount = 8
 
 // firstStartEntries is the number of entries in the installation scope that
 // the first start of a server writes: the entry session:key-added of the
-// first session key.
-const firstStartEntries = 1
+// first session key and the creation of the agent HMAC key.
+const firstStartEntries = 2
 
 // isInstallGrantEntry reports whether e is the entry that the install of a
 // new store writes for a grant on the installation.

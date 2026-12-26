@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
+	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -107,6 +108,10 @@ func RunStoredBlobBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 	t.Run("a redaction replaces a log version with a wrong record", func(t *testing.T) {
 		t.Parallel()
 		testReplacedLogRepair(t, newRig)
+	})
+	t.Run("a restore ends the holds of the publishes", func(t *testing.T) {
+		t.Parallel()
+		testBlobHoldRestore(t, newRig)
 	})
 
 	in := newStoredBlobInput(t)
@@ -712,7 +717,7 @@ func publishModule(t *testing.T, rig *StoredBlobBackupRig, ns namespace.Namespac
 		Origin:        nil,
 	}
 
-	if err = rig.Registry.Publish(ctx, rel, ns.Fence(), entry); err != nil {
+	if err = registrytest.PublishHeld(ctx, rig.Registry, rel, ns.Fence(), entry); err != nil {
 		t.Fatalf("publish the release: %v", err)
 	}
 
