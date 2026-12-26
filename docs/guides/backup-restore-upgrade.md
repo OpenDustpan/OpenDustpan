@@ -489,14 +489,17 @@ Do the same steps after a restore when the data before it was not complete, for 
 
 ### Check the triggers and the sharing rules after a restore
 
-A restore takes the triggers and the output sharing rules from the backup. A trigger that somebody disabled or deleted after the backup starts jobs again. A sharing rule that somebody deleted after the backup shares the outputs again. The answer of the restore does not list them.
+A restore takes the triggers and the output sharing rules from the backup. The answer of the restore does not list them.
 
-The routes of the triggers and the sharing rules answer 503 in maintenance mode, so you cannot do this check before the server leaves it. A trigger can make a job in that time. To prevent that the job runs, stop your runners before the restore and start them after the check. Do these steps:
+- A sharing rule that somebody deleted after the backup shares the outputs again.
+- A trigger that somebody disabled or deleted after the backup is back and enabled. It starts nothing by itself, because in this version a trigger starts a plan only when a person fires it. A person can fire it again.
+
+The routes of the triggers and the sharing rules answer 503 in maintenance mode, so you cannot do this check before the server leaves it. A job can read the outputs through a deleted rule in that time. To prevent that, stop your runners before the restore. Do these steps:
 
 1. Before the restore, save the lists of the triggers of each unit and of the output sharing rules of each namespace.
 2. After the server leaves maintenance mode, read the lists again. Compare them with the saved lists.
-3. Disable or delete each trigger, and delete each sharing rule, that ended after the backup.
-4. Cancel each job that such a trigger made. Then start your runners.
+3. Delete each sharing rule, and disable or delete each trigger, that ended after the backup.
+4. Start your runners.
 
 The [triggers API](../reference/triggers-api.md) gives the routes of the triggers.
 
