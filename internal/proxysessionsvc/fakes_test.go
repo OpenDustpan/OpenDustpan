@@ -116,15 +116,24 @@ func (m *memSettings) auditEntries() []audit.Entry {
 type memRules struct {
 	mu   sync.Mutex
 	sets map[rulestore.Scope][]byte
+	// onGet, when set, runs before the read number reads.
+	onGet func(reads int)
+	reads int
 }
 
 func newMemRules() *memRules {
-	return &memRules{mu: sync.Mutex{}, sets: map[rulestore.Scope][]byte{}}
+	return &memRules{mu: sync.Mutex{}, sets: map[rulestore.Scope][]byte{}, onGet: nil, reads: 0}
 }
 
 func (m *memRules) Get(_ context.Context, scope rulestore.Scope) (rulestore.Stored, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.reads++
+
+	if m.onGet != nil {
+		m.onGet(m.reads)
+	}
 
 	doc, ok := m.sets[scope]
 	if !ok {
@@ -155,6 +164,18 @@ func (m *memRules) set(scope rulestore.Scope, doc string) {
 	defer m.mu.Unlock()
 
 	m.sets[scope] = []byte(doc)
+}
+
+// replace stores sets in place of each set.
+func (m *memRules) replace(sets map[rulestore.Scope]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	clear(m.sets)
+
+	for scope, doc := range sets {
+		m.sets[scope] = []byte(doc)
+	}
 }
 
 // fakeOps holds the durable operations by ID.
@@ -208,6 +229,31 @@ func (f fakeJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	}
 
 	return j, nil
+}
+
+// fakeRunners answers each runner with one isolation kind.
+type fakeRunners struct {
+	mu  sync.Mutex
+	iso runner.Isolation
+	err error
+}
+
+func (f *fakeRunners) Runner(_ context.Context, id string) (runner.Runner, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var rn runner.Runner
+
+	rn.ID, rn.Isolation = id, f.iso
+
+	return rn, f.err
+}
+
+func (f *fakeRunners) set(iso runner.Isolation, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.iso, f.err = iso, err
 }
 
 // fakeUnits knows u-web of acme and u-other of other.
@@ -271,6 +317,7 @@ type fixture struct {
 	rules    *memRules
 	ops      *fakeOps
 	audit    *memAudit
+	runners  *fakeRunners
 	secrets  *secret.Service
 }
 
@@ -289,7 +336,7 @@ func newFixtureWith(t *testing.T, claimJob string, operation job.Operation) fixt
 
 	namespaces, secrets := openSecrets(t)
 
-	webUnit, err := identity.UnitObject("pulumi", nsAcme, "web-prod")
+	webUnit, err := identity.UnitObject("pulumi", nsAcme, "web-before")
 	if err != nil {
 		t.Fatalf("unit object: %v", err)
 	}
@@ -306,14 +353,17 @@ func newFixtureWith(t *testing.T, claimJob string, operation job.Operation) fixt
 		svc: nil, settings: newMemSettings(), rules: newMemRules(),
 		ops:   &fakeOps{mu: sync.Mutex{}, ops: map[durable.ID]durable.Operation{}},
 		audit: &memAudit{mu: sync.Mutex{}, entries: nil, fail: false}, secrets: secrets,
+		runners: &fakeRunners{mu: sync.Mutex{}, iso: runner.IsolationGVisor, err: nil},
 	}
 
 	f.ops.set(liveOp())
+	f.rules.set(rulestore.Scope{Namespace: nsAcme, UnitID: unitWeb}, rulesDoc("default", "api.example.com", "/v1/**"))
 
 	f.svc, err = proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: f.settings, Rules: f.rules, Secrets: secrets, Namespaces: namespaces, Operations: f.ops,
 		Claims: fakeClaims{jobs: map[durable.ID]string{opWeb: claimJob}},
-		Jobs:   fakeJobs{jobs: map[job.ID]job.Job{jobWeb: j}}, Units: fakeUnits{}, Audit: f.audit,
+		Jobs:   fakeJobs{jobs: map[job.ID]job.Job{jobWeb: j}}, Runners: f.runners, Units: fakeUnits{},
+		Audit:  f.audit,
 		Logger: slog.New(slog.DiscardHandler),
 		Now:    func() time.Time { return time.UnixMilli(1_790_000_000_000) },
 	})
