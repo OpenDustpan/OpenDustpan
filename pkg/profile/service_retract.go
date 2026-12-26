@@ -12,11 +12,11 @@ import (
 
 // Rollback saves the document of the revision to as a new revision on top of
 // the revision base that the caller read. It is a save: it needs
-// profile:write, and the reads of the document must still resolve. A routing
-// change against the newest revision also needs profile:open, a change of a flag
-// also needs profile:manage, and each source of the revision to that still
-// exists needs unit:read-outputs. A refusal of one of these three writes an
-// audit entry with the outcome denied. The revision to
+// profile:write, the document must pass the checks of a new text, and its reads
+// must still resolve. A routing change against the newest revision also needs
+// profile:open, a change of a flag also needs profile:manage, and each source of
+// the revision to that still exists needs unit:read-outputs. A refusal of one of
+// these three writes an audit entry with the outcome denied. The revision to
 // must not be retracted and must not be the newest revision. The reason of the
 // new revision and of its audit entry is a.By.Reason.
 func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int) (Profile, Revision, error) {
@@ -37,6 +37,17 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		return Profile{}, Revision{}, err
 	}
 
+	// The stored text can be older than a rule for new texts. The caller may not have
+	// profile:read, so the answer names no part of the document.
+	named, textErr := old.doc.checkNewText(p.Namespace)
+	if textErr != nil {
+		return Profile{}, Revision{}, fmt.Errorf(
+			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
+			ErrInvalid,
+			to,
+		)
+	}
+
 	reads, err := s.resolveReads(
 		ctx,
 		a,
@@ -46,7 +57,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		return Profile{}, Revision{}, err
 	}
 
-	unitsErr := s.checkStoredUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name}, old)
+	unitsErr := s.checkStoredUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name}, named, old.units)
 	if unitsErr != nil {
 		return Profile{}, Revision{}, unitsErr
 	}

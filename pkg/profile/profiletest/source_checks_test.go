@@ -561,6 +561,11 @@ func TestRollbackRefusesATextWithNoSource(t *testing.T) {
 
 	core := profile.UnitRead{Block: "net", Key: "core", Unit: f.network}
 
+	badText := map[string]bool{
+		"units from an expression": true, "with from an expression": true, "units as a list": true,
+		"no with": true, "a flag on the block": true, "use from an expression": true,
+	}
+
 	for name, tc := range map[string]struct {
 		doc   string
 		units []profile.UnitRead
@@ -585,8 +590,21 @@ func TestRollbackRefusesATextWithNoSource(t *testing.T) {
 		newest := f.storeRevision(t, importDoc())
 
 		before := len(f.m.entries[f.ns])
-		if _, err := f.rollback(t, newest, old); !errors.Is(err, profile.ErrInvalid) {
+
+		_, err := f.rollback(t, newest, old)
+		if !errors.Is(err, profile.ErrInvalid) {
 			t.Errorf("%s: rollback error = %v, want ErrInvalid", name, err)
+
+			continue
+		}
+
+		// A text that a save refuses writes no entry, as a save does.
+		if badText[name] {
+			if n := len(f.m.entries[f.ns]); n != before || !strings.Contains(err.Error(), "a rule for new documents") {
+				t.Errorf("%s: %d new audit entries and the error %v, want none and the rule", name, n-before, err)
+			}
+
+			continue
 		}
 
 		if n := len(f.m.entries[f.ns]); n != before+1 || lastEntry(t, f.openFixture).Outcome != audit.OutcomeFailure {

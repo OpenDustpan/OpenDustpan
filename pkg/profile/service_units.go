@@ -135,22 +135,17 @@ func (s *Service) requireOutputs(ctx context.Context, a *Actor, unit identity.Ob
 	return nil
 }
 
-// checkStoredUnits checks the sources of the stored revision old, which a
-// rollback brings back. The caller needs unit:read-outputs on each source, by
-// its stable ID, also on a deleted one, because a restore brings it back with
-// its ID. A source that is purged passes: nothing can read it again. It returns
-// ErrInvalid when the text has an input that a save refuses, or when the
+// checkStoredUnits checks the sources stored of a stored revision, which a
+// rollback brings back. The text of the revision names the sources named. The
+// caller needs unit:read-outputs on each source, by its stable ID, also on a
+// deleted one, because a restore brings it back with its ID. A source that is
+// purged passes: nothing can read it again. It returns ErrInvalid when the
 // revision does not hold the source that each key of its text names: then
 // nobody checked the names in its text. Each refusal writes an audit entry.
-func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, old base) error {
-	named, err := old.doc.unitSources(job.ns)
-	if err != nil {
-		return s.refuseUnits(ctx, a, job, nil, err)
-	}
-
+func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, named, stored []UnitRead) error {
 	slices.SortFunc(named, func(a, b UnitRead) int { return compareUnits(&a, &b) })
 
-	if !slices.EqualFunc(named, old.units, sameSource) {
+	if !slices.EqualFunc(named, stored, sameSource) {
 		return s.refuseUnits(ctx, a, job, nil, fmt.Errorf(
 			"%w: the revision does not hold the source of each block of %s: save its text as a new revision",
 			ErrInvalid,
@@ -158,7 +153,7 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 		))
 	}
 
-	if len(old.units) == 0 {
+	if len(stored) == 0 {
 		return nil
 	}
 
@@ -168,8 +163,8 @@ func (s *Service) checkStoredUnits(ctx context.Context, a *Actor, job unitsJob, 
 
 	checked := map[string]bool{}
 
-	for i := range old.units {
-		u := &old.units[i]
+	for i := range stored {
+		u := &stored[i]
 		if checked[u.Unit.UnitID()] {
 			continue
 		}
