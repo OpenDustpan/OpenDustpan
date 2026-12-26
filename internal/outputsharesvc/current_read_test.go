@@ -3,6 +3,7 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -193,7 +194,7 @@ func (tc currentReadCase) checkRefusal(ctx context.Context, t *testing.T, f *fol
 	}
 	var empty outputshare.Decision
 	denied, ok := errors.AsType[*outputshare.DeniedError](err)
-	if dec != empty || !ok || denied.Producer != f.request.Producer.Unit ||
+	if !reflect.DeepEqual(dec, empty) || !ok || denied.Producer != f.request.Producer.Unit ||
 		denied.Consumer != f.jobs.current.Spec.Unit ||
 		denied.Err == nil ||
 		denied.Err.Error() != identity.ErrDenied.Error()+": "+tc.class ||
