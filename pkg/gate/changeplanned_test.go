@@ -1195,3 +1195,29 @@ func TestNewServiceRefusesAProducerThatNeverRuns(t *testing.T) {
 		})
 	}
 }
+
+// TestChangePlannedSourceTrigger proves that the start of a run trigger reaches
+// the gates as its own source kind: a gate on schedule lets it through, and a
+// gate on trigger refuses it.
+func TestChangePlannedSourceTrigger(t *testing.T) {
+	t.Parallel()
+
+	for kind, want := range map[string]gate.Result{"schedule": gate.ResultAllow, "trigger": gate.ResultDeny} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			e := newPlannedEnv(t, nil, changeProducer())
+			e.putPlannedGate(t, newSWGate(
+				atNamespace, "no-"+kind, `context.source.kind == "`+kind+`"`, gate.OutcomeDeny, "",
+			))
+
+			c := e.change(t, "web")
+			c.Source.Kind = gate.SourceTrigger
+
+			d, err := e.svc.Evaluate(t.Context(), c)
+			if d.Result != want || errors.Is(err, gate.ErrDenied) != (want == gate.ResultDeny) {
+				t.Fatalf("result = %q, %v, want %q", d.Result, err, want)
+			}
+		})
+	}
+}

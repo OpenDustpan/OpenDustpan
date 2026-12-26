@@ -983,6 +983,14 @@ func engineEvaluateCases(fx *fixtures) []EngineCase {
 			Checks:   "A gate with unless { principal in OpenDustpan::Group::\"sre\" } does not match a principal with the group sre.",
 		},
 		{
+			Name:     "source-kind-trigger",
+			Method:   gate.Engine.Evaluate,
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: []gate.PolicyID{pid(fx.acme, "schedule-only"), pid(fx.acme, "trigger-only")},
+			Want:     nil,
+			Checks:   "The source kind trigger is a value of its own: a gate on source.kind == \"schedule\" does not match it, and a gate on \"trigger\" matches only it.",
+		},
+		{
 			Name:     "path-set-attributes",
 			Method:   gate.Engine.Evaluate,
 			Scopes:   []gate.Scope{fx.prod},

@@ -153,6 +153,7 @@ func planSource(j *job.Job) (gate.SourceFacts, error) {
 	kinds := map[job.SourceKind]gate.SourceKind{
 		job.SourceAPI: gate.SourceAPI, job.SourceAgent: gate.SourceAgent, job.SourceForge: gate.SourceForge,
 		job.SourceSelfService: gate.SourceSelfService, job.SourceSchedule: gate.SourceSchedule,
+		job.SourceTrigger: gate.SourceTrigger,
 	}
 
 	kind, ok := kinds[j.Source]

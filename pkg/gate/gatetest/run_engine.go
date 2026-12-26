@@ -387,6 +387,24 @@ func runPrincipalGroupsAreParents(t *testing.T, e gate.Engine) {
 	wantMatched(t, &a[1], "namespace/acme/sre-only")
 }
 
+func runSourceKindTrigger(t *testing.T, e gate.Engine) {
+	t.Helper()
+
+	fx := newFixtures()
+	set := gate.PolicySet{Schema: plannedSchema(), Policies: []gate.Policy{
+		gatePolicy(pid(fx.acme, "schedule-only"), pointPlanned, `context.source.kind == "schedule"`, ""),
+		gatePolicy(pid(fx.acme, "trigger-only"), pointPlanned, `context.source.kind == "trigger"`, ""),
+	}}
+	from := func(kind gate.SourceKind) gate.Request {
+		return factsRequest(t, string(kind), string(pointPlanned),
+			plannedFacts(func(f *gate.Facts) { f.Source.Kind = kind }))
+	}
+	a := evaluate(t, e, set, from(gate.SourceTrigger), from(gate.SourceSchedule), from(gate.SourceAPI))
+	wantMatched(t, &a[0], "namespace/acme/trigger-only")
+	wantMatched(t, &a[1], "namespace/acme/schedule-only")
+	wantMatched(t, &a[2])
+}
+
 func runPathSetAttributes(t *testing.T, e gate.Engine) {
 	t.Helper()
 
@@ -768,6 +786,7 @@ func engineRunners() map[string]engineRunner {
 		"matched-ids-keep-scope":                runMatchedIDsKeepScope,
 		"builtin-id":                            runBuiltinID,
 		"principal-groups-are-parents":          runPrincipalGroupsAreParents,
+		"source-kind-trigger":                   runSourceKindTrigger,
 		"path-set-attributes":                   runPathSetAttributes,
 		"error-is-diagnostic":                   runErrorIsDiagnostic,
 		"limit-error-is-diagnostic":             runLimitErrorIsDiagnostic,

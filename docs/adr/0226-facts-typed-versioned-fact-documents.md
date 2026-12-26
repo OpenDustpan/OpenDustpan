@@ -10,6 +10,7 @@ Changed by:
 - ADR 258 extends decision 7: a third built-in gate of wider scope.
 - ADR 263 changes decision 7: a refresh has no plan phase, except a drift
   check.
+- ADR 267 extends decision 4: source.kind gets the value trigger.
 - ADR 286 changes: the words catalog and promotion become self-service and
   failover.
 - ADR 342 extends decision 4: state facts for three more writes.

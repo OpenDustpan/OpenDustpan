@@ -103,6 +103,27 @@ The example gate in version 1 uses `evaluate` mode. It matches at
 `change.planned` when the plan summary is unavailable for review.
 The pack has no approval rule.
 
+## The source of a change
+
+At `change.planned`, `context.source.kind` says how the job started:
+
+| Value | The job started from |
+| --- | --- |
+| `api` | A call of the API |
+| `cli` | A command-line client |
+| `forge` | A push to a Git host |
+| `self-service` | A self-service order |
+| `agent` | An agent |
+| `schedule` | A schedule |
+| `trigger` | The change of another unit that this unit follows |
+
+A condition on `schedule` does not cover `trigger`. To hold each start without
+a person, name each value:
+
+```cedar
+["schedule", "trigger", "forge", "agent"].contains(context.source.kind)
+```
+
 ## Install a starter pack
 
 `POST /namespaces/{namespace}/gate-packs/{id}/install` needs

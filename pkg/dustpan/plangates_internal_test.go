@@ -194,7 +194,6 @@ func TestPlanGatesRefuseHostileJobs(t *testing.T) {
 		"deleted starter":          func(j *job.Job) { j.StartedByID = "prn-gone" },
 		"same subject, other ID":   func(j *job.Job) { j.StartedByID = "" },
 		"unknown source":           func(j *job.Job) { j.Source = "root" },
-		"trigger":                  func(j *job.Job) { j.Source = job.SourceTrigger },
 		"operation with no apply":  func(j *job.Job) { j.Spec.Operation = job.OperationPlan },
 		"unknown operation":        func(j *job.Job) { j.Spec.Operation = "wipe" },
 		"no stored plan":           func(j *job.Job) { j.Phases[0].Plan = nil },
