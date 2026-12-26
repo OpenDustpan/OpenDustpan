@@ -169,7 +169,7 @@ func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []ga
 			return nil, fmt.Errorf("evaluate policies: %w", err)
 		}
 
-		answer, err := cs.answer(&requests[i])
+		answer, err := cs.answer(ctx, &requests[i])
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +193,7 @@ type compiledSet struct {
 }
 
 // answer evaluates r against the set.
-func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
+func (cs *compiledSet) answer(ctx context.Context, r *gate.Request) (gate.Answer, error) {
 	creq, entities, err := toCedar(r)
 	if err != nil {
 		return gate.Answer{}, err
@@ -219,7 +219,9 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 		)
 	}
 
-	answer.Unchecked = cs.uncheckedOf(&answer, &creq, entities)
+	if answer.Unchecked, err = cs.uncheckedOf(ctx, &answer, &creq, entities); err != nil {
+		return gate.Answer{}, err
+	}
 
 	sortAnswer(&answer)
 

@@ -52,6 +52,29 @@ func TestChangePlannedNamesTheGateThatCouldNotCheck(t *testing.T) {
 			gate.ResultAllow,
 			"The gate did not check the cost and the plan, because the server does not know these facts.",
 		},
+		"stopped by a later fact": {
+			onlyKnownDestroy + ` && context.source.kind == "schedule"`,
+			[]gate.Producer{changeProducer()},
+			gate.ResultAllow, "",
+		},
+		"cost that a schedule stops": {
+			`(context.source.kind == "schedule" && context.cost.available) || (` + onlyKnownDestroy + ")",
+			[]gate.Producer{changeProducer()},
+			gate.ResultAllow, notePlanNotChecked,
+		},
+		"plan and one of two others": {
+			onlyKnownDestroy + " && (context.cost.available || context.budget.available)",
+			[]gate.Producer{changeProducer()},
+			gate.ResultAllow,
+			"The gate did not check the budget and the cost and the plan, because the server does not know these facts.",
+		},
+		"one of two pairs": {
+			"(" + onlyKnownDestroy + " && context.cost.available) || (context.budget.available && context.drift.available)",
+			[]gate.Producer{changeProducer()},
+			gate.ResultAllow,
+			"The gate did not check the budget and the cost and the drift and the plan, " +
+				"because the server does not know these facts.",
+		},
 		"known plan without a match": {"context.plan.available && context.plan.destroy > 1", []gate.Producer{changeProducer(), known}, gate.ResultAllow, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -108,61 +108,71 @@ func canMatch(p *xast.Policy, env eval.Env) bool {
 // cannotMatch reports whether a clause of p stops each match. p is partly evaluated.
 func cannotMatch(p *xast.Policy) bool {
 	return slices.ContainsFunc(p.Conditions, func(c xast.ConditionType) bool {
+		can := outcomesOf(c.Body)
+
 		if c.Condition == xast.ConditionWhen {
-			return neverTrue(c.Body)
+			return !can.beTrue
 		}
 
-		return neverFalse(c.Body)
+		return !can.beFalse
 	})
 }
 
-// neverTrue reports whether n never gives true. It answers false when it cannot tell,
-// and for a part that fails: such a gate ends in error and does not let the change pass
-// as a gate that does not match.
-func neverTrue(n xast.IsNode) bool {
+// outcomes says which values a node can have. A node that can have neither fails.
+type outcomes struct{ beTrue, beFalse bool }
+
+// outcomesOf returns the outcomes of n. Both are true when it cannot tell, and for a
+// part that fails: such a gate ends in error and does not let the change pass as a gate
+// that does not match.
+//
+// It visits each node one time and gives both answers together. Two functions, one for
+// each answer, would visit the condition of an if two times at each level, so a small
+// gate with nested ifs would never end.
+func outcomesOf(n xast.IsNode) outcomes {
 	switch v := n.(type) {
 	case xast.NodeValue:
-		return v.Value != types.Value(types.True)
+		return outcomes{beTrue: v.Value == types.Value(types.True), beFalse: v.Value == types.Value(types.False)}
 	case xast.NodeTypeNot:
-		return neverFalse(v.Arg)
+		return outcomesOf(v.Arg).not()
 	case xast.NodeTypeAnd:
-		return neverTrue(v.Left) || neverTrue(v.Right)
+		return outcomesOf(v.Left).and(outcomesOf(v.Right))
 	case xast.NodeTypeOr:
-		return neverTrue(v.Left) && neverTrue(v.Right)
+		// a || b is !(!a && !b).
+		return outcomesOf(v.Left).not().and(outcomesOf(v.Right).not()).not()
 	case xast.NodeTypeIfThenElse:
-		return (neverTrue(v.If) || neverTrue(v.Then)) && (neverFalse(v.If) || neverTrue(v.Else))
+		return outcomesOf(v.If).choose(outcomesOf(v.Then), outcomesOf(v.Else))
 	default:
-		return false
+		return outcomes{beTrue: true, beFalse: true}
 	}
 }
 
-// neverFalse reports whether n never gives false, with the rules of neverTrue.
-func neverFalse(n xast.IsNode) bool {
-	switch v := n.(type) {
-	case xast.NodeValue:
-		return v.Value != types.Value(types.False)
-	case xast.NodeTypeNot:
-		return neverTrue(v.Arg)
-	case xast.NodeTypeAnd:
-		return neverFalse(v.Left) && neverFalse(v.Right)
-	case xast.NodeTypeOr:
-		return neverFalse(v.Left) || neverFalse(v.Right)
-	case xast.NodeTypeIfThenElse:
-		return (neverTrue(v.If) || neverFalse(v.Then)) && (neverFalse(v.If) || neverFalse(v.Else))
-	default:
-		return false
+func (o outcomes) not() outcomes { return outcomes{beTrue: o.beFalse, beFalse: o.beTrue} }
+
+func (o outcomes) and(p outcomes) outcomes {
+	return outcomes{beTrue: o.beTrue && p.beTrue, beFalse: o.beFalse || p.beFalse}
+}
+
+// choose returns the outcomes of an if with the condition o.
+func (o outcomes) choose(then, other outcomes) outcomes {
+	return outcomes{
+		beTrue:  (o.beTrue && then.beTrue) || (o.beFalse && other.beTrue),
+		beFalse: (o.beTrue && then.beFalse) || (o.beFalse && other.beFalse),
 	}
 }
 
 // uncheckedOf returns the unknown groups of each policy of cs that did not match, and
 // that can match when these groups have other values. A policy that another fact stops
-// is not in the result.
+// is not in the result. It stops between two policies when ctx ends.
 func (cs *compiledSet) uncheckedOf(
-	answer *gate.Answer, creq *cedar.Request, entities types.EntityMap,
-) map[gate.PolicyID][]gate.Group {
+	ctx context.Context, answer *gate.Answer, creq *cedar.Request, entities types.EntityMap,
+) (map[gate.PolicyID][]gate.Group, error) {
 	out := map[gate.PolicyID][]gate.Group{}
 
 	for id, c := range cs.unknowable {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("find the facts that a gate did not check: %w", err)
+		}
+
 		if slices.Contains(answer.Matched, id) {
 			continue
 		}
@@ -170,24 +180,40 @@ func (cs *compiledSet) uncheckedOf(
 		unknown := slices.DeleteFunc(slices.Clone(c.unknowable), func(g gate.Group) bool {
 			return available(creq.Context, g)
 		})
-		if len(unknown) == 0 {
-			continue
-		}
 
-		open := creq.Context.Map()
-		for _, g := range unknown {
-			open[types.String(g)] = eval.Variable(types.String(g))
-		}
-
-		if canMatch(c.parsed, eval.Env{
-			Entities: entities, Principal: creq.Principal, Action: creq.Action, Resource: creq.Resource,
-			Context: types.NewRecord(open),
-		}) {
-			out[id] = unknown
+		if groups := openGroups(c.parsed, creq, entities, unknown); len(groups) > 0 {
+			out[id] = groups
 		}
 	}
 
-	return out
+	return out, nil
+}
+
+// openGroups returns the groups of unknown on which a match of p still depends when each
+// other fact has its value in creq. It returns none when p cannot match.
+func openGroups(
+	p *xast.Policy, creq *cedar.Request, entities types.EntityMap, unknown []gate.Group,
+) []gate.Group {
+	if len(unknown) == 0 {
+		return nil
+	}
+
+	facts := creq.Context.Map()
+	for _, g := range unknown {
+		facts[types.String(g)] = eval.Variable(types.String(g))
+	}
+
+	rest, keep := eval.PartialPolicy(eval.Env{
+		Entities: entities, Principal: creq.Principal, Action: creq.Action, Resource: creq.Resource,
+		Context: types.NewRecord(facts),
+	}, p)
+	if !keep || cannotMatch(rest) {
+		return nil
+	}
+
+	// The partial evaluation removes each part that a known fact decides, so a group that
+	// is only in such a part is not in rest.
+	return groupsRead(rest)
 }
 
 // available reports whether the flag of the group g in ctx is true.
