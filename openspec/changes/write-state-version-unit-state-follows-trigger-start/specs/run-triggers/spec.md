@@ -42,7 +42,7 @@ If an event or a delivery names a version older than the last final version of t
 
 ### Requirement: Delivery stored with the state version
 
-The server SHALL store a final state version and one pending delivery for each enabled follower within the publication byte budget in one transaction. Both stores SHALL apply the same combined key bound in design.md, “Publication byte budget”, before insertion. For keys over that bound the server SHALL store only one private skip count and reason per publication, atomically with the version and other deliveries.
+The server SHALL store a final state version and one pending delivery for each enabled follower within the publication byte budget in one transaction. Both stores SHALL apply the same combined key bound in design.md, “Publication byte budget”, before insertion. For keys over that bound the server SHALL store one skip record of the source, atomically with the version and other deliveries, and SHALL report it with one audit entry.
 
 #### Scenario: Write without a lock
 - **WHEN** a client writes a final version with no lock on the unit
@@ -70,9 +70,22 @@ The server SHALL store a final state version and one pending delivery for each e
 
 #### Scenario: Delivery key exceeds the publication bound
 - **WHEN** one of three enabled followers has a key over the bound
-- **THEN** the version and the other two deliveries commit with one private record of count 1 and reason `trigger.delivery-key-too-wide`, with no follower data
-- **AND** the skipped follower has no delivery, job, dispatch or refusal entry
+- **THEN** the version and the other two deliveries commit with one skip record of count 1
+- **AND** the worker appends one denied audit entry with the reason `trigger.delivery-key-too-wide`, the source unit, the version and the count, with no follower data
+- **AND** the skipped follower has no delivery, job or dispatch
 - **AND** repeating the publication changes neither the count nor the deliveries.
+
+#### Scenario: Skips of several versions before a report
+- **WHEN** two versions of one source skip a follower before the worker reports the first
+- **THEN** one audit entry names the last version, its count and 2 publications.
+
+#### Scenario: Report of a skip fails
+- **WHEN** the store cannot append the audit entry
+- **THEN** the record stays unreported and the next round reports it once.
+
+#### Scenario: Skip record in a backup
+- **WHEN** a backup of an installation with a skip record is restored
+- **THEN** the restored installation has no skip record and starts no follower for the restored version.
 
 #### Scenario: Skip record fails
 - **WHEN** the store cannot record a skip

@@ -20,7 +20,7 @@ These points are answers of the lead for task 2.4, given on 22 December 2026: 4,
 
 ## Structure
 
-- **No event without its deliveries.** One `INSERT ... SELECT` in `publishUnitState` writes the rows. `publishUnitState` is the only writer of `unit_state` in each store, and a test proves it (`internal/store/sqlite/unit_state_queries_test.go`). The same selection accounts for every follower, including any skip.
+- **No event without its deliveries.** One `INSERT ... SELECT` in `publishUnitState` writes the rows. `publishUnitState` is the only writer of `unit_state` in each store, and a test proves it (`internal/store/sqlite/unit_state_queries_test.go`). The same selection accounts for every follower. A follower whose key is too wide gets a record and an audit entry, see "Publication byte budget".
 - **No outcome without its record.** The type `ClaimedDelivery` in `pkg/trigger` has unexported fields. The SQL adapters make a value with a constructor that checks it, and each caller refuses the zero value. The store checks the receipt, the full claim row and the lease in the write transaction. Each method that ends a delivery from a try takes it, together with the audit entry. The other exits of a pending row are statements in the transaction of a newer publication, a save, a delete or a restore. Each writes its audit entry there, with one exception: a `superseded` row has no entry, because the state write that ends it holds the namespace row in share mode and cannot append in order. The row is the record, and it names the newer version.
 - **One place for the class of an error.** The function `classify` returns the unexported type `tryResult`, whose only constructors are `refused(code)`, `canceled(reason)` and `retry(reason)`. An error that `classify` does not know gives `retry` with the code `internal`. It ends at 24 hours, so an unknown error cannot retry forever.
 - **An outage is never a refusal.** Four places on main hide a failed read inside a sentinel of a refusal: `checkGates` (`job.ErrGateEnforced`), `actorOf`, `allows` and `checkService` in the dispatcher (`trigger.ErrRunAs`), `Binding.Check` (`trigger.ErrRunAs`), and `UnitNamespace` of the PostgreSQL store (`job.ErrInvalid` with `job.ErrUnitOutsideFence`). `StartForDelivery` and the check at the commit return the NEW sentinel `job.ErrCheckUnavailable` for each failed read. `classify` looks for it first, then for the cancels, then for the refusals. A changed trigger has its own result and is never `trigger.ErrRunAs`.
@@ -64,19 +64,26 @@ Both delivery failures gave SQLSTATE `54000`, 2712 bytes against a B-tree limit 
 
 This assumes standard 8 KiB PostgreSQL B-tree v4 pages and UTF-8 SQLite. The budget gives up some malformed keys that fit with short headers or compression. The same decision works on both stores without a compression test. Smaller pages, engine limits on whole rows and storage failures are outside this guarantee. A Go constructor cannot constrain restored SQL rows. See PostgreSQL 16, “B-Tree Indexes” and “TOAST”, SQLite “Built-In Scalar SQL Functions” (length), and ADRs 250, 267 and 362.
 
-**One record per publication with skips.** Under the existing lock order, partition one snapshot of matching rows. A concurrent save must not change the set between the insert and the count. Keep supersession independent of this filter. Store the positive count and fixed reason `trigger.delivery-key-too-wide` once in a private publication record keyed by checked namespace, source and version IDs. Keep this key unique across retries. The record is the evidence, as for supersession under the shared namespace lock.
+**One record per source with skips.** Under the existing lock order, partition one snapshot of matching rows. A concurrent save must not change the set between the insert and the count. Keep supersession independent of this filter. The table `follows_skips` has one row for each source unit, with the primary key (`namespace_id`, `source_unit_id`). It holds the version ID, the count of skipped followers, `publications` (how many publications with a skip no audit entry reports yet) and `reported_at_ms` (0 until then). The reason is the constant `trigger.delivery-key-too-wide` in the code.
 
-Do not append a second audit entry or create a synthetic delivery. Include no follower fields, names, samples or driver errors. Do not expose the record through a trigger read or report a start. A skipped row has no try.
+- A publication with a skip writes the row in its transaction. For another version than the stored one it replaces the version and the count, sets `reported_at_ms` to 0, and sets `publications` to 1 after a report or raises it by 1 before one. For the stored version it changes nothing. So a repeat of a publication, also after a lost commit reply, adds nothing.
+- A repeat must reuse the committed decision before reading a changed follower set. A new version selects afresh. A failed insert or record write rolls back the whole publication. Propagate a sanitized failure and allow the normal state retry.
 
-A repeat of the same publication, including after a lost commit reply, must reuse the committed decision before reading a changed follower set. A new version selects afresh. A failed insert or record write rolls back the whole publication. Propagate a sanitized failure and allow the normal state retry.
+**An operator reads the skip in the audit log.** The state write holds the namespace row in share mode and cannot append in order, so the delivery worker reports the skip. `DeliveryStore.ReportSkip` takes one row with `reported_at_ms` 0 of the fenced namespace, oldest version ID first, sets `reported_at_ms` and appends one audit entry in one transaction. `DueNamespaces` also returns a namespace with such a row. The worker calls it once for each namespace of a round, before `Claim`, so a report never takes the turn of a delivery.
 
-**Cost.** The source index `triggers_source` finds the followers (default limit 50). The partition adds byte counts and at most one skip record to the delivery insert, supersession and existing cleanup.
+- The entry is `denied`, with the subject `system`, the action of an automatic start and the reason `trigger.delivery-key-too-wide`. The object is the source unit with its stable ID, and `Version` is the version. `ValueCount` is the count of skipped followers of that version. `Changes` holds `publications` with the number of publications since the last report.
+- It names no follower: no trigger ID, name, sample or driver error. The present permission to read the audit log of the namespace covers it. The page on triggers in the user documentation names the reason and says that the row of the trigger is damaged, so a person must save or delete that trigger.
+- A failed append or update rolls back both, and the next round tries again. A skipped row has no try, no delivery and no outcome. Do not expose the record through a trigger read or report a start.
+
+**The life of the record.** The table has at most one row for each source unit, so it needs no cleanup by age. The delete of the unit, its move to another namespace and the delete of the namespace delete the row in the same transaction. The audit entry stays. The portable backup leaves the table out and names it in its list of such tables: a restored version starts no follower, and the installation that made the backup reports its own skips. A restore ends with an empty table.
+
+**Cost.** The source index `triggers_source` finds the followers (default limit 50). The partition adds byte counts and at most one write of a skip record to the delivery insert, supersession and existing cleanup.
 
 **Test plan for 2.4.9 (pending).**
 
 - Extend `TestFollowsDeliveryPublication` on both stores through unlocked finalization, single-workspace restore, forced and normal release. Use fixed times and two good neighbors. Vary one field at a time.
 - Cover maximum valid IDs, 65 bytes, 2624 and 2625 at N = V = 23, a longer valid version with the same T, both failing widths above, multibyte text, compression, and bad target and run-as IDs. Remove the filter to reproduce each index error and replace byte length with character length to miss the multibyte case.
-- Check exact unchanged IDs and two pending rows for a skip, three for a storable corrupt row. Check one private count with the fixed reason even for multiple skips, zero skip audits, and one fenced `trigger.delivery-corrupt` refusal entry only for each corrupt delivery tried.
+- Check exact unchanged IDs and two pending rows for a skip, three for a storable corrupt row. Check one row with the count even for multiple skips, one audit entry with the fixed reason for each report, and one fenced `trigger.delivery-corrupt` refusal entry only for each corrupt delivery tried.
 - Check every field and error in both namespace directions with distinct canaries. Assert no job, dispatch or success metadata for either bad case.
 - Race a save against selection, repeat after a lost reply and inject record and delivery failures. Verify rollback and retry without duplicates.
 - With a stale fence or wrong owner or claim, require the existing denial before follower lookup and no publication. Disabled and foreign rows contribute nothing. Repeat with a restored row, a reused namespace name and a mismatched source namespace. Keep manual fire, schedules and worker retries outside publication.
@@ -278,7 +285,8 @@ Times are Unix milliseconds in the store and RFC 3339 in UTC in the JSON, as in 
 
 ```go
 type DeliveryStore interface {
-	// DueNamespaces returns up to limit namespaces with a due delivery, after
+	// DueNamespaces returns up to limit namespaces with a due delivery or an
+	// unreported skip, after
 	// the namespace after, in ID order, and continues at the first one. Each
 	// value holds the ID, for the next call, and the name.
 	DueNamespaces(ctx context.Context, after namespace.ID, limit int) ([]DueNamespace, error)
@@ -294,6 +302,9 @@ type DeliveryStore interface {
 	// ErrDeliveryProof, ErrDeliveryLost, ErrDeliveryExpired for an end other
 	// than expired, namespace.ErrFenced and audit.ErrInvalidEntry.
 	End(ctx context.Context, d DeliveryTry, end DeliveryEnd, fence namespace.Fence, e audit.Entry) error
+	// ReportSkip marks one unreported skip record of the namespace and appends
+	// its audit entry. It returns ErrNotFound for none and namespace.ErrFenced.
+	ReportSkip(ctx context.Context, fence namespace.Fence) error
 	// LastDelivery returns the newest delivery of the trigger, or ErrNotFound.
 	LastDelivery(ctx context.Context, ns namespace.Name, id ID) (Delivery, error)
 }
@@ -360,6 +371,8 @@ StartForDelivery(ctx context.Context, d DeliveryRef, runAs Actor, req StartReque
 | `outage_since_ms`, `notified_at_ms` | 0 when there is no outage, or no notification |
 
 Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, (`namespace_id`, `source_unit_id`) for the pending rows, and (`namespace_id`, `ended_at_ms`) for the rows that are `refused`, `canceled`, `superseded` or `expired`. The three are partial indexes. A `CHECK` holds the list of outcomes and the two rules on `job_id` and `newer_version_id`. The server writes these columns itself, so the `CHECK` cannot meet a value of a trigger row.
+
+`follows_skips`, primary key (`namespace_id`, `source_unit_id`): `version_id`, `follower_count`, `publications` and `reported_at_ms`. A `CHECK` keeps the two counts above 0. A partial index on `namespace_id` holds the rows with `reported_at_ms` 0.
 
 `unit_state` gets `restored_version_id TEXT NOT NULL DEFAULT ''`. The present index `triggers_source` finds the followers.
 
@@ -480,6 +493,7 @@ Each row names the guard of one layer. The hostile test sends its input straight
 | Commit | T | An older version starts after a newer one. | limit | The final version is compared in the same transaction. | Pause before the commit, then publish a newer version. |
 | Delivery table | T | Two workers or a repeated release start two plans. | limit | The primary key and the outcome. | Publish the same version twice after the key of the job is 25 hours old. |
 | State write | D | A corrupt trigger row stops every state write of the source. | limit | Partition by indexed byte width before insertion. | Remove the filter and publish the 2640-byte case with the latest index. |
+| State write | R | A follower gets no plan and nobody can see why. | fail closed and record | The skip record and the entry of `ReportSkip`. | Publish with one follower over the bound. Fail the append, then recover and count one entry. |
 | Worker | D | One namespace takes all the tries. | limit | One delivery for each namespace in a round. | 1000 due rows in one namespace and 1 in another. |
 | Worker | D | An outage or a full limit makes endless tries. | limit | 24 hours, and the listed waits. | Fail each try with a controlled clock and count the tries. |
 | Worker | R | A refusal has no record, or one for each try. | fail closed and record | The outcome and the entry are one transaction, with one writer. | Fail the audit write. The row stays pending. Then recover and count one entry. |
