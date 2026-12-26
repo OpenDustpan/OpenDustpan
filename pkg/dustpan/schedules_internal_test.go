@@ -437,6 +437,18 @@ func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 	checkTickKeysOnce(t, a, kindInactivity)
 }
 
+// firstSchedule returns the first job schedule of s.
+func firstSchedule(t *testing.T, s *Server) durable.ScheduleSpec {
+	t.Helper()
+
+	specs := s.jobSchedules()
+	if len(specs) == 0 {
+		t.Fatal("the server has no schedule")
+	}
+
+	return specs[0]
+}
+
 // TestStartRecordsAChangedInterval proves that no start changes the interval
 // of a schedule in silence, for a process with the worker component and for a
 // process with only the api component: each one logs the warning, and the
@@ -454,7 +466,7 @@ func TestStartRecordsAChangedInterval(t *testing.T) {
 	api.tokens, api.inactivityEvery = new(accesstoken.Service), stored
 	api.components = Components{api: true, worker: false}
 
-	spec := worker.jobSchedules()[0]
+	spec := firstSchedule(t, worker)
 	spec.Interval = stored
 
 	if _, err := st.DurableOperations().EnsureSchedule(t.Context(), spec, "ins-old"); err != nil {
