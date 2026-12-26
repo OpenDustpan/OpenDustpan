@@ -31,7 +31,7 @@ func (h *Handler) mirrorRoutes() []Route {
 			// configured host answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.mirrorIndex,
 		},
 		{
@@ -44,7 +44,7 @@ func (h *Handler) mirrorRoutes() []Route {
 			// A hostname other than the configured host answers 404.
 			Scope:   ScopeRegistry,
 			Actions: []identity.Action{identity.ActionRegistryRead},
-			Resolve: resolveRegistryNamespace,
+			Resolve: h.resolveRegistryNamespace,
 			Serve:   h.mirrorVersion,
 		},
 	}
@@ -59,7 +59,7 @@ func (s *registryState) mirrorHostAllowed(hostname string) bool {
 }
 
 // mirrorIndex serves GET /v1/mirror/{hostname}/{namespace}/{type}/index.json.
-func (h *Handler) mirrorIndex(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) mirrorIndex(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
 	// Defense in depth: enforceRegistry checks the host of the request, and
@@ -67,7 +67,7 @@ func (h *Handler) mirrorIndex(w http.ResponseWriter, r *http.Request, _ identity
 	// hostname outside the configuration; it does not rely on the request
 	// host.
 	if !h.registry.mirrorHostAllowed(r.PathValue("hostname")) {
-		h.denyHost(w, r)
+		h.denyHost(w, r, obj)
 
 		return
 	}
@@ -75,9 +75,9 @@ func (h *Handler) mirrorIndex(w http.ResponseWriter, r *http.Request, _ identity
 	// The mirror index lists the servable releases: the same set that the
 	// version list of the team protocol serves through ServableReleases.
 	// service.MirrorIndex pins the same read contract with its own tests.
-	releases, err := h.registry.service.ServableReleases(ctx, obj.Namespace(), r.PathValue("type"))
+	releases, err := h.registry.service.ServableReleases(ctx, obj.Namespace(), r.PathValue("type"), addressID(r))
 	if err != nil {
-		h.registryServiceError(ctx, w, err)
+		h.registryReadError(w, r, p, err)
 
 		return
 	}
@@ -106,7 +106,7 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, p identi
 	// hostname outside the configuration; it does not rely on the request
 	// host.
 	if !h.registry.mirrorHostAllowed(r.PathValue("hostname")) {
-		h.denyHost(w, r)
+		h.denyHost(w, r, obj)
 
 		return
 	}
@@ -128,14 +128,14 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, p identi
 	// leaves the release out. This check stays so that no signed URL of such a
 	// release is issued to a client with a pinned version or a lock file. It
 	// does not rely on the file route or on the index.
-	rel, err := h.registry.service.ServableRelease(ctx, obj.Namespace(), r.PathValue("type"), version)
+	rel, err := h.registry.service.ServableRelease(ctx, obj.Namespace(), r.PathValue("type"), version, addressID(r))
 	if errors.Is(err, registry.ErrFileCorrupt) {
 		h.refuseFlagged(w, r, p, obj, version)
 
 		return
 	}
 	if err != nil {
-		h.registryServiceError(ctx, w, err)
+		h.registryReadError(w, r, p, err)
 
 		return
 	}

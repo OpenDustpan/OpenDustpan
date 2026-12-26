@@ -135,9 +135,22 @@ type launcherPhase struct {
 // launcherStep is the record of a step of launcherPhase.
 type launcherStep struct {
 	Name        string       `json:"name"`
-	ExitCode    int          `json:"exitCode"`
+	ExitCode    *int         `json:"exitCode"`
 	CleanupMode string       `json:"cleanupMode"`
 	Log         *launcherLog `json:"log"`
+}
+
+// endedWith reports whether the step has the exit code want. A step with no result
+// has none.
+func (s *launcherStep) endedWith(want int) bool { return s.ExitCode != nil && *s.ExitCode == want }
+
+// result names the exit code of the step for a message.
+func (s *launcherStep) result() string {
+	if s.ExitCode == nil {
+		return "no result"
+	}
+
+	return "exit " + strconv.Itoa(*s.ExitCode)
 }
 
 // launcherLog is the log of launcherStep.
@@ -160,8 +173,8 @@ func checkLauncherJob(body string) error {
 	names := make([]string, 0, len(doc.Phases[0].Steps))
 
 	for _, s := range doc.Phases[0].Steps {
-		if s.ExitCode != 0 || s.Log == nil || !s.Log.Closed {
-			return fmt.Errorf("%w: step %s: exit %d, log %+v", errLauncherRun, s.Name, s.ExitCode, s.Log)
+		if !s.endedWith(0) || s.Log == nil || !s.Log.Closed {
+			return fmt.Errorf("%w: step %s: %s, log %+v", errLauncherRun, s.Name, s.result(), s.Log)
 		}
 
 		if s.CleanupMode != "subreaper" {
@@ -207,6 +220,11 @@ func buildProgram(t *testing.T, name, pkg string) string {
 	return bin
 }
 
+// writePlan is the part of a tofu shim that writes the plan file which the
+// argument -out names. The launcher fails a plan phase that leaves no plan file.
+const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+`
+
 // runLauncher runs the launcher binary in the mode run against env, with the
 // handoff token on the pipe of file descriptor 3, and returns its exit code
 // and its messages. The program "tofu" on its PATH is a test shim: a link to
@@ -216,11 +234,21 @@ func runLauncher(t *testing.T, env *e2e.Env, bin, handoff string) (int, string) 
 
 	// The shim is a script and not a link to echo: on a host where echo is a
 	// multi-call binary, a link with another name fails with exit code 1.
-	return runLauncherWith(t, env, bin, handoff, "#!/bin/sh\necho \"$@\"\n")
+	return runLauncherWith(t, env, bin, handoff, "#!/bin/sh\necho \"$@\"\n"+writePlan)
 }
 
 // runLauncherWith is runLauncher with the text of the tofu shim.
 func runLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (int, string) {
+	t.Helper()
+
+	cmd, stderr := startLauncherWith(t, env, bin, handoff, shim)
+
+	return waitLauncher(t, cmd), stderr.String()
+}
+
+// startLauncherWith starts the launcher of runLauncherWith and does not wait
+// for its end. The caller reads the buffer after waitLauncher.
+func startLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (*exec.Cmd, *bytes.Buffer) {
 	t.Helper()
 
 	return startLauncher(t, env, &launcherCall{
@@ -239,9 +267,9 @@ type launcherCall struct {
 	attr *syscall.SysProcAttr
 }
 
-// startLauncher runs the launcher for call, and returns its exit code and its
-// messages.
-func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (int, string) {
+// startLauncher starts the launcher for call and does not wait for its end. The
+// caller reads the buffer after waitLauncher.
+func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (*exec.Cmd, *bytes.Buffer) {
 	t.Helper()
 
 	tools := filepath.Join(t.TempDir(), "test-shim-bin")
@@ -284,7 +312,7 @@ func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (int, string)
 		t.Fatalf("start the launcher: %v", err)
 	}
 
-	return waitLauncher(t, cmd), stderr.String()
+	return cmd, &stderr
 }
 
 // waitLauncher waits for the end of the launcher, at most launcherLimit.
@@ -412,7 +440,7 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 		"  setsid sh -c 'echo $$ > " + pidFile + "; exec sleep 1000' </dev/null >/dev/null 2>&1 &\n" +
 		"  while [ ! -s " + pidFile + " ]; do :; done\n" +
 		"fi\n" +
-		"echo \"$@\"\n"
+		"echo \"$@\"\n" + writePlan
 
 	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
 	if code != int(launcher.ExitOK) {
@@ -443,7 +471,7 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 	// The launcher ended, so the process is gone, or it would have outlived
 	// the launcher: the sweep ended it and the launcher reaped it.
 	if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
-		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee", pid, kerr)
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee:\n%s", pid, kerr, stderr)
 	}
 
 	readsThePhase(t, env, c.job)
@@ -513,7 +541,7 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 		"{\n" +
 		"  printf 'parent=%s\\n' \"$(cat /proc/$PPID/comm)\"\n" +
 		"  printf 'arg=[%s]\\n' \"$@\"\n" +
-		"} >> " + seen + "\n"
+		"} >> " + seen + "\n" + writePlan
 
 	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
 	if code != int(launcher.ExitOK) {
@@ -538,6 +566,12 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 	parent := filepath.Base(bin)
 	if len(parent) > 15 {
 		parent = parent[:15]
+	}
+
+	// As user 0, the launcher starts itself again without capabilities through
+	// /proc/self/exe, and the kernel then takes the name from that path.
+	if os.Geteuid() == 0 {
+		parent = "exe"
 	}
 
 	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +
