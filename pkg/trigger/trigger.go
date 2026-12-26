@@ -36,6 +36,10 @@ var (
 	// ErrNotFound reports a trigger that does not exist in the namespace that
 	// a call names.
 	ErrNotFound = errors.New("trigger not found")
+	// ErrDeliveryLost reports a stale or missing delivery claim.
+	ErrDeliveryLost = errors.New("delivery claim is no longer live")
+	// ErrDeliveryExpired reports that the publication is too old for another try.
+	ErrDeliveryExpired = errors.New("delivery has expired")
 	// ErrCycle reports a follows trigger that closes a loop of units. The
 	// error is a *CycleError that holds the path.
 	ErrCycle = errors.New("trigger closes a loop of units")
