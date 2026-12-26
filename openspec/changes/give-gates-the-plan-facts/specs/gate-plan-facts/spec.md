@@ -32,6 +32,14 @@ If the server cannot read the stored plan completely, then the server SHALL set 
 - **WHEN** the plan holds an action that the server does not know next to a delete
 - **THEN** `context.plan.available` is `false`
 
+#### Scenario: Storage with a short fault
+- **WHEN** the plan storage gives an error and then answers
+- **THEN** the gates get the counts of the plan
+
+#### Scenario: Storage that does not answer
+- **WHEN** the plan storage gives an error three times, or no answer in one minute
+- **THEN** `context.plan.available` is `false`, and the record says that the plan storage did not answer
+
 #### Scenario: Change with no type
 - **WHEN** the plan holds a change with no resource type
 - **THEN** `context.plan.available` is `false`

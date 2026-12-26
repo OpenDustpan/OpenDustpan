@@ -139,8 +139,8 @@ job applies:
 | `context.plan.resourceTypes` | The types of all these resources |
 
 A plan can also change only outputs, or only record a drift of the resources. The
-facts have no count for these. So a plan with the count 0 everywhere can still
-change the state.
+facts have no count for these. So a count of 0 everywhere does not mean that the plan
+changes nothing.
 
 To hold a plan that deletes something, and also a plan that the server cannot read,
 use this condition:
@@ -158,8 +158,9 @@ because the server does not know it.` The job shows the same text under `uncheck
 The plan is unknown when the runner stored no readable part (`plan-display`), when a
 person redacted the plan, when the plan is larger than 64 MiB, or when it holds
 something that the server does not know. It is also unknown when the storage of the
-plans gives an error or no answer in one minute. The server does not read the plan
-again for the same decision. To try again, start a new job.
+plans gives an error three times, or no answer in one minute. The warning in the
+decision record then says that the plan storage did not answer. To try again, start a
+new job.
 
 For an unknown plan, the decision warns that the `plan` facts are not available. If
 no gate decides against the plan, the apply waits for a person who

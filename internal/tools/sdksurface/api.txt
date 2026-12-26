@@ -8755,6 +8755,7 @@ var pkg/gate.ErrApprovers error
 var pkg/gate.ErrAuthorApproval error
 var pkg/gate.ErrConflict error
 var pkg/gate.ErrDenied error
+var pkg/gate.ErrFactsNoAnswer error
 var pkg/gate.ErrFinal error
 var pkg/gate.ErrInvalid error
 var pkg/gate.ErrInvalidRetention error
