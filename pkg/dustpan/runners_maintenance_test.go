@@ -99,6 +99,44 @@ func seedRunnerRows(t *testing.T, st *sqlite.Store) runnerRows {
 	return runnerRows{pool: p.ID, token: unused.ID, runner: joined.Runner.ID}
 }
 
+func TestRunnerControlMaintenanceReplay(t *testing.T) {
+	t.Parallel()
+	st := openSQLite(t)
+	h := runnerServerOn(t, st, "https://dustpan.test/", withRunnerStores, func(s *sqlite.Store) dustpan.Option {
+		return dustpan.WithIdempotencyStore(s.Idempotency(testWrapper(t)))
+	})
+	rows := seedRunnerRows(t, st)
+	send := func(action, key string, status int, replay string) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/api/dustpan/v1/namespaces/acme/runners/"+rows.runner+"/"+action,
+			nil,
+		)
+		req.Header.Set("Authorization", "token "+runnerAdminToken)
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != status || rec.Header().Get("Idempotent-Replayed") != replay {
+			t.Fatalf("%s status %d, want %d with replay %q", action, rec.Code, status, replay)
+		}
+	}
+	const key = "maintenance-test"
+	send("drain", key, http.StatusNoContent, "")
+	send("drain", key, http.StatusNoContent, "true")
+	if err := st.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunnerAPIStatus(t, h, http.StatusServiceUnavailable)
+	send("drain", key, http.StatusServiceUnavailable, "")
+	send("retire", key, http.StatusNoContent, "")
+	send("retire", key, http.StatusNoContent, "true")
+	// A new key on a retired runner changes nothing and still stores its answer.
+	send("retire", "maintenance-test-2", http.StatusNoContent, "")
+	send("retire", "maintenance-test-2", http.StatusNoContent, "true")
+}
+
 // TestRunnerManagementInMaintenanceMode proves that only the routes which
 // reduce access pass the maintenance gate: the retire of a runner and the
 // revoke of a join token succeed, and every other route of the management
@@ -195,13 +233,8 @@ func TestRunnerManagementInMaintenanceMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var st *sqlite.Store
-
-			h := runnerServer(t, "https://dustpan.test/", func(s *sqlite.Store) dustpan.Option {
-				st = s
-
-				return withRunnerStores(s)
-			})
+			st := openSQLite(t)
+			h := runnerServerOn(t, st, "https://dustpan.test/", withRunnerStores)
 
 			rows := seedRunnerRows(t, st)
 

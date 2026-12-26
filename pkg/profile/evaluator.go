@@ -32,8 +32,9 @@ type Evaluator interface {
 	Reads(source string) ([][]string, error)
 	// Eval computes source against values. It returns ErrReference for a
 	// name other than values, and an error that names the failure for an
-	// expression that does not compute. An expression never panics: a panic
-	// is an error.
+	// expression that does not compute. It returns ErrUnfinished for an
+	// expression that reaches the time limit or the end of ctx, or that finds
+	// no free run. An expression never panics: a panic is an error.
 	Eval(ctx context.Context, source string, values map[string]any) (Evaluation, error)
 }
 
