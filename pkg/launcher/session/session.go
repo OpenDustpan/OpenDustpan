@@ -380,7 +380,11 @@ func knownCode(code string) string {
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
 		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
 		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
-		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone:
+		protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone, protocol.ErrorIsolationRefused,
+		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimBadBase,
+		protocol.ErrorClaimEmptySet, protocol.ErrorClaimEnded, protocol.ErrorClaimLocked,
+		protocol.ErrorClaimOverlap, protocol.ErrorClaimRequired, protocol.ErrorClaimStaleBase,
+		protocol.ErrorClaimClosureUnproven:
 		return code
 	default:
 		return unknownCode

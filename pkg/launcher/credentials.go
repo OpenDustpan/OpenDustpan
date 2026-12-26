@@ -135,7 +135,7 @@ func OpenTofuConfig() []byte {
 func OpenTofuAnswer(host, serverURL, token string) ([]byte, error) {
 	u, err := url.Parse(serverURL)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("%w: server URL %q has no host", ErrUsage, serverURL)
+		return nil, fmt.Errorf("%w: the server URL has no host", ErrUsage)
 	}
 
 	if !strings.EqualFold(host, u.Host) || token == "" {

@@ -53,7 +53,7 @@ type httpTransport struct {
 func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("%w: the server URL %q is not an https URL", errTransport, base)
+		return nil, fmt.Errorf("%w: the server URL is not an https URL", errTransport)
 	}
 
 	tr, ok := http.DefaultTransport.(*http.Transport)
@@ -66,6 +66,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	// the TLS connection to the server, so it has the minimum of the server.
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 	tr.DialTLSContext = policyDialTLS(tr, policy)
+	tr.OnProxyConnectResponse = callerror.RefuseProxyStatus
 
 	// Without the ping, the transport uses a dead HTTP/2 connection for each
 	// later call. Then no renewal arrives, and the launcher ends a step although

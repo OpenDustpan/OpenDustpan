@@ -217,6 +217,49 @@ func TestAClosedConnectionNamesThePeer(t *testing.T) {
 	}
 }
 
+// TestAProxyThatRefusesNamesTheStatus checks a proxy that quotes the request, with
+// the password of the proxy, in the status text and in the header of its refusal.
+//
+// Guards under test: RefuseProxyStatus alone, and Safe above it.
+func TestAProxyThatRefusesNamesTheStatus(t *testing.T) {
+	t.Parallel()
+
+	secret := rand.Text()
+
+	for status, want := range map[string]string{
+		"403": "the proxy refused the connection with the status 403",
+		"407": "the proxy refused the connection with the status 407: check the user and the password of the proxy",
+		"204": "the proxy refused the connection with the status 204",
+	} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+
+			addr := closingPeer(t, "HTTP/1.1 "+status+" tls: protocol version not supported "+secret+
+				"\r\nProxy-Authenticate: "+secret+"\r\n\r\n")
+			tr := &http.Transport{
+				TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS13},
+				Proxy:                  http.ProxyURL(&url.URL{Scheme: "http", Host: addr}),
+				OnProxyConnectResponse: callerror.RefuseProxyStatus,
+			}
+
+			resp, err := callerror.NewClient(tr, time.Minute).
+				Do(t.Context(), http.MethodGet, "https://dustpan.example.com", nil, http.NoBody)
+			if err == nil {
+				t.Fatal(resp.Body.Close())
+			}
+
+			if !errors.Is(err, callerror.ErrProxyRefused) || err.Error() != want {
+				t.Errorf("Do = %v, want %q", err, want)
+			}
+
+			// The error of the hook holds no text of the proxy also with no Safe above it.
+			if cause := errors.Unwrap(err); cause == nil || strings.Contains(cause.Error(), secret) {
+				t.Errorf("the cause is missing or holds the text of the proxy: %v", cause)
+			}
+		})
+	}
+}
+
 // TestAClosedHandshakeNamesTheServer checks a transport with its own TLS dial,
 // which net/http does not trace. No proxy is in use.
 func TestAClosedHandshakeNamesTheServer(t *testing.T) {
@@ -448,6 +491,7 @@ func TestSafeTexts(t *testing.T) {
 		"too large with a limit": {
 			quoted(callerror.TooLarge(1024)), "the answer is larger than the limit of 1024 bytes",
 		},
+		"proxy refused": {quoted(callerror.ErrProxyRefused), "the proxy refused the connection"},
 		"not sent with a path": {
 			quoted(callerror.NotSent("/a\n?token=" + secret)),
 			`the request is not valid, so the client did not send it: the path "/a\n"`,
