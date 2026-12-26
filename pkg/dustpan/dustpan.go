@@ -1439,17 +1439,17 @@ func assembleWorkers(
 	}
 
 	out := assembleWorkersOut{
-		cleaner:     cleaner,
-		reviews:     reviews,
-		reviewEnded: reviewEnded,
-		executor:    executor,
-		purger:      purger,
-		warnings:    nil,
+		cleaner:       cleaner,
+		reviews:       reviews,
+		reviewEnded:   reviewEnded,
+		executor:      executor,
+		purger:        purger,
+		warnings:      nil,
 		adminWarnings: nil,
-		flush:       flushDenials,
-		reconciler:  reconciler,
-		sweeper:     artifactSweeper,
-		notifier:    nil,
+		flush:         flushDenials,
+		reconciler:    reconciler,
+		sweeper:       artifactSweeper,
+		notifier:      nil,
 	}
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr

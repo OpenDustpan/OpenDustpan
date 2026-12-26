@@ -239,8 +239,9 @@ branch or the delivery of the unit changed since then.
 ### The review request of a write-back
 
 A job with a review request waits as `awaiting-state`. The server reads the review
-request from the Git host one time after the delivery. It reads it again before a
-cancel and before the job expires.
+request from the Git host one time after the delivery. It reads it again after an
+event of the Git host that says that the review request ended, one time when a server
+starts, before a cancel and before the job expires.
 
 | What a person did | What the job does |
 | --- | --- |
@@ -255,9 +256,9 @@ the job is `rejected`.
 When the Git host does not answer in 10 seconds or gives an answer that is not valid,
 the cancel or the expiry goes on. Then its audit entry says that the server could not
 read the review request. A merge time before the delivery or after now is not valid.
+The cleanup of the job then looks for a merge, and the audit log names it.
 When the Git host is slow, the server expires fewer of these jobs each minute, so a
 job can stay longer than 14 days.
-The cleanup of the job then looks for a merge, and the audit log names it.
 
 ### Retry a start
 

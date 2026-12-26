@@ -1369,8 +1369,6 @@ func (m *memDB) followUp(ctx context.Context, j *job.Job, k durable.Kind) error 
 	return err
 }
 
-// change makes the fields of c on next, and checks the rules of its event.
-// It keeps nothing on an error.
 // countWait adds 1 to Phase.Waits when the end of c has a delay, as the store
 // does.
 func countWait(next *job.Job, c *job.Change) {
@@ -1395,6 +1393,8 @@ func countRefusal(next *job.Job, c *job.Change) error {
 	return nil
 }
 
+// change makes the fields of c on next, and checks the rules of its event.
+// It keeps nothing on an error.
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.

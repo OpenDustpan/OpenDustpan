@@ -367,6 +367,22 @@ under `/webhooks/`, gets the same answer for every hook ID. A body of more than
 server answers 503 with `Retry-After`, and writes nothing. GitHub does not send
 a failed delivery again on its own. A person sends it again.
 
+### What the server does with an event
+
+| Event | What the server does |
+| --- | --- |
+| `ping` | Nothing |
+| "Pull requests" with the action `closed` | It reads the pull request from GitHub for each write-back job of the namespace that waits for this pull request number. It records the merge or the close in the job. |
+| "Pull requests" with another action | It keeps a receipt and does nothing more |
+
+The event is only the reason to read. What GitHub answers decides, so an event
+cannot report a merge that did not happen. A read that fails is tried again.
+
+An event can get lost, for example while the server is down. So each server also
+reads the pull requests of all waiting write-back jobs one time when it starts.
+A connection with a token gets no events. A job of such a connection can show an old
+state until the server starts again, or until a person cancels the job.
+
 ### Find a lost delivery
 
 The answer 204 shows as a success in the delivery list of GitHub, also when the
@@ -430,7 +446,7 @@ under the signature.
 The check for a repeat covers 24 hours only. GitHub signs no timestamp. A person
 who holds a signed delivery, for example from a leaked log, can send it again
 and the server accepts it again after the receipt ends, 24 hours later. The
-receipt is a hint, so the effect is that a later feature reads the object from
+event is a hint, so the effect is that the server reads the pull request from
 GitHub again. Keep the logs of your reverse proxy private and rotate the event
 secret if a signed delivery leaks.
 

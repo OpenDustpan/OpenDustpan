@@ -40,9 +40,9 @@ func (w *watched) noWait() []job.Job {
 func (w *watched) wantListed(ns namespace.Name) {
 	w.t.Helper()
 
-	for _, f := range w.listed {
-		if f.Namespace != ns || len(f.States) != 1 || f.States[0] != job.StateAwaitingState {
-			w.t.Errorf("filter = %+v, want the waiting jobs of the namespace %q", f, ns)
+	for i := range w.listed {
+		if f := &w.listed[i]; f.Namespace != ns || len(f.States) != 1 || f.States[0] != job.StateAwaitingState {
+			w.t.Errorf("filter = %+v, want the waiting jobs of the namespace %q", *f, ns)
 		}
 	}
 }
