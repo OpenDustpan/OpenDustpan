@@ -796,16 +796,22 @@ func leaveUnchecked(ctx context.Context, q *db.Queries, id backup.RestoreID) err
 	return clearUnchecked(ctx, q)
 }
 
-// recordSwap records the swap step of the restore id with result, and marks its
-// data as not checked, in the transaction of q that makes the data live.
-func recordSwap(
-	ctx context.Context, q *db.Queries, at stepAt, f durable.StepFence, id backup.RestoreID, result []byte,
-) error {
-	if err := markUnchecked(ctx, q, id); err != nil {
+// swapStep is the record of the swap step of one restore.
+type swapStep struct {
+	at      stepAt
+	fence   durable.StepFence
+	restore backup.RestoreID
+	result  []byte
+}
+
+// recordSwap records the swap step s and marks the data of its restore as not
+// checked, in the transaction of q that makes the data live.
+func recordSwap(ctx context.Context, q *db.Queries, s swapStep) error {
+	if err := markUnchecked(ctx, q, s.restore); err != nil {
 		return err
 	}
 
-	return insertStep(ctx, q, at, f, result)
+	return insertStep(ctx, q, s.at, s.fence, s.result)
 }
 
 // markUnchecked marks the running restore id: the transaction of q makes its
@@ -1395,9 +1401,10 @@ func (s *Store) ApplyRestoreArea(
 				return recordErr
 			}
 
-			at := stepAt{row: row, now: now}
-
-			return recordSwap(ctx, db.New(tx), at, f, a.Restore, backup.EncodeRestoreSwap(kept, recorded))
+			return recordSwap(ctx, db.New(tx), swapStep{
+				at: stepAt{row: row, now: now}, fence: f, restore: a.Restore,
+				result: backup.EncodeRestoreSwap(kept, recorded),
+			})
 		},
 	}
 

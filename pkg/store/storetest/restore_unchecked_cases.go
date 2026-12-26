@@ -138,7 +138,9 @@ type refusingSwap struct {
 func (refusingSwap) ApplyRestoreArea(
 	context.Context, durable.StepFence, backup.StagingArea, backup.SwapDecision,
 ) (backup.KeepAccessResult, error) {
-	return backup.KeepAccessResult{ExpiredUpdateLeases: 0}, backup.ErrCorrupt
+	var none backup.KeepAccessResult
+
+	return none, backup.ErrCorrupt
 }
 
 func testRestoreAfterUncheckedOperator(t *testing.T, newStore RestoreFactory) {
