@@ -316,7 +316,7 @@ refuses the block.
 | Block text | parser | names, limits, one namespace, no expression in `unit`, no flag | `TestUnitOutputsInputs` |
 | Save | service | the author holds `unit:read-outputs` on the source; an unknown unit and a hidden unit give one answer | `TestSaveUnitOutputs` |
 | Attach, re-authorize | service | the caller holds `unit:read-outputs` on each source, also of an imported profile | `TestAttachUnitOutputs` |
-| Stored revision | store | the unit ID belongs to the namespace of the fence | `profiletest` hostile rows |
+| Stored revision | store | the unit ID belongs to the namespace of the fence and to the tool, also for a deleted unit | `profiletest` hostile rows |
 | Job start | reader | the rule and the authority, with no value | `TestAttachmentStart` |
 | Read by a job | reader, sharing rule alone | the authority holds the action, and no rule, a rule of another consumer, or a rule that does not share the output denies | `TestAttachmentReadRule` |
 | Read by a job | reader, authority alone | a rule names all, and an authority that is disabled or lacks the action denies, also when the starter holds it | `TestAttachmentReadAuthority` |

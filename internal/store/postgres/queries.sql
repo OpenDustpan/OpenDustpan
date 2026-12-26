@@ -5410,6 +5410,13 @@ INSERT INTO profiles (
 INSERT INTO profile_references (namespace_id, profile_id, number, target_id)
 VALUES (sqlc.arg(namespace_id), sqlc.arg(profile_id), sqlc.arg(number), sqlc.arg(target_id));
 
+-- name: ListUnitOwners :many
+-- The namespace and the tool of the stacks and workspaces with the IDs ids,
+-- the deleted ones too, because a restore brings a deleted one back with its ID.
+SELECT id, namespace, 'pulumi'::text AS tool FROM stacks WHERE id = ANY(sqlc.arg(ids)::text[])
+UNION ALL
+SELECT id, namespace, 'opentofu'::text AS tool FROM workspaces WHERE id = ANY(sqlc.arg(ids)::text[]);
+
 -- name: InsertProfileRevisionUnit :exec
 -- One source of a block of a revision. unit_name is the name at the save.
 INSERT INTO profile_revision_units (namespace_id, profile_id, number, block, unit_key, tool, unit_id, unit_name)

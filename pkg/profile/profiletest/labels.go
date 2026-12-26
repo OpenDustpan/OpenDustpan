@@ -283,11 +283,11 @@ func testLabelStoredInvalid(t *testing.T, s Store) {
 func testLabelByteOrder(t *testing.T, s Store) {
 	t.Helper()
 
-	if s.LabelCollation == nil {
-		t.Skip("the store keeps one order of the labels")
+	if s.Collation == nil {
+		t.Skip("the store keeps one order of the text")
 	}
 
-	s.LabelCollation(t)
+	s.Collation(t)
 
 	ns := newNamespace(t, s, "acme")
 	p := create(t, s, ns, "a")

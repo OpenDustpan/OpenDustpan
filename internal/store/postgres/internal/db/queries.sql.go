@@ -26330,6 +26330,40 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 	return items, nil
 }
 
+const listUnitOwners = `-- name: ListUnitOwners :many
+SELECT id, namespace, 'pulumi'::text AS tool FROM stacks WHERE id = ANY($1::text[])
+UNION ALL
+SELECT id, namespace, 'opentofu'::text AS tool FROM workspaces WHERE id = ANY($1::text[])
+`
+
+type ListUnitOwnersRow struct {
+	ID        string
+	Namespace string
+	Tool      string
+}
+
+// The namespace and the tool of the stacks and workspaces with the IDs ids,
+// the deleted ones too, because a restore brings a deleted one back with its ID.
+func (q *Queries) ListUnitOwners(ctx context.Context, ids []string) ([]ListUnitOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listUnitOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitOwnersRow
+	for rows.Next() {
+		var i ListUnitOwnersRow
+		if err := rows.Scan(&i.ID, &i.Namespace, &i.Tool); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnitProxyRuleSets = `-- name: ListUnitProxyRuleSets :many
 SELECT p.unit_id, p.document, p.digest, p.version, p.updated_at_ms
 FROM proxy_rule_sets AS p

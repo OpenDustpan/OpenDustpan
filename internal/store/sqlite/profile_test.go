@@ -73,11 +73,12 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("change the stored label %s: %v", key, err)
 				}
 			},
-			NewUnit:   world.makeUnit,
-			PurgeUnit: world.purgeUnit,
+			NewUnit:    world.makeUnit,
+			DeleteUnit: world.deleteUnit,
+			PurgeUnit:  world.purgeUnit,
 			// SQLite compares text by byte unless a column names another
 			// collation, and the schema names none.
-			LabelCollation: nil,
+			Collation: nil,
 		}
 	})
 }

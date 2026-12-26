@@ -69,18 +69,31 @@ func TestProfileConformance(t *testing.T) {
 					t.Fatalf("change the stored label %s: %v", key, err)
 				}
 			},
-			NewUnit:   world.makeUnit,
-			PurgeUnit: world.purgeUnit,
-			LabelCollation: func(t *testing.T) {
-				t.Helper()
-
-				err := s.ExecForTest(t.Context(), `ALTER TABLE profile_labels
-					ALTER COLUMN label_key TYPE text COLLATE "und-x-icu",
-					ALTER COLUMN label_value TYPE text COLLATE "und-x-icu"`)
-				if err != nil {
-					t.Fatalf("give the label columns another collation: %v", err)
-				}
-			},
+			NewUnit:    world.makeUnit,
+			DeleteUnit: world.deleteUnit,
+			PurgeUnit:  world.purgeUnit,
+			Collation:  otherCollation(s),
 		}
 	})
+}
+
+// otherCollation gives the label and source columns of s a collation that
+// does not sort by byte.
+func otherCollation(s *postgres.Store) func(t *testing.T) {
+	return func(t *testing.T) {
+		t.Helper()
+
+		for _, statement := range []string{
+			`ALTER TABLE profile_labels
+				ALTER COLUMN label_key TYPE text COLLATE "und-x-icu",
+				ALTER COLUMN label_value TYPE text COLLATE "und-x-icu"`,
+			`ALTER TABLE profile_revision_units
+				ALTER COLUMN block TYPE text COLLATE "und-x-icu",
+				ALTER COLUMN unit_key TYPE text COLLATE "und-x-icu"`,
+		} {
+			if err := s.ExecForTest(t.Context(), statement); err != nil {
+				t.Fatalf("give the text columns another collation: %v", err)
+			}
+		}
+	}
 }

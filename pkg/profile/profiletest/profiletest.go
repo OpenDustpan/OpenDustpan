@@ -53,14 +53,16 @@ type Store struct {
 	// leaves it nil skips the cases that use it.
 	SetStoredLabel func(t *testing.T, id profile.ID, key, newKey, newValue string)
 	// NewUnit makes a live stack or workspace and returns it with its stable
-	// ID, and PurgeUnit removes it. A store that leaves them nil skips the
-	// cases that use them.
-	NewUnit   func(t *testing.T, ns, tool, name string) identity.Object
-	PurgeUnit func(t *testing.T, unit identity.Object)
-	// LabelCollation gives the label columns of the store a collation that
+	// ID. DeleteUnit deletes it so that a restore can bring it back, and
+	// PurgeUnit removes it. A store that leaves them nil skips the cases that
+	// use them.
+	NewUnit    func(t *testing.T, ns, tool, name string) identity.Object
+	DeleteUnit func(t *testing.T, unit identity.Object)
+	PurgeUnit  func(t *testing.T, unit identity.Object)
+	// Collation gives the label and source columns of the store a collation that
 	// does not sort by byte, as a database made with another locale has. A
 	// store whose order cannot change leaves it nil and skips the case.
-	LabelCollation func(t *testing.T)
+	Collation func(t *testing.T)
 }
 
 // Factory returns a fresh, empty store for one subtest.

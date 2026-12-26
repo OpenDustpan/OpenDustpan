@@ -25,6 +25,7 @@ func unitCases() []struct {
 		test func(t *testing.T, s Store)
 	}{
 		{"a revision keeps its sources", testUnitsKept},
+		{"a revision keeps the byte order of its sources under any collation", testUnitsCollation},
 		{"a revision with sources that are not valid is refused and changes nothing", testUnitsRefused},
 		{"a purge of a source changes no revision", testUnitsOfPurgedSource},
 		{"a stale fence writes no sources", testUnitsFenced},
@@ -70,7 +71,7 @@ func wantUnits(t *testing.T, s Store, p profile.Profile, number int, want ...pro
 func needUnits(t *testing.T, s Store) {
 	t.Helper()
 
-	if s.NewUnit == nil || s.PurgeUnit == nil {
+	if s.NewUnit == nil || s.DeleteUnit == nil || s.PurgeUnit == nil {
 		t.Skip("the store makes no stack and no workspace")
 	}
 }
@@ -126,6 +127,19 @@ func testUnitsKept(t *testing.T, s Store) {
 	}
 }
 
+// testUnitsCollation gives the source columns a collation that sorts "a"
+// before "Z". The sources keep the order of the bytes.
+func testUnitsCollation(t *testing.T, s Store) {
+	t.Helper()
+
+	if s.Collation == nil {
+		t.Skip("the store keeps one order of the text")
+	}
+
+	s.Collation(t)
+	testUnitsKept(t, s)
+}
+
 func testUnitsRefused(t *testing.T, s Store) {
 	t.Helper()
 	needUnits(t, s)
@@ -137,6 +151,11 @@ func testUnitsRefused(t *testing.T, s Store) {
 	foreign := s.NewUnit(t, "other", opentofu, "network")
 	// The name is of this namespace, and the ID is of the other one.
 	stolen := unit.WithUnitID(foreign.UnitID())
+	// The other namespace can restore this one, with its ID.
+	deleted := s.NewUnit(t, "other", opentofu, "deleted")
+	s.DeleteUnit(t, deleted)
+
+	stack := s.NewUnit(t, "acme", pulumi, "app/dev")
 	// The name is of the other namespace, and the ID is of this one.
 	renamed := foreign.WithUnitID(unit.UnitID())
 	host := create(t, s, ns, "host")
@@ -151,7 +170,13 @@ func testUnitsRefused(t *testing.T, s Store) {
 		"an ID that is not valid":               {unitRead("net", "core", unit.WithUnitID("a'b"))},
 		"a unit of another namespace":           {unitRead("net", "core", foreign)},
 		"the ID of a unit of another namespace": {unitRead("net", "core", stolen)},
-		"the ID of a unit under another namespace": {unitRead("net", "core", renamed)},
+		"the ID of a unit under another namespace":      {unitRead("net", "core", renamed)},
+		"the ID of a deleted unit of another namespace": {unitRead("net", "core", unit.WithUnitID(deleted.UnitID()))},
+		"the ID of a stack under a workspace":           {unitRead("net", "core", unit.WithUnitID(stack.UnitID()))},
+		"the ID of a workspace under a stack":           {unitRead("net", "core", stack.WithUnitID(unit.UnitID()))},
+		"one ID under two tools": {
+			unitRead("net", "a", stack.WithUnitID(unit.UnitID())), unitRead("net", "b", unit),
+		},
 		"the same key twice":                       {unitRead("net", "core", unit), unitRead("net", "core", unit)},
 		"keys out of order":                        {unitRead("net", "b", unit), unitRead("net", "a", unit)},
 		"blocks out of order":                      {unitRead("b", "core", unit), unitRead("a", "core", unit)},
