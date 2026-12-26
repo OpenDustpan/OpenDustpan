@@ -163,8 +163,12 @@ func (s *service) storePlanStart(ctx context.Context, a Actor, j *Job, record ga
 // access token of their own. A service, an agent, a job and a CI token are not. An
 // empty kind is not a person either: the start is a right, so an authenticator that
 // gives no kind, and the bootstrap administrator token, get a refusal.
+//
+// Defense in depth: the API and the rule of job tokens refuse a principal that carries
+// one mark of a job token. The check here does not rely on them.
 func startsAsPerson(a Actor) bool {
-	return a.Agent == "" && a.Principal.Subject != "" && a.Principal.Kind == identity.KindPerson &&
+	return a.Agent == "" && !a.Principal.ClaimsJob() && a.Principal.Subject != "" &&
+		a.Principal.Kind == identity.KindPerson &&
 		slices.Contains([]identity.Credential{
 			"", identity.CredentialSession, identity.CredentialAccessToken,
 		}, a.Principal.Credential)

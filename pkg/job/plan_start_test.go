@@ -143,6 +143,20 @@ func TestStartAfterWarnRefuses(t *testing.T) {
 			as(func(a *job.Actor) { a.Principal.Credential = identity.CredentialJobToken }), warnRecord, personID(),
 			nil, job.ErrPersonNeeded,
 		},
+		"job ID with no credential": {
+			as(func(a *job.Actor) { a.Principal.JobID, a.Principal.Credential = "job-1", "" }), warnRecord, personID(),
+			nil, job.ErrPersonNeeded,
+		},
+		"job ID with a session": {
+			as(func(a *job.Actor) {
+				a.Principal.JobID, a.Principal.Credential = "job-1", identity.CredentialSession
+			}), warnRecord, personID(), nil, job.ErrPersonNeeded,
+		},
+		"job ID with an access token": {
+			as(func(a *job.Actor) {
+				a.Principal.JobID, a.Principal.Credential = "job-1", identity.CredentialAccessToken
+			}), warnRecord, personID(), nil, job.ErrPersonNeeded,
+		},
 		"CI token": {
 			as(func(a *job.Actor) { a.Principal.Credential = identity.CredentialTrustToken }), warnRecord,
 			personID(), nil, job.ErrPersonNeeded,

@@ -237,3 +237,28 @@ func TestGetJobHidesTheGates(t *testing.T) {
 		})
 	}
 }
+
+// TestGetJobHasTheProxyRecordsNextToTheDecision proves that the read of one job fills
+// both parts of a phase that the stored job does not hold as such.
+func TestGetJobHasTheProxyRecordsNextToTheDecision(t *testing.T) {
+	t.Parallel()
+
+	var (
+		d   job.PlanDecision
+		log job.ProxyLog
+	)
+
+	d.Record, d.Result, d.At, d.Plan.Plan = "gdr-abcdefghijklmnopqrst", gate.ResultWarn, time.Unix(1, 0).UTC(), "pln-1"
+
+	stored := runningJob(t, testJob)
+	stored.Phases[0].Decision, stored.Phases[0].ProxyLogs = &d, []job.ProxyLog{log}
+
+	rec := serve(t, newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(stored)),
+		request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"proxyRecords":{`) ||
+		!strings.Contains(body, `"decision":{`) {
+		t.Fatalf("answer = %d %s, want the proxy records and the decision", rec.Code, body)
+	}
+}
