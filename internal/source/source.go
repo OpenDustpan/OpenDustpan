@@ -62,10 +62,10 @@ var (
 	ErrConflict = errors.New("source snapshot has another state")
 )
 
-// KindFetch is the durable kind of a fetch. The job store starts one
-// operation of the kind in the transaction of the start of a runner job,
-// for each live snapshot, so two jobs on one commit with one
-// filter share one fetch.
+// KindFetch is the durable kind of a fetch. The start of a runner job makes one
+// operation of the kind for each new snapshot, in its own transaction and with the
+// start key FetchKey. Two jobs on one commit with one filter share the live
+// snapshot, and so its fetch.
 const KindFetch durable.Kind = "source.fetch"
 
 // Limits of a snapshot. Installation settings can change them later.
@@ -246,40 +246,6 @@ type Fetcher interface {
 	// content does not have the hash oid or the size of the pointer
 	// (CheckLargeFile).
 	LargeFile(ctx context.Context, r Request, oid string, size int64, w io.Writer) error
-}
-
-// Checkout is the port of the launcher to its work directory. The
-// adapter reads the pack format and writes files. It never starts git.
-type Checkout interface {
-	// Write reads the pack in p, checks it, and writes the tree of the
-	// commit to dir. It checks, before it writes a file:
-	//   - the SHA-256 of the pack is the hash of the snapshot,
-	//   - the hash of each object is its ID, with the object format of the
-	//     snapshot, after the resolution of each delta,
-	//   - the commit of the snapshot is in the pack, and every tree and
-	//     blob that it reaches is in the pack,
-	//   - no path of the tree has a part "..", ".git" in any case, or a NUL
-	//     byte, and no path leaves dir,
-	//   - a symbolic link points inside dir.
-	//
-	// It returns ErrCorrupt for a check that fails, and ErrTooLarge above
-	// MaxCheckout or MaxFiles. It writes no .git directory.
-	Write(ctx context.Context, s Snapshot, p io.ReaderAt, size int64, dir string) error
-	// Submodule reads the pack of the submodule at index i of s.Submodules
-	// in p, and checks it as Write does. It also checks that the commit of
-	// the submodule is the commit of the gitlink at its path in the tree of
-	// the superproject that Write checked (CheckGitlink). Then it writes
-	// the tree of the submodule at that path in dir. It returns ErrCorrupt
-	// for a check that fails.
-	Submodule(ctx context.Context, s Snapshot, i int, p io.ReaderAt, size int64, dir string) error
-	// LargeFiles replaces each Git LFS pointer file of the checkout in dir
-	// whose object s.LargeFiles names with the object from objects. Before
-	// it replaces a file, it checks that the pointer names the object, and
-	// that the content has the SHA-256 and the size of the pointer
-	// (CheckLargeFile). A pointer whose object s does not name stays as it
-	// is. It returns ErrCorrupt for a check that fails, and ErrTooLarge
-	// above MaxLargeFile or MaxCheckout.
-	LargeFiles(ctx context.Context, s Snapshot, dir string, objects LargeFileSource) error
 }
 
 // LargeFileSource gives the Git LFS objects of a snapshot to the
