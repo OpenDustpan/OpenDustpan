@@ -315,7 +315,7 @@ func TestDiscardOfASlowBody(t *testing.T) {
 	c := slow(1, 99)
 
 	lease, end, err := read(t, c, 0, 0)
-	if !errors.Is(err, bodygate.ErrSlow) {
+	if lease == nil || !errors.Is(err, bodygate.ErrSlow) {
 		t.Fatal(err)
 	}
 
@@ -334,6 +334,10 @@ func TestDeadlineOfASlowBodyStays(t *testing.T) {
 	c.pause = time.Hour
 
 	lease, _, err := read(t, c, 0, 0)
+	if lease == nil {
+		t.Fatal(err)
+	}
+
 	end := c.deadline
 
 	lease.Release()
