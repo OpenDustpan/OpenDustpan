@@ -141,6 +141,10 @@ address. Too many wrong codes answer `429` until the budget refills.
 
 ## After the first administrator
 
+- Add a [passkey](passkeys.md) before you add an identity provider. Beside an
+  identity provider, the server refuses each password sign-in. So it refuses
+  the provider while your password is the only way in
+  ([Set providers through the API](console-sign-in.md#set-providers-through-the-api)).
 - The route works one time. After the marker, a new `POST` answers `409`
   with `first-administrator.already-made`, for each caller.
 - The bootstrap admin token stays valid after the redeem. The redeem does

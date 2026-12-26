@@ -103,6 +103,14 @@ examples send the session cookie, the `csrfToken` value of `GET
 /api/server/session` and the `Origin` header, as the console does. A write
 with the session cookie and no `Origin` header is refused.
 
+Before you add the first provider, make sure that an administrator can still
+sign in after it. Beside an identity provider, the server refuses each password
+sign-in. So do one of these first:
+
+- [Add a passkey](passkeys.md) to your own local user. This is the short way.
+- Create the provider with `"enabled": false`, and follow the steps for an
+  installation with no passkey routes, in the rules below.
+
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Cookie: __Host-dustpan_session=$SESSION" \
