@@ -242,6 +242,131 @@ FROM namespaces
 WHERE name = $1
 FOR SHARE;
 
+-- name: DeleteSourceSnapshot :exec
+DELETE FROM source_snapshots WHERE id = sqlc.arg(id);
+
+-- name: DeleteSourceSnapshotJobs :exec
+DELETE FROM source_snapshot_jobs WHERE snapshot_id = sqlc.arg(snapshot_id);
+
+-- name: MoveSourceSnapshot :execrows
+-- Moves a snapshot from one state to another one.
+UPDATE source_snapshots
+SET state = sqlc.arg(state), pack_blob = sqlc.arg(pack_blob), pack_sha256 = sqlc.arg(pack_sha256),
+    pack_size = sqlc.arg(pack_size), reason = sqlc.arg(reason), ended_at_ms = sqlc.arg(ended_at_ms)
+WHERE id = sqlc.arg(id) AND state = sqlc.arg(from_state);
+
+-- name: LockLiveSourceSnapshot :one
+-- Locks the live snapshot of a namespace with a key. The index
+-- source_snapshots_live holds at most one. The caller reads the row with a second
+-- statement: a statement that waited for the lock still sees the operation of
+-- the fetch as it was before the wait.
+SELECT s.id
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND s.snapshot_key = sqlc.arg(snapshot_key) AND s.state IN ('fetching', 'ready')
+FOR UPDATE OF s;
+
+-- name: GetSourceSnapshot :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       (CASE WHEN EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
+
+-- name: LockSourceSnapshot :one
+-- Locks the row, so that a link to it and its delete wait for each other. The
+-- caller reads the row after it, as for LockLiveSourceSnapshot.
+SELECT s.id
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id)
+FOR UPDATE OF s;
+
+-- name: LockSourceSnapshotFetch :execrows
+-- Locks the operation of the fetch, so that it cannot end before the commit of the
+-- caller. Else a reader could see a lost fetch and a pack for one snapshot. The
+-- order of the locks is always the snapshot and then its operation.
+SELECT 1 FROM durable_operations
+WHERE start_key = 'source.fetch/' || sqlc.arg(id)::text
+FOR SHARE;
+
+-- name: GetSourceSnapshotOfJob :one
+-- The snapshot that the job linked to last.
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       (CASE WHEN EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) THEN 1 ELSE 0 END)::bigint AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+JOIN source_snapshot_jobs AS l ON l.snapshot_id = s.id
+WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id)
+ORDER BY l.linked_at_ms DESC, s.id
+LIMIT 1;
+
+-- name: HasSourceSnapshot :one
+-- Also reports a snapshot in the state deleting.
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = sqlc.arg(id));
+
+-- name: InsertSourceSnapshot :execrows
+-- Inserts nothing when a live snapshot of the namespace has the key.
+INSERT INTO source_snapshots (
+    id, namespace_id, snapshot_key, request, state, pack_blob, pack_sha256, pack_size, reason, created_at_ms,
+    ended_at_ms
+) VALUES (
+    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(snapshot_key),
+    sqlc.arg(request), 'fetching', '', '', 0, '', sqlc.arg(created_at_ms), 0
+)
+ON CONFLICT (namespace_id, snapshot_key) WHERE state IN ('fetching', 'ready') DO NOTHING;
+
+-- name: IsSourceSnapshotInUse :one
+-- Reports whether an open job names the snapshot, or whether the link of a job
+-- or the end of a job is at or after the given time. A job start links its job
+-- before the row of the job exists, so the time of the link counts too.
+SELECT EXISTS (
+    SELECT 1 FROM source_snapshot_jobs AS l
+    LEFT JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = sqlc.arg(snapshot_id)
+      AND (l.linked_at_ms >= sqlc.arg(before_ms)
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= sqlc.arg(before_ms))
+);
+
+-- name: LinkSourceSnapshotJob :exec
+-- The new link of a job is always later than its other links, also in one
+-- millisecond and after a step back of the clock.
+INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
+VALUES (
+    sqlc.arg(snapshot_id), sqlc.arg(job_id),
+    GREATEST(sqlc.arg(linked_at_ms)::bigint, (
+        SELECT COALESCE(MAX(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = sqlc.arg(job_id)
+    ))
+)
+ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms;
+
+-- name: ListExpiredSourceSnapshots :many
+-- The snapshots of every namespace in the state deleting, and those that are older
+-- than the given time and that IsSourceSnapshotInUse does not report. It reads no
+-- request, so a row that is not valid never stops the retention.
+SELECT s.id, s.namespace_id, n.name AS namespace
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE s.id COLLATE "C" > sqlc.arg(after_id) AND (s.state = 'deleting' OR s.created_at_ms < sqlc.arg(before_ms) AND NOT EXISTS (
+    SELECT 1 FROM source_snapshot_jobs AS l
+    LEFT JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = s.id
+      AND (l.linked_at_ms >= sqlc.arg(before_ms)
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= sqlc.arg(before_ms))
+))
+ORDER BY s.id COLLATE "C"
+LIMIT sqlc.arg(page_limit);
+
 -- name: GetFailoverVersionForShare :one
 -- Locks the namespace row so a concurrent promotion waits for this write.
 SELECT failover_version
