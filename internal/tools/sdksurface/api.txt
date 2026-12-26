@@ -1180,6 +1180,9 @@ const pkg/job.PhaseApply pkg/job.PhaseKind = "apply"
 const pkg/job.PhaseDeliver pkg/job.PhaseKind = "deliver"
 const pkg/job.PhasePlan pkg/job.PhaseKind = "plan"
 const pkg/job.PhaseVersion untyped int = 1
+const pkg/job.PlanHolderCredential pkg/job.PlanHolder = "credential"
+const pkg/job.PlanHolderNone pkg/job.PlanHolder = ""
+const pkg/job.PlanHolderStarter pkg/job.PlanHolder = "starter"
 const pkg/job.PlanIDPrefix untyped string = "pln-"
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
@@ -2998,6 +3001,7 @@ func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).Hold() pkg/job.WaitHold
+func (*pkg/job.Job).HoldPlan(h pkg/job.PlanHolder) bool
 func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
@@ -3957,6 +3961,7 @@ func (pkg/job.Operation).Valid() bool
 func (pkg/job.Operation).WritesState() bool
 func (pkg/job.PhaseClock).PhaseStartedAt(ctx context.Context, jobID string, unit pkg/manuallock.Unit) (time.Time, error)
 func (pkg/job.PhaseKind).Changes() bool
+func (pkg/job.PlanHolder).Valid() bool
 func (pkg/job.Purpose).Valid() bool
 func (pkg/job.ReleaseReason).Counts() bool
 func (pkg/job.ReleaseReason).Valid() bool
@@ -6857,6 +6862,7 @@ type pkg/job.PhaseOperations interface{Get(ctx context.Context, id pkg/durable.I
 type pkg/job.PlanBinding struct{Plan string; DisplaySHA256 string; ApplySHA256 string; StateVersion string}
 type pkg/job.PlanCommitPart struct{Kind pkg/job.OutputKind; Size int64; SHA256 string}
 type pkg/job.PlanDecision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Plan pkg/job.PlanBinding; At time.Time}
+type pkg/job.PlanHolder string
 type pkg/job.PlanPart struct{Kind pkg/job.OutputKind; Size int64; SHA256 string; Secret bool; StoredSize int64; StoredMD5 string}
 type pkg/job.PlanPartRef struct{Namespace pkg/namespace.ID; Job pkg/job.ID; Plan string; Kind pkg/job.OutputKind}
 type pkg/job.PlanRecorder interface{BeginPlan(ctx context.Context, c pkg/job.PhaseClaim) (pkg/job.PlanRef, error); CommitPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanCommitPart) (pkg/job.PlanRef, error); PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, plainSHA256 string) error}

@@ -135,6 +135,40 @@ func (h WaitHold) Validate() error {
 	return nil
 }
 
+// PlanHolder names what keeps a stored plan from the gates of a job with the wait
+// WaitPlanGates (Job.WaitsFor). It is empty when a new evaluation can help.
+type PlanHolder string
+
+// The holders of a stored plan.
+const (
+	// PlanHolderNone: the gates gave no answer that lets the apply start.
+	PlanHolderNone PlanHolder = ""
+	// PlanHolderStarter: the gates cannot get the principal that started the job
+	// (ErrPlanStarter).
+	PlanHolderStarter PlanHolder = "starter"
+	// PlanHolderCredential: the gates do not know the credential of the start
+	// (ErrPlanCredential).
+	PlanHolderCredential PlanHolder = "credential"
+)
+
+// Valid reports whether h is one of the holders.
+func (h PlanHolder) Valid() bool {
+	return h == PlanHolderNone || h == PlanHolderStarter || h == PlanHolderCredential
+}
+
+// HoldPlan sets the wait WaitPlanGates of j with the holder h, and reports
+// whether that is news. An empty holder never replaces a known one, so a short
+// fault of a store does not hide the cause.
+func (j *Job) HoldPlan(h PlanHolder) bool {
+	if j.Wait == WaitPlanGates && (h == PlanHolderNone || j.WaitsFor == string(h)) {
+		return false
+	}
+
+	j.Wait, j.WaitsFor = WaitPlanGates, string(h)
+
+	return true
+}
+
 // ValidWaitsFor reports whether id is empty or can name a holder: at most 128 ASCII letters,
 // digits, '-' and '_'.
 func ValidWaitsFor(id string) bool {

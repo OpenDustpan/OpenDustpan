@@ -110,6 +110,9 @@ The pack has no approval rule.
 the pack to the namespace in `evaluate` mode, and a gate in that mode refuses
 no change. The server evaluates gates at `change.planned` for the stored plan of a
 runner job, before the apply. The decision record shows if the gate matched.
+This version has no source for the facts `context.change`. So each evaluation at
+`change.planned` of a job ends with the result `error`, and the record names no
+gate.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $DUSTPAN_TOKEN" \

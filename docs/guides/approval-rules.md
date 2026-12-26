@@ -77,7 +77,10 @@ of `change.planned` about the stored plan before the apply starts:
 | `deny` | The job ends. |
 | `error` | A gate or a fact gave no answer. The apply waits, and the server asks the gates again at the time `nextEvaluationAt` of the job. |
 
-Until this version can start such a job, use `deny` for a plan that must not run,
+This version has no source for the facts `context.change`, so each evaluation of a
+job ends with `error`, and no apply after a plan phase starts yet.
+
+Until this version can start a job after a warn, use `deny` for a plan that must not run,
 and an approval default for a plan that a person must approve. The job shows the
 wait `plan-gates` and the ID of the decision record. See
 [the job document](../reference/jobs-api.md#phases).
