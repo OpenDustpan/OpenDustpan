@@ -39,8 +39,9 @@ admin has the actions of a namespace. The role maintainer has
 `namespace:read-git-host-connections` and `namespace:use-git-host-connection`.
 
 The action `namespace:use-git-host-connection` lets a person name a connection
-in the settings of a unit or in the start of a job, in addition to the action on the unit. It lets the
-person point a unit at the credentials of the connection. See the
+in the settings of a unit or in the start of a job, or another repository in
+the settings of a unit, in addition to the action on the unit. It lets the
+person choose what the credentials of a connection read for the unit. See the
 [unit settings API](unit-settings-api.md).
 
 ## Documents

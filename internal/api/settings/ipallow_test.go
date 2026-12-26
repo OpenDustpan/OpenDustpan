@@ -359,3 +359,47 @@ func TestAuthorizerErrorAnswersTheSameForAnyNamespace(t *testing.T) {
 		}
 	}
 }
+
+// useRefusedByAddress allows every action, except that it refuses the use of a
+// Git host connection for the address of the caller. The error also holds the
+// typed denial, as a gate that wraps the authorizer can return it.
+type useRefusedByAddress struct{}
+
+func (useRefusedByAddress) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action != identity.ActionNamespaceUseGitHostConnection {
+		return nil
+	}
+
+	return errors.Join(
+		&identity.DeniedError{Subject: p.Subject, Action: action, Object: obj},
+		ipallow.ErrAddressNotAllowed,
+	)
+}
+
+func (useRefusedByAddress) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errNoList
+}
+
+// TestAddressRefusalNamesNoGrant proves that the refusal of an address does not
+// tell the caller to ask for a grant, which would not help.
+//
+// Removal test: remove the check of the code in keepDenied, and the answer names
+// the grant.
+func TestAddressRefusalNamesNoGrant(t *testing.T) {
+	t.Parallel()
+
+	h := newRefusalHandler(t, useRefusedByAddress{},
+		&recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}, nil)
+
+	rec := serve(t, h, request{
+		method: http.MethodPut, path: settingsPath, token: testToken,
+		body: `{"codeLocation":{"repository":"acme/secrets"}}`, header: ifMatch(`"0"`),
+	})
+
+	got := errorCodeOf(t, rec)
+	if got != errcode.AccessIPNotAllowed || strings.Contains(rec.Body.String(), "manage-access") {
+		t.Fatalf("answer = %d %s, want the refusal of the address with no advice", rec.Code, rec.Body)
+	}
+}

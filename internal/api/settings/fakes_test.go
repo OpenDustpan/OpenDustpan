@@ -418,7 +418,7 @@ func newAuthorizer(holds ...string) *recordingAuthorizer {
 }
 
 func (a *recordingAuthorizer) Authorize(
-	_ context.Context, _ identity.Principal, action identity.Action, obj identity.Object,
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
 	key := string(action) + " " + obj.String()
 
@@ -428,7 +428,7 @@ func (a *recordingAuthorizer) Authorize(
 	a.checks = append(a.checks, key)
 
 	if !a.holds[key] {
-		return fmt.Errorf("%w: %s", identity.ErrDenied, key)
+		return &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj}
 	}
 
 	return nil

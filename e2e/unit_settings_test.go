@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -137,6 +138,7 @@ func runUnitSettingsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	fx.repeatsAKeyedWrite(ctx, t)
 	fx.resetsAndAudits(ctx, t)
 	fx.roundTripsTheRootDirectory(ctx, t)
+	fx.refusesARepositoryWithoutTheConnectionAction(ctx, t)
 }
 
 // unitSettingsFixture holds the tokens, the unit IDs and the pool of the
@@ -365,6 +367,50 @@ func (fx *unitSettingsFixture) refusesWhatItMust(ctx context.Context, t *testing
 			inDoc("unit-settings.connection-unknown"),
 		).sending(http.MethodPut, `{"codeLocation":{"connection":"gitconn-0123456789abcdef0123456789abcdef"}}`, `"1"`),
 	)
+}
+
+// refusesARepositoryWithoutTheConnectionAction gives a person the role
+// maintainer on one workspace only. The person can change other settings of the
+// workspace, and cannot choose another repository.
+func (fx *unitSettingsFixture) refusesARepositoryWithoutTheConnectionAction(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	person := issueRefusalPerson(ctx, t, fx.env, "uma", "viewer")
+	principalCall(ctx, t, fx.env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + refusalNamespace + "/unit-grants?tool=opentofu&unit=web",
+		`{"subject":"principal:` + person.principal.ID + `","role":"maintainer"}`, http.StatusCreated,
+	}, nil)
+
+	path := fx.settings(fx.webID)
+	kept := `{"pool":"` + fx.pool + `","codeLocation":{"repository":"acme/infra","ref":"main","directory":"stacks/web"}}`
+
+	fx.run(
+		ctx,
+		t,
+		person.token.Secret,
+		readStep(
+			"refuse another repository to a maintainer of the workspace only",
+			path,
+			http.StatusForbidden,
+			namesWhoCanGrant,
+		).sending(http.MethodPut, `{"codeLocation":{"repository":"acme/secrets"}}`, `"1"`),
+	)
+	fx.run(ctx, t, person.token.Secret, readStep("let the same person keep the repository", path,
+		http.StatusOK, nil).sending(http.MethodPut, kept, `"1"`))
+}
+
+// namesWhoCanGrant checks that a refusal tells the person which action is
+// missing and which action a person needs to grant it.
+func namesWhoCanGrant(body string) error {
+	for _, want := range []string{
+		"you need the action namespace:use-git-host-connection on this namespace", "namespace:manage-access",
+	} {
+		if !strings.Contains(body, want) {
+			return fmt.Errorf("%w: the refusal does not name %q", errUnitSettingsDoc, want)
+		}
+	}
+
+	return nil
 }
 
 // setsNamespaceDefaults sets the default pool and reads it as the origin of the

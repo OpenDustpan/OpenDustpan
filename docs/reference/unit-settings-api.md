@@ -41,8 +41,14 @@ A `PUT` needs two more actions when its body asks for them:
 
 | Action | When |
 | --- | --- |
-| `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, or the effective connection changes. |
+| `namespace:use-git-host-connection` on the namespace | The body names a connection that the record did not name, the body sets another repository, or it clears the connection of the record. |
 | `unit:define-steps` on the unit | The body changes the custom steps. |
+
+A repository needs the action also when no connection applies yet, because a
+default connection can come later. A change of only the branch or the directory
+of the same repository does not need it. The answer 403 names the action and who
+can grant it. See
+[Connect GitHub](../guides/connect-github.md#a-person-cannot-change-the-repository-of-a-workspace).
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
 The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
@@ -65,15 +71,15 @@ ASCII characters. The server keeps the record of a key for 24 hours.
   It answers the first answer with the header `Idempotent-Replayed: true`.
 - Before it answers, a replay checks the actions again. A caller who lost an
   action gets 403 and not the stored answer. With a key, a `PUT` of the settings
-  needs `namespace:use-git-host-connection` for each connection that the body
-  names, and `unit:define-steps` when the body sets steps. A replay cannot
-  compare the body with the record that the first request changed.
+  needs `namespace:use-git-host-connection` when the body names a connection or a
+  repository. It needs `unit:define-steps` when the body sets steps. A replay
+  cannot compare the body with the record that the first request changed.
 - This rule has a cost. A caller who holds `unit:manage` but not
   `namespace:use-git-host-connection` cannot send a `PUT` with a key that names
-  a connection, also when the record already names that connection. The same
+  a connection or a repository, also when the record already names it. The same
   caller can send the `PUT` without a key, because that path needs the action
-  only when the connection changes. A workflow engine that retries calls sends
-  a key, so its identity needs the action.
+  only when the connection or the repository changes. A workflow engine that
+  retries calls sends a key, so its identity needs the action.
 - The server compares a request with the first request by the body, the query
   and the `If-Match` header. The same key and the same body with another
   `If-Match` version is another request: it fails with 422 and the code

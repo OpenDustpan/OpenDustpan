@@ -174,13 +174,13 @@ func (h *Handler) replace(
 //
 // Defense in depth: the wrapper checked unit:manage already, and the store
 // checks the fence and the version. This check stays so that a write that
-// names a connection or changes the steps never relies on unit:manage alone.
+// names a connection or a repository, or changes the steps, never relies on unit:manage alone.
 func (h *Handler) authorizeExtra(
 	r *http.Request, p identity.Principal, t *target, needs unitsettingssvc.Needs,
 ) error {
 	ctx := r.Context()
 
-	if needs.Connection != "" {
+	if needs.UseConnection {
 		action := identity.ActionNamespaceUseGitHostConnection
 
 		if err := h.guard.Authorize(ctx, r, p, action, identity.NamespaceObject(t.ns.Name)); err != nil {

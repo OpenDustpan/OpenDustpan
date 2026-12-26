@@ -203,46 +203,45 @@ func DefaultFiles(unit identity.Object) []string {
 
 // Needs are the actions that a write needs beyond the action on the unit.
 type Needs struct {
-	// Connection is the effective Git host connection that the write newly
-	// names, or empty when the write names none. The action
+	// UseConnection is true when the write changes which Git host connection
+	// the unit uses or which repository it reads. The action
 	// identity.ActionNamespaceUseGitHostConnection applies.
-	Connection string
+	UseConnection bool
 	// Steps is true when the write changes the custom steps. The action
 	// identity.ActionUnitDefineSteps applies.
 	Steps bool
 }
 
 // NeedsOf returns the actions that a write of next over the view cur needs.
-// A write needs the use action for a connection when it names a connection
-// that the record did not name, or when the effective connection after the
-// write is not the one before it. It needs the steps action when the steps
-// differ.
+// A write needs the use action when its connection is not the one of the
+// record, also when it clears the connection, because the default one then
+// applies. It needs the action too when it sets another repository. A write
+// needs the steps action when the steps differ.
+//
+// The rule does not look at the default connection. A namespace can get one
+// later, and one that the store cannot read is not in the view. The unit would
+// then use it with no check.
 func NeedsOf(cur *View, next *unitsettings.Settings) Needs {
-	var n Needs
+	before, after := &cur.Settings.CodeLocation, &next.CodeLocation
 
-	after := next.CodeLocation.Connection
-	named := after != "" && after != cur.Settings.CodeLocation.Connection
+	moved := after.Repository != "" && after.Repository != before.Repository
 
-	if after == "" {
-		after = cur.DefaultConnection
+	return Needs{
+		UseConnection: after.Connection != before.Connection || moved,
+		Steps:         !sameSteps(cur.Settings.Steps, next.Steps),
 	}
-
-	if named || (after != "" && after != cur.Effective.Connection.Value) {
-		n.Connection = after
-	}
-
-	n.Steps = !sameSteps(cur.Settings.Steps, next.Steps)
-
-	return n
 }
 
 // NeedsKeyed returns the actions that a write with an Idempotency-Key needs.
 // A replay answers from the stored answer and does not run the write, so the
 // server cannot compare the body with the record that the first request
-// changed. A keyed write therefore needs the use action for each connection
-// that the body names, and the steps action when the body sets steps.
+// changed. A keyed write therefore needs the use action when the body names a
+// connection or a repository, and the steps action when the body sets steps.
 func NeedsKeyed(next *unitsettings.Settings) Needs {
-	return Needs{Connection: next.CodeLocation.Connection, Steps: len(next.Steps) > 0}
+	return Needs{
+		UseConnection: next.CodeLocation.Connection != "" || next.CodeLocation.Repository != "",
+		Steps:         len(next.Steps) > 0,
+	}
 }
 
 func sameSteps(a, b []job.Step) bool {

@@ -373,8 +373,8 @@ func TestPutUsesTheDefaultsOfTheWrite(t *testing.T) {
 	}
 }
 
-func needs(connection string, steps bool) unitsettingssvc.Needs {
-	return unitsettingssvc.Needs{Connection: connection, Steps: steps}
+func needs(connection, steps bool) unitsettingssvc.Needs {
+	return unitsettingssvc.Needs{UseConnection: connection, Steps: steps}
 }
 
 func TestNeedsOf(t *testing.T) {
@@ -397,18 +397,22 @@ func TestNeedsOf(t *testing.T) {
 		mutate func(s *unitsettings.Settings)
 		want   unitsettingssvc.Needs
 	}{
-		{"nothing new", func(*unitsettings.Settings) {}, needs("", false)},
+		{"nothing new", func(*unitsettings.Settings) {}, needs(false, false)},
 		{
 			"names a connection", func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRO },
-			needs(connRO, false),
+			needs(true, false),
 		},
 		{
 			"names the default connection", func(s *unitsettings.Settings) { s.CodeLocation.Connection = connRW },
-			needs(connRW, false),
+			needs(true, false),
+		},
+		{
+			"sets a repository of the default connection",
+			func(s *unitsettings.Settings) { s.CodeLocation.Repository = "acme/secrets" }, needs(true, false),
 		},
 		{
 			"changes the steps", func(s *unitsettings.Settings) { s.Steps = []job.Step{step} },
-			needs("", true),
+			needs(false, true),
 		},
 	}
 
@@ -438,11 +442,64 @@ func TestNeedsOfDropsToTheDefaultConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The unit names a connection already. Another repository of it needs the
+	// action again, and the same location does not.
+	if got := unitsettingssvc.NeedsOf(&view, &s); got.UseConnection {
+		t.Fatalf("NeedsOf = %+v for the same location, want nothing", got)
+	}
+
+	moved := s
+	moved.CodeLocation.Repository = "acme/secrets"
+
+	if got := unitsettingssvc.NeedsOf(&view, &moved); !got.UseConnection {
+		t.Fatalf("NeedsOf = %+v for another repository, want the use action", got)
+	}
+
 	// A write that clears the named connection moves the effective connection
 	// to the default one, which is a new connection for the unit.
 	next := settingsFor(r.unit)
-	if got := unitsettingssvc.NeedsOf(&view, &next); got.Connection != connRW {
-		t.Fatalf("NeedsOf = %+v, want the default connection", got)
+	if got := unitsettingssvc.NeedsOf(&view, &next); !got.UseConnection {
+		t.Fatalf("NeedsOf = %+v, want the use action", got)
+	}
+}
+
+// TestNeedsOfWithNoDefaultConnection proves that the rule does not need a
+// default connection in the view: the namespace can get a default
+// connection later, and a damaged one is not in the view.
+func TestNeedsOfWithNoDefaultConnection(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, false)
+
+	view, err := r.svc.Read(t.Context(), r.unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if view.DefaultConnection != "" {
+		t.Fatalf("default connection = %q, want none", view.DefaultConnection)
+	}
+
+	// The write clears the connection of the record and keeps the repository.
+	view.Settings.CodeLocation.Connection = connRO
+	view.Settings.CodeLocation.Repository = "acme/infra"
+
+	cleared := view.Settings
+	cleared.CodeLocation.Connection = ""
+
+	if got := unitsettingssvc.NeedsOf(&view, &cleared); !got.UseConnection {
+		t.Fatalf("NeedsOf = %+v for a cleared connection, want the use action", got)
+	}
+
+	s := settingsFor(r.unit)
+	s.CodeLocation.Repository = "acme/secrets"
+
+	if got := unitsettingssvc.NeedsOf(&view, &s); !got.UseConnection {
+		t.Fatalf("NeedsOf = %+v, want the use action", got)
+	}
+
+	if got := unitsettingssvc.NeedsKeyed(&s); !got.UseConnection {
+		t.Fatalf("NeedsKeyed = %+v, want the use action", got)
 	}
 }
 
