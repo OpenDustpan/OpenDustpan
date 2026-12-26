@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -32,7 +33,9 @@ const (
 const (
 	tooManyEditsText = "The namespace started too many edits with this Git host connection. Wait one minute, then " +
 		"retry the start."
-	gitHostDownText    = "The Git host did not answer. Retry the start."
+	appLimitText = "The GitHub App of this server used its limit of signed calls for one minute. All " +
+		"namespaces of the app share the limit. "
+	gitHostDownText    = "The Git host did not answer. Retry the request."
 	gitHostRefusedText = "The Git host refused the code location of the unit. Check the connection, the repository " +
 		"and the branch of codeLocation in the settings of the unit."
 )
@@ -55,6 +58,8 @@ type writeBackResponse struct {
 	Delivery string             `json:"delivery"`
 	ChosenBy string             `json:"chosenBy"`
 	Files    []editFileResponse `json:"files"`
+	// EditsPath is the path of the old and the new values.
+	EditsPath string `json:"editsPath"`
 }
 
 type editFileResponse struct {
@@ -163,7 +168,7 @@ func writeBackOf(j *job.Job) *writeBackResponse {
 
 	out := &writeBackResponse{
 		Delivery: string(j.Spec.Delivery), ChosenBy: chosenBySettings,
-		Files: make([]editFileResponse, 0, len(j.Spec.Edits)),
+		Files: make([]editFileResponse, 0, len(j.Spec.Edits)), EditsPath: editsPathOf(j),
 	}
 	if j.Source == job.SourceSelfService {
 		out.ChosenBy = chosenByRequest
@@ -184,8 +189,14 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 		return problem.RefusedText(tooManyEditsText, http.StatusTooManyRequests, errcode.JobTooManyEdits), true
 	}
 
+	if errors.Is(err, forge.ErrAppBudget) {
+		return withWait(err, problem.RefusedText(appLimitText+retryText(err), http.StatusServiceUnavailable,
+			errcode.GitHostAppBudgetSpent)), true
+	}
+
 	if errors.Is(err, forge.ErrUnavailable) {
-		return problem.RefusedText(gitHostDownText, http.StatusServiceUnavailable, errcode.JobGitHostUnavailable), true
+		return withWait(err, problem.RefusedText(gitHostDownText, http.StatusServiceUnavailable,
+			errcode.JobGitHostUnavailable)), true
 	}
 
 	for _, target := range []error{
@@ -197,7 +208,30 @@ func classifyGitHost(err error) (problem.Problem, bool) {
 		}
 	}
 
-	return problem.New(0, "", ""), false
+	return classifyView(err)
+}
+
+// maxGitHostWait is the longest wait that an answer gives. A Git host can ask for
+// an hour, and a client must come back sooner.
+const maxGitHostWait = time.Minute
+
+// withWait returns p with the wait of err in Retry-After, when err has one.
+func withWait(err error, p problem.Problem) problem.Problem {
+	if wait, ok := forge.RetryAfter(err); ok {
+		p.RetryAfter = min(wait, maxGitHostWait)
+	}
+
+	return p
+}
+
+// retryText tells when to retry the request that err refused.
+func retryText(err error) string {
+	wait, ok := forge.RetryAfter(err)
+	if !ok {
+		return "Retry the request later."
+	}
+
+	return fmt.Sprintf("Retry the request in %d seconds.", problem.RetryAfterSeconds(min(wait, maxGitHostWait)))
 }
 
 // gitHostReason returns the reason for the audit entry of a start that the Git

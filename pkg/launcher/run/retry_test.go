@@ -165,7 +165,9 @@ func TestACancelEndsTheRetriesOfAStepStart(t *testing.T) {
 					return nil
 				}
 
-				return answer(200, &protocol.RenewResponse{ExpiresAt: time.Time{}, Canceled: true, SessionOpen: false})
+				return answer(200, &protocol.RenewResponse{
+					ExpiresAt: time.Time{}, Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
+				})
 			}
 
 			cfg := config(t, f)

@@ -49,6 +49,10 @@ var operationLabels = map[string]apidesc.Label{
 		apidesc.Named[locationRequest]("JobLocationRequest"),
 		apidesc.Named[editRequest]("JobEdit"),
 	), jobSchema),
+	apidesc.Pattern(http.MethodGet, editsPath): apidesc.Name("getJobEdits", "jobs").On(apidesc.KindUnit).
+		WithBodies(apidesc.NoBody, apidesc.Typed[editsResponse](
+			"JobEdits", apidesc.Named[editValueResponse]("JobEditValue"),
+		)),
 	apidesc.Pattern(http.MethodPost, approvalsPath): apidesc.Name(
 		"approveJob",
 		"jobs",
