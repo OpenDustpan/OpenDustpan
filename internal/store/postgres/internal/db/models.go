@@ -1193,6 +1193,15 @@ type PlacementRule struct {
 	CreatedAtMs  int64
 }
 
+type PlanUploadAttempt struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
 type Principal struct {
 	ID             string
 	Subject        string
@@ -1287,6 +1296,17 @@ type ProfileRevision struct {
 	Author         string
 	CreatedAtMs    int64
 	Reason         string
+}
+
+type ProfileRevisionUnit struct {
+	NamespaceID string
+	ProfileID   string
+	Number      int64
+	Block       string
+	UnitKey     string
+	Tool        string
+	UnitID      string
+	UnitName    string
 }
 
 type ProfileTag struct {

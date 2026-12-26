@@ -200,8 +200,9 @@ func triggerHarness(t *testing.T, starter trigger.Starter) triggertest.Harness {
 	}
 }
 
-func TestClaimDueAuditRollback(t *testing.T) {
-	t.Parallel()
+func hourlyClaimStore(t *testing.T) (*sqlite.Store, namespace.Fence) {
+	t.Helper()
+
 	s := open(t)
 	fence := ensureNamespace(t, s, "acme")
 	unit := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}
@@ -210,10 +211,28 @@ func TestClaimDueAuditRollback(t *testing.T) {
 	tr.Frequency = trigger.Frequency{Preset: "", Cron: "0 * * * *"}
 	putTrigger(t, s.Triggers(), fence, tr)
 
+	return s, fence
+}
+
+func TestClaimDueStoredSlot(t *testing.T) {
+	t.Parallel()
+
+	s, fence := hourlyClaimStore(t)
+	storetest.CheckClaimStoredSlot(t, s.Triggers(), fence, triggerEntry(), storetest.StoredSlotFixture{
+		SetSlot: func(slot time.Time) { setNextSlot(t, s, "acme", "s1", slot) },
+		Entries: func() []audit.Entry { return allAuditEntries(t, s, "acme") },
+	})
+}
+
+func TestClaimDueAuditRollback(t *testing.T) {
+	t.Parallel()
+
+	s, fence := hourlyClaimStore(t)
+
 	// Claim 01:00 UTC on the first day of the epoch. Only 02:00 (7200000 ms)
 	// in the same transaction can trip the audit fault.
 	slot := time.UnixMilli(time.Hour.Milliseconds()).UTC()
-	setNextSlot(t, s, "acme", tr.ID, slot)
+	setNextSlot(t, s, "acme", "s1", slot)
 	const arm = `CREATE TRIGGER refuse_claim BEFORE INSERT ON audit_entries
 WHEN NEW.namespace = 'acme' AND NEW.action = 'trigger:claim'
     AND EXISTS (SELECT 1 FROM triggers WHERE id = 's1' AND next_slot_ms = 7200000
