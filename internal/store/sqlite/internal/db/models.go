@@ -68,6 +68,11 @@ type AgentEgressAllowlistRule struct {
 	Http int64
 }
 
+type AgentHmacKey struct {
+	Ref        string
+	Ciphertext []byte
+}
+
 type AgentProbe struct {
 	ProbeID      string
 	StartedAtMs  int64
@@ -1343,6 +1348,14 @@ type RedactionTarget struct {
 	LastError   string
 }
 
+type RegistryBlobHold struct {
+	NamespaceID string
+	Sha256      string
+	Holder      string
+	Purpose     string
+	ExpiresAtMs int64
+}
+
 type RegistryKey struct {
 	NamespaceID string
 	Fingerprint string
@@ -1608,7 +1621,6 @@ type SignInProvider struct {
 	AuthorizationUrl string
 	TokenUrl         string
 	UserinfoUrl      string
-	SubjectClaim     string
 	NameClaim        string
 	UsernameClaim    string
 	EmailClaim       string
@@ -1623,6 +1635,26 @@ type SignInRequest struct {
 	CreatedAtMs int64
 	ExpiresAtMs int64
 	MaxAgeMs    sql.NullInt64
+}
+
+type SourceSnapshot struct {
+	ID          string
+	NamespaceID string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+type SourceSnapshotJob struct {
+	SnapshotID string
+	JobID      string
+	LinkedAtMs int64
 }
 
 type Stack struct {
@@ -1707,6 +1739,7 @@ type Trigger struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string

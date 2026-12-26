@@ -437,8 +437,59 @@ func (fx *triggersFixture) savesAndReads(ctx context.Context, t *testing.T) trig
 	})
 
 	fx.readsAndReplaces(ctx, t, first, follows)
+	fx.savesPaths(ctx, t)
 
 	return first
+}
+
+// savesPaths saves a review-request-push trigger with and without a paths
+// filter. The answer shows the paths that the trigger watches in both cases, and
+// the level that gave them.
+func (fx *triggersFixture) savesPaths(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	var push triggerDoc
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "save a push trigger with no paths", Method: http.MethodPost, Path: fx.triggers(fx.webID),
+		Body: `{"kind":"review-request-push"}`, Want: http.StatusCreated,
+		Check: func(body string) error {
+			if err := decodeTrigger(&push)(body); err != nil {
+				return err
+			}
+
+			return inDoc(`"paths":["."]`, `"pathsOrigin":"built-in-default"`)(body)
+		},
+	})
+
+	path := fx.triggers(fx.webID) + "/" + push.ID
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "refuse a path outside the repository", Method: http.MethodPut, Path: path,
+		Body: `{"kind":"review-request-push","paths":["../other"]}`, Want: http.StatusBadRequest,
+		Check: inDoc(`"errorCode":"trigger.invalid"`, `../other`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "set the paths of the push trigger", Method: http.MethodPut, Path: path,
+		Body: `{"kind":"review-request-push","paths":["modules/**","net"]}`, Want: http.StatusOK,
+		Check: inDoc(`"paths":["modules/**","net"]`, `"pathsOrigin":"trigger"`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "read the paths of the push trigger", Method: http.MethodGet, Path: path, Body: "",
+		Want: http.StatusOK, Check: inDoc(`"paths":["modules/**","net"]`, `"pathsOrigin":"trigger"`),
+	})
+
+	fx.step(ctx, t, fx.ann(), e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token",
+		Name: "delete the push trigger", Method: http.MethodDelete, Path: path, Body: "",
+		Want: http.StatusNoContent, Check: nil,
+	})
 }
 
 // checkFirst checks the schedule trigger that the first save answered.
@@ -868,7 +919,7 @@ func (fx *triggersFixture) writesAuditEntries(ctx context.Context, t *testing.T)
 		}
 	}
 
-	if saves < 4 || deletes != 1 {
-		t.Fatalf("the namespace log holds %d saves and %d deletes of triggers, want at least 4 and 1", saves, deletes)
+	if saves < 6 || deletes != 2 {
+		t.Fatalf("the namespace log holds %d saves and %d deletes of triggers, want at least 6 and 2", saves, deletes)
 	}
 }

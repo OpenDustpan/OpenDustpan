@@ -23,7 +23,7 @@ import (
 
 const (
 	testHost  = "tofu.example.test"
-	testToken = "tok-test"
+	testToken = "tok-test-0123456789"
 	// testTimeout is the read deadline of the tests that do not wait for it.
 	testTimeout = 2 * time.Second
 
