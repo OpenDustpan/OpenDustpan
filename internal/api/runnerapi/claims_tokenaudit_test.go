@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 )
 
@@ -196,4 +197,66 @@ func TestClaimBearerWithoutJobTokensWritesAuditEntry(t *testing.T) {
 	}
 
 	checkRefusedTokenEntry(t, refusedTokenEntries(log), "job-token-invalid")
+}
+
+// TestClaimRefusalOfALiveTokenWritesAuditEntry proves that each refusal of a claim call
+// that a live job token makes writes one denied entry, with an authorizer that allows
+// every action.
+func TestClaimRefusalOfALiveTokenWritesAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		action identity.Action
+		send   func(t *testing.T, w *claimWorld) (int, []byte)
+	}{
+		{"a renewal", identity.ActionUnitClaimRegister, func(t *testing.T, w *claimWorld) (int, []byte) {
+			t.Helper()
+
+			return w.call(t, http.MethodPost, renewPath(w.wsID, "clm-x"), w.bearer("job-1"), nil)
+		}},
+		{"a list of another workspace", identity.ActionUnitRead, func(t *testing.T, w *claimWorld) (int, []byte) {
+			t.Helper()
+
+			return w.call(t, http.MethodGet, claimPath(w.wsID), w.otherWorkspaceToken(t), nil)
+		}},
+		{"a claim on another workspace", identity.ActionUnitClaimRegister, func(t *testing.T, w *claimWorld) (int, []byte) {
+			t.Helper()
+
+			return w.call(t, http.MethodPost, claimPath(w.wsID), w.otherWorkspaceToken(t),
+				registerBody(w, "job-1", "aws_instance.a"))
+		}},
+		{"a claim for another job", identity.ActionUnitClaimRegister, func(t *testing.T, w *claimWorld) (int, []byte) {
+			t.Helper()
+
+			return w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-1"),
+				registerBody(w, "job-2", "aws_instance.a"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := newTestAudit()
+			w := newClaimWorldAudited(t, allowAllAuthorizer{}, log)
+
+			if status, raw := tc.send(t, w); status < http.StatusBadRequest {
+				t.Fatalf("answer = %d %s, want a refusal", status, raw)
+			}
+
+			log.mu.Lock()
+			defer log.mu.Unlock()
+
+			denied := 0
+
+			for i := range log.entries {
+				if log.entries[i].Outcome == audit.OutcomeDenied && log.entries[i].Action == string(tc.action) {
+					denied++
+				}
+			}
+
+			if denied != 1 {
+				t.Errorf("denied %s entries = %d, want 1", tc.action, denied)
+			}
+		})
+	}
 }
