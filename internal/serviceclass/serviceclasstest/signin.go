@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/serviceclass"
 	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -273,6 +274,7 @@ func laterSignInCases() []suiteCase {
 		{name: "a sign-in that changes nothing writes nothing", run: laterUnchanged},
 		{name: "a rename is stored", run: laterRename},
 		{name: "a rename into a rule ends the access of the person", run: laterClassified},
+		{name: "the last person of an agent with two sponsors", run: laterTwoSponsors},
 		{name: "a record that never signed in is a new account", run: laterPreCreated},
 		{name: "the first known username that a rule matches", run: laterPassed},
 		{name: "a service principal of the API", run: laterService},
@@ -342,6 +344,8 @@ func seedPersonAccess(t *testing.T, h Harness) {
 
 	addAccount(t, h, other, "corp:other", "bob")
 	addAccount(t, h, "prn-off", "corp:off", "off")
+	addAccount(t, h, "prn-gone", "corp:gone", "gone")
+	h.ExecForTest(t, `UPDATE principals SET deleted_at_ms = 1 WHERE id = 'prn-gone'`)
 	h.ExecForTest(t, `UPDATE principals SET disabled_at_ms = 1 WHERE id = 'prn-off'`)
 	h.ExecForTest(t, `INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
 		VALUES ('acme', 'local', 1, 1, 'ns-acme')`)
@@ -366,7 +370,7 @@ func seedPersonAccess(t *testing.T, h Harness) {
 	addGrant(t, h, personID, access.RoleWriter)
 	h.ExecForTest(t, `UPDATE grants SET expires_at_ms = 3 WHERE role = 'writer'`)
 
-	for _, id := range []string{"alone", "shared", "off"} {
+	for _, id := range []string{"alone", "shared", "off", "gone"} {
 		agent := person("prn-agent-"+id, "corp:agent-"+id)
 		agent.Kind = principal.KindService
 		addPrincipal(t, h, agent)
@@ -377,7 +381,8 @@ func seedPersonAccess(t *testing.T, h Harness) {
 	}
 
 	h.ExecForTest(t, `INSERT INTO agent_sponsor (principal_id, sponsor_id, added_by, added_at_ms)
-		VALUES ('prn-agent-shared', 'prn-other', 'prn-other', 1), ('prn-agent-off', 'prn-off', 'prn-other', 1)`)
+		VALUES ('prn-agent-shared', 'prn-other', 'prn-other', 1), ('prn-agent-off', 'prn-off', 'prn-other', 1),
+			('prn-agent-gone', 'prn-gone', 'prn-other', 1)`)
 }
 
 // seedCredentials gives the person id two live sessions and one ended session,
@@ -465,8 +470,8 @@ func laterClassified(t *testing.T, h Harness) {
 	}
 
 	want := serviceclass.Ended{
-		Agents: []string{"prn-agent-alone", "prn-agent-off"}, Sessions: seededSessions, Tokens: 1, Groups: 1,
-		Grants: 1, Triggers: 1, RunningJobs: seededRunning, WaitingJobs: seededWaiting,
+		Agents: []string{"prn-agent-alone", "prn-agent-gone", "prn-agent-off"}, Sessions: seededSessions, Tokens: 1,
+		Groups: 1, Grants: 1, Triggers: 1, RunningJobs: seededRunning, WaitingJobs: seededWaiting,
 	}
 	if !reflect.DeepEqual(r.Ended, want) {
 		t.Errorf("ended = %+v, want %+v", r.Ended, want)
@@ -487,11 +492,40 @@ func laterClassified(t *testing.T, h Harness) {
 		change{key: "groups", old: "", value: "1"}, change{key: "grants", old: "", value: "1"},
 		change{key: "savedTriggers", old: "", value: "1"}, change{key: "runningJobs", old: "", value: "2"},
 		change{key: "waitingJobs", old: "", value: "4"},
-		change{key: "agentsWithNoSponsor", old: "", value: "prn-agent-alone\nprn-agent-off"},
+		change{key: "agentsWithNoSponsor", old: "", value: "prn-agent-alone\nprn-agent-gone\nprn-agent-off"},
 	)
 
 	wantEndedAccess(t, h)
 	classifiedStays(t, h, rule.ID())
+}
+
+// laterTwoSponsors classifies both sponsors of one agent, one after the other. A
+// classified sponsor is no person, so the second classification leaves the agent
+// with no active sponsor.
+func laterTwoSponsors(t *testing.T, h Harness) {
+	t.Helper()
+
+	const agent = "prn-agent-shared"
+
+	addAccount(t, h, personID, personSubject, alice)
+	seedPersonAccess(t, h)
+	addRule(t, h, svcGlob)
+
+	if r := signIn(t, h, personSubject, "svc-alice"); slices.Contains(r.Ended.Agents, agent) {
+		t.Errorf("agents after the first sponsor = %v, want no %s", r.Ended.Agents, agent)
+	}
+
+	r := signIn(t, h, "corp:other", "svc-bob")
+	if !slices.Equal(r.Ended.Agents, []string{agent}) {
+		t.Errorf("agents after the second sponsor = %v, want %s", r.Ended.Agents, agent)
+	}
+
+	e := lastEntry(t, h, principal.Ref("prn-other"))
+	if !slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
+		return c.Key == "agentsWithNoSponsor" && c.New == agent
+	}) {
+		t.Errorf("changes = %+v, want the agent", e.Changes)
+	}
 }
 
 // wantEndedAccess checks the rows of the person and of another person after the

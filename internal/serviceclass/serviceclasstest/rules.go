@@ -26,6 +26,7 @@ func RunRules(t *testing.T, newHarness Factory) {
 		{name: "delete", run: rulesDelete},
 		{name: "a rule that is not valid", run: rulesUnread},
 		{name: "preview leaves out what no rule changes", run: rulesPreview},
+		{name: "preview counts each row that is not valid", run: rulesPreviewUnread},
 		{name: "preview reads each page", run: rulesPreviewPages},
 		{name: "a write with no valid entry changes nothing", run: rulesNoEntry},
 	})
@@ -348,6 +349,32 @@ func rulesPreview(t *testing.T, h Harness) {
 
 	wantNoEntry(t, h, before)
 	wantCount(t, h, "rules", `SELECT COUNT(*) FROM service_classification_rules`, 0)
+}
+
+// rulesPreviewUnread stores external values that are not valid for a service
+// principal, and values for a principal whose subject is of no sign-in provider.
+// The preview counts both, whatever the kind and the subject are.
+func rulesPreviewUnread(t *testing.T, h Harness) {
+	t.Helper()
+	addClassified(t, h)
+	h.ExecForTest(t, `UPDATE external_principals SET classification_rule_id = 'x' WHERE principal_id = 'prn-person'`)
+
+	local := person("prn-local", "local:svc-local")
+	local.Source = principal.SourceLocal
+	addPrincipal(t, h, local)
+	h.ExecForTest(t, `INSERT INTO external_principals
+			(principal_id, username, classification_rule_id, classified_at_ms, classified_by, owner_id)
+		VALUES ('prn-local', 'svc-local', '', 0, '', '')`)
+
+	m, err := h.Store.PreviewClassificationRule(
+		t.Context(), newRule(t, ruleWrite(t, "bot-*", "", serviceclass.ExistingRefuse, 1)),
+	)
+	if err != nil || len(m.Set.IDs()) != 0 || m.Unreadable != 2 {
+		t.Errorf("preview = %v, unreadable %d, %v; want no match and 2 unreadable", m.Set.IDs(), m.Unreadable, err)
+	}
+
+	_, err = h.Store.GetExternalPrincipal(t.Context(), "prn-local")
+	wantError(t, "get of a local user with external values", err, serviceclass.ErrPrincipalUnread)
 }
 
 func makeTempAdmin(t *testing.T, h Harness, id, subject string) {

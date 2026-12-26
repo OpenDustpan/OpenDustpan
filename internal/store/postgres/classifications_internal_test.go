@@ -2,7 +2,11 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/serviceclass/serviceclasstest"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -107,8 +111,6 @@ func TestClassificationStatementsRefuse(t *testing.T) {
 	person := `UPDATE principals SET kind = 'person' WHERE id = 'prn-person'`
 	noRule := `UPDATE external_principals
 		SET classification_rule_id = '', classified_at_ms = 0, classified_by = '' WHERE principal_id = 'prn-person'`
-	noSpace := `INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
-		VALUES ('acme', 'local', 1, 1, 'ns-acme')`
 
 	for _, tc := range []struct {
 		run   func(q *db.Queries) (int64, error)
@@ -133,10 +135,14 @@ func TestClassificationStatementsRefuse(t *testing.T) {
 			person, `UPDATE principals SET source = 'builtin' WHERE id = 'prn-person'`,
 		}},
 		{name: "a person of a namespace", run: toService, wantN: 0, seed: []string{
-			person, noSpace, `UPDATE principals SET namespace_id = 'ns-acme' WHERE id = 'prn-person'`,
+			person, `UPDATE principals SET namespace_id = 'ns-acme' WHERE id = 'prn-person'`,
 		}},
 		{name: "back: a classified principal", run: toPerson, wantN: 1, seed: nil},
 		{name: "back: a service principal with no rule", run: toPerson, wantN: 0, seed: []string{noRule}},
+		{name: "back: a person", run: toPerson, wantN: 0, seed: []string{person}},
+		{name: "back: a principal of a namespace", run: toPerson, wantN: 0, seed: []string{
+			`UPDATE principals SET namespace_id = 'ns-acme' WHERE id = 'prn-person'`,
+		}},
 		{name: "back: a break-glass account", run: toPerson, wantN: 0, seed: []string{
 			`UPDATE principals SET break_glass = (1 = 1) WHERE id = 'prn-person'`,
 		}},
@@ -189,4 +195,24 @@ func TestClassificationWritesTakeTheLock(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestClassificationLockNeedsASearchPath proves that takeClassificationLock fails
+// on a connection with no search path. The lock has no key there, so the
+// statement takes no lock.
+func TestClassificationLockNeedsASearchPath(t *testing.T) {
+	t.Parallel()
+
+	s := openChangeOrderStore(t)
+
+	err := pgx.BeginFunc(t.Context(), s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "SELECT set_config('search_path', '', true)"); err != nil {
+			return fmt.Errorf("clear the search path: %w", err)
+		}
+
+		return takeClassificationLock(t.Context(), db.New(tx))
+	})
+	if !errors.Is(err, errNoClassificationLock) {
+		t.Errorf("lock with no search path = %v, want errNoClassificationLock", err)
+	}
 }

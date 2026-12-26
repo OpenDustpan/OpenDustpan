@@ -14,12 +14,16 @@ type Tamper struct {
 }
 
 // SeedTamper stores the rows that each Tamper changes: one rule, one classified
-// principal with an owner and one with no owner, and one person with a username.
+// principal with an owner and one with no owner, one person with a username, and
+// one namespace.
 func SeedTamper(t *testing.T, h Harness) {
 	t.Helper()
 	addClassified(t, h)
 	addAccount(t, h, "prn-robot", "corp:robot", "svc-robot")
 	addAccount(t, h, adminID, "corp:admin", "admin")
+
+	h.ExecForTest(t, `INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
+		VALUES ('acme', 'local', 1, 1, 'ns-acme')`)
 
 	if err := h.Store.SetExternalOwner(t.Context(), personID, adminID, entry()); err != nil {
 		t.Fatalf("set the owner: %v", err)
@@ -99,6 +103,10 @@ func UncheckedTampers() []Tamper {
 		{
 			Name:      "a classified break-glass account",
 			Statement: `UPDATE principals SET break_glass = (1 = 1) WHERE id = 'prn-robot'`,
+		},
+		{
+			Name:      "a classified principal of a namespace",
+			Statement: `UPDATE principals SET namespace_id = 'ns-acme' WHERE id = 'prn-robot'`,
 		},
 		{
 			Name:      "a classified local user",
