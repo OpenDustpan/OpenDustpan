@@ -339,7 +339,9 @@ func (s *outputFixture) checkOutputDenial(t *testing.T, j *job.Job, route output
 		scope = j.Spec.Unit.UnitID()
 	}
 	reason := "read of outputs denied by the check grant for " + scope + ": the job has no valid trigger start"
-	if a.PrincipalKind != string(identity.KindService) || a.Subject != principal.NamespaceSubjectPrefix+"prn-ci" || a.Namespace != "acme" ||
+	if a.PrincipalKind != string(identity.KindService) ||
+		a.Subject != principal.NamespaceSubjectPrefix+"prn-ci" ||
+		a.Namespace != "acme" ||
 		a.Action != string(identity.ActionUnitReadOutputs) ||
 		a.JobID != string(j.ID) ||
 		a.Object != object ||
