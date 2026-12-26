@@ -122,7 +122,8 @@ func CheckSuccess(j *Job, phase int, token int64) error {
 // checkDeclaredPlan returns an error that wraps ErrUnprovenSuccess when a step of
 // the plan phase p declares a part of a plan that the stored plan of p does not
 // have. It returns nil for another phase. A launcher stores the plan of a phase
-// that succeeds, also when a step of it may fail.
+// that succeeds, also when a step of it may fail. The plan can come from an earlier
+// claim of the phase: a phase keeps one stored plan after a takeover.
 func checkDeclaredPlan(j *Job, p *Phase) error {
 	if p.Kind != PhasePlan {
 		return nil

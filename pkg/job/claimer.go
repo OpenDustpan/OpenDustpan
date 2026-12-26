@@ -386,11 +386,11 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
 // write-back executor calls Recorder.Delivered first. It returns
-// ErrUnprovenSuccess for a success that the step records do not support. The
-// refusal is not a failure of the tool: the claim stays as it is, and its loss or
+// ErrUnprovenSuccess for a success that the step records or the stored plan do not
+// support. The refusal is not a failure of the tool: the claim stays as it is, and its loss or
 // its release ends the phase with the rule of AfterLostClaim.
 //
-// Defense in depth: the session layer checks the step records too. The check
+// Defense in depth: the session layer checks these records too. The check
 // here stays so that a new caller cannot report a success that did not happen.
 //
 // Defense in depth: the session layer in internal/api/runnerapi denies the
@@ -681,7 +681,8 @@ func (c *DurableClaimer) claimRunnable(
 	return Assignment{}, claimError(fmt.Errorf("claim: %d operations skipped: %w", maxSkippedClaims, durable.ErrNoWork))
 }
 
-// checkOutcome refuses a success that the step records of j do not support. It
+// checkOutcome refuses a success that the step records or the stored plan of j do
+// not support. It
 // returns ErrClaimLost when another claim replaced pc: the holder of a replaced
 // claim has no end records under the current claim, and it must learn that it
 // lost the phase.

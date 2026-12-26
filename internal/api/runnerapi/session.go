@@ -1883,7 +1883,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 // finishPhase ends the phase of sp with the outcome o. It refuses a success that
 // the step records or the stored plan of the job do not support.
 //
-// Defense in depth: the claimer in pkg/job checks the step records in its write
+// Defense in depth: the claimer in pkg/job checks these records in its write
 // too. The check here stays so that a runner cannot report a success that did not
 // happen to another claimer, and it does not rely on the claimer.
 func (h *Handler) finishPhase(ctx context.Context, sp *sessionPhase, o job.Outcome) error {
