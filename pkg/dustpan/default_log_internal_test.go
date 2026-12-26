@@ -95,7 +95,7 @@ func panicOf(t *testing.T, value any, log *slog.Logger) any {
 	func() {
 		defer func() { got <- recover() }()
 
-		serveLogged(httptest.NewRecorder(), req, handler, log)
+		serveLogged(t.Context(), httptest.NewRecorder(), req, handler, log)
 	}()
 
 	return <-got
@@ -130,7 +130,7 @@ func TestARequestThatPanicsHasARecord(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody))
 	}()
 
-	id := rec.Header().Get(requestIDHeader)
+	id := strings.Join(rec.Header()[requestIDHeader], ",")
 	if got := out.String(); id == "" || !strings.Contains(got, "request_id="+id) || strings.Contains(got, peerText) {
 		t.Errorf("record = %q, want the request ID %q and no value of the panic", got, id)
 	}

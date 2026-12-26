@@ -107,12 +107,22 @@ func Build(t *testing.T) string {
 
 	bin := filepath.Join(t.TempDir(), "binary")
 
-	out, err := exec.CommandContext(t.Context(), goBin, "build", "-o", bin, ".").CombinedOutput()
+	out, err := command(goBin, os.Environ(), "build", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build the binary: %v\n%s", err, out)
 	}
 
 	return bin
+}
+
+// command returns the process of the program at the absolute path prog, with no
+// shell and no lookup.
+func command(prog string, env []string, args ...string) *exec.Cmd {
+	return &exec.Cmd{
+		Path: prog, Args: append([]string{prog}, args...), Env: env, Dir: "", Stdin: nil, Stdout: nil,
+		Stderr: nil, ExtraFiles: nil, SysProcAttr: nil, Process: nil, ProcessState: nil, Err: nil, Cancel: nil,
+		WaitDelay: 0,
+	}
 }
 
 // Run runs bin with args and only the variables env, and returns its standard
@@ -122,8 +132,7 @@ func Run(t *testing.T, bin string, env []string, args ...string) string {
 
 	var stderr bytes.Buffer
 
-	cmd := exec.CommandContext(t.Context(), bin, args...)
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
+	cmd := command(bin, append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...), args...)
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()

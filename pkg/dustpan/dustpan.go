@@ -4466,7 +4466,7 @@ func withRequestLog(
 		start := time.Now()
 
 		if !admitted.refused {
-			serveLogged(wrapped, r, next, logger)
+			serveLogged(ctx, wrapped, r, next, logger)
 		}
 
 		elapsed := time.Since(start)
@@ -4504,7 +4504,9 @@ func withRequestLog(
 // serveLogged serves r with next. It logs a panic of next, with the stack and the
 // type of the value: the log of net/http shows no text, and the value can hold a
 // part of the request. Then it stops the request as net/http does after a panic.
-func serveLogged(w http.ResponseWriter, r *http.Request, next http.Handler, logger *slog.Logger) {
+func serveLogged(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, next http.Handler, logger *slog.Logger,
+) {
 	defer func() {
 		v := recover()
 		if v == nil {
@@ -4512,8 +4514,8 @@ func serveLogged(w http.ResponseWriter, r *http.Request, next http.Handler, logg
 		}
 
 		if err, ok := v.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
-			logger.ErrorContext(r.Context(), "a request handler panicked",
-				slog.String("request_id", requestid.FromContext(r.Context())),
+			logger.ErrorContext(ctx, "a request handler panicked",
+				slog.String("request_id", requestid.FromContext(ctx)),
 				slog.String("type", fmt.Sprintf("%T", v)), slog.String("stack", string(debug.Stack())))
 		}
 
