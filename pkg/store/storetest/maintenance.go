@@ -112,11 +112,17 @@ func testMaintenanceStateIfRelease(t *testing.T, s Store) {
 	}
 }
 
+// chainRecords is the part of audit.ChainStore that reads and writes the record.
+type chainRecords interface {
+	ChainRecord(ctx context.Context) (audit.ChainRecord, error)
+	SwapChainRecord(ctx context.Context, old, next audit.ChainRecord) error
+}
+
 // changeChainRecord changes the audit chain record of s.
 func changeChainRecord(t *testing.T, s any, change func(rec *audit.ChainRecord)) {
 	t.Helper()
 
-	chain, ok := s.(audit.ChainStore)
+	chain, ok := s.(chainRecords)
 	if !ok {
 		t.Fatal("the store keeps no audit chain record")
 	}
