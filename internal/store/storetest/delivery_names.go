@@ -5,6 +5,7 @@ const (
 	namespaceName   = "namespace"
 	publicationName = "publication"
 	runAsService    = "svc"
+	serviceName     = "service"
 	sourceName      = "source"
 	sourceUnit      = "src"
 	targetName      = "target"

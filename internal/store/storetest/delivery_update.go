@@ -150,7 +150,7 @@ func staleDeliveryRows(r DueRow, check func(string, DueRow)) {
 		{"nonpending", func(old *DueRow) { old.VersionID = endedVersion }},
 		{sourceName, func(old *DueRow) { old.SourceUnitID = other }},
 		{targetName, func(old *DueRow) { old.TargetUnitID = other }},
-		{"service", func(old *DueRow) { old.RunAsID = other }},
+		{serviceName, func(old *DueRow) { old.RunAsID = other }},
 		{publicationName, func(old *DueRow) { old.PublishedAtMs-- }},
 		{"count", func(old *DueRow) { old.AttemptCount++ }},
 		{"next attempt", func(old *DueRow) { old.NextAttemptMs-- }},
