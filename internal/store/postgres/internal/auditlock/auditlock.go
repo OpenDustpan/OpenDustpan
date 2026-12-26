@@ -22,10 +22,10 @@ import (
 var ErrNotLocked = errors.New("the transaction does not hold the audit lock of the namespace")
 
 // Tx is a transaction that orders its appends to one namespace. It holds the row of
-// the namespace FOR UPDATE, or the advisory lock of orderSQL and the row FOR SHARE. Two of them cannot be open for one
-// namespace at the same time: the two
-// row locks exclude each other, and so do two advisory locks. The zero value holds
-// no lock, and Check refuses it.
+// the namespace FOR UPDATE, or the advisory lock of orderSQL and the row FOR SHARE.
+// Two of them cannot be open for one namespace at the same time: the two row locks
+// exclude each other, and so do two advisory locks. The zero value holds no lock, and
+// Check refuses it.
 type Tx struct {
 	q  *db.Queries
 	ns namespace.Name

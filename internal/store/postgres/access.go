@@ -1110,10 +1110,13 @@ type subjectGrantLocks struct {
 // in the order of the names. A transaction that ends subject calls it before it
 // locks any other row.
 //
-// The order of the locks is one for all writers: the scope @server, then the
-// namespaces, then the principals, the groups and the grants. The end of expired
-// grants and a token exchange lock a namespace and then such a row. A delete that
-// locks its rows first can deadlock with them.
+// A writer that locks these rows takes the scope @server first, then the namespaces,
+// then the principals, the groups and the grants. The end of expired grants and a
+// token exchange lock a namespace and then such a row. A delete that locks its rows
+// first can deadlock with them. The connect of an agent inserts its principal before
+// it locks the namespaces. No other transaction sees that row yet, so none waits for
+// it. The bump of all failover versions after a restore takes no lock of @server and
+// has no order.
 //
 // The caller holds the advisory lock of @server, as each write of a new grant does.
 // So no grant in another namespace appears after this read. A delete in a namespace

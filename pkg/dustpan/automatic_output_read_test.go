@@ -139,7 +139,7 @@ func setupAutomaticRead(t *testing.T, source job.SourceKind, ref *job.TriggerRef
 		ID: "trg-1", Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""}, Enabled: true,
 		Unit:      graph.Unit{Namespace: "acme", Tool: unit.Tool(), ID: unit.UnitID()},
 		Source:    graph.Unit{Namespace: "acme", Tool: "opentofu", ID: sourceID},
-		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID,
+		LastSaver: "alice", LastSaverID: "prn-alice", RunAsID: followsServiceID, Paths: trigger.StoredPaths(""),
 	}
 
 	p := principal.Principal{

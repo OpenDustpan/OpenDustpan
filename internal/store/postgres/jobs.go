@@ -78,7 +78,7 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 			return err
 		}
 
-		write = jobTx{tx: tx, q: q, locked: locked, attempt: attempt, starts: nil}
+		write = jobTx{tx: tx, q: q, locked: locked, attempt: attempt, starts: nil, logger: r.s.logger}
 		if err := fn(&write); err != nil {
 			return err
 		}
@@ -99,7 +99,16 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 // Read implements jobstore.Runner.
 func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	err := pgx.BeginTxFunc(ctx, r.s.txs, r.s.snapshotOptions(), func(tx pgx.Tx) error {
-		return fn(&jobTx{tx: tx, q: r.s.queries.WithTx(tx), locked: auditlock.Tx{}, attempt: nil, starts: nil})
+		return fn(
+			&jobTx{
+				tx:      tx,
+				q:       r.s.queries.WithTx(tx),
+				locked:  auditlock.Tx{},
+				attempt: nil,
+				starts:  nil,
+				logger:  r.s.logger,
+			},
+		)
 	})
 	if err != nil {
 		return fmt.Errorf("snapshot transaction: %w", readConflict(err))
@@ -119,6 +128,9 @@ type jobTx struct {
 	// attempt is the attempt deadline of a write transaction, and nil in a
 	// read transaction, which writes no item key record.
 	attempt *itemKeyAttempt
+	// logger is the logger of the store. A method whose error hides the cause
+	// of a failed read logs the cause here.
+	logger *slog.Logger
 }
 
 var _ jobstore.Tx = (*jobTx)(nil)
@@ -271,7 +283,10 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	}
 
 	if err != nil {
-		// The text is fixed: it holds no driver text.
+		// The error has a fixed text, because it can reach the caller and the
+		// audit log. So the log of the server is the only place of the cause.
+		jobstore.LogUnitRead(ctx, t.logger, unitID, err)
+
 		return "", false, fmt.Errorf("select namespace of unit: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
