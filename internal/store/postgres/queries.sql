@@ -1150,6 +1150,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
@@ -1212,6 +1213,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
@@ -3328,14 +3330,28 @@ GROUP BY u.principal_id;
 -- runs. No row means the chain is on.
 SELECT state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms FROM audit_chain_state WHERE id = 1;
 
--- name: SetAuditChainState :exec
--- Stores the audit chain state of this installation.
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, $1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, changed_at_ms = EXCLUDED.changed_at_ms,
-    changed_by = EXCLUDED.changed_by, pending = EXCLUDED.pending,
-    entered_maintenance = EXCLUDED.entered_maintenance, log_replaced = EXCLUDED.log_replaced,
-    migrating_at_ms = EXCLUDED.migrating_at_ms;
+-- name: LockAuditChainState :one
+-- Locks the row of the audit chain state until the end of the transaction.
+SELECT id FROM audit_chain_state WHERE id = 1 FOR UPDATE;
+
+-- name: SwapAuditChainState :execrows
+-- Stores the audit chain state of this installation when the stored state is
+-- still the old one. A row count of 0 is a state that another writer changed,
+-- or a missing row.
+UPDATE audit_chain_state SET state = sqlc.arg('state')::text,
+    changed_at_ms = sqlc.arg('changed_at_ms')::bigint,
+    changed_by = sqlc.arg('changed_by')::text,
+    pending = sqlc.arg('pending')::boolean,
+    entered_maintenance = sqlc.arg('entered_maintenance')::boolean,
+    log_replaced = sqlc.arg('log_replaced')::boolean,
+    migrating_at_ms = sqlc.arg('migrating_at_ms')::bigint
+WHERE id = 1 AND state = sqlc.arg('old_state')::text
+  AND changed_at_ms = sqlc.arg('old_changed_at_ms')::bigint
+  AND changed_by = sqlc.arg('old_changed_by')::text
+  AND pending = sqlc.arg('old_pending')::boolean
+  AND entered_maintenance = sqlc.arg('old_entered_maintenance')::boolean
+  AND log_replaced = sqlc.arg('old_log_replaced')::boolean
+  AND migrating_at_ms = sqlc.arg('old_migrating_at_ms')::bigint;
 
 -- name: LastAuditChainStartSequence :one
 -- The sequence of the last start entry of the audit chain of a namespace,
@@ -4179,22 +4195,22 @@ ORDER BY wrapper_id;
 -- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 ON CONFLICT DO NOTHING;
 
 -- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
 FROM sign_in_providers
 WHERE provider_id = $1;
 
 -- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
-    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, subject_claim,
-    name_claim, username_claim, email_claim
+    created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
+    username_claim, email_claim
 FROM sign_in_providers
 ORDER BY provider_id COLLATE "C";
 
@@ -4206,9 +4222,8 @@ SET issuer = sqlc.arg('issuer'), display_name = sqlc.arg('display_name'), client
     client_secret = sqlc.arg('client_secret'), scopes = sqlc.arg('scopes'),
     auto_create = sqlc.arg('auto_create'), enabled = sqlc.arg('enabled'),
     authorization_url = sqlc.arg('authorization_url'), token_url = sqlc.arg('token_url'),
-    userinfo_url = sqlc.arg('userinfo_url'), subject_claim = sqlc.arg('subject_claim'),
-    name_claim = sqlc.arg('name_claim'), username_claim = sqlc.arg('username_claim'),
-    email_claim = sqlc.arg('email_claim'),
+    userinfo_url = sqlc.arg('userinfo_url'), name_claim = sqlc.arg('name_claim'),
+    username_claim = sqlc.arg('username_claim'), email_claim = sqlc.arg('email_claim'),
     updated_at_ms = sqlc.arg('updated_at_ms'), version = sqlc.arg('version')
 WHERE provider_id = sqlc.arg('provider_id') AND version = sqlc.arg('version') - 1;
 
@@ -4489,6 +4504,14 @@ WHERE window_end_ms <= sqlc.arg('threshold_ms')::bigint;
 
 -- name: GetDurableSchedule :one
 SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1;
+
+-- name: LockDurableSchedule :one
+-- Reads the schedule and locks its row until the end of the transaction, so
+-- the interval that an ensure compares is the interval that it replaces. The
+-- lock also orders the ensure of a binary that does not take the lock of the
+-- audit scope @server.
+SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1
+FOR UPDATE;
 
 -- name: InsertDurableSchedule :execrows
 INSERT INTO durable_schedules (name, interval_ms, next_run_at_ms, last_claimed_at_ms)
@@ -6444,6 +6467,54 @@ SELECT v.id
 FROM saved_views AS v
 WHERE v.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)) AND v.owner = sqlc.arg(owner)
 ORDER BY v.id COLLATE "C";
+
+-- name: AddRegistryBlobHolds :execrows
+-- Adds one hold for each content hash, in one statement. It adds no hold when a
+-- live hold of the purpose blocked_by is on one of the hashes. The caller locks
+-- the namespace and checks the fence in the same transaction.
+INSERT INTO registry_blob_holds (namespace_id, sha256, holder, purpose, expires_at_ms)
+SELECT n.id, h.sha256, sqlc.arg(holder)::text, sqlc.arg(purpose)::text, sqlc.arg(expires_at_ms)::bigint
+FROM namespaces AS n CROSS JOIN unnest(sqlc.arg(hashes)::text[]) AS h (sha256)
+WHERE n.name = sqlc.arg(namespace) AND NOT EXISTS (
+    SELECT 1 FROM registry_blob_holds AS o
+    WHERE o.namespace_id = n.id AND o.sha256 = ANY(sqlc.arg(hashes)::text[])
+      AND o.purpose = sqlc.arg(blocked_by)::text AND o.expires_at_ms > sqlc.arg(now_ms)::bigint
+);
+
+-- name: CountRegistryBlobHoldsOfHolder :one
+-- The number of the content hashes on which one publish has a live hold, by the
+-- clock of the database.
+SELECT COUNT(DISTINCT sha256) FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND sha256 = ANY(sqlc.arg(hashes)::text[]) AND holder = sqlc.arg(holder) AND purpose = 'publish'
+  AND expires_at_ms > FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint;
+
+-- name: EndRegistryBlobHolds :one
+-- Deletes the holds of the namespace that ended, and answers the clock of the
+-- database that decided it.
+WITH clock AS MATERIALIZED (
+    SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+), ended AS (
+    DELETE FROM registry_blob_holds AS h USING clock AS c
+    WHERE h.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND h.expires_at_ms <= c.now_ms
+)
+SELECT clock.now_ms FROM clock;
+
+-- name: DeleteRegistryBlobHoldsOfHolder :exec
+DELETE FROM registry_blob_holds
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND holder = sqlc.arg(holder);
+
+-- name: RegistryBlobNamed :one
+-- Reports whether a release row of the namespace holds the hash in the text of
+-- any column that names a file. The match is on the text and not on the decoded
+-- document, so a row that does not decode still keeps its blobs.
+SELECT EXISTS (
+    SELECT 1 FROM registry_releases AS r
+    WHERE r.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+      AND strpos(r.sums_sha256 || ' ' || r.signature_sha256 || ' ' || r.archives_json || ' ' || r.stored_files_json, CAST(sqlc.arg(sha256) AS TEXT)) > 0
+) AS named;
 
 -- name: InsertRegistryRelease :execrows
 -- The caller checks the fence in the same transaction. A release of the same

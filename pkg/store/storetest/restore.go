@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -1652,7 +1653,7 @@ func restoreChain(
 func saveChainRecord(t *testing.T, s audit.ChainStore, rec audit.ChainRecord) {
 	t.Helper()
 
-	if err := s.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), s, rec); err != nil {
 		t.Fatalf("save chain record %+v: %v", rec, err)
 	}
 }
@@ -1661,7 +1662,7 @@ func saveChainRecord(t *testing.T, s audit.ChainStore, rec audit.ChainRecord) {
 func migrateChain(t *testing.T, s chainRestoreStore, fences []namespace.Fence, change audit.ChainChange) {
 	t.Helper()
 
-	if err := audit.MigrateChain(t.Context(), s, fences, change); err != nil {
+	if err := audittest.Migrate(t.Context(), s, fences, change); err != nil {
 		t.Fatalf("migrate the chain: %v", err)
 	}
 }

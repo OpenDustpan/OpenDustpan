@@ -284,6 +284,20 @@ func TestFollowerPutDeleteRace(t *testing.T) {
 	storetest.CheckFollowerPutDeleteRace(t, s, "acme", triggerEntry())
 }
 
+func TestSchedulePoolDeletion(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL unavailable")
+	}
+	h := triggerHarness(base)(t, triggertest.NewRecorder())
+	live, ok := h.Store.(*liveSources)
+	if !ok {
+		t.Fatal("expected live sources")
+	}
+	triggertest.CheckSchedulePoolDeletion(t, h, live.s.Runners())
+}
+
 func TestTriggerConformance(t *testing.T) {
 	t.Parallel()
 

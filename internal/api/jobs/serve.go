@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -67,11 +68,14 @@ type jobResponse struct {
 	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
 	Closed    *closedResponse    `json:"closed,omitempty"`
 	// Restored is the mark of the restore that rolled the job back.
-	Restored     *restoredResponse `json:"restored,omitempty"`
-	Verification string            `json:"verification,omitempty"`
-	Version      int64             `json:"version"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	UpdatedAt    time.Time         `json:"updatedAt"`
+	Restored *restoredResponse `json:"restored,omitempty"`
+	// TokenLimit is what the job token can do in the current phase. A job that
+	// can have no live job token has none.
+	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
+	Verification string              `json:"verification,omitempty"`
+	Version      int64               `json:"version"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
 }
 
 // restoredResponse is the mark of a restore on a job: the job had not ended in
@@ -82,6 +86,39 @@ type restoredResponse struct {
 	At      time.Time `json:"at"`
 	// StateInBackup is the state of the job in the backup.
 	StateInBackup string `json:"stateInBackup"`
+}
+
+// tokenLimitResponse is the limit of the job token of a job. Actions are the
+// actions on the unit of the job, and StartupReads are the reads that the tool
+// makes at its start for the organization of the job.
+type tokenLimitResponse struct {
+	Actions      []string `json:"actions"`
+	StartupReads []string `json:"startupReads"`
+}
+
+// tokenLimitOf returns the limit that the server applies to the job token of j
+// in its current phase. It returns nil when no job token of j can be live, for
+// example while the job waits for an approval: the phase that waits has no token
+// yet, and the answer must not show rights that nothing has.
+func tokenLimitOf(j *job.Job) *tokenLimitResponse {
+	if j.Spec.Executor != job.ExecutorRunner || !jobtoken.JobStateLive(j.State) {
+		return nil
+	}
+
+	allowed := identity.JobTokenPlanActions()
+	if j.PassedApply() {
+		allowed = identity.JobTokenApplyActions()
+	}
+
+	out := &tokenLimitResponse{
+		Actions: make([]string, 0, len(allowed)), StartupReads: identity.JobTokenStartupReads(),
+	}
+
+	for _, action := range allowed {
+		out.Actions = append(out.Actions, string(action))
+	}
+
+	return out
 }
 
 type unitResponse struct {
@@ -419,6 +456,20 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// toStepResponses maps the steps of a job to their wire shape.
+func toStepResponses(steps []job.Step) []stepResponse {
+	out := make([]stepResponse, 0, len(steps))
+
+	for i := range steps {
+		s := &steps[i]
+		out = append(out, stepResponse{
+			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
+		})
+	}
+
+	return out
+}
+
 // unitOf maps a unit to its wire shape.
 func unitOf(u identity.Object) unitResponse {
 	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName()}
@@ -446,7 +497,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		RequiredLabels: requiredLabelsOf(&j.Spec),
 		MissingLabels:  nil,
 		LabelWait:      nil,
-		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),
+		Steps:          toStepResponses(j.Spec.Steps),
 		Phases:         make([]phaseResponse, 0, len(j.Phases)),
 		Current:        j.Current,
 		StartedBy:      j.StartedBy,
@@ -461,17 +512,11 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Cleanup:        cleanupOf(j),
 		Closed:         nil,
 		Restored:       nil,
+		TokenLimit:     tokenLimitOf(j),
 		Verification:   string(j.Verification),
 		Version:        j.Version,
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
-	}
-
-	for i := range j.Spec.Steps {
-		s := &j.Spec.Steps[i]
-		out.Steps = append(out.Steps, stepResponse{
-			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
-		})
 	}
 
 	for i := range j.Phases {
