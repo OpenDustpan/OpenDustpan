@@ -606,18 +606,28 @@ func (h *rtHarness) send(method, target, auth, body string) (int, string) {
 func (h *rtHarness) sendWithKey(method, target, auth, body, key string) (int, string) {
 	h.t.Helper()
 
+	header := http.Header{}
+	if auth != "" {
+		header.Set("Authorization", auth)
+	}
+
+	if key != "" {
+		header.Set("Idempotency-Key", key)
+	}
+
+	return h.sendHeader(method, target, header, body)
+}
+
+// sendHeader is send with the headers of the request.
+func (h *rtHarness) sendHeader(method, target string, header http.Header, body string) (int, string) {
+	h.t.Helper()
+
 	req, err := http.NewRequestWithContext(h.t.Context(), method, target, strings.NewReader(body))
 	if err != nil {
 		h.t.Fatalf("new request: %v", err)
 	}
 
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
+	req.Header = header
 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -1068,10 +1078,11 @@ type publishRequest struct {
 	path, body string
 }
 
-// stageRelease registers a new signing key, stages the four files of a new
-// provider release and returns the path and the body of its publish request.
+// stageRelease registers a new signing key, stages the files of a new provider
+// release with the number of archives, one for each platform, and returns the
+// path and the body of its publish request.
 // The key and the staging do not count: the flow measures the publish only.
-func (h *rtHarness) stageRelease() publishRequest {
+func (h *rtHarness) stageRelease(archives int) publishRequest {
 	h.t.Helper()
 
 	h.releaseSeq++
@@ -1086,9 +1097,52 @@ func (h *rtHarness) stageRelease() publishRequest {
 	h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/registry/keys", string(key), http.StatusCreated)
 
 	version := "1.0." + strconv.Itoa(h.releaseSeq)
-	archiveName := "terraform-provider-payments_" + version + "_linux_amd64.zip"
 	manifestName := "terraform-provider-payments_" + version + "_manifest.json"
 	sumsName := "terraform-provider-payments_" + version + "_SHA256SUMS"
+
+	manifest := []byte(`{"version":1,"metadata":{"protocol_versions":["5.0"]}}`)
+	manifestSum := sha256.Sum256(manifest)
+	sums := []byte(hex.EncodeToString(manifestSum[:]) + "  " + manifestName + "\n")
+
+	// The manifest, the archives, the checksums and the signature.
+	files := make([]map[string]string, 0, archives+releaseFilesBesideArchives)
+	files = append(files, map[string]string{
+		"role": "manifest", "name": manifestName, "upload": h.stageFile(manifest),
+	})
+
+	for i := range archives {
+		name := "terraform-provider-payments_" + version + "_linux_arch" + strconv.Itoa(i) + ".zip"
+		data := h.providerArchive(version, i)
+		sum := sha256.Sum256(data)
+		sums = append(sums, hex.EncodeToString(sum[:])+"  "+name+"\n"...)
+		files = append(files, map[string]string{"role": "archive", "name": name, "upload": h.stageFile(data)})
+	}
+
+	files = append(files,
+		map[string]string{"role": "sums", "name": sumsName, "upload": h.stageFile(sums)},
+		map[string]string{
+			"role": "signature", "name": sumsName + ".sig", "upload": h.stageFile(signer.Detach(h.t, sums)),
+		},
+	)
+
+	request, err := json.Marshal(map[string]any{
+		"protocols": []string{"5.0"},
+		"files":     files,
+	})
+	if err != nil {
+		h.t.Fatalf("marshal publish: %v", err)
+	}
+
+	return publishRequest{
+		path: "/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/" + version,
+		body: string(request),
+	}
+}
+
+// providerArchive returns the archive of the provider binary of version. Each
+// number gives other content.
+func (h *rtHarness) providerArchive(version string, number int) []byte {
+	h.t.Helper()
 
 	var zipped bytes.Buffer
 
@@ -1099,7 +1153,7 @@ func (h *rtHarness) stageRelease() publishRequest {
 		h.t.Fatalf("make the archive: %v", err)
 	}
 
-	if _, err = entry.Write([]byte("#!/bin/sh\nexit 0\n")); err != nil {
+	if _, err = entry.Write([]byte("#!/bin/sh\nexit " + strconv.Itoa(number) + "\n")); err != nil {
 		h.t.Fatalf("write the archive: %v", err)
 	}
 
@@ -1107,30 +1161,7 @@ func (h *rtHarness) stageRelease() publishRequest {
 		h.t.Fatalf("close the archive: %v", err)
 	}
 
-	manifest := []byte(`{"version":1,"metadata":{"protocol_versions":["5.0"]}}`)
-	archiveSum := sha256.Sum256(zipped.Bytes())
-	manifestSum := sha256.Sum256(manifest)
-	sums := []byte(hex.EncodeToString(archiveSum[:]) + "  " + archiveName + "\n" +
-		hex.EncodeToString(manifestSum[:]) + "  " + manifestName + "\n")
-	signature := signer.Detach(h.t, sums)
-
-	request, err := json.Marshal(map[string]any{
-		"protocols": []string{"5.0"},
-		"files": []map[string]string{
-			{"role": "sums", "name": sumsName, "upload": h.stageFile(sums)},
-			{"role": "signature", "name": sumsName + ".sig", "upload": h.stageFile(signature)},
-			{"role": "archive", "name": archiveName, "upload": h.stageFile(zipped.Bytes())},
-			{"role": "manifest", "name": manifestName, "upload": h.stageFile(manifest)},
-		},
-	})
-	if err != nil {
-		h.t.Fatalf("marshal publish: %v", err)
-	}
-
-	return publishRequest{
-		path: "/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/" + version,
-		body: string(request),
-	}
+	return zipped.Bytes()
 }
 
 type rtTrigger struct {
@@ -1386,18 +1417,27 @@ func requestFlows() []requestFlow {
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
 		// The jobs pool check adds triggerPoolCheckTrips before the write.
-		{"trigger save", 86 + 2*reachSettingReadTrips + triggerPoolCheckTrips, func(h *rtHarness) {
-			h.ensureJobsPool()
-			h.token = h.storedTokensWithRole("admin")[0]
-			path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
-			var saved struct {
-				ID string `json:"id"`
-			}
-			h.measure(func() {
-				h.decode(h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated), &saved)
-			})
-			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
-		}},
+		// The answer to a push trigger shows its paths, so the save also reads
+		// the settings record of the unit.
+		{
+			"trigger save",
+			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + unitSettingsReadTrips,
+			func(h *rtHarness) {
+				h.ensureJobsPool()
+				h.token = h.storedTokensWithRole("admin")[0]
+				path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+				var saved struct {
+					ID string `json:"id"`
+				}
+				h.measure(func() {
+					h.decode(
+						h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated),
+						&saved,
+					)
+				})
+				h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+			},
+		},
 		// On warm PostgreSQL each GET read two settings (4 trips) and
 		// spent its last 33 trips loading the saver, checking access and
 		// resolving the follows source. The list took 30 more trips up to
@@ -1410,8 +1450,10 @@ func requestFlows() []requestFlow {
 		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
-		{"trigger fire", 183 + 4 + 3 + 3 + 1, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 183 + 1, (*rtHarness).measureTriggerReplay},
+		// The last three reads of each are the groups of the saver and the setting
+		// of installation grants, which the saver check reads again.
+		{"trigger fire", 183 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 183 + 1 + 3, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1549,15 +1591,6 @@ func requestFlows() []requestFlow {
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
 		}},
-		// The budget is 14. The publish reads the staged files from the blob
-		// store, unpacks the archive and writes the release with its audit entry.
-		// The check of the namespace object reads the reach setting twice, once
-		// for the route and once for the check of the service, which adds
-		// 2 * reachSettingReadTrips.
-		{"registry publish", 14 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			req := h.stageRelease()
-			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
-		}},
 		// The list reads the break-glass accounts, their passkeys and grants,
 		// and the working count. The budget of 5 is measured with PostgreSQL:
 		// 5 round trips. The route also reads the reach setting twice, once
@@ -1578,16 +1611,16 @@ func requestFlows() []requestFlow {
 			run := h.startUpdate()
 			h.measure(func() { h.call(http.MethodPost, run.path+"/cancel", "", http.StatusOK) })
 		}},
-		// The budget is 32. The wrapper reads the profile in a fenced
+		// The budget is 33. The wrapper reads the profile in a fenced
 		// transaction to authorize the object of the profile (4). The open
 		// reads the root again in a fenced transaction (4), reads the
-		// namespace (1), and resolves the root, its revision, its retraction
-		// and the reads of the revision in another fenced transaction (7).
+		// namespace (1), and resolves the root, its revision, its retraction,
+		// the sources and the reads of the revision in another fenced transaction (8).
 		// The seal reads the data key of the root and makes it on the first
 		// open of the profile (7). The write stores the session and its audit
 		// entry in the fenced transaction of the namespace (9), which rereads
 		// the root.
-		{"profile open", 32 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile open", 33 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
@@ -1633,12 +1666,37 @@ func requestFlows() []requestFlow {
 	}
 }
 
+// registryPublishFlows are the request flows of the publish of a provider
+// release.
+func registryPublishFlows() []requestFlow {
+	return []requestFlow{
+		// The budget is registryPublishTrips. The publish reads the staged files from the blob
+		// store, unpacks the archive and writes the release with its audit entry.
+		// The check of the namespace object reads the reach setting twice, once
+		// for the route and once for the check of the service, which adds
+		// 2 * reachSettingReadTrips.
+		//
+		// The publish holds its content blobs before it copies them, which adds
+		// publishHoldTrips. The count does not grow with the files of the
+		// release.
+		{"registry publish", registryPublishTrips, func(h *rtHarness) {
+			req := h.stageRelease(1)
+			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
+		}},
+		// The budget is the same as for one archive.
+		{"registry publish of many archives", registryPublishTrips, func(h *rtHarness) {
+			req := h.stageRelease(manyArchives)
+			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
+		}},
+	}
+}
+
 // TestRoundTripsOfRequests counts the round trips of each request flow on a
 // warm server. Each flow has its own server.
 func TestRoundTripsOfRequests(t *testing.T) {
 	t.Parallel()
 
-	for _, flow := range requestFlows() {
+	for _, flow := range append(requestFlows(), registryPublishFlows()...) {
 		t.Run(flow.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -2043,7 +2101,7 @@ func currentSchemaCounts(t *testing.T, units int) schemaCounts {
 
 	return schemaCounts{
 		tables:      len(backup.Tables),
-		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables),
+		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables) + len(backup.DerivedTables()),
 		migrations:  len(names),
 		units:       units,
 	}
@@ -2137,6 +2195,26 @@ const claimReadTrips = 4
 // the request flows are measured with PostgreSQL.
 const blobSweepAuthorizeTrips = 7
 
+// manyArchives is the number of archives of the large provider release. With the
+// checksums, the signature and the manifest it has 31 files.
+const manyArchives = 28
+
+// releaseFilesBesideArchives is the number of files of a provider release that
+// are not archives: the manifest, the checksums and the signature.
+const releaseFilesBesideArchives = 3
+
+// publishHoldTrips is the number of round trips of the holds of a registry
+// publish, measured with PostgreSQL. The transaction that takes the holds makes
+// 6: the begin, the batch of the settings, the fence, the delete of the ended
+// holds with the read of the clock, the insert with the check for a delete, and
+// the commit. The transaction of the publish makes 2 more: the check of the
+// holds and their delete. Each statement takes all files of the release, so the
+// number is the same for each number of files.
+const publishHoldTrips = 8
+
+// registryPublishTrips is the measured budget of a registry publish: 24.
+const registryPublishTrips = 11 + publishHoldTrips + 2*reachSettingReadTrips + allowlistSwitchReadTrips
+
 // allowlistSwitchReadTrips is the number of round trips of the read of the
 // switch of the IP allowlists (ipAllowlist.enabled) for one credentialed
 // request. The step that admits the request reads the switch one time and
@@ -2149,6 +2227,11 @@ const allowlistSwitchReadTrips = 1
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then
 // GetSettingsState (Get, :54), two statements.
 const settingReadTrips = 2
+
+// unitSettingsReadTrips is the number of round trips of one read of the
+// settings record of a unit: the lookup of the unit ID and then
+// GetUnitSettings.
+const unitSettingsReadTrips = 2
 
 // triggerPoolCheckTrips counts ListRunnerPools, the lookup of the saver
 // and the four trips of the unit lookup. After the pool read, both the
@@ -2288,7 +2371,7 @@ const attemptClaimTrips = 23
 //
 // The fixed part takes jobSweepCursorTrips off for job_artifact_sweep_cursor,
 // the place of the walk of the job artifact sweep, which a restore leaves
-// empty.
+// empty. It takes blobHoldTableTrips off for registry_blob_holds.
 //
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
@@ -2312,15 +2395,18 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
-			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
-			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
+			firstAdministratorTrips + claimTableTrips - planUploadAttemptsTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
+			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
+			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
+			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
+			breakGlassPassTableTrips -
+			profileReferenceTrips -
+			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips,
+			endedSessionsTrips + keptRunnerTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2334,6 +2420,14 @@ func restoreModel() costModel {
 // test holds no session, so the swap writes no audit entry. The count does not
 // grow with the sessions or the units.
 const endedSessionsTrips = 3
+
+// keptRunnerTrips is the change in the fixed part for the comparison of the
+// runners and the join tokens with the data before the swap: it locks the two
+// tables, reads the clock of the database, reads the runners, reads the join
+// tokens, and reads whether the installation was empty. The backup of this test
+// holds no runner, so the swap writes nothing. The three reads do not grow with
+// the runners.
+const keptRunnerTrips = 5
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
@@ -2441,6 +2535,10 @@ const stagedAgentRecordCheckTrips = 4
 // ledger (checkStagedProbeUsage). It does not grow with the units.
 const stagedProbeUsageCheckTrips = 1
 
+// stagedAgentKeyCheckTrips is the one query of the staged check of the agent
+// HMAC key (checkStagedAgentKey). It does not grow with the units.
+const stagedAgentKeyCheckTrips = 1
+
 // stagedAuditChainTrips is the number of round trips of the staged check of
 // the audit chain (checkStagedAuditChain): one read of the newest change of
 // the chain, one read of the scopes, and for each scope the lowest sequence,
@@ -2483,6 +2581,11 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// planUploadAttemptsTableTrips removes the extra round trip that perOther
+// counts for plan_upload_attempts. Restore leaves the table empty and checks
+// its columns once before the swap, even when the swap retries.
+const planUploadAttemptsTableTrips = 1
 
 // sourceSnapshotTableTrips is the change in the fixed part for
 // source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
@@ -2584,6 +2687,13 @@ const followsDeliveriesTableTrips = 1
 // does not grow with the units.
 const profileReferenceTrips = 2
 
+// profileUnitTrips is the change in the fixed part for
+// profile_revision_units, the table of the sources of each profile revision.
+// No profile of this test has a source, so the table holds no row, and it
+// costs the same 9 round trips as profile_references, 2 fewer than perTable
+// gives.
+const profileUnitTrips = 2
+
 // profileTagTrips is the change in the fixed part for profile_tags, the table
 // of the revision tags of each profile. No profile of this test has a tag, so
 // the table holds no row. Measured against the restore before the table: it
@@ -2615,6 +2725,12 @@ const sessionKeyTableTrips = 1
 // A backup holds none of its rows, and the restore only reads it for its
 // column check, 1 round trip, where perOther gives 2.
 const jobSweepCursorTrips = 1
+
+// blobHoldTableTrips is the change in the fixed part for registry_blob_holds,
+// the table of the holds on the content blobs of the registry. A backup holds
+// none of its rows, and the restore only reads it for its column check, 1 round
+// trip, where perOther gives 2.
+const blobHoldTableTrips = 1
 
 // breakGlassPassTableTrips is the change in the fixed part for
 // gate_break_glass_passes, the emptied table of the break-glass passes of
@@ -2783,6 +2899,9 @@ const agentProbeTableTrips = 1
 // The restore makes two fewer trips for the empty ledger than for a
 // table that the dev strip counts. The difference is the same at both sizes.
 const probeUsageTrips = 2
+
+// The installation key adds eight fixed restore trips at both sizes.
+const agentHMACKeyTrips = 8
 
 // redactionTablesTrips is the change in the fixed part for the tables
 // redactions and redaction_targets, which are in Tables. The model gave 1744

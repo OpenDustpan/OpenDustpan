@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
@@ -42,7 +43,10 @@ func TestMemoryStore(t *testing.T) {
 			Remnants:       m.remnants,
 			RenameTag:      nil,
 			SetStoredLabel: nil,
-			LabelCollation: nil,
+			NewUnit:        m.newUnit,
+			DeleteUnit:     m.deleteUnit,
+			PurgeUnit:      m.purgeUnit,
+			Collation:      nil,
 		}
 	})
 }
@@ -71,6 +75,10 @@ type mem struct {
 	records    idempotency.Store
 	sessions   map[namespace.Name]map[string]*profile.Session
 	keys       map[secret.Scope]secret.WrappedKey
+	// units holds each stack and workspace by its ID, the deleted ones too.
+	units map[string]identity.Object
+	// lastUnit is the number of the newest unit.
+	lastUnit int
 }
 
 func newMem() *mem {
@@ -83,6 +91,8 @@ func newMem() *mem {
 		records:    idempotencytest.NewMemory(),
 		sessions:   map[namespace.Name]map[string]*profile.Session{},
 		keys:       map[secret.Scope]secret.WrappedKey{},
+		units:      map[string]identity.Object{},
+		lastUnit:   0,
 	}
 }
 
@@ -174,11 +184,11 @@ func (m *mem) Create(
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
-	if err := m.checkReads(p.Namespace, p.ID, r.Reads); err != nil {
+	if err := m.checkSources(p.Namespace, &r); err != nil {
 		return profile.Profile{}, err
 	}
 
-	r.Reads = slices.Clone(r.Reads)
+	r.Reads, r.Units = slices.Clone(r.Reads), slices.Clone(r.Units)
 
 	count := 0
 
@@ -341,11 +351,11 @@ func (m *mem) Save(
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
-	if readsErr := m.checkReads(ns, id, r.Reads); readsErr != nil {
-		return profile.Profile{}, readsErr
+	if sourcesErr := m.checkSources(ns, &r); sourcesErr != nil {
+		return profile.Profile{}, sourcesErr
 	}
 
-	r.Reads = slices.Clone(r.Reads)
+	r.Reads, r.Units = slices.Clone(r.Reads), slices.Clone(r.Units)
 
 	updated := p.Profile
 	updated.Latest, updated.UpdatedAt = r.Number, r.CreatedAt
@@ -624,6 +634,72 @@ func (m *mem) Referrers(_ context.Context, ns namespace.Name, id profile.ID) ([]
 	slices.SortFunc(out, func(a, b profile.Referrer) int { return strings.Compare(string(a.Name), string(b.Name)) })
 
 	return out, nil
+}
+
+// checkSources refuses a revision whose reads or sources are not valid.
+func (m *mem) checkSources(ns namespace.Name, r *profile.Revision) error {
+	if err := m.checkReads(ns, r.Profile, r.Reads); err != nil {
+		return err
+	}
+
+	return m.checkUnits(ns, r.Units)
+}
+
+// checkUnits refuses sources that are not valid, or that have the ID of a
+// unit of another namespace or tool.
+func (m *mem) checkUnits(ns namespace.Name, units []profile.UnitRead) error {
+	if err := profile.CheckUnits(ns, units); err != nil {
+		return err
+	}
+
+	for i := range units {
+		unit, ok := m.units[units[i].Unit.UnitID()]
+		if ok && (unit.Namespace() != ns || unit.Tool() != units[i].Unit.Tool()) {
+			return profile.ErrInvalid
+		}
+	}
+
+	return nil
+}
+
+func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
+	t.Helper()
+
+	obj, err := identity.UnitObject(tool, namespace.Name(ns), name)
+	if err != nil {
+		t.Fatalf("unit reference: %v", err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.lastUnit++
+	obj = obj.WithUnitID(fmt.Sprintf("unt-%d", m.lastUnit))
+	m.units[obj.UnitID()] = obj
+
+	return obj
+}
+
+// deleteUnit keeps the unit in m.units, as a store keeps the row of a deleted
+// stack for a restore.
+func (m *mem) deleteUnit(t *testing.T, unit identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.units[unit.UnitID()]; !ok {
+		t.Fatalf("delete of the unknown unit %s", unit)
+	}
+}
+
+func (m *mem) purgeUnit(t *testing.T, unit identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.units, unit.UnitID())
 }
 
 // checkReads refuses reads that are not valid, or that name no live profile
