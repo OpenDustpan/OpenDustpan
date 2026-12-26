@@ -40,9 +40,11 @@ func endedProxy(t *testing.T, h RecorderHarness, f fixture) *job.Assignment {
 	return a
 }
 
-// endPhase ends the phase of a well.
+// endPhase ends the steps and the phase of a well.
 func endPhase(t *testing.T, h RecorderHarness, a *job.Assignment) {
 	t.Helper()
+
+	endSteps(t, h.Harness, a)
 
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)
@@ -250,10 +252,8 @@ func testLateStep(t *testing.T, h RecorderHarness) {
 	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 	mustOpenProxy(t, h, a, sessionOne)
 
-	if err := h.Recorder.BeginStep(t.Context(), a.Claim, stepPrepare); err != nil {
-		t.Fatalf("BeginStep = %v", err)
-	}
-
+	mustBegin(t, h, a, stepPrepare)
+	mustEnd(t, h, a, stepPrepare, 0)
 	endPhase(t, h, a)
 
 	if err := appendChunk(t, h, a, 0, "late"); !errors.Is(err, job.ErrClaimLost) {
