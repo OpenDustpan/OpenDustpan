@@ -133,15 +133,18 @@ func CatchUpKey(id ID, at time.Time) string {
 // key, and false for a key of another operation. The key is the one of FollowUpKey or of
 // CatchUpKey.
 func WatchedJob(key string) (ID, bool) {
-	id, minute, ok := strings.Cut(key, "/"+string(KindReviewWatch))
+	id, rest, ok := strings.Cut(key, "/"+string(KindReviewWatch))
 	if !ok || id == "" {
 		return "", false
 	}
 
-	if minute != "" {
-		if _, err := strconv.ParseUint(strings.TrimPrefix(minute, "/"), 10, 64); err != nil || minute[0] != '/' {
-			return "", false
-		}
+	if rest == "" {
+		return ID(id), true
+	}
+
+	minute, ok := strings.CutPrefix(rest, "/")
+	if _, err := strconv.ParseUint(minute, 10, 64); err != nil || !ok {
+		return "", false
 	}
 
 	return ID(id), true
