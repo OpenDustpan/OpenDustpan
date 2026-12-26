@@ -83,37 +83,89 @@ func TestSignInFromBodyRefusesAnotherSite(t *testing.T) {
 	}
 }
 
-// TestSignInFromBodyReadsTheFirstMediaType pins the result for a request with
-// two Content-Type headers: the check reads the first one. A browser cannot
-// send two, because fetch joins them into one value that does not parse, so
-// only a client that is not a browser can send this request.
-func TestSignInFromBodyReadsTheFirstMediaType(t *testing.T) {
+// repeatedHeaderCases returns the requests with one header two times. The first
+// value of each request passes the check alone.
+func repeatedHeaderCases() []struct {
+	name, header string
+	values       []string
+	want         error
+} {
+	const (
+		evil  = "https://evil.example"
+		cross = "cross-site"
+	)
+
+	site := sessionauth.ErrSignInOtherSite
+
+	return []struct {
+		name, header string
+		values       []string
+		want         error
+	}{
+		{"the console and a foreign origin", "Origin", []string{consoleOrigin, evil}, site},
+		{"no text and a foreign origin", "Origin", []string{"", evil}, site},
+		{"the console two times", "Origin", []string{consoleOrigin, consoleOrigin}, site},
+		{"same-origin and cross-site", "Sec-Fetch-Site", []string{"same-origin", cross}, site},
+		{"no text and cross-site", "Sec-Fetch-Site", []string{"", cross}, site},
+		{
+			"JSON and text/plain", "Content-Type",
+			[]string{"application/json", "text/plain"},
+			sessionauth.ErrSignInMediaType,
+		},
+	}
+}
+
+// TestSignInRefusesARepeatedHeader proves that the check against login CSRF
+// reads no header that the request has more than one time: the first value
+// would hide the others. A browser sends each of these headers one time.
+func TestSignInRefusesARepeatedHeader(t *testing.T) {
 	t.Parallel()
 
 	var none session.Match
 
 	c := newChecker(t, &fakeSessions{err: nil, match: none, calls: 0})
-	media := sessionauth.ErrSignInMediaType
 
-	for _, tc := range []struct {
-		name  string
-		types []string
-		want  error
-	}{
-		{name: "JSON first", types: []string{"application/json", "text/plain"}, want: nil},
-		{name: "text/plain first", types: []string{"text/plain", "application/json"}, want: media},
-		{name: "joined by fetch", types: []string{"application/json, text/plain"}, want: media},
-	} {
+	for _, tc := range repeatedHeaderCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := request(t, http.MethodPost, "", nil)
-			for _, v := range tc.types {
-				r.Header.Add("Content-Type", v)
-			}
+			r := request(t, http.MethodPost, "", map[string]string{"Content-Type": "application/json"})
+			r.Header[tc.header] = tc.values
 
 			if got := c.SignInFromBody(r); !errors.Is(got, tc.want) {
-				t.Fatalf("SignInFromBody with %q = %v, want %v", tc.types, got, tc.want)
+				t.Errorf("SignInFromBody with %s %q = %v, want %v", tc.header, tc.values, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSessionRefusesARepeatedHeader proves the same for a request with a
+// session cookie. The request reaches no store.
+func TestSessionRefusesARepeatedHeader(t *testing.T) {
+	t.Parallel()
+
+	secret := newSecret(t)
+	raw, csrf := secret.Reveal(), session.CSRFValue(secret)
+
+	for _, tc := range repeatedHeaderCases() {
+		if tc.header == "Content-Type" {
+			continue // The check of a session does not read the media type.
+		}
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var none session.Match
+
+			f := &fakeSessions{err: nil, match: none, calls: 0}
+			r := request(t, http.MethodPost, raw, map[string]string{sessionauth.CSRFHeader: csrf})
+			r.Header["Sec-Fetch-Site"] = []string{"same-origin"}
+			r.Header[tc.header] = tc.values
+
+			_, _, err := newChecker(t, f).Authenticate(r)
+			if !errors.Is(err, sessionauth.ErrOtherSite) || f.calls != 0 {
+				t.Errorf("Authenticate with %s %q = %v with %d store calls, want ErrOtherSite and none",
+					tc.header, tc.values, err, f.calls)
 			}
 		})
 	}

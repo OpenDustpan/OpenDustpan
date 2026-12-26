@@ -147,7 +147,8 @@ func approvalScenarios() map[string]headertest.Scenario {
 			return headertest.Probe{
 				ETag: tags[etagOf],
 				Send: func(headers map[string]string) headertest.Answer {
-					rec := serveGate(t, h, gateCall{method, target, body, headers["If-Match"]})
+					rec := serveGate(t, keyedGate{h: h, key: headers["Idempotency-Key"]},
+						gateCall{method, target, body, headers["If-Match"]})
 
 					return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 				},
@@ -251,11 +252,13 @@ func gateScenarioResources() []gateScenarioResource {
 		{"AccessLimits", "AccessLimit", "access-limits", limitDoc, false},
 		{"ApprovalRules", "ApprovalRule", "approval-rules", ruleDoc, false},
 		{"", "ApprovalDefault", "approval-default", platformDefault, true},
+		{"PathSets", "PathSet", "path-sets", networkSetDoc, false},
+		{"OwnershipRules", "OwnershipRule", "ownership-rules", ownersDoc, false},
 	}
 }
 
 // gateObjectScenarios returns the scenarios of the gate, access limit,
-// approval rule and approval default operations of the four scope levels. The
+// approval rule, approval default and path set operations of the four scope levels. The
 // operations of the approval rules and the approval default of the namespace
 // have their own scenarios in approvalScenarios.
 func gateObjectScenarios() map[string]headertest.Scenario {
@@ -279,12 +282,23 @@ func gateObjectScenarios() map[string]headertest.Scenario {
 			}
 
 			out["get"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodGet, item, "")
-			out["set"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodPut, item, res.doc)
+			out["set"+sc.infix+res.singular] = res.putScenario(item, list+"/new")
 			out["delete"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodDelete, item, "")
 		}
 	}
 
 	return out
+}
+
+// putScenario returns the scenario of the PUT of res. A path set and an ownership
+// rule need If-Match for a replace, so created makes a new one.
+func (res gateScenarioResource) putScenario(seed, created string) headertest.Scenario {
+	switch res.segment {
+	case "path-sets", "ownership-rules":
+		return createOrReplaceScenario(seed, created, res.doc)
+	default:
+		return gateObjectScenario(seed, res.doc, http.MethodPut, seed, res.doc)
+	}
 }
 
 // installPackScenario sends an install of a starter pack in a namespace with
@@ -297,7 +311,11 @@ func installPackScenario(t *testing.T) headertest.Probe {
 	return headertest.Probe{
 		ETag: "",
 		Send: func(headers map[string]string) headertest.Answer {
-			rec := serveGate(t, h, gateCall{http.MethodPost, gateBase + packInstall, "", headers["If-Match"]})
+			rec := serveGate(
+				t,
+				keyedGate{h: h, key: headers["Idempotency-Key"]},
+				gateCall{http.MethodPost, gateBase + packInstall, "", headers["If-Match"]},
+			)
 
 			return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 		},
@@ -319,12 +337,38 @@ func gateObjectScenario(seed, doc, method, target, body string) headertest.Scena
 		return headertest.Probe{
 			ETag: put.Header().Get("ETag"),
 			Send: func(headers map[string]string) headertest.Answer {
-				rec := serveGate(t, h, gateCall{method, target, body, headers["If-Match"]})
+				rec := serveGate(t, keyedGate{h: h, key: headers["Idempotency-Key"]},
+					gateCall{method, target, body, headers["If-Match"]})
 
 				return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 			},
 			Replayed: nil,
 		}
+	}
+}
+
+// createOrReplaceScenario returns the scenario of a PUT that makes an object
+// without If-Match and replaces one with it: a request without the header goes
+// to created, which does not exist, and any other request goes to seed.
+func createOrReplaceScenario(seed, created, doc string) headertest.Scenario {
+	replace := gateObjectScenario(seed, doc, http.MethodPut, seed, doc)
+	create := gateObjectScenario(seed, doc, http.MethodPut, created, doc)
+
+	return func(t *testing.T) headertest.Probe {
+		t.Helper()
+
+		probe, fresh := replace(t), create(t)
+		sendReplace := probe.Send
+
+		probe.Send = func(headers map[string]string) headertest.Answer {
+			if headers["If-Match"] == "" {
+				return fresh.Send(headers)
+			}
+
+			return sendReplace(headers)
+		}
+
+		return probe
 	}
 }
 
