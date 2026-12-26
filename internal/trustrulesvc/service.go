@@ -330,7 +330,7 @@ type Input struct {
 func (s *Service) Create(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, in Input,
 ) (trustrule.Rule, error) {
-	if err := s.requireWriter(ctx, caller, ns); err != nil {
+	if err := s.requireWriter(ctx, caller, e.JobID, ns); err != nil {
 		return trustrule.Rule{}, err
 	}
 
@@ -467,7 +467,7 @@ func (s *Service) List(ctx context.Context, ns namespace.Name) ([]trustrule.Rule
 func (s *Service) Delete(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, id trustrule.ID,
 ) error {
-	if err := s.requireWriter(ctx, caller, ns); err != nil {
+	if err := s.requireWriter(ctx, caller, e.JobID, ns); err != nil {
 		return err
 	}
 
