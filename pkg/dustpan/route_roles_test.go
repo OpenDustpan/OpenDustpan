@@ -36,6 +36,11 @@ func actionsOfNoRole() map[identity.Action]noRoleAction {
 			reason: "only the bootstrap token offers the first administrator, " +
 				"before a person has a role",
 		},
+		identity.ActionNamespaceBreakGateError: {
+			path: "/api/dustpan/v1/namespaces/{namespace}/decision-records/",
+			reason: "a pass for a gate in error is an exception, so a namespace gives the action " +
+				"with a custom role and no built-in role holds it",
+		},
 	}
 }
 
