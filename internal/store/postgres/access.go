@@ -374,7 +374,7 @@ func (s *Store) RevokeGrant(
 		fence,
 		e,
 		rev,
-		guardSiteAdministrator(ctx, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
+		guardSiteAdministrator(ctx, s.signInFacts, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
 			if err := runCheck(ctx, q, check); err != nil {
 				return err
 			}

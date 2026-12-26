@@ -28,7 +28,7 @@ func (s *Store) DeleteBreakGlassWithNotice(ctx context.Context, id string, e aud
 	}
 
 	return s.inAuditedTxOf(ctx, &e, func(q *db.Queries) error {
-		return deleteBreakGlassTx(ctx, q, breakGlassDelete{id: id, ns: "", e: &e, n: n})
+		return s.deleteBreakGlassTx(ctx, q, breakGlassDelete{id: id, ns: "", e: &e, n: n})
 	})
 }
 
@@ -55,7 +55,7 @@ func (s *Store) DeleteNamespaceBreakGlassWithNotice(
 	}
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		return deleteBreakGlassTx(ctx, q, breakGlassDelete{id: id, ns: fence.Namespace, e: &e, n: n})
+		return s.deleteBreakGlassTx(ctx, q, breakGlassDelete{id: id, ns: fence.Namespace, e: &e, n: n})
 	})
 }
 
@@ -74,7 +74,7 @@ type breakGlassDelete struct {
 	ns namespace.Name
 }
 
-func deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) error {
+func (s *Store) deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) error {
 	id, ns, e, n := d.id, d.ns, d.e, d.n
 
 	if err := checkDisableActor(ctx, q, *e, n); err != nil {
@@ -94,7 +94,7 @@ func deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) 
 		return scopeErr
 	}
 
-	end := endRecordTx(ctx, *e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
+	end := s.endRecordTx(ctx, *e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
 		record: func(q *db.Queries, at int64) (int64, error) {
 			if ns == "" {
 				return endInstallationPrincipal(ctx, q, id, at)

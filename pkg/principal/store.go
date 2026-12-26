@@ -28,6 +28,9 @@ import (
 // a principal of the installation of the kind KindPerson that is not deleted
 // or disabled and that holds a current grant of the role site-administrator
 // on the installation, directly or through an active membership of a group.
+// They return it also when a lasting site administrator exists before the
+// change and none exists after it. A lasting one is no temporary
+// administrator, holds the role with no end and no condition, and can sign in.
 // An installation with no site administrator before the change refuses
 // nothing. DeleteGroup and RemoveMember also return ErrNoWorkingBreakGlass,
 // and change nothing, when the change lowers the count of working break-glass

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -179,7 +180,7 @@ func (r claimRunner) InTx(ctx context.Context, e audit.Entry, fn func(groupclaim
 	}
 
 	return runServerAuditTx(ctx, r.s.inTx, func(tx serverAuditTx) error {
-		return fn(claimTx{claimReads: claimReads(tx), srv: tx})
+		return fn(claimTx{claimReads: claimReads(tx), facts: r.s.signInFacts, srv: tx})
 	})
 }
 
@@ -223,6 +224,9 @@ func (r claimReads) IsTempAdmin(ctx context.Context, id string) (bool, error) {
 // transaction that appends an entry of the scope @server.
 type claimTx struct {
 	claimReads
+
+	// facts are the sign-in facts of the store (see SetSignInFacts).
+	facts signinpath.Facts
 
 	srv serverAuditTx
 }
@@ -298,7 +302,7 @@ func (t claimTx) SuspendMember(ctx context.Context, groupID, principalID string,
 
 	var suspended bool
 
-	err := guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	err := guardSiteAdministrator(ctx, t.facts, func(q *db.Queries) error {
 		n, suspendErr := q.SuspendGroupMember(ctx, db.SuspendGroupMemberParams{
 			SuspendedAtMs: suspendedAt, GroupID: groupID, PrincipalID: principalID,
 		})
@@ -340,7 +344,7 @@ func (t claimTx) EndMember(ctx context.Context, groupID, principalID string, at 
 
 	var ended bool
 
-	err := guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	err := guardSiteAdministrator(ctx, t.facts, func(q *db.Queries) error {
 		n, removeErr := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
 			RemovedAtMs: removedAt, GroupID: groupID, PrincipalID: principalID,
 		})

@@ -2879,17 +2879,61 @@ SELECT COUNT(*) FROM grants
 WHERE role = $1 AND object_kind IN ('namespace', 'collection', 'unit') AND revoked_at_ms IS NULL;
 
 -- name: CountSiteAdministrators :one
--- The principals that can act now with the role $1: a current grant of the
--- role on the installation to the principal, or to a group with an active
--- membership of the principal. A principal that was ended, was disabled or
--- belongs to a namespace does not count. Only a person counts: a service
--- principal can hold the role, but every route that makes a site administrator
--- needs a fresh console session, which only a person has.
-SELECT COUNT(*) FROM principals p
+-- holders counts the principals that can act now with the role @role: a
+-- current grant of the role on the installation to the principal, or to a
+-- group with an active membership of the principal. A principal that was
+-- ended, was disabled or belongs to a namespace does not count. Only a person
+-- counts: a service principal can hold the role, but every route that makes a
+-- site administrator needs a fresh console session, which only a person has.
+--
+-- lasting counts the holders that can sign in and whose role has no end:
+--   - no temporary administrator, and a grant with no end and no condition;
+--   - a break-glass account needs a passkey that is not suspended;
+--   - another local user needs such a passkey, or a password while the
+--     password sign-in is on and no identity provider exists: beside a
+--     provider, the server refuses each password sign-in. The demo user never
+--     counts;
+--   - each other person needs an identity provider with the ID in front of the
+--     colon of the subject: an enabled stored one, or one of the configuration.
+-- @configured_providers holds the IDs of the providers of the configuration,
+-- each between two line feeds. @static_password is the static value of the
+-- password sign-in, or empty: it wins over the stored value.
+SELECT
+  COUNT(*) AS holders,
+  COUNT(*) FILTER (WHERE
+    NOT EXISTS (SELECT 1 FROM temp_admins ta WHERE ta.principal_id = p.id)
+    AND EXISTS (
+      SELECT 1 FROM grants g
+      WHERE g.role = @role::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NULL AND g.condition IS NULL
+        AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
+          OR (g.subject_kind = 'group' AND EXISTS (
+            SELECT 1 FROM group_members m
+            JOIN principal_groups pg ON pg.id = m.group_id
+            WHERE m.group_id = g.subject_id AND m.principal_id = p.id
+              AND m.removed_at_ms IS NULL AND m.state = 'active' AND pg.deleted_at_ms IS NULL)))
+    )
+    AND (
+      (EXISTS (SELECT 1 FROM passkeys pk WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0)
+        AND (p.break_glass OR EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND NOT lu.demo)))
+      OR (NOT (p.break_glass) AND EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id AND lu.password_hash <> '' AND NOT lu.demo)
+        AND @configured_providers::text = ''
+        AND NOT EXISTS (SELECT 1 FROM sign_in_providers sp WHERE sp.enabled)
+        AND CASE WHEN @static_password::text <> '' THEN @static_password::text <> 'false'
+          ELSE NOT EXISTS (SELECT 1 FROM settings st WHERE st.scope_id = @server_scope::text AND st.key = @password_setting::text AND st.value = 'false') END)
+      OR (NOT (p.break_glass) AND NOT EXISTS (SELECT 1 FROM local_users lu WHERE lu.principal_id = p.id)
+        AND strpos(p.subject, ':') > 1
+        AND (strpos(@configured_providers::text, chr(10) || split_part(p.subject, ':', 1) || chr(10)) > 0
+          OR EXISTS (
+            SELECT 1 FROM sign_in_providers sp
+            WHERE sp.enabled AND substr(p.subject, 1, length(sp.provider_id) + 1) = sp.provider_id || ':'
+          )))
+    )
+  ) AS lasting
+FROM principals p
 WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.role = $1 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
+    WHERE g.role = @role::text AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
       AND ((g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
           SELECT 1 FROM group_members m
@@ -3809,8 +3853,9 @@ WHERE p.subject = $1 AND p.deleted_at_ms IS NULL;
 -- name: ListLastSiteAdministratorExpiries :many
 -- The records of temporary administrators that end after now and at or before
 -- until, whose person is a site administrator now, and after whose expiry no
--- other person is one. CountSiteAdministrators has the same rule for who is a
--- site administrator. A person does not count after the expiry of the record
+-- other person is one. The holders of CountSiteAdministrators have the same
+-- rule for who is a site administrator. It does not ask whether the person can
+-- sign in. A person does not count after the expiry of the record
 -- when the own temporary record of the person ended or ends by then, or when
 -- the grant of the person ends by then.
 WITH admins AS (

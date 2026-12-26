@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -9,8 +10,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/signinpath"
+	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
@@ -194,5 +198,76 @@ func TestSignInPathOf(t *testing.T) {
 
 	if got := signInPathOf(cfg); got != signinpath.New(false, &off) || !got.StaticOff() {
 		t.Fatalf("rule with a static false = %+v", got)
+	}
+}
+
+// factsStore is a store that keeps the sign-in facts of the configuration.
+type factsStore struct {
+	namespace.Store
+
+	facts signinpath.Facts
+}
+
+// SetSignInFacts implements signInFactsSetter.
+func (s *factsStore) SetSignInFacts(facts signinpath.Facts) { s.facts = facts }
+
+// TestSetSignInFacts proves that the store gets the OIDC and the LDAP providers
+// of the configuration and the static value.
+func TestSetSignInFacts(t *testing.T) {
+	t.Parallel()
+
+	off := "false"
+	store := &factsStore{Store: nil, facts: signinpath.NewFacts(nil, nil)}
+	cfg := defaultSettings()
+	cfg.namespaceStore = store
+	cfg.oidcProviders = []OIDCProvider{{
+		HTTPClient: nil, ID: "corp", DisplayName: "Corp", Issuer: "https://idp.example", ClientID: "dustpan",
+		ClientSecret: "", Scopes: nil, AutoCreate: false,
+	}}
+	cfg.ldapProviders = make([]LDAPProvider, 1)
+	cfg.ldapProviders[0].ID = "ldap"
+
+	setSignInFacts(cfg)
+
+	if want := signinpath.NewFacts([]string{"corp", "ldap"}, nil); store.facts != want {
+		t.Fatalf("facts = %+v, want %+v", store.facts, want)
+	}
+
+	cfg.settingsConfig.static = settingtest.StaticMap{localuser.SettingEnabled: settingtest.File(off)}
+
+	setSignInFacts(cfg)
+
+	if want := signinpath.NewFacts([]string{"corp", "ldap"}, &off); store.facts != want {
+		t.Fatalf("facts with a static value = %+v, want %+v", store.facts, want)
+	}
+}
+
+// TestSetSignInFactsWarnsAboutAnotherStore writes a warning for a store that
+// takes no facts.
+func TestSetSignInFactsWarnsAboutAnotherStore(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	cfg := defaultSettings()
+	cfg.namespaceStore = struct{ namespace.Store }{Store: nil}
+	cfg.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	setSignInFacts(cfg)
+
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "SetSignInFacts") {
+		t.Fatalf("log = %q, want one warning that names the method", got)
+	}
+}
+
+// TestBuiltinStoresTakeTheSignInFacts fails when a built-in store no longer
+// takes the facts: the server would then set nothing.
+func TestBuiltinStoresTakeTheSignInFacts(t *testing.T) {
+	t.Parallel()
+
+	for _, store := range []any{(*sqlite.Store)(nil), (*postgres.Store)(nil)} {
+		if _, ok := store.(signInFactsSetter); !ok {
+			t.Errorf("%T does not take the sign-in facts", store)
+		}
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
 	"opendustpan.org/opendustpan/internal/store/migrate"
@@ -67,6 +68,9 @@ type Store struct {
 	queries *db.Queries
 	// gate serves the ports of gate.Store over this store.
 	gate *gatestore.Store
+	// signInFacts are the values of the configuration that decide who can sign
+	// in (see SetSignInFacts).
+	signInFacts signinpath.Facts
 	// stagingMu guards stagingSchema: one staged restore at a time.
 	stagingMu     sync.Mutex
 	stagingSchema string
@@ -307,6 +311,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		stateLockWait:       0,
 		binaryVersion:       "",
 		gate:                nil,
+		signInFacts:         signinpath.NewFacts(nil, nil),
 		kind:                "",
 		noMigrate:           false,
 		logger:              slog.New(slog.DiscardHandler),

@@ -69,13 +69,14 @@ var (
 	// ErrInUse reports a delete of a custom role that a grant holds.
 	ErrInUse = errors.New("role in use")
 	// ErrLastSiteAdministrator reports a change that would leave the
-	// installation with no site administrator: the delete or the disable of
-	// the last one, or the end of the last grant, membership or group that
-	// gives the role.
+	// installation with no site administrator, or with none that can sign in
+	// and whose role has no end: the delete or the disable of the last one, or
+	// the end of the last grant, membership or group that gives the role.
 	//
 	// Code rule: docs/reference/code-rules.md lists it.
 	ErrLastSiteAdministrator = errors.New(
-		"cannot remove the last site administrator: give the site-administrator role to a second person first",
+		"cannot remove the last site administrator that can sign in: first give the site-administrator role, " +
+			"with no end, to a second person that can sign in",
 	)
 	// ErrEscalation reports a grant that gives more than the granter holds
 	// on its object.
