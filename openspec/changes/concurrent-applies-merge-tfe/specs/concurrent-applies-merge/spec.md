@@ -104,6 +104,10 @@ When the job of a state version holds a live accepted apply claim on the workspa
 - **WHEN** the job of a strict claim writes its state directly, and then sends an upload with an equal or lower client serial
 - **THEN** the server refuses the upload with 422 `state-version.stale-serial`, and the direct write stays the current version
 
+#### Scenario: Direct write after an upload under a strict claim
+- **WHEN** the job of a strict claim sends an upload, reads the current state again, and writes the next serial directly
+- **THEN** the server compares the serial of the direct write with the current serial only, and stores the state
+
 ### Requirement: Declared serial of an upload under a claim
 
 When the server merges an upload under an apply claim, the serial in the uploaded document SHALL be equal to the serial that the client declared at the create. A different serial, or a document with no valid serial, SHALL fail with 422 `state-version.invalid`. A force upload SHALL have no exception. An upload with no live claim SHALL keep its rule.

@@ -192,9 +192,13 @@ type StateStore interface {
 	//     restore sv.RestoredFrom for sv.Holder, else ErrAlreadyRestored: two
 	//     concurrent restores of one version write one version, also across
 	//     services;
-	//   - no strict claim is live on the workspace at sv.FinalizedAt, else a
-	//     *WholeUnitHeldError that names the claim, which matches
-	//     ErrWholeUnitLocked. Only FinalizeStateVersionForClaim commits then.
+	//   - no strict claim of another job than the origin job of sv is live on
+	//     the workspace at sv.FinalizedAt, else a *WholeUnitHeldError that names
+	//     the claim, which matches ErrWholeUnitLocked.
+	// When the origin job of sv holds the live strict claim, the commit also
+	// raises the LastClientSerial of the claim to sv.Serial, or sets it when
+	// sv.Force. It does not compare sv.Serial with the LastClientSerial: the job
+	// can read the current state again and write the serial after it.
 	// Those errors, ErrNotFound, ErrStateVersionNotFound,
 	// namespace.ErrNotFound and namespace.ErrFenced mean nothing was
 	// written. Any other error leaves the outcome unknown: the version may

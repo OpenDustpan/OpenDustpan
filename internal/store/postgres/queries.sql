@@ -5072,7 +5072,8 @@ SELECT id FROM workspaces WHERE id = $1 AND namespace = $2 AND deleted_at_ms IS 
 FOR UPDATE;
 
 -- name: RecordWorkspaceClaimSerial :execrows
--- Records the client serial of the upload that commits under an accepted claim.
+-- Records the client serial of the upload that commits under an accepted claim,
+-- or of a direct write of the job of a strict claim.
 -- Defense in depth: the read of the live claim refuses a claim that is not
 -- accepted. The state clause does not rely on that read. It stays so that no
 -- caller can change a claim that ended.
