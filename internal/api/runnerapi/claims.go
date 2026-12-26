@@ -177,6 +177,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -184,7 +185,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 	wsID, unit, fence := target.id, target.unit, target.fence
 
-	if authErr := h.authorizeClaim(ctx, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
+	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
@@ -193,6 +194,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
 	if jobErr := caller.bindJob(req.JobID); jobErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, jobErr)
 
 		return
@@ -270,12 +272,13 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	// principal check of the store also refuses a job token. This check stays
 	// so that a job token never reaches the registry on this route.
 	if caller.viaJobToken {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, fmt.Errorf("%w: a job token renews no claim", workspace.ErrClaimNotFound))
 
 		return
 	}
 
-	if authErr := h.authorizeClaim(ctx, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
+	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitClaimRegister, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
@@ -379,6 +382,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
+		h.recordClaimDenial(r, &caller, identity.ActionUnitRead, &target)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -386,7 +390,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 
 	wsID := target.id
 
-	if authErr := h.authorizeClaim(ctx, &caller, identity.ActionUnitRead, &target); authErr != nil {
+	if authErr := h.authorizeClaim(r, &caller, identity.ActionUnitRead, &target); authErr != nil {
 		h.writeError(ctx, w, authErr)
 
 		return
@@ -653,18 +657,36 @@ func (c claimCaller) bindJob(jobID string) error {
 // workspace existed. Only a caller with the action learns that the workspace is
 // gone (410). A failure of the authorizer is not a denial and is not hidden.
 func (h *Handler) authorizeClaim(
-	ctx context.Context, caller *claimCaller, action identity.Action, target *claimTarget,
+	r *http.Request, caller *claimCaller, action identity.Action, target *claimTarget,
 ) error {
-	err := h.authorizer.Authorize(ctx, caller.principal, action, target.unit)
+	err := h.authorizer.Authorize(r.Context(), caller.principal, action, target.unit)
 
 	switch {
 	case errors.Is(err, identity.ErrDenied):
+		h.recordClaimDenial(r, caller, action, target)
+
 		return fmt.Errorf("%w: the caller lacks %s on the workspace", workspace.ErrClaimNotFound, action)
 	case err != nil:
 		return fmt.Errorf("authorize %s: %w", action, err)
 	default:
 		return target.deleted
 	}
+}
+
+// recordClaimDenial writes the denied entry of a caller that may not do action on the
+// workspace. The limiter of the recorder holds repeated entries. The entry never
+// changes the answer: the recorder logs and counts a failure.
+func (h *Handler) recordClaimDenial(
+	r *http.Request, caller *claimCaller, action identity.Action, target *claimTarget,
+) {
+	if h.refusals == nil {
+		return
+	}
+
+	h.refusals.Record(r.Context(), r, caller.principal, refusal.Denial{
+		Action: action, Object: target.unit, ReasonWithin: nil, Window: 0,
+		Reason: "the caller may not do this action on the claims of the workspace",
+	})
 }
 
 // nameOf returns the principal of claim as the caller may see it. A caller with
