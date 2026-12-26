@@ -40,17 +40,17 @@ func TestChangeHoldStopsTheJobs(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string, string)) {
+	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string)) {
 		t.Helper()
 
 		r := newRecorderHarness(t, base)
 
-		return r.h, func(t *testing.T, unitID, jobID string) {
+		return r.h, func(t *testing.T, statement string) {
 			t.Helper()
 
-			if _, err := postgres.Pool(r.store).
-				Exec(t.Context(), storetest.OpenHoldOfJobStatement(unitID, jobID)); err != nil {
-				t.Fatalf("add a change hold: %v", err)
+			_, err := postgres.Pool(r.store).Exec(t.Context(), statement)
+			if err != nil {
+				t.Fatalf("exec %q: %v", statement, err)
 			}
 		}
 	})

@@ -15255,24 +15255,29 @@ func (q *Queries) HighestUpdateVersion(ctx context.Context, stackID string) (int
 	return column_1, err
 }
 
-const holdRefusesStateOfPlan = `-- name: HoldRefusesStateOfPlan :one
+const holdRefusesStateOfJob = `-- name: HoldRefusesStateOfJob :one
 SELECT EXISTS (
     SELECT 1 FROM change_holds AS h
-    JOIN jobs AS j ON j.id = $1 AND j.unit_id = h.unit_id AND j.id <> h.job_id
-    WHERE h.unit_id = $2 AND h.ended_at_ms IS NULL AND NOT j.current_changes
+    WHERE h.unit_id = $1 AND h.ended_at_ms IS NULL AND h.job_id <> $2
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs AS j
+          WHERE j.id = $2 AND j.unit_id = h.unit_id AND j.current_changes
+            AND j.state IN ('running', 'canceling')
+      )
 )
 `
 
-type HoldRefusesStateOfPlanParams struct {
-	JobID  string
+type HoldRefusesStateOfJobParams struct {
 	UnitID string
+	JobID  string
 }
 
 // Reports whether a hold of another job stands on a unit while the job of the
-// request is in a phase that changes nothing. Such a job can hold the state lock
-// for its plan, and it writes no state under that lock.
-func (q *Queries) HoldRefusesStateOfPlan(ctx context.Context, arg HoldRefusesStateOfPlanParams) (bool, error) {
-	row := q.db.QueryRow(ctx, holdRefusesStateOfPlan, arg.JobID, arg.UnitID)
+// state lock does not run a phase that changes resources. Such a job can have the
+// lock for its plan, and it writes no state under that lock. A job with no row
+// counts as one that does not run.
+func (q *Queries) HoldRefusesStateOfJob(ctx context.Context, arg HoldRefusesStateOfJobParams) (bool, error) {
+	row := q.db.QueryRow(ctx, holdRefusesStateOfJob, arg.UnitID, arg.JobID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -18690,8 +18695,7 @@ type JobPlansUnitParams struct {
 	UnitID string
 }
 
-// Reports whether a job of a unit does not end yet and is in a phase that
-// changes nothing.
+// Reports whether a job of a unit runs a phase that changes nothing.
 func (q *Queries) JobPlansUnit(ctx context.Context, arg JobPlansUnitParams) (bool, error) {
 	row := q.db.QueryRow(ctx, jobPlansUnit, arg.JobID, arg.UnitID)
 	var exists bool

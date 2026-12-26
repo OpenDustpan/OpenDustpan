@@ -96,15 +96,15 @@ func holdStates() []holdState {
 // OpenHoldStatement returns the statement that stores an open hold of another job
 // on the unit unitID. The ID comes from a test and never from a request.
 func OpenHoldStatement(unitID string) string {
-	return OpenHoldOfJobStatement(unitID, lostJob)
+	return openHoldOfJob(unitID, lostJob)
 }
 
 // lostJob is the job of the holds of the suite.
 const lostJob = "job-lost"
 
-// OpenHoldOfJobStatement returns the statement that stores an open hold of the
+// openHoldOfJob returns the statement that stores an open hold of the
 // first phase of the job jobID on the unit unitID.
-func OpenHoldOfJobStatement(unitID, jobID string) string {
+func openHoldOfJob(unitID, jobID string) string {
 	return fmt.Sprintf(holdRow("1", "'lease-ended'", "NULL", "'', '', ''"), unitID, jobID)
 }
 

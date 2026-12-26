@@ -653,14 +653,19 @@ DELETE FROM change_holds WHERE unit_id = $1;
 -- the write paths ask this first and read the clock and the rows only for a hold.
 SELECT EXISTS (SELECT 1 FROM change_holds WHERE unit_id = $1 AND ended_at_ms IS NULL);
 
--- name: HoldRefusesStateOfPlan :one
+-- name: HoldRefusesStateOfJob :one
 -- Reports whether a hold of another job stands on a unit while the job of the
--- request is in a phase that changes nothing. Such a job can hold the state lock
--- for its plan, and it writes no state under that lock.
+-- state lock does not run a phase that changes resources. Such a job can have the
+-- lock for its plan, and it writes no state under that lock. A job with no row
+-- counts as one that does not run.
 SELECT EXISTS (
     SELECT 1 FROM change_holds AS h
-    JOIN jobs AS j ON j.id = sqlc.arg(job_id) AND j.unit_id = h.unit_id AND j.id <> h.job_id
-    WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL AND NOT j.current_changes
+    WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL AND h.job_id <> sqlc.arg(job_id)
+      AND NOT EXISTS (
+          SELECT 1 FROM jobs AS j
+          WHERE j.id = sqlc.arg(job_id) AND j.unit_id = h.unit_id AND j.current_changes
+            AND j.state IN ('running', 'canceling')
+      )
 );
 
 -- name: InsertChangeHold :execrows
@@ -680,8 +685,7 @@ WHERE change_holds.claim_token = excluded.claim_token AND change_holds.operation
   AND change_holds.opened_at_ms IS NULL AND change_holds.ended_at_ms IS NULL;
 
 -- name: JobPlansUnit :one
--- Reports whether a job of a unit does not end yet and is in a phase that
--- changes nothing.
+-- Reports whether a job of a unit runs a phase that changes nothing.
 SELECT EXISTS (
     SELECT 1 FROM jobs
     WHERE id = sqlc.arg(job_id) AND unit_id = sqlc.arg(unit_id) AND NOT current_changes AND state = 'running'

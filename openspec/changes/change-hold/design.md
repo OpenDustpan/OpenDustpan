@@ -78,7 +78,8 @@ read go on. A drift check has only a plan phase: it goes on, and it never ends a
 
 An OpenTofu plan takes the state lock. So a lock with a job token passes when the stored job runs, is of this
 workspace and is in a phase that changes nothing. The request does not say the phase. Such a lock writes no
-state: the declare and the finalize refuse it while a hold of another job stands. The server cannot tell the
+state. While a hold of another job stands, the declare and the finalize under the lock of a job go on only when
+that job runs a phase that changes resources. A force-unlock still takes the lock of a dead plan away. The server cannot tell the
 lock of a person's plan from the lock of an apply. It refuses that lock, and the person plans with
 `-lock=false`.
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -127,20 +128,31 @@ func testHoldOfJobs(t *testing.T, newWorld ChangeHoldFactory) {
 	testStateOfPlan(t, newWorld)
 }
 
-// testStateOfPlan proves that the lock of a plan writes no state while a hold of
-// another job stands, and that the late write of a job under its lock goes on.
+// testStateOfPlan proves that a job writes state under its lock only while it runs
+// a change or has the hold, and that a person can still take its lock away.
 func testStateOfPlan(t *testing.T, newWorld ChangeHoldFactory) {
 	t.Helper()
 
+	t.Run("force-unlock of a dead plan", func(t *testing.T) {
+		t.Parallel()
+
+		testForceUnlockOfPlan(t, newWorld(t))
+	})
+
 	for _, tc := range []struct {
-		want    error
-		name    string
-		holder  string
-		changes bool
+		want   error
+		name   string
+		holder string
+		job    storedJob
 	}{
-		{changehold.ErrHeld, "a plan under the hold of another job", lostJob, false},
-		{nil, "a change under the hold of another job", lostJob, true},
-		{nil, "the job of the hold", planJob, false},
+		{changehold.ErrHeld, "a plan", lostJob, storedJob{planJob, "running", false, false}},
+		{changehold.ErrHeld, "a change that did not start", lostJob, storedJob{planJob, "queued", true, false}},
+		{changehold.ErrHeld, "a change that ended", lostJob, storedJob{planJob, "failed", true, false}},
+		{changehold.ErrHeld, "a change of another unit", lostJob, storedJob{planJob, "running", true, true}},
+		{changehold.ErrHeld, "an unknown job", lostJob, storedJob{"job-other", "running", true, false}},
+		{nil, "a change that runs", lostJob, storedJob{planJob, "running", true, false}},
+		{nil, "a change that is canceled", lostJob, storedJob{planJob, "canceling", true, false}},
+		{nil, "the job of the hold", planJob, storedJob{planJob, "failed", true, false}},
 	} {
 		for _, finalize := range []bool{false, true} {
 			t.Run(fmt.Sprintf("state write of %s/finalize %t", tc.name, finalize), func(t *testing.T) {
@@ -149,10 +161,10 @@ func testStateOfPlan(t *testing.T, newWorld ChangeHoldFactory) {
 				w := newWorld(t)
 				ns, ws := holdWorkspace(t, w)
 				ws = lockTestWorkspace(t, w.Workspaces, ns, ws, "plan")
-				w.Exec(t, storedJob{planJob, "running", tc.changes, false}.statement(ws))
+				w.Exec(t, tc.job.statement(ws))
 
 				sv := newPendingVersion(t, ws, ws.Lock.ID, stateInput("l1", "v1", 1))
-				hold := OpenHoldOfJobStatement(ws.ID.String(), tc.holder)
+				hold := openHoldOfJob(ws.ID.String(), tc.holder)
 
 				var err error
 
@@ -170,5 +182,46 @@ func testStateOfPlan(t *testing.T, newWorld ChangeHoldFactory) {
 				}
 			})
 		}
+	}
+}
+
+// testForceUnlockOfPlan proves that a person can take away the lock of a plan
+// whose job ended, on a held workspace with a state, and that the hold stays.
+func testForceUnlockOfPlan(t *testing.T, w ChangeHoldWorld) {
+	t.Helper()
+
+	ns, ws := holdWorkspace(t, w)
+	svc := serviceOver(t, w.Workspaces)
+
+	if _, err := svc.LockWithID(t.Context(), ws.ID, "alice", "apply", "lock-first"); err != nil {
+		t.Fatalf("lock for the first state: %v", err)
+	}
+
+	pushThrough(t, svc, ws.ID, 1, `{"version":4,"serial":1,"lineage":"l1","resources":[]}`)
+
+	if _, err := svc.UnlockLock(t.Context(), ws.ID, "lock-first", "alice"); err != nil {
+		t.Fatalf("unlock after the first state: %v", err)
+	}
+
+	w.Exec(t, OpenHoldStatement(ws.ID.String()))
+	w.Exec(t, storedJob{planJob, "running", false, false}.statement(ws))
+
+	stored, err := w.Workspaces.GetWorkspaceByID(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+
+	lockTestWorkspace(t, w.Workspaces, ns, stored, "plan")
+	w.Exec(t, "UPDATE jobs SET state = 'failed'")
+
+	unlocked, _, err := svc.ForceUnlock(
+		t.Context(), ws.ID, "admin", namespace.Overrides{Forced: false, Unlocked: false}, nil, releaseEntry(ns.Name),
+	)
+	if err != nil || unlocked.Lock.Locked() {
+		t.Fatalf("force-unlock = lock %+v, %v; want no lock", unlocked.Lock, err)
+	}
+
+	if err := saveWithLock(t, w, ns, unlocked, "lock-new"); !errors.Is(err, changehold.ErrHeld) {
+		t.Fatalf("lock after the force-unlock = %v, want changehold.ErrHeld", err)
 	}
 }

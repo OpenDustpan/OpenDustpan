@@ -1137,7 +1137,7 @@ func checkFinalizeHolder(
 			return err
 		}
 
-		return refuseStateOfPlan(ctx, q, wrow)
+		return refuseStateOfJob(ctx, q, wrow)
 	}
 
 	if wrow.LockHolder != "" && wrow.LockHolder != row.Holder {
@@ -1384,8 +1384,12 @@ func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.State
 		}
 	}
 
-	if err := refuseStateOfPlan(ctx, q, wrow); err != nil {
-		return err
+	// The fence version of a force-unlock is no write of the job: a person makes
+	// it to take the lock away, also while a hold stands.
+	if sv.FenceBy == "" {
+		if err := refuseStateOfJob(ctx, q, wrow); err != nil {
+			return err
+		}
 	}
 
 	// A forced write needs the override only into a unit that has state (ADR 44,

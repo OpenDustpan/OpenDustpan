@@ -236,18 +236,19 @@ func planLockUnderHold(ctx context.Context, q *db.Queries, w workspace.Workspace
 	return plans, nil
 }
 
-// refuseStateOfPlan refuses a state write under the lock of a job that plans,
-// while a hold of another job stands on the workspace wrow.
+// refuseStateOfJob refuses a state write under the lock of a job, while a hold of
+// another job stands on the workspace wrow. Only a job that runs a phase that
+// changes resources goes on, so that it can save the result of its own apply.
 //
 // Defense in depth: the service refuses each state write of a phase that did not
 // pass the apply decision. This check does not rely on it, because a hold lets
 // the lock of a plan through.
-func refuseStateOfPlan(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
+func refuseStateOfJob(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
 	if wrow.LockJobID == "" {
 		return nil
 	}
 
-	refuses, err := q.HoldRefusesStateOfPlan(ctx, db.HoldRefusesStateOfPlanParams{
+	refuses, err := q.HoldRefusesStateOfJob(ctx, db.HoldRefusesStateOfJobParams{
 		JobID: wrow.LockJobID, UnitID: wrow.ID,
 	})
 	if err != nil {

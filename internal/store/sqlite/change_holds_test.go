@@ -27,17 +27,17 @@ func TestChangeHoldConformance(t *testing.T) {
 func TestChangeHoldStopsTheJobs(t *testing.T) {
 	t.Parallel()
 
-	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string, string)) {
+	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string)) {
 		t.Helper()
 
 		r := newRecorderHarness(t)
 
-		return r.h, func(t *testing.T, unitID, jobID string) {
+		return r.h, func(t *testing.T, statement string) {
 			t.Helper()
 
-			if _, err := sqlite.DB(r.store).
-				ExecContext(t.Context(), storetest.OpenHoldOfJobStatement(unitID, jobID)); err != nil {
-				t.Fatalf("add a change hold: %v", err)
+			_, err := sqlite.DB(r.store).ExecContext(t.Context(), statement)
+			if err != nil {
+				t.Fatalf("exec %q: %v", statement, err)
 			}
 		}
 	})

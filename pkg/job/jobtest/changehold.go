@@ -41,8 +41,8 @@ func holdRowStrings(rows []holdRow) []string {
 type heldHarness struct {
 	RecorderHarness
 
-	// AddHold stores an open hold of another job on the unit unitID.
-	AddHold func(t *testing.T, unitID, jobID string)
+	// Exec runs one SQL statement with no check of a port.
+	Exec func(t *testing.T, statement string)
 }
 
 // holdCase is one way in which a phase ends.
@@ -99,16 +99,16 @@ func RunChangeHolds(
 // returns stores on an empty database, and a function that stores an open hold
 // of another job on a unit.
 func RunHeldUnit(
-	t *testing.T, newStores func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID, jobID string)),
+	t *testing.T, newStores func(t *testing.T) (RecorderHarness, func(t *testing.T, statement string)),
 ) {
 	t.Helper()
 
 	newHarness := func(t *testing.T) heldHarness {
 		t.Helper()
 
-		h, addHold := newStores(t)
+		h, exec := newStores(t)
 
-		return heldHarness{RecorderHarness: h, AddHold: addHold}
+		return heldHarness{RecorderHarness: h, Exec: exec}
 	}
 
 	t.Run("a change waits in the queue", func(t *testing.T) {
@@ -116,7 +116,7 @@ func RunHeldUnit(
 
 		h := newHarness(t)
 		f := setUp(t, h.Harness)
-		h.AddHold(t, f.unit.UnitID(), "job-lost")
+		h.Exec(t, openHoldOf(f.unit.UnitID()))
 
 		waiting := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
 
@@ -134,26 +134,14 @@ func RunHeldUnit(
 		testExpiryDuringCancelHolds(t, newHarness(t))
 	})
 
-	t.Run("a step does not begin on a hold of its phase that opened", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t)
-		f := setUp(t, h.Harness)
-		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
-		a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
-		h.AddHold(t, f.unit.UnitID(), string(j.ID))
-
-		if err := h.Recorder.BeginStep(t.Context(), a.Claim, "apply"); !errors.Is(err, job.ErrConflict) {
-			t.Fatalf("BeginStep = %v, want ErrConflict", err)
-		}
-	})
+	testNextStepOnHold(t, newHarness)
 
 	t.Run("a plan goes on", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t)
 		f := setUp(t, h.Harness)
-		h.AddHold(t, f.unit.UnitID(), "job-lost")
+		h.Exec(t, openHoldOf(f.unit.UnitID()))
 
 		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
 		claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
@@ -162,26 +150,74 @@ func RunHeldUnit(
 	t.Run("a claim after the hold fails the phase", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t)
-		f := setUp(t, h.Harness)
-		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
-		h.AddHold(t, f.unit.UnitID(), "job-lost")
-
-		_, err := h.Claimer.Claim(t.Context(), request(runnerOne, time.Minute, runnerKind(&j)))
-		if !errors.Is(err, durable.ErrNoWork) {
-			t.Fatalf("Claim on a held unit = %v, want durable.ErrNoWork", err)
-		}
-
-		got := jobOf(t, h.Harness, j.ID)
-		if got.State != job.StateFailed || !strings.Contains(got.Reason, "release-hold") || got.Phases[0].Claims != 0 {
-			t.Fatalf("job = %s, %q, %d claims; want failed, the command of the release and no claim",
-				got.State, got.Reason, got.Phases[0].Claims)
-		}
-
-		if denied := deniedClaims(t, h.Harness, &got); len(denied) != 1 {
-			t.Fatalf("denied entries = %+v, want one", denied)
-		}
+		testClaimAfterHoldFails(t, newHarness(t))
 	})
+}
+
+// testClaimAfterHoldFails proves that no runner gets a change that was dispatched
+// before the hold.
+func testClaimAfterHoldFails(t *testing.T, h heldHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+	h.Exec(t, openHoldOf(f.unit.UnitID()))
+
+	_, err := h.Claimer.Claim(t.Context(), request(runnerOne, time.Minute, runnerKind(&j)))
+	if !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim on a held unit = %v, want durable.ErrNoWork", err)
+	}
+
+	got := jobOf(t, h.Harness, j.ID)
+	if got.State != job.StateFailed || !strings.Contains(got.Reason, "release-hold") || got.Phases[0].Claims != 0 {
+		t.Fatalf("job = %s, %q, %d claims; want failed, the command of the release and no claim",
+			got.State, got.Reason, got.Phases[0].Claims)
+	}
+
+	if denied := deniedClaims(t, h.Harness, &got); len(denied) != 1 {
+		t.Fatalf("denied entries = %+v, want one", denied)
+	}
+}
+
+// openHoldOf returns the statement that stores an open hold of another job on the
+// unit unitID. The ID comes from a test and never from a request.
+func openHoldOf(unitID string) string {
+	return "INSERT INTO change_holds (unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, " +
+		"started_at_ms, opened_at_ms, open_code) VALUES ('" + unitID +
+		"', 'end-not-confirmed', 'job-lost', 0, 'ns-1', 'tool', 'op-lost', 1, 1, 1, 'lease-ended')"
+}
+
+// testNextStepOnHold proves that a second changing step begins only on the hold
+// that its own claim began and that still stands.
+func testNextStepOnHold(t *testing.T, newHarness func(t *testing.T) heldHarness) {
+	t.Helper()
+
+	for name, tc := range map[string]struct {
+		want   error
+		change string
+	}{
+		"the hold of the claim":       {nil, "started_at_ms = 1"},
+		"a hold that opened":          {job.ErrConflict, "opened_at_ms = 1, open_code = 'lease-ended'"},
+		"a hold that ended":           {job.ErrConflict, "ended_at_ms = 1, end_kind = 'confirmed'"},
+		"a hold of another claim":     {job.ErrConflict, "claim_token = claim_token + 1"},
+		"a hold of another operation": {job.ErrConflict, "operation_id = 'op-other'"},
+	} {
+		t.Run("the next changing step on "+name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			f := setUp(t, h.Harness)
+			j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: stepsThatMayFail()})
+			a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+			mustBegin(t, h.RecorderHarness, &a, "apply")
+			mustEnd(t, h.RecorderHarness, &a, "apply", 0)
+			h.Exec(t, "UPDATE change_holds SET "+tc.change)
+
+			if err := h.Recorder.BeginStep(t.Context(), a.Claim, stepSettle); !errors.Is(err, tc.want) {
+				t.Fatalf("BeginStep = %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 // testExpiryDuringCancelHolds proves that a canceled job whose runner stopped
