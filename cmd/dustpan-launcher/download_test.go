@@ -74,7 +74,7 @@ func newDownloader(t *testing.T) *httpTransport {
 
 // getFrom is a request for path.
 func getFrom(path string) *session.Request {
-	return &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil}
+	return &session.Request{Method: http.MethodGet, Path: path, Body: nil, Header: nil, NewConn: false}
 }
 
 // TestDownload proves that a body goes to the writer with no limit of time and with the

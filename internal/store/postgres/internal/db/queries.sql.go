@@ -27512,6 +27512,18 @@ func (q *Queries) ListWorkspaces(ctx context.Context, namespace string) ([]Works
 	return items, nil
 }
 
+const lockAuditChainState = `-- name: LockAuditChainState :one
+SELECT id FROM audit_chain_state WHERE id = 1 FOR UPDATE
+`
+
+// Locks the row of the audit chain state until the end of the transaction.
+func (q *Queries) LockAuditChainState(ctx context.Context) (int16, error) {
+	row := q.db.QueryRow(ctx, lockAuditChainState)
+	var id int16
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockBlobDeleteLeaseExclusive = `-- name: LockBlobDeleteLeaseExclusive :exec
 SELECT pg_advisory_xact_lock($1::int, hashtext(current_schema()))
 `
@@ -27585,6 +27597,27 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.RequiredLabels,
+	)
+	return i, err
+}
+
+const lockDurableSchedule = `-- name: LockDurableSchedule :one
+SELECT name, interval_ms, next_run_at_ms, last_claimed_at_ms FROM durable_schedules WHERE name = $1
+FOR UPDATE
+`
+
+// Reads the schedule and locks its row until the end of the transaction, so
+// the interval that an ensure compares is the interval that it replaces. The
+// lock also orders the ensure of a binary that does not take the lock of the
+// audit scope @server.
+func (q *Queries) LockDurableSchedule(ctx context.Context, name string) (DurableSchedule, error) {
+	row := q.db.QueryRow(ctx, lockDurableSchedule, name)
+	var i DurableSchedule
+	err := row.Scan(
+		&i.Name,
+		&i.IntervalMs,
+		&i.NextRunAtMs,
+		&i.LastClaimedAtMs,
 	)
 	return i, err
 }
@@ -31645,39 +31678,6 @@ func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64
 	return err
 }
 
-const setAuditChainState = `-- name: SetAuditChainState :exec
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, $1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, changed_at_ms = EXCLUDED.changed_at_ms,
-    changed_by = EXCLUDED.changed_by, pending = EXCLUDED.pending,
-    entered_maintenance = EXCLUDED.entered_maintenance, log_replaced = EXCLUDED.log_replaced,
-    migrating_at_ms = EXCLUDED.migrating_at_ms
-`
-
-type SetAuditChainStateParams struct {
-	State              string
-	ChangedAtMs        int64
-	ChangedBy          string
-	Pending            bool
-	EnteredMaintenance bool
-	LogReplaced        bool
-	MigratingAtMs      int64
-}
-
-// Stores the audit chain state of this installation.
-func (q *Queries) SetAuditChainState(ctx context.Context, arg SetAuditChainStateParams) error {
-	_, err := q.db.Exec(ctx, setAuditChainState,
-		arg.State,
-		arg.ChangedAtMs,
-		arg.ChangedBy,
-		arg.Pending,
-		arg.EnteredMaintenance,
-		arg.LogReplaced,
-		arg.MigratingAtMs,
-	)
-	return err
-}
-
 const setDurableScheduleInterval = `-- name: SetDurableScheduleInterval :exec
 UPDATE durable_schedules
 SET interval_ms = $1::bigint,
@@ -32813,6 +32813,66 @@ type SuspendPasskeyParams struct {
 
 func (q *Queries) SuspendPasskey(ctx context.Context, arg SuspendPasskeyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, suspendPasskey, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const swapAuditChainState = `-- name: SwapAuditChainState :execrows
+UPDATE audit_chain_state SET state = $1::text,
+    changed_at_ms = $2::bigint,
+    changed_by = $3::text,
+    pending = $4::boolean,
+    entered_maintenance = $5::boolean,
+    log_replaced = $6::boolean,
+    migrating_at_ms = $7::bigint
+WHERE id = 1 AND state = $8::text
+  AND changed_at_ms = $9::bigint
+  AND changed_by = $10::text
+  AND pending = $11::boolean
+  AND entered_maintenance = $12::boolean
+  AND log_replaced = $13::boolean
+  AND migrating_at_ms = $14::bigint
+`
+
+type SwapAuditChainStateParams struct {
+	State                 string
+	ChangedAtMs           int64
+	ChangedBy             string
+	Pending               bool
+	EnteredMaintenance    bool
+	LogReplaced           bool
+	MigratingAtMs         int64
+	OldState              string
+	OldChangedAtMs        int64
+	OldChangedBy          string
+	OldPending            bool
+	OldEnteredMaintenance bool
+	OldLogReplaced        bool
+	OldMigratingAtMs      int64
+}
+
+// Stores the audit chain state of this installation when the stored state is
+// still the old one. A row count of 0 is a state that another writer changed,
+// or a missing row.
+func (q *Queries) SwapAuditChainState(ctx context.Context, arg SwapAuditChainStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, swapAuditChainState,
+		arg.State,
+		arg.ChangedAtMs,
+		arg.ChangedBy,
+		arg.Pending,
+		arg.EnteredMaintenance,
+		arg.LogReplaced,
+		arg.MigratingAtMs,
+		arg.OldState,
+		arg.OldChangedAtMs,
+		arg.OldChangedBy,
+		arg.OldPending,
+		arg.OldEnteredMaintenance,
+		arg.OldLogReplaced,
+		arg.OldMigratingAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
