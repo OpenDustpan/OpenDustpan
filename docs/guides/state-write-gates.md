@@ -241,6 +241,12 @@ the start, with the operation kind `apply`, `refresh` or `destroy`. The server
 does not check the Pulumi update of a person yet, so the effective value still
 names `pulumi.update` as `unchecked`.
 
+A job cancels only a Pulumi update that its own job started. The server answers
+`403` to a cancel of an update that a person or another job started, and writes a
+denied `unit:write` entry with the job ID to the audit log. A person cancels
+such an update outside the job. A person also cancels an import or a restore that
+a job made and that did not end.
+
 The lease of a Pulumi update that a job token started ends with the phase of
 the job. The start stores the claim of that phase in the update. Each later
 request with the lease (a renewal, a checkpoint, a journal batch, events and

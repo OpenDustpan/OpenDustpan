@@ -1197,6 +1197,17 @@ func (s *Service) ForceUnlockLock(
 		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", id, err)
 	}
 
+	// Defense in depth: the rule of job tokens gives no job the forced action. This
+	// check does not rely on that rule, on the state guard or on the phase of the
+	// job. It comes first, so a repeat on a free workspace is refused too.
+	if JobFrom(ctx) != "" {
+		return Workspace{}, false, fmt.Errorf(
+			"force-unlock %s: %w: no job forces the release of a lock",
+			id,
+			ErrJobWrite,
+		)
+	}
+
 	w, err := s.GetByID(ctx, id)
 	if err != nil {
 		return Workspace{}, false, err
@@ -1208,11 +1219,6 @@ func (s *Service) ForceUnlockLock(
 
 	if lockErr := checkLockID(w, expect); lockErr != nil {
 		return Workspace{}, false, lockErr
-	}
-
-	// A force-unlock can write a state version, so a job meets the job model.
-	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
-		return Workspace{}, false, fmt.Errorf("force-unlock %s: %w", w.Ref, jobErr)
 	}
 
 	cur, err := s.states.CurrentStateVersion(ctx, id)

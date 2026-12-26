@@ -231,7 +231,7 @@ func TestJobChangesNoTags(t *testing.T) {
 	}
 }
 
-// TestJobCancelsOnlyWithThePortsAnswer cancels the update of a person from a job
+// TestJobCancelsOnlyWithThePortsAnswer cancels the update of a job from that job
 // on a service with no adapter and no guard. It fails when the service stops
 // asking the port. A person cancels an update on a service with no port.
 func TestJobCancelsOnlyWithThePortsAnswer(t *testing.T) {
@@ -252,27 +252,75 @@ func TestJobCancelsOnlyWithThePortsAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkJobCancel(t, tc.job, tc.jobs, tc.want)
+			checkJobCancel(t, tc.job, tc.job, tc.jobs, tc.want)
 		})
 	}
 }
 
-// checkJobCancel starts the update of a person and cancels it from the job job. It
-// fails t unless the cancel gives refusal, and unless a refused cancel leaves the
-// update running.
-func checkJobCancel(t *testing.T, job string, jobs jobPort, refusal error) {
-	t.Helper()
+// TestJobCancelsOnlyItsOwnUpdate cancels an update from a job that may write the
+// stack. It fails when the service lets a job cancel an update that a person or
+// another job started. A person cancels the update of a job.
+func TestJobCancelsOnlyItsOwnUpdate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		starter string
+		job     string
+		want    error
+	}{
+		{"its own update", jobWriter, jobWriter, nil},
+		{"the update of a person", "", jobWriter, stack.ErrOtherJobUpdate},
+		{"the update of another job", "job-b", jobWriter, stack.ErrOtherJobUpdate},
+		{"a person, the update of a job", jobWriter, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkJobCancel(t, tc.starter, tc.job, jobwritestest.AnyJob[stack.ID]{}, tc.want)
+		})
+	}
+}
+
+// TestJobCancelsNoUpdateThatDidNotStart cancels an update that no caller started
+// yet. It names no job, so the service refuses the job.
+func TestJobCancelsNoUpdateThatDidNotStart(t *testing.T) {
+	t.Parallel()
 
 	f := newUpdates(t)
-	svc := withManualLocksAndStacks(t, f, nil, jobs, f.store)
+	svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
 
 	u, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
-	by := stack.StartedBy{TokenID: "", JobID: "", CLIVersion: ""}
-	if _, err = svc.StartBy(t.Context(), f.ref, u.ID, by, 0); err != nil {
+	_, err = svc.Cancel(stack.WithJob(t.Context(), jobWriter), f.ref, u.ID)
+	if !errors.Is(err, stack.ErrOtherJobUpdate) || !errors.Is(err, stack.ErrJobWrite) {
+		t.Fatalf("cancel = %v, want ErrOtherJobUpdate that wraps ErrJobWrite", err)
+	}
+}
+
+// checkJobCancel starts an update as the job starter, or as a person when starter
+// is empty, and cancels it from the job job. It
+// fails t unless the cancel gives refusal, and unless a refused cancel leaves the
+// update running.
+func checkJobCancel(t *testing.T, starter, job string, jobs jobPort, refusal error) {
+	t.Helper()
+
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobs, f.store)
+
+	// This service allows each start, so only the cancel meets the port jobs.
+	starts := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+
+	u, err := starts.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	by := stack.StartedBy{TokenID: "", JobID: starter, CLIVersion: ""}
+	if _, err = starts.StartBy(t.Context(), f.ref, u.ID, by, 0); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
@@ -288,5 +336,54 @@ func checkJobCancel(t *testing.T, job string, jobs jobPort, refusal error) {
 
 	if after, readErr := svc.Get(t.Context(), f.ref, u.ID); readErr != nil || after.Status != want {
 		t.Fatalf("update = %s, %v, want %s", after.Status, readErr, want)
+	}
+}
+
+// TestRefusedImportAndRestoreOfAJobEndTheirUpdate imports and restores from a job
+// while the update of a person holds the stack. The service answers the conflict
+// and ends the update that it created. It fails when the rule of a cancel by a job
+// stops this end.
+func TestRefusedImportAndRestoreOfAJobEndTheirUpdate(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range jobUpdates() {
+		if method.name == "import" || method.name == "restore" {
+			t.Run(method.name, func(t *testing.T) {
+				t.Parallel()
+
+				checkRefusedStartEnds(t, method)
+			})
+		}
+	}
+}
+
+// checkRefusedStartEnds runs method from a job while the update of a person holds
+// the stack. It fails t unless the error is only the conflict, and unless each
+// other update ended.
+func checkRefusedStartEnds(t *testing.T, method jobUpdate) {
+	t.Helper()
+
+	f := newUpdates(t)
+	svc := withManualLocksAndStacks(t, f, nil, jobwritestest.AnyJob[stack.ID]{}, f.store)
+	seedOneVersion(t, f)
+
+	held, err := startPlan(t, svc, f, planOf(stack.KindUpdate, false))
+	if err != nil {
+		t.Fatalf("start the update of a person: %v", err)
+	}
+
+	err = method.start(stack.WithJob(t.Context(), jobWriter), svc, f)
+	if !errors.Is(err, stack.ErrUpdateConflict) || errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("%s = %v, want only ErrUpdateConflict", method.name, err)
+	}
+
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	for id := range f.store.updates {
+		u := f.store.updates[id]
+		if id != held.ID && u.Status != stack.StatusCanceled && u.Status != stack.StatusSucceeded {
+			t.Errorf("update %s of kind %s = %s, want an ended update", id, u.Kind, u.Status)
+		}
 	}
 }

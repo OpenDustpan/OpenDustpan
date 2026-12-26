@@ -736,7 +736,8 @@ func (s *Updates) Complete(
 // only way to release a stack whose client vanished. A journaled update
 // builds and stores its checkpoint first, with unfinished operations as
 // pending operations. A failed build keeps the journal and ends nothing. It
-// returns ErrJobWrite when ctx names a job that may not write the stack.
+// returns ErrJobWrite when ctx names a job that may not write the stack, and
+// ErrOtherJobUpdate when that job did not start the update.
 func (s *Updates) Cancel(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 	return s.cancelJournaled(ctx, ref, id)
 }
@@ -1040,9 +1041,7 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 	started, err := s.Start(ctx, ref, u.ID)
 	if err != nil {
 		// Do not leave a not-started update behind for every conflicting attempt.
-		_, cancelErr := s.Cancel(closing, ref, u.ID)
-
-		return Update{}, errors.Join(err, cancelErr)
+		return Update{}, errors.Join(err, s.endFailedStart(closing, ref, u.ID))
 	}
 
 	status := StatusSucceeded
@@ -1098,9 +1097,7 @@ func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject s
 	started, err := s.Start(ctx, ref, u.ID)
 	if err != nil {
 		// Do not leave a not-started update behind for every conflicting attempt.
-		_, cancelErr := s.Cancel(closing, ref, u.ID)
-
-		return Update{}, errors.Join(err, cancelErr)
+		return Update{}, errors.Join(err, s.endFailedStart(closing, ref, u.ID))
 	}
 
 	saveErr := s.SaveCheckpoint(ctx, ref, u.ID, started.Token, in)
@@ -2313,6 +2310,12 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 		return Update{}, err
 	}
 
+	// The check comes before the build, which writes a checkpoint. The job of an
+	// update never changes after the start, so one read of it is enough.
+	if err := refuseOtherJobUpdate(ctx, u); err != nil {
+		return Update{}, err
+	}
+
 	if err := s.buildBeforeEnd(ctx, ref, id, u); err != nil {
 		return Update{}, err
 	}
@@ -2320,6 +2323,16 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 	return s.transition(ctx, ref, id, func(u Update, now time.Time) (Update, error) {
 		return u.cancel(now)
 	})
+}
+
+// endFailedStart ends the update id that this service created itself and could not
+// start. The service ends its own update, so the job of the request does not count:
+// an update that did not start names no job, and the rule of a cancel by a job
+// would refuse it.
+func (s *Updates) endFailedStart(ctx context.Context, ref Ref, id UpdateID) error {
+	_, err := s.Cancel(WithJob(ctx, ""), ref, id)
+
+	return err
 }
 
 // checkManualLock refuses the start of a mutating update on the stack ref while

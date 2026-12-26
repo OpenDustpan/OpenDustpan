@@ -9184,6 +9184,7 @@ var pkg/stack.ErrNoStateAt error
 var pkg/stack.ErrNotAnOutput error
 var pkg/stack.ErrNotFound error
 var pkg/stack.ErrNotJournaled error
+var pkg/stack.ErrOtherJobUpdate error
 var pkg/stack.ErrOtherSecretsProvider error
 var pkg/stack.ErrPlacementUnsupported error
 var pkg/stack.ErrReadDeadline error

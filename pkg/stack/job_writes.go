@@ -12,6 +12,10 @@ import (
 // cancel or any change of tags. It wraps identity.ErrDenied.
 var ErrJobWrite = fmt.Errorf("%w: the job may not write the stack", identity.ErrDenied)
 
+// ErrOtherJobUpdate reports a cancel from a job that did not start the update. It
+// wraps ErrJobWrite.
+var ErrOtherJobUpdate = fmt.Errorf("%w: the job did not start the update", ErrJobWrite)
+
 // jobWrites is the job model of a write to a stack. The services ask it before
 // the start of each mutating update and before each cancel that names a job.
 type jobWrites interface {
@@ -74,4 +78,18 @@ func refuseJobWrite(ctx context.Context, jobs jobWrites, stacks CheckpointStacks
 	default:
 		return fmt.Errorf("read the job of the stack write: %w", err)
 	}
+}
+
+// refuseOtherJobUpdate returns an error that matches ErrOtherJobUpdate when ctx names a
+// job that did not start the update u, and nil when it names no job. An update
+// that did not start yet names no job, so no job cancels it.
+//
+// Defense in depth: the state.write guard asks only whether the job may write the
+// stack. This check does not rely on it.
+func refuseOtherJobUpdate(ctx context.Context, u Update) error {
+	if jobID := JobFrom(ctx); jobID != "" && u.JobID != jobID {
+		return fmt.Errorf("cancel update %s: %w", u.ID, ErrOtherJobUpdate)
+	}
+
+	return nil
 }
