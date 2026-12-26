@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -201,11 +203,11 @@ func TestRefusalHidesTheFaultOfItsEntry(t *testing.T) {
 	}
 }
 
-// openRootInJob opens root with a job token, which the service refuses.
-func openRootInJob(t *testing.T, fx openFixture) error {
+// openRootDenied opens root as a caller with no profile:open.
+func openRootDenied(t *testing.T, fx openFixture) error {
 	t.Helper()
 
-	_, err := fx.svc.Open(t.Context(), openJobActor("admin"), profile.OpenInput{
+	_, err := fx.svc.Open(t.Context(), openActor("writer"), profile.OpenInput{
 		Namespace: fx.ns, Ref: profile.RefByName("root"), Paths: nil, Consumer: profile.OpenConsumerAPI, Duration: 0,
 	})
 
@@ -219,7 +221,7 @@ func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
 
 	calls := map[string]refusedCall{
 		"reveal": refusedReveals()[0],
-		"open":   {name: "", setup: nil, call: openRootInJob, want: identity.ErrDenied, action: open},
+		"open":   {name: "", setup: nil, call: openRootDenied, want: identity.ErrDenied, action: open},
 		"save":   refusedChanges()[2],
 		"tag": {
 			name: "", setup: nil,
@@ -288,7 +290,7 @@ type liveAudit struct{ memAudit }
 
 func (a liveAudit) Append(ctx context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
 	if err := ctx.Err(); err != nil {
-		return audit.Entry{}, err
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
 	}
 
 	return a.memAudit.Append(ctx, f, e)
@@ -331,7 +333,7 @@ func TestClosedRequestKeepsTheRefusalEntry(t *testing.T) {
 			fx := newGuardFixture(t)
 			createOpenProfile(t, fx, "a", importDoc("root"))
 			fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
-				c.Audit = liveAudit{memAudit: memAudit{m: fx.m}}
+				c.Audit = liveAudit{m: fx.m}
 			})
 
 			refused := func() int {
@@ -388,4 +390,31 @@ func TestRevealFailsClosedWithNoFence(t *testing.T) {
 	if !errors.Is(err, errNamespaceDown) || len(v.Secrets) != 0 {
 		t.Errorf("reveal = %d secrets, %v, want none and %v", len(v.Secrets), err, errNamespaceDown)
 	}
+}
+
+// stuckAudit is an audit store that hangs until the context ends.
+type stuckAudit struct{ memAudit }
+
+func (stuckAudit) Append(ctx context.Context, _ namespace.Fence, _ audit.Entry) (audit.Entry, error) {
+	<-ctx.Done()
+
+	return audit.Entry{}, fmt.Errorf("append: %w", ctx.Err())
+}
+
+// TestStuckAuditDoesNotHoldTheRefusal refuses a reveal while the audit store
+// hangs. The caller gets the refusal. With no time limit for the entry, the call
+// never ends, and synctest reports the deadlock.
+func TestStuckAuditDoesNotHoldTheRefusal(t *testing.T) {
+	t.Parallel()
+
+	fx := newGuardFixture(t)
+	fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
+		c.Audit = stuckAudit{m: fx.m}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		if err := revealRoot(t, fx, "writer", 0, isFresh); !errors.Is(err, identity.ErrDenied) {
+			t.Errorf("reveal = %v, want a denial", err)
+		}
+	})
 }
