@@ -2,7 +2,7 @@
 version: 2
 ---
 
-Issue: @@ISSUE@@. It depends on #6194, which gives the result of a restore the counts for the runners.
+Issue: #6283. It depends on #6194, which gives the result of a restore the counts for the runners.
 
 ## Why
 
@@ -89,7 +89,7 @@ The IP allowlists have their own counts, because each direction matters:
 | `namespace` | Each restore | The namespaces that both sides hold |
 | `access-token` | Only a restore that replaces the access tables | The tokens that both sides hold |
 
-`liveAllowsMore` counts the lists where the live side allows an address that the backup does not. `backupAllowsMore` counts the reverse. One list can count in both. The comparison uses the address ranges, not the text: `10.0.0.0/8` is equal to `10.0.0.0/9` with `10.128.0.0/9`. A namespace or a token with no list allows each address. An installation with the switch off allows each address in each scope.
+`liveAllowsMore` counts the lists where the live side allows an address that the backup does not. `backupAllowsMore` counts the reverse. One list can count in both. The comparison uses the address ranges, not the text: `10.0.0.0/8` is equal to `10.0.0.0/9` with `10.128.0.0/9`. A namespace or a token with no list, or with an empty list, allows each address. An installation with the switch off allows each address in each scope.
 
 A table that the restore keeps has no line. A kind that a step of the swap already ends again, for example runners and join tokens, has no line. It has its own counts. When a later change keeps the live end of a kind, that change removes the kind from this list and adds its own count.
 
@@ -111,7 +111,13 @@ Out of scope:
 - To keep an end or a stop. ADR 461 decides this.
 - To stop a restore, or to ask for a confirmation.
 - The names or IDs of the records. The answer has counts and kinds only.
-- The addresses of a list. The answer says in which direction the lists differ, and not which addresses. A holder of `server:restore` does not always hold `server:manage-settings`.
+- The addresses of a list. The answer says in which direction the lists differ, and not which addresses. A holder of `server:restore` does not always hold the permission that shows them. The text of the command and the restore guide name the permission:
+
+  | List | Shows the addresses | Changes the list |
+  | --- | --- | --- |
+  | Installation | `server:read-settings` | `server:manage-settings` |
+  | Namespace | `namespace:read-settings` and `namespace:manage-ip-allowlist` | `namespace:manage-settings` and `namespace:manage-ip-allowlist` |
+
 - The sponsor of an agent, and one output of a sharing rule that somebody took out. No route can end them today.
 - A stricter value of another setting (#5669), jobs (#6099), and records with little harm, for example a retired blueprint.
 
@@ -128,7 +134,7 @@ Out of scope:
 | 250 | Defense in depth | No | With ADR 382 and 396 | The design lists the layers |
 | 461 | Proposed, not accepted | - | - | This change does not use its answer |
 
-Note on ADR 398 decision 3: a restore is a request that can give the same result as the refused write. The ADR speaks about the settings: its examples in decision 2 are "a PATCH that turns the switch on, and a write that empties the list". The restore does not refuse today, and this change does not make it worse: it adds the warning. The project manager decided on 2026-12-26 that the comparison does not stop a restore.
+Note on ADR 398 decision 3: a restore is a request that can give the same result as the refused write. The ADR speaks about the settings: its examples in decision 2 are "a PATCH that turns the switch on, and a write that empties the list". The restore does not refuse today, and this change does not make it worse: it adds the warning. The limit of this check: the decision speaks about a write through the API, and this change only warns. The project manager decided on 2026-12-26 that the comparison does not stop a restore.
 
 ## Open questions
 

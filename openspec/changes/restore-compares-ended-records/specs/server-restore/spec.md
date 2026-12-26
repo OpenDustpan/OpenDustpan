@@ -64,6 +64,10 @@ For each scope of an IP allowlist that the restore replaces, the server SHALL co
 - **WHEN** the backup holds `10.0.0.0/8` and the live list holds `10.0.0.0/9` and `10.128.0.0/9`
 - **THEN** both counts are 0
 
+#### Scenario: Somebody emptied the list of a namespace
+- **WHEN** the backup holds `10.0.0.0/8` for a namespace, the live list of the namespace is empty, and the switch is on in both
+- **THEN** the empty list counts as all addresses, and the check-only answer has the scope `namespace` with `liveAllowsMore` 1 and `backupAllowsMore` 0
+
 #### Scenario: The switch is on only in the live data
 - **WHEN** somebody turns the lists on after the backup
 - **THEN** the check-only answer has the scope `installation` with `backupAllowsMore` 1

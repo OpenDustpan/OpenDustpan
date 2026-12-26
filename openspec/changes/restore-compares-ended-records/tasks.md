@@ -16,7 +16,7 @@ Each scenario of the delta spec names its test. Write the test first, and show i
 - [ ] 2.4 The count at the end of the swap in both stores. Check: a case changes the live data between the check and the swap, and the result has the count of the swap. A case ends a token in maintenance mode, and the token does not count.
 - [ ] 2.5 The length bound of a list value. Check: a case with a value of 10 MB gives `ip-allowlist-excludes-everyone`. The case fails when the bound is removed.
 - [ ] 2.6 The kinds and the table of ended records agree. Check: a test fails when a record that has no carry step has no kind and no reason for that.
-- [ ] 2.7 The IP allowlists of the installation, the namespaces and the tokens. Check: one conformance case for each scope and each direction, one with the same ranges in another text, and one where a restore that keeps the access tables has no line for tokens.
+- [ ] 2.7 The IP allowlists of the installation, the namespaces and the tokens. Check: one conformance case for each scope and each direction, one with the same ranges in another text, one where a restore that keeps the access tables has no line for tokens, one with an empty list of a namespace (all addresses), and one with an empty list of the installation (no address).
 
 ## 3. Service, API and CLI
 
@@ -30,7 +30,7 @@ Each scenario of the delta spec names its test. Write the test first, and show i
 
 - [ ] 4.1 e2e on both databases: the four cases of the local commit 8278ecc107effe8d187d9f218f478333efc45fad (sharing rule, trigger, release, collection), each with its count in the check-only answer and in the final answer.
 - [ ] 4.2 e2e: a backup with an IP allowlist that does not hold the caller. The check-only answer has the warning. After the restore the API answers 403. After a start with `--ip-allowlists=false` it answers 200.
-- [ ] 4.3 `docs/guides/backup-restore-upgrade.md`: what each count means, which list to compare, and the IP allowlist. The section "Check the triggers and the sharing rules after a restore" uses the counts. `docs/guides/ip-allowlists.md` links to it. Check: `make docs-lint` and a test that runs each command of the section.
+- [ ] 4.3 `docs/guides/backup-restore-upgrade.md`: what each count means, which list to compare, the IP allowlist, and the permission that shows its addresses. The section "Check the triggers and the sharing rules after a restore" uses the counts. `docs/guides/ip-allowlists.md` links to it. Check: `make docs-lint` and a test that runs each command of the section.
 - [ ] 4.4 Measure the read with 100,000 records of the largest kind on both databases. Check: the pull request has the two times.
 - [ ] 4.5 The round trip budget of a restore. Check: `go test -run RoundTrips ./internal/servertest`.
 - [ ] 4.6 `GLOSSARY.md`: the term "Comparison with the live data", with its _Avoid_ line. Check: `make docs-lint`.
