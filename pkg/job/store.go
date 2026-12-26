@@ -267,7 +267,10 @@ type Store interface {
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
 	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
+	// are not terminal, or the namespace MaxOpenPerNamespace. It returns
+	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
+	// of the namespace of fence. When the store cannot read the unit, the error
+	// also matches ErrCheckUnavailable and holds no text of the driver.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
