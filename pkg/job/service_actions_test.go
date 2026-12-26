@@ -2,6 +2,7 @@ package job_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,48 @@ func checkCancelEntry(t *testing.T, r *rig) {
 	if e.Action != string(job.ActionJobCancel) || e.Subject != "carol" || e.Reason != "wrong unit" ||
 		e.Outcome != audit.OutcomeSuccess || e.Object != r.unit.String() {
 		t.Errorf("entry = %+v, want %s by carol on the unit with the reason", e, job.ActionJobCancel)
+	}
+}
+
+// TestServiceActionsCancelTellsOfAPush cancels a write-back that waits for its
+// next claim after its commit began. Only a direct push has the reason with the
+// trailer, and the audit entry keeps the reason of the caller.
+func TestServiceActionsCancelTellsOfAPush(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		state    job.State
+		delivery job.Delivery
+		begun    bool
+		want     bool
+	}{
+		{job.StateDispatched, job.DeliveryDirectPush, true, true},
+		{job.StateDispatched, job.DeliveryDirectPush, false, false},
+		{job.StateDispatched, job.DeliveryReviewRequest, true, false},
+		// The executor of a running phase tells the result when it ends.
+		{job.StateRunning, job.DeliveryDirectPush, true, false},
+	} {
+		r := cancelRig(t)
+		r.seed(func(j *job.Job) {
+			j.State, j.Spec.Delivery = tc.state, tc.delivery
+			if tc.begun {
+				j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:1"}
+			}
+		})
+
+		if _, err := r.svc.Cancel(t.Context(), actorOf("carol"), approveID, "wrong unit"); err != nil {
+			t.Fatalf("Cancel = %v", err)
+		}
+
+		reason := r.store.applies[0].Reason
+		trailer := job.TrailerJob + ": " + string(approveID)
+
+		got := strings.Contains(reason, trailer)
+		if got != tc.want || !got && reason != "wrong unit" {
+			t.Errorf("%+v: reason = %q, want the trailer: %t", tc, reason, tc.want)
+		}
+
+		checkCancelEntry(t, r)
 	}
 }
 

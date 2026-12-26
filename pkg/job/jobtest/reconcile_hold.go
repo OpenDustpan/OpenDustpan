@@ -269,11 +269,12 @@ func testHoldHostile(t *testing.T, h Harness) {
 	x := holdFixture(t, h)
 
 	for name, w := range map[string]job.WaitHold{
-		"no wait":        {Reason: job.WaitNone, For: ""},
-		"unknown reason": {Reason: "coffee", For: ""},
-		"a line break":   {Reason: job.WaitUnitBusy, For: "job-1\nlevel=error"},
-		"markup":         {Reason: job.WaitUnitBusy, For: "<b>job-1</b>"},
-		"a long holder":  {Reason: job.WaitUnitBusy, For: strings.Repeat("a", tooLong)},
+		"no wait":                    {Reason: job.WaitNone, For: ""},
+		"unknown reason":             {Reason: "coffee", For: ""},
+		"a wait of a dispatched job": {Reason: job.WaitGitHostBudget, For: ""},
+		"a line break":               {Reason: job.WaitUnitBusy, For: "job-1\nlevel=error"},
+		"markup":                     {Reason: job.WaitUnitBusy, For: "<b>job-1</b>"},
+		"a long holder":              {Reason: job.WaitUnitBusy, For: strings.Repeat("a", tooLong)},
 	} {
 		if err := x.store.Hold(t.Context(), &x.q, w, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
 			t.Fatalf("Hold with %s = %v, want ErrInvalid", name, err)

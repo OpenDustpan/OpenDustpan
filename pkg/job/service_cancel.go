@@ -66,8 +66,16 @@ func (s *service) Cancel(ctx context.Context, a Actor, id ID, reason string) (Jo
 		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
 	}
 
+	// The cancel of a phase that waits for its next claim ends the job here, with
+	// no executor that can tell of the push. The audit entry keeps the reason of
+	// the caller.
+	ended := reason
+	if j.State == StateDispatched && j.pushUnknown() {
+		ended = reasonPushUnknown(j.ID)
+	}
+
 	c := Change{
-		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: reason, Dispatch: nil,
+		Job: j.ID, Version: j.Version, Event: EventCancel, Wait: WaitNone, Reason: ended, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
 	}

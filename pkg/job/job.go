@@ -465,8 +465,9 @@ type Job struct {
 	NamespaceID namespace.ID
 	Spec        Spec
 	State       State
-	// Wait tells why a queued job does not dispatch now. It is empty when
-	// the job is not queued, or when nothing holds it.
+	// Wait tells why a queued job does not dispatch now, or why a dispatched
+	// write-back job waits. It is empty in every other state, and when nothing
+	// holds the job.
 	Wait WaitReason
 	// WaitsFor names what holds a queued job: the ID of the other job or of the
 	// change freeze, or the kind of the object with the manual lock (unit,
@@ -552,6 +553,8 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
+	// Waits counts the claims that Claimer.Postpone gave back.
+	Waits int
 	// Refusals counts the claims that a runner refused for this phase.
 	Refusals int
 	// Executor names the runner or the instance that holds or held the

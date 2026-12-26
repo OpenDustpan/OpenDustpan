@@ -3,9 +3,11 @@ package writebacksvc
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -24,17 +26,24 @@ const (
 	//
 	// All namespaces of one GitHub App share 80 signed requests in one minute on
 	// one instance. A start costs four of them, a view two, and a delivery three or
-	// four. The two budgets of one connection take at most 56, so that they leave
-	// some for the deliveries and for other connections. They give no guarantee.
-	startsPerWindow = 10
+	// four. So the three budgets of one connection take 50 when no call needs a
+	// retry. The rest is for the retries, the cleanups and the other connections.
+	startsPerWindow = 5
 	// viewsPerWindow is the most views of one connection that call the Git host
 	// in one window. A view from memory does not count. The views have a budget of
 	// their own, so that the views of one connection do not use up its starts.
-	viewsPerWindow = 8
-	window         = time.Minute
+	viewsPerWindow = 5
+	// deliveriesPerWindow is the most deliveries of one connection that call the
+	// Git host in one window. The next one waits in the queue.
+	deliveriesPerWindow = 5
+	window              = time.Minute
+	// maxTurnWait is the longest wait of a delivery before it asks for its turn
+	// again. The turns are in the memory of this instance, and a person can cancel
+	// a job that has one, so a longer wait can be too long.
+	maxTurnWait = 10 * window
 )
 
-// budget counts the uses of each connection on this instance.
+// budget counts the uses of each connection on this instance in the last window.
 type budget struct {
 	mu   sync.Mutex
 	used map[string]usage
@@ -52,34 +61,90 @@ func newBudget(most int, full error) *budget {
 }
 
 type usage struct {
-	since time.Time
-	count int
+	// taken holds the times of the uses, and turns the later times that turn gave.
+	taken, turns []time.Time
 }
 
 // take counts one use of the connection key at now. It returns the error full of
-// the budget when the window of the connection is full.
+// the budget when the connection has no use left.
 func (b *budget) take(key string, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// The map holds only the connections of the current window.
+	if !b.use(key, now) {
+		return fmt.Errorf("%w: the most is %d in one minute", b.full, b.most)
+	}
+
+	return nil
+}
+
+// turn counts one use of the connection key at now and returns zero. When the
+// connection has no use left, it counts none and returns the wait until a use is
+// free. Each caller that waits gets a time of its own, so that many of them do
+// not come back at the same time for a few uses.
+func (b *budget) turn(key string, now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.use(key, now) {
+		return 0
+	}
+
+	u := b.used[key]
+	all := slices.Concat(u.taken, u.turns)
+	at := all[len(all)-b.most].Add(window)
+
+	if at.Sub(now) > maxTurnWait {
+		return maxTurnWait
+	}
+
+	u.turns = append(u.turns, at)
+	b.used[key] = u
+
+	return at.Sub(now)
+}
+
+// use counts one use of key at now, or returns false. The caller holds b.mu.
+func (b *budget) use(key string, now time.Time) bool {
+	// The map holds only the connections with a use in the last window or a turn.
 	for k, u := range b.used {
-		if now.Sub(u.since) >= window {
+		u.taken = slices.DeleteFunc(u.taken, func(at time.Time) bool { return now.Sub(at) >= window })
+		u.turns = slices.DeleteFunc(u.turns, func(at time.Time) bool { return !at.After(now) })
+		b.used[k] = u
+
+		if len(u.taken)+len(u.turns) == 0 {
 			delete(b.used, k)
 		}
 	}
 
-	u, ok := b.used[key]
-	if !ok {
-		u.since = now
+	u := b.used[key]
+	if len(u.taken) >= b.most {
+		return false
 	}
 
-	if u.count >= b.most {
-		return fmt.Errorf("%w: the most is %d in one minute", b.full, b.most)
-	}
-
-	u.count++
+	u.taken = append(u.taken, now)
 	b.used[key] = u
 
-	return nil
+	return true
+}
+
+// errBusy reports that a delivery waits for its turn.
+var errBusy = errors.New("the deliveries of this Git host connection used their share of the calls")
+
+// waitError is errBusy with the time to wait.
+type waitError struct{ after time.Duration }
+
+func (e waitError) Error() string { return errBusy.Error() }
+
+func (e waitError) Unwrap() error { return errBusy }
+
+// waitOf returns the time that a delivery with the error err waits in the queue,
+// and false when err is a different error. The budget of the app frees one call
+// at a time, and a delivery needs several, so it waits for the whole window.
+func waitOf(err error) (time.Duration, bool) {
+	if w, ok := errors.AsType[waitError](err); ok {
+		return w.after, true
+	}
+
+	return window, errors.Is(err, forge.ErrAppBudget)
 }

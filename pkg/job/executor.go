@@ -176,6 +176,15 @@ type Claimer interface {
 	// transaction, and the third one fails the phase with RefusedReason. An
 	// unknown reason returns ErrInvalid and releases nothing.
 	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
+	// Postpone gives a deliver phase back as Release does with
+	// ReleaseGiveBack, and no claim takes it before d passed on the clock of
+	// the store. The job stays dispatched with the wait reason why, and
+	// Phase.Waits grows by 1. The next event of the job clears the reason.
+	// During a cancel, the job ends canceled, as with Release. It returns
+	// ErrInvalid, and releases nothing, for a phase that is not a deliver
+	// phase, for a d that is not positive or is above MaxPostpone, and for a
+	// reason other than WaitGitHostBudget.
+	Postpone(ctx context.Context, c PhaseClaim, d time.Duration, why WaitReason) error
 	// Finish ends the phase with o, and moves the job by the state machine:
 	// to the next phase, to succeeded or to failed. A phase that fails
 	// during a cancel ends the job failed, never canceled. The end of the
@@ -216,6 +225,9 @@ const (
 	// work of the claim.
 	ReleaseWorkRefused ReleaseReason = "work-refused"
 )
+
+// MaxPostpone is the longest wait of Claimer.Postpone.
+const MaxPostpone = time.Hour
 
 // MaxRefusals is the count of refusals of one phase that fails the phase.
 const MaxRefusals = 3
@@ -336,12 +348,13 @@ const (
 
 // NeedsCommitLookup reports whether the write-back executor must look for
 // the commit of the job before it commits in the deliver phase p: on every
-// claim after the first (p.Claims above 1), and whenever a claim recorded
-// the begin of WriteBackStepCommit. Each takeover runs the lookup, whatever
+// claim after the first, and whenever a claim recorded the begin of
+// WriteBackStepCommit. A claim that waited (p.Waits) does not count: its
+// executor gave the phase back, and a commit has a begin record. Each takeover runs the lookup, whatever
 // the earlier claim recorded, because the forge can have made the commit
 // before or after the begin record.
 func NeedsCommitLookup(p *Phase) bool {
-	if p.Claims > 1 {
+	if p.Claims-p.Waits > 1 {
 		return true
 	}
 

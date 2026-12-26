@@ -620,6 +620,7 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 		Job: j.ID, Version: j.Version, Event: job.EventPhaseFailed, Wait: job.WaitNone, Reason: msg, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: &job.OperationEnd{
+			Delay:   0,
 			Claim:   pc.Claim,
 			Kind:    job.EndFail,
 			Refusal: false,

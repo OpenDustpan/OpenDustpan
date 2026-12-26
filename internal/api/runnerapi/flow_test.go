@@ -342,6 +342,7 @@ func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: 0,
+		Waits:    0,
 	})
 
 	if op := f.operation.Load(); op != nil {

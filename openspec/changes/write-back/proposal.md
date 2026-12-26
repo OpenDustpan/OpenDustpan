@@ -101,6 +101,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: This change records the merge and the close. It adds the handlers of `job.abandon` and `job.verify`.
 - Extension of decision 12: `job.abandon` runs "after a cancel, a rejection or an expiry of a job that delivered". A commit can exist with no record of the delivery, so this change starts it also for a failed job and for a job with no record. The operation also writes a comment, keeps a branch that has another head, and stores its result in the job. The result does not change the state of the ended job: the store writes it with a fence and no event, as it writes the verification.
 - Decisions 7 and 14 stay: a canceled job ends `canceled`, and its reason says that the commit of a direct push can be on the branch.
+- Extension of decision 6: a queued job has a wait reason when something holds it. A `dispatched` write-back job gets one too, `git-host-budget`, while it waits for its share of the calls to the Git host.
+- ADR 439 changes decisions 7, 9 and 14 for an apply or a destroy that holds a state lock. A write-back holds no state lock, so ADR 439 does not apply to it. When nobody knows the result of a direct push, the reason of the job says so and never says that nothing was pushed. The next claim searches the branch before it commits.
 - Conflict: none. The change adds cases and removes none.
 
 - Decision 15 compares the state commit with the delivered commit. After a squash or a rebase the delivered commit is not in the history, so the check uses the merge commit that the host gives.

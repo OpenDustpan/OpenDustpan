@@ -90,10 +90,14 @@ type OperationEnd struct {
 	// transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
 	Refusal bool
+	// Delay is the time of EndRelease before the next claim, on the clock of
+	// the store. A delay above zero adds 1 to Phase.Waits. It is zero for the
+	// other kinds, and at most MaxPostpone.
+	Delay time.Duration
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
-// no token, or a kind that is unknown.
+// no token, a kind that is unknown, or a delay that its kind cannot have.
 func (e *OperationEnd) Validate() error {
 	switch {
 	case e.Claim.Operation == "" || e.Claim.Owner == "" || e.Claim.Token <= 0:
@@ -101,6 +105,9 @@ func (e *OperationEnd) Validate() error {
 			ErrInvalid)
 	case e.Kind != EndComplete && e.Kind != EndFail && e.Kind != EndRelease:
 		return fmt.Errorf("%w: unknown end %q of operation %s", ErrInvalid, e.Kind, e.Claim.Operation)
+	case e.Delay < 0 || e.Delay > MaxPostpone || e.Delay > 0 && e.Kind != EndRelease:
+		return fmt.Errorf("%w: the end %q of operation %s cannot have a delay of %s", ErrInvalid, e.Kind,
+			e.Claim.Operation, e.Delay)
 	default:
 		return nil
 	}

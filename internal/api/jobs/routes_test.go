@@ -568,6 +568,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				},
 				Approvals: nil, StartedAt: at, FinishedAt: at.Add(time.Second),
 				Refusals: 0,
+				Waits:    0,
 			},
 			{
 				Kind: job.PhaseApply, Operation: "dop-internal-operation-2", Claims: 0, Executor: "", Steps: nil,
@@ -588,6 +589,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				},
 				StartedAt: time.Time{}, FinishedAt: time.Time{},
 				Refusals: 0,
+				Waits:    0,
 			},
 		},
 		StateChangedAt: time.Time{},

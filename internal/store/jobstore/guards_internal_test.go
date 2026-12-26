@@ -37,6 +37,27 @@ func validReserve() job.LogVersionReserve {
 	return p
 }
 
+// TestCountWaitCountsOnlyARelease sends a delay on each end directly to the count.
+func TestCountWaitCountsOnlyARelease(t *testing.T) {
+	t.Parallel()
+
+	for ev, want := range map[job.Event]int{job.EventRelease: 1, job.EventPhaseFailed: 0, job.EventDelivered: 0} {
+		var (
+			next job.Job
+			c    job.Change
+			end  job.OperationEnd
+		)
+
+		next.Phases = make([]job.Phase, 1)
+		end.Delay, c.Event, c.End = time.Second, ev, &end
+		countWait(&next, &c)
+
+		if got := next.Phases[0].Waits; got != want {
+			t.Errorf("%s with a delay counts %d waits, want %d", ev, got, want)
+		}
+	}
+}
+
 // TestCheckTargetNameRefusesHostileNames sends each hostile name directly to the
 // check of a backup target name.
 func TestCheckTargetNameRefusesHostileNames(t *testing.T) {

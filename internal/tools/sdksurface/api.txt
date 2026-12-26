@@ -1162,6 +1162,7 @@ const pkg/job.MaxLogChunks untyped int = 65536
 const pkg/job.MaxOpenPerNamespace untyped int = 1000
 const pkg/job.MaxOpenPerUnit untyped int = 16
 const pkg/job.MaxPlanPart untyped int = 268435456
+const pkg/job.MaxPostpone time.Duration = 3600000000000
 const pkg/job.MaxRedactLogBytes untyped int = 67108864
 const pkg/job.MaxRefusals untyped int = 3
 const pkg/job.MaxStepName untyped int = 63
@@ -1239,6 +1240,7 @@ const pkg/job.VerificationUnverified pkg/job.Verification = "unverified"
 const pkg/job.VerificationVerified pkg/job.Verification = "verified"
 const pkg/job.WaitApprovalDefaults pkg/job.WaitReason = "approval-defaults"
 const pkg/job.WaitFrozen pkg/job.WaitReason = "frozen"
+const pkg/job.WaitGitHostBudget pkg/job.WaitReason = "git-host-budget"
 const pkg/job.WaitLocked pkg/job.WaitReason = "locked"
 const pkg/job.WaitNone pkg/job.WaitReason = ""
 const pkg/job.WaitUnitBusy pkg/job.WaitReason = "unit-busy"
@@ -2978,6 +2980,7 @@ func (*pkg/job.DurableClaimer).Block(ctx context.Context, id pkg/job.ID, blocker
 func (*pkg/job.DurableClaimer).Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error)
 func (*pkg/job.DurableClaimer).Finish(ctx context.Context, pc pkg/job.PhaseClaim, o pkg/job.Outcome) error
 func (*pkg/job.DurableClaimer).FlushGiveBackAudit(ctx context.Context)
+func (*pkg/job.DurableClaimer).Postpone(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration, why pkg/job.WaitReason) error
 func (*pkg/job.DurableClaimer).Release(ctx context.Context, pc pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error
 func (*pkg/job.DurableClaimer).Renew(ctx context.Context, pc pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)
 func (*pkg/job.DurableClaimer).UseApplyGate(gate pkg/job.ApplyClaimGate) error
@@ -6775,7 +6778,7 @@ type pkg/job.ChunkRow struct{SHA256 string; Size int64; Confirmed bool; BlobKey 
 type pkg/job.ChunkRule string
 type pkg/job.ClaimObserver interface{SkippedClaims(n int)}
 type pkg/job.ClaimRequest struct{Owner string; Kinds []pkg/durable.Kind; MaxVersions map[pkg/durable.Kind]int; Lease time.Duration; Labels map[string]string}
-type pkg/job.Claimer interface{Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error); Finish(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.Outcome) error; Release(ctx context.Context, c pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error; Renew(ctx context.Context, c pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)}
+type pkg/job.Claimer interface{Claim(ctx context.Context, req pkg/job.ClaimRequest) (pkg/job.Assignment, error); Finish(ctx context.Context, c pkg/job.PhaseClaim, o pkg/job.Outcome) error; Postpone(ctx context.Context, c pkg/job.PhaseClaim, d time.Duration, why pkg/job.WaitReason) error; Release(ctx context.Context, c pkg/job.PhaseClaim, reason pkg/job.ReleaseReason) error; Renew(ctx context.Context, c pkg/job.PhaseClaim, d time.Duration) (pkg/job.PhaseClaim, error)}
 type pkg/job.ClaimerOption func(*pkg/job.DurableClaimer)
 type pkg/job.Cleanup struct{State pkg/job.CleanupState; Reason string; At time.Time}
 type pkg/job.CleanupMode string
@@ -6838,13 +6841,13 @@ type pkg/job.NewLog struct{Log pkg/job.LogRef; Ref pkg/secret.ItemRef; NewKey pk
 type pkg/job.NewPlan struct{Plan pkg/job.PlanRef; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
-type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool}
+type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool; Delay time.Duration}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string}
 type pkg/job.OutputKind string
 type pkg/job.Page struct{Jobs []pkg/job.Job; Damaged []pkg/job.DamagedRow; After pkg/job.ID}
-type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
+type pkg/job.Phase struct{Kind pkg/job.PhaseKind; Operation string; Claims int; Waits int; Refusals int; Executor string; Steps []pkg/job.StepRecord; StateVersion string; Plan *pkg/job.PlanRef; Gates []pkg/job.Gate; Approvals []pkg/job.Approval; StartedAt time.Time; FinishedAt time.Time}
 type pkg/job.PhaseClaim struct{Job pkg/job.ID; Phase int; Claim pkg/durable.Claim; Fence pkg/namespace.Fence}
 type pkg/job.PhaseClock struct{Jobs pkg/job.Store}
 type pkg/job.PhaseKind string

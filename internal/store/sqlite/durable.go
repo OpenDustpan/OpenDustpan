@@ -617,6 +617,19 @@ func releaseEnd(row db.DurableOperation, now int64) (db.DurableOperation, error)
 	return clearClaim(row, now), nil
 }
 
+// delayedReleaseEnd returns the rule of durable.Store.Release that lets no
+// claim take the operation before d passed.
+func delayedReleaseEnd(d time.Duration) endRule {
+	return func(row db.DurableOperation, now int64) (db.DurableOperation, error) {
+		out, err := releaseEnd(row, now)
+		if out.State == string(durable.StatePending) {
+			out.NotBeforeMs += durationMs(d)
+		}
+
+		return out, err
+	}
+}
+
 // deadlineReleaseEnd is the rule of durable.Store.ReleaseAtDeadline: the end
 // of Release, with one more deadline release when the operation returns to
 // pending. A cancel that it finds ends the operation without one.

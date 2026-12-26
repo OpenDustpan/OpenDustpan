@@ -247,11 +247,11 @@ func TestEditValuesKeepTheAccessLimits(t *testing.T) {
 }
 
 // TestEditCostsOfTheApp counts the signed calls of the starts and the views of one
-// connection, with no delivery. They fit in 56 calls, and no answer is 503.
+// connection, with no delivery. They fit in 30 calls, and no answer is 503.
 func TestEditCostsOfTheApp(t *testing.T) {
 	t.Parallel()
 
-	const starts, views = 10, 8
+	const starts, views = 5, 5
 
 	limits := forge.DefaultCheckLimits()
 	limits.PerApp = 4*starts + 2*views
@@ -260,18 +260,74 @@ func TestEditCostsOfTheApp(t *testing.T) {
 
 	for i := range starts {
 		started := w.start(t, editBody(fmt.Sprintf("size-%d", i), ""))
-		path := jobsPath + "/" + started.ID + "/edits"
-
-		want := http.StatusOK
-		if i >= views {
-			want = http.StatusTooManyRequests
-		}
 
 		// Many reads of one job cost one read of the Git host.
 		for range 10 {
-			w.request(t, http.MethodGet, path, "", want)
+			w.request(t, http.MethodGet, jobsPath+"/"+started.ID+"/edits", "", http.StatusOK)
 		}
 	}
+
+	w.request(t, http.MethodPost, jobsPath, editBody("more", ""), http.StatusTooManyRequests)
+}
+
+// TestDeliveryCostsOfTheApp counts the signed calls of one delivery. With one call
+// less, the job waits in the queue and tells why.
+func TestDeliveryCostsOfTheApp(t *testing.T) {
+	t.Parallel()
+
+	const start = 4
+
+	done := waitAnswer{State: string(job.StateAwaitingState), Wait: ""}
+	waits := waitAnswer{State: string(job.StateDispatched), Wait: string(job.WaitGitHostBudget)}
+
+	for d, cost := range map[job.Delivery]int{job.DeliveryDirectPush: 3, job.DeliveryReviewRequest: 4} {
+		if got := deliverWith(t, d, start+cost); got != done {
+			t.Errorf("%s with %d calls: job = %+v, want %+v", d, cost, got, done)
+		}
+
+		if got := deliverWith(t, d, start+cost-1); got != waits {
+			t.Errorf("%s with %d calls: job = %+v, want %+v", d, cost-1, got, waits)
+		}
+	}
+}
+
+// waitAnswer is the part of a job that tells whether it waits.
+type waitAnswer struct {
+	State string `json:"state"`
+	Wait  string `json:"wait"`
+}
+
+// deliverWith starts one edit with the delivery d, runs its deliver phase one
+// time and returns the job. The app has calls signed calls for both.
+func deliverWith(t *testing.T, d job.Delivery, calls int) waitAnswer {
+	t.Helper()
+
+	var executor *writebacksvc.Service
+
+	limits := forge.DefaultCheckLimits()
+	limits.PerApp = calls
+
+	w := newEditWorldOf(t, d, func(srv *Server) {
+		executor, srv.writeBackExecutor = srv.writeBackExecutor, nil
+	}, WithGitHostCheckLimits(limits))
+	id := w.start(t, editBody("large", "")).ID
+
+	if executor == nil {
+		t.Fatal("the server has no executor")
+	}
+
+	if err := executor.RunOnce(t.Context()); err != nil {
+		t.Fatalf("%s: RunOnce = %v", d, err)
+	}
+
+	var got waitAnswer
+
+	raw := w.request(t, http.MethodGet, jobsPath+"/"+id, "", http.StatusOK)
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode the job: %v", err)
+	}
+
+	return got
 }
 
 // TestEditPushesDirectly sets the option of the unit: the commit goes to the

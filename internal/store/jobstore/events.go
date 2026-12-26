@@ -39,6 +39,8 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
+	countWait(next, c)
+
 	if err := countRefusal(next, c); err != nil {
 		return err
 	}
@@ -58,6 +60,17 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	default:
 		// Every other event changes the state only.
 		return nil
+	}
+}
+
+// countWait adds 1 to Phase.Waits of the current phase when the end of the
+// change has a delay. Only a release can have one.
+//
+// Defense in depth: the check of the change refuses a delay on another event.
+// This check stays so that a new caller cannot hide a claim that worked.
+func countWait(next *job.Job, c *job.Change) {
+	if c.End != nil && c.Event == job.EventRelease && c.End.Delay > 0 && next.Current < len(next.Phases) {
+		next.Phases[next.Current].Waits++
 	}
 }
 

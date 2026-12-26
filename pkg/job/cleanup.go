@@ -117,7 +117,24 @@ func (j *Job) pushUnknown() bool {
 // reasonPushUnknown is the reason of a canceled job for which pushUnknown is
 // true.
 func reasonPushUnknown(id ID) string {
-	return fmt.Sprintf("canceled after the direct push began: its commit can be on the branch. "+
+	return "canceled after " + pushUnknownText(id)
+}
+
+// withPush returns the reason of the end of j, and adds pushUnknownText when
+// pushUnknown is true. Each end of a claimed job that its executor does not make
+// uses it, because no executor then says what the push did.
+func (j *Job) withPush(reason string) string {
+	if !j.pushUnknown() {
+		return reason
+	}
+
+	return reason + "; " + pushUnknownText(j.ID)
+}
+
+// pushUnknownText tells what a person must do when nobody knows the result of
+// the direct push of the job id.
+func pushUnknownText(id ID) string {
+	return fmt.Sprintf("the direct push began: its commit can be on the branch. "+
 		"Search the branch for the trailer %q.", TrailerJob+": "+string(id))
 }
 

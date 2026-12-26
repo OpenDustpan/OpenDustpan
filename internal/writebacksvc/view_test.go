@@ -232,7 +232,7 @@ func TestViewRefuses(t *testing.T) {
 func TestViewHasABudget(t *testing.T) {
 	t.Parallel()
 
-	const most = 8
+	const most = 5
 
 	w := newView(t)
 
