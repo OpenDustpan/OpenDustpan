@@ -103,7 +103,12 @@ const (
 	// restore empties it, so the next walk starts at the newest job.
 	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
 	TableJobTokens              = "job_tokens"
-	TableLocalUserResets        = "local_user_resets"
+	// TableSourceSnapshotJobs names the jobs that use a source snapshot.
+	TableSourceSnapshotJobs = "source_snapshot_jobs"
+	// TableSourceSnapshots holds the source snapshots. Their blobs are not in
+	// a backup, so the rows are not in it.
+	TableSourceSnapshots = "source_snapshots"
+	TableLocalUserResets = "local_user_resets"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
