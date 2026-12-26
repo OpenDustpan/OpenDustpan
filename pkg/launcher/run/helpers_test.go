@@ -273,7 +273,15 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 			}
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: false, SessionOpen: false}), nil
+		return answer(
+			200,
+			&protocol.RenewResponse{
+				ExpiresAt:   time.Now(),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    false,
+				SessionOpen: false,
+			},
+		), nil
 	case protocol.PathSessionCredentials:
 		return f.credentialsAnswer(req), nil
 	case protocol.PathSessionPlanCommit:
@@ -552,7 +560,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),
-		Capabilities: noCapabilities,
+		Capabilities: noCapabilities, Clock: nil,
 	}
 
 	// The tests run steps in parallel in one process: a sweep of one run

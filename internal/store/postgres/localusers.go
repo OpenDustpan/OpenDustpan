@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -25,12 +26,22 @@ var (
 )
 
 // CreateUser implements localuser.Store.
-func (s *Store) CreateUser(ctx context.Context, u localuser.User, e audit.Entry) error {
-	if err := u.Validate(); err != nil {
+func (s *Store) CreateUser(
+	ctx context.Context, p principal.Principal, u localuser.User, created, e audit.Entry,
+) error {
+	if err := localuserstore.CheckCreate(p, u); err != nil {
 		return err
 	}
 
 	return s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
+		if err := insertPrincipal(ctx, tx.q, p); err != nil {
+			return err
+		}
+
+		if _, err := appendServerEntry(ctx, tx, created); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+
 		return localuserstore.CreateUser(ctx, localUserTx{q: tx.q, srv: &tx, entry: &e}, u)
 	})
 }

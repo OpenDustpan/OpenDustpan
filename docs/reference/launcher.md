@@ -92,8 +92,8 @@ once, closes the pipe, and never writes the token to its output or to a log.
    in the header `Dustpan-Release`. When the server answers
    `version-ahead`, the launcher tries again every 10 seconds for at most
    15 minutes.
-4. It renews the claim at a third of the lease, at
-   `POST /runner/v1/session/renew`.
+4. It renews the claim before the first step, and then at each third of the lease,
+   at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
    1. records the start of the step.
    2. starts the argument list of the step with no shell, in its own session
@@ -163,7 +163,8 @@ large files that change often needs more memory than a small one.
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
-restarts while a step ran, it ends the process group of that step only while
+restarts while a step ran, it ends the process group of that step before it renews
+the claim: another runner can have the work by then. It does so only while
 the leader of the step still runs. When the leader has ended, the launcher
 sends no signal, because a new process can have the number of the group. It
 writes an audit record and a log line that name the step and the number of
@@ -186,6 +187,11 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+The launcher does not stop the requests of a step to the metadata service of a
+cloud. [Cloud credentials of the
+host](../guides/launcher-credentials.md#cloud-credentials-of-the-host) lists what
+the launcher stops and what you must close.
+
 A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
 It names the file `tofu.tfrc` in the directory of the step. The file names the
 credentials helper `dustpan` and holds no token. The launcher links itself as
@@ -205,9 +211,9 @@ A step of the role `tool` of a Pulumi job gets these variables instead:
 The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
-does not find a copy of the token that a step writes to `HOME` or to the
-checkout, and a later step can read that copy. The plugins stay for the
-next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+does not find a copy of the token that a step writes to another place, for
+example `HOME`, `TMPDIR` or the checkout, and a later step can read that copy.
+The plugins stay for the next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
 
@@ -257,6 +263,27 @@ step. A step with no timeout has a timeout of 1 hour.
 When the claim ends under the launcher, the launcher sends `SIGKILL` to the process group at
 once, reports nothing more, and stops with the exit code 69.
 
+### The lease of the claim
+
+The claim has a lease, and each renewal starts it again. The launcher renews the
+claim before the first step, and then after each third of the lease. When the
+server cannot renew the claim before the first step, no step starts. One renewal
+waits for at most 10 seconds. After a renewal that failed, the launcher tries
+again after a ninth of the lease.
+
+The launcher does not need the server to see the end of the lease. When no
+renewal succeeded for the time of the lease less 5 seconds, the launcher counts
+the claim as lost. With the default lease of 90 seconds, that is about 85 seconds
+after the last renewal. The log of the launcher then says `the lease of the
+claim ends without a renewal: the claim is lost`. The server can give the work
+to another runner at the end of the lease, so the step must not run after it.
+The launcher sends the kill signal each second until the step ends. It also stops
+each call that still waits for the server.
+On Linux, the time that the machine was suspended counts too.
+
+If your server is not available for longer, for example during an upgrade, set a
+longer `lease` on the runner pool. The longest lease is 10 minutes.
+
 ## Exit codes
 
 The runner reads the exit code to decide what to do with the claim.
@@ -270,7 +297,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The launcher has no code for the steps, or a cancel or a stop ended the work on it. It reported the failed phase with the reason (see [The code of a job](#the-code-of-a-job)). No step started. | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
-| 70 | The launcher could not report the end of the phase. | Lets the claim expire. |
+| 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
 
 A helper mode stops with 0 when it answered, and with 1 when it failed.
@@ -351,7 +378,9 @@ launcher ends with the exit code 69. Start the job again.
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
   the exit code 65.
-- **Step users.** The steps run as the user of the launcher.
+- **Step users.** By default, the steps run as the user of the launcher. Only a
+  Firecracker or a gVisor coordinator can set another user. See
+  [Run the steps of a phase as a separate user](../guides/runner-step-user.md).
 
 ## Cleanup mode
 

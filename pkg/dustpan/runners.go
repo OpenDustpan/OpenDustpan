@@ -518,7 +518,13 @@ func newRunnerPoolsHandler(
 		return nil, false, nil
 	}
 
+	idem, err := idempotencyMiddleware(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+
 	pools, err := runnerpools.NewHandler(runnerpools.Config{
+		Idempotency: idem,
 		AddressGate: routeAddressGate(cfg),
 		Namespaces:  svc.namespaces, Pools: cfg.runners, Members: cfg.runners,
 		Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
@@ -678,8 +684,8 @@ func newProxySessionService(cfg *settings, svc services) (*proxysessionsvc.Servi
 
 	proxies, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: settingsStore, Rules: rules.ProxyRules(), Secrets: svc.secrets, Namespaces: svc.namespaces,
-		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Units: cfg.inventoryReader,
-		Audit: entries, Logger: cfg.logger, Now: cfg.now,
+		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Runners: cfg.runners,
+		Units: cfg.inventoryReader, Audit: entries, Logger: cfg.logger, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("proxy session service: %w", err)

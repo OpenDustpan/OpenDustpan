@@ -7,6 +7,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -80,6 +81,11 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
+				clock:           stillClock,
+				leaseEnds:       time.Hour,
+				lease:           time.Hour,
+				renewSent:       time.Time{},
+				endWork:         nil,
 			}
 
 			if tt.lost {
@@ -211,6 +217,9 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 	var cfg Config
 
 	return &phaseRun{
+		clock:           stillClock,
+		leaseEnds:       time.Hour,
+		lease:           time.Hour,
 		cfg:             &cfg,
 		log:             slog.New(slog.DiscardHandler),
 		sess:            nil,
@@ -236,6 +245,8 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
+		renewSent:       time.Time{},
+		endWork:         nil,
 		events:          make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",

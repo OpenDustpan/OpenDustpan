@@ -57,7 +57,7 @@ const (
 func openReasons() []string {
 	return []string{
 		protocol.ErrorRulesNotRenderable, protocol.ErrorClaimLost, protocol.ErrorBadProof,
-		protocol.ErrorWrongSessionKind,
+		protocol.ErrorWrongSessionKind, protocol.ErrorIsolationRefused,
 	}
 }
 

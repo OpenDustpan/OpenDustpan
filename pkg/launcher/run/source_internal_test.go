@@ -27,6 +27,7 @@ func sourcePhase(t *testing.T) *phaseRun {
 	r.cfg = new(Config)
 	r.cfg.WorkDir = t.TempDir()
 	r.log = slog.New(slog.DiscardHandler)
+	r.clock, r.leaseEnds = stillClock, time.Hour
 	r.checkout = filepath.Join(r.cfg.WorkDir, "checkout")
 
 	if err := os.Mkdir(r.checkout, 0o700); err != nil {

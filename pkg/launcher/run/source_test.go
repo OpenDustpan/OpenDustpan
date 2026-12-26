@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -643,6 +644,48 @@ func untilEnd(ctx context.Context) error {
 	return fmt.Errorf("stream: %w", ctx.Err())
 }
 
+// noAnswer makes the download of c send nothing. The function that it returns fails the
+// test when the download ended at its time limit, and not at once with the claim.
+func noAnswer(t *testing.T, c *codeServer) func() {
+	t.Helper()
+
+	ended := make(chan error, 1)
+	c.during = func(ctx context.Context) error {
+		err := untilEnd(ctx)
+		ended <- err
+
+		return err
+	}
+
+	return func() {
+		t.Helper()
+
+		if err := <-ended; errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the download ended with %v, want its end with the claim", err)
+		}
+	}
+}
+
+// renewDuringTheDownload makes c answer each renewal with resp after the start of the
+// download. The launcher needs one good renewal before it asks for the source.
+func renewDuringTheDownload(c *codeServer, resp func() *session.Response) {
+	var started atomic.Bool
+
+	wait := c.during
+	c.during = func(ctx context.Context) error {
+		started.Store(true)
+
+		return wait(ctx)
+	}
+	c.renew = func(int) *session.Response {
+		if started.Load() {
+			return resp()
+		}
+
+		return nil
+	}
+}
+
 // TestSourceStops proves that a cancel, a lost claim, a stop of the launcher and the time
 // limit end a download that sends nothing, and that no step starts.
 func TestSourceStops(t *testing.T) {
@@ -655,12 +698,14 @@ func TestSourceStops(t *testing.T) {
 		reason string
 	}{
 		{"cancel", func(c *codeServer, _ runConfig) {
-			c.renew = func(int) *session.Response {
-				return answer(200, &protocol.RenewResponse{ExpiresAt: credentialExpiry(), Canceled: true, SessionOpen: false})
-			}
+			renewDuringTheDownload(c, func() *session.Response {
+				return answer(200, &protocol.RenewResponse{
+					ExpiresAt: credentialExpiry(), Lease: protocol.FromStd(time.Minute), Canceled: true, SessionOpen: false,
+				})
+			})
 		}, launcher.ExitSource, "the job was canceled"},
 		{"lost claim", func(c *codeServer, _ runConfig) {
-			c.renew = func(int) *session.Response { return refusal(409, protocol.ErrorClaimLost) }
+			renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
 		}, launcher.ExitClaimLost, ""},
 		{
 			"stop", func(c *codeServer, rc runConfig) {
@@ -731,28 +776,63 @@ func TestALostClaimDuringTheDownloadReadsNoPlan(t *testing.T) {
 			c := newCodeServer(t)
 			givePlan(c.fakeServer)
 
-			started := make(chan struct{})
-			c.during = func(ctx context.Context) error {
-				close(started)
-
-				return untilEnd(ctx)
-			}
-			c.renew = func(int) *session.Response {
-				select {
-				case <-started:
-					return refusal(409, protocol.ErrorClaimLost)
-				default:
-					return nil
-				}
-			}
+			endedWithTheClaim := noAnswer(t, c)
+			renewDuringTheDownload(c, func() *session.Response { return refusal(409, protocol.ErrorClaimLost) })
 
 			rc := sourceRun(t, c, user)
 			run.SetSourceLimit(rc.Config, 20*time.Second)
 			wantExit(t, rc, launcher.ExitClaimLost)
 			checkNoSource(t, c, rc)
+			endedWithTheClaim()
 
 			if c.streams != 0 || c.finish != nil {
 				t.Errorf("the launcher read %d plans and sent finish = %+v, want none", c.streams, c.finish)
+			}
+		})
+	}
+}
+
+// TestTheEndOfTheLeaseEndsTheDownload proves that the launcher ends a download when its
+// own clock says that the lease ended, with a server that renews no claim any more. No
+// step starts and the launcher reports nothing: another runner can have the job.
+func TestTheEndOfTheLeaseEndsTheDownload(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				down atomic.Bool
+				now  atomic.Int64
+			)
+
+			c := newCodeServer(t)
+			endedWithTheClaim := noAnswer(t, c)
+			wait := c.during
+			c.during = func(ctx context.Context) error {
+				down.Store(true)
+				now.Store(int64(time.Hour))
+
+				return wait(ctx)
+			}
+			c.renew = func(int) *session.Response {
+				if down.Load() {
+					return refusal(503, protocol.ErrorUnavailable)
+				}
+
+				return nil
+			}
+
+			rc := sourceRun(t, c, user)
+			rc.Clock = func() (time.Duration, error) { return time.Duration(now.Load()), nil }
+			run.SetSourceLimit(rc.Config, 20*time.Second)
+			wantExit(t, rc, launcher.ExitClaimLost)
+			checkNoSource(t, c, rc)
+			endedWithTheClaim()
+
+			if c.finish != nil {
+				t.Errorf("finish = %+v after the end of the lease, want none", c.finish)
 			}
 		})
 	}

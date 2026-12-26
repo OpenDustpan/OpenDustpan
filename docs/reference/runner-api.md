@@ -198,7 +198,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -328,6 +328,15 @@ and the poll looks for other work of the pool. The refusal writes an audit
 entry with the action `runner:claim`, the outcome `denied`, the runner, the
 unit, the job ID and the reason.
 
+A poll never repeats a change. When the lease of a claim lapsed after a step
+that can change resources began, the next claim of that phase is refused. The
+phase and the job fail with a reason that names the step. The refusal writes
+the same audit entry: the action `runner:claim`, the outcome `denied`, the
+runner of the poll, the unit, the job ID and the reason. Read the state of the
+unit before you start a new job. The same applies to a job that a person canceled
+after the change began. When the namespace of the unit no longer exists, the server
+writes a log line and no audit entry.
+
 The launcher of a claim must open its job session within 30 minutes of the
 claim. After that time, a renewal of a claim with no job session gives the
 claim back through the job service, with the same rules as a release, and
@@ -345,6 +354,9 @@ The server checks the `reason` of a release with an allowlist:
 | `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
 | `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
 | `operation-pod-refused` | none | Releases the claim, then writes the audit entry `claim-refused` with the change `refusal`. |
+| `image-pull-failed` | none | The coordinator could not get the image. The server does the same as for `step-user-refused`. |
+| `sandbox-start-failed` | none | The sandbox did not start, so no launcher ran. The server does the same as for `step-user-refused`. |
+| `work-refused` | none | The coordinator does not accept the work. The server does the same as for `step-user-refused`. |
 | Any other text, or none | ignored | Releases the claim, then writes the audit entry `claim-released` with the reason. |
 
 The reason `operation-pod-refused` is for the pod of an operation. No user can
@@ -354,9 +366,10 @@ start a job in that pod yet, so no coordinator sends this reason. The field
 with this reason and no `refusal`, an unknown code or an `exitCode` gets 400
 `invalid`. A `refusal` with another reason gets 400 `invalid`. The claim stays.
 
-A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
-and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
-of a sweep pool takes no refusal reason and gets 400 `invalid`.
+A release with `launcher-exit` and no `exitCode` or another value gets 400
+`invalid`. An `exitCode` with another refusal reason gets 400 `invalid`. The
+claim stays. A claim of a sweep pool takes no refusal reason and gets 400
+`invalid`.
 
 Another reason is at most 256 bytes of UTF-8 text with only printable
 characters: no CR, LF, tab, other control character or format character. A
@@ -377,10 +390,12 @@ The audit entry `claim-refused` has the action `runner:claim`, the outcome
 `released`, `failed` or `phase-failed`. If the append fails, the answer is an
 error and the release stays.
 
-Each release with one of the three refusal reasons adds 1 to the count of refusals of the
-phase. The third one fails the phase with the reason
-`the runner refused this phase 3 times.`, and the change `release` is
-`phase-failed`.
+Each release with a refusal reason, all rows of the table except the last, adds 1
+to the count of refusals of the phase. The third one fails the phase, and the
+change `release` is `phase-failed`. The reason of the job names the last refusal,
+for example `the runner refused this phase 3 times. The last reason is
+image-pull-failed.` Another reason does not count. Use it when the runner itself
+stops, for example `runner-stopping`.
 
 ## The job session
 
@@ -391,7 +406,7 @@ runner key cannot call them.
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /session` | the handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the assignment |
-| `POST /session/renew` | none | the new expiry, `canceled` |
+| `POST /session/renew` | none | the new expiry, the `lease` that starts, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
@@ -401,6 +416,18 @@ runner key cannot call them.
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
 | `POST /session/credentials` | the name of the step | the job token of the step and its expiry, and the git credential of the step for a pool with the git credential mode `forge` |
 | `POST /session/finish` | `succeeded` and a reason | 204 |
+
+The server does not take the word of a runner for a success. `succeeded: true`
+needs an end record under the current claim for each step of the phase, with the
+exit code 0 or for a step that may fail. A phase with no step does not succeed,
+and an apply phase needs a step that can change resources and that did not end
+with the exit code -1. A step that did not start has the exit code -1, and a step
+that a signal ended has 128 plus the signal number. Otherwise the answer is 400
+`invalid`, and the audit log gets a `runner.finish.refused` entry with outcome
+`denied`. It keeps the first refusal of a runner in each window and counts the
+others in the next entry. The refusal does not end the phase and does not release
+the claim. If the claim then ends and a step that changes resources began, the job
+fails, and its reason tells the user to read the state of the unit first.
 
 The exchange has no proof of an existing key. The handoff token and the
 signature of the new key authenticate it. Its `Dustpan-Proof` subject is the
@@ -785,6 +812,22 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
+A runner with the isolation `process` cannot keep proxy rules. The server reads the
+stored isolation of the runner on the handoff path, on the session path and on the
+credential path. For a unit with proxy rules, each of them answers 403 with the code
+`isolation-refused` and writes a denied entry with the same reason. Such a runner gets
+no proxy handoff token, no session and no credential. The proxy rules of the namespace
+count too. The server does not check the isolation when a runner claims the job.
+
+The isolation is what the runner declares when it joins, and the allowlist of the pool
+bounds it. The server cannot measure it. A host that you do not trust can declare
+another kind. To keep such a declaration out, give the join token of a pool only to
+hosts that you trust, and leave `process` out of the `isolation` of the pool.
+
+Only a claim of a unit with proxy rules gets the upstream credential. For another
+claim, the credential path answers 404 with the code `no-upstream`, and the denied
+entry has the reason `no-proxy-rules`.
+
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one
 `runner.session.refused` entry with outcome `denied` and the reason
@@ -805,13 +848,16 @@ Each answer with a status of 400 or more has the body
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
 | `wrong-session-kind` | 403 | The session is of another kind than the path needs. |
+| `isolation-refused` | 403 | The unit has proxy rules, and the isolation of the runner cannot keep them. |
 | `retired` | 403 | An administrator retired the runner. |
 | `grant-lost` | 403 | The starter of the job is disabled, or no longer holds the action that starts the job. |
 | `not-found` | 404 | The token, the pool or the claim is not known. |
+| `no-upstream` | 404 | The pool has no upstream credential, or the unit of the claim has no proxy rules. |
 | `claim-lost` | 409 | The claim is not live. The runner stops the work. |
 | `conflict` | 409 | The request conflicts with the state of the server. |
 | `source-not-ready` | 409 | The server still gets the code of the job. Wait for `Retry-After`. |
 | `source-failed` | 409 | The code of the job never comes. `message` has the reason, and no step starts. |
 | `plan-stale` | 409 | The plan read an old state version, and the phase failed. Or the plan to apply is missing, redacted or not valid, and the runner stops the work. |
+| `rules-not-renderable` | 422 | The server cannot use the stored proxy rules of the unit or its namespace. |
 | `version-unsupported`, `version-ahead` | 426 | The release of the runner is outside the skew. |
 | `rate-limited`, `unavailable` | 429, 503 | Wait for `Retry-After`. |
