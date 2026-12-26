@@ -219,3 +219,23 @@ func TestCheckoutNeedsATimeLimit(t *testing.T) {
 		t.Errorf("checkout = %v, want errNoDeadline", err)
 	}
 }
+
+// TestCheckoutNeedsAReadOnlyPack proves that no child gets a pack that it can change.
+func TestCheckoutNeedsAReadOnlyPack(t *testing.T) {
+	t.Parallel()
+
+	pack, err := newWorkFile(t.TempDir())
+	if err != nil {
+		t.Fatalf("make the pack: %v", err)
+	}
+
+	defer pack.close()
+
+	if err = checkReadOnly(pack.write); !errors.Is(err, errPackWritable) {
+		t.Errorf("a pack open for writing = %v, want errPackWritable", err)
+	}
+
+	if err = checkReadOnly(pack.read); err != nil {
+		t.Errorf("a pack open for reading = %v, want no error", err)
+	}
+}

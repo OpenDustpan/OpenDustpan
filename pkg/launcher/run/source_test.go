@@ -598,6 +598,32 @@ func TestSourceKeepsOtherFiles(t *testing.T) {
 	}
 }
 
+// TestALinkInPlaceOfTheCheckout proves that a link that a step of an earlier launcher left
+// on the work directory sends no file to its target. With a step user, each entry is
+// refused.
+func TestALinkInPlaceOfTheCheckout(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, target := newCodeServer(t), t.TempDir()
+			rc := sourceRun(t, c, user)
+
+			if err := os.Symlink(target, filepath.Join(rc.workDir, "checkout")); err != nil {
+				t.Fatalf("make the link: %v", err)
+			}
+
+			wantExit(t, rc, launcher.ExitSandbox)
+
+			if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 || len(c.begun) != 0 {
+				t.Errorf("the target has %v (%v), the steps are %q; want nothing", entries, err, c.begun)
+			}
+		})
+	}
+}
+
 // TestSourceRemovesAFailedCheckout proves that the directory of a checkout that failed
 // goes away with what it holds.
 func TestSourceRemovesAFailedCheckout(t *testing.T) {
