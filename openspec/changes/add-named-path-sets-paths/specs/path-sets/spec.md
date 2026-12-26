@@ -26,7 +26,7 @@ When a save carries a stale If-Match version, the server SHALL refuse the write 
 
 ### Requirement: Require a version for a replace
 
-When a replace or a delete of a stored path set carries no If-Match version and no If-None-Match header, the server SHALL refuse the write with 428.
+When a replace of a stored path set carries no If-Match version and no If-None-Match header, or a delete carries no If-Match version, the server SHALL refuse the write with 428.
 
 #### Scenario: No version
 - **WHEN** a save of a stored path set carries no If-Match version and no If-None-Match header
