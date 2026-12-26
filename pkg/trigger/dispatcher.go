@@ -413,18 +413,8 @@ func reloadRefusal(err error) error {
 		errors.Is(err, ErrCycle) || errors.Is(err, ErrRunAs) {
 		return ErrRunAs
 	}
-	return reloadReadError{}
+	return dispatchReadError{}
 }
-
-// Keep the refusal and its audit reason. Only the caller needs to know
-// that the check failed. Do not retain the store error or the trigger ID.
-type reloadReadError struct{}
-
-func (reloadReadError) Error() string { return ErrRunAs.Error() }
-
-func (reloadReadError) Unwrap() error { return ErrRunAs }
-
-func (reloadReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
 
 // checkService checks the grants of the run-as principal on the target and on
 // the source of t. The authorizer looks the service up by its subject, so
@@ -463,18 +453,19 @@ func dispatchServiceError(err error) error {
 	if errors.Is(err, ErrRunAs) {
 		return ErrRunAs
 	}
-	return serviceReadError{}
+	return dispatchReadError{}
 }
 
-// serviceReadError keeps the same refusal and audit reason for Upstream.
-// A delivery can also tell that the service check could not run.
-type serviceReadError struct{}
+// dispatchReadError reports that the reload of the trigger, or a service, unit or
+// grant check, could not run. It keeps the refusal and the audit reason of
+// Upstream. It holds no store error and no ID.
+type dispatchReadError struct{}
 
-func (serviceReadError) Error() string { return ErrRunAs.Error() }
+func (dispatchReadError) Error() string { return ErrRunAs.Error() }
 
-func (serviceReadError) Unwrap() error { return ErrRunAs }
+func (dispatchReadError) Unwrap() error { return ErrRunAs }
 
-func (serviceReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+func (dispatchReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
 
 func (d *dispatcher) checkGrant(ctx context.Context, auth identity.Authorizer, service identity.Principal,
 	action identity.Action, unit graph.Unit,
@@ -500,7 +491,7 @@ func grantReadError(err error) error {
 	if errors.Is(err, ErrUnitGone) || errors.Is(err, identity.ErrDenied) {
 		return ErrRunAs
 	}
-	return serviceReadError{}
+	return dispatchReadError{}
 }
 
 // refuse writes the audit entry of a refused start and returns the error of

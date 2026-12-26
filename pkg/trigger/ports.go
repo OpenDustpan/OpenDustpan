@@ -247,6 +247,8 @@ type Dispatcher interface {
 	// So check for ErrVersionMismatch before ErrRunAs. The text holds trigger
 	// IDs and can hold driver text: write it to the server log only, never to
 	// an answer. A replay of the event audits each denial again.
+	// When a check could not run, the outcome matches both ErrRunAs and
+	// job.ErrCheckUnavailable. So check for job.ErrCheckUnavailable first.
 	// Automatic starts return ErrRunAs even with a valid service until the
 	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)
