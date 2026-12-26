@@ -293,7 +293,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	}
 
 	steps.Serve = func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-		if route.Mutating(r.Method) && idempotent.Present(r) {
+		if route.Mutating(r) && idempotent.Present(r) {
 			h.serveKeyed(w, r, rt, p, obj)
 
 			return

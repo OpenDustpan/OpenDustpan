@@ -287,7 +287,8 @@ func TestMutating(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			t.Parallel()
 
-			if got := route.Mutating(method); got != want {
+			r := httptest.NewRequestWithContext(t.Context(), method, "/", http.NoBody)
+			if got := route.Mutating(r); got != want {
 				t.Fatalf("Mutating(%q) = %t, want %t", method, got, want)
 			}
 		})

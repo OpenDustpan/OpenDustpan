@@ -524,7 +524,7 @@ func (h *Handler) beginBulkCall(r *http.Request, p identity.Principal, raw []byt
 		return nil, err
 	}
 
-	ref := idempotency.Ref{Principal: p.Subject, Method: r.Method, Path: r.URL.EscapedPath(), Key: callKey}
+	ref := idempotent.RefOf(r, p.Subject, callKey)
 
 	res, err := h.records.Begin(r.Context(), ref, raw, time.Time{})
 	if err != nil {
@@ -611,7 +611,7 @@ func (h *Handler) bulkItemKeyed(r *http.Request, p identity.Principal, unit bulk
 		return h.bulkFailure(r, id, fmt.Errorf("fingerprint item: %w", err))
 	}
 
-	ref := idempotency.Ref{Principal: p.Subject, Method: r.Method, Path: r.URL.EscapedPath(), Key: itemKey}
+	ref := idempotent.RefOf(r, p.Subject, itemKey)
 
 	res, err := h.records.Begin(ctx, ref, material, time.Time{})
 	if err != nil {
