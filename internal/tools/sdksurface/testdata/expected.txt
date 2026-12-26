@@ -10,3 +10,4 @@ pkg/port: Record.Value names internal/hidden.Value
 pkg/port: Store.Write names internal/hidden.Value
 pkg/port: Unused is not reachable
 pkg/runner/runneronly/route: Leak names internal/hidden.Value
+pkg/runner/runneronlyx: no type is reachable from pkg/dustpan or a store port

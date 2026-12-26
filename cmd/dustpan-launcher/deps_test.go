@@ -62,6 +62,7 @@ func TestLinkedDependencies(t *testing.T) {
 		module + "internal/defaultlog",
 		module + "internal/logguard",
 		module + "internal/runnerproxysvc",
+		module + "pkg/runner/runneronly/sandboxroute",
 	}
 
 	for _, dep := range goList(t, module+"cmd/dustpan-launcher") {
@@ -71,9 +72,12 @@ func TestLinkedDependencies(t *testing.T) {
 			}
 		}
 
-		if strings.HasPrefix(dep, module+"internal/") && !slices.Contains(contract, dep) &&
-			!slices.Contains(allowed, dep) {
-			t.Errorf("the launcher links %q, an internal package that the launcher contract does not link", dep)
+		// A package for the runner only is no part of the frozen SDK, so each one needs a
+		// line in the list too.
+		narrow := strings.HasPrefix(dep, module+"internal/") || strings.HasPrefix(dep, module+"pkg/runner/runneronly/")
+
+		if narrow && !slices.Contains(contract, dep) && !slices.Contains(allowed, dep) {
+			t.Errorf("the launcher links %q, a package that the launcher contract does not link", dep)
 		}
 	}
 }
