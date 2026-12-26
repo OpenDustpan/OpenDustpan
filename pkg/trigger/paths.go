@@ -24,6 +24,10 @@ const (
 	// pathSeparator joins the patterns in the stored text. No pattern holds it:
 	// a pattern has no control character.
 	pathSeparator = "\n"
+	// maxMatchSteps bounds the work of one call of Watches or Match, about a
+	// tenth of a second. A person who can push chooses the names of the files, and
+	// the product of the names and the patterns has no other bound.
+	maxMatchSteps = 50_000_000
 )
 
 // Paths is the paths filter of a review-request-push trigger: the patterns of
@@ -35,6 +39,8 @@ const (
 // matches the file of that name, and each file below the directory of that name.
 // In one segment, "*" matches any characters and "?" matches one character. A
 // segment "**" matches zero or more segments. The pattern "." matches each file.
+// Git lists a submodule and a symbolic link as one name, so a pattern also matches
+// a file whose name is a directory above the first wildcard of the pattern.
 //
 // Paths is comparable, so that two triggers compare with ==. The field is not
 // exported: NewPaths and StoredPaths make a value, and Validate checks it.
@@ -94,17 +100,15 @@ func (p Paths) Validate() error {
 
 // Match reports whether file matches a pattern of p. A file that is not a clean
 // relative path in the repository matches nothing, and a filter that nobody set
-// matches nothing.
+// matches nothing. A file that needs too much work to compare matches.
 func (p Paths) Match(file string) bool {
 	if !cleanRelative(file) || file == allPaths {
 		return false
 	}
 
-	segments := strings.Split(file, "/")
+	m := newPathMatcher(p)
 
-	return slices.ContainsFunc(p.Patterns(), func(pattern string) bool {
-		return pattern == allPaths || matchSegments(strings.Split(pattern, "/"), segments)
-	})
+	return m.match(file) || m.left < 0
 }
 
 // EffectivePaths returns the paths that t watches, and the level that gave
@@ -189,18 +193,93 @@ func cleanRelative(p string) bool {
 		!strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../")
 }
 
+// pathMatcher compares files with the patterns of one filter. left is the number
+// of steps that it can still do. Below zero, its answers mean nothing.
+type pathMatcher struct {
+	patterns [][][]rune
+	left     int
+}
+
+// newPathMatcher parses the patterns of p one time for all the files.
+func newPathMatcher(p Paths) *pathMatcher {
+	texts := p.Patterns()
+	m := &pathMatcher{patterns: make([][][]rune, 0, len(texts)), left: maxMatchSteps}
+
+	for _, text := range texts {
+		m.patterns = append(m.patterns, pathSegments(text))
+	}
+
+	return m
+}
+
+// pathSegments splits a pattern or a file name into its segments.
+func pathSegments(text string) [][]rune {
+	parts := strings.Split(text, "/")
+	out := make([][]rune, 0, len(parts))
+
+	for _, part := range parts {
+		out = append(out, []rune(part))
+	}
+
+	return out
+}
+
+// match reports whether file matches a pattern of m.
+func (m *pathMatcher) match(file string) bool {
+	m.left -= len(file)
+	segments := pathSegments(file)
+
+	return slices.ContainsFunc(m.patterns, func(pattern [][]rune) bool {
+		return m.left >= 0 && (isAllPaths(pattern) || literalParent(pattern, segments) ||
+			m.matchSegments(pattern, segments))
+	})
+}
+
+// isAllPaths reports whether pattern is allPaths. It compares runes, because a text
+// for each file and pattern is work that the limit does not count.
+func isAllPaths(pattern [][]rune) bool {
+	return len(pattern[0]) == 1 && pattern[0][0] == '.'
+}
+
+// isAnySegments reports whether segment is anySegments. Only that segment has two
+// "*" next to each other.
+func isAnySegments(segment []rune) bool {
+	return len(segment) == 2 && segment[0] == '*' && segment[1] == '*'
+}
+
+// literalParent reports whether file is a directory above the files of pattern,
+// before the first wildcard. Git gives such a name for a submodule, a symbolic link
+// or a file in the place of the directory, so all below it can change.
+func literalParent(pattern, file [][]rune) bool {
+	if len(file) >= len(pattern) {
+		return false
+	}
+
+	for i, name := range file {
+		if !slices.Equal(pattern[i], name) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // matchSegments reports whether pattern matches file or a directory above it.
-// It visits each pair of a pattern segment and a file segment once, so its work
-// is bounded for each pattern.
-func matchSegments(pattern, file []string) bool {
+// It visits each pair of a pattern segment and a file segment once.
+func (m *pathMatcher) matchSegments(pattern, file [][]rune) bool {
 	// reached[i] is true when the pattern segments so far match file[:i].
 	reached := make([]bool, len(file)+1)
 	reached[0] = true
 
 	for _, segment := range pattern {
+		m.left -= len(reached)
+		if m.left < 0 {
+			return false
+		}
+
 		next := make([]bool, len(file)+1)
 
-		if segment == anySegments {
+		if isAnySegments(segment) {
 			open := false
 			for i := range reached {
 				open = open || reached[i]
@@ -208,7 +287,7 @@ func matchSegments(pattern, file []string) bool {
 			}
 		} else {
 			for i, name := range file {
-				next[i+1] = reached[i] && matchSegment([]rune(segment), []rune(name))
+				next[i+1] = reached[i] && m.matchSegment(segment, name)
 			}
 		}
 
@@ -222,11 +301,13 @@ func matchSegments(pattern, file []string) bool {
 // matchSegment reports whether pattern matches the whole of name. After a
 // mismatch it goes back only to the last "*", so its work is at most the product
 // of the two lengths.
-func matchSegment(pattern, name []rune) bool {
+func (m *pathMatcher) matchSegment(pattern, name []rune) bool {
 	p, n := 0, 0
 	star, resume := -1, 0
 
-	for n < len(name) {
+	for n < len(name) && m.left >= 0 {
+		m.left--
+
 		switch {
 		case p < len(pattern) && pattern[p] == '*':
 			star, resume = p, n
@@ -247,4 +328,63 @@ func matchSegment(pattern, name []rune) bool {
 	}
 
 	return p == len(pattern)
+}
+
+// Watched says if a change of files matters to a trigger. The zero value is no
+// valid result.
+type Watched string
+
+// The results of Trigger.Watches.
+const (
+	// WatchedYes is the result for a change of a path that the trigger watches.
+	WatchedYes Watched = "yes"
+	// WatchedNo is the result for a change of other paths only.
+	WatchedNo Watched = "no"
+	// WatchedUnknown is the result for names that cannot be compared with the
+	// paths. The change then counts as one that matters.
+	WatchedUnknown Watched = "unknown"
+)
+
+// Watches reports whether a change of files matters to t. files are names that Git
+// gives, from the root of the repository. directory is the working directory of
+// the unit, which t watches when it has no paths of its own. It is a literal name
+// and not a pattern. An empty directory is the root, as in the stored settings.
+//
+// The result is WatchedUnknown when no name matches and one cannot be compared, or
+// when the work reaches its limit. Git allows names that no pattern can name, for example
+// with a line break. A name that Git does not allow, for example with dot-dot, is
+// the same. The answer only decides about a plan: no code opens a file of files.
+func (t Trigger) Watches(files []string, directory string) Watched {
+	m, odd := newPathMatcher(t.Paths), false
+
+	for _, file := range files {
+		if !cleanRelative(file) {
+			odd = true
+
+			continue
+		}
+
+		matches := t.Paths.IsZero() && inDirectory(file, directory) || m.match(file)
+
+		if m.left < 0 {
+			return WatchedUnknown
+		}
+
+		if matches {
+			return WatchedYes
+		}
+	}
+
+	if odd {
+		return WatchedUnknown
+	}
+
+	return WatchedNo
+}
+
+// inDirectory reports whether file is directory, or below it, or above it. Git
+// gives the name of a directory above it for a submodule or a symbolic link.
+func inDirectory(file, directory string) bool {
+	return directory == "" || directory == allPaths || file == directory || strings.HasPrefix(file, directory+"/") ||
+		strings.HasPrefix(directory, file+"/")
 }
