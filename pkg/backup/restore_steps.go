@@ -1497,7 +1497,9 @@ func (s *RestoreService) afterApplyEntries(
 func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return KeepAccessResult{}, nil
+		var none KeepAccessResult
+
+		return none, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)

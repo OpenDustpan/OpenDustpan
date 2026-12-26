@@ -428,9 +428,9 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	changes, err := s.settleRestoredAccess(ctx, tx, srv, names)
-	if err != nil {
-		return err
+	changes, accessErr := s.settleRestoredAccess(ctx, tx, srv, names)
+	if accessErr != nil {
+		return accessErr
 	}
 
 	kept.Runners = changes
