@@ -33,7 +33,7 @@ func TestRestoreAnswerCarriesTheErrorCode(t *testing.T) {
 	report := backup.DevStripReport{
 		LeftOutJobs: nil,
 		Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, ErrorCode: backup.CodeLiveBlobsMissing,
+		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: backup.CodeLiveBlobsMissing,
 	}
 	record.DevReport = &report
 
@@ -59,7 +59,7 @@ func TestRestoreAnswerRefusesAHostileStoredCode(t *testing.T) {
 		report := backup.DevStripReport{
 			LeftOutJobs: nil,
 			Principals:  nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-			PreBackupFound: nil, NotHeld: nil, ErrorCode: stored,
+			PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: stored,
 		}
 
 		var record backup.RestoreRecord

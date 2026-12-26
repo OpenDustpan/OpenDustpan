@@ -46,6 +46,7 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		DenialLimiter:  nil,
 		Registry: &tfeapi.RegistryConfig{
 			Service:     coverageRegistryService{},
+			Namespaces:  coverageRegistryNamespaces{},
 			Host:        "",
 			DefaultPort: "",
 			URLKeys:     coverageURLKeys{},
@@ -250,14 +251,14 @@ func (coverageWorkspaces) DiscardJSONRendering(
 
 func (coverageWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "", workspace.ErrStateVersionNotFound
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{}, workspace.ErrStateVersionNotFound
 }
 
 func (coverageWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "", workspace.ErrStateVersionNotFound
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{}, workspace.ErrStateVersionNotFound
 }
 
 // tfeRefs formats the TFE-compatible table as method and path pairs.
@@ -305,7 +306,7 @@ func tofuStateAtAllowEntries() []AllowEntry {
 
 // SetOverrides is not used by this fake.
 func (coverageWorkspaces) SetOverrides(
-	context.Context, workspace.ID, namespace.Overrides,
+	context.Context, workspace.ID, namespace.Overrides, audit.Entry,
 ) (workspace.Workspace, error) {
 	return workspace.Workspace{}, workspace.ErrNotFound
 }

@@ -23,6 +23,7 @@ func newReporter() *reporter {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		LeftOutJobs:     nil,
+		Runners:         nil,
 		ErrorCode:       "",
 	}}
 }

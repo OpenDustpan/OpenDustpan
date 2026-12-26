@@ -231,6 +231,45 @@ func (s *Store) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	return out, err
 }
 
+// JobOfKey implements job.Store.
+func (s *Store) JobOfKey(ctx context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	if key == "" {
+		return noJob(), false, nil
+	}
+
+	var (
+		out   job.Job
+		found bool
+	)
+
+	err := s.run.Read(ctx, func(tx Tx) error {
+		row, ok, err := tx.JobByKey(ctx, ns, key)
+		if err != nil || !ok {
+			return err
+		}
+
+		out, err = jobOf(&row)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		expired, err := s.keep.Expired(out.CreatedAt, now)
+		found = !expired
+
+		return err
+	})
+	if err != nil || !found {
+		return noJob(), false, err
+	}
+
+	return out, true, nil
+}
+
 // List implements job.Store.
 func (s *Store) List(ctx context.Context, f job.Filter) (job.Page, error) {
 	limit := f.Limit
@@ -613,6 +652,18 @@ type createRequest struct {
 	entries  []audit.Entry
 }
 
+// unitReadError keeps the refusal of an ordinary job start. A delivery can
+// distinguish a failed read from a missing unit without the driver error.
+type unitReadError struct{}
+
+func (unitReadError) Error() string {
+	return "the unit of the job could not be checked: " + job.ErrInvalid.Error() + ": " + job.ErrUnitOutsideFence.Error()
+}
+
+func (unitReadError) Unwrap() []error { return []error{job.ErrInvalid, job.ErrUnitOutsideFence} }
+
+func (unitReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+
 // checkUnitNamespace returns job.ErrInvalid and job.ErrUnitOutsideFence unless the unit ID of j names a
 // live unit of the namespace ns. An unknown unit ID and a failed read refuse
 // the job (fail closed).
@@ -626,8 +677,7 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 		// Fail closed: a failed read is a refusal, so that the service writes
 		// its denial entry. The text is fixed: it holds no driver text, so that
 		// no caller can read the cause of the failure from the error.
-		return fmt.Errorf("the unit of the job could not be checked: %w: %w",
-			job.ErrInvalid, job.ErrUnitOutsideFence)
+		return unitReadError{}
 	}
 
 	if !found || unitNS != ns {
@@ -676,7 +726,7 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	// in this transaction, so that no queued job with a closed gate is ever
 	// visible to the code that dispatches queued jobs.
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -816,6 +866,12 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 
 	if expired {
 		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
+	}
+
+	// The server resolves the base commit and the delivery of a job with edits
+	// at each start, so its spec can differ in a retry.
+	if job.SameEditStart(&first, j) {
+		return first, true, nil
 	}
 
 	same, err := sameSpec(&first.Spec, &j.Spec)
@@ -1099,6 +1155,7 @@ func jobOf(r *Row) (job.Job, error) {
 		Spec:           emptySpec(),
 		State:          r.State,
 		Wait:           r.Wait,
+		WaitsFor:       "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        r.Phase,
@@ -1185,10 +1242,26 @@ func clonePhases(in []job.Phase) []job.Phase {
 
 	for i := range out {
 		out[i].Steps = slices.Clone(out[i].Steps)
+		out[i].ProxyLogs = cloneProxyLogs(out[i].ProxyLogs)
 		out[i].Gates = job.CloneGates(out[i].Gates)
 		out[i].Approvals = slices.Clone(out[i].Approvals)
 		for k := range out[i].Approvals {
 			out[i].Approvals[k] = out[i].Approvals[k].Clone()
+		}
+	}
+
+	return out
+}
+
+// cloneProxyLogs copies the log versions too, because the end of a phase
+// changes them. No write changes an end mark in place.
+func cloneProxyLogs(in []job.ProxyLog) []job.ProxyLog {
+	out := slices.Clone(in)
+
+	for i := range out {
+		if out[i].Log != nil {
+			log := *out[i].Log
+			out[i].Log = &log
 		}
 	}
 
@@ -1217,11 +1290,11 @@ func emptySpec() job.Spec {
 // noJob returns the job that a lookup answers when it finds none.
 func noJob() job.Job {
 	return job.Job{
-		ID:             "",
-		NamespaceID:    "",
-		Spec:           emptySpec(),
-		State:          "",
-		Wait:           "",
+		ID:          "",
+		NamespaceID: "",
+		Spec:        emptySpec(),
+		State:       "",
+		Wait:        "", WaitsFor: "",
 		Reason:         "",
 		Phases:         nil,
 		Current:        0,

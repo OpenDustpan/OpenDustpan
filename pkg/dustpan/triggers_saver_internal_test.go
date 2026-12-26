@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -58,7 +58,7 @@ func TestSaverRecordsNameThePrincipalRecord(t *testing.T) {
 
 	const subject = "user:ann"
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -94,10 +94,10 @@ func TestSaverRecordsNameThePrincipalRecord(t *testing.T) {
 			Tool:      "",
 			ID:        "",
 		},
-		Enabled:     true,
-		LastSaver:   subject,
-		RunAsID:     "",
-		LastSaverID: firstID,
+		Enabled:   true,
+		LastSaver: subject,
+		RunAsID:   "",
+		Paths:     trigger.StoredPaths(""), LastSaverID: firstID,
 	}
 
 	err = check.CheckStart(t.Context(), saved)

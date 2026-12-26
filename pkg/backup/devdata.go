@@ -240,6 +240,10 @@ type DevStripReport struct {
 	// out. The job history keeps the line of each. It is nil for a backup with
 	// no such job. The restore service sets it.
 	LeftOutJobs *LeftOutJobs `json:"leftOutJobs,omitempty"`
+	// Runners is what the restore changed in the runners and the join tokens
+	// of the backup, nil when it changed none and brought back none that an
+	// operator must check. The restore service sets it.
+	Runners *RunnerChanges `json:"runners,omitempty"`
 	// ErrorCode is the catalog code of the refusal that ended the restore,
 	// empty for a restore that succeeded or that ended with an error that
 	// has no code. The restore service sets it.
@@ -344,6 +348,10 @@ const (
 	// WarnJobsLeftOut says that the restored backup left out the body of ended
 	// jobs that the server of the backup could not read.
 	WarnJobsLeftOut RestoreWarningCode = "jobs-left-out"
+	// WarnRunnersActive says that a restore into an empty installation brought
+	// back runners or open join tokens as the backup holds them. The server
+	// cannot know which of them ended after the backup.
+	WarnRunnersActive RestoreWarningCode = "restored-runners-active"
 )
 
 // RestoreWarning is a warning in the answer of the restore API. The restore

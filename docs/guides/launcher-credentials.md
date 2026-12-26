@@ -95,6 +95,45 @@ Two entries cannot name the same variable. `--secrets-dir` cannot hold a `:`,
 because `:` separates the paths of `KUBECONFIG`. The launcher refuses a file
 that breaks a limit before the step starts.
 
+## Cloud credentials of the host
+
+A tool can look for cloud credentials on the machine that runs the launcher. The
+launcher stops two of these sources. You must close the others.
+
+| Source | What happens |
+| --- | --- |
+| Environment variables of the launcher | A step never gets them. |
+| Files in the home directory of the host user, for example `~/.aws` or `~/.config/gcloud` | `HOME` of a step is a new directory, so a tool does not look there. The launcher does not stop a step that names the path itself. |
+| Other files that the step user can read | The launcher does not stop them. |
+| The metadata service of the cloud, for example `169.254.169.254` | The launcher does not stop it. A tool with no credentials of its own can get the role of the machine from it. |
+
+To close the other sources:
+
+- Give the machine or the node no cloud role that a step must not have.
+- Block the metadata service for the step user or for the pod. With Kubernetes,
+  use an egress rule of a `NetworkPolicy`, and check that the network plugin of
+  the cluster applies it to this address. On EC2, block also `fd00:ec2::254` if
+  its IPv6 endpoint is on. If nothing on the machine needs the service, turn it
+  off.
+- Run the steps as a separate step user, and let this user read no credential
+  file. Only a Firecracker or a gVisor coordinator can set a step user. See
+  [Run the steps of a phase as a separate user](runner-step-user.md). With
+  Kubernetes or the `process` sandbox, keep each credential file out of the pod
+  or off the machine.
+
+Do this also when a profile gives credentials to the unit. A command in a step
+can ask the metadata service itself.
+
+To check the result on an EC2 machine, run this command by hand as the user of
+the steps, or in the pod. It must print `000`, which means that no answer came. `curl` then
+ends with an error:
+
+```sh
+curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}\n' \
+  --request PUT --header 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+  http://169.254.169.254/latest/api/token
+```
+
 ## What to know before you use it
 
 - A hook step runs as the same user as a tool step, with the same `HOME` and the
@@ -118,6 +157,7 @@ that breaks a limit before the step starts.
 | --- | --- | --- |
 | 400 on a profile save, message names `exports.files` | A file name, a variable or a content is not valid. | Fix the named key. Save again. |
 | `credential file is not valid` | The launcher refused a file name, a limit or a path. | Read the launcher log of the step. Fix the profile. |
+| `the token has fewer than 16 characters, so the log cannot mask it` | The launcher refused the handoff token, the job token or the Git token. The text before it names the token. | Check that no proxy between the launcher and the server changes the answer. |
 | `credential variable is not valid` | The variable is not on the list. | Use a name from the table. |
 | `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
 | `the step user cannot run the launcher binary as the credentials helper` | The step user cannot reach the launcher binary at its path. | Give each directory of the path the search permission. |

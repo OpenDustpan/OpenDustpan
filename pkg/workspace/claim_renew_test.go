@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -156,6 +157,10 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 
+	var person identity.Principal
+
+	person.Subject = "ada"
+
 	for name, claim := range foreignRenewals(now) {
 		registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 			Workspaces: noWorkspaces{},
@@ -174,7 +179,7 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 			t.Context(),
 			"ws-1",
 			"clm-1",
-			"ada",
+			&person,
 			namespace.Fence{Namespace: "acme", FailoverVersion: 1},
 		)
 		if name == "claim of the principal" {
@@ -187,6 +192,48 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 
 		if !errors.Is(renewErr, workspace.ErrClaimNotFound) {
 			t.Errorf("%s: Renew = %v, want ErrClaimNotFound", name, renewErr)
+		}
+	}
+}
+
+// TestRegistryRenewRefusesAJobToken sends each mark of a job token to the
+// registry. The claim belongs to the person who started the job, and the store
+// would renew it: a job token has the subject of this person.
+func TestRegistryRenewRefusesAJobToken(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(1_700_000_000_000).UTC()
+
+	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+		Workspaces: noWorkspaces{},
+		Versions:   noVersions{},
+		Deleted:    nil,
+		Manual:     nil,
+		Now:        func() time.Time { return now },
+		Store:      foreignRenewStore{ClaimStore: nil, claim: foreignRenewals(now)["claim of the principal"]},
+		Lease:      0,
+	})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	var person identity.Principal
+
+	person.Subject = "ada"
+
+	both, onlyJob, onlyCredential := person, person, person
+	both.JobID, both.Credential = "job-1", identity.CredentialJobToken
+	onlyJob.JobID = "job-1"
+	onlyCredential.Credential = identity.CredentialJobToken
+
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	for name, p := range map[string]*identity.Principal{
+		"job token": &both, "job ID only": &onlyJob, "credential only": &onlyCredential,
+	} {
+		_, err := registry.Renew(t.Context(), "ws-1", "clm-1", p, fence)
+		if !errors.Is(err, workspace.ErrClaimNotFound) {
+			t.Errorf("%s: Renew = %v, want ErrClaimNotFound", name, err)
 		}
 	}
 }

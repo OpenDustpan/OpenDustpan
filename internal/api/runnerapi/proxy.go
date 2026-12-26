@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -35,6 +37,31 @@ func (h *Handler) proxyHandoff(w http.ResponseWriter, r *http.Request, c *call) 
 	h.issueHandoff(w, r, c, runner.SessionKindProxy)
 }
 
+// checkProxyHandoff checks that the runner of c may get a proxy handoff token of
+// claim. A refusal writes a denied entry that names the runner.
+func (h *Handler) checkProxyHandoff(r *http.Request, c *call, claim durable.Claim) error {
+	pool, err := h.pools.Pool(r.Context(), c.runner.Pool)
+	if err != nil {
+		return fmt.Errorf("select pool: %w", err)
+	}
+
+	rule := runner.AuditRules()[runner.EventHandoffRefused]
+
+	var sess runner.Session
+
+	sess.Kind, sess.Runner = runner.SessionKindProxy, c.runner.ID
+	sess.Operation, sess.Token = string(claim.Operation), claim.Token
+
+	err = h.proxies.CheckHandoff(r.Context(), &proxysessionsvc.SessionRequest{
+		Session: sess, Pool: pool, Entry: h.entry(r, pool.Namespace, c.runner.ID, rule, h.now()),
+	})
+	if err != nil {
+		return fmt.Errorf("proxy handoff: %w", err)
+	}
+
+	return nil
+}
+
 // openProxySession exchanges a proxy handoff token for a proxy session and
 // answers the proxy assignment. The checks of the token, its kind, the claim
 // and the session wait limit are those of OpenSession, in its transaction.
@@ -42,7 +69,9 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 	ctx := r.Context()
 
 	// Nothing is used until the server can answer the assignment.
-	if h.proxies == nil || h.operations == nil {
+	// Fail closed: a server that cannot store the records of the job proxy
+	// opens no proxy session, so no request passes without a record.
+	if h.proxies == nil || h.operations == nil || h.recorder == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: this server serves no job proxy", runner.ErrNotFound))
 
 		return
@@ -85,6 +114,8 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
+	h.noteRunner(ctx, sess.Runner, c.handoffIgnored)
+
 	sp, err := h.phaseOf(r, &sess)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -99,6 +130,12 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		ServerHost: h.serverHost(),
 	})
 	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if err = h.openLogForRules(ctx, &sp, sess.ID, &assignment); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -156,14 +193,23 @@ func (h *Handler) upstreamCredential(w http.ResponseWriter, r *http.Request, c *
 }
 
 // serverHost returns the host of the public URL of the server, for the tunnel
-// rule of the job proxy.
+// rule of the job proxy. It has the port when that is not 443.
 func (h *Handler) serverHost() string {
 	u, err := url.Parse(h.serverURL)
 	if err != nil {
 		return ""
 	}
 
-	return u.Hostname()
+	port := u.Port()
+	if port == "" && u.Scheme == "http" {
+		port = "80"
+	}
+
+	if port == "" || port == "443" {
+		return u.Hostname()
+	}
+
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // proxyAssignmentOf returns the wire form of a.

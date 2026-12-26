@@ -17,6 +17,9 @@ import (
 func dispatcherCases() []suiteCase {
 	return []suiteCase{
 		{"dispatcher: upstream refuses each enabled follower", caseUpstream},
+		{"dispatcher: audit failure on the second follower", caseAuditFailure},
+		{"dispatcher: a failed fence read of a refusal", caseAuditFenceFailure},
+		{"dispatcher: audit failure before a final version read fails", caseAuditBeforeStop},
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
@@ -36,7 +39,7 @@ func dispatcherCases() []suiteCase {
 			caseUpstreamPoolDenied,
 		},
 		{
-			"dispatcher: a schedule slot without a runner pool starts no job, and the refusal is audited",
+			"dispatcher: a schedule slot without a run-as principal gets one refusal before the pool check",
 			caseScheduledPool,
 		},
 		{"dispatcher: scheduled starts the plan of one slot once", caseScheduled},
@@ -238,8 +241,8 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	slot := nextSlot(t, h, "s1")
 
-	// A schedule trigger has no run-as principal, and no start falls back to
-	// a principal that the server makes. So each due slot, also when a second
+	// This schedule trigger names no run-as principal, and no start falls back
+	// to a principal that the server makes. So each due slot, also when a second
 	// instance fires it, is a refusal with its own audit entry.
 	for i, s := range []time.Time{slot, slot.In(time.FixedZone("x", otherZoneOffset)), slot.Add(oneDay)} {
 		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", s)

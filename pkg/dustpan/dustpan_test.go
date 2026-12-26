@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -57,7 +58,7 @@ func (f fixture) scope(t *testing.T, name namespace.Name) notify.Scope {
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -673,7 +674,7 @@ func checkPreflightHeaders(t *testing.T, h http.Header) {
 	}
 
 	allowHeaders := strings.Split(h.Get("Access-Control-Allow-Headers"), ", ")
-	for _, want := range []string{"Authorization", "Content-Type", "Dustpan-Channel", "Idempotency-Key", "If-Match", "X-Dustpan-CSRF"} {
+	for _, want := range []string{"Authorization", "Content-Type", "Dustpan-Channel", "Idempotency-Key", "If-Match", "If-None-Match", "X-Dustpan-CSRF"} {
 		if !slices.Contains(allowHeaders, want) {
 			t.Fatalf("Access-Control-Allow-Headers = %q, want %q", allowHeaders, want)
 		}
@@ -888,7 +889,7 @@ func TestNewServerRefusesShortRetention(t *testing.T) {
 func requireServerPorts(t *testing.T) (*sqlite.Store, *fs.Store, *identity.StaticToken) {
 	t.Helper()
 
-	return serverPortsAt(t, filepath.Join(t.TempDir(), "dustpan.db"))
+	return serverPortsAt(t, sqlitetest.Path(t))
 }
 
 func serverPortsAt(t *testing.T, path string) (*sqlite.Store, *fs.Store, *identity.StaticToken) {
@@ -1029,7 +1030,7 @@ func TestRunRefusesMismatchedKey(t *testing.T) {
 func seedRunCheckStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -1148,7 +1149,7 @@ func TestConsoleDir(t *testing.T) {
 		t.Fatalf("write index.html: %v", err)
 	}
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

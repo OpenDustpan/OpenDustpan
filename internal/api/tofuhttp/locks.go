@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -45,16 +46,18 @@ type lockInfo struct {
 func (h *Handler) lockRoutes() []Route {
 	return []Route{
 		{
-			Method:  "LOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.lockWorkspace,
+			Method:    "LOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: false,
+			Serve:     h.lockWorkspace,
 		},
 		{
-			Method:  "UNLOCK",
-			Path:    statePath,
-			Actions: []identity.Action{identity.ActionUnitWrite},
-			Serve:   h.unlockWorkspace,
+			Method:    "UNLOCK",
+			Path:      statePath,
+			Actions:   []identity.Action{identity.ActionUnitWrite},
+			LastWrite: true,
+			Serve:     h.unlockWorkspace,
 		},
 	}
 }
@@ -79,13 +82,14 @@ func readLockInfo(w http.ResponseWriter, r *http.Request) (lockInfo, error) {
 	return info, nil
 }
 
-// lockInfoOf returns the lock info of a held lock, for a 423 body.
-func lockInfoOf(l workspace.Lock) lockInfo {
+// lockInfoOf returns the lock info of a held lock, for a 423 body. It names the
+// holder as the caller of ctx may see it.
+func lockInfoOf(ctx context.Context, l workspace.Lock) lockInfo {
 	return lockInfo{
 		ID:        l.ID,
 		Operation: "",
 		Info:      l.Reason,
-		Who:       l.Holder,
+		Who:       holdername.Name(ctx, l.Holder, l.JobID),
 		Version:   "",
 		Created:   l.LockedAt.Format(time.RFC3339),
 		Path:      "",
@@ -114,23 +118,23 @@ func manualLockInfo(e *manuallock.LockedError) lockInfo {
 // writeManualLocked answers 423 for a manual lock. The lock info names the
 // holder in Who, and the unit, the holder and the reason in Info, which the
 // backend shows to the user.
-func (h *Handler) writeManualLocked(w http.ResponseWriter, e *manuallock.LockedError) {
+func (h *Handler) writeManualLocked(ctx context.Context, w http.ResponseWriter, e *manuallock.LockedError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusLocked)
 
-	if err := json.NewEncoder(w).Encode(manualLockInfo(e)); err != nil {
-		h.logger.Warn("write lock info", slog.String("error", err.Error()))
+	if err := json.NewEncoder(w).Encode(manualLockInfo(holdername.Manual(ctx, e))); err != nil {
+		h.logger.WarnContext(ctx, "write lock info", slog.String("error", err.Error()))
 	}
 }
 
 // writeLocked answers 423 with the lock info of the current lock, which the
 // backend shows to the user (ADR 49, decision 6).
-func (h *Handler) writeLocked(w http.ResponseWriter, held workspace.Lock) {
+func (h *Handler) writeLocked(ctx context.Context, w http.ResponseWriter, held workspace.Lock) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusLocked)
 
-	if err := json.NewEncoder(w).Encode(lockInfoOf(held)); err != nil {
-		h.logger.Warn("write lock info", slog.String("error", err.Error()))
+	if err := json.NewEncoder(w).Encode(lockInfoOf(ctx, held)); err != nil {
+		h.logger.WarnContext(ctx, "write lock info", slog.String("error", err.Error()))
 	}
 }
 
@@ -148,7 +152,7 @@ func (h *Handler) lockWorkspace(w http.ResponseWriter, r *http.Request, c call) 
 	}
 
 	req := workspace.LockRequest{
-		Holder: c.principal.Subject, Reason: info.Info, LockID: info.ID, JobID: c.principal.JobTokenID(),
+		Holder: c.principal.Subject, Reason: info.Info, LockID: info.ID, JobID: c.principal.JobMark(),
 	}
 
 	ws, err := h.workspaceOf(ctx, c, func(ctx context.Context) error {
@@ -213,7 +217,7 @@ func (h *Handler) writeFirstRefusal(
 	fallback func(ctx context.Context, w http.ResponseWriter, err error),
 ) {
 	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok && manual != nil {
-		h.writeManualLocked(w, manual)
+		h.writeManualLocked(ctx, w, manual)
 
 		return
 	}
@@ -225,7 +229,7 @@ func (h *Handler) writeFirstRefusal(
 // A lock that cannot be read answers with the refusal.
 func (h *Handler) writeHeld(ctx context.Context, w http.ResponseWriter, c call, refused error) {
 	if manual, ok := errors.AsType[*manuallock.LockedError](refused); ok {
-		h.writeManualLocked(w, manual)
+		h.writeManualLocked(ctx, w, manual)
 
 		return
 	}
@@ -237,7 +241,7 @@ func (h *Handler) writeHeld(ctx context.Context, w http.ResponseWriter, c call, 
 		return
 	}
 
-	h.writeLocked(w, lock)
+	h.writeLocked(ctx, w, lock)
 }
 
 // refusingLock returns the lock that refused the call. The domain names that
@@ -362,13 +366,24 @@ func (h *Handler) createWorkspace(
 		return workspace.Workspace{}, err
 	}
 
-	return h.ws.Create(workspace.WithJob(ctx, c.principal.JobTokenID()), c.ref, placement)
+	return h.createPlaced(ctx, &c, placement)
+}
+
+// createPlaced makes the workspace of c.
+//
+// Defense in depth: the guard and the placer refuse each create by a job. The service
+// gets each mark of a job token too, and does not rely on them.
+func (h *Handler) createPlaced(
+	ctx context.Context, c *call, placement workspace.Placement,
+) (workspace.Workspace, error) {
+	return h.ws.Create(workspace.WithJob(ctx, c.principal.JobMark()), c.ref, placement)
 }
 
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current
 // lock. An UNLOCK that names another lock, or a lock held by another principal,
 // answers 409 with the current lock info. A principal that does not hold the lock
-// makes a force-unlock, which forceUnlockWorkspace serves.
+// makes a force-unlock, which forceUnlockWorkspace serves. A job token holds
+// only the lock that its own job took.
 func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
@@ -394,18 +409,31 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 
 	if ws.Lock.ID != info.ID {
 		h.recordLockRefusal(ctx, r, c, "unlock names a lock that is not the current lock")
-		h.writeConflict(w, ws.Lock)
+		h.writeConflict(ctx, w, ws.Lock)
 
 		return
 	}
 
-	if ws.Lock.Holder != c.principal.Subject {
+	if ws.Lock.Holder != c.principal.Subject || !ownsJobLock(c.principal, ws.Lock) {
 		h.forceUnlockWorkspace(w, r, c, ws, ws.Lock)
 
 		return
 	}
 
 	h.unlockHeld(w, r, c, ws.ID, info.ID)
+}
+
+// ownsJobLock reports whether the job of the job token p took the lock l. A job
+// token acts as the person who started the job, so the subject does not tell
+// the job from that person or from another job of that person. It is true for a
+// caller with no job token.
+//
+// Defense in depth: the workspace service refuses such a release too. This
+// check does not rely on it.
+func ownsJobLock(p identity.Principal, l workspace.Lock) bool {
+	jobID := p.JobTokenID()
+
+	return jobID == "" || l.TakenBy("", jobID)
 }
 
 // unlockFree serves an UNLOCK of a workspace that holds no lock. OpenTofu
@@ -445,7 +473,7 @@ func (h *Handler) unlockFree(w http.ResponseWriter, r *http.Request, c call, ws 
 		return
 	}
 
-	h.writeConflict(w, ws.Lock)
+	h.writeConflict(r.Context(), w, ws.Lock)
 }
 
 // unlockHeld releases the lock lockID of the caller, or answers the repeat of
@@ -456,7 +484,7 @@ func (h *Handler) unlockHeld(w http.ResponseWriter, r *http.Request, c call, id 
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
-	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobTokenID()), id, lockID, c.principal.Subject)
+	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobMark()), id, lockID, c.principal.Subject)
 	if errors.Is(err, workspace.ErrLockedByOther) || errors.Is(err, workspace.ErrNotLocked) ||
 		errors.Is(err, workspace.ErrLockMismatch) {
 		h.recordLockRefusal(ctx, r, c, "the lock changed or is held by another principal")
@@ -493,7 +521,7 @@ func (h *Handler) recordLockRefusal(ctx context.Context, r *http.Request, c call
 
 // writeConflict answers 409 with the current lock info, or with no body when
 // the workspace is unlocked.
-func (h *Handler) writeConflict(w http.ResponseWriter, held workspace.Lock) {
+func (h *Handler) writeConflict(ctx context.Context, w http.ResponseWriter, held workspace.Lock) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusConflict)
 
@@ -501,8 +529,8 @@ func (h *Handler) writeConflict(w http.ResponseWriter, held workspace.Lock) {
 		return
 	}
 
-	if err := json.NewEncoder(w).Encode(lockInfoOf(held)); err != nil {
-		h.logger.Warn("write lock info", slog.String("error", err.Error()))
+	if err := json.NewEncoder(w).Encode(lockInfoOf(ctx, held)); err != nil {
+		h.logger.WarnContext(ctx, "write lock info", slog.String("error", err.Error()))
 	}
 }
 
@@ -516,5 +544,5 @@ func (h *Handler) writeHeldOrConflict(ctx context.Context, w http.ResponseWriter
 		return
 	}
 
-	h.writeConflict(w, lock)
+	h.writeConflict(ctx, w, lock)
 }

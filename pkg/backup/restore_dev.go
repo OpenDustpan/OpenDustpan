@@ -77,6 +77,9 @@ var warningTexts = map[RestoreWarningCode]string{
 		"answer names the first files, lost state first.",
 	WarnJobsLeftOut: "This backup holds only the ID, the unit, the state and the times of some ended jobs, because the " +
 		"server of the backup could not read their records. The answer names the jobs.",
+	WarnRunnersActive: "This installation was empty, so the runners and the open join tokens of the backup are active " +
+		"again, also each one that ended after the backup. Retire each runner and revoke each join token that must " +
+		"not work.",
 }
 
 // WarningFor returns the warning of code, and false for an unknown code.
@@ -222,6 +225,7 @@ func emptyDevReport() DevStripReport {
 		PreBackupFound:  nil,
 		NotHeld:         nil,
 		LeftOutJobs:     nil,
+		Runners:         nil,
 		ErrorCode:       "",
 	}
 }

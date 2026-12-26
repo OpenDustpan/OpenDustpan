@@ -574,6 +574,10 @@ func (s *Store) CheckCoverage(ctx context.Context) error {
 		return err
 	}
 
+	if err := s.checkListedTables(ctx, backup.DerivedTables(), lists, "derived"); err != nil {
+		return err
+	}
+
 	if err := s.checkNoUnknownTables(ctx, lists); err != nil {
 		return err
 	}
@@ -1590,7 +1594,11 @@ func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreA
 		return err
 	}
 
-	return checkStagedProbeUsage(ctx, conn)
+	if err := checkStagedProbeUsage(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedAgentKey(ctx, conn)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

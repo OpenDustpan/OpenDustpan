@@ -40,6 +40,12 @@ const (
 	// the client secret of a provider is sealed under an installation key.
 	TableSignInProviders        = "sign_in_providers"
 	TableInstallationSecretKeys = "installation_secret_keys"
+	// TableAgentHMACKey holds the agent HMAC key of the installation. It is
+	// sealed under an installation key, so the table moves with
+	// TableInstallationSecretKeys: a restore that kept the keys and took the
+	// row of the backup would hold a row that no key opens, and the next start
+	// would stop.
+	TableAgentHMACKey = "agent_hmac_key"
 	// TableGitHostAppRegistrations holds the GitHub App of the installation.
 	// Its private key and its event secret are sealed under an installation
 	// key, so the table moves with TableInstallationSecretKeys: a restore that
@@ -134,6 +140,7 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableOIDCProviders,
 	TableSignInProviders,
 	TableInstallationSecretKeys,
+	TableAgentHMACKey,
 	TableGitHostAppRegistrations,
 	TableGitHostInstallations,
 	TablePersonPreferences,
