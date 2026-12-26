@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -27,6 +28,10 @@ type ruleCall struct {
 	service  *outputsharesvc.RuleService
 	caller   identity.Principal
 	producer identity.Object
+	// refuse writes the answer of an error. A route that takes the
+	// Idempotency-Key header uses it, because the header needs the answer of the
+	// error inside its call.
+	refuse func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // serveRuleFunc serves one route for the rules of a producer.
@@ -59,8 +64,12 @@ func (h *Handler) sharingRuleRoutes() []Route {
 					DeniedAsNotFound: false,
 					Serve: func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 						d := refusal.Denial{Action: action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
-						if err := h.serveRule(w, r, p, obj, serve); err != nil {
+						refuse := func(w http.ResponseWriter, r *http.Request, err error) {
 							h.writeRuleFailure(w, r, p, d, err)
+						}
+						c := ruleCall{service: nil, caller: p, producer: obj, refuse: refuse}
+						if err := h.serveRule(w, r, c, serve); err != nil {
+							refuse(w, r, err)
 						}
 					},
 				},
@@ -73,18 +82,19 @@ func (h *Handler) sharingRuleRoutes() []Route {
 	return rows
 }
 
-func (h *Handler) serveRule(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, serve serveRuleFunc,
-) error {
-	svc := h.outputSharing.Rules()
-	if svc == nil {
+// serveRule sets the service of c and the stable ID of its producer, and serves
+// the call.
+func (h *Handler) serveRule(w http.ResponseWriter, r *http.Request, c ruleCall, serve serveRuleFunc) error {
+	c.service = h.outputSharing.Rules()
+	if c.service == nil {
 		return outputsharesvc.ErrMissingDependency
 	}
-	producer, err := h.ruleProducer(r, obj)
+	producer, err := h.ruleProducer(r, c.producer)
 	if err != nil {
 		return err
 	}
-	return serve(w, r, &ruleCall{service: svc, caller: p, producer: producer})
+	c.producer = producer
+	return serve(w, r, &c)
 }
 
 func (h *Handler) writeRuleFailure(
@@ -172,7 +182,11 @@ func (h *Handler) listRules(w http.ResponseWriter, r *http.Request, c *ruleCall)
 		return err
 	}
 	// One read of the state serves each rule of the list.
-	states := h.outputStates(r, c, rules)
+	shares := make([]outputshare.Selection, 0, len(rules))
+	for i := range rules {
+		shares = append(shares, rules[i].Shares)
+	}
+	states := h.outputStates(r, c, shares...)
 	out := sharingRuleList{Rules: make([]sharingRuleDocument, len(rules))}
 	for i := range rules {
 		out.Rules[i] = ruleDocument(&rules[i], states)
@@ -202,28 +216,54 @@ func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) 
 
 // replaceRule changes the outputs of a rule at the version of the If-Match
 // header. The header is required, so a caller cannot undo a change of somebody
-// else that it did not read.
+// else that it did not read. The request may carry the Idempotency-Key header.
 func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
+	keyed := idempotent.Present(r)
+	h.serveKeyed(w, r, h.keys, idempotent.Call{
+		Principal: c.caller.Subject, Build: replacedRuleAnswer, SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			change, err := readRuleChange(w, r, c.producer)
+			if err != nil {
+				c.refuse(w, r, err)
+				return
+			}
+			rule, err := c.service.Replace(r.Context(), c.caller, change, ruleEntry(r, c.caller, c.producer))
+			if err != nil {
+				c.refuse(w, r, err)
+				return
+			}
+			if !keyed {
+				h.writeRule(w, r, c, http.StatusOK, &rule)
+				return
+			}
+			out, err := replacedRuleAnswer(rule)
+			if err != nil {
+				c.refuse(w, r, err)
+				return
+			}
+			idempotent.Write(w, out)
+		},
+	})
+	return nil
+}
+
+// readRuleChange reads the change of a rule of producer from the path, the
+// If-Match header and the body.
+func readRuleChange(w http.ResponseWriter, r *http.Request, producer identity.Object) (outputshare.Change, error) {
 	id, err := ruleID(r)
 	if err != nil {
-		return err
+		return outputshare.Change{}, err
 	}
 	version, err := ruleVersion(r)
 	if err != nil {
-		return err
+		return outputshare.Change{}, err
 	}
 	var in sharingRuleOutputs
 	shares, err := readRuleBody(w, r, &in, &in)
 	if err != nil {
-		return err
+		return outputshare.Change{}, err
 	}
-	change := outputshare.Change{Producer: c.producer, ID: id, Version: version, Shares: shares}
-	rule, err := c.service.Replace(r.Context(), c.caller, change, ruleEntry(r, c.caller, c.producer))
-	if err != nil {
-		return err
-	}
-	h.writeRule(w, r, c, http.StatusOK, &rule)
-	return nil
+	return outputshare.Change{Producer: producer, ID: id, Version: version, Shares: shares}, nil
 }
 
 func (h *Handler) ruleConsumer(

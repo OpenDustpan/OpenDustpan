@@ -160,11 +160,11 @@ func (h *Handler) handoffPendingEntry(r *http.Request, p *denylimit.Pending) aud
 
 	e := h.entry(r, audit.ServerScope, refusal.Clean(p.Key.Principal, maxSessionID),
 		runner.AuditRules()[runner.EventHandoffRefused], h.now())
-	e.SourceIP, e.UserAgent = "", ""
+	e.SourceIP, e.UserAgent, e.Channel = "", "", audit.NormalizeChannel("")
 	e.Action = refusal.Clean(p.Key.Action, audit.MaxReasonLen)
 	e.Object = refusal.Clean(p.Key.Kind, audit.MaxReasonLen)
 	e.Outcome = audit.OutcomeDenied
-	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed)
+	e.Reason = p.Reason()
 
 	return e
 }
@@ -178,7 +178,7 @@ func handoffOverflowEntry(at time.Time, suppressed int) audit.Entry {
 		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.NormalizeChannel(""),
 		Kind: audit.KindChange, Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: "", PrevHash: "", Hash: "",
 		Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
-		Reason: fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed),
+		Reason: denylimit.OverflowReason(suppressed),
 		Origin: nil,
 	}
 }

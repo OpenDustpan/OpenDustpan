@@ -422,7 +422,7 @@ The `state` of a name says what the present state of the producer has:
 | `plain` | The state has this output, and it is not secret. |
 | `secret` | The state has this output, and it is secret. |
 | `not-found` | The state has no output with this name. When a later update adds it, the rule shares it if it fits the list: a plain output in `outputs`, a secret one in `secretOutputs`. |
-| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. |
+| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. The answer to a change with an `Idempotency-Key` always has it. |
 
 When an output in `outputs` turns secret, the rule stops sharing it. The answer then
 has a warning with the `kind` `secret-output-not-shared`. A warning with the `kind`
@@ -440,6 +440,15 @@ curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" \
   "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
 ```
 
+To send a change again safely, for example after a timeout, add an
+`Idempotency-Key` header with a random value. A repeat with the same key, body and
+`If-Match` gets the first answer, with the header `Idempotent-Replayed: true`, and
+changes nothing. So it does not answer 412, although the rule has a new version. An
+answer to a request with a key shows the state `unknown` for each output, and has no
+warning `secret-output-not-shared`. The server keeps this answer for a repeat, and the
+caller of a repeat may not hold `unit:read-outputs`. Read the rule to see the states. After an answer 413 or 428, use a
+new key for the next request.
+
 A running job gets the change at its next read. When two rules
 name the same job, the job gets each output that one of them shares. So a
 rule with a list does not limit another rule that shares each plain output.
@@ -452,8 +461,12 @@ The same requests work for the rules of a collection and of a namespace.
 | 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. For a name that is not valid, the message says which list and which name. |
 | 400 with `request.if-match-invalid` | Send one version in quotes, as the `ETag` header has it. |
 | 412 | The rule changed since you read it. Read the rule and send the request again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
-| 413 | The body is larger than 512 KiB. |
+| 413 | The body is larger than 512 KiB. A request with an `Idempotency-Key` and a body larger than 1 MiB gets 400 with `request.body-invalid`. |
 | 428 | Send the version of the rule in the `If-Match` header. |
+| 409 with `request.idempotency-key-in-progress` or `request.idempotency-key-lost` | Another request with this key runs. Send the request again later. |
+| 400 with `request.idempotency-key-invalid` | Send a key of 1 to 255 printable ASCII characters. |
+| 400 with `request.idempotency-key-unavailable` | This server keeps no records of keys. Send the request without the header. |
+| 422 with `request.idempotency-key-reused` | You used this key for another change. Send a new key. |
 | 403 | Ask an administrator to check your action on the producer. |
 | 404 | Check the producer, local consumer and rule ID. A rule belongs to one producer. |
 | 409 | The rule exists or the producer has 100 rules. Run the list command for that producer and check the consumer IDs before you remove a rule. If the namespace moved, send the request again. |

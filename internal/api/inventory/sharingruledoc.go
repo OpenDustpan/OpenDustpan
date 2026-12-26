@@ -1,18 +1,21 @@
 package inventory
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/textbody"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
@@ -39,6 +42,14 @@ type ruleConsumer struct {
 	Namespace string `json:"namespace"`
 	ID        string `json:"id"`
 }
+
+// ruleStateText is the description of the state of an output, for a person who reads
+// the API description.
+const ruleStateText = "What the present state of the producer has: plain, secret, not-found or unknown. " +
+	"It is unknown when the producer is a collection or a namespace, when the caller does not hold " +
+	"unit:read-outputs, and when the server cannot read the state. The answer to a change with an " +
+	"Idempotency-Key always has unknown: the server keeps this answer for a repeat, and the caller of a " +
+	"repeat may not hold unit:read-outputs. Read the rule to see the state."
 
 // ruleOutput is a plain output that a rule names. State is plain, secret,
 // not-found or unknown.
@@ -149,18 +160,18 @@ func secretCount(n int) string {
 	return strconv.Itoa(n) + " secret outputs"
 }
 
-// outputStates reads the present state of the producer when a rule names an
-// output. The write of a rule has committed before this call, so an error is in
-// the log only, and each name shows as unknown.
-func (h *Handler) outputStates(
-	r *http.Request, c *ruleCall, rules []outputshare.Rule,
-) outputsharesvc.OutputStates {
-	named := false
-	for i := range rules {
-		named = named || len(rules[i].Shares.Plain())+len(rules[i].Shares.Secret()) > 0
-	}
+// namesOutput reports whether s names an output.
+func namesOutput(s outputshare.Selection) bool {
+	return len(s.Plain())+len(s.Secret()) > 0
+}
 
-	if !named {
+// outputStates reads the present state of the producer when one of the selections
+// names an output. The states only add to the answer and never fail the request. So
+// an error is in the log only, and each name shows as unknown.
+func (h *Handler) outputStates(
+	r *http.Request, c *ruleCall, shares ...outputshare.Selection,
+) outputsharesvc.OutputStates {
+	if !slices.ContainsFunc(shares, namesOutput) {
 		return outputsharesvc.OutputStates{}
 	}
 
@@ -177,10 +188,38 @@ func (h *Handler) outputStates(
 func (h *Handler) writeRule(
 	w http.ResponseWriter, r *http.Request, c *ruleCall, status int, rule *outputshare.Rule,
 ) {
-	states := h.outputStates(r, c, []outputshare.Rule{*rule})
+	states := h.outputStates(r, c, rule.Shares)
 
-	w.Header().Set("ETag", `"`+strconv.FormatInt(rule.Version, 10)+`"`)
+	w.Header().Set("ETag", ruleETag(rule))
 	h.writeJSON(r.Context(), w, status, ruleDocument(rule, states))
+}
+
+func ruleETag(rule *outputshare.Rule) string {
+	return `"` + strconv.FormatInt(rule.Version, 10) + `"`
+}
+
+var errRuleResult = errors.New("the store passed a result that is not a sharing rule")
+
+// replacedRuleAnswer answers a change with the Idempotency-Key header from the result
+// of its write. A repeat gets this answer, and its caller may have fewer rights than
+// the first one: a job has the subject of the person who started it. So the answer
+// has no state of an output, which needs a right of its own.
+func replacedRuleAnswer(result any) (idempotency.Answer, error) {
+	rule, ok := result.(outputshare.Rule)
+	if !ok {
+		return idempotency.Answer{}, errRuleResult
+	}
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(ruleDocument(&rule, outputsharesvc.OutputStates{})); err != nil {
+		return idempotency.Answer{}, fmt.Errorf("encode sharing rule: %w", err)
+	}
+
+	return idempotency.Answer{
+		Status:  http.StatusOK,
+		Headers: map[string]string{"Content-Type": "application/json", "Etag": ruleETag(&rule)},
+		Body:    buf.Bytes(),
+	}, nil
 }
 
 var (

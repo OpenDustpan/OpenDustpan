@@ -134,7 +134,7 @@ var operationLabels = map[string]apidesc.Label{
 	).On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.NoBody),
 
 	apidesc.Pattern(http.MethodGet, unitRulesPath): apidesc.Name("listUnitSharingRules", tagSharing).
-		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, apidesc.Typed[sharingRuleList]("SharingRuleList")),
+		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, sharingRuleListBody),
 	apidesc.Pattern(http.MethodPost, unitRulesPath): apidesc.Name("saveUnitSharingRule", tagSharing).
 		On(apidesc.KindUnit).
 		WithStatus(http.StatusCreated).
@@ -146,6 +146,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(apidesc.NoBody, sharingRuleBody),
 	apidesc.Pattern(http.MethodPut, unitRulesPath+oneRuleSuffix): apidesc.Name("replaceUnitSharingRule", tagSharing).
 		On(apidesc.KindUnit).
+		WithKey().
 		WithIfMatchRequired().
 		WithETag().
 		WithBodies(apidesc.Typed[sharingRuleOutputs]("SharingRuleOutputs"), sharingRuleBody),
@@ -153,7 +154,7 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindUnit).
 		WithBodies(apidesc.NoBody, apidesc.NoBody),
 	apidesc.Pattern(http.MethodGet, collectionRulesPath): apidesc.Name("listCollectionSharingRules", tagSharing).
-		On(apidesc.KindCollection).WithBodies(apidesc.NoBody, apidesc.Typed[sharingRuleList]("SharingRuleList")),
+		On(apidesc.KindCollection).WithBodies(apidesc.NoBody, sharingRuleListBody),
 	apidesc.Pattern(http.MethodPost, collectionRulesPath): apidesc.Name("saveCollectionSharingRule", tagSharing).
 		On(apidesc.KindCollection).
 		WithStatus(http.StatusCreated).
@@ -165,6 +166,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(apidesc.NoBody, sharingRuleBody),
 	apidesc.Pattern(http.MethodPut, collectionRulesPath+oneRuleSuffix): apidesc.Name("replaceCollectionSharingRule", tagSharing).
 		On(apidesc.KindCollection).
+		WithKey().
 		WithIfMatchRequired().
 		WithETag().
 		WithBodies(apidesc.Typed[sharingRuleOutputs]("SharingRuleOutputs"), sharingRuleBody),
@@ -172,7 +174,7 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindCollection).
 		WithBodies(apidesc.NoBody, apidesc.NoBody),
 	apidesc.Pattern(http.MethodGet, namespaceRulesPath): apidesc.Name("listNamespaceSharingRules", tagSharing).
-		On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.Typed[sharingRuleList]("SharingRuleList")),
+		On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, sharingRuleListBody),
 	apidesc.Pattern(http.MethodPost, namespaceRulesPath): apidesc.Name("saveNamespaceSharingRule", tagSharing).
 		On(apidesc.KindNamespace).
 		WithStatus(http.StatusCreated).
@@ -184,6 +186,7 @@ var operationLabels = map[string]apidesc.Label{
 		WithBodies(apidesc.NoBody, sharingRuleBody),
 	apidesc.Pattern(http.MethodPut, namespaceRulesPath+oneRuleSuffix): apidesc.Name("replaceNamespaceSharingRule", tagSharing).
 		On(apidesc.KindNamespace).
+		WithKey().
 		WithIfMatchRequired().
 		WithETag().
 		WithBodies(apidesc.Typed[sharingRuleOutputs]("SharingRuleOutputs"), sharingRuleBody),
@@ -269,7 +272,14 @@ var (
 		apidesc.Named[lockEntryDocument]("ManualLock"))
 	viewBody = apidesc.Typed[viewDocument]("View", viewNames...)
 	// sharingRuleBody is one sharing rule.
-	sharingRuleBody = apidesc.Typed[sharingRuleDocument]("SharingRule")
+	sharingRuleBody = apidesc.Typed[sharingRuleDocument]("SharingRule", ruleStateTexts...)
+	// sharingRuleListBody is the list of the sharing rules of a producer.
+	sharingRuleListBody = apidesc.Typed[sharingRuleList]("SharingRuleList", ruleStateTexts...)
+	// ruleStateTexts describe the state of an output in a rule.
+	ruleStateTexts = []apidesc.Declaration{
+		apidesc.DescribeField[ruleOutput]("state", ruleStateText),
+		apidesc.DescribeField[ruleSecretOutput]("state", ruleStateText),
+	}
 	// outputSharingBody is the output sharing setting of a namespace.
 	outputSharingBody = apidesc.Typed[outputSharingDocument]("OutputSharing")
 	viewNames         = []apidesc.Declaration{

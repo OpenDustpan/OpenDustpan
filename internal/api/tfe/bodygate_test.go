@@ -181,7 +181,7 @@ func TestGateBusyAnswers503(t *testing.T) {
 	})
 }
 
-// waitForStreamCost waits until gate holds StreamCost, failing the test when
+// waitForStreamCost waits until gate holds at least StreamCost, failing the test when
 // the deadline passes first.
 func waitForStreamCost(t *testing.T, gate *bodygate.Gate) {
 	t.Helper()
@@ -193,13 +193,13 @@ func waitForStreamCost(t *testing.T, gate *bodygate.Gate) {
 	defer timer.Stop()
 
 	for {
-		if gate.InFlight() == bodygate.StreamCost {
+		if gate.InFlight() >= bodygate.StreamCost {
 			return
 		}
 
 		select {
 		case <-ctx.Done():
-			t.Fatalf("InFlight() = %d, want %d", gate.InFlight(), bodygate.StreamCost)
+			t.Fatalf("InFlight() = %d, want at least %d", gate.InFlight(), bodygate.StreamCost)
 		case <-timer.C:
 			timer.Reset(time.Millisecond)
 		}
@@ -337,7 +337,7 @@ func TestGateReleasesOnError(t *testing.T) {
 }
 
 // TestGateHoldsStreamCostWhileUploadRuns proves a running state upload holds
-// StreamCost while its body stays open, and releases it when the body ends.
+// StreamCost after that many bytes, while its body stays open, and releases it when the body ends.
 func TestGateHoldsStreamCostWhileUploadRuns(t *testing.T) {
 	t.Parallel()
 
@@ -372,7 +372,8 @@ func TestGateHoldsStreamCostWhileUploadRuns(t *testing.T) {
 	}
 	handler := newGateWriteHandler(t, service, gate)
 
-	reader, writer := io.Pipe()
+	pipe, writer := io.Pipe()
+	reader := io.MultiReader(strings.NewReader(strings.Repeat(" ", bodygate.StreamCost)), pipe)
 
 	req := httptest.NewRequestWithContext(
 		t.Context(),

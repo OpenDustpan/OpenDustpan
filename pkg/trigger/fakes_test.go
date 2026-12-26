@@ -178,6 +178,10 @@ func newStore() *fakeStore {
 	}
 }
 
+func (s *fakeStore) PutSchedule(ctx context.Context, t trigger.Trigger, f namespace.Fence, e audit.Entry) error {
+	return s.Put(ctx, t, f, e)
+}
+
 func (*fakeStore) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {
 	return trigger.ErrRunAs
 }

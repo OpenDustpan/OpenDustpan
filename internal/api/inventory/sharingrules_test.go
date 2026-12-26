@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -41,6 +42,22 @@ func newRulesFixtureWithOutputs(
 ) lockFixture {
 	t.Helper()
 
+	return newRulesFixtureOf(t, rulesSetup{
+		route: routeAuthz, service: serviceAuthz, outputs: outputs, records: nil, rules: newRuleMemory(),
+	})
+}
+
+// rulesSetup is what a fixture of the sharing rules takes.
+type rulesSetup struct {
+	route, service identity.Authorizer
+	outputs        *outputsharesvc.Reader
+	records        idempotency.Store
+	rules          *ruleMemory
+}
+
+func newRulesFixtureOf(t *testing.T, in rulesSetup) lockFixture {
+	t.Helper()
+
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
 
@@ -49,7 +66,6 @@ func newRulesFixtureWithOutputs(
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	settings := &ruleMemory{Store: nil, rules: nil}
 	cols := testCollectionService(t, nsStore)
 	name, err := collection.ParseName("team")
 	if err != nil {
@@ -70,8 +86,8 @@ func newRulesFixtureWithOutputs(
 	handler, err := newCheckedHandler(t, apiinventory.Config{
 		AddressGate:   nil,
 		Placements:    nil,
-		OutputSharing: testOutputSharing(t, settings, nsStore, serviceAuthz),
-		Outputs:       outputs,
+		OutputSharing: testOutputSharing(t, in.rules, nsStore, in.service),
+		Outputs:       in.outputs,
 		Views:         nil,
 		Namespaces:    nsSvc,
 		Units: &memReader{
@@ -86,10 +102,10 @@ func newRulesFixtureWithOutputs(
 		ReadScope:      fixedScope{err: nil, ids: nil, all: true},
 		Collections:    cols,
 		Locks:          nil,
-		Records:        nil,
+		Records:        in.records,
 		Moves:          nil,
 		Authenticator:  subjectAuthenticator{},
-		Authorizer:     routeAuthz,
+		Authorizer:     in.route,
 		Audit:          orTestAudit(auditStore),
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
@@ -114,6 +130,14 @@ type ruleMemory struct {
 	outputshare.Store
 
 	rules []outputshare.Rule
+	// changes are the audit entries of the changes of a rule.
+	changes []audit.Entry
+	// records keeps the answers of the requests with a key.
+	records idempotency.Store
+}
+
+func newRuleMemory() *ruleMemory {
+	return &ruleMemory{Store: nil, rules: nil, changes: nil, records: nil}
 }
 
 func (m *ruleMemory) Put(_ context.Context, r outputshare.Rule, _ namespace.Fence, _ audit.Entry) error {
@@ -142,7 +166,7 @@ func (m *ruleMemory) Get(_ context.Context, _ identity.Object, id outputshare.ID
 }
 
 func (m *ruleMemory) Replace(
-	ctx context.Context, c outputshare.Change, _ namespace.Fence, _ audit.Entry,
+	ctx context.Context, c outputshare.Change, _ namespace.Fence, e audit.Entry,
 ) (outputshare.Rule, error) {
 	rule, err := m.Get(ctx, c.Producer, c.ID)
 	if err != nil {
@@ -152,7 +176,15 @@ func (m *ruleMemory) Replace(
 		return outputshare.Rule{}, outputshare.ErrConflict
 	}
 	rule.Shares, rule.Version = c.Shares, rule.Version+1
-	m.rules = []outputshare.Rule{rule}
+	if done, ok := idempotency.CompletionFrom(ctx); ok {
+		err = done.Finish(rule, func(token string, a idempotency.Answer) error {
+			return m.records.Complete(ctx, done.Ref, token, a)
+		})
+		if err != nil {
+			return outputshare.Rule{}, err
+		}
+	}
+	m.rules, m.changes = []outputshare.Rule{rule}, append(m.changes, e)
 	return rule, nil
 }
 
@@ -248,18 +280,17 @@ func TestSharingRulesNeedTheirActions(t *testing.T) {
 		if w := f.do(t, "alice", method, rulesBase+"/sharing-rules"+path, `{"consumer":"acme"}`); w.Code != 403 {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, identity.ActionUnitManageSharing)
+		checkDeniedEntry(t, f.audit, identity.ActionUnitManageSharing)
 	}
 }
 
-// checkDeniedEntries requires want audit entries, each with the outcome
-// denied for action.
-func checkDeniedEntries(t *testing.T, store *memAudit, want int, action identity.Action) {
+// checkDeniedEntry requires one audit entry, with the outcome denied for action.
+func checkDeniedEntry(t *testing.T, store *memAudit, action identity.Action) {
 	t.Helper()
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if len(store.entries) != want {
-		t.Fatalf("audit entries: got %d, want %d: %+v", len(store.entries), want, store.entries)
+	if len(store.entries) != 1 {
+		t.Fatalf("audit entries: got %d, want 1: %+v", len(store.entries), store.entries)
 	}
 	for i := range store.entries {
 		e := &store.entries[i]
@@ -297,11 +328,11 @@ func TestSharingRulesHostile(t *testing.T) {
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules", ""); w.Code != 403 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, action)
+		checkDeniedEntry(t, f.audit, action)
 		f = newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{action: true}})
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules/rule-1", ""); w.Code != 403 {
 			t.Fatalf("one rule of %s: %d %s", path, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, action)
+		checkDeniedEntry(t, f.audit, action)
 	}
 }

@@ -117,7 +117,15 @@ func guardedFixture(t *testing.T, guard stategate.Guard) updateFixture {
 	t.Helper()
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), tokenAuthenticator{}, fixtureOptions{
-		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
+		manual:    nil,
+		jobs:      nil,
+		checker:   nil,
+		limit:     0,
+		cutoff:    0,
+		replayer:  nil,
+		guard:     guard,
+		placer:    nil,
+		placement: nil,
 	})
 }
 
@@ -453,7 +461,12 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 
 	stacks, err := stack.NewService(
 		stack.Config{
-			Store: stubStackStore{}, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil,
+			Store:       stubStackStore{},
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
 		},
 	)
 	if err != nil {
@@ -474,6 +487,9 @@ func newHandlerWithGuard(t *testing.T, guard stategate.Guard) (*pulumi.Handler, 
 // updateCycle is the reason of the routes of the update cycle. The update meets
 // state.write at its create in a later change: the effective value lists the
 // write path pulumi.update as unchecked until then.
+//
+// A job token meets the job model at the create and the start of an update
+// that changes the stack: TestJobUpdateMeetsTheGuard covers it.
 const updateCycle = "the update cycle: the write path pulumi.update, unchecked"
 
 // routesWithNoStateWrite returns the routes of the Pulumi API that are not GET
@@ -483,7 +499,7 @@ func routesWithNoStateWrite() map[string]string {
 
 	return map[string]string{
 		"POST /api/stacks/{namespace}/{project}":                        "creates a stack with no state",
-		"PATCH " + stackPattern + "/tags":                               "changes the tags of the stack, " + noState,
+		"PATCH " + stackPattern + "/tags":                               "changes the tags of the stack, a job token meets the job model, " + noState,
 		"POST " + stackPattern + "/encrypt":                             "encrypts a value, " + noState,
 		"POST " + stackPattern + "/batch-encrypt":                       "encrypts values, " + noState,
 		"POST " + stackPattern + "/decrypt":                             "decrypts a value, " + noState,
@@ -560,14 +576,23 @@ func jobFixture(t *testing.T, guard stategate.Guard) updateFixture {
 	return claimFixture(t, guard, identity.CredentialJobToken, "job-1")
 }
 
-// claimFixture is jobFixture for a principal with credential and job.
+// claimFixture is jobFixture for a principal with credential and job. The stack
+// service lets each job write, so the handler is the only check.
 func claimFixture(t *testing.T, guard stategate.Guard, credential identity.Credential, job string) updateFixture {
 	t.Helper()
 
 	auth := jobAuthenticator{tokenAuthenticator: tokenAuthenticator{}, credential: credential, job: job}
 
 	return newUpdateFixtureWithAuthenticator(t, allowAll(), auth, fixtureOptions{
-		manual: nil, checker: nil, limit: 0, cutoff: 0, replayer: nil, guard: guard, placer: nil, placement: nil,
+		manual:    nil,
+		jobs:      anyJob{},
+		checker:   nil,
+		limit:     0,
+		cutoff:    0,
+		replayer:  nil,
+		guard:     guard,
+		placer:    nil,
+		placement: nil,
 	})
 }
 

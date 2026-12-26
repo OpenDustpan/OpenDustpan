@@ -204,7 +204,7 @@ func idBEcho(t *testing.T, echo string) (string, error) {
 	t.Helper()
 
 	child := idBNewChild(t, idBPass, idBPass, idBPass)
-	script := "#!/bin/sh\ncase \"$1\" in\nread) printf %s '" + echo + "';;\n*) exit 1;;\nesac\n"
+	script := "#!/bin/sh\ncase \"$1\" in\nread) printf %s '" + echo + "';;\nprobe) ;;\n*) exit 1;;\nesac\n"
 
 	if err := os.WriteFile(child.exe, []byte(script), 0o600); err != nil {
 		t.Fatalf("write the child: %v", err)
@@ -213,6 +213,10 @@ func idBEcho(t *testing.T, echo string) (string, error) {
 	if err := syscall.Chmod(child.exe, 0o755); err != nil {
 		t.Fatalf("chmod the child: %v", err)
 	}
+
+	// The write above opened the file again, so a process that another test
+	// forked at that time can still hold its write descriptor.
+	child.probe(t)
 
 	id := stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
 
