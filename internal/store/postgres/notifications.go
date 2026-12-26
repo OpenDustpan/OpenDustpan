@@ -1574,6 +1574,14 @@ func (k NotificationStore) Redeliver(
 			return refusal
 		}
 
+		// A write of the sink stops its subscriptions and then skips the pending
+		// deliveries. The lock comes before the read of the subscription and of the
+		// sink. So that write ends before this one starts to read, or it sees the
+		// pending delivery of this one.
+		if lockErr := lockSubscription(ctx, q, d.Subscription); lockErr != nil {
+			return lockErr
+		}
+
 		sends, err := subscriptionSends(ctx, q, d)
 		if err != nil {
 			return err
@@ -1599,9 +1607,10 @@ func (k NotificationStore) Redeliver(
 }
 
 // redelivered makes the delivery id pending in the transaction of q. It reads the
-// stored delivery and its sink, and gives them to the Completion of ctx. A sink that is gone or fails its checks
-// refuses nothing here:
-// the attempt then stops the delivery and records why.
+// stored delivery and its sink, and gives them to the Completion of ctx. A sink that
+// is gone or fails its checks refuses nothing here: the attempt then stops the
+// delivery and records why. A delivery to a contact goes to a person, so it names no
+// sink, also when its row holds the ID of one.
 func (k NotificationStore) redelivered(
 	ctx context.Context, q *db.Queries, id string, scope notify.Scope,
 ) (notifystore.Redelivery, error) {
@@ -1623,7 +1632,7 @@ func (k NotificationStore) redelivered(
 
 	out := notifystore.Redelivery{Delivery: d, Sink: none.Sink}
 
-	if d.Sink != "" {
+	if d.Sink != "" && d.Contact == "" {
 		out.Sink, _, err = k.claimedSink(ctx, q, scope, d.Sink)
 		if err != nil && !errors.Is(err, notify.ErrPermanent) {
 			return none, err
@@ -1649,6 +1658,21 @@ func redeliverRow(ctx context.Context, q *db.Queries, id string, scope notify.Sc
 		return fmt.Errorf(
 			"redeliver %s: %w: the delivery is pending or has no redeliveries left", id, notify.ErrConflict,
 		)
+	}
+
+	return nil
+}
+
+// lockSubscription locks the row of the subscription id FOR SHARE until the
+// transaction ends. An empty id and a subscription that is gone have no row.
+func lockSubscription(ctx context.Context, q *db.Queries, id string) error {
+	if id == "" {
+		return nil
+	}
+
+	_, err := q.GetNotificationSubscriptionVersionForShare(ctx, id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock subscription: %w", err)
 	}
 
 	return nil

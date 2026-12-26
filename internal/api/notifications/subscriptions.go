@@ -261,6 +261,11 @@ func toDeliveryDocument(d *notify.Delivery) deliveryDocument {
 		Version: d.Version,
 	}
 
+	// A delivery that was sent again keeps the time of its last stop in the store.
+	if d.State == notify.DeliveryPending {
+		doc.DeliveredAt = time.Time{}
+	}
+
 	// A stopped delivery with no stop time shows no redeliverableAt.
 	if d.State != notify.DeliveryPending && notify.RedeliveriesRemaining(*d) > 0 {
 		if at, ok := notify.RedeliverableAt(*d); ok {
@@ -818,7 +823,7 @@ func (h *Handler) sinkHost(s *notify.Sink) string {
 // the sinks of ns one time, and only when a document needs it. A document whose sink
 // is gone keeps no host.
 func (h *Handler) showHosts(ctx context.Context, ns namespace.Name, docs []deliveryDocument) error {
-	waiting := func(d deliveryDocument) bool { return d.RedeliverableAt != nil }
+	waiting := func(d deliveryDocument) bool { return d.RedeliverableAt != nil && d.Contact == "" }
 	if !slices.ContainsFunc(docs, waiting) {
 		return nil
 	}
@@ -854,7 +859,15 @@ func (h *Handler) redeliveredAnswer(*requestState) answerFunc {
 		}
 
 		doc := toDeliveryDocument(&out.Delivery)
-		doc.SinkHost = h.sinkHost(&out.Sink)
+		// The answer is also the stored answer of an idempotency key. The contact is
+		// the address of a person, so the answer never holds it.
+		doc.Contact = ""
+		// Defense in depth: the store gives no sink for a delivery to a contact. This
+		// check stays so that the answer never names a host for one, and it does not
+		// rely on the store.
+		if out.Delivery.Contact == "" {
+			doc.SinkHost = h.sinkHost(&out.Sink)
+		}
 
 		return jsonAnswer(http.StatusOK, doc, nil)
 	}

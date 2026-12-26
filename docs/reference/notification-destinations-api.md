@@ -427,7 +427,7 @@ subscription answers 400 `request.page-token-invalid`.
 | `notification` | The ID of the notification |
 | `subscription` | The ID of the subscription |
 | `sink` | The ID of the destination |
-| `contact` | Only for a delivery to the personal contact of a person |
+| `contact` | Only for a delivery to the personal contact of a person. The answer of a redelivery never holds it |
 | `principal` | The subject whose access decides the delivery |
 | `state` | `pending`, `delivered`, `abandoned` or `skipped` |
 | `attempts` | The number of attempts |
@@ -436,13 +436,13 @@ subscription answers 400 `request.page-token-invalid`.
 | `lastError` | `refused`, `permanent` or `temporary`. Absent when the last attempt did not fail. |
 | `deliveredAt` | When the receiver accepted the delivery, or when the server skipped it. Absent before that |
 | `redeliverableAt` | When a stopped delivery can be sent again. Absent for a pending delivery and when no redeliveries remain |
-| `sinkHost` | The current host of a `webhook` or `chat` destination. Only for a delivery with `redeliverableAt`, and in the answer of a redelivery. Absent when the destination is gone |
+| `sinkHost` | The current host of a `webhook` or `chat` destination. Only for a delivery with `redeliverableAt`, and in the answer of a redelivery. Absent when the destination is gone or its stored record is not valid |
 | `redeliveryLimit` | The largest number of manual redeliveries of a delivery: 15 |
 | `redeliveriesRemaining` | The number of manual redeliveries that the delivery has left |
 | `version` | The version of the delivery row |
 
-A delivery holds no address, no secret and no text of an error. `sinkHost` is only
-the host, and no other part of the URL.
+A delivery holds no secret and no text of an error. `sinkHost` is only the host, and
+no other part of the URL.
 
 ### Send a delivery again
 

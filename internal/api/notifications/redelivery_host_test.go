@@ -10,6 +10,7 @@ import (
 	"time"
 
 	apinotifications "opendustpan.org/opendustpan/internal/api/notifications"
+	"opendustpan.org/opendustpan/internal/store/notifystore"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -144,6 +145,35 @@ func TestHostOfEachKind(t *testing.T) {
 		if got := apinotifications.SinkHostOf(&tc.sink); got != tc.want {
 			t.Errorf("host of %s = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestRedeliveryAnswerHidesThePerson gives the handler a delivery to a contact with the
+// sink of another kind of delivery. The answer holds no address and no host. A result
+// of another type is an error and not an answer.
+func TestRedeliveryAnswerHidesThePerson(t *testing.T) {
+	t.Parallel()
+
+	var d notify.Delivery
+
+	d.ID, d.Contact, d.State = "dlv-1", "alice@example.com", notify.DeliveryPending
+	d.DeliveredAt = time.UnixMilli(1).UTC()
+
+	body, err := apinotifications.RedeliveryAnswerOf(notifystore.Redelivery{
+		Delivery: d, Sink: storedSink(notify.SinkWebhook, "hooks.example.com"),
+	})
+	if err != nil || !strings.Contains(body, "dlv-1") {
+		t.Fatalf("answer = %s, %v; want the delivery", body, err)
+	}
+
+	for _, hidden := range []string{"alice", "contact", "sinkHost", "hooks.example.com", "deliveredAt"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("the answer holds %q: %s", hidden, body)
+		}
+	}
+
+	if body, err = apinotifications.RedeliveryAnswerOf(d); err == nil {
+		t.Errorf("answer to an unknown result = %s, want an error", body)
 	}
 }
 

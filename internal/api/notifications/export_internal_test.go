@@ -84,3 +84,15 @@ func SinkHostOf(s *notify.Sink) string {
 
 	return h.sinkHost(s)
 }
+
+// RedeliveryAnswerOf returns the body that the API answers for result, which a store
+// gives for a redelivery.
+func RedeliveryAnswerOf(result any) (string, error) {
+	var h Handler
+
+	h.logger = slog.New(slog.DiscardHandler)
+
+	answer, err := h.redeliveredAnswer(nil)(result)
+
+	return string(answer.Body), err
+}

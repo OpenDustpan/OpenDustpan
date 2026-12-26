@@ -1584,9 +1584,10 @@ func (k NotificationStore) Redeliver(
 }
 
 // redelivered makes the delivery id pending in the transaction of q. It reads the
-// stored delivery and its sink, and gives them to the Completion of ctx. A sink that is gone or fails its checks
-// refuses nothing here:
-// the attempt then stops the delivery and records why.
+// stored delivery and its sink, and gives them to the Completion of ctx. A sink that
+// is gone or fails its checks refuses nothing here: the attempt then stops the
+// delivery and records why. A delivery to a contact goes to a person, so it names no
+// sink, also when its row holds the ID of one.
 func (k NotificationStore) redelivered(
 	ctx context.Context, q *db.Queries, id string, scope notify.Scope,
 ) (notifystore.Redelivery, error) {
@@ -1608,7 +1609,7 @@ func (k NotificationStore) redelivered(
 
 	out := notifystore.Redelivery{Delivery: d, Sink: none.Sink}
 
-	if d.Sink != "" {
+	if d.Sink != "" && d.Contact == "" {
 		out.Sink, _, err = k.claimedSink(ctx, q, scope, d.Sink)
 		if err != nil && !errors.Is(err, notify.ErrPermanent) {
 			return none, err
