@@ -13,7 +13,16 @@ type digest [sha256.Size]byte
 
 // nodeDigests computes the digest of nodes. It keeps the digest of each node, so many
 // compares of nodes that lie in each other cost one walk.
-type nodeDigests map[*yaml.Node]digest
+type nodeDigests struct {
+	known map[*yaml.Node]digest
+	// noIDs leaves out each $id. An ID says which entry it is, and is no part of its
+	// value.
+	noIDs bool
+}
+
+func newDigests(noIDs bool) nodeDigests {
+	return nodeDigests{known: map[*yaml.Node]digest{}, noIDs: noIDs}
+}
 
 // of returns the digest of n. Two nodes share one only when they hold the same keys
 // and values in the same order. Comments, spacing and the quotes around a text are no
@@ -24,7 +33,7 @@ func (d nodeDigests) of(n *yaml.Node) digest {
 		return digest{}
 	}
 
-	if got, ok := d[n]; ok {
+	if got, ok := d.known[n]; ok {
 		return got
 	}
 
@@ -36,7 +45,7 @@ func (d nodeDigests) of(n *yaml.Node) digest {
 	}
 
 	out := d.sum(n, value)
-	d[n] = out
+	d.known[n] = out
 
 	return out
 }
@@ -47,10 +56,11 @@ func (d nodeDigests) sum(n *yaml.Node, value string) digest {
 
 	// The length before each text and the number of the children keep two different
 	// nodes from one input, whatever characters a document writes in a tag.
+	children := d.children(n)
 	sum := sha256.New()
-	sum.Write(fmt.Appendf(nil, "%d %d:%s %d:%s %d\n", n.Kind, len(tag), tag, len(value), value, len(n.Content)))
+	sum.Write(fmt.Appendf(nil, "%d %d:%s %d:%s %d\n", n.Kind, len(tag), tag, len(value), value, len(children)))
 
-	for i, c := range n.Content {
+	for i, c := range children {
 		child := digest{}
 		if n.Kind == yaml.MappingNode && i%pairSize == 0 {
 			child = d.sum(c, c.Value)
@@ -62,6 +72,23 @@ func (d nodeDigests) sum(n *yaml.Node, value string) digest {
 	}
 
 	return digest(sum.Sum(nil))
+}
+
+// children returns the content of n that is a part of the digest.
+func (d nodeDigests) children(n *yaml.Node) []*yaml.Node {
+	if !d.noIDs || n.Kind != yaml.MappingNode {
+		return n.Content
+	}
+
+	out := make([]*yaml.Node, 0, len(n.Content))
+
+	for i := 0; i+1 < len(n.Content); i += pairSize {
+		if n.Content[i].Value != keyID {
+			out = append(out, n.Content[i], n.Content[i+1])
+		}
+	}
+
+	return out
 }
 
 // minIndexed is the number of keys from which a map gets an index.

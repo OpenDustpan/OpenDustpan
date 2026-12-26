@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -110,7 +111,7 @@ func (f errorInventory) GetUnit(context.Context, string) (inventory.Entry, error
 }
 
 // TestQueuedMembershipEndsNoLiveUnit proves that only a missing unit counts as
-// gone. A failed read and a renamed unit must not end a job: the unit lives.
+// gone. A failed read must not end a job, and a renamed unit is a live unit.
 //
 // Removal test: return ErrUnitGone for each refusal of Collection.
 func TestQueuedMembershipEndsNoLiveUnit(t *testing.T) {
@@ -138,6 +139,10 @@ func TestQueuedMembershipEndsNoLiveUnit(t *testing.T) {
 			_, err := queuedMembership{reader: tt.reader}.Collection(t.Context(), tt.unit)
 			if err == nil || errors.Is(err, job.ErrUnitGone) != tt.gone {
 				t.Fatalf("Collection = %v, want ErrUnitGone = %v", err, tt.gone)
+			}
+
+			if errors.Is(err, gate.ErrNotFound) != (name == "renamed") {
+				t.Fatalf("Collection = %v, want only the renamed unit read as a unit with no collection", err)
 			}
 		})
 	}
