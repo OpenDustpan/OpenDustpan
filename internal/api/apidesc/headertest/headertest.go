@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
+	"opendustpan.org/opendustpan/internal/errcode"
 )
 
 // Answer is what a handler answers to one request.
@@ -34,8 +36,9 @@ type Probe struct {
 	ETag string
 	// Replayed, when it is not nil, says whether again is the right answer to
 	// a second request with the key of first. The default is the same status
-	// and body, marked as a replay. A route sets it when its replay answers
-	// in another way, for example with a refusal that names the first result.
+	// and body, marked as a replay, or the refusal that names the object when
+	// KeptRecords says that the record keeps only the ID. A route sets it when
+	// its replay answers in another way, or to check more of the refusal.
 	Replayed func(first, again Answer) bool
 }
 
@@ -91,9 +94,12 @@ func StaleOf(etag string) string {
 //     failed or missing precondition (412 or 428), so a handler cannot read the
 //     header and leave the flag out of the description.
 //   - IdempotencyKey: two requests with one key give one answer, and the
-//     second one says that it is a replay.
+//     second one says that it is a replay. The second answer also matches
+//     what KeptRecords says that the record keeps.
 //   - Options.RefusesKey: a route that writes and has no key flag refuses a
 //     request that carries the key with 400.
+//   - no Options.RefusesKey: such a route replays no answer for the key, so a
+//     handler cannot take the key and leave the flag out of the description.
 func Check(t *testing.T, op apidesc.Operation, scenario Scenario, opts Options) {
 	t.Helper()
 
@@ -207,8 +213,25 @@ func checkKey(
 			t.Errorf("%s with an Idempotency-Key = %d %s, want 400: the description shows no key",
 				op.ID, got.Status, got.Body)
 		}
+	case Writes(op):
+		p := scenario(t)
+
+		headers := current(p)
+		headers["Idempotency-Key"] = key
+
+		p.Send(headers)
+
+		if replays(p.Send(headers)) {
+			t.Errorf("%s replays an answer for an Idempotency-Key, and the description shows no key", op.ID)
+		}
 	default:
 	}
+}
+
+// replays reports whether the answer comes from a replay record.
+func replays(a Answer) bool {
+	return a.Header.Get("Idempotent-Replayed") != "" ||
+		strings.Contains(a.Body, errcode.RequestIdempotencyKeyReplayedSecret)
 }
 
 // checkReplay sends one request twice with one key.
@@ -226,12 +249,19 @@ func checkReplay(t *testing.T, op apidesc.Operation, scenario Scenario, current 
 		t.Fatalf("%s with an Idempotency-Key = %d %s, want 2xx", op.ID, first.Status, first.Body)
 	}
 
+	CheckRecord(t, op.ID, first, again)
+
 	if p.Replayed != nil {
 		if !p.Replayed(first, again) {
 			t.Errorf("%s with one Idempotency-Key twice = %d %q then %d %q, want a replay",
 				op.ID, first.Status, first.Body, again.Status, again.Body)
 		}
 
+		return
+	}
+
+	// CheckRecord checked the refusal that names the object.
+	if KeptRecords()[op.ID] == KeptObjectID {
 		return
 	}
 

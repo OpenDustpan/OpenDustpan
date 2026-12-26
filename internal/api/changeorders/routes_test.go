@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	"opendustpan.org/opendustpan/internal/api/changeorders"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -527,6 +528,11 @@ type keyedAnswer struct {
 	replayed string
 }
 
+// answer returns the status and the body for the check of the replay record.
+func (a keyedAnswer) answer() headertest.Answer {
+	return headertest.Answer{Status: a.code, Header: nil, Body: a.body}
+}
+
 // sendKeyed sends a POST of alice with the key.
 func (r *rig) sendKeyed(t *testing.T, path, body, key string) keyedAnswer {
 	t.Helper()
@@ -556,6 +562,8 @@ func TestIdempotencyKeyReplaysTheCreate(t *testing.T) {
 		first.replayed != "" || second.replayed != "true" {
 		t.Fatalf("answers = %+v, %+v", first, second)
 	}
+
+	headertest.CheckRecord(t, "createChangeOrder", first.answer(), second.answer())
 
 	if n := r.store.count(); n != 1 {
 		t.Fatalf("store holds %d change orders, want 1", n)
@@ -588,6 +596,8 @@ func checkKeyedClose(t *testing.T, r *rig, created string) {
 	if c1.code != http.StatusOK || c2.code != http.StatusOK || c1.body != c2.body || c2.replayed != "true" {
 		t.Fatalf("close answers = %+v, %+v", c1, c2)
 	}
+
+	headertest.CheckRecord(t, "closeChangeOrder", c1.answer(), c2.answer())
 }
 
 // TestChangeOrderAnswer checks the answer of a create and a get: the

@@ -1,0 +1,147 @@
+package headertest
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/errcode"
+)
+
+// Kept says what the replay record of an operation with an Idempotency-Key
+// keeps after the request.
+type Kept string
+
+const (
+	// KeptAnswer is a record that keeps what the replay answers again. The
+	// answer must hold no secret that the server shows only once or never, for
+	// example a token or a signing key, because the server stores it as it is.
+	KeptAnswer Kept = "answer"
+	// KeptObjectID is a record that keeps only the ID of the object that the
+	// request made. An operation whose answer can hold a secret needs it.
+	KeptObjectID Kept = "object ID"
+)
+
+// KeptRecords returns what the replay record keeps for each operation of the
+// API description that takes an Idempotency-Key. A test compares the list with
+// the description, so a new operation fails until its author reads its answer
+// and adds it here. Before you add an operation to the first or the second
+// list, make sure that its answer can hold no secret.
+func KeptRecords() map[string]Kept {
+	records := map[string]Kept{}
+
+	// These answer 204 with no body.
+	for _, id := range []string{
+		"deleteGitHostApp",
+		"deleteGitHostConnection",
+		"deleteGitHostInstallation",
+		"deleteNotificationSink",
+		"deleteNotificationSubscription",
+		"deleteOwnToken",
+		"deleteProfile",
+		"deleteProfileTag",
+		"deleteView",
+		"drainRunner",
+		"redeliverNotification",
+		"removeRegistryKey",
+		"resetUnitSettings",
+		"retireRunner",
+	} {
+		records[id] = KeptAnswer
+	}
+
+	// The answers of these hold no secret that the server shows only once or
+	// never. They can hold free text of a user that a read shows too, for
+	// example a label, a reason or the value of an environment variable of a
+	// step. startJob and fireTrigger store no answer: the job holds the key, and
+	// the replay reads the job.
+	for _, id := range []string{
+		"addRegistryKey",
+		"bulkLockUnits",
+		"bulkReplaceUnitSettings",
+		"bulkUnlockUnits",
+		"closeChangeOrder",
+		"createChangeOrder",
+		"createGitHostConnection",
+		"createNotificationSubscription",
+		"createProfile",
+		"createProfileRevision",
+		"fireTrigger",
+		"makeGitHostConnectionDefault",
+		"publishModuleRelease",
+		"publishPluginRelease",
+		"publishProviderRelease",
+		"putGitHostApp",
+		"putGitHostInstallation",
+		"putProfileTag",
+		"replaceNotificationSink",
+		"replaceNotificationSubscription",
+		"replaceUnitDefaults",
+		"replaceUnitSettings",
+		"restoreProfile",
+		"retractProfileRevision",
+		"rollbackProfile",
+		"startJob",
+		"testNotificationSink",
+		"updateNamespaceIPAllowlist",
+		"updateNamespaceSettings",
+		"updateProfileLabels",
+		"updateProfileSettings",
+		"updateSettings",
+	} {
+		records[id] = KeptAnswer
+	}
+
+	// The answers of these hold a signing key, a token or the values of a
+	// profile, except createView: a view belongs to one person, and it can hold
+	// a label value that names something private.
+	for _, id := range []string{
+		"createNotificationSink",
+		"createOwnToken",
+		"createView",
+		"openProfile",
+		"rotateOwnToken",
+	} {
+		records[id] = KeptObjectID
+	}
+
+	return records
+}
+
+// CheckRecord fails when the answers to two requests with one key do not match
+// what KeptRecords says for the operation id. Check calls it. A test of an
+// adapter that does not use Check calls it in its own test of a replay.
+func CheckRecord(t *testing.T, id string, first, again Answer) {
+	t.Helper()
+
+	if problem := recordProblem(id, first, again); problem != "" {
+		t.Errorf("%s with one Idempotency-Key twice: %s", id, problem)
+	}
+}
+
+// recordProblem compares the answers to two requests with one key with what
+// the record of the operation must keep. It returns the empty string when they
+// match. It never returns a body, because the first answer can hold a secret.
+func recordProblem(id string, first, again Answer) string {
+	refused := again.Status == http.StatusConflict &&
+		strings.Contains(again.Body, errcode.RequestIdempotencyKeyReplayedSecret)
+
+	switch kept := KeptRecords()[id]; kept {
+	case KeptObjectID:
+		if !refused {
+			return fmt.Sprintf("the replay answers %d, want 409 %s: the record must keep only the object ID",
+				again.Status, errcode.RequestIdempotencyKeyReplayedSecret)
+		}
+	case KeptAnswer:
+		if refused || again.Status != first.Status {
+			return fmt.Sprintf(
+				"the replay answers %d, want the first answer with status %d", again.Status, first.Status,
+			)
+		}
+	default:
+		return "KeptRecords does not say what the replay record keeps: read the answer for secrets and add the operation"
+	}
+
+	return ""
+}
