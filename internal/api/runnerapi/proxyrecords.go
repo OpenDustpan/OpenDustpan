@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -112,6 +113,7 @@ func (h *Handler) proxyRecords(w http.ResponseWriter, r *http.Request, c *call) 
 
 	sp, late, err := h.recordsPhase(r, c)
 	if err != nil {
+		h.recordRestoredRecords(r, c, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -196,8 +198,7 @@ func (h *Handler) latePhaseOf(r *http.Request, late *runner.LateSession) (sessio
 
 	// Defense in depth: the store takes no late record for a job that a restore
 	// ended or removed too. This check stays so that such a session writes nothing
-	// and so that the refusal names the restore. It does not rely on the end of
-	// the proxy log.
+	// and so that the refusal names the restore. It does not rely on the store.
 	if err := h.afterRestore(ctx, late.Job); err != nil {
 		return none, err
 	}
@@ -426,20 +427,45 @@ func recordsRefusalOf(err error, seq int) *recordsRefusalError {
 func (h *Handler) refuseProxyRecords(
 	w http.ResponseWriter, r *http.Request, c *call, sp *sessionPhase, refused *recordsRefusalError,
 ) {
-	p := identity.Principal{
-		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
-		JobID: string(sp.claim.Job),
-	}
-
-	h.refusals.Record(r.Context(), r, p, refusal.Denial{
-		Action: actionProxyRecordsRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
-		Reason: fmt.Sprintf("proxy records refused: reason %s; claim %s token %d; job %s",
-			refused.reason, c.session.Operation, c.session.Token, sp.claim.Job),
-		ReasonWithin: nil, Window: 0,
-	})
+	h.recordRefusedRecords(r, c, sp.pool.Namespace, string(sp.claim.Job), refused.reason)
 
 	h.writeJSON(r.Context(), w, refused.status, protocol.Error{
 		Code: refused.code, Message: refused.message, Supported: "",
 	})
+}
+
+// recordRefusedRecords writes the denied entry of a refused batch of c for the job
+// of its claim in ns. The entry never holds a value of the batch.
+func (h *Handler) recordRefusedRecords(r *http.Request, c *call, ns namespace.Name, jobID, why string) {
+	p := identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: jobID,
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionProxyRecordsRefused, Object: identity.NamespaceObject(ns),
+		Reason: fmt.Sprintf("proxy records refused: reason %s; claim %s token %d; job %s",
+			why, c.session.Operation, c.session.Token, jobID),
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// recordRestoredRecords writes the denied entry of the records of c, which err
+// refuses because a restore ended or removed the job. It writes none for another
+// refusal: that one has no phase, so it has no entry.
+func (h *Handler) recordRestoredRecords(r *http.Request, c *call, err error) {
+	if !lateResult(err) {
+		return
+	}
+
+	s := lateSessionOf(&c.session)
+
+	if c.late != nil {
+		s.job = c.late.Job
+	} else if ended, endedErr := h.handoffs.EndedSession(r.Context(), s.id); endedErr == nil {
+		s.job = ended.Job
+	}
+
+	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), s)
+	h.recordRefusedRecords(r, c, ns, jobID, lateReason(err))
 }
