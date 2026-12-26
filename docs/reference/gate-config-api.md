@@ -370,8 +370,9 @@ the stacks and workspaces in its scope. When a lock is held, the save answers
 409 with the code `gate.held-locks` and stores nothing. The field `heldLocks` of
 the answer lists each lock: the unit (`unitID`, `tool`, `namespace`, `name`),
 the `holder` and the time `since`. Repeat the save with `"acceptHeldLocks": true`
-to save the gate. The audit entry of the save names each held lock. A manual
-lock does not count: it does not pass the gates.
+to save the gate. The audit entry of the save names each held lock. One
+save accepts at most 1000 held locks. With more, the save answers 422 with the
+code `gate.limit` and stores nothing. A manual lock does not count: it does not pass the gates.
 
 ```json
 {

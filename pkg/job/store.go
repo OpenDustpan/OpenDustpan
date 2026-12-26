@@ -460,9 +460,8 @@ type StartRequest struct {
 	BreakGlass *BreakGlass
 	// Trigger names the run trigger that starts the job. Only a feature of the
 	// server sets it: the REST API of jobs never does. The job keeps it.
-	// Source tells how the trigger started the job: a manual fire keeps the
-	// source of the caller, and any other start by a trigger is the start of
-	// the namespace service principal.
+	// The generic start methods accept only a manual fire. The reference
+	// alone cannot authorize an automatic start or select its service.
 	Trigger *TriggerRef
 	// Channel is where the request came from, for the audit entry.
 	Channel audit.Channel

@@ -286,7 +286,7 @@ func checkRefusedBlock(t *testing.T, name string, entries []audit.Entry, reason 
 func TestRoutingReasonIsForABlockOnly(t *testing.T) {
 	t.Parallel()
 
-	err := &profile.RoutingError{Changes: []string{"imports"}}
+	err := &profile.RoutingError{Changes: []string{"imports"}, MissingIDs: nil}
 	if strings.Contains(err.Error(), "command") {
 		t.Errorf("error = %v, want no reason about commands", err)
 	}
@@ -326,15 +326,18 @@ func TestLongTextOfADocumentIsCut(t *testing.T) {
 		"path of a list":   "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": [{ $secret: x }] }\n",
 		"two forms":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $secret: y } }\n",
 		"bad value":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": !!int abc }\n",
-		"long path":        "schemaVersion: 1\nvalues: { " + long + ": { $value: x, $secret: y } }\n",
+		"long path":        "schemaVersion: 1\nvalues: { " + long[:510] + ": { $value: x, $secret: y } }\n",
+		"path above limit": "schemaVersion: 1\nvalues: { " + long + ": x }\n",
 		"never store":      "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $neverStore: true } }\n",
+		"access":           "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $access: write } }\n",
+		"preview flag":     "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $secret: \"x\", $allowUntrustedPreviews: true } }\n",
 		"long bad value":   "schemaVersion: 1\nvalues: { a: !!int " + long + " }\n",
 		"entry key":        "schemaVersion: 1\nvalues: { a: { $" + long + ": x } }\n",
 		"import":           withoutBlock + "imports: [" + long + "]\n",
 	} {
 		_, err := profile.ParseDocument([]byte(doc))
-		if !errors.Is(err, profile.ErrInvalid) {
-			t.Errorf("%s: error = %v, want ErrInvalid", name, err)
+		if !errors.Is(err, profile.ErrInvalid) && !errors.Is(err, profile.ErrLimit) {
+			t.Errorf("%s: error = %v, want ErrInvalid or ErrLimit", name, err)
 
 			continue
 		}

@@ -42,7 +42,7 @@ func sameStart(first, next *Job) bool {
 // create. This lookup does not rely on it, and two requests at the same time
 // need it.
 func (s *service) replay(
-	ctx context.Context, a Actor, source SourceKind, unit identity.Object, req *StartRequest,
+	ctx context.Context, a Actor, origin startOrigin, unit identity.Object, req *StartRequest,
 ) (Job, bool, error) {
 	var none, next Job
 
@@ -59,8 +59,17 @@ func (s *service) replay(
 		return none, false, nil
 	}
 
-	next.Spec.Unit, next.Spec.Edits, next.RequestHash = unit, req.Edits, requestHash(source, req)
+	next.Spec.Unit, next.Spec.Edits = unit, req.Edits
+	next.RequestHash = requestHash(origin.source, req, origin.starterID)
 	if !sameStart(&first, &next) {
+		return none, false, ErrKeyConflict
+	}
+
+	// A restored row can keep the hash of the request after its owner or its
+	// target changed. Defense in depth: startRequest compares the job again, and
+	// this check does not rely on it. It comes first, so the actions below are
+	// those of a job of this trigger.
+	if f := origin.follows; f != nil && !f.matches(&first) {
 		return none, false, ErrKeyConflict
 	}
 
@@ -68,7 +77,7 @@ func (s *service) replay(
 	// any executor. This check asks for the actions of the job itself, so a
 	// caller who lost them gets no answer with the job.
 	if err := s.authorize(ctx, a, &first.Spec, req); err != nil {
-		return none, false, err
+		return none, false, s.checkRefusal(ctx, origin.follows, err)
 	}
 
 	return first, true, nil
