@@ -13,7 +13,11 @@ script does these steps:
    does not fail the step: on a part of the packages a linter can stay
    silent where the full run reports, so the finding is not reliable.
    The full lint in CI keeps that check.
-4. `go test` on those packages and on each package whose tests import one
+4. `go vet` of the packages with a build tag, for example ./e2e, once for each
+   set of tags in the `//go:build` lines. `go build ./...` leaves these files
+   out. The step only compiles and vets, and it runs only if a changed file is
+   in such a package or in a package that it imports.
+5. `go test` on those packages and on each package whose tests import one
    of them. The flags are the defaults, so the test cache stays valid: no
    -race and no -count.
 
@@ -39,6 +43,7 @@ Standard library only.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +51,11 @@ import tempfile
 
 STORE_PREFIXES = ("pkg/store/", "internal/store/")
 STORE_DIRS = ("internal/store/sqlite", "internal/store/postgres")
+
+# The terms of a //go:build line that the go command sets for the platform or
+# for a flag. Every other term is a tag that somebody must pass with -tags.
+GO_TERMS = {"linux", "darwin", "windows", "unix", "race", "ignore", "cgo", "amd64", "arm64"}
+TAG = re.compile(r"[A-Za-z0-9_.]+")
 
 
 def note(text):
@@ -147,6 +157,71 @@ def load_packages(root):
     except (OSError, subprocess.CalledProcessError, ValueError) as err:
         note(f"go list failed ({err}); skipped the lint and the tests")
         return None
+
+
+def tags_of(line):
+    """Return the tuple of the tags that a //go:build line needs, or None.
+
+    None means that the file needs no tag of the project. A line that is not
+    a plain "a && b" raises ValueError if it names a tag of the project,
+    because the script cannot tell which sets of tags it needs.
+    """
+    expression = line.removeprefix("//go:build").strip()
+    own = [t for t in TAG.findall(expression) if t not in GO_TERMS]
+    if not own:
+        return None
+    terms = [t.strip() for t in expression.split("&&")]
+    if not all(TAG.fullmatch(t) for t in terms):
+        raise ValueError(f"cannot read the tags of {line!r}")
+    return tuple(sorted(set(own)))
+
+
+def tag_sets(lines):
+    """Map each tuple of tags to the sorted directories of its files.
+
+    lines has the form of `git grep`: a path, a colon and the build line.
+    """
+    sets = {}
+    for entry in lines:
+        path, _, line = entry.partition(":")
+        tags = tags_of(line)
+        if tags:
+            sets.setdefault(tags, set()).add(os.path.dirname(path) or ".")
+    return {tags: sorted(dirs) for tags, dirs in sorted(sets.items())}
+
+
+def touches(files, dirs):
+    """Return True if a file is in one of the package directories dirs, or
+    below one with no package between, or changes the modules of the build."""
+    known = {d: d for d in dirs}
+    return any(f in ("go.mod", "go.sum") or owning_package(f, known) for f in files)
+
+
+def tagged_checks(files, root):
+    """Return (name, tool, argv) of the go vet run of each set of tags that a
+    changed file can break."""
+    lines = git_lines(["-C", root, "grep", "--untracked", "-E", "^//go:build ", "--", "*.go"])
+    if lines is None:
+        note("git grep failed; skipped the packages with a build tag")
+        return []
+    checks = []
+    for tags, dirs in tag_sets(lines).items():
+        flag = "-tags=" + ",".join(tags)
+        pkgs = ["./" + d for d in dirs]
+        name = "go vet " + flag
+        try:
+            out = subprocess.run(
+                ["go", "list", "-e", "-test", "-deps", flag,
+                 "-f", "{{if not .Standard}}{{.Dir}}{{end}}", *pkgs],
+                capture_output=True, text=True, check=True, cwd=root,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError) as err:
+            note(f"go list failed ({err}); skipped {name}")
+            continue
+        rel = {os.path.relpath(d, root) for d in out.splitlines() if d}
+        if touches(files, {d for d in rel if not d.startswith("..")} | set(dirs)):
+            checks.append((name, "go", ["go", "vet", flag, *pkgs]))
+    return checks
 
 
 def run(args, root):
@@ -267,6 +342,8 @@ def main(argv):
         if not test_dirs:
             note("no changed Go package; skipped the lint and the tests")
         checks += package_checks(lint_dirs, test_dirs, timeout)
+    if files:
+        checks += tagged_checks(files, root)
 
     # Run each check, also after a failure, so that one run shows all failures.
     failed = []
@@ -322,6 +399,30 @@ def selftest():
     for files, want_lint, want_test in cases:
         got = select(files, dirs, graph)
         assert got == (want_lint, want_test), (files, got)
+
+    # The sets of tags come from the build lines. A platform is not a tag.
+    assert tag_sets([
+        "e2e/a_test.go://go:build e2e",
+        "e2e/ha/b_test.go://go:build e2e",
+        "e2e/c_test.go://go:build e2e && soak",
+        "e2e/d_test.go://go:build soak && e2e",
+        "f/f.go://go:build faults && linux",
+        "p/p.go://go:build !linux && !windows",
+        "p/q.go://go:build linux || darwin",
+        "p/r.go://go:build ignore",
+    ]) == {("e2e",): ["e2e", "e2e/ha"], ("e2e", "soak"): ["e2e"], ("faults",): ["f"]}
+    for line in ("//go:build !e2e", "//go:build e2e || soak", "//go:build e2e && (soak || linux)"):
+        try:
+            tags_of(line)
+        except ValueError:
+            continue
+        raise AssertionError(line)
+
+    # A changed file selects a tagged run through the directory of a package.
+    assert touches(["pkg/a/a.go"], {"pkg/a"})
+    assert touches(["e2e/testdata/x.json"], {"e2e"})
+    assert touches(["go.mod"], {"pkg/a"})
+    assert not touches(["pkg/b/b.go", "docs/x.md"], {"pkg/a"})
 
     # No selected package gives no package check, so no tool gets an empty list.
     assert package_checks([], [], "1m") == []
