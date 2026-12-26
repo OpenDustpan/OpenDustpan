@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -130,6 +131,7 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	// A tool can fail after it wrote its plan, so the server shows no plan while
 	// the phase runs.
 	wantPlanSummary(t, env, run.job, http.StatusNotFound, `"job.plan-not-available"`)
+	run.endsTheSteps(ctx, t, run.launcher.Assignment.Steps)
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
 	})
@@ -139,9 +141,13 @@ func planPartsScenario(t *testing.T, env *e2e.Env) {
 	wantPlanSummary(t, env, run.job, http.StatusOK, display.SHA256, apply.SHA256, `"kind":"replace"`,
 		`"state":"masked"`)
 
+	wantPlanReveal(ctx, t, env, run.job)
+
 	if env.InProcess() {
 		return
 	}
+
+	wantPlanCommand(ctx, t, env, run.job)
 
 	// The stored parts are sealed: no file of the blob directory holds the text.
 	if env.BlobDirHolds(t, applyText) || env.BlobDirHolds(t, planDisplayText) {
@@ -172,6 +178,63 @@ func wantPlanSummary(t *testing.T, env *e2e.Env, id string, status int, texts ..
 			return nil
 		},
 	})
+}
+
+// wantPlanReveal reads the plain values of the plan of the job id, and sends a
+// reveal of a plan that the job does not have.
+func wantPlanReveal(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	var summary struct {
+		PlanBinding map[string]string `json:"planBinding"`
+	}
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "read the plan ID", Method: http.MethodGet,
+		Path: jobPath(e2e.Namespace, id) + "/plan/summary", Body: "", Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error { return json.Unmarshal([]byte(body), &summary) },
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "reveal the plan", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"` + summary.PlanBinding["plan"] + `"}`,
+		Want: http.StatusOK, Scheme: "token",
+		Check: func(body string) error {
+			if !strings.Contains(body, planDisplaySecret) || !strings.Contains(body, `"revealed":true`) {
+				return fmt.Errorf("%w: the reveal lacks the plain value of the plan", errLauncherFlow)
+			}
+
+			return nil
+		},
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "reveal another plan", Method: http.MethodPost,
+		Path: jobPath(e2e.Namespace, id) + "/plan/reveal", Body: `{"plan":"pln-other"}`,
+		Want: http.StatusConflict, Scheme: "token", Check: nil,
+	})
+}
+
+// wantPlanCommand reads the plan of the job id with the command job plan, as a
+// text and as JSON. Neither output holds the sensitive value of the plan.
+func wantPlanCommand(ctx context.Context, t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	for output, want := range map[string]string{"": "(masked: sensitive)", "json": `"state":"masked"`} {
+		res := env.RunBinary(ctx, t, "job", "plan", "--server", env.URL, "--ca-file", env.CABundle(),
+			"--namespace", e2e.Namespace, "--output", output, id)
+		if res.ExitCode != 0 || !strings.Contains(res.Stdout, want) ||
+			strings.Contains(res.Stdout+res.Stderr, planDisplaySecret) {
+			t.Fatalf("job plan --output %q ends with status %d and lacks %q, or shows the secret:\n%s%s",
+				output, res.ExitCode, want, res.Stdout, res.Stderr)
+		}
+	}
+
+	res := env.RunBinary(ctx, t, "job", "plan", "--server", env.URL, "--ca-file", env.CABundle(),
+		"--namespace", e2e.Namespace, "job-00000000000000000000")
+	if res.ExitCode != 1 || res.Stdout != "" {
+		t.Fatalf("job plan of an unknown job ends with status %d, want 1:\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
 }
 
 // wantConflict calls send and fails the test when its status is not 409 with

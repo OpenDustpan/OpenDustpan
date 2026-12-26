@@ -310,6 +310,97 @@ func TestRestoreSwapFirstPassRefusesAStaleHolder(t *testing.T) {
 	}
 }
 
+// TestRestoreSwapRefusesAChangeDuringTheSwap proves the check of the fence
+// under the store write lock. The claim changes after the first pass checked
+// it: a cancel or a takeover that commits then stops the swap, and the live
+// database stays.
+func TestRestoreSwapRefusesAChangeDuringTheSwap(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		change func(ctx context.Context, ops *DurableOperations, held durable.Operation) error
+		want   error
+	}{
+		{name: "a cancel", change: cancelSwap, want: durable.ErrCanceled},
+		{name: "a takeover", change: takeSwapOver, want: durable.ErrClaimLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openSwapStore(t)
+			staged := storetest.StageRestoreArea(t, s)
+			ops := s.DurableOperations()
+			held := getOperation(t, ops, staged.Swap.Operation)
+
+			// The staged file does not hold this row, so it is gone after a swap.
+			mark := `INSERT INTO settings (scope_id, key, value, updated_at_ms)
+  VALUES (?, 'test.live-only', 'true', 0)`
+			if _, err := statementOf(mark).exec(t.Context(), s.conn, serverScopeID); err != nil {
+				t.Fatalf("mark the live database: %v", err)
+			}
+
+			changed := false
+			s.swapBeforeLockHook = func(ctx context.Context) {
+				changed = true
+
+				if err := tc.change(ctx, ops, held); err != nil {
+					t.Errorf("change the claim during the swap: %v", err)
+				}
+			}
+
+			_, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+			if !changed || !errors.Is(err, tc.want) {
+				t.Fatalf("swap after the change (made: %v) = %v, want %v", changed, err, tc.want)
+			}
+
+			mustNotSwapped(t, s, staged)
+		})
+	}
+}
+
+// cancelSwap cancels the operation of held before its swap step.
+func cancelSwap(ctx context.Context, ops *DurableOperations, held durable.Operation) error {
+	return ops.CancelBefore(ctx, held.ID, backup.RestoreStepSwap)
+}
+
+// takeSwapOver ends the claim of held and claims the operation again.
+func takeSwapOver(ctx context.Context, ops *DurableOperations, held durable.Operation) error {
+	if err := ops.Release(ctx, held.Claim); err != nil {
+		return err
+	}
+
+	_, err := ops.Claim(ctx, durable.ClaimRequest{
+		Owner: "instance-b", Kinds: []durable.Kind{backup.RestoreOperationKind}, MaxVersions: nil,
+		Lease: time.Hour, TakeCanceled: false,
+	})
+
+	return err
+}
+
+// mustNotSwapped proves that a refused swap of staged changed nothing: the
+// live database holds its own row, the staging area stays and no swap step is
+// recorded.
+func mustNotSwapped(t *testing.T, s *Store, staged storetest.StagedArea) {
+	t.Helper()
+
+	var rows int
+
+	count := `SELECT count(*) FROM settings WHERE key = 'test.live-only'`
+	if err := statementOf(count).queryRow(t.Context(), s.conn).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("rows that only the live database holds = %d, %v; want 1", rows, err)
+	}
+
+	areas, err := s.ListRestoreAreas(t.Context())
+	if err != nil || !slices.Contains(areas, staged.Area) {
+		t.Fatalf("restore areas = %v, %v; want %s kept", areas, err, staged.Area)
+	}
+
+	if _, ok := getOperation(t, s.DurableOperationsPort(), staged.Swap.Operation).Step(backup.RestoreStepSwap); ok {
+		t.Fatal("swap step is recorded after a refused swap")
+	}
+}
+
 // TestOpenFencedStagedMakesNoFile proves that the open of a staged file never
 // makes a new file: a holder that opens the path after the rename of a swap
 // moved the file gets an error, and the path stays free.

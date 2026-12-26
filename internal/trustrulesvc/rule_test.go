@@ -53,9 +53,7 @@ func (f *failingStore) Update(
 // freshContext returns the context of a console session that signed in at
 // at: the request carries the session and the sign-in of the session.
 func freshContext(ctx context.Context, at time.Time) context.Context {
-	ctx = sessionauth.WithSession(ctx)
-
-	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "password"})
+	return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "password"})
 }
 
 func fixtureWithStore(t *testing.T) (fixture, *failingStore, time.Time) {

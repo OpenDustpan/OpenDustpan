@@ -202,7 +202,7 @@ func TestGrantAdminDelegationEmpty(t *testing.T) {
 		t.Fatalf("principal reach = %#v, want an empty set", got)
 	}
 
-	f.checkAdminRefusal(t, admin(), svc, in, access.ErrAlreadyExists)
+	f.checkGrantRefusal(t, admin(), svc, in, access.ErrAlreadyExists)
 }
 
 type targetReads struct {
@@ -264,6 +264,10 @@ func TestGrantAdminDelegationTarget(t *testing.T) {
 		{"malformed", func(p *principal.Principal) error { p.Subject = "canary\n"; return nil }, access.ErrInvalid},
 		{"unknown", func(p *principal.Principal) error { p.Subject = "canary"; return nil }, access.ErrInvalid},
 		{"other", func(p *principal.Principal) error { p.Subject = "bob"; return nil }, access.ErrInvalid},
+		{"disabled unknown", func(p *principal.Principal) error {
+			p.Subject, p.DisabledAt = "canary", time.Unix(5, 0)
+			return nil
+		}, access.ErrInvalid},
 		{"disabled other", func(p *principal.Principal) error {
 			p.Subject, p.DisabledAt = "bob", time.Unix(5, 0)
 
@@ -278,7 +282,7 @@ func TestGrantAdminDelegationTarget(t *testing.T) {
 			var active atomic.Bool
 			base := txStore{Store: f.store, inWrite: &active}
 			st := targetStore{txStore: base, change: tc.change}
-			message := f.checkAdminRefusal(t, admin(), poolServiceOver(t, f, st, &active), in, tc.want)
+			message := f.checkGrantRefusal(t, admin(), poolServiceOver(t, f, st, &active), in, tc.want)
 			early := tc.name == "identity" || tc.name == "malformed"
 			if early && !strings.Contains(message, "installation service principal") {
 				t.Fatalf("want rejection before the subject lookup, got %s", message)
@@ -291,12 +295,49 @@ func TestGrantAdminDelegationTarget(t *testing.T) {
 	}
 }
 
+// Only the transaction sees the damaged target. The caller covers the
+// viewer grant, so preflight cannot mask an unchecked root in the proof.
+func TestGrantCoveredDisabledTargetRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*principal.Principal) error
+		want   error
+	}{
+		{"missing", func(*principal.Principal) error { return principal.ErrNotFound }, principal.ErrNotFound},
+		{"unknown", func(p *principal.Principal) error { p.Subject = "canary"; return nil }, access.ErrInvalid},
+		{"other", func(p *principal.Principal) error { p.Subject = "bob"; return nil }, access.ErrInvalid},
+		{"grants", func(*principal.Principal) error { return nil }, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			in := adminDelegation(t, f)
+			caller := f.accountAdministrator(t, "acct")
+			f.grant(t, prn("svc-unit"), access.RoleViewer, identity.ServerObject())
+			e := storetest.ServerChange(time.Unix(5, 0), principal.Ref("prn-svc-unit"))
+			if err := f.store.DisablePrincipal(t.Context(), "prn-svc-unit", e); err != nil {
+				t.Fatal(err)
+			}
+			var active atomic.Bool
+			base := txStore{Store: f.store, inWrite: &active}
+			st := targetStore{txStore: base, change: tc.change}
+			message := f.checkGrantRefusal(t, caller, poolServiceOver(t, f, st, &active), in, tc.want)
+			want := "create grant: " + access.ErrEscalation.Error() +
+				`: the reach of principal "prn-svc-unit" is not inside the reach of the caller`
+			if message != want {
+				t.Fatalf("want escalation, got %s", message)
+			}
+		})
+	}
+}
+
 func TestGrantAdminDelegationMissingReads(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	in := adminDelegation(t, f)
-	f.checkAdminRefusal(t, admin(), hiddenReachService(t, f), in, access.ErrNoReachReadInWriteForTest)
+	f.checkGrantRefusal(t, admin(), hiddenReachService(t, f), in, access.ErrNoReachReadInWriteForTest)
 }
 
 func TestGrantAdminDelegationDenied(t *testing.T) {
@@ -315,10 +356,10 @@ func TestGrantAdminDelegationDenied(t *testing.T) {
 			return context.Canceled
 		},
 	}
-	f.checkAdminRefusal(t, caller, poolServiceOver(t, f, st, &active), in, identity.ErrDenied)
+	f.checkGrantRefusal(t, caller, poolServiceOver(t, f, st, &active), in, identity.ErrDenied)
 }
 
-func (f *fixture) checkAdminRefusal(
+func (f *fixture) checkGrantRefusal(
 	t *testing.T, caller identity.Principal, svc *access.Service, in access.GrantInput, want error,
 ) string {
 	t.Helper()
@@ -395,8 +436,9 @@ func TestGrantAdminDelegationDisabledTarget(t *testing.T) {
 		t.Fatalf("administrator grant on a disabled target: %v", err)
 	}
 
-	if got := ref.PrincipalReachForTest(); got == nil || len(got) != 0 {
-		t.Fatalf("principal reach = %#v, want an empty set", got)
+	approved := ref.PrincipalReachForTest()
+	if len(approved) == 0 {
+		t.Error("administrator approved no actions for a viewer")
 	}
 
 	f.person(t, "carol")
@@ -407,8 +449,26 @@ func TestGrantAdminDelegationDisabledTarget(t *testing.T) {
 		t.Fatalf("covered grant on a disabled target: %v", err)
 	}
 
-	if got, ok := covered.ProofReachForTest(); !ok || len(got) != 0 {
-		t.Fatalf("proof reach = %v, from proof = %t, want an empty set from the proof", got, ok)
+	if got, ok := covered.ProofReachForTest(); !ok || len(got) == 0 || !slices.Equal(got, approved) {
+		t.Errorf("proof reach = %v, from proof = %t, want the same nonempty reach as the administrator", got, ok)
+	}
+
+	f.checkEnabledReach(t, in.Object.PrincipalID(), approved)
+}
+
+func (f *fixture) checkEnabledReach(t *testing.T, id string, approved []access.HeldAction) {
+	t.Helper()
+	p, err := f.store.GetPrincipal(t.Context(), id)
+	if err != nil || p.DisabledAt.IsZero() {
+		t.Fatalf("target did not stay disabled: %v", err)
+	}
+	entry := storetest.ServerChange(time.Unix(6, 0), principal.Ref(id))
+	if enableErr := f.store.EnablePrincipal(t.Context(), id, entry); enableErr != nil {
+		t.Fatal(enableErr)
+	}
+	enabled, err := f.svc.ReachForTest(t.Context(), p.ID)
+	if err != nil || !slices.Equal(enabled, approved) {
+		t.Fatalf("enabled reach = %v, %v, want %v", enabled, err, approved)
 	}
 }
 
@@ -489,7 +549,7 @@ func TestGrantAdminDelegationDeepReadFailure(t *testing.T) {
 	var active atomic.Bool
 
 	st := deepStore{txStore{Store: f.store, inWrite: &active}}
-	f.checkAdminRefusal(t, admin(), poolServiceOver(t, f, st, &active), in, errDeepSubjects)
+	f.checkGrantRefusal(t, admin(), poolServiceOver(t, f, st, &active), in, errDeepSubjects)
 }
 
 // TestGrantAdminDelegationTargetID checks that a stored principal with an ID
@@ -501,5 +561,5 @@ func TestGrantAdminDelegationTargetID(t *testing.T) {
 	in := adminDelegation(t, f)
 	f.installationService(t, "prn svc", "bad-id")
 	in.Object = identity.PrincipalObject("prn svc")
-	f.checkAdminRefusal(t, admin(), poolService(t, f), in, access.ErrInvalid)
+	f.checkGrantRefusal(t, admin(), poolService(t, f), in, access.ErrInvalid)
 }
