@@ -96,6 +96,8 @@ func (p *dispatchProbe) Object(_ context.Context, u graph.Unit) (identity.Object
 		// Return the right unit too: the error alone must refuse.
 		obj, err := identity.UnitObject(u.Tool, u.Namespace, "same-name")
 		return obj.WithUnitID(u.ID), errors.Join(errGrantDown, err)
+	case "gone " + u.ID:
+		return identity.Object{}, errors.Join(trigger.ErrUnitGone, errGrantDown)
 	case "replacement " + u.ID:
 		u.ID = "c"
 	case "no ID " + u.ID:
@@ -133,7 +135,7 @@ func (p *dispatchProbe) Authorize(
 		return p.auth.Authorize(ctx, actor, a, o)
 	}
 	if p.mode == "deny "+o.UnitID() {
-		return identity.ErrDenied
+		return errors.Join(identity.ErrDenied, errGrantDown)
 	}
 	if p.mode == "grant failure "+o.UnitID() {
 		return errGrantDown
@@ -152,9 +154,9 @@ func TestFollowsDispatchGrants(t *testing.T) {
 			"read failure", "unbound", "replaced", "disabled", "foreign", "new target", "new source", "wrong trigger",
 			"new target tool", "new source tool", "new saver", "new saver ID", "no authorizer",
 		},
-		service + " b": {"lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
+		service + " b": {"gone b", "lookup b", "replacement b", "no ID b", "namespace b", "tool b"},
 		plan:           {"deny b", "grant failure b"},
-		plan + " a":    {"lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
+		plan + " a":    {"gone a", "lookup a", "replacement a", "no ID a", "namespace a", "tool a"},
 		read:           {"deny a", "grant failure a"},
 		read + " prn-ci": {
 			"service disabled late", "service replaced late", "service gone late",
@@ -220,12 +222,11 @@ func checkDispatchOutcome(t *testing.T, row trigger.Trigger, out []trigger.Outco
 		out[0].Err.Error() != trigger.ErrRunAs.Error() {
 		t.Fatal("want only a run-as refusal without a start or saver check")
 	}
-	if strings.HasSuffix(mode, " late") {
-		got := out[0].Err
-		if errors.Is(got, job.ErrCheckUnavailable) != (mode == "service read failed late") ||
-			errors.Is(got, errGrantDown) {
-			t.Error("only a failed service recheck should report an outage, without the store error")
-		}
+	unavailable := mode == "service read failed late" || strings.HasPrefix(mode, "lookup ") ||
+		strings.HasPrefix(mode, "grant failure ")
+	got := out[0].Err
+	if errors.Is(got, job.ErrCheckUnavailable) != unavailable || errors.Is(got, errGrantDown) {
+		t.Error("want an outage only for a failed service or grant check, without the store error")
 	}
 }
 
