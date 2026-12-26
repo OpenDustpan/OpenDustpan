@@ -466,7 +466,12 @@ func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
 func damagedBody(t *testing.T, from, to string) string {
 	t.Helper()
 
-	j := fullJob(t)
+	return damagedBodyOf(t, fullJob(t), from, to)
+}
+
+// damagedBodyOf is damagedBody for the job j.
+func damagedBodyOf(t *testing.T, j job.Job, from, to string) string {
+	t.Helper()
 
 	body, err := jobstore.EncodeJobBody(&j)
 	if err != nil {
@@ -509,7 +514,11 @@ func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			body := damagedBody(t, tt.from, tt.to)
+			// The check of the earlier attempts refuses some of these values too,
+			// so the job has none.
+			full := fullJob(t)
+			full.Phases[0].Earlier = nil
+			body := damagedBodyOf(t, full, tt.from, tt.to)
 
 			var got job.Job
 			got.ID = "job-1"
@@ -519,8 +528,8 @@ func TestBodyRefusesDamagedProxyLogs(t *testing.T) {
 				t.Fatalf("DecodeJobBody = %v, want ErrDamaged and no job.ErrInvalid", err)
 			}
 
-			if strings.Contains(err.Error(), "FAKE") {
-				t.Fatalf("DecodeJobBody = %v, want no stored value", err)
+			if text := err.Error(); strings.Contains(text, "FAKE") || !strings.Contains(text, "proxy log") {
+				t.Fatalf("DecodeJobBody = %v, want the check of the proxy logs and no stored value", err)
 			}
 
 			j := fullJob(t)

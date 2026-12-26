@@ -55,6 +55,7 @@ func proxyLogCases() []recorderCase {
 		{"proxy log: each way a phase ends writes one entry", testProxyEntry},
 		{"proxy log: a phase with no job proxy writes no entry", testProxyNoEntry},
 		{"proxy log: a takeover keeps the counts of both claims for one entry", testProxyTakeover},
+		{"proxy log: a plan phase that runs again has its own log and entry", testProxyReplan},
 		{"proxy log: only the end of the retention period may redact it", testProxyRedactionRule},
 	}
 }
@@ -613,6 +614,83 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 		changeOf(&got[0], "sessions") != "2" || changeOf(&got[0], "lastSession") != sessionTwo {
 		t.Fatalf("entries = %+v; want one with 2 allowed, 1 refused and 2 sessions", got)
 	}
+}
+
+// testProxyReplan runs a plan phase with a proxy log two times. The replan keeps the
+// ended log of the first run, the claim of the first run writes nothing more, and each
+// run has an entry with its own counts only.
+func testProxyReplan(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeState(t, h.Harness, f, false)
+
+	steps := changeSteps()
+	steps[0].Phase = job.PhasePlan
+
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationApply, steps: steps})
+	first := planWithProxy(t, h, runnerOne, &j, proxyrecord.PartRefused)
+
+	writeState(t, h.Harness, f, false)
+
+	cur := jobOf(t, h.Harness, j.ID)
+	replan := change(&cur, job.EventReplan)
+	replan.Reason = staleReason
+
+	back := apply(t, h.Harness, f, replan)
+	again := apply(t, h.Harness, f, dispatch(&back))
+
+	more := proxyBatchOf(t, job.OperationApply, proxyrecord.PartRefused)
+	if err := appendProxy(t, h, first, 1, more); !errors.Is(err, job.ErrClaimLost) {
+		t.Fatalf("append of the run before the replan = %v, want ErrClaimLost", err)
+	}
+
+	if err := h.Proxy.OpenProxyLog(t.Context(), first.Claim, proxyOpen(sessionTwo)); !errors.Is(err, job.ErrClaimLost) {
+		t.Fatalf("open of the run before the replan = %v, want ErrClaimLost", err)
+	}
+
+	second := planWithProxy(t, h, runnerTwo, &again, proxyrecord.PartRefused, proxyrecord.PartRefused)
+
+	logs := proxyLogsOf(t, h, second)
+	if len(logs) != 2 || logs[0].Token != first.Claim.Claim.Token || logs[1].Token != second.Claim.Claim.Token ||
+		logs[0].Counts.Refused != 1 || logs[1].Counts.Refused != 2 {
+		t.Fatalf("proxy logs = %+v, want one of each run with its own counts", logs)
+	}
+
+	refused := make([]string, 0, len(logs))
+
+	got := proxyEntries(t, h, f, j.ID)
+	for i := range got {
+		refused = append(refused, changeOf(&got[i], "refused"))
+	}
+
+	slices.Sort(refused)
+
+	if !slices.Equal(refused, []string{"1", "2"}) {
+		t.Fatalf("refused requests of the entries = %v, want 1 and 2", refused)
+	}
+}
+
+// planWithProxy is planOnce with a proxy log of the session one that holds a record for
+// each part.
+func planWithProxy(
+	t *testing.T, h RecorderHarness, owner string, j *job.Job, parts ...proxyrecord.RecordPart,
+) *job.Assignment {
+	t.Helper()
+
+	a := claimOf(t, h.Harness, owner, longRenew, runnerKind(j))
+
+	mustOpenProxy(t, h, a, sessionOne)
+	mustAppendProxy(t, h, a, 0, proxyBatchOf(t, job.OperationApply, parts...))
+	mustBegin(t, h, a, stepPrepare)
+	mustEnd(t, h, a, stepPrepare, 0)
+	putPlan(t, h, a)
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		t.Fatalf("Finish = %v", err)
+	}
+
+	return a
 }
 
 func testProxyRedactionRule(t *testing.T, h RecorderHarness) {

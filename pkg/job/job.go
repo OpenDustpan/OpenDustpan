@@ -598,9 +598,9 @@ type Phase struct {
 	StartedAt  time.Time
 	FinishedAt time.Time
 	// Earlier are the attempts of a plan phase that a replan ended, the oldest
-	// first. The other fields describe the attempt that goes on, except Claims and
-	// Steps, which count and hold all attempts, and Executor, which names the runner
-	// of the last claim until the next one.
+	// first. The other fields describe the attempt that goes on, except Claims,
+	// Steps and ProxyLogs, which count and hold all attempts, and Executor, which
+	// names the runner of the last claim until the next one.
 	Earlier []PhaseAttempt
 }
 
