@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // chunkKeyCases returns the cases of the blob key that the row of a log chunk
@@ -83,6 +84,7 @@ func confirmStarted(t *testing.T, h RecorderHarness, a *job.Assignment, c chunkA
 	return h.Records.ConfirmLogChunk(t.Context(), a.Claim, job.ChunkConfirm{
 		Step: stepPrepare, Version: c.at.version, Seq: c.at.seq, Stored: blob.Digest{Size: 1, MD5: [16]byte{1}},
 		BlobKey: c.key, AttemptStartedAt: c.started,
+		Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0},
 	})
 }
 

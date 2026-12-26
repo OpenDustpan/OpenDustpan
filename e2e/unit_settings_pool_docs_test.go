@@ -79,6 +79,7 @@ func poolGuidePerson(t *testing.T, env *e2e.Env, role string) *scopePerson {
 func runPoolGuide(t *testing.T, env *e2e.Env) {
 	t.Helper()
 	poolID := realRunSetup(t, env)
+	createJobsWorkspace(t, env)
 	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "add another jobs pool", Method: http.MethodPost,
 		Path: "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/runner-pools",

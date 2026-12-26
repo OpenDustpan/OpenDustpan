@@ -1004,15 +1004,23 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
-	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log))
+	started := time.Now()
+	res = r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log, nil))
 
-	return r.storePlan(ctx, step, log, res)
+	// A program of an output is a part of this step, so it gets only the time
+	// that the step has left.
+	ended := *step
+	ended.Timeout = protocol.FromStd(stepTimeout(step) - time.Since(started))
+
+	return r.storePlan(ctx, &ended, log, res)
 }
 
 // execStarted starts the process of the step with its command and waits for
-// its end.
+// its end. The output of the process goes to the log. With keep, the standard
+// output goes to keep and the error output is dropped, so that neither reaches
+// the log.
 func (r *phaseRun) execStarted(
-	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, keep *keptOutput,
 ) stepResult {
 	// Defense in depth: refuseStep and refusePlan check the claim too, and the
 	// wait loop ends a step that runs; this check stays because the launcher
@@ -1027,6 +1035,13 @@ func (r *phaseRun) execStarted(
 	}
 
 	cmd.Stdout, cmd.Stderr = pw, pw
+
+	read := func() error { return pump(pr, log) }
+
+	if keep != nil {
+		cmd.Stderr = nil
+		read = func() error { return keep.readFrom(pr) }
+	}
 
 	if res, failed := r.startProcess(step.Name, cmd, log, pr, pw); failed {
 		// Pid 0 sends no signal: the call only reads the failed signals of
@@ -1053,7 +1068,7 @@ func (r *phaseRun) execStarted(
 	// process of the step closed the write end.
 	r.closeFile(pw)
 
-	return r.endStep(ctx, step, cmd, log, pr)
+	return r.endStep(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, read)
 }
 
 // refuseCredential refuses a step whose command does not run as the step
@@ -1127,16 +1142,15 @@ func (r *phaseRun) failStarted(ctx context.Context, st *startedStep, cause error
 }
 
 // endStep waits for the end of a running step, ends its group, reaps it,
-// sweeps and waits for the end of its output.
-func (r *phaseRun) endStep(
-	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, pr *os.File,
-) stepResult {
+// sweeps and waits for the end of its output, which read reads.
+func (r *phaseRun) endStep(ctx context.Context, st *startedStep, read func() error) stepResult {
+	step, cmd, log, pr := st.step, st.cmd, st.log, st.pr
 	pumped := make(chan struct{})
 
 	go func() {
 		defer close(pumped)
 
-		if pumpErr := pump(pr, log); pumpErr != nil {
+		if pumpErr := read(); pumpErr != nil {
 			r.log.WarnContext(
 				ctx,
 				"read the output of the step",
@@ -1499,6 +1513,15 @@ func (w *waiter) onEvent() {
 	}
 }
 
+// stepTimeout returns the timeout of step.
+func stepTimeout(step *protocol.Step) time.Duration {
+	if t := step.Timeout.Std(); t > 0 {
+		return t
+	}
+
+	return job.DefaultStepTimeout
+}
+
 // wait waits for the end of the process of the step, and leaves the process
 // unreaped: the caller kills the group first, then reaps. At the timeout, a
 // cancel or a stop, it sends SIGINT to the process group, and SIGKILL after
@@ -1509,10 +1532,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 	go func() { ended <- r.sys.waitEnd(cmd.Process.Pid) }()
 
-	timeout := step.Timeout.Std()
-	if timeout <= 0 {
-		timeout = job.DefaultStepTimeout
-	}
+	timeout := stepTimeout(step)
 
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()

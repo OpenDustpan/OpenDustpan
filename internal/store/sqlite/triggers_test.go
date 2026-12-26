@@ -37,8 +37,8 @@ func (f namespaceFences) Fence(ctx context.Context, ns namespace.Name) (namespac
 // the queries of the store do.
 const insertTriggerSQL = `INSERT INTO triggers (
     namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
-    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
-) SELECT n.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM namespaces AS n WHERE n.name = ?`
+    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms, paths
+) SELECT n.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM namespaces AS n WHERE n.name = ?`
 
 // setSlotSQL moves the next slot of a trigger, as the time since its save would.
 const setSlotSQL = `UPDATE triggers SET next_slot_ms = ? WHERE id = ? AND namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?)`
@@ -72,7 +72,7 @@ func plantTrigger(t *testing.T, s *sqlite.Store, tr trigger.Trigger) {
 
 	err := s.ExecForTest(t.Context(), insertTriggerSQL, r.ID, r.UnitTool, r.UnitID, r.Kind, r.Preset, r.Cron,
 		r.SourceNamespace, r.SourceTool, r.SourceUnitID, r.Enabled, r.LastSaverSubject, r.LastSaverID,
-		r.CreatedAtMs, r.UpdatedAtMs, plantedSlot(r), r.Namespace)
+		r.CreatedAtMs, r.UpdatedAtMs, plantedSlot(r), r.Paths, r.Namespace)
 	if err != nil {
 		t.Fatalf("plant trigger %s: %v", tr.ID, err)
 	}

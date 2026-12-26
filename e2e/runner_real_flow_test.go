@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -54,20 +55,30 @@ func checkRunnerCredentials(t *testing.T, env *e2e.Env) {
 
 	unknown := runner.JoinTokenPrefix + strings.Repeat("0", 64)
 	missing := joinDenial{subject: "unverified-runner", reason: "token-unknown"}
+	audit := runnerAuditCounts(t, env)
 	resp, _ := sendLoopJoin(t, env, rec, poolID, unknown)
 	checkJoinError(t, resp, http.StatusNotFound, protocol.ErrorNotFound, runner.ErrNotFound)
+	audit.checkJoinRefusal(t, env)
 	checkLoopMembers(t, env, pool)
 	checkJoinDenials(t, env, missing)
 	checkJoinedRunners(t, env)
 
 	token := makeLoopToken(t, env, poolID)
 	change("revoke the unused join token", pool+"/join-tokens/"+token.ID+"/revoke")
+	view := joinView{env: env, tokens: []string{token.Token}}
+	revoked := view.tokenRow(t, poolID, token.ID)
+	audit = runnerAuditCounts(t, env)
 	resp, _ = sendLoopJoin(t, env, rec, poolID, token.Token)
 	checkJoinError(t, resp, http.StatusUnauthorized, protocol.ErrorTokenUsed, runner.ErrTokenUsed)
+	audit.checkJoinRefusal(t, env)
 	checkLoopMembers(t, env, pool)
 	checkJoinDenials(t, env, joinDenial{subject: token.ID, reason: "token-used"}, missing)
 	checkJoinedRunners(t, env)
 
+	if revoked["revokedAt"] == "" || revoked["usedAt"] != "" || revoked["usedBy"] != "" ||
+		!maps.Equal(revoked, view.tokenRow(t, poolID, token.ID)) {
+		t.Fatal("refused join changed the revoked token or recorded its use")
+	}
 	rn := joinLoopRunner(t, env, rec, poolID)
 	rec.runnerID = rn.id
 	checkLoopMembers(t, env, pool, loopMember{ID: rn.id, Draining: false})
@@ -86,6 +97,33 @@ func checkRunnerCredentials(t *testing.T, env *e2e.Env) {
 
 	if len(rec.unsigned) != 0 || len(rec.works) != 0 || len(rec.refused) == 0 {
 		t.Fatal("expected a signed refusal and no work after retirement")
+	}
+}
+
+func runnerAuditEntries(t *testing.T, env *e2e.Env, scope string) []auditListItem {
+	t.Helper()
+	entries, err := fetchAuditEntries(t.Context(), env, scope)
+	if err != nil {
+		t.Fatal("cannot read runner audit")
+	}
+	return entries
+}
+
+type runnerAuditSize struct{ server, namespace int }
+
+func runnerAuditCounts(t *testing.T, env *e2e.Env) runnerAuditSize {
+	t.Helper()
+	return runnerAuditSize{
+		server:    len(runnerAuditEntries(t, env, "@server")),
+		namespace: len(runnerAuditEntries(t, env, e2e.Namespace)),
+	}
+}
+
+func (before runnerAuditSize) checkJoinRefusal(t *testing.T, env *e2e.Env) {
+	t.Helper()
+	after := runnerAuditCounts(t, env)
+	if after.server != before.server+1 || after.namespace != before.namespace {
+		t.Fatal("want only one server audit entry for the refused join")
 	}
 }
 
@@ -118,7 +156,10 @@ func checkJoinDenials(t *testing.T, env *e2e.Env, want ...joinDenial) {
 			}
 
 			// The server appends the route to the reason.
-			reason, _, _ := strings.Cut(entry.Reason, " ")
+			reason, ok := strings.CutSuffix(entry.Reason, " on POST "+protocol.PathJoin)
+			if !ok {
+				t.Fatal("unexpected join denial route")
+			}
 			got = append(got, joinDenial{subject: entry.Subject, reason: reason})
 		}
 	}

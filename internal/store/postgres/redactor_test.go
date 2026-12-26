@@ -55,7 +55,9 @@ type redactorFixture struct {
 	sealer secret.ItemSealer
 	blobs  *job.ArtifactBlobs
 	kind   secret.ItemKind
-	next   atomic.Int64
+	// proxy makes Seed store a proxy log and not a log of a step.
+	proxy bool
+	next  atomic.Int64
 }
 
 var _ historytest.RedactorFixture = (*redactorFixture)(nil)
@@ -83,6 +85,22 @@ func TestArtifactStoreRedactorConformance(t *testing.T) {
 			t.Helper()
 
 			return newRedactorFixture(t, base, secret.ItemKindJobLog)
+		})
+	})
+
+	// A proxy log has no older version. The end of the retention period redacts
+	// it through the same path.
+	t.Run("proxy logs", func(t *testing.T) {
+		t.Parallel()
+
+		situations := []historytest.Situation{historytest.SituationRunning, historytest.SituationCurrentLog}
+		historytest.RunRedactor(t, situations, func(t *testing.T) historytest.RedactorFixture {
+			t.Helper()
+
+			f := newRedactorFixture(t, base, secret.ItemKindJobLog)
+			f.proxy = true
+
+			return f
 		})
 	})
 }
@@ -144,6 +162,7 @@ func newRedactorFixture(t *testing.T, base string, kind secret.ItemKind) *redact
 		sealer:                sealer,
 		blobs:                 artifactBlobs,
 		kind:                  kind,
+		proxy:                 false,
 		next:                  atomic.Int64{},
 	}
 }
@@ -193,6 +212,12 @@ func (f *redactorFixture) Seed(
 	}
 
 	versions := redactorVersions(n, s, at)
+	if f.proxy {
+		f.SeedProxyLog(t, unit.Namespace, id, versions[0])
+
+		return job.LogItem(stored, versions[0].ID)
+	}
+
 	f.SeedJob(t, unit.Namespace, id, versions)
 
 	return job.LogItem(stored, versions[0].ID)

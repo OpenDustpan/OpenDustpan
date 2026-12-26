@@ -99,12 +99,15 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
 	req := protocol.CredentialsRequest{Step: ""}
-	if err := decodeBody(c.body, &req); err != nil {
+	ignored, err := decodeBody(c.body, &req)
+	if err != nil {
 		h.refuseBody(r, "runner.credentials.refused", c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
+
+	h.noteRunner(ctx, c.session.Runner, ignored)
 
 	// Defense in depth: the session layer checks the proof, and the issuer
 	// checks the job and its steps. This check stays so that no later error,

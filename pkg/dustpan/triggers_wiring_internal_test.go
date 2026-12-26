@@ -276,7 +276,7 @@ func TestTriggerDispatcherFollowsService(t *testing.T) {
 	row := trigger.Trigger{
 		ID: "f1", Kind: trigger.KindFollows, Unit: graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"},
 		Source: source, Enabled: true, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		LastSaver: "user:ada", LastSaverID: "prn-user:ada", RunAsID: "prn-ci",
+		LastSaver: "user:ada", LastSaverID: "prn-user:ada", RunAsID: "prn-ci", Paths: trigger.StoredPaths(""),
 	}
 	grants := new(wiredGrants)
 	cfg := new(settings)
