@@ -40,11 +40,8 @@ func TestFailedPlanInventory(t *testing.T) {
 			checkPlanInventory(t, reader, e.fence.Namespace, unit.UnitID(),
 				inventory.StateSince{State: inventory.StateRunning, Since: a.Job.StateChangedAt})
 
-			if err = c.Finish(
-				t.Context(),
-				a.Claim,
-				job.Outcome{Succeeded: false, Message: "plan failed", ResourcesLeft: nil},
-			); err != nil {
+			failed := job.Outcome{Succeeded: false, Message: "plan failed", ResourcesLeft: nil}
+			if err = c.Finish(t.Context(), a.Claim, failed); err != nil {
 				t.Fatalf("Finish: %v", err)
 			}
 			got, err := e.store.jobs.Get(t.Context(), j.ID)

@@ -214,11 +214,7 @@ func testInventoryRunning(t *testing.T, h Harness, s inventory.Reader) {
 
 	endSteps(t, h, &second)
 
-	if err := h.Claimer.Finish(
-		t.Context(),
-		second.Claim,
-		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
-	); err != nil {
+	if err := h.Claimer.Finish(t.Context(), second.Claim, succeeded()); err != nil {
 		t.Fatalf("finish after takeover: %v", err)
 	}
 	checkJobStates(t, s, f)

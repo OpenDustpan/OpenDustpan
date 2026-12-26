@@ -123,10 +123,10 @@ func (r *phaseRun) countResources(
 		return nil, res, fmt.Errorf("%w: %w", errResourceCount, err)
 	}
 
-	counted, err := workspace.CountState(state)
+	n, name, err := workspace.CountState(state)
 	if err != nil {
 		return nil, res, fmt.Errorf("count the resources: %w", err)
 	}
 
-	return &protocol.ResourcesLeft{Count: counted.Resources, State: counted.Name}, res, nil
+	return &protocol.ResourcesLeft{Count: n, State: name}, res, nil
 }

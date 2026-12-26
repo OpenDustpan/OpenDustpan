@@ -656,11 +656,7 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 
 	endSteps(t, h.Harness, a)
 
-	if err := h.Claimer.Finish(
-		t.Context(),
-		a.Claim,
-		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
-	); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 
@@ -769,11 +765,7 @@ func planRun(t *testing.T, h RecorderHarness, owner string, j *job.Job) *job.Ass
 	mustEnd(t, h, a, stepPrepare, 0)
 	putPlan(t, h, a)
 
-	if err := h.Claimer.Finish(
-		t.Context(),
-		a.Claim,
-		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
-	); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish = %v", err)
 	}
 

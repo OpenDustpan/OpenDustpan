@@ -37,10 +37,20 @@ func TestSecretsDirRefusesHostilePath(t *testing.T) {
 
 	marker := filepath.Join(t.TempDir(), "started")
 	srv := newSessionServer()
-	srv.steps = []protocol.Step{{
-		Name: "mark", Role: "hook", Args: []string{"/bin/touch", marker},
-		Env: nil, Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
-	}}
+	srv.steps = []protocol.Step{
+		{
+			Name:             "mark",
+			Role:             "hook",
+			Args:             []string{"/bin/touch", marker},
+			Env:              nil,
+			Dir:              "",
+			Timeout:          0,
+			AllowFailure:     false,
+			ChangesResources: false,
+			CountResources:   false,
+			Outputs:          nil,
+		},
+	}
 
 	var requests atomic.Int64
 

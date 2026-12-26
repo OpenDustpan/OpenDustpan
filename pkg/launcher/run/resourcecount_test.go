@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -11,8 +12,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// leftSecret is a value in the state that the state program writes.
-const leftSecret = "a-value-of-the-state"
+// leftValue is a value in the state that the state program writes.
+const leftValue = "a-value-of-the-state"
 
 // leftState returns a state with the list resources.
 func leftState(resources string) string {
@@ -35,8 +36,14 @@ func tofuConfig(t *testing.T, f *fakeServer, script string) runConfig {
 	f.assignment.Tool, f.assignment.Phase = "opentofu", "apply"
 
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "tofu"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+	path := filepath.Join(dir, "tofu")
+
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o600); err != nil {
 		t.Fatalf("write the program: %v", err)
+	}
+
+	if err := syscall.Chmod(path, 0o700); err != nil {
+		t.Fatalf("make the program executable: %v", err)
 	}
 
 	cfg := config(t, f)
@@ -51,20 +58,20 @@ func tofuConfig(t *testing.T, f *fakeServer, script string) runConfig {
 func TestTheLauncherCountsAfterADestroy(t *testing.T) {
 	t.Parallel()
 
-	state := leftState(`{"mode":"managed","instances":[{"attributes":{"v":"` + leftSecret + `"}}]},` +
+	state := leftState(`{"mode":"managed","instances":[{"attributes":{"v":"` + leftValue + `"}}]},` +
 		`{"mode":"data","instances":[{}]}`)
 
 	f := newFake(destroyStep("true"), step("after", "true"))
 	wantExit(t, tofuConfig(t, f, `[ "$*" = "state pull" ] && [ -S "$`+launcher.EnvHelperSocket+`" ] || exit 9
 echo '`+state+`'
-echo `+leftSecret+` >&2`), launcher.ExitOK)
+echo `+leftValue+` >&2`), launcher.ExitOK)
 
 	want := protocol.ResourcesLeft{Count: 1, State: workspace.StateName(7, "l1")}
 	if f.finish == nil || !f.finish.Succeeded || f.finish.ResourcesLeft == nil || *f.finish.ResourcesLeft != want {
 		t.Fatalf("finish = %+v, log = %q, want a success with the count %+v", f.finish, f.log("tool"), want)
 	}
 
-	if log := f.log("tool"); strings.Contains(log, leftSecret) || !strings.Contains(log, "counted 1 managed") {
+	if log := f.log("tool"); strings.Contains(log, leftValue) || !strings.Contains(log, "counted 1 managed") {
 		t.Fatalf("log = %q, want the count and no value of the state", log)
 	}
 }
@@ -101,6 +108,10 @@ func TestTheLauncherReportsNoCount(t *testing.T) {
 
 			if f.finish == nil || f.finish.Succeeded != tc.succeeded || f.finish.ResourcesLeft != nil {
 				t.Fatalf("finish = %+v, want succeeded = %t and no count", f.finish, tc.succeeded)
+			}
+
+			if log := f.log("tool"); !tc.succeeded && strings.Contains(log, "state") {
+				t.Fatalf("log = %q, want no read of the state after a failed step", log)
 			}
 		})
 	}

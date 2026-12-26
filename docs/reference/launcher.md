@@ -113,6 +113,20 @@ once, closes the pipe, and never writes the token to its output or to a log.
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
 
+After the last step of a destroy of OpenTofu that changes resources, the launcher runs
+`tofu state pull` with the environment and the credentials of the step, in the time that
+the step has left and for at most 5 minutes. It counts the managed resources and sends the
+count with the finish. The state can hold secret values in plain text. It stays in a file
+with no name in the work directory, and the log gets only the number:
+
+```text
+dustpan-launcher: runs ["tofu" "state" "pull"], and does not show its output
+dustpan-launcher: the launcher counted 0 managed resources in the state
+```
+
+The largest state is 32 MiB. When the launcher cannot count, the log says why, the step
+keeps its result and the finish has no count.
+
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it

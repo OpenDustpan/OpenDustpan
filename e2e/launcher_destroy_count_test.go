@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -133,16 +134,22 @@ func TestLauncherCountsAnEncryptedState(t *testing.T) {
 				writeSync(t, sync, "config", tc.config(host))
 				writeSync(t, sync, "tofurc", fmt.Sprintf("credentials %q { token = %q }\n", env.Host(), env.TokenA()))
 
-				job := destroysWithLauncher(t, env, bin, sync, shim, content)
+				job := destroysWithLauncher(t, env, launcherFiles{bin: bin, sync: sync, shim: shim}, content)
 				wantJobEnd(t, env, job, tc.state, tc.reason)
 			})
 		}
 	}
 }
 
+// launcherFiles are the launcher binary, the directory that the test shares with the
+// program tofu, and the text of that program.
+type launcherFiles struct {
+	bin, sync, shim string
+}
+
 // destroysWithLauncher runs both phases of a destroy job on a workspace with the state
 // content, and returns the ID of the job.
-func destroysWithLauncher(t *testing.T, env *e2e.Env, bin, sync, shim, content string) string {
+func destroysWithLauncher(t *testing.T, env *e2e.Env, files launcherFiles, content string) string {
 	t.Helper()
 
 	ctx := t.Context()
@@ -163,9 +170,9 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, bin, sync, shim, content s
 	})
 	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
 
-	cmd, stderr := startLauncherWith(t, env, bin, c.handoff, shim)
-	mergeRun{env: env, ws: ws, base: base.id}.register(t, c.job, tokenOfTheStep(t, sync), "terraform_data.first")
-	writeSync(t, sync, "claimed", "")
+	cmd, stderr := startLauncherWith(t, env, files.bin, c.handoff, files.shim)
+	mergeRun{env: env, ws: ws, base: base.id}.register(t, c.job, tokenOfTheStep(t, files.sync), "terraform_data.first")
+	writeSync(t, files.sync, "claimed", "")
 
 	if code := waitLauncher(t, cmd); code != int(launcher.ExitOK) {
 		t.Fatalf("the launcher of the plan phase ended with %d, want 0:\n%s", code, stderr)
@@ -174,7 +181,7 @@ func destroysWithLauncher(t *testing.T, env *e2e.Env, bin, sync, shim, content s
 	work := pollFor(ctx, t, c, reconcileWait)
 	env.KeepApplyClaim(ctx, t, c.job)
 
-	code, applyErr := runLauncherWith(t, env, bin, c.runner.Handoff(ctx, t, work.Operation), shim)
+	code, applyErr := runLauncherWith(t, env, files.bin, c.runner.Handoff(ctx, t, work.Operation), files.shim)
 	if code != int(launcher.ExitOK) {
 		t.Fatalf("the launcher of the apply phase ended with %d, want 0:\n%s", code, applyErr)
 	}
@@ -203,7 +210,7 @@ func encryptedState(t *testing.T, tofu, config string) string {
 		}
 	}
 
-	content, err := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
+	content, err := fs.ReadFile(os.DirFS(dir), "terraform.tfstate")
 	if err != nil {
 		t.Fatalf("read the state: %v", err)
 	}

@@ -1830,22 +1830,15 @@ func (h *Handler) recordLogRefusal(r *http.Request, c *call, sp *sessionPhase, s
 func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
-	if err := decodeBody(c.body, &req); err != nil {
+	req, err := decodeFinish(c.body)
+	if err != nil {
 		h.refuseBody(r, actionFinishRefused, c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	if err := checkFinishMessage(req.Message); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if err := checkResourcesLeft(req.ResourcesLeft); err != nil {
-		h.refuseBody(r, actionFinishRefused, c.session.Runner)
+	if err = checkFinishMessage(req.Message); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -1890,11 +1883,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.finishPhase(
-		ctx,
-		&sp,
-		job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: resourceCount(req.ResourcesLeft)},
-	); err != nil {
+	if err = h.finishPhase(ctx, &sp, outcomeOf(&req)); err != nil {
 		if errors.Is(err, job.ErrUnprovenSuccess) {
 			h.recordUnprovenFinish(r, c, &sp)
 		}
@@ -1955,23 +1944,29 @@ func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhas
 // hexadecimal.
 var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// checkResourcesLeft checks the count in a finish. A count below 0 and a state with no
-// valid name are not valid. A finish with no count is valid.
-func checkResourcesLeft(left *protocol.ResourcesLeft) error {
-	if left != nil && (left.Count < 0 || !stateNamePattern.MatchString(left.State)) {
-		return fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
+// decodeFinish decodes the body of a finish and checks its count. A count below 0 and a
+// state with no valid name are not valid. A finish with no count is valid.
+func decodeFinish(body []byte) (protocol.Finish, error) {
+	req := protocol.Finish{Succeeded: false, Message: "", ResourcesLeft: nil}
+	if err := decodeBody(body, &req); err != nil {
+		return req, err
 	}
 
-	return nil
+	if left := req.ResourcesLeft; left != nil && (left.Count < 0 || !stateNamePattern.MatchString(left.State)) {
+		return req, fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
+	}
+
+	return req, nil
 }
 
-// resourceCount returns left as the count of an executor, or nil for no count.
-func resourceCount(left *protocol.ResourcesLeft) *job.ResourceCount {
-	if left == nil {
-		return nil
+// outcomeOf returns the outcome of the phase that req ends.
+func outcomeOf(req *protocol.Finish) job.Outcome {
+	o := job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: nil}
+	if left := req.ResourcesLeft; left != nil {
+		o.ResourcesLeft = &job.ResourceCount{Resources: left.Count, State: left.State}
 	}
 
-	return &job.ResourceCount{Resources: left.Count, State: left.State}
+	return o
 }
 
 // checkFinishMessage checks the reason of a failed phase: valid text of at

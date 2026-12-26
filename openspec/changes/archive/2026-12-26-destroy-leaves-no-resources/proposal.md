@@ -18,7 +18,7 @@ The user path:
 - With one or more resources, the job ends `failed` with the count in the reason.
 - When the read fails, the server refuses the end of the phase with an error that the launcher can send again. It never reports a success.
 - When the server can never count the resources, for example because the client encrypted the state, the job ends `failed` with the reason `the server cannot confirm the destroy: it cannot count the resources in the state`.
-- For a state that the client encrypted, the launcher asks the tool for the resources that are left and reports the number. The server uses this number only when it cannot count by itself, and the job says that the runner counted.
+- For a state that the client encrypted, the launcher reads the state with the tool, and reports the number of resources that are left and the name of that state. The server uses this count only when it cannot count by itself and when the name is the name of its current state. The job says that the runner counted.
 - A plan, apply or refresh job does not change.
 
 The change lands in two pull requests: first the count of the server, then the count of the runner. Between the two, each destroy job of a workspace with a client-encrypted state ends `failed`.

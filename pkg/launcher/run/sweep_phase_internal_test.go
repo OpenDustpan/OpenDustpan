@@ -329,7 +329,7 @@ func runKillSite(t *testing.T, site killSite, killErr error, observe func(target
 	a := assignmentOf("", "")
 	a.Steps = []protocol.Step{{
 		Name: "only", Role: "hook", Args: site.args, Env: nil, Dir: "", Timeout: site.timeout,
-		AllowFailure: false, ChangesResources: false, Outputs: nil,
+		AllowFailure: false, ChangesResources: false, CountResources: false, Outputs: nil,
 	}}
 
 	r := guardRun(t, newGuardTransport(), a)

@@ -718,7 +718,7 @@ func testClaimerStaleFence(t *testing.T, h Harness) {
 		{"Renew", func(c job.PhaseClaim) error { _, err := h.Claimer.Renew(t.Context(), c, time.Minute); return err }},
 		{"Release", func(c job.PhaseClaim) error { return h.Claimer.Release(t.Context(), c, job.ReleaseGiveBack) }},
 		{"Finish", func(c job.PhaseClaim) error {
-			return h.Claimer.Finish(t.Context(), c, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+			return h.Claimer.Finish(t.Context(), c, succeeded())
 		}},
 	}
 
@@ -990,12 +990,12 @@ func testFinish(t *testing.T, h Harness) {
 	tests := []finishCase{
 		{
 			"a phase that is not the last", job.OperationApply,
-			job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+			succeeded(),
 			job.StateQueued, 1, durable.StateSucceeded,
 		},
 		{
 			"the last phase", job.OperationPlan,
-			job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+			succeeded(),
 			job.StateSucceeded, 1, durable.StateSucceeded,
 		},
 		{
@@ -1098,7 +1098,7 @@ func testFinishUnproven(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	done := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	done := succeeded()
 
 	for i, tc := range unprovenCases() {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: tc.steps})
@@ -1148,7 +1148,7 @@ func testFinishNotStarted(t *testing.T, h Harness, f fixture) {
 		record(t, h, &a, r)
 	}
 
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	err := h.Claimer.Finish(t.Context(), a.Claim, succeeded())
 	if !errors.Is(err, job.ErrUnprovenSuccess) {
 		t.Fatalf("Finish of an apply whose steps did not start = %v, want ErrUnprovenSuccess", err)
 	}
@@ -1169,7 +1169,7 @@ func testFinishOldRecords(t *testing.T, h Harness, f fixture) {
 		t.Fatalf("claim after the lease = %v", err)
 	}
 
-	done := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	done := succeeded()
 	if err = h.Claimer.Finish(t.Context(), next.Claim, done); !errors.Is(err, job.ErrUnprovenSuccess) {
 		t.Fatalf("Finish with the records of the old claim = %v, want ErrUnprovenSuccess", err)
 	}
@@ -1198,11 +1198,7 @@ func testFinishAllowedFailure(t *testing.T, h Harness, f fixture) {
 	record(t, h, &a, r)
 	record(t, h, &a, endApply(&a))
 
-	if err := h.Claimer.Finish(
-		t.Context(),
-		a.Claim,
-		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
-	); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish after an allowed failure = %v", err)
 	}
 }
@@ -1221,7 +1217,7 @@ func testFinishLost(t *testing.T, h Harness) {
 		t.Fatalf("takeover = %v", err)
 	}
 
-	done := job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil}
+	done := succeeded()
 	if err = h.Claimer.Finish(t.Context(), first.Claim, done); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("Finish by the replaced claim = %v, want ErrClaimLost", err)
 	}
@@ -1270,12 +1266,12 @@ func testFinishCancel(t *testing.T, h Harness) {
 		},
 		{
 			"the last phase done before the cancel", job.OperationPlan,
-			job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+			succeeded(),
 			job.StateSucceeded,
 		},
 		{
 			"a phase that is not the last", job.OperationApply,
-			job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
+			succeeded(),
 			job.StateCanceled,
 		},
 	}
@@ -1329,7 +1325,7 @@ func testFinishDeliver(t *testing.T, h Harness) {
 	a := claim(t, h, "instance-a", time.Minute, job.KindWriteBack)
 
 	// Delivered did not record a commit, so the phase cannot end well.
-	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	err := h.Claimer.Finish(t.Context(), a.Claim, succeeded())
 	if !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("Finish of a deliver phase with no delivery = %v, want ErrInvalid", err)
 	}
@@ -1655,11 +1651,7 @@ func testFinishAfterSteps(t *testing.T, h Harness) {
 
 	endSteps(t, h, &a)
 
-	if err := h.Claimer.Finish(
-		t.Context(),
-		a.Claim,
-		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
-	); err != nil {
+	if err := h.Claimer.Finish(t.Context(), a.Claim, succeeded()); err != nil {
 		t.Fatalf("Finish after the steps = %v", err)
 	}
 
