@@ -4,6 +4,7 @@ Status: accepted · 2026-11-24. Records the decision of the project owner of 13 
 
 Changes:
 
+- Changes ADR 321 decision 5: the subject of an LDAP provider is `entryUUID` or `objectGUID`. The administrator cannot name another attribute.
 - Changes ADR 321 decision 29: a CAS provider needs a subject attribute. The subject is never the CAS `user`.
 - Changes ADR 321 decision 36: the trusted header has the `jwt` mode only. The plain mode is removed.
 - Extends ADR 321 decision 7: an OAuth 2.0 provider takes the subject from the `sub` claim only. The subject claim is not a setting.

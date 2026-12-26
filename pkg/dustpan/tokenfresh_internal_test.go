@@ -22,7 +22,7 @@ func TestTokenFreshCheck(t *testing.T) {
 
 	signedIn := func(at time.Time) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
-			return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{At: at, Provider: "test"})
+			return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "test"})
 		}
 	}
 
@@ -32,7 +32,7 @@ func TestTokenFreshCheck(t *testing.T) {
 		refuse bool
 	}{
 		{name: "no session", with: func(ctx context.Context) context.Context { return ctx }, refuse: true},
-		{name: "session with no sign-in", with: sessionauth.WithSession, refuse: true},
+		{name: "session with no sign-in", with: signedIn(time.Time{}), refuse: true},
 		{
 			name: "sign-in with no session", refuse: true,
 			with: func(ctx context.Context) context.Context {
@@ -78,7 +78,7 @@ func TestGateFreshCheck(t *testing.T) {
 	check := gateFreshCheck(tokenFreshCheck(nil, func() time.Time { return now }, slog.New(slog.DiscardHandler)))
 
 	signedIn := func(ctx context.Context, at time.Time) context.Context {
-		return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{At: at, Provider: "test"})
+		return sessionauth.WithSession(ctx, sessionauth.SignIn{At: at, Provider: "test"})
 	}
 	passed := func() error { return nil }
 	refused := func() error { return errOldPassword }

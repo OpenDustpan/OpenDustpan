@@ -42,6 +42,9 @@ var (
 	ErrAlreadyExists = errors.New("sharing rule already exists")
 	// ErrLimit reports a producer that already has MaxRulesPerProducer rules.
 	ErrLimit = errors.New("too many sharing rules on the producer")
+	// ErrConflict reports a change of a sharing rule at a version that is not
+	// the current one.
+	ErrConflict = errors.New("sharing rule changed since the read")
 	// ErrNoRule reports that no sharing rule of the producer names the
 	// consumer. A check that gets it denies the read.
 	ErrNoRule = errors.New("no sharing rule names the consumer")
@@ -148,7 +151,7 @@ func (r AttachmentRef) Validate() error {
 		return fmt.Errorf("%w: the profile ID of the attachment reference", ErrInvalid)
 	}
 
-	if !validRefPart(r.Block, MaxBlockBytes, "._") {
+	if !validRefPart(r.Block, MaxBlockBytes, "._"+upperLetters) {
 		return fmt.Errorf("%w: the block name of the attachment reference", ErrInvalid)
 	}
 
@@ -165,6 +168,9 @@ func (r AttachmentRef) Validate() error {
 func ValidStableID(s string) bool {
 	return validRefPart(s, MaxIDBytes, "_")
 }
+
+// upperLetters are the uppercase letters. A block name can have them, and an ID cannot.
+const upperLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 // validRefPart reports whether s has 1 to limit bytes from a-z, 0-9, "-" and
 // the bytes of extra.
@@ -290,6 +296,11 @@ type Rule struct {
 	// collection by stable ID, or the namespace itself. All belong to the
 	// producer namespace.
 	Consumer Consumer
+	// Shares says which root outputs the rule shares.
+	Shares Selection
+	// Version is 1 for a new rule. Each change of Shares adds 1. The store
+	// sets it.
+	Version int64
 }
 
 // Validate returns an error that wraps ErrInvalid when r is not a valid rule.
@@ -331,7 +342,7 @@ func (r Rule) Validate() error {
 		)
 	}
 
-	return nil
+	return r.Shares.Validate()
 }
 
 // stableIn reports whether o, an object of the producer namespace, has the

@@ -418,7 +418,10 @@ func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.St
 // SetProviderAdminForTest sets the service of the stored sign-in providers of
 // h. Call it before h serves a request.
 func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
-	h.signIn.admin = admin
+	var cfg SignIn
+
+	cfg.Admin = admin
+	h.signIn.admin, h.signIn.methods = admin, cfg.StepMethod
 }
 
 // OwnershipEntriesForTest calls ownershipEntries, the read of the text of when.

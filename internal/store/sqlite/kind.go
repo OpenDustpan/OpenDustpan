@@ -147,33 +147,53 @@ func (s *Store) readKindLocked(ctx context.Context) (installation.Kind, error) {
 // It answers installation.ErrUnavailable when the file has no installation
 // row, no claimed kind, or a value that is not a known kind.
 func StoredKind(ctx context.Context, path string) (installation.Kind, error) {
+	var kind installation.Kind
+
+	err := WithStoredKind(ctx, path, func(stored installation.Kind) error {
+		kind = stored
+
+		return nil
+	})
+
+	return kind, err
+}
+
+// WithStoredKind reads the installation kind as StoredKind does, closes the
+// file, and then calls use under the guard of Open. No store can open the file
+// before use returns, so use can move the file that the kind is from.
+func WithStoredKind(ctx context.Context, path string, use func(installation.Kind) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", fmt.Errorf("resolve database path: %w", err)
+		return fmt.Errorf("resolve database path: %w", err)
 	}
 
 	resolved, err := resolveDatabasePath(abs)
 	if err != nil {
-		return "", fmt.Errorf("resolve database path: %w", err)
+		return fmt.Errorf("resolve database path: %w", err)
 	}
 
 	if _, statErr := os.Stat(resolved); statErr != nil {
-		return "", quotedPathError("open database file", resolved, statErr)
+		return quotedPathError("open database file", resolved, statErr)
 	}
 
 	guard, err := acquireGuard(resolved)
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	conn, _, err := openDatabase(ctx, resolved, url.Values{dsnModeKey: {"ro"}}, refuseWide, nil)
 	if err != nil {
-		return "", errors.Join(err, guard.release())
+		return errors.Join(err, guard.release())
 	}
 
 	kind, readErr := readStoredKind(ctx, conn)
 
-	return kind, errors.Join(readErr, conn.Close(), guard.release())
+	err = errors.Join(readErr, conn.Close())
+	if err == nil {
+		err = use(kind)
+	}
+
+	return errors.Join(err, guard.release())
 }
 
 // readStoredKind reads the kind of the installation row on conn. A missing

@@ -31,7 +31,7 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	fence, unit := unitStateTofuUnit(t, s)
 	planned := plannedApplyJob(t, s, fence, unit, "")
 
-	unitStateTofuFinalize(t, s, fence, unit)
+	unitStateTofuRollback(t, s, fence, unit)
 	restoredVersion := unitStateTofuRelease(t, s, fence, unit)
 
 	ps, ok := any(s).(storetest.PortableRestoreStore)
@@ -57,6 +57,8 @@ func TestPortableRestoreMakesPlanStale(t *testing.T) {
 	if err := ps.ApplyStaging(ctx); err != nil {
 		t.Fatalf("apply staged backup = %v", err)
 	}
+
+	s.AssertPublicationForTest(t, unit.UnitID(), restoredVersion, 2)
 
 	if got := unitStateVersion(t, s, fence.Namespace, unit.UnitID()); got != restoredVersion {
 		t.Fatalf("state version after the restore = %q, want the restored %q", got, restoredVersion)
@@ -149,10 +151,31 @@ func plannedApplyJob(
 	at := time.UnixMilli(unitStateWriteAtMs).UTC()
 
 	j := job.Job{
-		ID: job.ID(ident.NewID(job.IDPrefix)), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 1,
-		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
-		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
+		Intent: nil, Cleanup: nil,
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		WaitsFor:       "",
+		Reason:         "",
+		Current:        1,
+		StartedBy:      "al",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		NamespaceID:    "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{

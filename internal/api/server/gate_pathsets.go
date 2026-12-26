@@ -102,8 +102,8 @@ func (h *Handler) readPathSet(w http.ResponseWriter, r *http.Request, _ identity
 }
 
 // writePathSet serves PUT {scope}/path-sets/{id}. It answers 200 with the
-// stored path set. A new path set takes no If-Match, or the version 0. A
-// replace needs the version that it replaces.
+// stored path set. A new path set takes no If-Match, the version 0, or
+// If-None-Match: *. A replace needs the version that it replaces.
 func (h *Handler) writePathSet(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
@@ -136,23 +136,23 @@ func (h *Handler) putPathSet(
 		return gate.PathSet{}, errInvalidBody
 	}
 
-	prev, sent, err := putVersion(r)
+	want, sent, err := strictVersion(r)
 	if err != nil {
 		return gate.PathSet{}, err
 	}
 
 	set := gate.PathSet{Scope: scope, ID: id, Version: 0, Globs: in.Globs}
 
-	stored, err := h.gates.PutPathSet(ctx, set, prev, in.Reason, gateEntry(r, p, obj))
+	stored, err := h.gates.PutPathSet(ctx, set, want.prev, in.Reason, gateEntry(r, p, obj))
 	if err != nil {
-		// A write that sent another version answers as a gate does. The store
-		// compares the version in the transaction of the write, so a race gets
-		// the same answers.
+		// A write that sent another version, or that only makes a new object,
+		// answers as a gate does. The store compares the version in the
+		// transaction of the write, so a race gets the same answers.
 		if !sent && errors.Is(err, gate.ErrConflict) {
 			err = errPathSetVersionRequired
 		}
 
-		return gate.PathSet{}, err
+		return gate.PathSet{}, want.failure(err)
 	}
 
 	return stored, nil
@@ -196,12 +196,20 @@ func (h *Handler) deletePathSet(
 	return h.gates.DeletePathSet(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p, obj))
 }
 
-// putVersion returns the version that a put replaces, and whether the request
-// sent it. The version 0 means that the object must be new.
-func putVersion(r *http.Request) (int64, bool, error) {
-	if apidesc.Header(r, "If-Match") == noVersion {
-		return 0, true, nil
+// strictVersion returns what a put expects of a stored object whose replace needs
+// its version, and whether the request said it. The version 0 means that the
+// object must be new.
+func strictVersion(r *http.Request) (putVersion, bool, error) {
+	create, err := createOnly(r)
+	if err != nil || create {
+		return putVersion{prev: 0, create: create}, create, err
 	}
 
-	return ifMatch(r)
+	if apidesc.Header(r, "If-Match") == noVersion {
+		return putVersion{prev: 0, create: false}, true, nil
+	}
+
+	v, sent, err := ifMatch(r)
+
+	return putVersion{prev: v, create: false}, sent, err
 }

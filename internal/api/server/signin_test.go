@@ -453,7 +453,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Instances:          nil,
 		StoreChecks:        nil,
 		LockRecorder:       nil,
-		NamespaceRecorder:  nil,
+		NamespaceRecorder:  st,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

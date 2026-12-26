@@ -322,14 +322,20 @@ same value in quotes. A new object has version 1.
   version is another one, the answer is 409 with `gate.version-conflict`. A read
   of the object answers the current version in the `ETag` header. Read it, then
   repeat the change with that version.
-- A `PUT` without `If-Match` makes a new object. If the object exists, the `PUT`
-  replaces it, except for a path set and an ownership rule.
+- A `PUT` with the header `If-None-Match: *` only makes a new object. If the
+  object exists, the answer is 412 with `gate.object-exists`, and nothing changes.
+  The server checks this in the transaction of the write, so of two such requests
+  at the same time only one makes the object.
+- A `PUT` with neither header replaces the stored object, or makes it. For a path
+  set and an ownership rule, it only makes a new object. A `PUT` with both
+  headers, or with another value of `If-None-Match`, answers 400.
 - A `DELETE` with `If-Match` deletes that version only. Without it, the
   `DELETE` deletes the stored version. For an object that does not exist, the
   answer is 404.
 - A replace and a delete of a path set or of an ownership rule need `If-Match`.
   Without it, the answer is 428 with `request.precondition-required`, and the
-  object does not change. A `PUT` with `If-Match: "0"` also makes a new object.
+  object does not change. A `PUT` with `If-Match: "0"` also makes a new object,
+  and answers 409 for one that exists.
 
 ## Idempotency-Key
 
@@ -346,8 +352,9 @@ ASCII characters. The server keeps the answer of a key for 24 hours.
   exception is an ownership rule: its second request needs none.
 - The server checks the action of the caller again before it sends a stored
   answer. A caller who lost the action gets 403.
-- The body, the query and the `If-Match` header are part of the request. The same
-  key with another one of them gets 422 with `request.idempotency-key-reused`.
+- The body, the query, the `If-Match` header and the `If-None-Match` header are
+  part of the request. The same key with another one of them gets 422 with
+  `request.idempotency-key-reused`.
 - A key belongs to one caller, one method and one path.
 - A refused call stores no answer, so the key stays free. The exception is a
   call that gets 428: the server stores that answer. Send a new key with the
@@ -703,6 +710,7 @@ Each answer holds the field `errorCode`.
 | 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send no `id` and no `scope`. See [the gate document](#the-gate-document), [the access limit document](#the-access-limit-document), [the path set document](#the-path-set-document) or [the ownership rule document](#the-ownership-rule-document) |
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
+| 400 | `request.if-none-match-invalid` | The `If-None-Match` header is not `*`, or the request has an `If-Match` header too | Send `-H 'If-None-Match: *'` to only make an object, or `-H 'If-Match: "1"'` to replace one |
 | 400 | `request.invalid-query` | A query parameter of the list of ownership rules is not valid | Send the request again without `pageToken`, with a `pageSize` from 1 to 256 |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key | Send one key of 1 to 255 printable ASCII characters |
 | 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records | Send the request without the header |
@@ -713,6 +721,7 @@ Each answer holds the field `errorCode`.
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
+| 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then choose another ID or replace it with `If-Match` |
 | 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended | Send the same request again later |
 | 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key` before this request ended. The server stores nothing. | Send the same request again later |
 | 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request | Send a new key for a new request |

@@ -29,12 +29,12 @@ const (
 // answer of the request with Completion.Finish as the last step of their
 // transaction, with the change order that they return as the result.
 type Store interface {
-	// CreateChangeOrder stores o in planning with revision 1. ErrInvalid for a bad
-	// field, a zero fence, a fence of another namespace, an audit entry of
-	// another namespace, or a unit ID that is not a unit of the namespace
-	// of the fence (also a deleted unit). ErrLimit above
-	// MaxOpenPerNamespace or MaxOpenPerUnit. namespace.ErrFenced for a
-	// stale fence.
+	// CreateChangeOrder stores o in planning with revision 1 and version 1.
+	// ErrInvalid for another state, revision or version, a bad field, a zero
+	// fence, a fence of another namespace, an audit entry of another
+	// namespace, or a unit ID that is not a unit of the namespace of the
+	// fence (also a deleted unit). ErrLimit above MaxOpenPerNamespace or
+	// MaxOpenPerUnit. namespace.ErrFenced for a stale fence.
 	CreateChangeOrder(ctx context.Context, o Order, w Fenced) (Order, error)
 	// GetChangeOrder reads one change order. ErrNotFound for an unknown ID. ErrInvalid
 	// for a stored row that fails the checks of Restore: the store serves

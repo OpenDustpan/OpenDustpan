@@ -248,18 +248,18 @@ func (h *Handler) putOwnershipRule(
 		return gate.OwnershipRule{}, err
 	}
 
-	prev, sent, err := putVersion(r)
+	want, sent, err := strictVersion(r)
 	if err != nil {
 		return gate.OwnershipRule{}, err
 	}
 
-	if stepOfRequest(rule, prev) {
+	if stepOfRequest(rule, want.prev) {
 		if stepErr := requireFresh(r); stepErr != nil {
 			return gate.OwnershipRule{}, stepErr
 		}
 	}
 
-	stored, err := h.gates.PutOwnershipRule(withStepCheck(ctx, r), rule, prev, gateEntry(r, p, obj))
+	stored, err := h.gates.PutOwnershipRule(withStepCheck(ctx, r), rule, want.prev, gateEntry(r, p, obj))
 
 	switch {
 	case err == nil:
@@ -269,7 +269,7 @@ func (h *Handler) putOwnershipRule(
 	case errors.Is(err, gate.ErrApprovers):
 		return gate.OwnershipRule{}, h.approversAnswer(ctx, p, rule.Approvers, err)
 	default:
-		return gate.OwnershipRule{}, err
+		return gate.OwnershipRule{}, want.failure(err)
 	}
 }
 
