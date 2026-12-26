@@ -88,7 +88,7 @@ func testFinishNoPlan(t *testing.T, h RecorderHarness) {
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}
 		for _, k := range tc.declared {
-			step.Outputs = append(step.Outputs, job.Output{Kind: k, Path: string(k) + ".out"})
+			step.Outputs = append(step.Outputs, job.Output{Kind: k, Path: string(k) + ".out", Args: nil})
 		}
 
 		j := dispatched(t, h.Harness, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: []job.Step{step}})
