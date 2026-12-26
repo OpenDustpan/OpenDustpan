@@ -17,6 +17,7 @@ const (
 	portColNamespace     = "namespace"
 	portColNamespaceID   = "namespace_id"
 	portColReason        = "reason"
+	portColGeneration    = "generation"
 	portTableNamespaces  = "namespaces"
 	portTableManualLocks = "manual_locks"
 	portTableStacks      = "stacks"
@@ -762,7 +763,7 @@ func portableSpec() []PortableTable {
 				{Name: "end_reason", Kind: KindText},
 				{Name: "source_ip", Kind: KindText},
 				{Name: "user_agent", Kind: KindText},
-				{Name: "generation", Kind: KindInteger},
+				{Name: portColGeneration, Kind: KindInteger},
 			},
 		},
 		{
@@ -987,6 +988,7 @@ func portableRedactionTables() []PortableTable {
 				{Name: "item_key_id", Kind: KindText},
 				{Name: "audit_hash", Kind: KindText},
 				{Name: "blob_keys", Kind: KindText},
+				{Name: "key_blobs", Kind: KindText},
 				{Name: "redacted_at_ms", Kind: KindTime},
 			},
 		},
@@ -1002,7 +1004,11 @@ func portableRedactionTables() []PortableTable {
 				{Name: "done_at_ms", Kind: KindTime},
 				{Name: "attempts", Kind: KindInteger},
 				{Name: "last_try_at_ms", Kind: KindTime},
-				{Name: "last_error", Kind: KindText},
+				{Name: "next_try_at_ms", Kind: KindTime},
+				{Name: portColReason, Kind: KindText},
+				{Name: "failures", Kind: KindInteger},
+				{Name: "erased_count", Kind: KindInteger},
+				{Name: portColGeneration, Kind: KindInteger},
 			},
 		},
 	}

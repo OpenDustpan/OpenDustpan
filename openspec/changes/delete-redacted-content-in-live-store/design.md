@@ -176,7 +176,6 @@ type LiveShred struct {
 	Target ShredTarget
 }
 
-// ShredTry holds the values of the transaction of StartShred.
 type ShredStart struct {
 	At       time.Time
 	ID       RedactionID
@@ -184,8 +183,9 @@ type ShredStart struct {
 	KeyBlobs []blob.Key // added to the record
 }
 
+// ShredTry holds the values of the transaction of StartShred.
 type ShredTry struct {
-	Number     int64
+	Number     int
 	Generation int64
 	Erased     int // the try starts at this content key
 }
@@ -205,11 +205,20 @@ type RedactionKeyPage struct {
 	SHA256   [32]byte   // of all content keys, one in each line
 }
 
-// RedactionLog
+type ShredFinish struct {
+	At         time.Time
+	ID         RedactionID
+	Target     string
+	Generation int64 // of the StartShred of this try
+}
+
+// ShredLog: the tries. RequeueShreds moves to it from RedactionLog.
 StartShred(ctx context.Context, s ShredStart, e audit.Entry, fence namespace.Fence) (ShredTry, error)
-FinishShred(ctx context.Context, id RedactionID, target string, generation int64, at time.Time, e audit.Entry, fence namespace.Fence) error
+FinishShred(ctx context.Context, f ShredFinish, e audit.Entry, fence namespace.Fence) error
 NoteShredFailure(ctx context.Context, f ShredFailure, e audit.Entry, fence namespace.Fence) error
-DueShreds(ctx context.Context, now time.Time, limit int) ([]DueShred, error)
+DueShreds(ctx context.Context, target string, now time.Time, limit int) ([]DueShred, error)
+
+// RedactionLog
 ShredFacts(ctx context.Context, r Redaction) (ShredFacts, error)
 ReadRedaction(ctx context.Context, ns namespace.Name, id RedactionID) (Redaction, error)
 LiveShreds(ctx context.Context, items []ItemRef) (map[ItemRef]LiveShred, error)
@@ -223,11 +232,11 @@ RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob
 - `FinishShred` on a target that is done returns nil, changes nothing and writes no entry.
 - Each method with a fence returns `ErrRedactionNotFound`, `ErrTargetNotFound` and `namespace.ErrFenced`.
 - `NoteShredFailure` returns `ErrInvalidRedaction` for a reason that is not in the list.
-- `DueShreds` replaces `ListPendingShreds`. It returns the oldest next try first, then by ID, and no key.
+- `DueShreds` replaces `ListPendingShreds`. It returns the redactions whose target of that name is due, the oldest next try first, then by ID, and no key.
 - `LiveShreds` returns the target `@live` of each item that has a redaction, and no key. It takes at most 1,000 items, all of one namespace, and returns `ErrInvalidRedaction` for more.
 - `RedactionKeys` returns a page of the content keys after the key `after`. The redaction stores their count and hash, so a list and the record need no key. It returns `ErrRedactionNotFound`, also for the ID of another namespace.
 - `RequeueShreds` also raises the generation and clears the next time, the reason, `failures` and `erased_count`.
-- `Redaction` gets the field `KeyBlobs []blob.Key`. `ShredTarget` gets `NextTryAt`, and its `LastError` becomes `Reason ShredReason`.
+- `Redaction` gets the field `KeyBlobs []blob.Key`. `ShredTarget` gets `NextTryAt`, `Reason ShredReason`, `Failures`, `Erased` and `Generation`. Its `LastError` stays for the target of a tombstone, which uses the same type.
 - `Redactor.Redact` returns `ErrInvalidRedaction` for a request that has `Blobs` or `KeyBlobs`.
 
 Schema, in the baseline of each dialect:
@@ -243,7 +252,7 @@ Schema, in the baseline of each dialect:
 | `redaction_targets.erased_count` | `INTEGER NOT NULL DEFAULT 0` | `bigint NOT NULL DEFAULT 0` | at least 0 |
 | `redaction_targets.reason` | `TEXT NOT NULL DEFAULT ''` | `text NOT NULL DEFAULT ''` | replaces `last_error`; empty or one of the list |
 
-A partial index on `redaction_targets (next_try_at_ms, redaction_id)` for the state `pending` serves `DueShreds`. Each column that `ShredFacts` compares with the keys has an index, because a log can have 65,536 keys.
+A partial index on `redaction_targets (ref, next_try_at_ms, redaction_id)` for the state `pending` serves `DueShreds`. Each column that `ShredFacts` compares with the keys has an index, because a log can have 65,536 keys.
 
 API:
 

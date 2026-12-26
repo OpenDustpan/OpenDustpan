@@ -389,6 +389,7 @@ pkg/graph: WalkResult is not reachable
 pkg/history: Actor is not reachable
 pkg/history: Cause is not reachable
 pkg/history: DenialLog is not reachable
+pkg/history: DueShred is not reachable
 pkg/history: Expirer is not reachable
 pkg/history: ExpirerConfig is not reachable
 pkg/history: Gaps is not reachable
@@ -400,8 +401,13 @@ pkg/history: RedactionID is not reachable
 pkg/history: RedactionLog is not reachable
 pkg/history: Redactor is not reachable
 pkg/history: ShredFailure is not reachable
+pkg/history: ShredFinish is not reachable
+pkg/history: ShredLog is not reachable
+pkg/history: ShredReason is not reachable
+pkg/history: ShredStart is not reachable
 pkg/history: ShredState is not reachable
 pkg/history: ShredTarget is not reachable
+pkg/history: ShredTry is not reachable
 pkg/history: Tombstone is not reachable
 pkg/history: TombstoneFailure is not reachable
 pkg/history: TombstoneID is not reachable

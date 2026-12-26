@@ -1,34 +1,51 @@
 package historytest
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// RedactionStore is every persistence port that RunRedactions exercises:
-// namespaces for the fence, and history.RedactionLog under test.
-type RedactionStore interface {
+// RedactionPorts is history.RedactionLog and history.ShredLog under test, with
+// the namespaces for the fence.
+type RedactionPorts interface {
 	namespace.Store
 	history.RedactionLog
+	history.ShredLog
+}
+
+// RedactionStore is every persistence port that RunRedactions exercises:
+// RedactionPorts, and the audit entries that a try appends.
+type RedactionStore interface {
+	RedactionPorts
+
+	// AuditEntries returns every audit entry of the namespace ns in the order
+	// of the sequence.
+	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
 }
 
 // RedactionFactory returns a fresh, empty store for one subtest.
 type RedactionFactory func(t *testing.T) RedactionStore
 
-// RunRedactions runs the conformance suite for history.RedactionLog.
+// redactionCase is one case of RunRedactions.
+type redactionCase struct {
+	test func(t *testing.T, s RedactionStore)
+	name string
+}
+
+// RunRedactions runs the conformance suite for history.RedactionLog and
+// history.ShredLog.
 func RunRedactions(t *testing.T, newStore RedactionFactory) {
 	t.Helper()
 
-	cases := []struct {
-		test func(t *testing.T, s RedactionStore)
-		name string
-	}{
+	cases := []redactionCase{
 		{name: "append then get by ID and by item", test: testAppendGet},
 		{name: "append makes a pending live target first, then each backup target", test: testAppendTargets},
 		{name: "a second redaction of one item is ErrRedacted", test: testAppendTwice},
@@ -37,7 +54,6 @@ func RunRedactions(t *testing.T, newStore RedactionFactory) {
 		{name: "list answers the records of one unit newest first", test: testListNewestFirst},
 		{name: "pending shreds stay listed until every target is done", test: testPendingUntilDone},
 		{name: "finish of a done target keeps the first time", test: testFinishTwice},
-		{name: "a failure counts the try and keeps the target pending", test: testNoteFailure},
 		{name: "an unknown target is ErrTargetNotFound", test: testUnknownTarget},
 		{name: "a stale fence refuses every write", test: testRedactionFenced},
 		{name: "a requeue sets only the named targets pending again", test: testRequeueShreds},
@@ -45,7 +61,7 @@ func RunRedactions(t *testing.T, newStore RedactionFactory) {
 		{name: "a requeue refuses an empty name and a stale fence", test: testRequeueRefused},
 	}
 
-	for _, tc := range cases {
+	for _, tc := range append(cases, shredCases()...) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.test(t, newStore(t))
@@ -61,7 +77,7 @@ func stateItem(unitID, item string) history.ItemRef {
 
 // mustAppend appends r with targets and returns the stored record.
 func mustAppend(
-	t *testing.T, s RedactionStore, r history.Redaction, targets []string, fence namespace.Fence,
+	t *testing.T, s RedactionPorts, r history.Redaction, targets []string, fence namespace.Fence,
 ) history.Redaction {
 	t.Helper()
 
@@ -115,7 +131,8 @@ func testAppendTargets(t *testing.T, s RedactionStore) {
 
 	names := make([]string, 0, len(got.Targets))
 
-	for _, target := range got.Targets {
+	for i := range got.Targets {
+		target := &got.Targets[i]
 		names = append(names, target.Target)
 
 		if target.State != history.ShredPending || target.Attempts != 0 {
@@ -246,28 +263,20 @@ func testPendingUntilDone(t *testing.T, s RedactionStore) {
 	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget}, fence)
 
 	for _, target := range []string{history.LiveTarget, backupTarget} {
-		pending, err := s.ListPendingShreds(t.Context(), "", 10)
-		if err != nil {
-			t.Fatalf("pending: %v", err)
+		want := []history.DueShred{{ID: r.ID, Namespace: "acme"}}
+		if got := dueShreds(t, s, target, suiteTime()); !slices.Equal(got, want) {
+			t.Fatalf("due for %s = %v, want %v", target, got, want)
 		}
 
-		if len(pending) != 1 || pending[0].ID != r.ID {
-			t.Fatalf("pending before %s = %v, want the redaction", target, pending)
-		}
+		shredsOf(s, r, fence).finish(t, target, suiteTime().Add(time.Hour))
 
-		if err := s.FinishShred(t.Context(), r.ID, target, suiteTime().Add(time.Hour), fence); err != nil {
-			t.Fatalf("finish %s: %v", target, err)
+		if got := dueShreds(t, s, target, suiteTime().Add(48*time.Hour)); len(got) != 0 {
+			t.Errorf("due for %s after its end = %v, want none", target, got)
 		}
 	}
 
-	pending, err := s.ListPendingShreds(t.Context(), "", 10)
-	if err != nil || len(pending) != 0 {
-		t.Errorf("pending after every target = %v, %v, want none", pending, err)
-	}
-
-	got, err := s.GetRedaction(t.Context(), "acme", r.ID)
-	if err != nil || got.Pending() {
-		t.Errorf("redaction after every target = %+v, %v, want done", got, err)
+	if got := redactionOf(t, s, r); got.Pending() {
+		t.Errorf("redaction after every target = %+v, want done", got)
 	}
 }
 
@@ -277,13 +286,9 @@ func testFinishTwice(t *testing.T, s RedactionStore) {
 	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), nil, fence)
 	first := suiteTime().Add(time.Hour)
 
-	if err := s.FinishShred(t.Context(), r.ID, history.LiveTarget, first, fence); err != nil {
-		t.Fatalf("first finish: %v", err)
-	}
+	shredsOf(s, r, fence).finish(t, history.LiveTarget, first)
 
-	if err := s.FinishShred(t.Context(), r.ID, history.LiveTarget, first.Add(time.Hour), fence); err != nil {
-		t.Fatalf("second finish: %v", err)
-	}
+	shredsOf(s, r, fence).finish(t, history.LiveTarget, first.Add(time.Hour))
 
 	got, err := s.GetRedaction(t.Context(), "acme", r.ID)
 	if err != nil {
@@ -293,34 +298,9 @@ func testFinishTwice(t *testing.T, s RedactionStore) {
 	if !got.Targets[0].DoneAt.Equal(first) {
 		t.Errorf("done at = %v, want the first time %v", got.Targets[0].DoneAt, first)
 	}
-}
 
-func testNoteFailure(t *testing.T, s RedactionStore) {
-	t.Helper()
-	fence := makeNamespace(t, s)
-	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget}, fence)
-	at := suiteTime().Add(time.Hour)
-
-	for range 2 {
-		err := s.NoteShredFailure(
-			t.Context(),
-			history.ShredFailure{At: at, ID: r.ID, Target: backupTarget, Text: "target does not answer"},
-			fence,
-		)
-		if err != nil {
-			t.Fatalf("note failure: %v", err)
-		}
-	}
-
-	got, err := s.GetRedaction(t.Context(), "acme", r.ID)
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-
-	target := got.Targets[1]
-	if target.State != history.ShredPending || target.Attempts != 2 || target.LastError != "target does not answer" ||
-		!target.LastTryAt.Equal(at) {
-		t.Errorf("target after two failures = %+v, want pending with 2 tries and the text", target)
+	if n := len(auditEntries(t, s)); n != 1 {
+		t.Errorf("audit entries after two finishes = %d, want 1", n)
 	}
 }
 
@@ -329,23 +309,19 @@ func testUnknownTarget(t *testing.T, s RedactionStore) {
 	fence := makeNamespace(t, s)
 	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), nil, fence)
 
-	err := s.FinishShred(
-		t.Context(),
-		r.ID,
-		"dir:/other",
-		suiteTime(),
-		fence,
-	)
-	if !errors.Is(
-		err,
-		history.ErrTargetNotFound,
-	) {
-		t.Errorf("finish of an unknown target err = %v, want ErrTargetNotFound", err)
+	for name, err := range shredWrites(t, s, r, "dir:/other", fence) {
+		if !errors.Is(err, history.ErrTargetNotFound) {
+			t.Errorf("%s of an unknown target err = %v, want ErrTargetNotFound", name, err)
+		}
 	}
 
-	err = s.FinishShred(t.Context(), history.NewRedactionID(), history.LiveTarget, suiteTime(), fence)
-	if !errors.Is(err, history.ErrRedactionNotFound) {
-		t.Errorf("finish of an unknown redaction err = %v, want ErrRedactionNotFound", err)
+	unknown := r
+	unknown.ID = history.NewRedactionID()
+
+	for name, err := range shredWrites(t, s, unknown, history.LiveTarget, fence) {
+		if !errors.Is(err, history.ErrRedactionNotFound) {
+			t.Errorf("%s of an unknown redaction err = %v, want ErrRedactionNotFound", name, err)
+		}
 	}
 }
 
@@ -363,29 +339,16 @@ func testRedactionFenced(t *testing.T, s RedactionStore) {
 		t.Errorf("a fenced append left a record: err = %v", err)
 	}
 
-	mustAppend(t, s, r, nil, fence)
+	r = mustAppend(t, s, r, nil, fence)
 
-	err := s.FinishShred(
-		t.Context(),
-		r.ID,
-		history.LiveTarget,
-		suiteTime(),
-		stale,
-	)
-	if !errors.Is(
-		err,
-		namespace.ErrFenced,
-	) {
-		t.Errorf("finish with a stale fence err = %v, want ErrFenced", err)
+	for name, err := range shredWrites(t, s, r, history.LiveTarget, stale) {
+		if !errors.Is(err, namespace.ErrFenced) {
+			t.Errorf("%s with a stale fence err = %v, want ErrFenced", name, err)
+		}
 	}
 
-	err = s.NoteShredFailure(
-		t.Context(),
-		history.ShredFailure{At: suiteTime(), ID: r.ID, Target: history.LiveTarget, Text: "x"},
-		stale,
-	)
-	if !errors.Is(err, namespace.ErrFenced) {
-		t.Errorf("note failure with a stale fence err = %v, want ErrFenced", err)
+	if got := redactionOf(t, s, r).Targets[0]; got != r.Targets[0] || len(auditEntries(t, s)) != 0 {
+		t.Errorf("target after fenced writes = %+v, want no change and no entry", got)
 	}
 }
 
@@ -399,19 +362,13 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 		t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget, other}, fence,
 	)
 
-	err := s.NoteShredFailure(
-		t.Context(),
-		history.ShredFailure{At: suiteTime(), ID: r.ID, Target: backupTarget, Text: "target does not answer"},
-		fence,
-	)
-	if err != nil {
+	failed := newFailure(r, backupTarget, suiteTime(), history.ShredUnreachable)
+	if err := s.NoteShredFailure(t.Context(), failed, ShredEntry(r), fence); err != nil {
 		t.Fatalf("note failure: %v", err)
 	}
 
 	for _, target := range []string{history.LiveTarget, backupTarget, other} {
-		if finishErr := s.FinishShred(t.Context(), r.ID, target, suiteTime().Add(time.Hour), fence); finishErr != nil {
-			t.Fatalf("finish %s: %v", target, finishErr)
-		}
+		shredsOf(s, r, fence).finish(t, target, suiteTime().Add(time.Hour))
 	}
 
 	requeueErr := s.RequeueShreds(t.Context(), []string{history.LiveTarget, backupTarget}, fence)
@@ -430,7 +387,8 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 		other:              history.ShredDone,
 	}
 
-	for _, target := range got.Targets {
+	for i := range got.Targets {
+		target := &got.Targets[i]
 		if target.State != want[target.Target] {
 			t.Errorf("target %s after a requeue = %s, want %s", target.Target, target.State, want[target.Target])
 		}
@@ -440,9 +398,8 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 		t.Errorf("tries of %s after a requeue = %d, want 1", backupTarget, got.Targets[1].Attempts)
 	}
 
-	pending, err := s.ListPendingShreds(t.Context(), "", 10)
-	if err != nil || len(pending) != 1 {
-		t.Errorf("pending after a requeue = %d, %v, want 1", len(pending), err)
+	if due := dueShreds(t, s, history.LiveTarget, suiteTime()); len(due) != 1 {
+		t.Errorf("due after a requeue = %v, want 1", due)
 	}
 }
 
@@ -450,10 +407,9 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 func finishAllTargets(t *testing.T, s RedactionStore, r history.Redaction, fence namespace.Fence) {
 	t.Helper()
 
-	for _, target := range r.Targets {
-		if err := s.FinishShred(t.Context(), r.ID, target.Target, suiteTime().Add(time.Hour), fence); err != nil {
-			t.Fatalf("finish %s of %s: %v", target.Target, r.ID, err)
-		}
+	for i := range r.Targets {
+		target := &r.Targets[i]
+		shredsOf(s, r, fence).finish(t, target.Target, suiteTime().Add(time.Hour))
 	}
 }
 
@@ -482,7 +438,8 @@ func testRequeueScoped(t *testing.T, s RedactionStore) {
 		t.Fatalf("get acme record: %v", err)
 	}
 
-	for _, target := range gotA.Targets {
+	for i := range gotA.Targets {
+		target := &gotA.Targets[i]
 		if target.State != history.ShredPending {
 			t.Errorf("acme target %s = %s, want pending", target.Target, target.State)
 		}
@@ -493,7 +450,8 @@ func testRequeueScoped(t *testing.T, s RedactionStore) {
 		t.Fatalf("get beta record: %v", err)
 	}
 
-	for _, target := range gotB.Targets {
+	for i := range gotB.Targets {
+		target := &gotB.Targets[i]
 		if target.State != history.ShredDone {
 			t.Errorf("beta target %s after a requeue in acme = %s, want done", target.Target, target.State)
 		}
@@ -523,7 +481,8 @@ func testRequeueRefused(t *testing.T, s RedactionStore) {
 		t.Fatalf("get: %v", err)
 	}
 
-	for _, target := range got.Targets {
+	for i := range got.Targets {
+		target := &got.Targets[i]
 		if target.State != history.ShredDone {
 			t.Errorf("target %s after a refused requeue = %s, want done", target.Target, target.State)
 		}

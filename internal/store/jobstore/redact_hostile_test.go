@@ -314,7 +314,7 @@ func (h *hostileStore) record(t *testing.T, id string) history.Redaction {
 	return history.Redaction{
 		At: time.UnixMilli(testClockMs).UTC(), Item: item, ID: history.NewRedactionID(),
 		By: history.Actor{Subject: "ana", TokenID: "tok-1", JobID: ""}, Reason: "a token in the log",
-		Cause: history.CauseRequest, ItemKey: h.tx.keys[ref].ID, AuditHash: "", Blobs: nil, Targets: nil,
+		Cause: history.CauseRequest, ItemKey: h.tx.keys[ref].ID, AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 }
 
@@ -816,7 +816,7 @@ func (h *hostileStore) planRecord(t *testing.T) history.Redaction {
 	return history.Redaction{
 		At: time.UnixMilli(testClockMs).UTC(), Item: item, ID: history.NewRedactionID(),
 		By: history.Actor{Subject: "ana", TokenID: "tok-1", JobID: ""}, Reason: "a secret in the plan",
-		Cause: history.CauseRequest, ItemKey: h.tx.keys[ref].ID, AuditHash: "", Blobs: nil, Targets: nil,
+		Cause: history.CauseRequest, ItemKey: h.tx.keys[ref].ID, AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 }
 

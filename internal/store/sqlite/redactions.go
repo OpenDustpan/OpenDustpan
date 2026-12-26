@@ -19,6 +19,8 @@ import (
 
 var _ history.RedactionLog = (*Store)(nil)
 
+var _ history.ShredLog = (*Store)(nil)
+
 // AppendRedaction implements history.RedactionLog. It checks the record and the
 // names of the targets, then stores the record and one pending shred row for
 // each target in one fenced transaction. An item that has a record keeps the
@@ -236,36 +238,32 @@ func (s *Store) ListRedactions(
 	return out, nil
 }
 
-// ListPendingShreds implements history.RedactionLog.
-func (s *Store) ListPendingShreds(
-	ctx context.Context, after history.RedactionID, limit int,
-) ([]history.Redaction, error) {
+// DueShreds implements history.ShredLog.
+func (s *Store) DueShreds(
+	ctx context.Context, target string, now time.Time, limit int,
+) ([]history.DueShred, error) {
 	if err := jobstore.CheckRedactionPage(limit); err != nil {
-		return nil, fmt.Errorf("list pending shreds: %w", err)
+		return nil, fmt.Errorf("list due shreds: %w", err)
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var out []history.Redaction
+	var out []history.DueShred
 
 	err := s.inReadTx(ctx, func(q *db.Queries) error {
-		rows, err := q.ListPendingRedactions(ctx, db.ListPendingRedactionsParams{
-			After: string(after), MaxRows: int64(limit),
+		rows, err := q.ListDueRedactions(ctx, db.ListDueRedactionsParams{
+			Ref: target, NowMs: codec.Millis(now), MaxRows: int64(limit),
 		})
 		if err != nil {
-			return fmt.Errorf("select pending redactions: %w", err)
+			return fmt.Errorf("select due redactions: %w", err)
 		}
 
-		out = make([]history.Redaction, 0, len(rows))
-
+		out = make([]history.DueShred, 0, len(rows))
 		for i := range rows {
-			r, withErr := redactionWithTargets(ctx, q, jobstore.RedactionRow(rows[i]))
-			if withErr != nil {
-				return withErr
-			}
-
-			out = append(out, r)
+			out = append(out, history.DueShred{
+				ID: history.RedactionID(rows[i].ID), Namespace: namespace.Name(rows[i].Namespace),
+			})
 		}
 
 		return nil
@@ -277,60 +275,81 @@ func (s *Store) ListPendingShreds(
 	return out, nil
 }
 
-// FinishShred implements history.RedactionLog. Only a pending target changes.
+// StartShred implements history.ShredLog.
+func (s *Store) StartShred(
+	ctx context.Context, start history.ShredStart, e audit.Entry, fence namespace.Fence,
+) (history.ShredTry, error) {
+	if err := start.Validate(); err != nil {
+		return history.ShredTry{}, err
+	}
+
+	e, err := jobstore.CheckShredEntry(e, start.At, fence)
+	if err != nil {
+		return history.ShredTry{}, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var out history.ShredTry
+
+	err = s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		var startErr error
+
+		out, startErr = jobstore.StartShred(ctx, shredTx{q: q}, start, e, fence.Namespace)
+
+		return startErr
+	})
+	if err != nil {
+		return history.ShredTry{}, err
+	}
+
+	return out, nil
+}
+
+// FinishShred implements history.ShredLog.
 func (s *Store) FinishShred(
-	ctx context.Context, id history.RedactionID, target string, at time.Time, fence namespace.Fence,
+	ctx context.Context, f history.ShredFinish, e audit.Entry, fence namespace.Fence,
 ) error {
-	if at.IsZero() {
-		return fmt.Errorf("%w: a shred needs a time", history.ErrInvalidRedaction)
+	if err := f.Validate(); err != nil {
+		return err
+	}
+
+	e, err := jobstore.CheckShredEntry(e, f.At, fence)
+	if err != nil {
+		return err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		if err := checkShredTarget(ctx, q, id, target, fence.Namespace); err != nil {
-			return err
-		}
-
-		_, err := q.FinishRedactionTarget(ctx, db.FinishRedactionTargetParams{
-			DoneAtMs: codec.Millis(at), RedactionID: string(id), Ref: target,
-		})
-		if err != nil {
-			return fmt.Errorf("finish shred target: %w", err)
-		}
-
-		return nil
+		return jobstore.FinishShred(ctx, shredTx{q: q}, f, e, fence.Namespace)
 	})
 }
 
-// NoteShredFailure implements history.RedactionLog. Only a pending target
-// counts the try.
-func (s *Store) NoteShredFailure(ctx context.Context, f history.ShredFailure, fence namespace.Fence) error {
-	if f.At.IsZero() {
-		return fmt.Errorf("%w: a shred failure needs a time", history.ErrInvalidRedaction)
+// NoteShredFailure implements history.ShredLog.
+func (s *Store) NoteShredFailure(
+	ctx context.Context, f history.ShredFailure, e audit.Entry, fence namespace.Fence,
+) error {
+	if err := f.Validate(); err != nil {
+		return err
+	}
+
+	e, err := jobstore.CheckShredEntry(e, f.At, fence)
+	if err != nil {
+		return err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		if err := checkShredTarget(ctx, q, f.ID, f.Target, fence.Namespace); err != nil {
-			return err
-		}
-
-		_, err := q.NoteRedactionTargetFailure(ctx, db.NoteRedactionTargetFailureParams{
-			LastError: f.Text, LastTryAtMs: codec.Millis(f.At), RedactionID: string(f.ID), Ref: f.Target,
-		})
-		if err != nil {
-			return fmt.Errorf("note shred failure: %w", err)
-		}
-
-		return nil
+		return jobstore.NoteShredFailure(ctx, shredTx{q: q}, f, e, fence.Namespace)
 	})
 }
 
-// RequeueShreds implements history.RedactionLog. It runs in the transaction of
+// RequeueShreds implements history.ShredLog. It runs in the transaction of
 // the restore, which holds maintenance mode, so it has no installation state
 // check. It checks the fence in that transaction and changes only the targets
 // of the records of the namespace of the fence.
@@ -354,35 +373,79 @@ func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespa
 	})
 }
 
-// checkShredTarget returns history.ErrRedactionNotFound when no record id
-// exists in the namespace ns, and history.ErrTargetNotFound when the record
-// has no target named target.
+// shredTx implements jobstore.ShredTx on one write transaction.
+type shredTx struct {
+	q *db.Queries
+}
+
+var _ jobstore.ShredTx = shredTx{q: nil}
+
+// ShredTarget implements jobstore.ShredTx.
 //
 // Defense in depth: the fence checks the namespace of the transaction, and this
 // lookup scopes the record to the namespace of the fence. Both stay so that a
 // record of another namespace is never changed.
-func checkShredTarget(
-	ctx context.Context, q *db.Queries, id history.RedactionID, target string, ns namespace.Name,
+func (t shredTx) ShredTarget(
+	ctx context.Context, ns namespace.Name, id history.RedactionID, target string,
+) (jobstore.RedactionTargetRow, string, error) {
+	keys, err := t.q.GetRedactionKeyBlobs(ctx, db.GetRedactionKeyBlobsParams{ID: string(id), Namespace: ns.String()})
+	if errors.Is(err, sql.ErrNoRows) {
+		return jobstore.RedactionTargetRow{}, "", history.ErrRedactionNotFound
+	}
+
+	if err != nil {
+		return jobstore.RedactionTargetRow{}, "", fmt.Errorf("select key blobs of a redaction: %w", err)
+	}
+
+	row, err := t.q.GetRedactionTarget(ctx, db.GetRedactionTargetParams{RedactionID: string(id), Ref: target})
+	if errors.Is(err, sql.ErrNoRows) {
+		return jobstore.RedactionTargetRow{}, "", history.ErrTargetNotFound
+	}
+
+	if err != nil {
+		return jobstore.RedactionTargetRow{}, "", fmt.Errorf("select shred target: %w", err)
+	}
+
+	return jobstore.RedactionTargetRow(row), keys, nil
+}
+
+// UpdateShredTarget implements jobstore.ShredTx.
+func (t shredTx) UpdateShredTarget(
+	ctx context.Context, id history.RedactionID, row jobstore.RedactionTargetRow,
 ) error {
-	_, err := q.GetRedactionInNamespace(ctx, db.GetRedactionInNamespaceParams{ID: string(id), Namespace: ns.String()})
-	if errors.Is(err, sql.ErrNoRows) {
-		return history.ErrRedactionNotFound
-	}
-
+	n, err := t.q.UpdateRedactionTarget(ctx, db.UpdateRedactionTargetParams{
+		State: row.State, DoneAtMs: row.DoneAtMs, Attempts: row.Attempts, LastTryAtMs: row.LastTryAtMs,
+		NextTryAtMs: row.NextTryAtMs, Reason: row.Reason, Failures: row.Failures, ErasedCount: row.ErasedCount,
+		Generation: row.Generation, RedactionID: string(id), Ref: row.Ref,
+	})
 	if err != nil {
-		return fmt.Errorf("select redaction: %w", err)
+		return fmt.Errorf("update shred target: %w", err)
 	}
 
-	_, err = q.GetRedactionTargetState(ctx, db.GetRedactionTargetStateParams{RedactionID: string(id), Ref: target})
-	if errors.Is(err, sql.ErrNoRows) {
-		return history.ErrTargetNotFound
-	}
-
-	if err != nil {
-		return fmt.Errorf("select shred target: %w", err)
+	if n != 1 {
+		return jobstore.ErrShredNotStored
 	}
 
 	return nil
+}
+
+// UpdateKeyBlobs implements jobstore.ShredTx.
+func (t shredTx) UpdateKeyBlobs(ctx context.Context, id history.RedactionID, keys string) error {
+	n, err := t.q.UpdateRedactionKeyBlobs(ctx, db.UpdateRedactionKeyBlobsParams{KeyBlobs: keys, ID: string(id)})
+	if err != nil {
+		return fmt.Errorf("update key blobs of a redaction: %w", err)
+	}
+
+	if n != 1 {
+		return jobstore.ErrShredNotStored
+	}
+
+	return nil
+}
+
+// AppendAuditEntry implements jobstore.ShredTx.
+func (t shredTx) AppendAuditEntry(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	return appendAuditEntry(ctx, t.q, e)
 }
 
 // redactionOfItem returns the record of item, or history.ErrRedactionNotFound.

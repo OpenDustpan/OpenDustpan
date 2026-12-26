@@ -78,15 +78,30 @@ const (
 // ShredTarget is one place where a redaction deletes the key blob and the
 // content blobs of its item: LiveTarget, or a backup target as the backups
 // table names it, for example "dir:/backups" or "s3://bucket/prefix".
-// LastError is text for an operator. It never holds a credential or driver
-// text.
+// Its methods hold the rules of a try. A store of redactions reads the row,
+// calls one method and stores the result, in one transaction.
 type ShredTarget struct {
 	DoneAt    time.Time
 	LastTryAt time.Time
+	// NextTryAt is the earliest time of the next try. It is zero for a target
+	// that no try started, and for one that is done.
+	NextTryAt time.Time
 	Target    string
 	State     ShredState
+	// LastError is text for an operator, for a target of a Tombstone only. It
+	// never holds a credential or driver text.
 	LastError string
-	Attempts  int
+	// Reason says why the last try did not end the target of a Redaction.
+	Reason   ShredReason
+	Attempts int
+	// Failures is the number of failures in a row. The pause to the next try
+	// comes from it.
+	Failures int
+	// Erased is the number of content keys, in the order of the record, that
+	// are gone with no gap from the first one. The next try starts after them.
+	Erased int
+	// Generation counts the requeues of the target, from 1.
+	Generation int64
 }
 
 // Redaction is the record of one redaction. It keeps who redacted which
@@ -105,13 +120,15 @@ type Redaction struct {
 	ItemKey   secret.ItemKeyID
 	AuditHash string
 	Blobs     []blob.Key
-	Targets   []ShredTarget
+	// KeyBlobs holds the known blobs of the wrapped item key.
+	KeyBlobs []blob.Key
+	Targets  []ShredTarget
 }
 
 // Pending reports whether a target of r is still pending.
 func (r Redaction) Pending() bool {
-	for _, t := range r.Targets {
-		if t.State != ShredDone {
+	for i := range r.Targets {
+		if r.Targets[i].State != ShredDone {
 			return true
 		}
 	}
@@ -174,16 +191,6 @@ func ValidateReason(reason string) error {
 	return nil
 }
 
-// ShredFailure is one failed try of the shred operation on one target of
-// one redaction. Text is for an operator. It never holds a credential or
-// driver text.
-type ShredFailure struct {
-	At     time.Time
-	ID     RedactionID
-	Target string
-	Text   string
-}
-
 // RedactionCursor is the position after which a page of redactions starts:
 // the order key of the last record of the page before.
 type RedactionCursor struct {
@@ -211,30 +218,6 @@ type RedactionLog interface {
 	// time, then by ID. With a cursor, it returns only the records after the
 	// cursor in that order.
 	ListRedactions(ctx context.Context, unit Unit, after *RedactionCursor, limit int) ([]Redaction, error)
-	// ListPendingShreds returns at most limit records of every namespace
-	// that have a pending target, ordered by ID, after the ID after (empty
-	// for the first page). The shred operation reads it.
-	ListPendingShreds(ctx context.Context, after RedactionID, limit int) ([]Redaction, error)
-	// FinishShred marks the target of the record id done at the time at. A
-	// second call keeps the first time and answers nil. It returns
-	// ErrRedactionNotFound, ErrTargetNotFound, and namespace.ErrFenced when
-	// the fence is stale.
-	FinishShred(ctx context.Context, id RedactionID, target string, at time.Time, fence namespace.Fence) error
-	// NoteShredFailure records the failed try f: it counts the try on the
-	// target of the record and keeps the time and the text. The target stays
-	// pending. It returns ErrRedactionNotFound, ErrTargetNotFound, and
-	// namespace.ErrFenced when the fence is stale. A call on a done target
-	// changes nothing and answers nil.
-	NoteShredFailure(ctx context.Context, f ShredFailure, fence namespace.Fence) error
-	// RequeueShreds sets each shred target named in names, of every record
-	// of the namespace of the fence, to pending again, and keeps its count
-	// of tries. A target of another name, and every target of another
-	// namespace, stays as it is. A restore calls it after the swap, one time
-	// for each namespace with a fence of that namespace, with LiveTarget and
-	// the source target only: those are the two places that a restore can
-	// bring a blob back to. It returns ErrInvalidRedaction when a name is
-	// empty, and namespace.ErrFenced when the fence is stale.
-	RequeueShreds(ctx context.Context, names []string, fence namespace.Fence) error
 }
 
 // Redactor redacts one kind of history item. Each tool implements it for its

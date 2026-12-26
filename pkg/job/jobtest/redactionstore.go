@@ -1010,7 +1010,7 @@ func redactionOfItem(t *testing.T, f RedactionStoreFixture, item history.ItemRef
 		At: time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC), Item: item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: redactionStoreSubject, TokenID: redactionStoreToken, JobID: ""},
 		Reason: reason,
-		Cause:  history.CauseRequest, ItemKey: k.ID, AuditHash: "", Blobs: nil, Targets: nil,
+		Cause:  history.CauseRequest, ItemKey: k.ID, AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 }
 
@@ -1030,7 +1030,7 @@ func reservedRedaction(t *testing.T, f RedactionStoreFixture, id string) history
 		At: time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC), Item: item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: redactionStoreSubject, TokenID: redactionStoreToken, JobID: ""},
 		Reason: "a token in the log",
-		Cause:  history.CauseRequest, ItemKey: k.ID, AuditHash: "", Blobs: nil, Targets: nil,
+		Cause:  history.CauseRequest, ItemKey: k.ID, AuditHash: "", Blobs: nil, KeyBlobs: nil, Targets: nil,
 	}
 }
 

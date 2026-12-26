@@ -1359,6 +1359,7 @@ type Redaction struct {
 	ItemKeyID    string
 	AuditHash    string
 	BlobKeys     string
+	KeyBlobs     string
 	RedactedAtMs int64
 }
 
@@ -1371,7 +1372,11 @@ type RedactionTarget struct {
 	DoneAtMs    int64
 	Attempts    int64
 	LastTryAtMs int64
-	LastError   string
+	NextTryAtMs int64
+	Reason      string
+	Failures    int64
+	ErasedCount int64
+	Generation  int64
 }
 
 type RegistryKey struct {

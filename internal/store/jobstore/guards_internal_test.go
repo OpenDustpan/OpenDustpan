@@ -125,12 +125,15 @@ func TestFromRedactionRowRefusesHostileBlobKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			var row RedactionRow
-			row.ID, row.BlobKeys = "red-1", tt.keys
+			var content, itemKey RedactionRow
+			content.ID, content.BlobKeys, content.KeyBlobs = "red-1", tt.keys, "[]"
+			itemKey.ID, itemKey.BlobKeys, itemKey.KeyBlobs = "red-1", "[]", tt.keys
 
-			_, err := FromRedactionRow(row, nil)
-			if (err == nil) != tt.ok {
-				t.Fatalf("FromRedactionRow error = %v, want ok = %t", err, tt.ok)
+			for column, row := range map[string]RedactionRow{"blob_keys": content, "key_blobs": itemKey} {
+				_, err := FromRedactionRow(row, nil)
+				if (err == nil) != tt.ok {
+					t.Errorf("FromRedactionRow with %s error = %v, want ok = %t", column, err, tt.ok)
+				}
 			}
 		})
 	}
@@ -154,7 +157,7 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 
 	for _, tt := range tests {
 		var row RedactionTargetRow
-		row.Ref, row.State = "backup-1", tt.state
+		row.Ref, row.State, row.Generation = "backup-1", tt.state, 1
 
 		_, err := FromRedactionTargetRow(row)
 		if tt.ok && err != nil {
@@ -163,6 +166,34 @@ func TestFromRedactionTargetRowRefusesUnknownStates(t *testing.T) {
 
 		if !tt.ok && !errors.Is(err, history.ErrInvalidRedaction) {
 			t.Fatalf("state %q: error = %v, want history.ErrInvalidRedaction", tt.state, err)
+		}
+	}
+}
+
+// TestFromRedactionTargetRowRefusesHostileRows sends a row of a database that
+// has no checks, for example a damaged backup.
+func TestFromRedactionTargetRowRefusesHostileRows(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]func(row *RedactionTargetRow){
+		"an unknown reason":   func(row *RedactionTargetRow) { row.Reason = "AccessDenied" },
+		"negative failures":   func(row *RedactionTargetRow) { row.Failures = -1 },
+		"a negative count":    func(row *RedactionTargetRow) { row.ErasedCount = -1 },
+		"negative tries":      func(row *RedactionTargetRow) { row.Attempts = -1 },
+		"the generation zero": func(row *RedactionTargetRow) { row.Generation = 0 },
+	}
+
+	good := ToRedactionTargetRow(0, history.PendingShredTarget(history.LiveTarget))
+	if _, err := FromRedactionTargetRow(good); err != nil {
+		t.Fatalf("a good row: error = %v, want nil", err)
+	}
+
+	for name, edit := range tests {
+		row := good
+		edit(&row)
+
+		if _, err := FromRedactionTargetRow(row); !errors.Is(err, history.ErrInvalidRedaction) {
+			t.Errorf("%s: error = %v, want history.ErrInvalidRedaction", name, err)
 		}
 	}
 }

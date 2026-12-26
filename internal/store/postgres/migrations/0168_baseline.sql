@@ -1556,6 +1556,7 @@ CREATE TABLE redactions (
     item_key_id text NOT NULL,
     audit_hash text NOT NULL,
     blob_keys text DEFAULT '[]'::text NOT NULL,
+    key_blobs text DEFAULT '[]'::text NOT NULL,
     redacted_at_ms bigint NOT NULL,
     CONSTRAINT redactions_id_check CHECK ((substr(id, 1, 4) = 'rdx-'::text AND length(id) BETWEEN 5 AND 100)),
     CONSTRAINT redactions_tool_check CHECK ((tool <> ''::text)),
@@ -1587,7 +1588,11 @@ CREATE TABLE redaction_targets (
     done_at_ms bigint DEFAULT 0 NOT NULL,
     attempts bigint DEFAULT 0 NOT NULL,
     last_try_at_ms bigint DEFAULT 0 NOT NULL,
-    last_error text DEFAULT ''::text NOT NULL,
+    next_try_at_ms bigint DEFAULT 0 NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    failures bigint DEFAULT 0 NOT NULL,
+    erased_count bigint DEFAULT 0 NOT NULL,
+    generation bigint DEFAULT 1 NOT NULL,
     CONSTRAINT redaction_targets_pkey PRIMARY KEY (redaction_id, ordinal),
     CONSTRAINT redaction_targets_ref_key UNIQUE (redaction_id, ref),
     CONSTRAINT redaction_targets_ordinal_check CHECK ((ordinal >= 0)),
@@ -1597,8 +1602,15 @@ CREATE TABLE redaction_targets (
     CONSTRAINT redaction_targets_done_at_ms_check CHECK ((done_at_ms >= 0)),
     CONSTRAINT redaction_targets_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT redaction_targets_last_try_at_ms_check CHECK ((last_try_at_ms >= 0)),
+    CONSTRAINT redaction_targets_next_try_at_ms_check CHECK ((next_try_at_ms >= 0)),
+    CONSTRAINT redaction_targets_reason_check CHECK ((reason = ANY (ARRAY[''::text, 'invalid-record'::text, 'no-keys'::text, 'no-erase'::text, 'delete-refused'::text, 'old-versions-remain'::text, 'still-used'::text, 'not-allowed'::text, 'unreachable'::text, 'backup-running'::text, 'restore-running'::text, 'time-limit'::text, 'upload-window'::text]))),
+    CONSTRAINT redaction_targets_failures_check CHECK ((failures >= 0)),
+    CONSTRAINT redaction_targets_erased_count_check CHECK ((erased_count >= 0)),
+    CONSTRAINT redaction_targets_generation_check CHECK ((generation >= 1)),
     CONSTRAINT redaction_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
 );
+
+CREATE INDEX redaction_targets_due ON redaction_targets USING btree (ref, next_try_at_ms, redaction_id) WHERE (state = 'pending'::text);
 
 CREATE TABLE registry_keys (
     namespace_id text NOT NULL,
