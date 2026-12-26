@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,7 +167,7 @@ func TestCheckoutAnswerForm(t *testing.T) {
 		stepchild.CheckoutAnswer{
 			Result: "failed",
 			Reason: "a\n\u202e\u0085\u2028" + strings.Repeat("é", 2000),
-			Note:   "b\n",
+			Notes:  slices.Repeat([]string{"b\n"}, 100),
 		},
 	)
 	if err != nil {
@@ -174,7 +175,7 @@ func TestCheckoutAnswerForm(t *testing.T) {
 	}
 
 	got, err := stepchild.ReadCheckoutAnswer(long)
-	if err != nil || got.Note != "b?" || !strings.HasPrefix(got.Reason, "a????é") ||
+	if err != nil || len(got.Notes) != 52 || got.Notes[51] != "b?" || !strings.HasPrefix(got.Reason, "a????é") ||
 		len(got.Reason) > stepchild.MaxCheckoutReason ||
 		len(got.Reason) < stepchild.MaxCheckoutReason-1 ||
 		!utf8.ValidString(got.Reason) {

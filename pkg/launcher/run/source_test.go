@@ -349,8 +349,11 @@ func TestSourcePhase(t *testing.T) {
 	}
 }
 
-// noSubmodule is the line in the job log for the submodule of codePack.
-const noSubmodule = "dustpan-launcher: the job has no files of 1 submodule(s): each has an empty directory: \"mod\"\n"
+// noSubmodule are the lines in the job log for the submodule of codePack.
+const noSubmodule = "dustpan-launcher: the code of this job is not complete: 1 submodule(s) and 0 Git LFS file(s) " +
+	"have no content. The source filter of the namespace does not allow them, or the server cannot get them. " +
+	"The field failOnDenied of the filter makes such a job fail\n" +
+	"dustpan-launcher: no content: submodule \"mod\"\n"
 
 // TestCodeDirectory proves that a step starts in the directory of the code location, and
 // that the directory of a step is relative to it. The top has other code.
@@ -382,7 +385,7 @@ func TestCodeDirectory(t *testing.T) {
 
 				// The commit has the submodule mod, and the source has no file of it.
 				if got := c.stepLog("show"); strings.Count(got, noSubmodule) != 1 {
-					t.Errorf("the log is %q, want one line %q", got, noSubmodule)
+					t.Errorf("the log is %q, want one time %q", got, noSubmodule)
 				}
 			})
 		}

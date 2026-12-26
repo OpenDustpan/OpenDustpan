@@ -169,7 +169,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		home:            "",
 		tmp:             "",
 		codeDir:         "",
-		codeNote:        "",
+		codeNotes:       nil,
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -411,9 +411,9 @@ type phaseRun struct {
 	// codeDir is the directory of the code location, relative to the checkout.
 	// Empty is the top. enterCode sets it before the first step.
 	codeDir string
-	// codeNote is one line about missing code of the job, or empty. The log of the first
-	// step that starts gets it.
-	codeNote string
+	// codeNotes are lines about missing code of the job. The log of the first step that
+	// starts gets them.
+	codeNotes []string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity

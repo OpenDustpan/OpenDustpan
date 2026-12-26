@@ -944,27 +944,46 @@ func TestCommitChangesAfterRead(t *testing.T) {
 	}
 }
 
-// TestMissingSubmodules proves that the checkout names the submodules whose files the
-// pack does not have, with a limit and with no control character.
-func TestMissingSubmodules(t *testing.T) {
+// TestMissingContent proves that the checkout names each submodule and each Git LFS file
+// whose content the pack does not have, with a limit and with no control character.
+func TestMissingContent(t *testing.T) {
 	t.Parallel()
 
+	const pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n"
+
+	many, manyLines := map[string]string{}, make([]string, 0, 52)
+	manyLines = append(manyLines, "0 submodule(s) and 60 Git LFS file(s)")
+
+	for i := range 60 {
+		many[fmt.Sprintf("f%02d", i)] = pointer
+	}
+
+	for i := range 50 {
+		manyLines = append(manyLines, fmt.Sprintf(`no content: Git LFS file "f%02d"`, i))
+	}
+
 	for _, tc := range []struct {
-		names []string
-		want  string
+		modules []string
+		files   map[string]string
+		want    []string
 	}{
-		{nil, ""},
-		{[]string{"a\nb"}, `the job has no files of 1 submodule(s): each has an empty directory: "a\nb"`},
+		{nil, map[string]string{"a": "x", "b": "version https://git-lfs.github.com/spec/v2\n", "c": "a\n" + pointer}, nil},
 		{
-			[]string{"1", "2", "3", "4", "5", "6", "7"},
-			`the job has no files of 7 submodule(s): each has an empty directory: "1", "2", "3", "4", "5" and 2 more`,
+			[]string{"a\nb"},
+			map[string]string{"c": pointer},
+			[]string{"1 submodule(s) and 1 Git LFS file(s)", `submodule "a\nb"`, `Git LFS file "c"`},
 		},
+		{nil, many, append(manyLines, "no content: 10 more")},
 	} {
 		p := newPacker(t)
-		items := make([]item, 0, len(tc.names))
+		items := make([]item, 0, len(tc.modules)+len(tc.files))
 
-		for _, name := range tc.names {
+		for _, name := range tc.modules {
 			items = append(items, item{"160000", name, strings.Repeat("ab", 32)})
+		}
+
+		for _, name := range slices.Sorted(maps.Keys(tc.files)) {
+			items = append(items, item{"100644", name, p.blob(tc.files[name])})
 		}
 
 		commit := p.commit(p.tree(items...))
@@ -972,8 +991,8 @@ func TestMissingSubmodules(t *testing.T) {
 		in := input(t, sourceOf(commit, gitpack.SHA256, pack), bytes.NewReader(pack))
 
 		got, err := checkout.Write(t.Context(), in, newTarget(t).root, checkout.DefaultLimits())
-		if err != nil || got != tc.want {
-			t.Errorf("Write(%q) = %q, %v; want %q", tc.names, got, err, tc.want)
+		if err != nil || !slices.EqualFunc(got, tc.want, strings.Contains) {
+			t.Errorf("Write(%q) = %q, %v; want %q", tc.modules, got, err, tc.want)
 		}
 	}
 }

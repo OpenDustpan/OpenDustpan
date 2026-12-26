@@ -360,7 +360,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		home:            filepath.Join(workDir, "home"),
 		tmp:             filepath.Join(workDir, "tmp"),
 		codeDir:         "",
-		codeNote:        "",
+		codeNotes:       nil,
 		renewSent:       time.Time{},
 		endWork:         nil,
 	}

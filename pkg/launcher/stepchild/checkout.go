@@ -116,8 +116,8 @@ func EncodeCheckout(in *CheckoutInput) ([]byte, error) {
 type CheckoutAnswer struct {
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
-	// Note is one line for the log of the job about a checkout that succeeded.
-	Note string `json:"note,omitempty"`
+	// Notes are lines for the log of the job about content that the source does not have.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // RunLimit returns the time after which the program of the child ends itself
@@ -154,19 +154,19 @@ func OneReason(text string) string {
 	return text[:end]
 }
 
-// CheckoutResult returns the answer for the note and the error of WriteCheckout.
-func CheckoutResult(note string, err error) CheckoutAnswer {
+// CheckoutResult returns the answer for the notes and the error of WriteCheckout.
+func CheckoutResult(notes []string, err error) CheckoutAnswer {
 	switch {
 	case err == nil:
-		return CheckoutAnswer{Result: CheckoutOK, Reason: "", Note: OneReason(note)}
+		return CheckoutAnswer{Result: CheckoutOK, Reason: "", Notes: notes}
 	case errors.Is(err, checkout.ErrCorrupt):
-		return CheckoutAnswer{Result: CheckoutCorrupt, Reason: OneReason(err.Error()), Note: ""}
+		return CheckoutAnswer{Result: CheckoutCorrupt, Reason: OneReason(err.Error()), Notes: nil}
 	case errors.Is(err, checkout.ErrTooLarge):
-		return CheckoutAnswer{Result: CheckoutTooLarge, Reason: OneReason(err.Error()), Note: ""}
+		return CheckoutAnswer{Result: CheckoutTooLarge, Reason: OneReason(err.Error()), Notes: nil}
 	case errors.Is(err, checkout.ErrNotEmpty):
-		return CheckoutAnswer{Result: CheckoutNotEmpty, Reason: OneReason(err.Error()), Note: ""}
+		return CheckoutAnswer{Result: CheckoutNotEmpty, Reason: OneReason(err.Error()), Notes: nil}
 	default:
-		return CheckoutAnswer{Result: CheckoutFailed, Reason: OneReason(err.Error()), Note: ""}
+		return CheckoutAnswer{Result: CheckoutFailed, Reason: OneReason(err.Error()), Notes: nil}
 	}
 }
 
@@ -194,10 +194,10 @@ func doCheckout(in *IO) error {
 		return fmt.Errorf("%w: a descriptor is missing", ErrCheckout)
 	}
 
-	note, err := timedCheckout(&input, pack, spool)
+	notes, err := timedCheckout(&input, pack, spool)
 	err = errors.Join(err, pack.Close(), spool.Close())
 
-	raw, encodeErr := json.Marshal(CheckoutResult(note, err))
+	raw, encodeErr := json.Marshal(CheckoutResult(notes, err))
 	if encodeErr == nil {
 		_, encodeErr = in.Stdout.Write(raw)
 	}
@@ -324,7 +324,12 @@ func ReadCheckoutAnswer(raw []byte) (CheckoutAnswer, error) {
 
 	switch a.Result {
 	case CheckoutOK, CheckoutCorrupt, CheckoutTooLarge, CheckoutNotEmpty, CheckoutFailed:
-		a.Reason, a.Note = OneReason(a.Reason), OneReason(a.Note)
+		a.Reason = OneReason(a.Reason)
+		a.Notes = a.Notes[:min(len(a.Notes), checkout.MaxNotes)]
+
+		for i := range a.Notes {
+			a.Notes[i] = OneReason(a.Notes[i])
+		}
 
 		return a, nil
 	default:
@@ -333,7 +338,7 @@ func ReadCheckoutAnswer(raw []byte) (CheckoutAnswer, error) {
 }
 
 // timedCheckout writes the files of the commit within the time of the input.
-func timedCheckout(input *CheckoutInput, pack, spool *os.File) (string, error) {
+func timedCheckout(input *CheckoutInput, pack, spool *os.File) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(input.Millis)*time.Millisecond)
 	defer cancel()
 
@@ -342,16 +347,16 @@ func timedCheckout(input *CheckoutInput, pack, spool *os.File) (string, error) {
 
 // WriteCheckout writes the files of the commit of input to its directory. The
 // launcher calls it in its own process when the steps have no user of their
-// own. Only ctx limits its time. The text is empty, or one line for the log of the job.
-func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.File) (string, error) {
+// own. Only ctx limits its time. The lines are for the log of the job, and most jobs have none.
+func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.File) ([]string, error) {
 	// Defense in depth: the launcher makes the directory and refuses a link there; this check
 	// stays so that the code never goes to the target of a link or to another user.
 	root, err := OpenCheckout(input.Directory, os.Geteuid())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	note, err := checkout.Write(ctx, checkout.Input{
+	notes, err := checkout.Write(ctx, checkout.Input{
 		Source: checkout.Source{
 			Commit: input.Commit, Format: gitpack.Format(input.Format), PackSHA256: input.PackSHA256,
 			PackSize: input.PackSize,
@@ -366,7 +371,7 @@ func WriteCheckout(ctx context.Context, input *CheckoutInput, pack, spool *os.Fi
 		err = outputFree(root, input.Code, input.Outputs[i])
 	}
 
-	return note, closeRoot(root, err)
+	return notes, closeRoot(root, err)
 }
 
 // findCode returns ErrNoCode when the checkout in root has no directory dir with an

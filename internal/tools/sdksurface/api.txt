@@ -5089,7 +5089,7 @@ func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
-func pkg/launcher/stepchild.CheckoutResult(note string, err error) pkg/launcher/stepchild.CheckoutAnswer
+func pkg/launcher/stepchild.CheckoutResult(notes []string, err error) pkg/launcher/stepchild.CheckoutAnswer
 func pkg/launcher/stepchild.DefaultCheckoutLimits() pkg/launcher/stepchild.CheckoutLimits
 func pkg/launcher/stepchild.EncodeCheckout(in *pkg/launcher/stepchild.CheckoutInput) ([]byte, error)
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
@@ -5101,7 +5101,7 @@ func pkg/launcher/stepchild.ReadCheckoutAnswer(raw []byte) (pkg/launcher/stepchi
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
 func pkg/launcher/stepchild.RunLimit(args []string) time.Duration
-func pkg/launcher/stepchild.WriteCheckout(ctx context.Context, input *pkg/launcher/stepchild.CheckoutInput, pack *os.File, spool *os.File) (string, error)
+func pkg/launcher/stepchild.WriteCheckout(ctx context.Context, input *pkg/launcher/stepchild.CheckoutInput, pack *os.File, spool *os.File) ([]string, error)
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -7031,7 +7031,7 @@ type pkg/launcher/session.Source struct{Commit string; PackSHA256 string; Size i
 type pkg/launcher/session.StreamRequest struct{Request pkg/launcher/session.Request; Body io.Reader; Size int64; Sink io.Writer; SinkMax int64}
 type pkg/launcher/session.StreamTransport interface{Stream(ctx context.Context, req *pkg/launcher/session.StreamRequest) (*pkg/launcher/session.Response, error); pkg/launcher/session.Transport}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
-type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""; Note string "json:\"note,omitempty\""}
+type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""; Notes []string "json:\"notes,omitempty\""}
 type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/stepchild.CheckoutLimits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""; Outputs []string "json:\"outputs,omitempty\""}
 type pkg/launcher/stepchild.CheckoutLimits struct{Pack int64 "json:\"pack\""; Bytes int64 "json:\"bytes\""; Entries int "json:\"entries\""; Objects int "json:\"objects\""; Delta int64 "json:\"delta\""; Tree int64 "json:\"tree\""}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}

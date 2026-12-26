@@ -52,7 +52,7 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 	src := r.sess.Assignment.Source
 	if src == nil {
 		r.log.WarnContext(ctx, "the assignment has no source: the steps run in an empty checkout")
-		r.codeNote = noCodeNote
+		r.codeNotes = []string{noCodeNote}
 	} else {
 		if err := r.getSource(ctx, src); err != nil {
 			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
@@ -198,7 +198,7 @@ func (r *phaseRun) writeSource(ctx context.Context, src *protocol.Source, times 
 
 	times.checkout = r.now()
 
-	r.codeNote, err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
+	r.codeNotes, err = r.identity.writeCheckout(ctx, &stepchild.CheckoutInput{
 		Commit: src.Commit, Format: src.ObjectFormat, PackSHA256: got.PackSHA256, PackSize: got.Size,
 		Limits: stepchild.DefaultCheckoutLimits(), Millis: 0, Directory: r.checkout,
 		Code: src.Directory, Outputs: planPaths(&r.sess.Assignment),

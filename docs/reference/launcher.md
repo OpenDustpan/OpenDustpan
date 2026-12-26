@@ -365,10 +365,22 @@ launcher ends with the exit code 69. Start the job again.
 
 - **Submodules and large files.** The launcher does not download the code of a
   submodule or a Git LFS object. An assignment with one fails with the exit
-  code 68. A submodule that is not in the assignment, for example because the
-  source filter of the namespace leaves it out, is an empty directory. The
-  log of the first step that starts names it, for example
-  `the job has no files of 1 submodule(s): each has an empty directory: "modules/net"`.
+  code 68. When the source filter of the namespace leaves them out, the job
+  continues: a submodule is an empty directory, and a Git LFS file is its
+  pointer file. The log of the first step that starts names each one before the
+  program starts, with at most 50 paths. A plan that is made with missing files
+  can propose to delete resources, so read these lines before you approve it:
+
+  ```text
+  dustpan-launcher: the code of this job is not complete: 1 submodule(s) and 1 Git LFS file(s) have no content. [...]
+  dustpan-launcher: no content: submodule "modules/net"
+  dustpan-launcher: no content: Git LFS file "data/zones.json"
+  ```
+
+  The field `failOnDenied` of the [source filter](source-filter-api.md) makes
+  such a job fail. This server release cannot look for submodules and Git LFS
+  files. So with `failOnDenied`, each job of the namespace that gets code fails,
+  also when its commit has none of them.
 - **Credentials.** Before each step of the role `tool`, the launcher asks
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the
