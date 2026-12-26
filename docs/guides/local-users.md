@@ -202,8 +202,12 @@ another site cannot sign your browser in to an account of the attacker. The
 request must have the media type `application/json`. When the browser sends
 an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`. A
-request that fails this check gets the same `401` answer before the server
-reads the store, and spends no unit of the password budget. A client that is
+request from another site gets `403` with the code `sign-in.other-site`. Open
+the server at its public URL then. A request with another media type gets
+`415` with the code `request.content-type-unsupported`. The server gives both
+answers before it reads the store, and they spend no unit of the password
+budget. The log of the server and the audit entry `session:sign-in` name the
+public URL. A client that is
 not a browser, for example curl, sends neither header and passes with the
 JSON media type.
 
@@ -465,7 +469,7 @@ another backup.
 To get access back after a lock-out, a break-glass account signs in with a
 passkey and not with the password sign-in, so its console session can set the
 key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
-With no break-glass account, use [Host recovery](host-recovery.md).
+With no break-glass account, use [Nobody can sign in](nobody-can-sign-in.md).
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The

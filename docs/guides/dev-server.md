@@ -63,7 +63,8 @@ The server refuses a request that another site can send, so that a page of anoth
 The request must have the media type `application/json`.
 When the browser sends an `Origin` header, it must be one of the allowed origins of the console.
 When the browser sends `Sec-Fetch-Site`, it must not be `cross-site`.
-A request that fails this check gets `403`, spends no unit of the failure budget and does not spend the code.
+A request from another site gets `403` with the code `sign-in.other-site`, and a request with another media type gets `415`.
+A request that fails this check spends no unit of the failure budget and does not spend the code.
 
 The link works only from a loopback address or with `--tls`.
 The session cookie is `Secure`, and a browser keeps it on plain HTTP only for a loopback name.
@@ -308,6 +309,9 @@ Use `--tls` for any address that other hosts can reach.
 `dev` takes no `--config`, no database, no blob store, no backup target, no key setting, no audit sink, no OpenID Connect provider and no proxy setting.
 It runs the server code of `serve` with its own defaults.
 To use any of these settings, run `serve`.
+
+`dev` makes no agent HMAC key.
+See [The agent HMAC key](agent-connection.md#the-agent-hmac-key).
 
 ## Installation kind
 

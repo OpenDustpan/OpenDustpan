@@ -14,21 +14,15 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/callerror"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
-// Errors of the transport.
-var (
-	// errRedirect reports an answer that redirects: the proof of a request
-	// is for one path of one server.
-	errRedirect = errors.New("the server answered a redirect")
-	// errTransport reports a request or an answer that the transport
-	// refuses.
-	errTransport = errors.New("the launcher refused the call")
-)
+// errTransport reports a server URL that the launcher cannot use.
+var errTransport = errors.New("the launcher cannot call the server")
 
 // Limits of a call.
 const (
@@ -44,12 +38,15 @@ const (
 	pingTimeout = 4 * time.Second
 )
 
-// httpTransport sends the requests of the session over HTTPS.
+// httpTransport sends the requests of the session over HTTPS. It is the only HTTP
+// client of the launcher.
 type httpTransport struct {
 	base   *url.URL
-	client *http.Client
+	client *callerror.Client
 	// stream is client with streamTimeout.
-	stream *http.Client
+	stream *callerror.Client
+	// tr is the transport of client and stream.
+	tr *http.Transport
 }
 
 // newTransport returns the transport to the server at base, an https URL.
@@ -81,14 +78,11 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	http2.SendPingTimeout, http2.PingTimeout = pingAfter, pingTimeout
 	tr.HTTP2 = &http2
 
-	newClient := func(timeout time.Duration) *http.Client {
-		return &http.Client{
-			Transport: tr, Timeout: timeout, Jar: nil,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
-		}
-	}
-
-	return &httpTransport{base: u, client: newClient(callTimeout), stream: newClient(streamTimeout)}, nil
+	// The clients follow no redirect: the proof of a request is for one path of
+	// one server.
+	return &httpTransport{
+		base: u, client: callerror.NewClient(tr, callTimeout), stream: callerror.NewClient(tr, streamTimeout), tr: tr,
+	}, nil
 }
 
 // dialTimeout limits the TCP connect and the TLS handshake of one dial.
@@ -127,9 +121,37 @@ func serverAddress(u *url.URL) string {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
-// Do implements session.Transport.
+// Do implements session.Transport. The text of each error is safe for a log.
 func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
-	resp, err := t.send(ctx, t.client, req, bytes.NewReader(req.Body), int64(len(req.Body)))
+	resp, err := t.call(ctx, req)
+	if err != nil {
+		// Defense in depth: the client gives safe errors, and the session client
+		// leaves out an unsafe text. This layer does not rely on them, so that no
+		// path through call gives another error.
+		return nil, callerror.Safe(err)
+	}
+
+	return resp, nil
+}
+
+// Stream implements session.StreamTransport. The text of each error is safe for a
+// log, also the text of an error of the sink.
+func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	resp, err := t.transfer(ctx, req)
+	if err != nil {
+		// Defense in depth: see Do.
+		return nil, callerror.Safe(err)
+	}
+
+	return resp, nil
+}
+
+// call is Do with the errors of each step.
+func (t *httpTransport) call(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := t.send(req, func(target string, header http.Header) (*http.Response, error) {
+		// A *bytes.Reader: net/http can send it again when an idle connection ended.
+		return t.client.Do(ctx, req.Method, target, header, bytes.NewReader(req.Body))
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -137,9 +159,13 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 	return readAnswer(resp)
 }
 
-// Stream implements session.StreamTransport.
-func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
-	resp, err := t.send(ctx, t.stream, &req.Request, req.Body, req.Size)
+// transfer is Stream with the errors of each step.
+func (t *httpTransport) transfer(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
+	resp, err := t.send(&req.Request, func(target string, header http.Header) (*http.Response, error) {
+		content := callerror.Content{Reader: req.Body, Size: req.Size}
+
+		return t.stream.DoSized(ctx, req.Request.Method, target, header, content)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +185,7 @@ func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) 
 		}
 
 		if extra != 0 {
-			err = fmt.Errorf("%w: the answer has more than %d bytes", errTransport, req.SinkMax)
+			err = callerror.TooLarge(req.SinkMax)
 		}
 	}
 
@@ -170,43 +196,30 @@ func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) 
 	return &session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: retryAfter(resp.Header)}, nil
 }
 
-// send sends req with the body of size bytes through client. The body of req
-// itself is not sent.
+// send gives the URL and the header of req to call, which sends the request.
 func (t *httpTransport) send(
-	ctx context.Context, client *http.Client, req *session.Request, body io.Reader, size int64,
+	req *session.Request, call func(target string, header http.Header) (*http.Response, error),
 ) (*http.Response, error) {
 	// Defense in depth: the session client builds each path from the
 	// protocol constants; this check stays so that a path never names
 	// another host.
 	if !strings.HasPrefix(req.Path, "/") || strings.HasPrefix(req.Path, "//") {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
+		return nil, callerror.NotSent(req.Path)
 	}
 
 	origin := url.URL{Scheme: t.base.Scheme, Host: t.base.Host}
 
 	full, err := url.Parse(origin.String() + req.Path)
 	if err != nil || full.Host != t.base.Host {
-		return nil, fmt.Errorf("%w: the path %q is not a path of the server", errTransport, req.Path)
+		return nil, callerror.NotSent(req.Path)
 	}
 
-	// A body with no byte must be http.NoBody: another reader with the length 0
-	// has an unknown length.
-	if size == 0 {
-		body = http.NoBody
-	}
-
-	hr, err := http.NewRequestWithContext(ctx, req.Method, full.String(), body)
-	if err != nil {
-		return nil, fmt.Errorf("build the request: %w", err)
-	}
-
-	hr.ContentLength = size
-
+	header := http.Header{}
 	for k, v := range req.Header {
-		hr.Header.Set(k, v)
+		header.Set(k, v)
 	}
 
-	resp, err := client.Do(hr)
+	resp, err := call(full.String(), header)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"send the request: %w",
@@ -225,7 +238,7 @@ func readAnswer(resp *http.Response) (*session.Response, error) {
 	}
 
 	if len(body) > maxAnswer {
-		return nil, fmt.Errorf("%w: the answer has more than %d bytes", errTransport, maxAnswer)
+		return nil, callerror.TooLarge(maxAnswer)
 	}
 
 	return &session.Response{Status: resp.StatusCode, Body: body, RetryAfter: retryAfter(resp.Header)}, nil

@@ -40,6 +40,7 @@ docs/guides/long-held-locks.md
 docs/guides/manual-locks.md
 docs/guides/migrate-out.md
 docs/guides/moving-units.md
+docs/guides/nobody-can-sign-in.md
 docs/guides/notification-destinations.md
 docs/guides/observe.md
 docs/guides/oidc-issuer.md

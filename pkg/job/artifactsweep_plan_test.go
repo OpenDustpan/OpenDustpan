@@ -37,9 +37,19 @@ func planClaim(token int64) job.PhaseClaim {
 // planPhase returns the plan phase of the cases, with the operation planOperation.
 func planPhase() job.Phase {
 	return job.Phase{
-		Kind: job.PhasePlan, Operation: string(planOperation), Claims: 0, Executor: "", Steps: nil, StateVersion: "",
-		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Kind:         job.PhasePlan,
+		Operation:    string(planOperation),
+		Claims:       0,
+		Executor:     "",
+		Steps:        nil,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         nil,
+		Gates:        nil,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     0,
 	}
 }
 
