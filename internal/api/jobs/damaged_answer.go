@@ -25,8 +25,8 @@ func (*damagedError) Unwrap() error { return errDamaged }
 
 // damagedRefusal returns the answer of the wrapper to a request of p for the
 // damaged job of t. The unit is the one that the resolver found in the
-// inventory from the unit ID column of the row, and the state is the state
-// column. Neither comes from the body of the row, which did not decode.
+// inventory from the unit ID column of the row, or that ID alone when the unit is
+// deleted, and the state is the state column. Neither comes from the body of the row, which did not decode.
 func (h *Handler) damagedRefusal(ctx context.Context, p identity.Principal, t *target) error {
 	// Defense in depth: the wrapper checks the reads of the route before it
 	// calls this function. This check stays so that a route that does not list
@@ -40,11 +40,13 @@ func (h *Handler) damagedRefusal(ctx context.Context, p identity.Principal, t *t
 		return fmt.Errorf("authorize the read of a damaged job: %w", err)
 	}
 
-	unit := unitOf(t.obj)
+	// For a deleted unit the object is the namespace, so the check above asked for
+	// job:read on the whole namespace. The list of the jobs names the ID to the same callers.
+	unit := toUnitResponse(t.obj, t.deletedUnit)
 
 	return &damagedError{about: problem.AboutUnit{
 		Unit:  problem.Unit{ID: unit.ID, Tool: unit.Tool, Name: unit.Name},
-		State: knownState(t.damagedState),
+		State: knownState(t.damagedState), Deleted: unit.Deleted,
 	}}
 }
 

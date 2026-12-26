@@ -320,7 +320,11 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 	if p.actor == nil {
 		err = d.checkService(ctx, t, actor.Principal)
 	} else {
-		err = d.savers.CheckStart(ctx, *t)
+		// Defense in depth: the manual caller can also be the saver, and the
+		// checks of the caller cached the roles and groups. The new cache makes
+		// the saver check read them again, one time for all its actions. This
+		// check does not rely on the checks of the caller.
+		err = d.savers.CheckStart(access.WithRequestCache(ctx), *t)
 	}
 	if err != nil {
 		if p.actor != nil && !errors.Is(err, ErrSaverDenied) {
@@ -387,19 +391,33 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 		// Defense in depth: Followers can return a stale selection. Check the
 		// complete row again before we look up the service.
 		current, err := d.load(ctx, t.Unit.Namespace, t.ID)
-		if err != nil || current != *t {
+		if err != nil {
+			return job.Actor{}, reloadRefusal(err)
+		}
+		if current != *t {
 			return job.Actor{}, ErrRunAs
 		}
 
 		p, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-		if err == nil {
-			var actor job.Actor
-			actor.Principal = p
-			return actor, nil
+		if err != nil {
+			return job.Actor{}, dispatchServiceError(err)
 		}
+		var actor job.Actor
+		actor.Principal = p
+		return actor, nil
 	}
 
 	return job.Actor{}, ErrRunAs
+}
+
+// A missing, disabled or invalid trigger gives a conclusive refusal.
+// Validate can also report a self-follow or an invalid run-as ID.
+func reloadRefusal(err error) error {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrInvalid) ||
+		errors.Is(err, ErrCycle) || errors.Is(err, ErrRunAs) {
+		return ErrRunAs
+	}
+	return dispatchReadError{}
 }
 
 // checkService checks the grants of the run-as principal on the target and on
@@ -414,28 +432,70 @@ func (d *dispatcher) checkService(ctx context.Context, t *Trigger, service ident
 	}
 
 	ctx = access.WithoutRequestCache(ctx)
-	if !d.allows(ctx, auth, service, StartAction, t.Unit) ||
-		!d.allows(ctx, auth, service, identity.ActionUnitRead, t.Source) {
-		return ErrRunAs
+	if err := d.checkGrant(ctx, auth, service, StartAction, t.Unit); err != nil {
+		return err
+	}
+	if err := d.checkGrant(ctx, auth, service, identity.ActionUnitRead, t.Source); err != nil {
+		return err
 	}
 
 	// Defense in depth: do not rely on the record that actorOf read before
 	// the grants. The same ID must still name the subject we checked.
 	current, err := serviceActor(ctx, d.follows, t.Unit.Namespace, t.RunAsID)
-	if err != nil || current.Subject != service.Subject {
+	if err != nil {
+		return dispatchServiceError(err)
+	}
+	if current.Subject != service.Subject {
 		return ErrRunAs
 	}
 	return nil
 }
 
-func (d *dispatcher) allows(ctx context.Context, auth identity.Authorizer, service identity.Principal,
+// dispatchServiceError keeps the store error out of the result. serviceActor
+// already maps a missing or invalid principal to ErrRunAs.
+func dispatchServiceError(err error) error {
+	if errors.Is(err, ErrRunAs) {
+		return ErrRunAs
+	}
+	return dispatchReadError{}
+}
+
+// dispatchReadError reports that the reload of the trigger, or a service, unit or
+// grant check, could not run. It keeps the refusal and the audit reason of
+// Upstream. It holds no store error and no ID.
+type dispatchReadError struct{}
+
+func (dispatchReadError) Error() string { return ErrRunAs.Error() }
+
+func (dispatchReadError) Unwrap() error { return ErrRunAs }
+
+func (dispatchReadError) Is(target error) bool { return target == job.ErrCheckUnavailable }
+
+func (d *dispatcher) checkGrant(ctx context.Context, auth identity.Authorizer, service identity.Principal,
 	action identity.Action, unit graph.Unit,
-) bool {
+) error {
 	obj, err := d.units.Object(ctx, unit)
+	if err != nil {
+		return grantReadError(err)
+	}
+
 	// Defense in depth: do not rely on the inventory adapter to reject
 	// another unit with the same name or a reference without a stable ID.
-	return err == nil && obj.IsUnit() && obj.Namespace() == unit.Namespace && obj.Tool() == unit.Tool &&
-		obj.UnitID() == unit.ID && auth.Authorize(ctx, service, action, obj) == nil
+	if !obj.IsUnit() || obj.Namespace() != unit.Namespace || obj.Tool() != unit.Tool || obj.UnitID() != unit.ID {
+		return ErrRunAs
+	}
+	if err := auth.Authorize(ctx, service, action, obj); err != nil {
+		return grantReadError(err)
+	}
+	return nil
+}
+
+// grantReadError hides both the unit and the cause of the refusal.
+func grantReadError(err error) error {
+	if errors.Is(err, ErrUnitGone) || errors.Is(err, identity.ErrDenied) {
+		return ErrRunAs
+	}
+	return dispatchReadError{}
 }
 
 // refuse writes the audit entry of a refused start and returns the error of

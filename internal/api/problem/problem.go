@@ -103,11 +103,26 @@ type Unit struct {
 type AboutUnit struct {
 	Unit  Unit
 	State string
+	// Deleted is true when the unit is deleted. The answer then has its ID only: the tool
+	// and the name of Unit are empty.
+	Deleted bool
+}
+
+// aboutUnitArg is the shape of the unit in the arguments of the answer.
+type aboutUnitArg struct {
+	Unit
+
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // args returns the arguments of the answer.
 func (a *AboutUnit) args() map[string]any {
-	out := map[string]any{"unit": a.Unit}
+	unit := a.Unit
+	if a.Deleted {
+		unit = Unit{ID: a.Unit.ID, Tool: "", Name: ""}
+	}
+
+	out := map[string]any{"unit": aboutUnitArg{Unit: unit, Deleted: a.Deleted}}
 	if a.State != "" {
 		out["state"] = a.State
 	}
@@ -412,15 +427,30 @@ func (wr Writer) denied(err error) Problem {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			p := answer(http.StatusForbidden, errcode.AccessDenied,
-				"forbidden: you need the action "+string(denial.Action)+" on this "+denial.ObjectKind())
+			p := answer(http.StatusForbidden, errcode.AccessDenied, "forbidden: "+denialText(err, denial))
 			p.denialArgs = args
 
 			return p
 		}
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	message := "forbidden"
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		message += ": " + text
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
+}
+
+// denialText returns the reason of a denial for the caller. The person who
+// started a job can hold the action that its job token does not have, so the
+// text for a job token does not ask for a grant.
+func denialText(err error, denial *identity.DeniedError) string {
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		return text
+	}
+
+	return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the

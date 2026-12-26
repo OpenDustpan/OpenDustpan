@@ -300,9 +300,9 @@ var transitions = map[State]map[Event]State{
 
 // SetsReason reports whether the change from the state from to the state to with the event
 // ev writes its reason to the job. A terminal state records why the job ended, and a
-// replan records why the job plans again while it stays queued. A cancel of a running job
-// records who canceled it. A job that then ends canceled keeps this reason: a later event
-// does not know the person.
+// replan records why the job plans again while it stays queued. A dispatch ends each wait,
+// so the reason of the wait goes. A cancel of a running job records who canceled it. A job
+// that then ends canceled keeps this reason: a later event does not know the person.
 func SetsReason(from, to State, ev Event) bool {
 	switch {
 	case from == StateCanceling:
@@ -312,7 +312,7 @@ func SetsReason(from, to State, ev Event) bool {
 	case to == StateCanceling:
 		return true
 	default:
-		return to.Terminal() || ev == EventReplan
+		return to.Terminal() || ev == EventReplan || ev == EventDispatch
 	}
 }
 

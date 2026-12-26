@@ -93,7 +93,49 @@ func refuseDamagedAlone(t *testing.T, authz identity.Authorizer, state job.State
 	h, _ := damagedReadRig(t, "acme", testUnit, unitsOf(testUnit), authz)
 
 	rec := httptest.NewRecorder()
-	jobsapi.WriteDamagedRefusal(t.Context(), h.Handler, rec, unitOf(t, "acme", testUnit), state)
+	jobsapi.WriteDamagedRefusal(t.Context(), h.Handler, rec, unitOf(t, "acme", testUnit), "", state)
 
 	return rec
+}
+
+// TestDamagedRefusalOfADeletedUnit is the hostile table for a job whose unit is
+// deleted. Only job:read on the namespace shows the ID. A grant on the deleted
+// unit alone, or on a new unit with its name, shows nothing.
+func TestDamagedRefusalOfADeletedUnit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		holds    string
+		wantCode int
+	}{
+		{"job:read on the namespace", "job:read acme", http.StatusConflict},
+		{"job:read on the deleted unit", "job:read opentofu:acme/net-" + testUnit, http.StatusNotFound},
+		{"job:cancel on the namespace", "job:cancel acme", http.StatusNotFound},
+		{"job:read on another namespace", "job:read other", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _ := damagedReadRig(t, "acme", testUnit, unitsOf("unt-live"), newAuthorizer(tc.holds))
+			rec := httptest.NewRecorder()
+			jobsapi.WriteDamagedRefusal(
+				t.Context(), h.Handler, rec, identity.NamespaceObject("acme"), testUnit, job.StateRunning,
+			)
+
+			body := rec.Body.String()
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d %s, want %d", rec.Code, body, tc.wantCode)
+			}
+
+			unit := `"unit":{"id":"` + testUnit + `","tool":"","name":"","deleted":true}`
+			if got := strings.Contains(body, unit); got != (tc.wantCode == http.StatusConflict) {
+				t.Errorf("the answer names the deleted unit = %t: %s", got, body)
+			}
+
+			if tc.wantCode != http.StatusConflict && strings.Contains(body, testUnit) {
+				t.Errorf("the refusal holds the ID of the unit: %s", body)
+			}
+		})
+	}
 }

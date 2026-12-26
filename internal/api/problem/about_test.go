@@ -29,14 +29,19 @@ func TestAboutIsInTheArgsOfACodeThatDeclaresNone(t *testing.T) {
 	}{
 		{"no unit", damaged, nil, "null"},
 		{
-			"unit and state", damaged, &problem.AboutUnit{Unit: unit, State: "running"},
+			"unit and state", damaged, &problem.AboutUnit{Unit: unit, State: "running", Deleted: false},
 			`{"state":"running","unit":{"id":"unt-1","tool":"OpenTofu","name":"network"}}`,
 		},
 		{
-			"unit with no state", damaged, &problem.AboutUnit{Unit: unit, State: ""},
+			"unit with no state", damaged, &problem.AboutUnit{Unit: unit, State: "", Deleted: false},
 			`{"unit":{"id":"unt-1","tool":"OpenTofu","name":"network"}}`,
 		},
-		{"a code that declares arguments", short, &problem.AboutUnit{Unit: unit, State: "running"}, `{"minLength":12}`},
+		{
+			"a code that declares arguments",
+			short,
+			&problem.AboutUnit{Unit: unit, State: "running", Deleted: false},
+			`{"minLength":12}`,
+		},
 	}
 
 	for _, tc := range tests {

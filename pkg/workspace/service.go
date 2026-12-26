@@ -1592,67 +1592,74 @@ type uploadVersionReader interface {
 	GetUploadVersion(ctx context.Context, id StateVersionID) (StateVersion, namespace.Name, error)
 }
 
+// UploadOwner says whose upload a capability is for.
+type UploadOwner struct {
+	// Namespace is the namespace of the workspace of the version.
+	Namespace namespace.Name
+	// Holder is the subject that declared the version.
+	Holder string
+}
+
 // CheckUpload reports whether the capability tok may upload state version id
 // now. It reads no content. It returns the same errors as Upload returns for
 // a bad capability: ErrStateVersionNotFound for an unknown version,
 // ErrUploadDenied for a wrong or expired capability or a version that is not
 // pending. A retry with the capability that finalized the version passes, as
-// in Upload. On success it also returns the namespace of the workspace of
-// the version, after the capability check passed, so a caller with a bad
+// in Upload. On success it returns the owner of the upload, after the capability check passed, so a caller with a bad
 // token learns nothing about an allowlist.
 func (s *Service) CheckUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (UploadOwner, error) {
 	if reader, ok := s.states.(uploadVersionReader); ok {
 		sv, ns, err := reader.GetUploadVersion(ctx, id)
 		if err != nil {
-			return "", fmt.Errorf("upload state %s: %w", id, err)
+			return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 		}
 		if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
-			return "", capErr
+			return UploadOwner{}, capErr
 		}
-		return ns, nil
+		return UploadOwner{Namespace: ns, Holder: sv.Holder}, nil
 	}
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("upload state %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 	}
 
 	if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
-		return "", capErr
+		return UploadOwner{}, capErr
 	}
 
 	w, err := s.workspaces.GetWorkspaceByID(ctx, sv.Workspace)
 	if err != nil {
-		return "", fmt.Errorf("upload state %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload state %s: %w", id, err)
 	}
 
-	return w.Ref.Namespace, nil
+	return UploadOwner{Namespace: w.Ref.Namespace, Holder: sv.Holder}, nil
 }
 
 // CheckJSONRenderingUpload does the same for the JSON rendering upload (the
 // rules of DiscardJSONRendering: wrong capability or expired capability fail;
 // a finalized version with the same capability still passes). On success it
-// also returns the namespace of the workspace of the version, after the
+// returns the owner of the upload, after the
 // capability check passed.
 func (s *Service) CheckJSONRenderingUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
-) (namespace.Name, error) {
+) (UploadOwner, error) {
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("upload JSON rendering of %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload JSON rendering of %s: %w", id, err)
 	}
 
 	if capErr := sv.checkRenderingCapability(tok, s.clock()); capErr != nil {
-		return "", capErr
+		return UploadOwner{}, capErr
 	}
 
 	w, err := s.workspaces.GetWorkspaceByID(ctx, sv.Workspace)
 	if err != nil {
-		return "", fmt.Errorf("upload JSON rendering of %s: %w", id, err)
+		return UploadOwner{}, fmt.Errorf("upload JSON rendering of %s: %w", id, err)
 	}
 
-	return w.Ref.Namespace, nil
+	return UploadOwner{Namespace: w.Ref.Namespace, Holder: sv.Holder}, nil
 }
 
 // uploadedBody is what a state upload stores: the size of its bytes, the
@@ -2003,13 +2010,31 @@ func (s *Service) Restore(
 	return s.restoreChecked(ctx, id, from, holder, restoreWrite{expect: nil, entry: e})
 }
 
+// checkRestoreCaller refuses a restore without a holder, and each restore of a job.
+// A job writes the state that its own run made, so it never makes an older version
+// current, in any phase.
+//
+// Defense in depth: the TFE API refuses a job too. This check stays so that a new
+// caller cannot skip it.
+func checkRestoreCaller(ctx context.Context, holder string) error {
+	if holder == "" {
+		return fmt.Errorf("%w: restore without a holder", ErrNotLocked)
+	}
+
+	if JobFrom(ctx) != "" {
+		return fmt.Errorf("%w: a job restores no older state version", ErrJobWrite)
+	}
+
+	return nil
+}
+
 // restoreChecked is Restore with an optional expected current version in rw.
 // A nil expect skips the check.
 func (s *Service) restoreChecked(
 	ctx context.Context, id ID, from StateVersionID, holder string, rw restoreWrite,
 ) (StateVersion, error) {
-	if holder == "" {
-		return StateVersion{}, fmt.Errorf("%w: restore without a holder", ErrNotLocked)
+	if err := checkRestoreCaller(ctx, holder); err != nil {
+		return StateVersion{}, err
 	}
 
 	src, err := s.states.GetStateVersion(ctx, from)

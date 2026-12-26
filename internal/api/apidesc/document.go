@@ -252,14 +252,14 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 			),
 			ifMatchName: headerParameter(
 				"If-Match",
-				"The ETag of the version that the request replaces. A version that does not match answers 412.",
+				"The ETag of the version that the request replaces. A route can answer 428 to a replace without it. A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				false,
 			),
 			ifMatchReqName: headerParameter(
 				"If-Match",
 				"The ETag of the version that the request replaces. The request needs it: without it the answer is 428. "+
-					"A version that does not match answers 412.",
+					"A version that does not match answers 409 or 412, as the reference page of the route says.",
 				object{keyType: typeString},
 				true,
 			),
@@ -333,7 +333,7 @@ func errorSchemaObject(codes []string) object {
 			keyErrorArgs: object{
 				keyType: typeObject,
 				keyDescription: "The arguments of the text of the error. The code job.damaged can have unit " +
-					"(id, tool and name) and state, for a caller who may read the job.",
+					"(id, tool, name, and deleted for a deleted one) and state, for a caller who may read the job.",
 				"additionalProperties": true,
 			},
 		},

@@ -140,8 +140,15 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
 		t := target{
-			sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit,
-			damaged: true, damagedState: job.StateRunning,
+			sessionOwner: nil,
+			signIn:       nil,
+			proof:        nil,
+			ns:           ns,
+			job:          stub,
+			obj:          unit,
+			damaged:      true,
+			damagedState: job.StateRunning,
+			deletedUnit:  "",
 		}
 
 		rt.Serve(w, r, p, &t)
@@ -156,7 +163,7 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 // unit whose state column holds state. It skips the sign-in, the checks of the
 // route and the resolver, so a test of it proves what the answer checks alone.
 func WriteDamagedRefusal(
-	ctx context.Context, h *Handler, w http.ResponseWriter, unit identity.Object, state job.State,
+	ctx context.Context, h *Handler, w http.ResponseWriter, unit identity.Object, deleted string, state job.State,
 ) {
 	var (
 		stub job.Job
@@ -166,6 +173,7 @@ func WriteDamagedRefusal(
 
 	h.writeError(ctx, w, h.damagedRefusal(ctx, p, &target{
 		sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true, damagedState: state,
+		deletedUnit: deleted,
 	}))
 }
 

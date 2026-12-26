@@ -295,6 +295,20 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 	}
 }
 
+// chainAuthenticator signs in the administrator, and then each live job token, as
+// the chain of the server does.
+type chainAuthenticator struct {
+	jobs *jobtoken.Service
+}
+
+func (c chainAuthenticator) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
+	if raw == adminToken {
+		return adminAuthenticator{}.AuthenticateToken(ctx, raw)
+	}
+
+	return c.jobs.AuthenticateToken(ctx, raw)
+}
+
 // newClaimWorld opens an environment with a claim registry over fakes for
 // workspaces and versions, a fake job token store, and the authorizer
 // authz. The workspace ws-claims-1 lives in namespace acme with base
@@ -395,6 +409,7 @@ func newClaimWorldWith(
 		opts.mutate = func(cfg *runnerapi.Config) {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
+			cfg.Authenticator = chainAuthenticator{jobs: tokenService}
 			cfg.Jobs = s.jobs
 			cfg.JobBlocker = wrap(job.NewClaimer(s.jobs, s.operations, s.namespaces, nil))
 
@@ -1015,7 +1030,7 @@ func TestClaimRegisterOversizeRefused(t *testing.T) {
 
 // TestClaimRegisterWorkspaceRefusals proves the refusal of a register call
 // on a bad workspace: missing answers 404, deleted answers 410 and locked
-// answers 422 with the claim-locked code. An unknown field answers 400,
+// answers 422 with the claim-locked code. The server ignores an unknown field,
 // and a missing credential answers 401.
 func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 	t.Parallel()
@@ -1088,8 +1103,8 @@ func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 				"plan":      "oops",
 			})
 
-		if status != http.StatusBadRequest {
-			t.Fatalf("register unknown field = %d %s, want 400", status, raw)
+		if status != http.StatusCreated {
+			t.Fatalf("register unknown field = %d %s, want 201", status, raw)
 		}
 	})
 

@@ -506,6 +506,12 @@ func classifyAccess(err error) (errorClass, bool) {
 			status: http.StatusForbidden, title: titleForbidden, detail: err.Error(),
 			code: errcode.Forbidden(err), args: nil,
 		}, true
+	case identity.JobTokenRefusalText(err) != "":
+		return errorClass{
+			status: http.StatusForbidden, title: titleForbidden,
+			detail: titleForbidden + ": " + identity.JobTokenRefusalText(err),
+			code:   errcode.Forbidden(err), args: nil,
+		}, true
 	case errors.Is(err, identity.ErrDenied):
 		return errorClass{
 			status: http.StatusForbidden, title: titleForbidden, detail: titleForbidden,
