@@ -1589,6 +1589,15 @@ SELECT
 FROM installation AS i
 WHERE i.id = 1;
 
+-- name: AuditChainWaits :one
+-- Whether a change of the audit chain waits.
+SELECT pending FROM audit_chain_state WHERE id = 1;
+
+-- name: ClearAuditChainMaintenanceNote :exec
+-- Clears the note that the chain entered maintenance mode, at the start and at
+-- the end of a stay in maintenance mode.
+UPDATE audit_chain_state SET entered_maintenance = 0 WHERE id = 1 AND entered_maintenance = 1;
+
 -- name: GetInstallationState :one
 -- The installation state: normal or maintenance. The migration seeds the
 -- one row; a missing row is a fault.

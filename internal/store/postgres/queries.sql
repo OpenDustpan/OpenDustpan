@@ -1760,6 +1760,17 @@ FROM installation
 WHERE id = 1
 FOR UPDATE;
 
+-- name: LockAuditChainWait :one
+-- Whether a change of the audit chain waits, with the row locked until the end
+-- of the transaction, so that a wait which starts at the same time commits
+-- before this read or after the transaction.
+SELECT pending FROM audit_chain_state WHERE id = 1 FOR UPDATE;
+
+-- name: ClearAuditChainMaintenanceNote :exec
+-- Clears the note that the chain entered maintenance mode, at the start and at
+-- the end of a stay in maintenance mode.
+UPDATE audit_chain_state SET entered_maintenance = false WHERE id = 1 AND entered_maintenance;
+
 -- name: GetInstallationState :one
 -- The installation state: normal or maintenance. The migration seeds the
 -- one row; a missing row is a fault.

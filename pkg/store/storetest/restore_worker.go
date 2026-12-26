@@ -79,7 +79,7 @@ func (m StateMaintenance) LeaveWith(ctx context.Context, w maintenance.StateWrit
 		return maintenance.ErrHeld
 	}
 
-	if err := w.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
+	if err := w.LeaveMaintenance(ctx); err != nil {
 		return fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
