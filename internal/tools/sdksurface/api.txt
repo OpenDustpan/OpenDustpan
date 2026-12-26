@@ -3526,7 +3526,7 @@ func (*pkg/workspace.ClaimRegistry).List(ctx context.Context, workspace pkg/work
 func (*pkg/workspace.ClaimRegistry).NoteCommitted(ctx context.Context, fence pkg/namespace.Fence, sv *pkg/workspace.StateVersion, addresses []string) error
 func (*pkg/workspace.ClaimRegistry).Register(ctx context.Context, req *pkg/workspace.RegisterClaimRequest, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
 func (*pkg/workspace.ClaimRegistry).ReleaseByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, cause string, now time.Time) (int, error)
-func (*pkg/workspace.ClaimRegistry).Renew(ctx context.Context, ws pkg/workspace.ID, claimID string, principal string, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
+func (*pkg/workspace.ClaimRegistry).Renew(ctx context.Context, ws pkg/workspace.ID, claimID string, principal *pkg/identity.Principal, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
 func (*pkg/workspace.ClaimRegistry).Workspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.ClaimTouch).AfterBase(base *pkg/workspace.StateVersion) bool
 func (*pkg/workspace.ClaimTouch).Touches(set []string) (string, bool)
