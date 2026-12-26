@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -82,6 +83,11 @@ func (s *service) creationID(ctx context.Context, a Actor, origin startOrigin) (
 // Defense in depth: the earlier checks protect reads. A grant can change while
 // the policy runs or the Git host answers, so the check covers each start.
 func (s *service) checkStartWrite(ctx context.Context, a Actor, req *StartRequest, j *Job, origin startOrigin) error {
+	// Defense in depth: the request can keep the roles and the groups that it read
+	// before the call to the Git host. The new cache makes this check read them
+	// again, one time for all its actions. It does not rely on a route or a trigger
+	// that clears the cache, so a new caller cannot skip it.
+	ctx = access.WithRequestCache(ctx)
 	needs, err := StartRequirements(j.Spec, req.BreakGlass)
 	if err != nil {
 		return err

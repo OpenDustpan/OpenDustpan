@@ -67,7 +67,7 @@ func TestStartChecksTheGrantAfterTheGitHost(t *testing.T) {
 // TestStartReadsTheRoleAgainAfterTheGitHost proves that the check after the Git host reads
 // the roles of the caller again, also when the request keeps the roles that it read.
 //
-// Guard under test: the uncached context of startRequest.
+// Guard under test: the new cache of checkStartWrite.
 func TestStartReadsTheRoleAgainAfterTheGitHost(t *testing.T) {
 	t.Parallel()
 
