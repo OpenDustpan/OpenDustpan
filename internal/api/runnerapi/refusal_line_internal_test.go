@@ -186,6 +186,9 @@ func TestEachCodeHasARefusal(t *testing.T) {
 		seen = append(seen, tc.code)
 	}
 
+	// The handler of the proxy records answers this code, and writeError does not.
+	seen = append(seen, recordsRefusalOf(job.ErrLateRequest, 1).code)
+
 	codes := errorCodes(t, filepath.Join("..", "..", "..", "pkg", "runner", "protocol", "protocol.go"))
 	if len(codes) == 0 {
 		t.Fatal("the protocol has no code: the search is broken")
