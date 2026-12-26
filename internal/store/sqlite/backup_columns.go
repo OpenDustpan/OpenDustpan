@@ -958,6 +958,7 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"auth_time_ms",
 				"ended_at_ms",
 				"end_reason",
+				"sign_in_reason",
 				"source_ip",
 				"user_agent",
 				"generation",

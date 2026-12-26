@@ -40,9 +40,10 @@ func (c *clock) Add(d time.Duration) {
 // sessionsFixture is a Sessions service over a SQLite store, with one
 // person principal.
 type sessionsFixture struct {
-	store *sqlite.Store
-	svc   *session.Sessions
-	clock *clock
+	store    *sqlite.Store
+	svc      *session.Sessions
+	clock    *clock
+	requests *requestLog
 }
 
 const personID = "prn-alice"
@@ -85,7 +86,12 @@ func newSessionsFixture(t *testing.T) sessionsFixture {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	return sessionsFixture{store: st, svc: svc, clock: c}
+	requests := &requestLog{mu: sync.Mutex{}, err: nil, recorded: nil, refused: nil, noName: 0}
+	if err := svc.SetRequestRecorder(requests.record, requests.refuse, requests.unnamed); err != nil {
+		t.Fatalf("set the recorder: %v", err)
+	}
+
+	return sessionsFixture{store: st, svc: svc, clock: c, requests: requests}
 }
 
 // signInEntry is the entry of the caller of a sign-in.
@@ -105,7 +111,7 @@ func signInEntry() audit.Entry {
 func startInput(authTime time.Time) session.Start {
 	return session.Start{
 		AuthTime: authTime, PrincipalID: personID, Provider: "corp", SourceIP: "192.0.2.1", UserAgent: "test",
-		Generation: 0, Stored: false, Alert: nil,
+		Generation: 0, Stored: false, Reason: "", Alert: nil,
 	}
 }
 
@@ -130,7 +136,7 @@ func TestSessionsStartAndAuthenticate(t *testing.T) {
 		t.Errorf("session = %+v", sess)
 	}
 
-	m, err := f.svc.Authenticate(t.Context(), secret)
+	m, err := f.svc.Authenticate(t.Context(), secret, requestEntry())
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
@@ -144,7 +150,7 @@ func TestSessionsStartAndAuthenticate(t *testing.T) {
 		t.Fatalf("secret: %v", err)
 	}
 
-	if _, err := f.svc.Authenticate(t.Context(), other); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := f.svc.Authenticate(t.Context(), other, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Errorf("authenticate an unknown secret = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -206,14 +212,14 @@ func TestSessionsIdle(t *testing.T) {
 	for range 3 {
 		f.clock.Add(10 * time.Minute)
 
-		if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+		if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 			t.Fatalf("authenticate after 10 minutes: %v", err)
 		}
 	}
 
 	f.clock.Add(session.DefaultIdle)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate after the idle limit = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -227,14 +233,14 @@ func TestSessionsMaxLength(t *testing.T) {
 	for elapsed := 10 * time.Minute; elapsed < session.DefaultMaxLength; elapsed += 10 * time.Minute {
 		f.clock.Add(10 * time.Minute)
 
-		if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+		if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 			t.Fatalf("authenticate after %s: %v", elapsed, err)
 		}
 	}
 
 	f.clock.Add(10 * time.Minute)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate after the maximum length = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -248,7 +254,7 @@ func TestSessionsPolicyApplies(t *testing.T) {
 	f.setLimits(t, session.Limits{Idle: session.MinIdle, MaxLength: time.Hour})
 	f.clock.Add(session.MinIdle)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate after the new idle limit = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -261,7 +267,7 @@ func TestSessionsTouchEvery(t *testing.T) {
 
 	f.clock.Add(30 * time.Second)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
 
@@ -272,7 +278,7 @@ func TestSessionsTouchEvery(t *testing.T) {
 
 	f.clock.Add(time.Minute)
 
-	if _, authErr := f.svc.Authenticate(t.Context(), secret); authErr != nil {
+	if _, authErr := f.svc.Authenticate(t.Context(), secret, requestEntry()); authErr != nil {
 		t.Fatalf("authenticate: %v", authErr)
 	}
 
@@ -298,7 +304,7 @@ func TestAuthenticateInMaintenanceSkipsTouch(t *testing.T) {
 
 	f.clock.Add(2 * time.Minute)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate in maintenance mode: %v", err)
 	}
 
@@ -311,7 +317,7 @@ func TestAuthenticateInMaintenanceSkipsTouch(t *testing.T) {
 		t.Fatalf("leave maintenance: %v", leaveErr)
 	}
 
-	if _, authErr := f.svc.Authenticate(t.Context(), secret); authErr != nil {
+	if _, authErr := f.svc.Authenticate(t.Context(), secret, requestEntry()); authErr != nil {
 		t.Fatalf("authenticate after leave: %v", authErr)
 	}
 
@@ -358,7 +364,7 @@ func TestSessionsSkipRecentTouch(t *testing.T) {
 
 	f.clock.Add(30 * time.Second)
 
-	if _, err := svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
 
@@ -368,7 +374,7 @@ func TestSessionsSkipRecentTouch(t *testing.T) {
 
 	f.clock.Add(time.Minute)
 
-	if _, err := svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
 
@@ -390,7 +396,7 @@ func TestSessionsSignOut(t *testing.T) {
 		t.Fatalf("sign out: %v", err)
 	}
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate after sign-out = %v, want ErrUnauthenticated", err)
 	}
 
@@ -426,7 +432,7 @@ func TestSessionsRefuseDisabledOwner(t *testing.T) {
 		t.Fatalf("sessions: %v", err)
 	}
 
-	if _, err := svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := svc.Authenticate(t.Context(), secret, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate with a disabled owner = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -491,7 +497,7 @@ func TestSessionsRefuseInactiveAccount(t *testing.T) {
 	rule := &fixedInactivity{inactive: true, mu: sync.Mutex{}, last: nobody, policy: noPolicy}
 	svc := f.withInactivity(t, rule)
 
-	if _, err := svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+	if _, err := svc.Authenticate(t.Context(), secret, requestEntry()); !errors.Is(err, session.ErrUnauthenticated) {
 		t.Fatalf("authenticate with an inactive account = %v, want ErrUnauthenticated", err)
 	}
 
@@ -516,7 +522,7 @@ func TestSessionsRefuseInactiveAccount(t *testing.T) {
 	rule.inactive = false
 	rule.mu.Unlock()
 
-	if _, err := svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate with an active account: %v", err)
 	}
 }
@@ -532,7 +538,7 @@ func TestSessionsUseNearTheIdleLimitMovesIt(t *testing.T) {
 
 	f.clock.Add(session.DefaultIdle - 30*time.Second)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate 30 seconds before the idle limit: %v", err)
 	}
 
@@ -542,7 +548,7 @@ func TestSessionsUseNearTheIdleLimitMovesIt(t *testing.T) {
 
 	f.clock.Add(time.Minute)
 
-	if _, err := f.svc.Authenticate(t.Context(), secret); err != nil {
+	if _, err := f.svc.Authenticate(t.Context(), secret, requestEntry()); err != nil {
 		t.Fatalf("authenticate 30 seconds after the first idle limit: %v", err)
 	}
 
@@ -589,7 +595,8 @@ func TestSessionsRefusedKeepsLastUse(t *testing.T) {
 
 			f.clock.Add(tc.advance)
 
-			if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
+			_, err := f.svc.Authenticate(t.Context(), secret, requestEntry())
+			if !errors.Is(err, session.ErrUnauthenticated) {
 				t.Fatalf("authenticate = %v, want ErrUnauthenticated", err)
 			}
 

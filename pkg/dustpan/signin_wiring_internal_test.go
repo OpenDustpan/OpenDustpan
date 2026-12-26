@@ -156,10 +156,21 @@ func (w wiredSignIn) session(t *testing.T, id string) session.Secret {
 		t.Fatalf("secret: %v", err)
 	}
 
+	owner, err := w.store.GetPrincipal(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get principal %s: %v", id, err)
+	}
+
+	// A break-glass session with no reason authenticates nothing.
+	reason := ""
+	if owner.BreakGlass {
+		reason = "the identity provider is down"
+	}
+
 	now := w.clock.Now()
 	ss := session.Session{
 		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: "ses-" + id, PrincipalID: id,
-		Provider: "corp", EndReason: "", SourceIP: "192.0.2.1", UserAgent: "test",
+		Provider: "corp", EndReason: "", SignInReason: reason, SourceIP: "192.0.2.1", UserAgent: "test",
 		Generation: 1,
 	}
 
