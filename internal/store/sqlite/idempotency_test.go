@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -74,6 +75,12 @@ func (d *sealedDB) OpenMany(t *testing.T, ws ...secret.Wrapper) []idempotency.St
 
 func (d *sealedDB) Wipe(t *testing.T) {
 	t.Helper()
+	d.ChangeRows(t, "DELETE FROM idempotency_records")
+	d.ChangeRows(t, "DELETE FROM idempotency_server_key")
+}
+
+func (d *sealedDB) ChangeRows(t *testing.T, query string) {
+	t.Helper()
 
 	conn, err := openRawDB(d.path)
 	if err != nil {
@@ -86,10 +93,8 @@ func (d *sealedDB) Wipe(t *testing.T) {
 		}
 	}()
 
-	for _, query := range []string{`DELETE FROM idempotency_records`, `DELETE FROM idempotency_server_key`} {
-		if _, err = conn.ExecContext(t.Context(), query); err != nil {
-			t.Fatalf("%s: %v", query, err)
-		}
+	if _, err = conn.ExecContext(t.Context(), query); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
 }
 
@@ -121,6 +126,12 @@ func (d *sealedDB) RecordCount(t *testing.T) int {
 	d.scan(t, `SELECT COUNT(*) FROM idempotency_records`, &n)
 
 	return n
+}
+
+func (d *sealedDB) FailAttach(t *testing.T) {
+	t.Helper()
+	d.ChangeRows(t, `CREATE TRIGGER fail_attach AFTER UPDATE OF fingerprint ON idempotency_records
+ BEGIN SELECT RAISE(ABORT, 'attachment failed'); END`)
 }
 
 // closeCurrent closes the open store, if any.
@@ -161,7 +172,7 @@ func (d *sealedDB) scan(t *testing.T, query string, dest any) {
 func TestIdempotencySealedKey(t *testing.T) {
 	t.Parallel()
 
-	idempotencytest.RunSealed(t, func(t *testing.T) idempotencytest.SealedDB {
+	factory := func(t *testing.T) idempotencytest.SealedDB {
 		t.Helper()
 
 		path := filepath.Join(t.TempDir(), "dustpan.db")
@@ -173,7 +184,9 @@ func TestIdempotencySealedKey(t *testing.T) {
 		t.Cleanup(func() { d.closeCurrent(t) })
 
 		return d
-	})
+	}
+	idempotencytest.RunSealed(t, factory)
+	storefixture.RunStream(t, factory)
 }
 
 // TestIdempotencyKeepsNoRequestBytes proves the database file holds the

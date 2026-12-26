@@ -89,11 +89,12 @@ type Store interface {
 	// nothing changes. It returns audit.ErrInvalidEntry if e fails validation or
 	// names another namespace.
 	ReleaseUnfenced(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
-	// SaveReleased saves a released unit like SaveWorkspace and appends the
-	// audit entry e in the same transaction; if the append fails, nothing
-	// changes. It returns audit.ErrInvalidEntry if e fails validation or names
+	// SaveWorkspaceRecording saves w like SaveWorkspace and appends the audit
+	// entry e in the same transaction; if the append fails, nothing changes. A
+	// release of a unit with no state and a change of the override switches use
+	// it. It returns audit.ErrInvalidEntry if e fails validation or names
 	// another namespace.
-	SaveReleased(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
+	SaveWorkspaceRecording(ctx context.Context, w Workspace, fence namespace.Fence, e audit.Entry) error
 	// DeleteWorkspace soft-deletes the workspace called ref at the time e.At,
 	// in one fenced transaction (ADR 47), and appends the audit entry e to the
 	// chain of the namespace in the same transaction. If the append fails,
@@ -1294,13 +1295,45 @@ func releasedLockChange(key, old string) audit.Change {
 	return audit.Change{Key: key, Old: &old, New: "", Layer: "", TakesEffect: ""}
 }
 
-// SetOverrides replaces the override switch of the unit.
-func (s *Service) SetOverrides(ctx context.Context, id ID, ov namespace.Overrides) (Workspace, error) {
-	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		w.Overrides = ov
+// SetOverrides replaces the override switches of the unit. The store appends
+// the audit entry e, with the time of the change and the old and the new
+// values of the switches, in the transaction of the change: both commit, or
+// neither does. A request that changes no switch saves nothing and appends no
+// entry.
+func (s *Service) SetOverrides(
+	ctx context.Context, id ID, ov namespace.Overrides, e audit.Entry,
+) (Workspace, error) {
+	w, err := s.GetByID(ctx, id)
+	if err != nil {
+		return Workspace{}, err
+	}
 
-		return w.bump(now), nil
-	})
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return Workspace{}, err
+	}
+
+	if w.Overrides == ov {
+		return w, nil
+	}
+
+	// The save compares the revision, so the old values of the entry are the
+	// values that the write replaces.
+	now := s.clock()
+	e.At = now
+	e.Namespace = w.Ref.Namespace
+	e.ObjectID = w.ID.String()
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(w.Overrides, ov)...)
+
+	w.Overrides = ov
+	w = w.bump(now)
+	w.Origin = originFrom(ctx)
+
+	if err := s.workspaces.SaveWorkspaceRecording(ctx, w, fence, e); err != nil {
+		return Workspace{}, fmt.Errorf("save workspace %s: %w", id, err)
+	}
+
+	return w, nil
 }
 
 // PendingState is a state version waiting for its content, and the
@@ -2079,7 +2112,7 @@ func (s *Service) releaseWithoutState(
 
 	released.Origin = originFrom(ctx)
 
-	err = s.workspaces.SaveReleased(ctx, released, fence, forceUnlockEntry(entry, current, by, now))
+	err = s.workspaces.SaveWorkspaceRecording(ctx, released, fence, forceUnlockEntry(entry, current, by, now))
 	if err != nil {
 		return Workspace{}, fmt.Errorf("save workspace %s: %w", w.ID, err)
 	}
