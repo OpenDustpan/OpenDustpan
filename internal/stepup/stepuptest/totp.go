@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/stepup"
@@ -279,7 +280,10 @@ func RunTOTP(t *testing.T, newStore TOTPFactory) {
 	}
 }
 
-// CheckTOTPCase runs the one TOTP case named name.
+// CheckTOTPCase runs the one TOTP case named name, for a store that keeps all
+// in memory. The case runs in a synctest bubble: a timer of the store ends only
+// when each other call waits too. So a store that waits between a check and its
+// write always meets the other calls of a race, also on a busy computer.
 func CheckTOTPCase(t *testing.T, name string, newStore TOTPFactory) {
 	t.Helper()
 	if newStore == nil {
@@ -291,7 +295,9 @@ func CheckTOTPCase(t *testing.T, name string, newStore TOTPFactory) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			c.test(t, newStore(t))
+			synctest.Test(t, func(t *testing.T) {
+				c.test(t, newStore(t))
+			})
 		})
 		return
 	}

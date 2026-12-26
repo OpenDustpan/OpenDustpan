@@ -65,8 +65,8 @@ type noRules struct {
 	outputshare.Store
 }
 
-func (noRules) Find(_ context.Context, _, _ outputshare.Placement) (outputshare.Rule, error) {
-	return outputshare.Rule{}, outputshare.ErrNotFound
+func (noRules) Find(_ context.Context, _, _ outputshare.Placement) ([]outputshare.Rule, error) {
+	return nil, outputshare.ErrNotFound
 }
 
 // newJobOutputsFixture returns the outputs fixture for a job of the unit
