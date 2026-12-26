@@ -812,6 +812,14 @@ func TestApproveAuditsTheCancelDenialOfTheService(t *testing.T) {
 			},
 			refusal.ReasonFailed,
 		},
+		{
+			"an authorizer with a lost store",
+			&job.DeniedError{
+				Action: identity.ActionJobCancel, Object: unit,
+				Err: fmt.Errorf("%w: %w: %w", identity.ErrDenied, job.ErrAuthorizerFailed, namespace.ErrUnavailable),
+			},
+			refusal.ReasonStoreLost,
+		},
 	}
 
 	for _, tc := range tests {

@@ -74,7 +74,14 @@ const (
 	// ReasonFailed is the reason when the Authorizer returned an error that is
 	// not a refusal. The entry never holds the text of that error.
 	ReasonFailed = "authorization failed"
+	// ReasonStoreLost is the reason when the server could not decide because
+	// the store did not answer. No rule refused the principal.
+	ReasonStoreLost = "the store did not answer"
 )
+
+// storeLostCode is the code of an outage in the key of the limiter. A refusal
+// and an outage in the same window then each write an entry.
+const storeLostCode = "store-lost"
 
 // MaxCodeBytes bounds the code of a KeyHint in the key of the limiter. Record cuts
 // a longer code to this length, so two codes that share their first MaxCodeBytes
@@ -246,13 +253,13 @@ func New(
 // Authorize returns, unless the limiter holds it back. The entry records the
 // principal, the action, the object, the route and the reason, never the
 // request body or a header value. An error of the Authorizer that is not a
-// refusal gets an entry too, with the reason "authorization failed". A failed
+// refusal gets an entry too, with the reason of FailureReason. A failed
 // append logs and counts the failure. It does not change the answer: the
 // error is still returned, and a refusal never turns into a success.
 func (r *Recorder) Authorize(
 	ctx context.Context, req *http.Request, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
-	err := r.authz.Authorize(ctx, p, action, obj)
+	err := r.Decide(ctx, p, action, obj)
 	if err == nil {
 		return nil
 	}
@@ -271,6 +278,13 @@ func (r *Recorder) Authorize(
 func (r *Recorder) Decide(
 	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
 ) error {
+	// Defense in depth: the rule of job tokens in the Authorizer refuses an
+	// access change of a job too, and so do the services of these changes. This
+	// check stays so that each route of each adapter refuses it alone.
+	if err := identity.RefuseJobAction(&p, action, obj); err != nil {
+		return fmt.Errorf("refuse the job token: %w", err)
+	}
+
 	return r.authz.Authorize(ctx, p, action, obj)
 }
 
@@ -282,6 +296,17 @@ func ReasonFor(err error) string {
 		return ReasonPolicy
 	}
 
+	return FailureReason(err)
+}
+
+// FailureReason returns the reason of the entry for a request that the
+// Authorizer could not decide: ReasonStoreLost for a store that did not
+// answer, and ReasonFailed for any other error.
+func FailureReason(err error) string {
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return ReasonStoreLost
+	}
+
 	return ReasonFailed
 }
 
@@ -290,8 +315,15 @@ func ReasonFor(err error) string {
 // holder. Reason says why, in a short sentence. The limiter, the cleaning of
 // the text and the handling of a failed append are the same as for Authorize.
 // Record never returns an error: the caller returns its own refusal.
+// A denial with the reason ReasonStoreLost has its own key in the limiter, so
+// an outage never hides a refusal, and a refusal never hides an outage.
 func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Principal, d Denial) {
-	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: "", ByClient: false})
+	code := ""
+	if d.Reason == ReasonStoreLost {
+		code = storeLostCode
+	}
+
+	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: code, ByClient: false})
 }
 
 // RecordKeyed is Record with a hint for the key of the limiter. The limit is
@@ -461,6 +493,9 @@ func (r *Recorder) holdsGrant(
 	return held
 }
 
+// jobOf returns the job of a job token as an audit entry names it.
+func jobOf(p identity.Principal) string { return Clean(p.JobID, audit.MaxJobIDLen) }
+
 // limiterKey returns the key of the limiter for one refusal.
 func (r *Recorder) limiterKey(
 	req *http.Request, p identity.Principal, d Denial, hint KeyHint, t target,
@@ -482,7 +517,14 @@ func (r *Recorder) limiterKey(
 		kind += " in " + t.about.String()
 	}
 
-	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+	key := denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
+
+	// A key by client has no verified principal, so it names no job either.
+	if hint.ByClient {
+		return key
+	}
+
+	return key.ForJob(jobOf(p))
 }
 
 // flushAfter writes the entries that carry the counts of pending, with a
@@ -782,6 +824,7 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
+	e.JobID = pending.Key.Job()
 	pending.Network = Clean(pending.Network, maxSubjectBytes)
 	pending.First = Clean(pending.First, maxSubjectBytes)
 	e.Reason = pending.Reason()
@@ -874,7 +917,7 @@ func deniedEntry(
 		FenceVersion:  0,
 		Reason:        "",
 		PrincipalKind: principalKind(p.Kind),
-		JobID:         Clean(p.JobID, audit.MaxJobIDLen),
+		JobID:         jobOf(p),
 		Origin:        nil,
 	}
 }

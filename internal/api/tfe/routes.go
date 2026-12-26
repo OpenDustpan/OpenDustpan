@@ -802,8 +802,8 @@ func (h *Handler) writeDenied(ctx context.Context, w http.ResponseWriter, req re
 	}
 
 	detail := "forbidden: the action " + string(req.action) + " on " + req.object.String() + " was refused"
-	if errors.Is(err, identity.ErrJobTokenPhase) {
-		detail += ": " + identity.JobTokenPhaseText
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		detail += ": " + text
 	}
 
 	h.writeClassError(ctx, w, errorClass{

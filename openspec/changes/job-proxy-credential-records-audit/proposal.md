@@ -74,8 +74,8 @@ none
 
 Questions considered and answered:
 
-- What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The launcher ends the phase over a new connection, and that connection starts a send of the waiting records, so the case is small. It is not zero: the connection does not wait for the send. ADR 330 gives one stop only, the full buffer.
-- Can the launcher end the phase over a connection that was open before? Yes, so the launcher closes its idle connections first. The next request then opens a new one and starts the send.
+- What happens to a record that the job proxy makes after the phase ended? The session is no longer valid, so the server refuses it. The launcher ends the phase over a new connection, and that connection starts a send of the waiting records, so the case is small for a step that does not aim at it. A step can cause it on purpose with a request just before its end, because the connection does not wait for the send. The coordinator logs the number of lost records. ADR 330 gives one stop only, the full buffer.
+- Can the launcher end the phase over a connection that was open before? No, the launcher sends the end of a phase on a new connection, and that connection starts the send.
 - Who counts the requests for the audit entry? The server, from the records that it stored. A count that the job proxy sends could differ from the records.
-- Can a step fill the log with records? The proxy log has the limits of one step log (`protocol.MaxLogChunksPerStep`, `protocol.MaxLogBytesPerStep`). At the limit the server refuses the next batch, the buffer of the job proxy fills, and the job proxy refuses new requests. ADR 330 asks for this.
+- Can a step fill the log with records? The proxy log has its own limits (`protocol.MaxProxyRecordBatches`, `protocol.MaxProxyRecordBytes`). At the limit the server refuses the next batch for good, and the job proxy refuses each new request at once. ADR 330 asks for this.
 - Which action reads the records? `job:read-logs`, because the ADR calls the records a kind of job log.
