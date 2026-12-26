@@ -7406,6 +7406,9 @@
           "sink": {
             "type": "string"
           },
+          "sinkHost": {
+            "type": "string"
+          },
           "state": {
             "type": "string"
           },
@@ -20226,7 +20229,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDelivery"
+                }
+              }
+            },
             "description": "The request succeeded."
           },
           "default": {

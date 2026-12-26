@@ -715,10 +715,17 @@ func (m *memStore) CountBefore(
 	return min(count, maxCount), nil
 }
 
-func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry) error {
+func (m *memStore) Redeliver(
+	_ context.Context, id string, now time.Time, fence namespace.Fence, e audit.Entry,
+) (notify.Delivery, notify.Sink, error) {
+	var (
+		stored notify.Delivery
+		sink   notify.Sink
+	)
+
 	for i := range e.Changes {
 		if e.Changes[i].Key == "sink" {
-			return fmt.Errorf("redeliver %s: %w: the entry names a sink", id, notify.ErrInvalid)
+			return stored, sink, fmt.Errorf("redeliver %s: %w: the entry names a sink", id, notify.ErrInvalid)
 		}
 	}
 
@@ -728,7 +735,7 @@ func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence 
 		})
 	})
 
-	return scopedID(m.writeEntry(fence, m.deliveryScope(id), e, func() error {
+	err := scopedID(m.writeEntry(fence, m.deliveryScope(id), e, func() error {
 		d := m.deliveries[id]
 		if d.State == notify.DeliveryPending {
 			return fmt.Errorf("redeliver %s: %w: the delivery is pending", id, notify.ErrConflict)
@@ -756,9 +763,12 @@ func (m *memStore) Redeliver(_ context.Context, id string, now time.Time, fence 
 		d.Owner, d.LeaseUntil = "", time.Time{}
 		d.Version++
 		m.deliveries[id] = d
+		stored, sink = d, m.sinks[d.Sink]
 
 		return nil
 	}), "delivery "+id)
+
+	return stored, sink, err
 }
 
 // appendKeyNotice appends the notice of a write of s that changes the signing

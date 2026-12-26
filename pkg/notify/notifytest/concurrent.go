@@ -183,7 +183,7 @@ func testConcurrentRedeliver(t *testing.T, h Harness) {
 	stopDelivery(t, h, fence, at)
 
 	later := at.Add(notify.RetryWait(notify.MaxAttempts + 1))
-	if err := h.Deliveries.Redeliver(t.Context(), "dlv-1", later, fence, manage()); !errors.Is(
+	if err := redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", later, fence, manage())); !errors.Is(
 		err,
 		notify.ErrRedeliverLimit,
 	) {
@@ -216,7 +216,7 @@ func redeliverTogether(t *testing.T, h Harness, fence namespace.Fence, at time.T
 			ready.Done()
 
 			<-start
-			errs[i] = h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, manage())
+			errs[i] = redeliverErr(h.Deliveries.Redeliver(t.Context(), "dlv-1", at, fence, manage()))
 		})
 	}
 

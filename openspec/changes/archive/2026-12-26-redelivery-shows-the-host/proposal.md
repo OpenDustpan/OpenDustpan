@@ -26,7 +26,7 @@ Evidence:
 
 - A delivery document gets the optional field `sinkHost`.
 - `POST /deliveries/{delivery_id}/redeliver` answers 200 with the delivery, and no longer 204 with no body.
-- `notify.Deliveries.Redeliver` returns the delivery that it stored.
+- `notify.Deliveries.Redeliver` returns the delivery that it stored and its destination.
 
 Out of scope: the console, a preview route, and the host of a delivery that cannot be sent again. The server does not store the host that an old message went to, so the current host next to an old delivery would be wrong.
 

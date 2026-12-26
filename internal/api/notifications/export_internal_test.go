@@ -75,3 +75,12 @@ func WriteDeliveryError(ctx context.Context, w http.ResponseWriter, err error) {
 func RedeliverableAtOf(d *notify.Delivery) bool {
 	return toDeliveryDocument(d).RedeliverableAt != nil
 }
+
+// SinkHostOf returns the sinkHost that the API answers for a delivery to s.
+func SinkHostOf(s *notify.Sink) string {
+	var h Handler
+
+	h.logger = slog.New(slog.DiscardHandler)
+
+	return h.sinkHost(s)
+}
