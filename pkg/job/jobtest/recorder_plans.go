@@ -361,11 +361,8 @@ func testPlanFinishCancel(t *testing.T, h RecorderHarness) {
 	cancelJob(t, h.Harness, f, j.ID)
 	putPlan(t, h, a)
 
-	if err := h.Claimer.Finish(
-		t.Context(),
-		a.Claim,
-		job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil},
-	); err != nil {
+	err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: "", ResourcesLeft: nil})
+	if err != nil {
 		t.Fatalf("Finish during a cancel = %v", err)
 	}
 
