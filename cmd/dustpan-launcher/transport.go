@@ -62,6 +62,27 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 		return nil, fmt.Errorf("%w: the server URL %q is not an https URL", errTransport, base)
 	}
 
+	tr, err := newTLSTransport(u, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	once, err := newTLSTransport(u, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	once.DisableKeepAlives = true
+
+	return &httpTransport{
+		base: u, client: newClient(tr, callTimeout), once: newClient(once, callTimeout),
+		stream: newClient(tr, streamTimeout),
+	}, nil
+}
+
+// newTLSTransport returns an HTTP transport to the server u with the minimum TLS versions
+// of policy.
+func newTLSTransport(u *url.URL, policy tlspolicy.Policy) (*http.Transport, error) {
 	tr, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, fmt.Errorf("%w: the default HTTP transport has an unknown type", errTransport)
@@ -84,14 +105,7 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	http2.SendPingTimeout, http2.PingTimeout = pingAfter, pingTimeout
 	tr.HTTP2 = &http2
 
-	once := tr.Clone()
-	once.DisableKeepAlives = true
-	once.DialTLSContext = policyDialTLS(once, policy)
-
-	return &httpTransport{
-		base: u, client: newClient(tr, callTimeout), once: newClient(once, callTimeout),
-		stream: newClient(tr, streamTimeout),
-	}, nil
+	return tr, nil
 }
 
 // newClient returns a client with the transport tr and the limit timeout for each call.
