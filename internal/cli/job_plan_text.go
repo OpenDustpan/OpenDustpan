@@ -186,7 +186,14 @@ func (s *jobPlanSide) text() string {
 	case "masked":
 		return "(masked: " + nameText(s.Reason) + ")"
 	case "unknown":
-		return "(unknown until the apply)"
+		switch {
+		case s.HiddenPart:
+			return "(masked: " + nameText(s.Reason) + ", and a part is unknown until the apply)"
+		case s.Reason != "":
+			return "(unknown until the apply, and masked: " + nameText(s.Reason) + ")"
+		default:
+			return "(unknown until the apply)"
+		}
 	case "absent":
 		return "(no value)"
 	case stateOmitted:

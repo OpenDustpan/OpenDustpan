@@ -20,7 +20,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `dustpan-launcher proxy --listen <address>` or `dustpan-launcher proxy --listen-socket <path>` | Runs the job proxy of one claim outside the sandbox. It takes exactly one of the two flags. It refuses to run as root. Put the socket in a directory that only the user of the job proxy can enter. If the mode stops without a cleanup, delete the socket file before the next start on that path. |
-| `dustpan-launcher forward --listen <address> --socket <path>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the Unix socket of the job proxy. |
+| `dustpan-launcher forward --listen <address> --socket <path>` or `dustpan-launcher forward --listen <address> --vsock-port <port>` | Runs the forwarder of a sandbox that has no network. It carries each connection from a loopback address to the job proxy, over a Unix socket or over a vsock port of the host. It takes exactly one of the two targets. The port is a number from 1024 to 4294967294. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 | `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
@@ -97,7 +97,17 @@ once, closes the pipe, and never writes the token to its output or to a log.
    memory, and signs each later call with it. The launcher sends its release
    in the header `Dustpan-Release`. When the server answers
    `version-ahead`, the launcher tries again every 10 seconds for at most
-   15 minutes.
+   15 minutes. For each call that the server refuses, the launcher logs the
+   status and the code of the answer. It does not log the message of the
+   answer, because a message can quote the token.
+   The log can hold the line `a library wrote a line to the default log, and
+   this record leaves out its text`. Its `library_line` is a line of Go source, for
+   example `transport.go:2668` when the server sends more bytes than its
+   answer names. The launcher does not log these bytes, because they can hold
+   a token.
+   For a call that gets no valid answer, the log holds the call and the class of
+   the failure, for example `the answer is cut off`. When the class is
+   not known, the log says that the text of the error is left out.
 4. It renews the claim before the first step, and then at each third of the lease,
    at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
@@ -171,8 +181,9 @@ The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
 does not find a copy of the token that a step writes to another place, for
-example `HOME`, `TMPDIR` or the checkout, and a later step can read that copy.
-The plugins stay for the next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+example `HOME`, `TMPDIR`, the checkout or the top of the secrets directory. A
+later step can read that copy. The plugins stay for the next step:
+`pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
 
@@ -210,6 +221,12 @@ log of each step, also when the value arrives in two reads or two chunks. A
 value shorter than 4 bytes is not masked. In this release, the launcher masks
 the handoff token, the job token of a tool step, the git token and the content
 of each credential file.
+
+The launcher also replaces each token that it holds in its own log: the handoff
+token, and the job token and the Git token of each step. It refuses a token of
+fewer than 16 characters, because it cannot mask it. For a short handoff token
+the exit code is 65. For a short job token or Git token the step fails before it
+starts. The tokens of the server and of GitHub are longer.
 
 ### Timeouts, cancels and signals
 
@@ -264,16 +281,25 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 ## The plan of a job
 
 A step of a plan phase can declare outputs: `plan-apply`, the plan file that
-the apply phase applies, and `plan-display`, the readable plan. Each output has
-a path in the checkout. For OpenTofu, the server declares the file `tfplan` as
-`plan-apply`.
+the apply phase applies, and `plan-display`, the readable plan. An output has a
+path in the checkout. In place of a path, `plan-display` can have a program with
+its arguments. For OpenTofu, the server declares the file `tfplan` as
+`plan-apply`, and the program `tofu show -json tfplan` for `plan-display`.
 
 **In a plan phase**, the launcher uploads each declared output after the last
-step that declares one. Then the server stores them as one plan. The log of
-that step names each part:
+step that declares one. It first runs the program of `plan-display`, and the
+standard output of the program is the content of the part. The readable plan can
+hold secret values in plain text. So the launcher writes neither the output nor
+the error text of the program to a log. The program runs as the user of the steps
+and gets no credentials.
+
+Then the server stores the outputs as one plan. The log of that step names the
+program and each part:
 
 ```text
+dustpan-launcher: runs ["tofu" "show" "-json" "tfplan"] for output plan-display, and does not show its output
 dustpan-launcher: uploaded plan-apply: 1519 bytes, sha256 e32dbeb4...
+dustpan-launcher: uploaded plan-display: 2306 bytes, sha256 7c1f0a92...
 dustpan-launcher: the server stored the plan of the phase
 ```
 
@@ -298,6 +324,16 @@ reason too. In an apply phase, the launcher also records a refusal.
 | --- | --- | --- |
 | `the phase left no output "<kind>" at "<path>"` | The step ended with success and wrote no file. | Read the log of the step. |
 | `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
+| `the program of output "<kind>" ended with exit code <number>` | The program failed. | Run the program of the log on a plan in a local checkout. |
+| `the program of output "<kind>" did not start: <cause>` | The image has no such program. | Add the program to the image. |
+| `the program of output "<kind>" failed: <cause>` | The step and the program together took more time than the timeout of the step, or the launcher could not end the program. | Read the cause. For a timeout, increase the timeout of the step. |
+| `the step has no time left for the program of output "<kind>"` | The step used all the time of its timeout. | Increase the timeout of the step. |
+| `the program of output "<kind>" is not valid` | The output has a program that the launcher does not run, or the phase declares the output two times. | Update the server and the launcher to the same release. |
+| `the launcher could not write output "<kind>" to its work directory` | The disk of the launcher is full. | Increase the storage of the launcher. |
+| `the directory of the step could not be removed` | The step or its program moved or replaced its directory, or left an entry beside it. | Correct the step. It must not change the directory that holds its credential files. |
+| `the program of output "<kind>" wrote nothing` | The program ended with success and no output. | Run the program of the log on a plan in a local checkout. |
+| `output "<kind>" has more than 268435456 bytes` | The readable plan is too large. | Divide the workspace. |
+| `the launcher did not read the complete output "<kind>"` | The output did not end in time after the program. | Start the job again. |
 | `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
 | `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. | Delete it from the source, or correct the step that made it. |
 | `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |

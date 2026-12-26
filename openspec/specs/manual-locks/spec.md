@@ -78,11 +78,15 @@ The store SHALL refuse a write that takes a new tool lock on a workspace while a
 
 ### Requirement: An unlocked OpenTofu state write meets a manual lock in the transaction of the write
 
-The store SHALL refuse the declare and the finalize of a state write that holds no tool lock while a manual lock covers the workspace, on the workspace, on its collection or on its namespace, each in its own transaction. The refusal SHALL match `workspace.ErrLocked` and `manuallock.ErrLocked`. No job phase SHALL pass it, because the write holds no tool lock. The store SHALL also refuse the write when it cannot read the locks and when the inventory does not hold the workspace. The API SHALL write a denied audit entry with the action `unit:write-unlocked` for the refusal, and the entry SHALL NOT hold the reason text of the lock.
+The store SHALL refuse the declare and the finalize of a state write that holds no tool lock while a manual lock covers the workspace, on the workspace, on its collection or on its namespace, each in its own transaction. The refusal SHALL match `workspace.ErrLocked` and `manuallock.ErrLocked`. No job phase SHALL pass it, because the write holds no tool lock. The store SHALL also refuse the write when it cannot read the locks and when the inventory does not hold the workspace. The API SHALL write a denied audit entry with the action `unit:write-unlocked` for the refusal, and the entry SHALL NOT hold the reason text of the lock. The answer to a refused upload SHALL have the code `state-version.upload-locked` and a fixed text, without the holder, the object and the reason of the lock, because the upload URL gives no permission to read the lock. The answer to a refused declare SHALL name them, because the caller signed in and may write the workspace.
 
 #### Scenario: a manual lock between the declare and the finalize
 - **WHEN** a manual lock covers the workspace after the declare of an unlocked write
 - **THEN** the store refuses the finalize and the current state of the workspace does not change
+
+#### Scenario: the answer to an upload under a manual lock
+- **WHEN** a manual lock of alice with the reason "release freeze" stops an upload
+- **THEN** the server answers 409 with `state-version.upload-locked`, and the answer holds neither "alice" nor "release freeze"
 
 #### Scenario: a declare under a manual lock
 - **WHEN** a manual lock covers the workspace and a request declares an unlocked write

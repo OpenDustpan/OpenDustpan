@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -13,7 +14,8 @@ import (
 
 // Rollback saves the document of the revision to as a new revision on top of
 // the revision base that the caller read. It is a save: it needs
-// profile:write, the reads of the document must still resolve, and a routing
+// profile:write, the document must pass the checks of a new text, its reads must
+// still resolve, and a routing
 // change against the newest revision also needs profile:open. A refusal of
 // profile:open writes an audit entry with the outcome denied. The revision to
 // must not be retracted and must not be the newest revision. The reason of the
@@ -31,29 +33,59 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		)
 	}
 
-	doc, err := s.openableDocument(ctx, p, to)
+	old, err := s.openable(ctx, p, to)
 	if err != nil {
 		return Profile{}, Revision{}, err
+	}
+
+	// The stored text can be older than a rule for new texts. The caller may not have
+	// profile:read, so the answer names no part of the document.
+	if old.doc.checkNewText(p.Namespace) != nil {
+		return Profile{}, Revision{}, fmt.Errorf(
+			"%w: the document of revision %d breaks a rule for new documents: save a corrected document",
+			ErrInvalid,
+			to,
+		)
 	}
 
 	reads, err := s.resolveReads(
 		ctx,
 		a,
-		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: doc, before: prev.reads},
+		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads},
 	)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.hideReads(ctx, a, p, to, err)
 	}
 
-	updated, r, err := s.commit(ctx, a, p, pending{
-		prev: prev.doc, doc: doc, reason: a.By.Reason, reads: reads,
-		changes: []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
+	return s.commit(ctx, a, p, pending{
+		prev: prev.doc, doc: old.doc, reason: a.By.Reason, reads: reads,
+		// The stored IDs, and not the names in the text: a new stack or workspace
+		// with an old name is not the source that this revision had.
+		units:    old.units,
+		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
+		rollback: true,
 	})
-	if routing, ok := errors.AsType[*RoutingError](err); ok {
-		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
+}
+
+// hideReads returns the error for a rollback to revision number of p that the
+// checks of its reads refused with err. A caller with profile:read gets err. Any
+// other caller gets one error for each refusal: it names no part of the document,
+// and it does not tell a profile that is gone from one that the caller cannot
+// open. The audit entry keeps the outcome of err. A fault, which is no refusal,
+// stays as it is, because the API answers it with no text.
+func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int, err error) error {
+	refusals := []error{ErrInvalid, ErrImportCycle, ErrLimit, identity.ErrDenied}
+	if !slices.ContainsFunc(refusals, func(refusal error) bool { return errors.Is(err, refusal) }) {
+		return err
 	}
 
-	return updated, r, err
+	readErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileRead)
+	if readErr == nil {
+		return err
+	}
+
+	// A denial and a check that cannot answer both hide err.
+	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,
@@ -100,20 +132,22 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	// Each tag of the revision moves to the replacement: a tag move that is
 	// a routing change needs profile:open. The replacement must not be
 	// retracted, also when no tag moves.
+	var flags []flagChange
+
 	if len(moving) > 0 {
-		err = s.checkMoveRouting(ctx, a, p, number, replacement)
+		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
-		_, err = s.openableDocument(ctx, p, replacement)
+		_, err = s.openable(ctx, p, replacement)
 	}
 
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
 
-	return s.writeRetract(ctx, a, p, r, Retract{
+	return s.writeRetract(ctx, a, p, flaggedRetract{r: r, flags: flags, rt: Retract{
 		Namespace: p.Namespace, Profile: p.ID, Number: number, Latest: p.Latest, Tags: moving,
 		Record: Retraction{Replacement: replacement, Reason: reason, By: a.Principal.Subject, At: s.now().UTC()},
-	})
+	}})
 }
 
 // retractable reads revision number of p and refuses the newest revision with
@@ -155,15 +189,24 @@ func (s *Service) earlierReplacement(ctx context.Context, p Profile, number int)
 		ErrInvalid, number, p.Name)
 }
 
-// writeRetract stores the retract rt of revision r of p with its audit entry,
+// flaggedRetract is a retract rt of the revision r, with the flags that the move of
+// its tags sets or clears.
+type flaggedRetract struct {
+	r     Revision
+	flags []flagChange
+	rt    Retract
+}
+
+// writeRetract stores the retract in.rt of revision in.r of p with its audit entry,
 // and sends the notification.
 func (s *Service) writeRetract(
 	ctx context.Context,
 	a *Actor,
 	p Profile,
-	r Revision,
-	rt Retract,
+	in flaggedRetract,
 ) (Profile, Revision, error) {
+	r, rt := in.r, in.rt
+
 	fence, err := s.fence(ctx, p.Namespace)
 	if err != nil {
 		return Profile{}, Revision{}, err
@@ -181,7 +224,7 @@ func (s *Service) writeRetract(
 		e.Changes = append(e.Changes, tagAuditChange(name, rt.Number, rt.Record.Replacement))
 	}
 
-	if err = s.store.Retract(ctx, rt, fence, []audit.Entry{e}); err != nil {
+	if err = s.store.Retract(ctx, rt, fence, append([]audit.Entry{e}, flagEntries(&e, in.flags)...)); err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("retract revision %d of %s: %w", rt.Number, p.Name, err)
 	}
 

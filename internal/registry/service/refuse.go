@@ -49,6 +49,10 @@ func refusalReason(err error) (string, bool) {
 		return "integrity", true
 	case errors.Is(err, ErrNoKeys):
 		return "no-signing-key", true
+	case errors.Is(err, registry.ErrBlobDeleting):
+		return "blob-deleting", true
+	case errors.Is(err, registry.ErrHoldEnded):
+		return "hold-ended", true
 	}
 
 	return "", false
@@ -340,7 +344,7 @@ func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, w
 		Action:    e.Action,
 		Kind:      limiterKind + kind,
 		Scope:     e.Namespace,
-	}
+	}.ForJob(e.JobID)
 
 	decision := s.limiter.Allow(key)
 
@@ -372,7 +376,8 @@ func (s *Service) denyLimited(ctx context.Context, kind string, e audit.Entry, w
 // the namespace of the key when that namespace exists, and in the installation
 // scope otherwise.
 func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending) {
-	for _, p := range pending {
+	for i := range pending {
+		p := &pending[i]
 		if p.Overflow {
 			s.appendServer(ctx, s.overflowEntry(p.Suppressed))
 
@@ -382,11 +387,12 @@ func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending)
 		e := s.serverEntry(nil, serverDenial{
 			action:  identity.Action(p.Key.Action),
 			outcome: audit.OutcomeDenied,
-			reason:  fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed),
+			reason:  p.Reason(),
 			changes: nil,
 		})
 		e.Subject = p.Key.Principal
 		e.Object = p.Key.Kind
+		e.JobID = p.Key.Job()
 
 		s.appendFlush(ctx, p.Key.Scope, e)
 	}
@@ -424,7 +430,7 @@ func (s *Service) overflowEntry(suppressed int) audit.Entry {
 	e := s.serverEntry(nil, serverDenial{
 		action:  identity.Action("denials:suppressed"),
 		outcome: audit.OutcomeDenied,
-		reason:  fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed),
+		reason:  denylimit.OverflowReason(suppressed),
 		changes: nil,
 	})
 	e.Subject = limiterSubject
