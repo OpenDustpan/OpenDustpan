@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -53,21 +52,7 @@ func lockedWrites() []lockedWrite {
 func (e gateEnv) deniedStateWrites(t *testing.T) int {
 	t.Helper()
 
-	list, err := e.f.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
-	if err != nil {
-		t.Fatalf("list audit: %v", err)
-	}
-
-	denied := 0
-
-	for i := range list.Entries {
-		if list.Entries[i].Action == string(identity.ActionUnitWrite) &&
-			list.Entries[i].Outcome == audit.OutcomeDenied {
-			denied++
-		}
-	}
-
-	return denied
+	return e.deniedEntries(t, identity.ActionUnitWrite)
 }
 
 // currentVersion reads the ID of the current state version of acme/web.
