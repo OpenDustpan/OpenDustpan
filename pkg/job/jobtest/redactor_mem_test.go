@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/historyshred"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -470,15 +471,15 @@ func afterCursor(r history.Redaction, c history.RedactionCursor) bool {
 	return c.ID > r.ID
 }
 
-// DueShreds implements history.ShredLog.
+// DueShreds implements historyshred.Log.
 func (m *memArtifacts) DueShreds(
 	_ context.Context, target string, now time.Time, limit int,
-) ([]history.DueShred, error) {
+) ([]historyshred.Due, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	type due struct {
-		history.DueShred
+		historyshred.Due
 
 		next time.Time
 	}
@@ -499,63 +500,65 @@ func (m *memArtifacts) DueShreds(
 
 	slices.SortFunc(found, func(a, b due) int { return cmp.Or(a.next.Compare(b.next), cmp.Compare(a.ID, b.ID)) })
 
-	out := make([]history.DueShred, 0, len(found))
+	out := make([]historyshred.Due, 0, len(found))
 	for i := range found {
-		out = append(out, found[i].DueShred)
+		out = append(out, found[i].Due)
 	}
 
 	return out[:min(limit, len(out))], nil
 }
 
-// StartShred implements history.ShredLog.
+// StartShred implements historyshred.Log.
 func (m *memArtifacts) StartShred(
-	_ context.Context, s history.ShredStart, e audit.Entry, f namespace.Fence,
-) (history.ShredTry, error) {
+	_ context.Context, s historyshred.Start, e audit.Entry, f namespace.Fence,
+) (historyshred.Try, error) {
 	if err := s.Validate(); err != nil {
-		return history.ShredTry{}, err
+		return historyshred.Try{}, err
 	}
 
-	var try history.ShredTry
+	var try historyshred.Try
 
 	err := m.changeShred(shredWrite{at: s.At, id: s.ID, target: s.Target, keys: s.KeyBlobs}, e, f,
 		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
-			next, started, err := t.Start(s.At, s.TryID)
+			next, started, err := historyshred.StartTry(t, s.At, s.TryID)
 			try = started
 
 			return next, true, err
 		})
 	if err != nil {
-		return history.ShredTry{}, err
+		return historyshred.Try{}, err
 	}
 
 	return try, nil
 }
 
-// FinishShred implements history.ShredLog.
+// FinishShred implements historyshred.Log.
 func (m *memArtifacts) FinishShred(
-	_ context.Context, sf history.ShredFinish, e audit.Entry, f namespace.Fence,
+	_ context.Context, sf historyshred.Finish, e audit.Entry, f namespace.Fence,
 ) error {
 	if err := sf.Validate(); err != nil {
 		return err
 	}
 
 	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target, keys: nil}, e, f,
-		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Finish(sf.TryID, sf.At) })
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) {
+			return historyshred.FinishTry(t, sf.TryID, sf.At)
+		})
 }
 
-// NoteShredFailure implements history.ShredLog.
+// NoteShredFailure implements historyshred.Log.
 func (m *memArtifacts) NoteShredFailure(
-	_ context.Context, sf history.ShredFailure, e audit.Entry, f namespace.Fence,
+	_ context.Context, sf historyshred.Failure, e audit.Entry, f namespace.Fence,
 ) error {
 	if err := sf.Validate(); err != nil {
 		return err
 	}
 
 	return m.changeShred(shredWrite{at: sf.At, id: sf.ID, target: sf.Target, keys: nil}, e, f,
-		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return t.Fail(sf) })
+		func(t history.ShredTarget) (history.ShredTarget, bool, error) { return historyshred.FailTry(t, sf) })
 }
 
-// RequeueShreds implements history.ShredLog.
+// RequeueShreds implements historyshred.Log.
 func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namespace.Fence) error {
 	if slices.Contains(names, "") {
 		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
@@ -578,7 +581,7 @@ func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namesp
 
 		for i := range r.Targets {
 			if slices.Contains(names, r.Targets[i].Target) {
-				r.Targets[i] = r.Targets[i].Requeue()
+				r.Targets[i] = historyshred.Requeue(r.Targets[i])
 			}
 		}
 
@@ -716,7 +719,7 @@ func newShredTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
 
 	for _, name := range slices.Concat([]string{history.LiveTarget}, targets) {
-		out = append(out, history.PendingShredTarget(name, at))
+		out = append(out, historyshred.PendingTarget(name, at))
 	}
 
 	return out

@@ -44,9 +44,9 @@ A try that ends in step 2 or 4 has one entry with its result and no `started`. I
 
 A stop between any two steps leaves the target pending with a next time. The next try starts at step 1. A blob that is already gone counts as erased.
 
-The type `history.ShredTarget` holds the rules of this section in four methods: start, fail, finish and requeue. Each store reads the row, calls the method and stores the result, in one transaction. So no store and no caller has a rule of its own.
+The package `internal/historyshred` holds the rules of this section in four functions on a `history.ShredTarget`: `StartTry`, `FailTry`, `FinishTry` and `Requeue`. Each store reads the row, calls the function and stores the result, in one transaction. So no store and no caller has a rule of its own.
 
-The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. The start of a try stores the pause that a failure would give, and at least 20 minutes (`ShredLease`). It does not change `failures`. A failure adds 1 to it, with these exceptions:
+The pause comes from `failures`, the number of failures in a row: 5 minutes for the first one, two times that for each more, up to 24 hours. The start of a try stores the pause that a failure would give, and at least 20 minutes (`historyshred.Lease`). It does not change `failures`. A failure adds 1 to it, with these exceptions:
 
 - `backup-running` and `restore-running` give 5 minutes and do not change `failures`. So a target never waits long behind a backup that runs each night.
 - `time-limit` gives 5 minutes and sets `failures` to 0 when `erased_count` rose in the try. Otherwise it is a failure.
@@ -60,7 +60,7 @@ The first next try of a target is the time of the redaction. So the order is the
 
 The request of a person that redacts an item also makes one try, in the service and not in `Redactor.Redact`. So it does not wait for the schedule. The end of a retention period makes no try and leaves the delete to the schedule. The try of the request has 10 seconds, and the end of the request does not stop it. When a call to the store is still open at that time, the reason is `unreachable`. When the store answers but not each blob is gone, it is `time-limit`. The same rule holds for the 15 minutes of a run. A failure changes nothing in the answer but the field `deletion`.
 
-A try holds its target for `ShredLease`, which is longer than the longest try of 15 minutes. `StartShred` refuses a new try before the next try is due, with `ErrShredNotDue`. `NoteShredFailure` refuses the failure of a try that did not start in the same way. The run then goes on with the next target and writes no entry. Without this rule, two runs could replace the try of each other without end, and a long log would never store its `erased_count`. When a server stops during a try, the target waits for 20 minutes at most, or for its pause.
+A try holds its target for `historyshred.Lease`, which is longer than the longest try of 15 minutes. `StartShred` refuses a new try before the next try is due, with `historyshred.ErrNotDue`. `NoteShredFailure` refuses the failure of a try that did not start in the same way. The run then goes on with the next target and writes no entry. Without this rule, two runs could replace the try of each other without end, and a long log would never store its `erased_count`. When a server stops during a try, the target waits for 20 minutes at most, or for its pause.
 
 The caller keeps these rules, or a long log can lose its progress again:
 
@@ -70,7 +70,7 @@ The caller keeps these rules, or a long log can lose its progress again:
 
 Two tries can still overlap when one takes longer than the lease, or after a requeue. Both deletes are safe, because a missing blob is no error, and the store never lowers `erased_count` but in a requeue. `FinishShred` on a target that is done changes nothing and writes no entry.
 
-Each `StartShred` gives the try a random ID and stores it in `try_id`. `FinishShred` and `NoteShredFailure` refuse the result of a try with another ID with `ErrShredSuperseded`, and change nothing. A requeue clears the ID, and a result clears it too, so a try stores one result. This stops two errors:
+Each `StartShred` gives the try a random ID and stores it in `try_id`. `FinishShred` and `NoteShredFailure` refuse the result of a try with another ID with `historyshred.ErrSuperseded`, and change nothing. A requeue clears the ID, and a result clears it too, so a try stores one result. This stops two errors:
 
 - A try that stalls during a whole restore cannot store `done` or an old `erased_count` after it. The fence and a number are not enough: a restore brings back an old number, so two restores of one backup can give the same one again. A restore that ends without a swap does not raise the fence at all.
 - A try cannot store `done` after a later try found one more key blob, which the first try did not erase.
@@ -171,21 +171,22 @@ var (
 `Erase` also returns `ErrThrottled`, `ErrInvalidKey` and, from the view, `ErrOutOfScope`. `blob.Scoped` implements `Eraser`.
 
 ```go
-// package history
-type ShredReason string // the closed list above; "" for none
+// package internal/historyshred. RedactionID, ShredTarget and Redaction are of the
+// package history, and so are LiveShred, ShredFacts, RedactionKeyPage and RedactionLog.
+type Reason string // the closed list above; "" for none
 
-type ShredFailure struct {
+type Failure struct {
 	At         time.Time
 	NextTry    time.Time // the end of the window for upload-window, else zero
 	ID         RedactionID
 	Target     string
-	Reason     ShredReason
+	Reason     Reason
 	Erased     int   // content keys that are gone with no gap; never lowers the stored value
-	TryID      ShredTryID // of the StartShred of this try; empty when Started is false
+	TryID      TryID // of the StartShred of this try; empty when Started is false
 	Started    bool  // false: this call counts the try, but not for a wait
 }
 
-type DueShred struct {
+type Due struct {
 	ID        RedactionID
 	Namespace namespace.Name
 }
@@ -195,18 +196,18 @@ type LiveShred struct {
 	Target ShredTarget
 }
 
-type ShredStart struct {
+type Start struct {
 	At       time.Time
 	ID       RedactionID
 	Target   string
 	KeyBlobs []blob.Key // added to the record
-	TryID    ShredTryID // empty for a new try, the ID of the current try to renew it
+	TryID    TryID // empty for a new try, the ID of the current try to renew it
 }
 
-// ShredTry holds the values of the transaction of StartShred.
-type ShredTry struct {
+// Try holds the values of the transaction of StartShred.
+type Try struct {
 	Number     int
-	ID         ShredTryID
+	ID         TryID
 	Erased     int // the try starts at this content key, or at 0 when there are fewer keys
 }
 
@@ -225,18 +226,18 @@ type RedactionKeyPage struct {
 	SHA256   [32]byte   // of all content keys, one in each line
 }
 
-type ShredFinish struct {
+type Finish struct {
 	At         time.Time
 	ID         RedactionID
 	Target     string
-	TryID      ShredTryID // of the StartShred of this try
+	TryID      TryID // of the StartShred of this try
 }
 
-// ShredLog: the tries. RequeueShreds moves to it from RedactionLog.
-StartShred(ctx context.Context, s ShredStart, e audit.Entry, fence namespace.Fence) (ShredTry, error)
-FinishShred(ctx context.Context, f ShredFinish, e audit.Entry, fence namespace.Fence) error
-NoteShredFailure(ctx context.Context, f ShredFailure, e audit.Entry, fence namespace.Fence) error
-DueShreds(ctx context.Context, target string, now time.Time, limit int) ([]DueShred, error)
+// Log: the tries. RequeueShreds moves to it from RedactionLog.
+StartShred(ctx context.Context, s Start, e audit.Entry, fence namespace.Fence) (Try, error)
+FinishShred(ctx context.Context, f Finish, e audit.Entry, fence namespace.Fence) error
+NoteShredFailure(ctx context.Context, f Failure, e audit.Entry, fence namespace.Fence) error
+DueShreds(ctx context.Context, target string, now time.Time, limit int) ([]Due, error)
 
 // RedactionLog
 ShredFacts(ctx context.Context, r Redaction) (ShredFacts, error)
@@ -245,8 +246,8 @@ LiveShreds(ctx context.Context, items []ItemRef) (map[ItemRef]LiveShred, error)
 RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob.Key, limit int) (RedactionKeyPage, error)
 ```
 
-- `StartShred` returns the number of the try and the stored values of its transaction, `ErrShredDone` for a target that is done, and `ErrShredNotDue` for a new try before the time of the next one. It adds each key of `KeyBlobs` to the record.
-- `FinishShred` and `NoteShredFailure` return `ErrShredSuperseded` for a try that is not the current one. For a target that is done they return nil.
+- `StartShred` returns the number of the try and the stored values of its transaction, `historyshred.ErrDone` for a target that is done, and `historyshred.ErrNotDue` for a new try before the time of the next one. It adds each key of `KeyBlobs` to the record.
+- `FinishShred` and `NoteShredFailure` return `historyshred.ErrSuperseded` for a try that is not the current one. For a target that is done they return nil.
 - `NoteShredFailure` with `Started` false and a wait writes the entry only when the reason changes. For any other call it always writes it.
 - `ReadRedaction` is `GetRedaction` without the keys. The routes use it.
 - `FinishShred` on a target that is done returns nil, changes nothing and writes no entry.
@@ -256,7 +257,7 @@ RedactionKeys(ctx context.Context, ns namespace.Name, id RedactionID, after blob
 - `LiveShreds` returns the target `@live` of each item that has a redaction, and no key. It takes at most 1,000 items, all of one namespace, and returns `ErrInvalidRedaction` for more.
 - `RedactionKeys` returns a page of the content keys after the key `after`. The redaction stores their count and hash, so a list and the record need no key. It returns `ErrRedactionNotFound`, also for the ID of another namespace.
 - `RequeueShreds` also clears the ID of the try, the next time, the reason, `failures` and `erased_count`.
-- `Redaction` gets the field `KeyBlobs []blob.Key`. `ShredTarget` gets `NextTryAt`, `Reason ShredReason`, `Failures`, `Erased` and `TryID`. Its `LastError` stays for the target of a tombstone, which uses the same type.
+- `Redaction` gets the field `KeyBlobs []blob.Key`. `ShredTarget` gets `NextTryAt`, `Reason`, `Failures`, `Erased` and `TryID`. The reason and the ID are text in this public type, because their types are in `internal/historyshred`. The port and its types stay there until a port that the public SDK reaches needs them. Its `LastError` stays for the target of a tombstone, which uses the same type.
 - `Redactor.Redact` returns `ErrInvalidRedaction` for a request that has `Blobs` or `KeyBlobs`.
 
 Schema, in the baseline of each dialect:

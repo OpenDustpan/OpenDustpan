@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/historyshred"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/stucktest"
@@ -33,7 +34,6 @@ type ItemKeyBackupRig struct {
 		secret.KeyStore
 		secret.ItemKeyStore
 		history.RedactionLog
-		history.ShredLog
 	}
 	Backups  *backup.Service
 	Restores *backup.RestoreService
@@ -47,7 +47,7 @@ type keyAndRedactionStore interface {
 	secret.KeyStore
 	secret.ItemKeyStore
 	history.RedactionLog
-	history.ShredLog
+	historyshred.Log
 }
 
 // ItemKeyBackupInput is what a rig takes from RunItemKeyBackup: the
@@ -246,23 +246,29 @@ func seedShredTries(t *testing.T, rig *ItemKeyBackupRig, key blob.Key) history.R
 		t.Fatalf("append redaction: %v", err)
 	}
 
-	start := history.ShredStart{At: now(), ID: r.ID, Target: history.LiveTarget, KeyBlobs: []blob.Key{key}, TryID: ""}
+	// The rig is public and the port of the tries is not, so its type does not name it.
+	tries, ok := rig.Store.(historyshred.Log)
+	if !ok {
+		t.Fatal("the store does not keep the tries of the shred operation")
+	}
 
-	try, err := rig.Store.StartShred(ctx, start, historytest.ShredEntry(r), fence)
+	start := historyshred.Start{At: now(), ID: r.ID, Target: history.LiveTarget, KeyBlobs: []blob.Key{key}, TryID: ""}
+
+	try, err := tries.StartShred(ctx, start, historytest.ShredEntry(r), fence)
 	if err != nil {
 		t.Fatalf("start a try: %v", err)
 	}
 
-	failure := history.ShredFailure{
-		At: now(), NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: history.ShredUnreachable,
+	failure := historyshred.Failure{
+		At: now(), NextTry: time.Time{}, ID: r.ID, Target: history.LiveTarget, Reason: historyshred.Unreachable,
 		TryID: try.ID, Erased: 7, Started: true,
 	}
-	if err = rig.Store.NoteShredFailure(ctx, failure, historytest.ShredEntry(r), fence); err != nil {
+	if err = tries.NoteShredFailure(ctx, failure, historytest.ShredEntry(r), fence); err != nil {
 		t.Fatalf("note a failure: %v", err)
 	}
 
-	start.At = now().Add(history.ShredFirstPause)
-	if _, err = rig.Store.StartShred(ctx, start, historytest.ShredEntry(r), fence); err != nil {
+	start.At = now().Add(historyshred.FirstPause)
+	if _, err = tries.StartShred(ctx, start, historytest.ShredEntry(r), fence); err != nil {
 		t.Fatalf("start a second try: %v", err)
 	}
 

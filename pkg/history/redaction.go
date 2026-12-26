@@ -78,8 +78,7 @@ const (
 // ShredTarget is one place where a redaction deletes the key blob and the
 // content blobs of its item: LiveTarget, or a backup target as the backups
 // table names it, for example "dir:/backups" or "s3://bucket/prefix".
-// Its methods hold the rules of a try. A store of redactions reads the row,
-// calls one method and stores the result, in one transaction.
+// The package of the shred operation has the rules of a try.
 type ShredTarget struct {
 	DoneAt    time.Time
 	LastTryAt time.Time
@@ -92,8 +91,9 @@ type ShredTarget struct {
 	// LastError is text for an operator, for a target of a Tombstone only. It
 	// never holds a credential or driver text.
 	LastError string
-	// Reason says why the last try did not end the target of a Redaction.
-	Reason   ShredReason
+	// Reason says why the last try did not end the target of a Redaction. It is
+	// empty for a target with no failed try.
+	Reason   string
 	Attempts int
 	// Failures is the number of failures in a row. The pause to the next try
 	// comes from it.
@@ -102,7 +102,7 @@ type ShredTarget struct {
 	// are gone with no gap from the first one. The next try starts after them.
 	Erased int
 	// TryID names the try that can end the target. It is empty when no try runs.
-	TryID ShredTryID
+	TryID string
 }
 
 // Redaction is the record of one redaction. It keeps who redacted which

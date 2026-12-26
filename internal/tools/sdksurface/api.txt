@@ -831,23 +831,8 @@ const pkg/history.PlanRetentionEnv untyped string = "DUSTPAN_PLAN_RETENTION"
 const pkg/history.PlanRetentionFlag untyped string = "plan-retention"
 const pkg/history.RetentionReason untyped string = "retention period ended"
 const pkg/history.ServerSubject untyped string = "@server"
-const pkg/history.ShredBackupRunning pkg/history.ShredReason = "backup-running"
-const pkg/history.ShredDeleteRefused pkg/history.ShredReason = "delete-refused"
 const pkg/history.ShredDone pkg/history.ShredState = "done"
-const pkg/history.ShredFirstPause time.Duration = 300000000000
-const pkg/history.ShredInvalidRecord pkg/history.ShredReason = "invalid-record"
-const pkg/history.ShredLease time.Duration = 1200000000000
-const pkg/history.ShredMaxPause time.Duration = 86400000000000
-const pkg/history.ShredNoErase pkg/history.ShredReason = "no-erase"
-const pkg/history.ShredNoKeys pkg/history.ShredReason = "no-keys"
-const pkg/history.ShredNotAllowed pkg/history.ShredReason = "not-allowed"
-const pkg/history.ShredOldVersions pkg/history.ShredReason = "old-versions-remain"
 const pkg/history.ShredPending pkg/history.ShredState = "pending"
-const pkg/history.ShredRestoreRunning pkg/history.ShredReason = "restore-running"
-const pkg/history.ShredStillUsed pkg/history.ShredReason = "still-used"
-const pkg/history.ShredTimeLimit pkg/history.ShredReason = "time-limit"
-const pkg/history.ShredUnreachable pkg/history.ShredReason = "unreachable"
-const pkg/history.ShredUploadWindow pkg/history.ShredReason = "upload-window"
 const pkg/idempotency.InProgress pkg/idempotency.Outcome = 4
 const pkg/idempotency.MaxAnswerBytes untyped int = 1048576
 const pkg/idempotency.MaxKeyLength untyped int = 255
@@ -3875,15 +3860,6 @@ func (pkg/history.Redaction).Ledger() pkg/history.LedgerRecord
 func (pkg/history.Redaction).Pending() bool
 func (pkg/history.Redaction).Validate() error
 func (pkg/history.RetentionSettings).Validate() error
-func (pkg/history.ShredFailure).Validate() error
-func (pkg/history.ShredFinish).Validate() error
-func (pkg/history.ShredReason).Refused() bool
-func (pkg/history.ShredReason).Valid() bool
-func (pkg/history.ShredStart).Validate() error
-func (pkg/history.ShredTarget).Fail(f pkg/history.ShredFailure) (pkg/history.ShredTarget, bool, error)
-func (pkg/history.ShredTarget).Finish(try pkg/history.ShredTryID, at time.Time) (pkg/history.ShredTarget, bool, error)
-func (pkg/history.ShredTarget).Requeue() pkg/history.ShredTarget
-func (pkg/history.ShredTarget).Start(at time.Time, current pkg/history.ShredTryID) (pkg/history.ShredTarget, pkg/history.ShredTry, error)
 func (pkg/history.Tombstone).Ledger() pkg/history.TombstoneRecord
 func (pkg/history.Tombstone).Pending() bool
 func (pkg/history.Tombstone).Validate() error
@@ -4856,9 +4832,6 @@ func pkg/history.NewExpirer(cfg pkg/history.ExpirerConfig) (*pkg/history.Expirer
 func pkg/history.NewGaps(redactions []pkg/history.LedgerRecord, tombstones []pkg/history.TombstoneRecord) pkg/history.Gaps
 func pkg/history.NewRedactionID() pkg/history.RedactionID
 func pkg/history.NewTombstoneID() pkg/history.TombstoneID
-func pkg/history.PendingShredTarget(name string, due time.Time) pkg/history.ShredTarget
-func pkg/history.ShredPause(failures int) time.Duration
-func pkg/history.ShredReasons() []pkg/history.ShredReason
 func pkg/history.TombstoneObject(id pkg/history.TombstoneID) (pkg/blob.Key, error)
 func pkg/history.ValidateReason(reason string) error
 func pkg/history.ValidateRetention(name string, period time.Duration) error
@@ -6653,7 +6626,6 @@ type pkg/graph.WalkResult struct{Start pkg/graph.Node; Nodes []pkg/graph.Node; E
 type pkg/history.Actor struct{Subject string; TokenID string; JobID string}
 type pkg/history.Cause string
 type pkg/history.DenialLog interface{Append(ctx context.Context, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/audit.Entry, error)}
-type pkg/history.DueShred struct{ID pkg/history.RedactionID; Namespace pkg/namespace.Name}
 type pkg/history.Expirer struct{}
 type pkg/history.ExpirerConfig struct{Redactor pkg/history.Redactor; Housekeeping pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Denials pkg/history.DenialLog; Now func() time.Time}
 type pkg/history.Gaps struct{}
@@ -6665,15 +6637,8 @@ type pkg/history.RedactionID string
 type pkg/history.RedactionLog interface{AppendRedaction(ctx context.Context, r pkg/history.Redaction, targets []string, fence pkg/namespace.Fence) (pkg/history.Redaction, error); GetRedaction(ctx context.Context, ns pkg/namespace.Name, id pkg/history.RedactionID) (pkg/history.Redaction, error); ListRedactions(ctx context.Context, unit pkg/history.Unit, after *pkg/history.RedactionCursor, limit int) ([]pkg/history.Redaction, error); RedactionOf(ctx context.Context, item pkg/history.ItemRef) (pkg/history.Redaction, error)}
 type pkg/history.Redactor interface{Redact(ctx context.Context, r pkg/history.Redaction, targets []string, e pkg/audit.Entry, fence pkg/namespace.Fence) (pkg/history.Redaction, error)}
 type pkg/history.RetentionSettings struct{Plan time.Duration; JobLog time.Duration}
-type pkg/history.ShredFailure struct{At time.Time; NextTry time.Time; ID pkg/history.RedactionID; Target string; Reason pkg/history.ShredReason; TryID pkg/history.ShredTryID; Erased int; Started bool}
-type pkg/history.ShredFinish struct{At time.Time; ID pkg/history.RedactionID; Target string; TryID pkg/history.ShredTryID}
-type pkg/history.ShredLog interface{DueShreds(ctx context.Context, target string, now time.Time, limit int) ([]pkg/history.DueShred, error); FinishShred(ctx context.Context, f pkg/history.ShredFinish, e pkg/audit.Entry, fence pkg/namespace.Fence) error; NoteShredFailure(ctx context.Context, f pkg/history.ShredFailure, e pkg/audit.Entry, fence pkg/namespace.Fence) error; RequeueShreds(ctx context.Context, names []string, fence pkg/namespace.Fence) error; StartShred(ctx context.Context, s pkg/history.ShredStart, e pkg/audit.Entry, fence pkg/namespace.Fence) (pkg/history.ShredTry, error)}
-type pkg/history.ShredReason string
-type pkg/history.ShredStart struct{At time.Time; ID pkg/history.RedactionID; Target string; KeyBlobs []pkg/blob.Key; TryID pkg/history.ShredTryID}
 type pkg/history.ShredState string
-type pkg/history.ShredTarget struct{DoneAt time.Time; LastTryAt time.Time; NextTryAt time.Time; Target string; State pkg/history.ShredState; LastError string; Reason pkg/history.ShredReason; Attempts int; Failures int; Erased int; TryID pkg/history.ShredTryID}
-type pkg/history.ShredTry struct{Number int; ID pkg/history.ShredTryID; Erased int}
-type pkg/history.ShredTryID string
+type pkg/history.ShredTarget struct{DoneAt time.Time; LastTryAt time.Time; NextTryAt time.Time; Target string; State pkg/history.ShredState; LastError string; Reason string; Attempts int; Failures int; Erased int; TryID string}
 type pkg/history.Tombstone struct{At time.Time; Unit pkg/history.Unit; ID pkg/history.TombstoneID; By pkg/history.Actor; AuditHash string; ItemKeys []pkg/secret.ItemKeyID; Prefixes []string; Targets []pkg/history.ShredTarget}
 type pkg/history.TombstoneFailure struct{At time.Time; ID pkg/history.TombstoneID; Target string; Text string}
 type pkg/history.TombstoneID string
@@ -8062,7 +8027,7 @@ type pkg/store/storetest.IssuerPorts struct{Store pkg/profile.IssuerStore}
 type pkg/store/storetest.IssuerSeeder interface{IssuerPorts() pkg/store/storetest.IssuerPorts}
 type pkg/store/storetest.ItemKeyBackupFactory func(t *testing.T, in pkg/store/storetest.ItemKeyBackupInput) *pkg/store/storetest.ItemKeyBackupRig
 type pkg/store/storetest.ItemKeyBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
-type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/namespace.Store; pkg/secret.KeyStore; pkg/secret.ItemKeyStore; pkg/history.RedactionLog; pkg/history.ShredLog}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
+type pkg/store/storetest.ItemKeyBackupRig struct{Store interface{pkg/namespace.Store; pkg/secret.KeyStore; pkg/secret.ItemKeyStore; pkg/history.RedactionLog}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Live pkg/blob.Store}
 type pkg/store/storetest.JobBackup struct{Store pkg/store/storetest.JobInventoryStore; Jobs pkg/job.Store; Domain pkg/job/jobtest.Domain; Namespaces pkg/job.NamespaceReader}
 type pkg/store/storetest.JobClaimEndFactory func(t *testing.T) pkg/store/storetest.JobClaimEndWorld
 type pkg/store/storetest.JobClaimEndWorld struct{Claims pkg/workspace.ClaimStore; Jobs pkg/job.Store; Durable pkg/durable.Store; Fence pkg/namespace.Fence; Unit pkg/identity.Object}
@@ -8651,9 +8616,6 @@ var pkg/history.ErrMissingDependency error
 var pkg/history.ErrPurged error
 var pkg/history.ErrRedacted error
 var pkg/history.ErrRedactionNotFound error
-var pkg/history.ErrShredDone error
-var pkg/history.ErrShredNotDue error
-var pkg/history.ErrShredSuperseded error
 var pkg/history.ErrTargetNotFound error
 var pkg/history.ErrTombstoneNotFound error
 var pkg/idempotency.ErrInvalid error

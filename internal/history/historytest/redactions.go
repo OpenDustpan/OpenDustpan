@@ -7,18 +7,19 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/historyshred"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// RedactionPorts is history.RedactionLog and history.ShredLog under test, with
+// RedactionPorts is history.RedactionLog and historyshred.Log under test, with
 // the namespaces for the fence.
 type RedactionPorts interface {
 	namespace.Store
 	history.RedactionLog
-	history.ShredLog
+	historyshred.Log
 }
 
 // RedactionStore is every persistence port that RunRedactions exercises:
@@ -41,7 +42,7 @@ type redactionCase struct {
 }
 
 // RunRedactions runs the conformance suite for history.RedactionLog and
-// history.ShredLog.
+// historyshred.Log.
 func RunRedactions(t *testing.T, newStore RedactionFactory) {
 	t.Helper()
 
@@ -263,7 +264,7 @@ func testPendingUntilDone(t *testing.T, s RedactionStore) {
 	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget}, fence)
 
 	for _, target := range []string{history.LiveTarget, backupTarget} {
-		want := []history.DueShred{{ID: r.ID, Namespace: "acme"}}
+		want := []historyshred.Due{{ID: r.ID, Namespace: "acme"}}
 		if got := dueShreds(t, s, target, suiteTime()); !slices.Equal(got, want) {
 			t.Fatalf("due for %s = %v, want %v", target, got, want)
 		}
@@ -287,7 +288,7 @@ func testFinishTwice(t *testing.T, s RedactionStore) {
 	first := suiteTime().Add(time.Hour)
 
 	for _, at := range []time.Time{first, first.Add(time.Hour)} {
-		f := history.ShredFinish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: try.ID}
+		f := historyshred.Finish{At: at, ID: r.ID, Target: history.LiveTarget, TryID: try.ID}
 		if err := s.FinishShred(t.Context(), f, ShredEntry(r), fence); err != nil {
 			t.Fatalf("finish at %v: %v", at, err)
 		}
@@ -360,7 +361,7 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 		t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget, other}, fence,
 	)
 
-	failed := newFailure(r, backupTarget, suiteTime(), history.ShredUnreachable)
+	failed := newFailure(r, backupTarget, suiteTime(), historyshred.Unreachable)
 	if err := s.NoteShredFailure(t.Context(), failed, ShredEntry(r), fence); err != nil {
 		t.Fatalf("note failure: %v", err)
 	}

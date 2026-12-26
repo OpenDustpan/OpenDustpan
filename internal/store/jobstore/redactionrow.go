@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/historyshred"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -120,10 +121,10 @@ func CheckRedactionPage(limit int) error {
 // each name in targets. All are pending, and their next try is due at the time at.
 func PendingTargets(targets []string, at time.Time) []history.ShredTarget {
 	out := make([]history.ShredTarget, 0, len(targets)+1)
-	out = append(out, history.PendingShredTarget(history.LiveTarget, at))
+	out = append(out, historyshred.PendingTarget(history.LiveTarget, at))
 
 	for _, name := range targets {
-		out = append(out, history.PendingShredTarget(name, at))
+		out = append(out, historyshred.PendingTarget(name, at))
 	}
 
 	return out
@@ -250,7 +251,7 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 			history.ErrInvalidRedaction, row.State)
 	}
 
-	reason := history.ShredReason(row.Reason)
+	reason := historyshred.Reason(row.Reason)
 	if reason != "" && !reason.Valid() {
 		return history.ShredTarget{}, fmt.Errorf("%w: decode shred target: unknown reason",
 			history.ErrInvalidRedaction)
@@ -264,13 +265,13 @@ func FromRedactionTargetRow(row RedactionTargetRow) (history.ShredTarget, error)
 			history.ErrInvalidRedaction)
 	}
 
-	out := history.PendingShredTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
+	out := historyshred.PendingTarget(row.Ref, timeOfMillis(row.NextTryAtMs))
 	out.State = state
-	out.Reason = reason
+	out.Reason = string(reason)
 	out.Attempts = int(row.Attempts)
 	out.Failures = int(row.Failures)
 	out.Erased = int(row.ErasedCount)
-	out.TryID = history.ShredTryID(row.TryID)
+	out.TryID = row.TryID
 	out.DoneAt = timeOfMillis(row.DoneAtMs)
 	out.LastTryAt = timeOfMillis(row.LastTryAtMs)
 
@@ -282,8 +283,8 @@ func ToRedactionTargetRow(ordinal int64, t history.ShredTarget) RedactionTargetR
 	return RedactionTargetRow{
 		Ordinal: ordinal, Ref: t.Target, State: string(t.State), DoneAtMs: millisOf(t.DoneAt),
 		Attempts: int64(t.Attempts), LastTryAtMs: millisOf(t.LastTryAt), NextTryAtMs: millisOf(t.NextTryAt),
-		Reason: string(t.Reason), Failures: int64(t.Failures), ErasedCount: int64(t.Erased),
-		TryID: string(t.TryID),
+		Reason: t.Reason, Failures: int64(t.Failures), ErasedCount: int64(t.Erased),
+		TryID: t.TryID,
 	}
 }
 
