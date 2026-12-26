@@ -82,6 +82,7 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Assignment: protocol.Assignment{
 				Namespace: "acme", Unit: "", Tool: "", Job: "job-1", Phase: "plan", Sweep: "", ServerURL: "",
 				Source: nil, Steps: s.steps, Plan: nil, GitCredentials: "none", GitHelper: "", Profile: "",
+				FileSet: nil, Variables: false,
 			},
 		})
 	case r.URL.Path == protocol.PathSessionRenew:
