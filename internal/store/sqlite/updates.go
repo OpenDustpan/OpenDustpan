@@ -130,7 +130,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 	}
 
 	// The columns of the row are those of an active update and the clock.
-	converted := fromUpdateRow(db.ActiveUpdateRow{
+	return codec.FromUpdateRow(fromUpdateRow(db.ActiveUpdateRow{
 		StackID: row.StackID, ID: row.ID, Kind: row.Kind, DryRun: row.DryRun, Status: row.Status,
 		Version: row.Version, Revision: row.Revision, LeaseDigest: row.LeaseDigest,
 		LeaseExpiresAtMs: row.LeaseExpiresAtMs, CreatedAtMs: row.CreatedAtMs, StartedAtMs: row.StartedAtMs,
@@ -138,10 +138,7 @@ func (s *Store) GetUpdate(ctx context.Context, ref stack.Ref, id stack.UpdateID)
 		JournalVersion: row.JournalVersion, TokenID: row.TokenID, JobID: row.JobID,
 		JobOperation: row.JobOperation, JobClaim: row.JobClaim, JobFence: row.JobFence,
 		GitHead: row.GitHead, CliVersion: row.CliVersion, CheckpointBytes: row.CheckpointBytes,
-	})
-	converted.ReadAtMs = row.ReadAtMs
-
-	return codec.FromUpdateRow(converted, ref)
+	}, row.ReadAtMs), ref)
 }
 
 // StartUpdate implements stack.UpdateStore. The write lock taken when the
@@ -396,7 +393,7 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 		return stack.Update{}, fmt.Errorf("select active update: %w", err)
 	}
 
-	return codec.FromUpdateRow(fromUpdateRow(row), ref)
+	return codec.FromUpdateRow(fromUpdateRow(row, 0), ref)
 }
 
 // ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
@@ -496,7 +493,7 @@ func (s *Store) ListUpdates(ctx context.Context, ref stack.Ref, page stack.Page)
 
 	converted := make([]codec.UpdateRow, 0, len(rows))
 	for i := range rows {
-		converted = append(converted, fromUpdateRow(db.ActiveUpdateRow(rows[i])))
+		converted = append(converted, fromUpdateRow(db.ActiveUpdateRow(rows[i]), 0))
 	}
 
 	return codec.FromUpdateRows(converted, ref)
@@ -1431,9 +1428,9 @@ func markSuperseded(
 
 // fromUpdateRow converts a join row with the history fields and the
 // checkpoint size into a codec row. The ActiveUpdate and ListUpdates queries
-// share one column list, so their row types convert to each other. They read no
-// clock, so ReadAtMs is 0.
-func fromUpdateRow(row db.ActiveUpdateRow) codec.UpdateRow {
+// share one column list, so their row types convert to each other. readAtMs is
+// the clock of the database at the read, or 0 for a query that reads no clock.
+func fromUpdateRow(row db.ActiveUpdateRow, readAtMs int64) codec.UpdateRow {
 	return codec.UpdateRow{
 		StackID:          row.StackID,
 		ID:               row.ID,
@@ -1458,7 +1455,7 @@ func fromUpdateRow(row db.ActiveUpdateRow) codec.UpdateRow {
 		JournalVersion:   row.JournalVersion,
 		CLIVersion:       row.CliVersion,
 		CheckpointBytes:  row.CheckpointBytes,
-		ReadAtMs:         0,
+		ReadAtMs:         readAtMs,
 	}
 }
 
