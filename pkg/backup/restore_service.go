@@ -705,7 +705,12 @@ func (s *RestoreService) failEndedOnce(ctx context.Context) {
 		return
 	}
 
-	rows, err := s.live.FailEndedRestores(ctx, s.now().UTC(), !held, endedData(ops))
+	ids := make([]RestoreID, 0, len(ops))
+	for key := range ops {
+		ids = append(ids, RestoreID(strings.TrimPrefix(key, RestoreOperationKeyPrefix)))
+	}
+
+	rows, err := s.live.FailEndedRestores(ctx, s.now().UTC(), !held, ids)
 	if err != nil && ctx.Err() == nil {
 		s.logger.WarnContext(ctx, "restore rows of ended operations were not marked failed",
 			slog.String("error", durable.ErrorClass(err)))
@@ -719,21 +724,6 @@ func (s *RestoreService) failEndedOnce(ctx context.Context) {
 			s.auditEnded(ctx, op)
 		}
 	}
-}
-
-// endedData returns what each ended restore of ops did to the live data. An
-// operation whose input does not decode names no restore here: it ran no step
-// that changes the live data.
-func endedData(ops map[string]durable.Operation) map[RestoreID]RestoreData {
-	out := make(map[RestoreID]RestoreData, len(ops))
-
-	for key := range ops {
-		if in, err := readRestoreInput(ops[key]); err == nil {
-			out[in.ID] = restoredDataOf(ops[key])
-		}
-	}
-
-	return out
 }
 
 // endedOperations returns the operations of the checking or applying restore

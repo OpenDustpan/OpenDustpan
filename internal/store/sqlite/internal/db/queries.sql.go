@@ -995,12 +995,14 @@ func (q *Queries) ClearNameLocks(ctx context.Context, arg ClearNameLocksParams) 
 
 const clearUncheckedRestores = `-- name: ClearUncheckedRestores :execrows
 UPDATE restores
-SET data_unchecked = 0, maintenance_entered = 0
+SET data_unchecked = 0,
+    maintenance_entered = CASE WHEN state IN ('checking', 'applying') THEN maintenance_entered ELSE 0 END
 WHERE data_unchecked = 1
 `
 
-// Clears the mark of each restore whose live data did not pass its checks,
-// with its maintenance flag.
+// Clears the mark of each restore whose live data did not pass its checks. An
+// ended restore loses its maintenance flag too. A running restore keeps it: it
+// leaves the mode later, in its own step.
 func (q *Queries) ClearUncheckedRestores(ctx context.Context) (int64, error) {
 	result, err := q.db.ExecContext(ctx, clearUncheckedRestores)
 	if err != nil {
@@ -6329,18 +6331,17 @@ func (q *Queries) EndMembershipsOfPrincipal(ctx context.Context, arg EndMembersh
 const endRestore = `-- name: EndRestore :execrows
 UPDATE restores
 SET state = ?1, error = ?2, ended_at_ms = ?3,
-    dev_report = ?4, data_unchecked = ?5,
-    maintenance_entered = CASE WHEN CAST(?5 AS INTEGER) = 1 THEN maintenance_entered ELSE 0 END
-WHERE id = ?6 AND state IN ('checking', 'applying')
+    dev_report = ?4,
+    maintenance_entered = CASE WHEN data_unchecked = 1 THEN maintenance_entered ELSE 0 END
+WHERE id = ?5 AND state IN ('checking', 'applying')
 `
 
 type EndRestoreParams struct {
-	State         string
-	Error         string
-	EndedAtMs     sql.NullInt64
-	DevReport     string
-	DataUnchecked int64
-	ID            string
+	State     string
+	Error     string
+	EndedAtMs sql.NullInt64
+	DevReport string
+	ID        string
 }
 
 // Moves one running restore to its end state with its final dev report, and
@@ -6352,7 +6353,6 @@ func (q *Queries) EndRestore(ctx context.Context, arg EndRestoreParams) (int64, 
 		arg.Error,
 		arg.EndedAtMs,
 		arg.DevReport,
-		arg.DataUnchecked,
 		arg.ID,
 	)
 	if err != nil {
@@ -13264,23 +13264,25 @@ func (q *Queries) GetTrustRulePrincipal(ctx context.Context, id string) (GetTrus
 }
 
 const getUncheckedRestore = `-- name: GetUncheckedRestore :one
-SELECT id, maintenance_entered
+SELECT id, maintenance_entered, state
 FROM restores
 WHERE data_unchecked = 1
-ORDER BY ended_at_ms DESC, id ASC
+ORDER BY CASE WHEN state IN ('checking', 'applying') THEN 0 ELSE 1 END, ended_at_ms DESC, id ASC
 LIMIT 1
 `
 
 type GetUncheckedRestoreRow struct {
 	ID                 string
 	MaintenanceEntered int64
+	State              string
 }
 
-// Reads the newest ended restore whose live data did not pass its checks.
+// Reads the restore whose data is live and did not pass its checks: the running
+// restore after its swap, or else the newest ended one.
 func (q *Queries) GetUncheckedRestore(ctx context.Context) (GetUncheckedRestoreRow, error) {
 	row := q.db.QueryRowContext(ctx, getUncheckedRestore)
 	var i GetUncheckedRestoreRow
-	err := row.Scan(&i.ID, &i.MaintenanceEntered)
+	err := row.Scan(&i.ID, &i.MaintenanceEntered, &i.State)
 	return i, err
 }
 
@@ -27184,6 +27186,22 @@ type MarkRestoreApplyingParams struct {
 // apply. Any other state matches no row, so a retry reports no change.
 func (q *Queries) MarkRestoreApplying(ctx context.Context, arg MarkRestoreApplyingParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markRestoreApplying, arg.PreBackupID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markRestoreUnchecked = `-- name: MarkRestoreUnchecked :execrows
+UPDATE restores
+SET data_unchecked = 1
+WHERE id = ?1 AND state IN ('checking', 'applying')
+`
+
+// Marks one running restore whose data the swap makes live: nobody checked
+// that data yet. The swap writes it in its own transaction.
+func (q *Queries) MarkRestoreUnchecked(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markRestoreUnchecked, id)
 	if err != nil {
 		return 0, err
 	}

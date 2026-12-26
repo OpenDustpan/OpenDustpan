@@ -319,7 +319,17 @@ and writes a denied audit entry. When the installation is already in normal
 operation, a leave answers 200 and changes nothing. A leave that names a restore
 needs a server with a backup target (`--backup-target`).
 
+While the server checks the live data, the restore still runs. In this time each
+leave answers 409 with the code `maintenance.restore-unchecked`, also a leave
+that names this restore, and `GET /api/dustpan/v1/maintenance` names no restore.
+Wait for the end of the restore: it leaves the mode, or it ends `failed`.
+
 A change of the audit chain does not end this maintenance mode either.
+
+If the ID of the restore in the `restores` table is damaged, the server cannot
+read the maintenance state, leave the mode or start the swap of another restore.
+Only a write to the database from outside the server can cause this. No API call
+helps: fix the ID in the table.
 
 The restore can replace the access tables, so your own access token can stop
 working. The bootstrap administrator token is a setting of the server and still

@@ -105,6 +105,13 @@ func (l endingLive) AppendRestoreAudit(
 	return out, l.after(ctx, commitAudit, err)
 }
 
+// PassRestoreChecks implements backup.RestoreOperations.
+func (l endingLive) PassRestoreChecks(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
+) error {
+	return l.after(ctx, commitAudit, l.RestoreLive.PassRestoreChecks(ctx, f, id, entries))
+}
+
 // SetRestoreMaintenance implements backup.RestoreOperations.
 func (l endingLive) SetRestoreMaintenance(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, expected, next maintenance.State,
@@ -257,7 +264,7 @@ func testTakeoverEndsFailed(t *testing.T, newStore RestoreFactory, at endCommit)
 	id, b := r.stopAfter(t, at, 0, func(context.Context) error { return errHookCorrupt })
 
 	r.driveToEnd(t, b, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt.Error(), backup.RestoreDataUnchecked)
+	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt.Error(), maintenance.StateMaintenance)
 
 	failed := "restore " + id.String() + " of backup "
 	if n := r.restoreEntries(t, failed); n != 1 {
@@ -274,17 +281,20 @@ func testTakeoverEndsCleanupLimit(t *testing.T, newStore RestoreFactory, at endC
 	id, b := r.stopAfter(t, at, backup.MaxCleanupDeferrals, nil)
 
 	r.driveToEnd(t, b, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCleanupDeferralLimit.Error(), backup.RestoreDataChecked)
+	r.mustFailedAfterSwap(t, id, backup.ErrCleanupDeferralLimit.Error(), maintenance.StateNormal)
 }
 
 // mustFailedAfterSwap proves that restore id ended failed with the text of
 // text: its row and its operation, with the data of the backup live. The
-// installation stays in maintenance mode only for data that was not checked.
-func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text string, data backup.RestoreData) {
+// installation has the state state after it: maintenance only for data that did
+// not pass its checks.
+func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text string, state maintenance.State) {
 	t.Helper()
 
-	want := backup.RestoreEndText(text, data)
-	unchecked := data == backup.RestoreDataUnchecked
+	want, unchecked := text, state == maintenance.StateMaintenance
+	if unchecked {
+		want += "; " + backup.UncheckedRestoreMessage
+	}
 
 	row, err := r.st.GetRestore(t.Context(), id)
 	if err != nil {
@@ -302,11 +312,6 @@ func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text 
 
 	if r.hasLater(t) {
 		t.Fatalf("namespace %s survived the swap of restore %s", laterNamespace, id)
-	}
-
-	state := maintenance.StateNormal
-	if unchecked {
-		state = maintenance.StateMaintenance
 	}
 
 	mustState(t, r.st, state)

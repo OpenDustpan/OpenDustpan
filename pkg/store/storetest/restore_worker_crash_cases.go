@@ -134,22 +134,21 @@ func (c crashingLive) RecordRestoreEvent(
 	return nil
 }
 
-// AppendRestoreAudit implements backup.RestoreOperations.
-func (c crashingLive) AppendRestoreAudit(
+// PassRestoreChecks implements backup.RestoreOperations.
+func (c crashingLive) PassRestoreChecks(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
-) ([]audit.Entry, error) {
+) error {
 	if c.at == crashBeforeAuditAppend && c.fired.CompareAndSwap(false, true) {
 		c.gate.crash(ctx)
 
-		return nil, durable.ErrClaimLost
+		return durable.ErrClaimLost
 	}
 
-	out, err := c.RestoreLive.AppendRestoreAudit(ctx, f, id, entries)
-	if err != nil {
-		return nil, fmt.Errorf("append restore audit: %w", err)
+	if err := c.RestoreLive.PassRestoreChecks(ctx, f, id, entries); err != nil {
+		return fmt.Errorf("pass restore checks: %w", err)
 	}
 
-	return out, nil
+	return nil
 }
 
 // CleanRestoreAreas implements backup.RestoreStaging.

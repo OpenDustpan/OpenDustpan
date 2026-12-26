@@ -573,7 +573,7 @@ func devDataOf(record backup.RestoreRecord) *devDataJSON {
 // the generic catalog code, and the stored string is never shown.
 func errorCodeOf(record backup.RestoreRecord) string {
 	// A restore that stopped with no end write has no report with a code.
-	if record.DataUnchecked {
+	if record.DataUnchecked && record.State == backup.RestoreFailed {
 		return errcode.RestoreDataUnchecked
 	}
 

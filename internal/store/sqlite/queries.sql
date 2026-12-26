@@ -1825,19 +1825,29 @@ FROM restores
 WHERE state IN ('checking', 'applying')
 ORDER BY id;
 
--- name: ClearUncheckedRestores :execrows
--- Clears the mark of each restore whose live data did not pass its checks,
--- with its maintenance flag.
+-- name: MarkRestoreUnchecked :execrows
+-- Marks one running restore whose data the swap makes live: nobody checked
+-- that data yet. The swap writes it in its own transaction.
 UPDATE restores
-SET data_unchecked = 0, maintenance_entered = 0
+SET data_unchecked = 1
+WHERE id = ?1 AND state IN ('checking', 'applying');
+
+-- name: ClearUncheckedRestores :execrows
+-- Clears the mark of each restore whose live data did not pass its checks. An
+-- ended restore loses its maintenance flag too. A running restore keeps it: it
+-- leaves the mode later, in its own step.
+UPDATE restores
+SET data_unchecked = 0,
+    maintenance_entered = CASE WHEN state IN ('checking', 'applying') THEN maintenance_entered ELSE 0 END
 WHERE data_unchecked = 1;
 
 -- name: GetUncheckedRestore :one
--- Reads the newest ended restore whose live data did not pass its checks.
-SELECT id, maintenance_entered
+-- Reads the restore whose data is live and did not pass its checks: the running
+-- restore after its swap, or else the newest ended one.
+SELECT id, maintenance_entered, state
 FROM restores
 WHERE data_unchecked = 1
-ORDER BY ended_at_ms DESC, id ASC
+ORDER BY CASE WHEN state IN ('checking', 'applying') THEN 0 ELSE 1 END, ended_at_ms DESC, id ASC
 LIMIT 1;
 
 -- name: GetRestoreMaintenance :one
@@ -1883,8 +1893,8 @@ RETURNING cleanup_deferrals;
 -- A finished restore matches no row.
 UPDATE restores
 SET state = sqlc.arg(state), error = sqlc.arg(error), ended_at_ms = sqlc.arg(ended_at_ms),
-    dev_report = sqlc.arg(dev_report), data_unchecked = sqlc.arg(data_unchecked),
-    maintenance_entered = CASE WHEN CAST(sqlc.arg(data_unchecked) AS INTEGER) = 1 THEN maintenance_entered ELSE 0 END
+    dev_report = sqlc.arg(dev_report),
+    maintenance_entered = CASE WHEN data_unchecked = 1 THEN maintenance_entered ELSE 0 END
 WHERE id = sqlc.arg(id) AND state IN ('checking', 'applying');
 
 -- name: MarkRestoreApplying :execrows

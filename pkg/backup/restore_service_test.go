@@ -136,7 +136,9 @@ type restoreServiceLive struct {
 	opsClock *leaseClock
 	maint    *restoreServiceMaintenance
 	entered  map[backup.RestoreID]bool
-	areas    []backup.StagingArea
+	// unchecked is the restore whose swapped data did not pass its checks.
+	unchecked backup.RestoreID
+	areas     []backup.StagingArea
 	// events holds the stored audit events of each restore.
 	events map[backup.RestoreID]string
 	// minErr is the answer of CheckBinaryMinimum.
@@ -2281,6 +2283,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		opsClock:   nil,
 		maint:      nil,
 		entered:    map[backup.RestoreID]bool{},
+		unchecked:  "",
 		areas:      nil,
 		events:     map[backup.RestoreID]string{},
 		minErr:     nil,

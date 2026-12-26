@@ -42,7 +42,7 @@ package backup
 //	swap               the swap of the staging area of the stage  RestoreStaging.ApplyRestoreArea, in the
 //	                   result into the live data, the fence of     swap transaction
 //	                   every namespace, the control rows kept
-//	after-apply        the after-apply hook; check that each blob AppendRestoreAudit: the audit entry of
+//	after-apply        the after-apply hook; check that each blob PassRestoreChecks: the audit entry of
 //	                   the restored data names exists, and copy    the restore, in one transaction with
 //	                   a missing one again from the pinned backup  the step record
 //	leave-maintenance  when the enter result says "entered":      ConfirmRestoreMaintenance: the state is
@@ -382,42 +382,36 @@ type RestoreEnd struct {
 	// says that this restore entered maintenance mode and the state is still
 	// maintenance. A failed restore whose maintenance hold is false sets it.
 	//
-	// Data RestoreDataUnchecked keeps maintenance mode, whatever this field
-	// says. So does the mark of another restore, for Data RestoreDataUnchanged.
+	// The mark of a restore whose live data did not pass its checks keeps
+	// maintenance mode, whatever this field says.
 	LeaveMaintenance bool
-	// Data says what this restore did to the live data.
-	Data RestoreData
 }
 
-// RestoreData says what an ended restore did to the live data.
-type RestoreData int
+// Unchecked returns e as the end of a restore whose data is live and did not
+// pass its checks: its text says what an operator can do, and its report has
+// the code CodeDataUnchecked. It returns ErrCorrupt for an end that is not
+// failed: such a restore cannot succeed.
+func (e RestoreEnd) Unchecked() (RestoreEnd, error) {
+	if e.State != RestoreFailed {
+		return e, fmt.Errorf("end restore %s as %s with data that did not pass its checks: %w", e.ID, e.State, ErrCorrupt)
+	}
 
-const (
-	// RestoreDataUnchanged is a restore that did not swap its data in.
-	RestoreDataUnchanged RestoreData = iota
-	// RestoreDataUnchecked is a restore whose data is live, and did not pass
-	// its checks. The installation stays in maintenance mode.
-	RestoreDataUnchecked
-	// RestoreDataChecked is a restore whose data is live and passed its
-	// checks. The end clears the mark of each earlier restore.
-	RestoreDataChecked
-)
+	e.Error += "; " + UncheckedRestoreMessage
+
+	if e.DevReport != nil {
+		report := *e.DevReport
+		report.ErrorCode = CodeDataUnchecked
+		e.DevReport = &report
+	}
+
+	return e, nil
+}
 
 // UncheckedRestoreMessage says what an operator can do about a restore with
 // the code CodeDataUnchecked. It is a fixed text: it holds no part of the error
 // of the restore.
 const UncheckedRestoreMessage = "the restored data is live and did not pass its checks, so the installation stays " +
 	"in maintenance mode: restore another backup, or check the data and leave maintenance mode"
-
-// RestoreEndText returns text as the error of a restore that ended with data:
-// for RestoreDataUnchecked it adds what an operator can do.
-func RestoreEndText(text string, data RestoreData) string {
-	if data == RestoreDataUnchecked {
-		return text + "; " + UncheckedRestoreMessage
-	}
-
-	return text
-}
 
 // RestoreOperations is the registry of the restores table for restores that
 // run as durable operations. Each SQL store adapter implements it on the
@@ -516,6 +510,18 @@ type RestoreOperations interface {
 	// ErrRestoreNotFound, ErrRestoreNotRunning and ErrRestoreEventInvalid.
 	RecordRestoreEvent(ctx context.Context, f durable.StepFence, id RestoreID, object string) error
 
+	// PassRestoreChecks does what AppendRestoreAudit does for the restore id,
+	// whose live data passed its checks. In the same transaction it clears the
+	// mark of unchecked data that the swap set, and the mark of each earlier
+	// restore: the data of those restores is not live any more. Nothing else
+	// but a leave by an operator clears a mark.
+	PassRestoreChecks(ctx context.Context, f durable.StepFence, id RestoreID, entries []audit.Entry) error
+
+	// PassRestoreChecksUnaudited is PassRestoreChecks for a restore whose audit
+	// entries cannot be stored. It records the step of f with result, which
+	// says so.
+	PassRestoreChecksUnaudited(ctx context.Context, f durable.StepFence, id RestoreID, result []byte) error
+
 	// DeferRestoreCleanup counts one cleanup try of the applying restore id
 	// that waited for a lock on the old data, stores wait as the reason of
 	// the wait, and returns the new count, in one transaction under the fence
@@ -573,9 +579,8 @@ type RestoreOperations interface {
 	// end.State, with the error text, the end time and end.DevReport, and
 	// records the step of f, in one transaction. With end.LeaveMaintenance
 	// it leaves maintenance mode as RestoreEnd says, and clears the flag. It
-	// marks the row for end.Data RestoreDataUnchecked, and clears the mark of
-	// each other row for RestoreDataChecked. It
-	// returns the finished row. It returns ErrRestoreNotRunning for a state
+	// ends a row with the mark of unchecked data as RestoreEnd.Unchecked says,
+	// and keeps the mark. It returns the finished row. It returns ErrRestoreNotRunning for a state
 	// other than RestoreSucceeded and RestoreFailed.
 	FinishRestore(ctx context.Context, f durable.StepFence, end RestoreEnd) (RestoreRecord, error)
 
@@ -587,14 +592,18 @@ type RestoreOperations interface {
 	// clears the flag, in the transaction of that row. It keeps a row whose
 	// operation is pending or runs, also with an expired claim. It returns
 	// the rows that it marked failed. It takes no fence: it changes only rows
-	// whose operation ended. data holds the RestoreData of each restore that
-	// changed the live data, with the rules of FinishRestore.
+	// whose operation ended. ids names the
+	// restores whose ended operation the caller read. A row that it does not
+	// name waits for the next call, so that the caller can fence and audit it.
+	// The rules of FinishRestore for the mark of unchecked data apply.
 	FailEndedRestores(
-		ctx context.Context, endedAt time.Time, leave bool, data map[RestoreID]RestoreData,
+		ctx context.Context, endedAt time.Time, leave bool, ids []RestoreID,
 	) ([]RestoreRecord, error)
 
-	// UncheckedRestore returns the newest restore whose live data did not pass
-	// its checks, and false when there is none. It returns ErrCorrupt for a
+	// UncheckedRestore returns the newest ended restore whose live data did not
+	// pass its checks, and false when there is none. While a restore runs after
+	// its swap it reports false too: the live data is the data of that restore,
+	// and no operator can accept it before the checks end. It returns ErrCorrupt for a
 	// stored ID that is not a restore ID.
 	UncheckedRestore(ctx context.Context) (RestoreID, bool, error)
 
@@ -605,7 +614,8 @@ type RestoreOperations interface {
 	//   - maintenance.ErrStateChanged when the installation is not in
 	//     maintenance mode;
 	//   - maintenance.ErrNoUncheckedRestore when no restore keeps the mode;
-	//   - an *maintenance.UncheckedRestoreError when another restore keeps it.
+	//   - an *maintenance.UncheckedRestoreError when another restore keeps it, or
+	//     when the restore id still runs.
 	LeaveUncheckedRestore(ctx context.Context, id RestoreID, entry audit.Entry) error
 }
 

@@ -1099,7 +1099,7 @@ func seedRouteTestRows(t *testing.T, st *sqlite.Store, seeds []backup.Record) {
 	}
 
 	ended := time.Date(2026, time.October, 11, 13, 0, 0, 0, time.UTC)
-	if _, err := st.FailEndedRestores(t.Context(), ended, false, nil); err != nil {
+	if _, err := st.FailEndedRestores(t.Context(), ended, false, []backup.RestoreID{testRestoreID}); err != nil {
 		t.Fatalf("fail seed restore %s: %v", testRestoreID, err)
 	}
 

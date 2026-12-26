@@ -36,8 +36,15 @@ The rules of option B:
 5. The other way out is a new restore. When its data passes the checks, the server leaves the mode.
 6. If the restored access tables hold no administrator that a person can use, `opendustpan host create-temp-admin` makes a temporary administrator on the host. That person uses rule 4 or rule 5.
 7. Another part of the server that leaves the mode by itself, for example the end of an audit chain change, does not end this mode.
+8. The swap marks the data as not checked in its own transaction, and the end of the checks clears the mark. So the rules also apply while the restore runs. Between the swap and the end of the checks the server refuses each leave. The refusal has the code `maintenance.restore-unchecked` and the ID of the restore that runs. This applies to a leave with no ID, with the ID of an earlier restore and with the ID of this restore. It applies to the leave of an audit chain change too. The restore then ends the mode itself, or it fails and rule 4 applies. Before the swap a leave works as today: the swap then finds that the mode ended, and the restore changes no data.
 
-The cost: after such a failure, an installation stays closed until a person acts, also at night.
+The costs for the owner:
+
+- After such a failure, an installation stays closed until a person acts, also at night.
+- A script that leaves the mode with an empty body gets 409 in this state. Today it gets 200. The script must read the ID and send it, and a person must decide about the data first.
+- A server that started with no backup target cannot end this mode. `GET` does not name the restore, a leave with no ID answers 409 with the ID, and a leave with the ID answers 503. The way out is a restart with `--backup-target`.
+- In a rolling upgrade, a server of the older version does not know the record of the failure. If it takes the restore over after that record, it ends the operation with `ErrUnknownStep`. The mark that the swap set stays, so a server of the new version keeps the mode. If the older server runs the swap itself, it sets no mark and leaves the mode as today.
+- The stored ID of the restore that keeps the mode can be damaged. Then the read of the mode, the leave and the enter of the next restore fail. The API has no way out. The server never writes such an ID, so only a write to the database from outside can cause it. An operator must fix the ID in the `restores` table.
 
 ## Open questions
 

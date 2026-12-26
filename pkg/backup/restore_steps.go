@@ -249,10 +249,8 @@ func permanentRestoreError(err error) bool {
 // it failed too, whatever steps are recorded. An error of that record ends
 // only this try of the step.
 func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext, in restoreInput, cause error) error {
-	if data := restoredDataOf(sc.Operation); data != RestoreDataUnchanged {
-		failure := &restoreFailureError{
-			Text: sanitizeRestoreError(cause), Code: restoreErrorCode(cause), Checked: data == RestoreDataChecked,
-		}
+	if _, swapped := sc.Operation.Step(RestoreStepSwap); swapped {
+		failure := &restoreFailureError{Text: sanitizeRestoreError(cause), Code: restoreErrorCode(cause)}
 		if err := s.recordFailure(ctx, sc, failure); err != nil {
 			return err
 		}
@@ -279,25 +277,21 @@ func (s *RestoreService) endFailed(ctx context.Context, sc durable.StepContext, 
 		held = true
 	}
 
-	data := restoredDataOf(sc.Operation)
-	text := RestoreEndText(sanitizeRestoreError(cause), data)
+	_, swapped := sc.Operation.Step(RestoreStepSwap)
+	text := sanitizeRestoreError(cause)
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreFailed, Error: text, EndedAt: s.now().UTC(), DevReport: nil,
-		LeaveMaintenance: !held, Data: data,
+		LeaveMaintenance: !held,
 	}
 
-	code := restoreErrorCode(cause)
-	if data == RestoreDataUnchecked {
-		code = CodeDataUnchecked
-	}
-
-	if code != "" {
+	// After the swap the row can have the mark of unchecked data. The store then
+	// puts the code of that state into the report.
+	if code := restoreErrorCode(cause); code != "" || swapped {
 		end.DevReport = refusedReport(sc.Operation, cause, code)
 	}
 
 	fence := sc.Operation.Claim.Step(RestoreStepFinish)
 
-	_, swapped := sc.Operation.Step(RestoreStepSwap)
 	if swapped {
 		fence = sc.Operation.Claim.Step(restoreRecordFailureEnd)
 
@@ -308,7 +302,10 @@ func (s *RestoreService) endFailed(ctx context.Context, sc durable.StepContext, 
 
 	s.cleanAfterFailure(ctx, sc, in)
 
-	_, finishErr := s.live.FinishRestore(ctx, fence, end)
+	row, finishErr := s.live.FinishRestore(ctx, fence, end)
+	if finishErr == nil {
+		text = row.Error
+	}
 
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
@@ -1383,7 +1380,7 @@ func (s *RestoreService) stepAfterApply(ctx context.Context, sc durable.StepCont
 		return nil, err
 	}
 
-	_, err = s.live.AppendRestoreAudit(ctx, sc.Fence, in.ID, entries)
+	err = s.live.PassRestoreChecks(ctx, sc.Fence, in.ID, entries)
 
 	switch {
 	case err == nil:
@@ -1399,7 +1396,12 @@ func (s *RestoreService) stepAfterApply(ctx context.Context, sc durable.StepCont
 		// goes to the log.
 		s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
 
-		return encodeAfterApply(afterApplyResult{AuditFailed: true}), nil
+		err = s.live.PassRestoreChecksUnaudited(ctx, sc.Fence, in.ID, encodeAfterApply(afterApplyResult{AuditFailed: true}))
+		if err != nil {
+			return nil, fmt.Errorf("pass the checks of restore %s: %w", in.ID, err)
+		}
+
+		return nil, nil
 	}
 }
 
@@ -1705,7 +1707,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 
 	end := RestoreEnd{
 		ID: in.ID, State: RestoreSucceeded, Error: "", EndedAt: s.now().UTC(), DevReport: &report,
-		LeaveMaintenance: false, Data: restoredDataOf(sc.Operation),
+		LeaveMaintenance: false,
 	}
 
 	if _, err := s.live.FinishRestore(ctx, sc.Fence, end); err != nil {

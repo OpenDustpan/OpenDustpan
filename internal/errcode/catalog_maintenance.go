@@ -17,7 +17,7 @@ const (
 	// MaintenanceNoUncheckedRestore means that a leave names a restore, and no restore keeps maintenance mode.
 	MaintenanceNoUncheckedRestore = "maintenance.no-unchecked-restore"
 	// MaintenanceRestoreUnchecked means that a restore keeps maintenance mode, because its live data did not pass its
-	// checks, and that the leave does not name this restore.
+	// checks, and that the leave does not name this restore or that the restore still runs.
 	MaintenanceRestoreUnchecked = "maintenance.restore-unchecked"
 	// MaintenanceUnavailable means that the server cannot read the installation state.
 	MaintenanceUnavailable = "maintenance.unavailable"
@@ -55,7 +55,7 @@ func maintenanceSpecs() []Spec {
 		{
 			Code: MaintenanceRestoreUnchecked,
 			Meaning: "the live data of a restore did not pass its checks, " +
-				"and the leave does not name this restore",
+				"and the leave does not name this restore or the restore still runs",
 			Args: []Arg{{Name: argRestore, Kind: KindIdentifier}},
 		},
 		{Code: MaintenanceUnavailable, Meaning: "the server cannot read the installation state", Args: nil},

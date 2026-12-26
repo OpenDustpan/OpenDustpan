@@ -43,9 +43,6 @@ const unknownRestoreFailureText = "restore failed"
 type restoreFailureError struct {
 	Text string           `json:"error"`
 	Code RestoreErrorCode `json:"code,omitempty"`
-	// Checked reports that the restored data passed its checks before the
-	// failure.
-	Checked bool `json:"checked,omitempty"`
 }
 
 // Error implements error.
@@ -68,7 +65,7 @@ func recordedRestoreFailure(op durable.Operation) (*restoreFailureError, bool) {
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&out); err != nil || !validFailureText(out.Text) {
-		return &restoreFailureError{Text: unknownRestoreFailureText, Code: "", Checked: false}, true
+		return &restoreFailureError{Text: unknownRestoreFailureText, Code: ""}, true
 	}
 
 	if !slices.Contains(RestoreErrorCodes(), out.Code) {
@@ -101,25 +98,4 @@ func (s *RestoreService) recordFailure(
 	}
 
 	return nil
-}
-
-// restoredDataOf returns what the restore of op did to the live data. The
-// after-apply step holds the checks of the restored data. A failure also
-// records that step with the audit entries, so a recorded failure says if the
-// checks passed. A failure record that does not decode says that they did not.
-func restoredDataOf(op durable.Operation) RestoreData {
-	if _, swapped := op.Step(RestoreStepSwap); !swapped {
-		return RestoreDataUnchanged
-	}
-
-	_, checked := op.Step(RestoreStepAfterApply)
-	if failure, failed := recordedRestoreFailure(op); failed {
-		checked = failure.Checked
-	}
-
-	if checked {
-		return RestoreDataChecked
-	}
-
-	return RestoreDataUnchecked
 }

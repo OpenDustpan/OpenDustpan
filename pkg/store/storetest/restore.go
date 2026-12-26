@@ -279,7 +279,7 @@ func mustFinishRestore(t *testing.T, s RestoreStore, finish restoreFinish) backu
 	claim := restoreClaim(t, s, finish.ID)
 	end := backup.RestoreEnd{
 		ID: finish.ID, State: finish.State, Error: finish.Error, EndedAt: finish.EndedAt, DevReport: nil,
-		LeaveMaintenance: false, Data: backup.RestoreDataUnchanged,
+		LeaveMaintenance: false,
 	}
 
 	got, err := restorePortsOf(t, s).ops.FinishRestore(t.Context(), claim.Step(backup.RestoreStepFinish), end)
@@ -374,7 +374,7 @@ func checkRestoreFinishPaths(t *testing.T, s RestoreStore, first backup.RestoreR
 	claim := restoreClaim(t, s, first.ID)
 	end := backup.RestoreEnd{
 		ID: first.ID, State: backup.RestoreSucceeded, Error: "", EndedAt: endedAt, DevReport: nil,
-		LeaveMaintenance: false, Data: backup.RestoreDataUnchanged,
+		LeaveMaintenance: false,
 	}
 
 	finished, err := restorePortsOf(t, s).ops.FinishRestore(ctx, claim.Step(backup.RestoreStepFinish), end)

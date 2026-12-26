@@ -345,6 +345,40 @@ func (l *restoreServiceLive) AppendRestoreAudit(
 	return slices.Clone(entries), nil
 }
 
+// PassRestoreChecks implements backup.RestoreOperations.
+func (l *restoreServiceLive) PassRestoreChecks(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,
+) error {
+	if _, err := l.AppendRestoreAudit(ctx, f, id, entries); err != nil {
+		return err
+	}
+
+	l.passed()
+
+	return nil
+}
+
+// PassRestoreChecksUnaudited implements backup.RestoreOperations.
+func (l *restoreServiceLive) PassRestoreChecksUnaudited(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, result []byte,
+) error {
+	if err := l.recordFence(ctx, f, id, result); err != nil {
+		return err
+	}
+
+	l.passed()
+
+	return nil
+}
+
+// passed clears the mark of unchecked data.
+func (l *restoreServiceLive) passed() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.unchecked = ""
+}
+
 // FinishRestore implements backup.RestoreOperations.
 func (l *restoreServiceLive) FinishRestore(
 	ctx context.Context, f durable.StepFence, end backup.RestoreEnd,
@@ -360,11 +394,18 @@ func (l *restoreServiceLive) FinishRestore(
 // restore entered when end says so.
 func (l *restoreServiceLive) end(ctx context.Context, end backup.RestoreEnd) (backup.RestoreRecord, error) {
 	l.mu.Lock()
-	entered := l.entered[end.ID]
+	entered, unchecked := l.entered[end.ID], l.unchecked == end.ID
 	l.entered[end.ID] = false
 	l.mu.Unlock()
 
-	if entered && end.LeaveMaintenance && end.Data != backup.RestoreDataUnchecked {
+	if unchecked {
+		var err error
+		if end, err = end.Unchecked(); err != nil {
+			return backup.RestoreRecord{}, err
+		}
+	}
+
+	if entered && end.LeaveMaintenance && !unchecked {
 		l.maint.leaveAtEnd()
 	}
 
@@ -379,7 +420,7 @@ func (l *restoreServiceLive) end(ctx context.Context, end backup.RestoreEnd) (ba
 
 // FailEndedRestores implements backup.RestoreOperations.
 func (l *restoreServiceLive) FailEndedRestores(
-	ctx context.Context, endedAt time.Time, leave bool, data map[backup.RestoreID]backup.RestoreData,
+	ctx context.Context, endedAt time.Time, leave bool, ids []backup.RestoreID,
 ) ([]backup.RestoreRecord, error) {
 	rows, err := l.registry.ListRestores(ctx)
 	if err != nil {
@@ -403,14 +444,14 @@ func (l *restoreServiceLive) FailEndedRestores(
 
 	for i := range rows {
 		text, ended := texts[backup.RestoreOperationKey(rows[i].ID)]
-		if !ended || (rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
+		if !ended || !slices.Contains(ids, rows[i].ID) || (rows[i].State != backup.RestoreChecking && rows[i].State != backup.RestoreApplying) {
 			continue
 		}
 
 		row, err := l.end(ctx, backup.RestoreEnd{
-			ID: rows[i].ID, State: backup.RestoreFailed, Error: backup.RestoreEndText(text, data[rows[i].ID]),
+			ID: rows[i].ID, State: backup.RestoreFailed, Error: text,
 			EndedAt: endedAt, DevReport: nil,
-			LeaveMaintenance: leave, Data: data[rows[i].ID],
+			LeaveMaintenance: leave,
 		})
 		if err != nil {
 			return failed, err
@@ -423,7 +464,7 @@ func (l *restoreServiceLive) FailEndedRestores(
 }
 
 // UncheckedRestore implements backup.RestoreOperations. The store suites prove
-// the mark of unchecked data: this fake holds none.
+// it: this fake reports none.
 func (l *restoreServiceLive) UncheckedRestore(context.Context) (backup.RestoreID, bool, error) {
 	return "", false, nil
 }
@@ -584,6 +625,7 @@ func (l *restoreServiceLive) ApplyRestoreArea(
 	}
 
 	l.decisions = append(l.decisions, d)
+	l.unchecked = a.Restore
 	l.mu.Unlock()
 
 	return kept, l.recordFence(ctx, f, a.Restore, backup.EncodeRestoreSwap(kept, recorded))

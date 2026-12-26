@@ -62,7 +62,7 @@ When a step fails after the swap, the server SHALL record the failure under the 
 
 ### Requirement: Unchecked data keeps maintenance mode
 
-When a restore fails after its swap and the restored data did not pass its checks, the installation SHALL stay in maintenance mode. It SHALL stay so until a later restore ends with data that passed its checks, or an operator leaves the mode. A failure or a cancel before the swap SHALL leave the mode that the restore entered, unless the data of an earlier restore is unchecked. A maintenance mode that an operator entered SHALL stay.
+The swap SHALL mark the restored data as not checked, in its own transaction. The server SHALL clear the mark in the transaction that records that the checks passed. While a running restore has the mark, the server SHALL refuse each leave with the code `maintenance.restore-unchecked` and the ID of this restore, also a leave that names it. When a restore fails after its swap and the restored data did not pass its checks, the installation SHALL stay in maintenance mode. It SHALL stay so until a later restore ends with data that passed its checks, or an operator leaves the mode. A failure or a cancel before the swap SHALL leave the mode that the restore entered, unless the data of an earlier restore is unchecked. A maintenance mode that an operator entered SHALL stay.
 
 While the mode is on, `GET /api/dustpan/v1/maintenance` SHALL name the restore with its ID, the code `restore.data-unchecked` and a fixed text. The answer SHALL hold no part of the stored error. The server SHALL give this part only to a principal with `server:maintenance`.
 
@@ -71,6 +71,14 @@ While an unchecked restore keeps the mode, a leave SHALL name this restore. A le
 #### Scenario: Check of the restored data fails
 - **WHEN** a check of the restored data fails after the swap
 - **THEN** the restore ends failed, the installation stays in maintenance mode, and the answer names the restore
+
+#### Scenario: Leave during the checks
+- **WHEN** an operator or a change of the audit chain leaves the mode after the swap of a restore and before the end of its checks
+- **THEN** the server refuses the leave with the ID of the restore that runs, and the mode stays
+
+#### Scenario: Operation ends while a server ends the rows
+- **WHEN** the operation of a restore ends after a server read the ended operations and before it ends the rows
+- **THEN** the row waits for the next round, which fences the namespaces, writes the audit entry and keeps the mode
 
 #### Scenario: Checks passed before the failure
 - **WHEN** the restored data passed its checks and a later step fails

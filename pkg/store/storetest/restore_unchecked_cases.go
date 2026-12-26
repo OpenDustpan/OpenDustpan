@@ -78,7 +78,7 @@ func uncheckedRigAfter(
 
 	id := r.start(t, a, false, false)
 	r.driveToEnd(t, a, id)
-	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt.Error(), backup.RestoreDataUnchecked)
+	r.mustFailedAfterSwap(t, id, backup.ErrCorrupt.Error(), maintenance.StateMaintenance)
 	r.mustUnchecked(t, id)
 
 	return r, id, b
@@ -324,7 +324,7 @@ func testLeaveAfterAnotherEnd(t *testing.T, newStore RestoreFactory) {
 
 	next := r.start(t, failing, false, false)
 	r.driveToEnd(t, failing, next)
-	r.mustFailedAfterSwap(t, next, backup.ErrCorrupt.Error(), backup.RestoreDataUnchecked)
+	r.mustFailedAfterSwap(t, next, backup.ErrCorrupt.Error(), maintenance.StateMaintenance)
 
 	mustKeptBy(t, failing.LeaveUnchecked(t.Context(), read, leaveEntry()), next)
 	mustState(t, r.st, maintenance.StateMaintenance)

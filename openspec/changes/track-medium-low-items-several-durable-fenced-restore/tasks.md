@@ -42,3 +42,5 @@
 - [x] 6.4 The e2e suite reads the unchecked restore and leaves the mode. Check: `TestMaintenance` in `e2e/e2e_test.go`.
 - [x] 6.5 SECURITY. Refuse a leave that does not name the unchecked restore. Compare the ID in the transaction of the leave. Check: the leave cases of `pkg/store/storetest/restore_unchecked_cases.go` on SQLite and PostgreSQL, and `TestLeaveMaintenanceNeedsTheUncheckedRestore` in `internal/api/server`.
 - [x] 6.6 Keep the mode when a change of the audit chain ends. Check: `TestAuditChainKeepsTheModeOfAnUncheckedRestore` in `pkg/dustpan`.
+- [x] 6.7 SECURITY. Mark the data as not checked in the swap transaction, and clear the mark with the record of the checks that passed. Refuse each leave between them. Check: `pkg/store/storetest/restore_window_cases.go` in `TestRestoreConformance`, on SQLite and PostgreSQL.
+- [x] 6.8 SECURITY. End only the rows of the operations that the server read as ended. Check: the case `an operation that ends after the read of the operations keeps maintenance mode`, on SQLite and PostgreSQL.

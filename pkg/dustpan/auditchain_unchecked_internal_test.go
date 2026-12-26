@@ -20,7 +20,7 @@ type keptState struct {
 
 // LeaveMaintenance implements maintenance.Store.
 func (keptState) LeaveMaintenance(context.Context) error {
-	return &maintenance.UncheckedRestoreError{Restore: "rst-aaaaaaaaaaaaaaaaaaaa"}
+	return &maintenance.UncheckedRestoreError{Restore: "rst-aaaaaaaaaaaaaaaaaaaa", Running: false}
 }
 
 // TestAuditChainKeepsTheModeOfAnUncheckedRestore proves that the two automatic

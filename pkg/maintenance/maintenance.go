@@ -74,7 +74,8 @@ var (
 	ErrHeld = errors.New("maintenance mode is held until the audit chain change ends")
 	// ErrRestoreUnchecked reports a leave of the maintenance mode that a restore
 	// keeps, because its live data did not pass its checks, when the leave names
-	// no restore or another one. The error is an *UncheckedRestoreError.
+	// no restore or another one, or when that restore still runs. The error is an
+	// *UncheckedRestoreError.
 	ErrRestoreUnchecked = errors.New("the live data of a restore did not pass its checks")
 	// ErrNoUncheckedRestore reports a leave that names a restore while no
 	// restore keeps maintenance mode.
@@ -155,10 +156,17 @@ type Store interface {
 type UncheckedRestoreError struct {
 	// Restore is the ID of the restore that keeps maintenance mode.
 	Restore string
+	// Running reports that the restore still checks its live data. No leave
+	// ends the mode before the restore ends.
+	Running bool
 }
 
 // Error implements error.
 func (e *UncheckedRestoreError) Error() string {
+	if e.Running {
+		return "restore " + e.Restore + " still checks its live data: wait for its end to leave maintenance mode"
+	}
+
 	return ErrRestoreUnchecked.Error() + ": name the restore " + e.Restore + " to leave maintenance mode"
 }
 
