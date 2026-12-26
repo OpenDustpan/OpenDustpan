@@ -22,11 +22,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -349,6 +351,12 @@ func TestSourcePhase(t *testing.T) {
 	}
 }
 
+// noSubmodule are the lines in the job log for the submodule of codePack.
+const noSubmodule = "dustpan-launcher: the code of this job is not complete: 1 submodule(s) and 0 Git LFS file(s) " +
+	"have no content. The source filter of the namespace does not allow them, or the server cannot get them. " +
+	"So the result of this job can be wrong: a plan can propose to delete resources that the missing code describes\n" +
+	"dustpan-launcher: no content: submodule \"mod\"\n"
+
 // TestCodeDirectory proves that a step starts in the directory of the code location, and
 // that the directory of a step is relative to it. The top has other code.
 func TestCodeDirectory(t *testing.T) {
@@ -375,6 +383,11 @@ func TestCodeDirectory(t *testing.T) {
 
 				if got := c.log("show"); !strings.Contains(got, tc.want) {
 					t.Errorf("the step printed %q, want %q", got, tc.want)
+				}
+
+				// The commit has the submodule mod, and the source has no file of it.
+				if got := c.stepLog("show"); strings.Count(got, noSubmodule) != 1 {
+					t.Errorf("the log is %q, want one time %q", got, noSubmodule)
 				}
 			})
 		}
@@ -512,8 +525,10 @@ func sourceRefusals(tb testing.TB) []sourceRefusal {
 		},
 		{
 			"the server has no code", func(c *codeServer) {
-				c.answers = []any{refusal(409, protocol.ErrorSourceFailed)}
-			}, protocol.ErrorSourceFailed,
+				c.answers = []any{
+					answer(409, &protocol.Error{Code: protocol.ErrorSourceFailed, Message: "", Supported: ""}),
+				}
+			}, "the server answered 409 " + protocol.ErrorSourceFailed,
 		},
 		{
 			"a hidden character in the reason", func(c *codeServer) {
@@ -954,13 +969,18 @@ func TestNoSource(t *testing.T) {
 
 	var log bytes.Buffer
 
-	c := newFake(step("show", "true"))
+	c := newFake(step("show", "true"), step("next", "true"))
 	rc := config(t, c)
 	rc.Logger = slog.New(slog.NewTextHandler(&log, nil))
 	wantExit(t, rc, launcher.ExitOK)
 
 	if !strings.Contains(log.String(), "the assignment has no source: the steps run in an empty checkout") {
 		t.Errorf("the log is %q, want a line on the empty checkout", log.String())
+	}
+
+	if first, second := c.stepLog("show"), c.stepLog("next"); strings.Count(first, run.NoCodeLine) != 1 ||
+		strings.Contains(second, run.NoCodeLine) {
+		t.Errorf("the step logs are %q and %q, want one line on the missing code in the first", first, second)
 	}
 }
 
@@ -994,3 +1014,76 @@ func TestSourceRenewal(t *testing.T) {
 
 // stepUserSets are the capability sets of a launcher with a step user.
 func stepUserSets() (runner.CapabilitySets, error) { return runner.StepUserCapabilities(), nil }
+
+// TestReasonOfAFailedSource proves that the report of the phase has the reason of the
+// server for code that never comes, with no token, and that no log has the reason.
+func TestReasonOfAFailedSource(t *testing.T) {
+	t.Parallel()
+
+	const reason = "the repository acme/infra does not exist"
+
+	c := newCodeServer(t)
+	c.answers = []any{answer(409, &protocol.Error{
+		Code: protocol.ErrorSourceFailed, Message: reason + " " + handoff, Supported: "",
+	})}
+
+	rc := sourceRun(t, c, asLauncher)
+	wantExit(t, rc, launcher.ExitSource)
+
+	if c.finish == nil || c.finish.Message != "source: "+reason+" "+launcher.MaskText {
+		t.Errorf("finish = %+v, want the reason of the server with no token", c.finish)
+	}
+
+	if log := rc.messages.String(); strings.Contains(log, reason) ||
+		!strings.Contains(log, "the server answered 409 "+protocol.ErrorSourceFailed) {
+		t.Errorf("the log is %q, want the status and the code only", log)
+	}
+}
+
+// TestAProgramStartsWhereItsStepStarts proves that the program of an output has the
+// directory of its step in the code of the job, so that it finds the plan file there.
+func TestAProgramStartsWhereItsStepStarts(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCodeServer(t)
+			c.assignment.Phase = "plan"
+			c.assignment.Source.Directory = "infra"
+			c.assignment.Steps = []protocol.Step{
+				planStep("plan", "printf %s '"+planText+"' > tfplan", output(planKind, planPath),
+					programOutput("cat tfplan; pwd")),
+			}
+
+			rc := sourceRun(t, c, user)
+			wantExit(t, rc, launcher.ExitOK)
+
+			want := planText + filepath.Join(rc.workDir, "checkout", "infra") + "\n"
+			if c.planParts[planKind] != planText || c.planParts[displayKind] != want {
+				t.Errorf("parts = %q, want the plan and %q", c.planParts, want)
+			}
+		})
+	}
+}
+
+// TestLongReasonOfAFailedSource proves that a long reason of the server does not make the
+// report of the phase too long for the server.
+//
+// Guard under test: stepchild.OneReason in runWork.
+func TestLongReasonOfAFailedSource(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	c.answers = []any{answer(409, &protocol.Error{
+		Code: protocol.ErrorSourceFailed, Message: strings.Repeat("é\r\n", 5000), Supported: "",
+	})}
+
+	wantExit(t, sourceRun(t, c, asLauncher), launcher.ExitSource)
+
+	if c.finish == nil || !strings.HasPrefix(c.finish.Message, "source: é??é") ||
+		len(c.finish.Message) > len("source: ")+stepchild.MaxCheckoutReason || !utf8.ValidString(c.finish.Message) {
+		t.Errorf("finish = %.80v, want one line of at most %d bytes", c.finish, stepchild.MaxCheckoutReason)
+	}
+}

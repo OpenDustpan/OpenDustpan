@@ -49,32 +49,33 @@ func (a *answer) Write(p []byte) (int, error) {
 
 // writeCheckout writes the files of the commit of in to its directory, as the user
 // of the steps. The deadline of ctx is its time limit, and it needs one. The end of
-// ctx stops the work.
+// ctx stops the work. The lines are for the log of the job.
 func (s stepIdentity) writeCheckout(
 	ctx context.Context, in *stepchild.CheckoutInput, pack, spool *os.File,
-) error {
+) ([]string, error) {
 	end, ok := ctx.Deadline()
 	if !ok {
-		return errNoDeadline
+		return nil, errNoDeadline
 	}
 
 	if err := checkReadOnly(pack); err != nil {
-		return err
+		return nil, err
 	}
 
 	if s.user == nil {
-		if err := stepchild.WriteCheckout(ctx, in, pack, spool); err != nil {
-			return fmt.Errorf("%w: %w", errCheckout, err)
+		notes, err := stepchild.WriteCheckout(ctx, in, pack, spool)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errCheckout, err)
 		}
 
-		return nil
+		return notes, nil
 	}
 
 	in.Millis = max(1, min(time.Until(end), stepchild.MaxCheckout).Milliseconds())
 
 	raw, err := stepchild.EncodeCheckout(in)
 	if err != nil {
-		return fmt.Errorf("encode the input of the checkout: %w", err)
+		return nil, fmt.Errorf("encode the input of the checkout: %w", err)
 	}
 
 	var (
@@ -84,7 +85,7 @@ func (s stepIdentity) writeCheckout(
 
 	cmd := s.childCmd([]string{"checkout"}, bytes.NewReader(raw), &out, &errOut, []*os.File{pack, spool})
 	if err = cmd.Start(); err != nil {
-		return fmt.Errorf("%w: start: %w", ErrStepChild, err)
+		return nil, fmt.Errorf("%w: start: %w", ErrStepChild, err)
 	}
 
 	done := make(chan error, 1)
@@ -95,7 +96,7 @@ func (s stepIdentity) writeCheckout(
 	case err = <-done:
 		return checkoutResult(out.buf.Bytes(), &errOut, err)
 	case <-ctx.Done():
-		return errors.Join(fmt.Errorf("%w: %w", errCheckout, ctx.Err()), s.endCheckout(cmd.Process.Pid, done))
+		return nil, errors.Join(fmt.Errorf("%w: %w", errCheckout, ctx.Err()), s.endCheckout(cmd.Process.Pid, done))
 	}
 }
 
@@ -136,21 +137,21 @@ func (s stepIdentity) endCheckout(pid int, done <-chan error) error {
 
 // checkoutResult returns nil only when the child ended with the code 0 and gave the
 // result ok.
-func checkoutResult(raw []byte, errOut *capped, waitErr error) error {
+func checkoutResult(raw []byte, errOut *capped, waitErr error) ([]string, error) {
 	a, err := stepchild.ReadCheckoutAnswer(raw)
 
 	switch {
 	case err != nil && waitErr != nil:
-		return fmt.Errorf("%w: %s", errCheckout, childMessage(errOut, waitErr))
+		return nil, fmt.Errorf("%w: %s", errCheckout, childMessage(errOut, waitErr))
 	case err != nil:
-		return fmt.Errorf("%w: %w", errCheckout, err)
+		return nil, fmt.Errorf("%w: %w", errCheckout, err)
 	case a.Result == stepchild.CheckoutNotEmpty:
-		return fmt.Errorf("%w: %w", errCheckout, checkout.ErrNotEmpty)
+		return nil, fmt.Errorf("%w: %w", errCheckout, checkout.ErrNotEmpty)
 	case a.Result != stepchild.CheckoutOK:
-		return fmt.Errorf("%w: %s: %s", errCheckout, a.Result, a.Reason)
+		return nil, fmt.Errorf("%w: %s: %s", errCheckout, a.Result, a.Reason)
 	case waitErr != nil:
-		return fmt.Errorf("%w: the child gave the result ok and ended with an error: %w", errCheckout, waitErr)
+		return nil, fmt.Errorf("%w: the child gave the result ok and ended with an error: %w", errCheckout, waitErr)
 	default:
-		return nil
+		return a.Notes, nil
 	}
 }

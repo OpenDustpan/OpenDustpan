@@ -405,7 +405,18 @@ func (f *fakeServer) log(step string) string {
 
 	// The first line is the note of the cleanup mode. TestRunWritesTheCleanupMode
 	// checks it; the other tests compare the output of the step.
-	return strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+	log := strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+
+	// TestNoSource and TestCodeDirectory check the line on missing code.
+	return strings.TrimPrefix(strings.TrimPrefix(log, run.NoCodeLine), noSubmodule)
+}
+
+// stepLog returns the stored log of the step with the notes of the launcher.
+func (f *fakeServer) stepLog(step string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return string(bytes.Join(f.logs[step], nil))
 }
 
 // lockedBuffer is a buffer that the logger of a run writes to.
@@ -556,7 +567,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 	cfg := &run.Config{
 		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil, StepUser: nil},
 		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
-		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
+		Logger: slog.New(slog.NewTextHandler(messages, nil)), LogMask: nil,
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),

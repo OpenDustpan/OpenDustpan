@@ -115,8 +115,13 @@ func (p *plan) fill(f *os.File, e *entry, mode os.FileMode) error {
 	}
 
 	// The reader checks the ID of the object again at its end.
-	if _, err = io.Copy(f, r); err != nil {
+	out := &headWriter{w: f, head: nil}
+	if _, err = io.Copy(out, r); err != nil {
 		return packError(err)
+	}
+
+	if out.pointer() {
+		e.kind = kindPointer
 	}
 
 	if err = f.Chmod(mode); err != nil {
