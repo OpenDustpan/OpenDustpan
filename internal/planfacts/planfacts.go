@@ -245,9 +245,11 @@ func jobError(err error) error {
 // try gives the same error.
 func partError(err error) error {
 	switch {
-	case errors.Is(err, job.ErrNotFound), errors.Is(err, secret.ErrShredded):
+	case errors.Is(err, job.ErrNotFound), errors.Is(err, secret.ErrShredded),
+		errors.Is(err, namespace.ErrNotFound):
 		return fmt.Errorf("%w: its content is deleted: %w", ErrUnknown, err)
-	case errors.Is(err, secret.ErrDecrypt), errors.Is(err, job.ErrDamaged):
+	case errors.Is(err, secret.ErrDecrypt), errors.Is(err, job.ErrDamaged),
+		errors.Is(err, secret.ErrItemKeyBlobMismatch), errors.Is(err, secret.ErrInvalidItemRef):
 		return fmt.Errorf("%w: its content is damaged: %w", ErrUnknown, err)
 	case errors.Is(err, secret.ErrKeyNotFound), errors.Is(err, secret.ErrKeyNotConfigured),
 		errors.Is(err, secret.ErrWrapperMismatch):
