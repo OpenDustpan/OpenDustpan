@@ -746,6 +746,55 @@ func checkNoRecord(t *testing.T, name string, c noRecordCase) {
 	}
 }
 
+// TestTheEndOfThePhaseWins checks that no tunnel to the server passes after the end of the
+// phase of one sink, also when another sink stopped for a reason that lets it pass.
+//
+// Guards under test: endedOr in reserve and in start.
+func TestTheEndOfThePhaseWins(t *testing.T) {
+	t.Parallel()
+
+	for _, first := range []error{ErrRecordsFull, ErrRecordsRefused} {
+		synctest.Test(t, func(t *testing.T) {
+			slots := 10
+			if errors.Is(first, ErrRecordsFull) {
+				slots = 0
+			}
+
+			stopped, ended := newQueueEnv(t, slots, nil), newQueueEnv(t, 10, nil)
+			qs := recordQueues{stopped.q, ended.q}
+
+			qs.lock()
+
+			if slots != 0 {
+				stopped.q.end(first)
+			}
+
+			ended.q.end(ErrRecordsEnded)
+			qs.unlock()
+
+			if err := qs.reserve(slotsPerRequest); !errors.Is(err, ErrRecordsEnded) {
+				t.Errorf("%v: reserve = %v, want %v", first, err, ErrRecordsEnded)
+			}
+
+			if slots != 0 {
+				if err := qs.start(queued{rec: *new(Record), to: toServer, size: 0}); !errors.Is(err, ErrRecordsEnded) {
+					t.Errorf("%v: start = %v, want %v", first, err, ErrRecordsEnded)
+				}
+			}
+
+			if n := stopped.q.used + ended.q.used; n != 0 {
+				t.Errorf("%v: %d slots in use, want 0", first, n)
+			}
+
+			for _, q := range qs {
+				if err := q.close(); err != nil {
+					t.Errorf("%v: close = %v", first, err)
+				}
+			}
+		})
+	}
+}
+
 // TestARequestWithNoRecordIsMissed checks that a request that the job proxy refuses for a
 // full buffer counts as missing, and that nothing counts after the end of the phase.
 //

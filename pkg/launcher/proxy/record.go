@@ -150,10 +150,11 @@ type queued struct {
 // order, in batches of 1 to proxyrecord.MaxBatchRecords. After an error it gives the
 // same batch again, with no other record in it. An error that wraps
 // ErrRecordsRefused or ErrRecordsEnded is final: the job proxy gives no more
-// records, and it refuses each new request. Write must not keep recs.
+// records, and it refuses each new request. Only a tunnel to the server goes on after
+// ErrRecordsRefused. Write must not keep recs.
 //
 // End comes once, after the last Write. missing is the number of the records and of
-// the refused requests that no batch has, so 0 says that the records are complete.
+// the requests with no record that no batch has, so 0 says that the records are complete.
 // After an error the job proxy can call End again with the same number.
 type Records interface {
 	Write(recs []Record) error
@@ -233,7 +234,7 @@ type recordQueue struct {
 	final error
 	// lost counts the records that a final error lost.
 	lost int
-	// missed counts the requests that the job proxy refused with no record.
+	// missed counts the requests with no record: refused ones, and tunnels to the server.
 	missed int
 	closed bool
 }
@@ -537,7 +538,7 @@ func (q *recordQueue) rest(d time.Duration, early func() bool) bool {
 	return true
 }
 
-// miss counts a request that the job proxy refused with no record.
+// miss counts a request with no record: a refused one, or a tunnel to the server.
 //
 // After the end of the phase no log shows a request, so it counts none.
 func (q *recordQueue) miss() {
@@ -676,14 +677,31 @@ func (qs recordQueues) reserve(n int) error {
 		if err := q.reserve(n); err != nil {
 			qs[:i].free(n)
 
-			return err
+			qs.lock()
+			defer qs.unlock()
+
+			return qs.endedOr(err)
 		}
 	}
 
 	return nil
 }
 
-// miss counts, for each sink, a request that the job proxy refused with no record.
+// endedOr returns ErrRecordsEnded when the phase of a sink ended, or err. No request
+// passes after that end, but a tunnel to the server passes after the other errors. So the
+// order of the sinks must not hide it. The caller holds each lock.
+func (qs recordQueues) endedOr(err error) error {
+	for _, q := range qs {
+		if errors.Is(q.final, ErrRecordsEnded) {
+			return q.final
+		}
+	}
+
+	return err
+}
+
+// miss counts, for each sink, a request with no record: a refused one, or a tunnel to
+// the server.
 func (qs recordQueues) miss() {
 	for _, q := range qs {
 		q.miss()
@@ -705,7 +723,7 @@ func (qs recordQueues) start(r queued) error {
 
 	for _, q := range qs {
 		if err := q.stopped(); err != nil {
-			return err
+			return qs.endedOr(err)
 		}
 	}
 

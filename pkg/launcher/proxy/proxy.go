@@ -615,8 +615,8 @@ func (p *Proxy) peerOf(key hostKey) peer {
 }
 
 // start queues the start of an allowed request. The caller calls it before it
-// connects to the host, so that a host never gets a request with no record. The
-// record of finish is then the end. It returns false when a sink stopped: the
+// connects to the host, so that no host but the server gets a request with no record.
+// The record of finish is then the end. It returns false when a sink stopped: the
 // caller then refuses the request. A tunnel to the server goes on, and to is then
 // toServerNoRecord.
 func (p *Proxy) start(rec *Record, to *peer) bool {

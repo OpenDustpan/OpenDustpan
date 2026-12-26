@@ -472,8 +472,9 @@ func TestRecordsAfterTheLastTime(t *testing.T) {
 	}
 }
 
-// TestRefusedRecordsStopTheJob checks that no request passes after the server refused the
-// records for good, also not one to the server, and that the job log says why.
+// TestRefusedRecordsStopTheJob checks that no request to another host passes after the
+// server refused the records for good, that a tunnel to the server does, so that the job
+// can save its state, and that the job log says why.
 func TestRefusedRecordsStopTheJob(t *testing.T) {
 	t.Parallel()
 
@@ -498,9 +499,11 @@ func TestRefusedRecordsStopTheJob(t *testing.T) {
 		runtime.Gosched()
 	}
 
-	for _, address := range []string{server, "two.example:443"} {
-		if status := connectTo(t, r, address); status != http.StatusServiceUnavailable {
-			t.Errorf("CONNECT %s after the refusal = %d, want 503", address, status)
+	for address, want := range map[string]int{
+		server: http.StatusOK, "two.example:443": http.StatusServiceUnavailable,
+	} {
+		if status := connectTo(t, r, address); status != want {
+			t.Errorf("CONNECT %s after the refusal = %d, want %d", address, status, want)
 		}
 	}
 

@@ -492,7 +492,8 @@ func New(cfg *Config) (*Server, error) {
 		guard.rules.LoopbackForTests = true
 	}
 
-	// Fail closed: no request passes without a record on the server.
+	// Fail closed: a job proxy needs a sink on the server. Only a tunnel to the server
+	// passes when that sink stops.
 	if cfg.Records == nil {
 		return nil, ErrNoRecords
 	}

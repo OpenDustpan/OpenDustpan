@@ -137,3 +137,4 @@ time. After that time the answer is 410 with the code `job.log-gone`.
 The audit log keeps the counts for longer. When a phase with a job proxy ends,
 the server writes one entry with the reason `proxy-phase-ended`. The entry has the
 phase, the numbers of allowed and refused requests, and the digest of the rules.
+When records are missing at that time, it also has their number in `missing`.

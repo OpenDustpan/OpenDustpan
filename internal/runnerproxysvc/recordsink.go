@@ -177,7 +177,7 @@ func (s *serverSink) Write(recs []proxy.Record) error {
 
 	if err := s.sender.SendRecords(ctx, s.seq, out); err != nil {
 		if errors.Is(err, proxy.ErrRecordsRefused) {
-			// The next requests of the job get 503. This line tells the reader of
+			// The next requests to other hosts get 503. This line tells the reader of
 			// the job log why.
 			return errors.Join(err, s.blocked.recordsRefused(refusalCode(err)))
 		}
