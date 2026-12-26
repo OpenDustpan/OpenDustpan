@@ -38,11 +38,12 @@ func (o *object) index() map[string]int {
 }
 
 // checkTofuKey accepts the name of an OpenTofu variable: a letter or '_', then
-// letters, digits, marks, '_' and '-'.
+// letters, digits, marks, '_' and '-'. It refuses a character that shows as
+// nothing, because two different keys then look the same.
 func checkTofuKey(key string) error {
 	for i, r := range key {
 		first := unicode.IsLetter(r) || r == '_'
-		if first || i > 0 && (unicode.IsDigit(r) || unicode.IsMark(r) || r == '-') {
+		if !isBlank(r) && (first || i > 0 && (unicode.IsDigit(r) || unicode.IsMark(r) || r == '-')) {
 			continue
 		}
 

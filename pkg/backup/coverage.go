@@ -87,6 +87,7 @@ var ControlTables = []string{
 // values after the end that the caller was told. A pending model connection
 // document belongs to a probe that runs now: a restore that brought one back
 // would let an old probe promote a document that the restore removed.
+// The delivery table has no writer yet. It stays empty until publication ships.
 // The restore also discards probe states and their start times. A
 // pending sign-in lives for minutes, so a restore cancels it. A recovery code
 // that a restore brought back would be valid again after its use. A backup
@@ -102,6 +103,7 @@ var EmptiedTables = []string{
 	"agent_probes",
 	TableDurableHeartbeats,
 	TableFirstAdministratorCodes,
+	TableFollowsDeliveries,
 	TableGateBreakGlassPasses,
 	TableGitHostEventReceiptCount,
 	TableGitHostEventReceipts,
