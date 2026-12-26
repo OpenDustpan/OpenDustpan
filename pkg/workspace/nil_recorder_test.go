@@ -123,11 +123,11 @@ func overrideFixture(t *testing.T) fixture {
 	}
 
 	allow := namespace.Overrides{Unlocked: true, Forced: true}
-	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+	if err := f.setNamespaceOverrides(ctx, allow); err != nil {
 		t.Fatalf("set namespace switches: %v", err)
 	}
 
-	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow, switchEntry()); err != nil {
 		t.Fatalf("set unit switches: %v", err)
 	}
 

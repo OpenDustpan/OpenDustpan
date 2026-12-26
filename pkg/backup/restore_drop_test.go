@@ -158,6 +158,12 @@ func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 		t.Fatalf("restore at the limit: error %q, deferrals %d", row.Error, row.CleanupDeferrals)
 	}
 
+	// The error is what shows an operator that the old data stayed, and how to
+	// drop it.
+	if !strings.Contains(row.Error, `DROP SCHEMA "restore_prev_<id>" CASCADE`) {
+		t.Fatalf("restore at the limit: the error %q does not name the command that drops the old data", row.Error)
+	}
+
 	if got := cleanupAuditOf(setup); got != (cleanupAudit{first: 1, last: 1}) {
 		t.Fatalf("cleanup audit entries = %+v, want the first and the last", got)
 	}
