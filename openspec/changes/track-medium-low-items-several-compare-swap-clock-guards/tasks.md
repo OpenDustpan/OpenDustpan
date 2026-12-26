@@ -1,36 +1,26 @@
-## 0. Confirm against the code first
+## 1. The audit chain record (#670 item M10)
 
-- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 1.1 Confirm against the code first. Check: the pull request body lists each difference between the first version of this change and main.
+- [x] 1.2 Add the conformance cases of `SwapChainRecord` and `UpdateChainRecord` in `pkg/audit/audittest/record_swap.go`: a stale write, one difference in each field, eight concurrent writers, concurrent updates of three fields. Check: `go test ./internal/store/sqlite ./internal/store/postgres -run TestAuditChainConformance` passes, and the four cases fail when the statement compares nothing.
+- [x] 1.3 Replace `SaveChainRecord` with `SwapChainRecord` in the port and in both stores. Check: `rg SaveChainRecord --type go` has no match outside the name of a test helper.
+- [x] 1.4 Run a lost decision of a start, a restore step and a migration again. Check: `go test ./pkg/dustpan -run 'TestStartKeeps|TestStartCompares|TestStartFailsClosed|TestMaintenanceNote|TestRestoreStep'` and `go test ./pkg/audit -run 'TestMigrationKeeps|TestUpdateChainRecordStops'` pass.
 
-## 1. Failing tests first
+- [x] 1.5 Keep a wait at the clear of the note, and a later change at the end of an old migration. Removal tests: `TestClearedNoteKeepsTheWaitOfAnotherInstance` and `TestMigrationKeepsALaterChange`. Check: `go test ./pkg/dustpan -run ClearedNote` and `go test ./pkg/audit -run LaterChange`.
+- [x] 1.6 Make a write of the record wait for the swap of a restore on PostgreSQL. Removal test: `TestRestoreSwapLosesNoChainRecordWrite`. Check: `go test ./internal/store/postgres -run ChainRecordWrite`.
+- [x] 1.7 Give an approval and a withdrawal one winner, in one transaction. Removal tests: the `withdrawal`, `approval` and `withdrawn` cases of `pkg/audit/audittest/chain_withdraw.go` on both stores, and `pkg/dustpan/auditchain_withdraw_internal_test.go`. Check: `go test ./internal/store/sqlite ./internal/store/postgres -run Chain` and `go test ./pkg/dustpan -run 'Withdraw|EarlierVersion'`.
 
-- [ ] 1.1 Add failing audit append race test in pkg/audit/audittest/chain.go:615 (func testChainConcurrentEnds) through AppendChain (NEW method on the audit store port) with two claims on one head. The task adds the NEW top-level test `TestChainConcurrent` in a `_test.go` file of `pkg/audit`, so that the Check runs it. Check: `go test ./pkg/audit/... -run TestChainConcurrent -count=1` fails on main and passes after
-- [ ] 1.2 Add failing shared clock test in pkg/store/storetest/attempt_deadline.go:286 (func testDatabaseClock) for IsExpired (NEW func) on lease, session, and sign-in expiry with a skewed process clock. The task adds the NEW top-level test `TestDatabaseClock` in a `_test.go` file of `pkg/store`, so that the Check runs it. Check: `go test -timeout 60m ./pkg/store/... -run TestDatabaseClock -count=1` fails on main and passes after
+## 2. The limit of an audit entry
 
-- [ ] 1.3 SECURITY. Add hostile test TestChainAppendWithoutGrant in pkg/audit/audittest/chain.go. It calls AppendChain without the grant on the namespace. Check: `go test ./pkg/audit/... -run TestChainAppendWithoutGrant -count=1` shows a refusal and no head move
-- [ ] 1.4 SECURITY. Add hostile test TestChainAppendEntryTooLarge in pkg/audit/audittest/chain.go. It calls AppendChain with an entry above the size bound. Check: `go test ./pkg/audit/... -run TestChainAppendEntryTooLarge -count=1` shows a refusal before the chain write and no head move
+- [x] 2.1 Exercise the user agent byte limit through Store.Append on SQLite and PostgreSQL. Verify the exact limit, refusal one byte over it, unchanged chain head, next sequence and chain verification.
+- [ ] 2.2 Give each other text field of `audit.Entry` a byte limit in `Entry.Validate`. Check: a test walks the fields of the type, sets each one to one byte over its limit and gets `ErrInvalidEntry`, so a new field without a limit fails it. The suite appends such an entry to both stores and finds the head unchanged.
 
-## 2. Change
+## 3. The lease of a Pulumi update (#670 item M23)
 
-- [ ] 2.1 Change audit append in pkg/audit/chain.go to conditional UPDATE on the expected head with the fence check and change expiry reads to the database clock. Check: `go test -timeout 60m ./pkg/store/storetest/... -count=1` with `DUSTPAN_TEST_POSTGRES_URL` set passes on both dialects
-- [ ] 2.2 Wire the mismatch error with the new head and the 503 clock gap in the API error shape in pkg/audit/chain.go. Check: `go test ./pkg/audit/... -count=1` passes
-
-- [ ] 2.3 SECURITY. Add the grant check at point of use to audit append in pkg/audit/chain.go, in the same transaction as the head check. Check: `go test ./pkg/audit/... -run TestChainAppendWithoutGrant -count=1` passes
-- [ ] 2.4 SECURITY. Add the entry size bound to audit append in pkg/audit/chain.go, applied before the chain write. Check: `go test ./pkg/audit/... -run TestChainAppendEntryTooLarge -count=1` passes
-
-## 3. Side effects (computed from main)
-
-- [ ] 3.1 Set the round-trip budgets of each request flow that the change adds or changes, in `internal/servertest/roundtrips_conflict_test.go`, `internal/servertest/roundtrips_model_test.go`, `internal/servertest/roundtrips_test.go`. Check: the named files change in the same pull request
+- [ ] 3.1 Return the time of the database with the update from `GetUpdate`, in the same statement. Check: a conformance case of `pkg/store/storetest/updates.go` compares it with `DatabaseNow` on both stores.
+- [ ] 3.2 Decide, start and renew the lease with that time. Check: a test with a process clock one hour ahead and one hour behind gets the same answers for renew, save and complete. It fails when the service reads its own clock.
 
 ## 4. Definition of done
 
-- [ ] 4.1 Run e2e alternation step against the real CLI through the round-robin proxy. The task adds the NEW top-level test `TestAlternationAudit` in a `_test.go` file of `e2e`, so that the Check runs it. Check: `go test -tags e2e ./e2e -run TestAlternationAudit -count=1` calls `ANY /api/audit/entries`, passes the namespace grant check, uses an access token, and shows appends from each instance through the round-robin proxy
-- [ ] 4.2 Measure audit append latency on the two-instance setup. The task adds the NEW top-level test `TestAuditAppendLatency` in a `_test.go` file of `internal/servertest`, so that the Check runs it. Check: Run `go test ./internal/servertest -run TestAuditAppendLatency -count=1` against `ANY /api/audit/entries` with an access token; p99 of the audit append transaction stays below the quality target on PostgreSQL
-- [ ] 4.3 Update docs/guides/several-instances.md expiry and chain notes in the same pull request. Check: Guide page commands run as written. Confirmed by: CI (an e2e step in the NEW file e2e/track_medium_low_items_several_compare_swap_clock_guards_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
-- [ ] 4.4 Agent pre-run (human run-through in person-steps (track-medium-low-items-several-compare-swap-clock-guards 4.4)): Run usability check of the operator path. Check: Operator reads the path alone and each error names the one command that helps. Record the transcript in the pull request body.
-- [ ] 4.5 Run definition of done: wiring, routes ANY /api/audit/entries and ANY /api/server/session with authorization actions, e2e step, docs page, usability check, `make check`. Check: `make check` reports zero findings with PostgreSQL cases run against `DUSTPAN_TEST_POSTGRES_URL`. Confirmed by: CI (the agent runs the fast checks only).
-
-## 5. Existing entry field limits
-
-- [x] 5.1 Exercise the user agent byte limit through Store.Append on SQLite and PostgreSQL. Verify the exact limit, refusal one byte over it, unchanged chain head, next sequence and chain verification.
-- [ ] 5.2 Define which encoding and byte limit apply to the complete entry before adding the aggregate check in 1.4 and 2.4. The user agent limit covers only one field.
+- [ ] 4.1 Say in `docs/guides/several-instances.md` which clock decides, and what the operator must keep in sync. Check: `make docs-lint`.
+- [ ] 4.2 Confirm the round-trip budgets of `internal/servertest/roundtrips*_test.go`. Check: the budgets of the update flows pass. Confirmed by: CI.
+- [ ] 4.3 Run the e2e suite. Check: `make e2e`. Confirmed by: CI.
