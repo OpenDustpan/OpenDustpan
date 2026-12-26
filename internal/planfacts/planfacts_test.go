@@ -574,6 +574,19 @@ func TestProduceJobIsGone(t *testing.T) {
 	}
 }
 
+// faultyParts holds a plan after faults opens that give fault. It counts the opens in
+// tries.
+func faultyParts(tries *int, faults int, fault error) partsFunc {
+	return func(context.Context, string, job.OutputKind) (io.ReadCloser, error) {
+		*tries++
+		if *tries <= faults {
+			return nil, fault
+		}
+
+		return io.NopCloser(strings.NewReader(destroyPlan())), nil
+	}
+}
+
 // TestProduceTriesAStorageFaultAgain proves that a short fault of a store costs a pause
 // and not the plan, that three faults end the read, and that a plan which no later read
 // can make known gets one try.
@@ -598,13 +611,7 @@ func TestProduceTriesAStorageFaultAgain(t *testing.T) {
 
 			synctest.Test(t, func(t *testing.T) {
 				unit, tries, start := unitOf(t, "opentofu", "acme", "ws-1"), 0, time.Now()
-				parts := partsFunc(func(context.Context, string, job.OutputKind) (io.ReadCloser, error) {
-					if tries++; tries <= tc.faults {
-						return nil, tc.fault
-					}
-
-					return io.NopCloser(strings.NewReader(destroyPlan())), nil
-				})
+				parts := faultyParts(&tries, tc.faults, tc.fault)
 
 				var f gate.Facts
 
