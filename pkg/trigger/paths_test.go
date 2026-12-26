@@ -2,6 +2,7 @@ package trigger_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,9 @@ func TestPathsMatch(t *testing.T) {
 	}{
 		{".", []string{"main.tf", "a/b/c.tf"}, nil},
 		{"net", []string{"net", "net/main.tf", "net/a/b.tf"}, []string{"network/main.tf", "a/net/main.tf", "ne"}},
+		// A submodule or a symbolic link above the paths has one name.
+		{"modules/net/*/a.tf", []string{"modules", "modules/net"}, []string{"mod", "modules/ne", "modules/net/x"}},
+		{"*/net", []string{"a/net/x"}, []string{"a", "README.md"}},
 		{"net/main.tf", []string{"net/main.tf"}, []string{"net/main.tf.bak", "net/other.tf"}},
 		{"net/*.tf", []string{"net/main.tf", "net/.tf"}, []string{"net/main.go", "net/a/main.tf", "main.tf"}},
 		{"net/?.tf", []string{"net/a.tf", "net/é.tf"}, []string{"net/ab.tf", "net/.tf"}},
@@ -86,6 +90,46 @@ func TestPathsMatchIsBounded(t *testing.T) {
 
 	if p.Match(strings.Repeat("a/", 500)+"b") || p.Match(strings.Repeat("a", 5000)) {
 		t.Error("the paths match a file with no z")
+	}
+}
+
+// TestWatchesHasALimit gives a trigger names and patterns whose compare takes
+// minutes with no limit. The answer is that the change matters, and that the names
+// were not compared. A usual change of 1,000 files is below the limit.
+func TestWatchesHasALimit(t *testing.T) {
+	t.Parallel()
+
+	var stars, deep, wild, usual [trigger.MaxPaths]string
+
+	for i := range stars {
+		wild[i] = fmt.Sprintf("%sz%02d", strings.Repeat("**/", 80), i)
+		stars[i] = fmt.Sprintf("*%s%02d", strings.Repeat("a", 250), i)
+		deep[i] = fmt.Sprintf("%s%02d", strings.Repeat("**/a/", 50), i)
+		usual[i] = fmt.Sprintf("modules/**/*%02d.tf", i)
+	}
+
+	for _, tt := range []struct {
+		name, file string
+		files      int
+		patterns   []string
+		want       trigger.Watched
+	}{
+		{"long names", strings.Repeat("a", 4000), 1000, stars[:], trigger.WatchedUnknown},
+		{"deep names", strings.Repeat("a/", 2000) + "b", 1000, deep[:], trigger.WatchedUnknown},
+		{"many wildcards", strings.Repeat("a/", 2000) + "b", 300, wild[:], trigger.WatchedUnknown},
+		{"usual names", "modules/network/subnets/variables.tf", 1000, usual[:], trigger.WatchedNo},
+	} {
+		p, err := trigger.NewPaths(tt.patterns)
+		if err != nil {
+			t.Fatalf("%s: NewPaths: %v", tt.name, err)
+		}
+
+		tr := schedule("r1", trigger.Frequency{Preset: "", Cron: ""})
+		tr.Paths = p
+
+		if got := tr.Watches(slices.Repeat([]string{tt.file}, tt.files), "net"); got != tt.want {
+			t.Errorf("%s: Watches = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }
 
@@ -240,28 +284,34 @@ func TestWatches(t *testing.T) {
 	none := trigger.StoredPaths("")
 
 	for _, tt := range []struct {
-		paths           trigger.Paths
-		directory, file string
-		want            bool
+		paths     trigger.Paths
+		directory string
+		files     []string
+		want      trigger.Watched
 	}{
-		{none, "net", "net/a.tf", true},
-		{none, "net", "net", true},
-		{none, "net", "network/a.tf", false},
-		{none, "n*t", "net/a.tf", false},
-		{none, "n*t", "n*t/a.tf", true},
-		{none, ".", "a.tf", true},
-		{own, "net", "net/a.tf", false},
-		{own, "net", "modules/a.tf", true},
-		{own, "net", "modules/a\nb.tf", true},
-		{none, "net", "x\xff", true},
-		{none, "net", "../../etc", true},
-		{own, "net", "/etc/a", true},
+		{none, "net", []string{"net/a.tf"}, trigger.WatchedYes},
+		{none, "net", []string{"net"}, trigger.WatchedYes},
+		{none, "net", []string{"network/a.tf"}, trigger.WatchedNo},
+		{none, "n*t", []string{"net/a.tf"}, trigger.WatchedNo},
+		{none, "n*t", []string{"n*t/a.tf"}, trigger.WatchedYes},
+		{none, ".", []string{"a.tf"}, trigger.WatchedYes},
+		{none, "net", nil, trigger.WatchedNo},
+		{none, "a/net", []string{"a"}, trigger.WatchedYes},
+		{none, "a/net", []string{"a.tf", "b"}, trigger.WatchedNo},
+		{own, "net", []string{"x\ny", "net/a.tf"}, trigger.WatchedUnknown},
+		{own, "net", []string{"x\ny", "modules/a.tf"}, trigger.WatchedYes},
+		{own, "net", []string{"net/a.tf"}, trigger.WatchedNo},
+		{own, "net", []string{"modules/a.tf"}, trigger.WatchedYes},
+		{own, "net", []string{"modules/a\nb.tf"}, trigger.WatchedUnknown},
+		{none, "net", []string{"x\xff"}, trigger.WatchedUnknown},
+		{none, "net", []string{"../../etc"}, trigger.WatchedUnknown},
+		{own, "net", []string{"/etc/a"}, trigger.WatchedUnknown},
 	} {
 		tr := schedule("r1", trigger.Frequency{Preset: "", Cron: ""})
 		tr.Paths = tt.paths
 
-		if got := tr.Watches(tt.file, tt.directory); got != tt.want {
-			t.Errorf("Watches(%q, %q) = %v, want %v", tt.file, tt.directory, got, tt.want)
+		if got := tr.Watches(tt.files, tt.directory); got != tt.want {
+			t.Errorf("Watches(%q, %q) = %q, want %q", tt.files, tt.directory, got, tt.want)
 		}
 	}
 }

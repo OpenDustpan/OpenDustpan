@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
@@ -27,25 +27,31 @@ type Push struct {
 	// that is not 443, for example github.com or git.example.com:8443. It is not
 	// the host of the API.
 	Host string
-	// Repository is the path of the repository, for example acme/infra.
+	// Repository is the path of the repository, for example acme/infra. The unit
+	// settings hold a name and no stable ID, so a unit whose settings have an
+	// earlier name of the repository gets PushOtherRepository.
 	Repository string
-	// Target is the branch that the review request merges into.
+	// Target is the short name of the branch that the review request merges into,
+	// for example main.
 	Target string
 	// SameRepository is true when the head is in the repository of the base. The
 	// zero value is false, so a caller that does not know gets ErrFork.
 	SameRepository bool
 	// Files are the files that the review request changes, from the root of the
-	// repository. A renamed file is in the list with its old and its new name.
-	Files []string
+	// repository. The old name of a renamed file counts too.
+	Files []forge.ChangedFile
 	// FilesComplete is true when Files is the full list. The zero value is false,
 	// and each path then counts as changed, so that a list that is missing or too
-	// large never skips a plan. forge.ErrTooLarge of a compare gives false.
+	// large never skips a plan. A Git host can cut its list and give no error, so
+	// the caller sets this only when it knows that nothing is missing.
 	// forge.Comparison.Truncated is about the text of the patch, not the list.
 	FilesComplete bool
 }
 
 // Validate returns ErrFork for a push from a fork or from an unknown
-// repository, and an error that wraps trigger.ErrInvalid for a push with an empty field.
+// repository, and an error that wraps trigger.ErrInvalid for a push with an empty
+// field, a repository that is no path of two or more parts, or a target that is a
+// full ref.
 func (p *Push) Validate() error {
 	if !p.SameRepository {
 		return ErrFork
@@ -56,6 +62,14 @@ func (p *Push) Validate() error {
 			"%w: a push names its namespace, connection, host, repository and target branch",
 			trigger.ErrInvalid,
 		)
+	}
+
+	if owner, name, ok := strings.Cut(repositoryPath(p.Repository), "/"); !ok || owner == "" || name == "" {
+		return fmt.Errorf("%w: the repository of a push is a path such as acme/infra", trigger.ErrInvalid)
+	}
+
+	if strings.HasPrefix(p.Target, "refs/") {
+		return fmt.Errorf("%w: the target of a push is the short name of a branch", trigger.ErrInvalid)
 	}
 
 	return nil
@@ -69,13 +83,19 @@ type PushMatch string
 const (
 	// PushMatches is the result for a push that matters to the trigger.
 	PushMatches PushMatch = "matches"
+	// PushPathsUnknown is the result for a push to the repository and the branch
+	// of the unit whose changed files the server cannot compare with the paths:
+	// the list is not complete, a name is one that no pattern can name, or the
+	// compare needs too much work. It starts a plan, as PushMatches does.
+	PushPathsUnknown PushMatch = "paths-unknown"
 	// PushDisabled is the result for a trigger that is off.
 	PushDisabled PushMatch = "disabled"
 	// PushNoLocation is the result for a unit whose settings name no connection,
 	// no repository or no branch.
 	PushNoLocation PushMatch = "no-code-location"
-	// PushOtherRepository is the result for a unit of another connection or
-	// repository.
+	// PushOtherConnection is the result for a unit of another Git host connection.
+	PushOtherConnection PushMatch = "other-connection"
+	// PushOtherRepository is the result for a unit of another repository.
 	PushOtherRepository PushMatch = "other-repository"
 	// PushOtherBranch is the result for a unit that deploys from another branch
 	// than the target of the review request.
@@ -85,6 +105,11 @@ const (
 	PushOtherPaths PushMatch = "other-paths"
 )
 
+// Starts reports whether a push with the result m starts a plan.
+func (m PushMatch) Starts() bool {
+	return m == PushMatches || m == PushPathsUnknown
+}
+
 // MatchPush reports if p matters to the trigger t: the review request targets
 // the repository and the branch of the code location of the unit, and it changes
 // a path that t watches. s is the settings record of the unit, or nil for a unit
@@ -93,7 +118,8 @@ const (
 //
 // It returns the errors of Push.Validate and of trigger.Trigger.Validate, and an
 // error that wraps trigger.ErrInvalid for a trigger of another kind, or for a
-// trigger or settings of another namespace or unit. It starts nothing.
+// trigger or settings of another namespace or unit. For settings that are not
+// valid, the error wraps unitsettings.ErrInvalid. It starts nothing.
 func MatchPush(
 	p *Push, t *trigger.Trigger, s *unitsettings.Settings, defaultConnection string,
 ) (PushMatch, error) {
@@ -116,15 +142,15 @@ func MatchPush(
 	switch {
 	case eff.Connection.Value == "" || eff.Repository.Value == "" || eff.Ref.Value == "":
 		return PushNoLocation, nil
-	case eff.Connection.Value != p.Connection || !sameRepository(eff.Repository.Value, p.Host, p.Repository):
+	case eff.Connection.Value != p.Connection:
+		return PushOtherConnection, nil
+	case !sameRepository(eff.Repository.Value, p.Host, p.Repository):
 		return PushOtherRepository, nil
 	case strings.TrimPrefix(eff.Ref.Value, "refs/heads/") != p.Target:
 		return PushOtherBranch, nil
-	case !p.touches(t, eff.Directory.Value):
-		return PushOtherPaths, nil
 	}
 
-	return PushMatches, nil
+	return p.matchFiles(t, eff.Directory.Value), nil
 }
 
 // belongsTo checks p, t and s, and that they belong together. MatchPush gives
@@ -147,22 +173,51 @@ func (p *Push) belongsTo(t *trigger.Trigger, s *unitsettings.Settings) error {
 		return fmt.Errorf("%w: trigger %s does not belong to this push", trigger.ErrInvalid, t.ID)
 	}
 
+	if s == nil {
+		return nil
+	}
+
+	// Defense in depth: the save checks the settings. This check does not rely on
+	// it, so a damaged row gives an error and not a push that matters to nobody.
+	if err := s.Validate(); err != nil {
+		return fmt.Errorf("the settings of the unit of trigger %s: %w", t.ID, err)
+	}
+
 	return nil
 }
 
 // settingsOf reports whether s is the record of the unit of t, or no record.
 func settingsOf(t *trigger.Trigger, s *unitsettings.Settings) bool {
-	return s == nil || (s.Unit.Namespace() == t.Unit.Namespace && s.Unit.UnitID() == t.Unit.ID)
+	return s == nil || (s.Unit.Namespace() == t.Unit.Namespace && s.Unit.Tool() == t.Unit.Tool &&
+		s.Unit.UnitID() == t.Unit.ID)
 }
 
-// touches reports whether p changes a path that t watches. directory is the
-// working directory of the unit, which t watches when it has no paths of its own.
-func (p *Push) touches(t *trigger.Trigger, directory string) bool {
+// matchFiles compares the changed files with the paths that t watches. directory is
+// the working directory of the unit, which t watches when it has no paths of its own.
+func (p *Push) matchFiles(t *trigger.Trigger, directory string) PushMatch {
 	if !p.FilesComplete {
-		return true
+		return PushPathsUnknown
 	}
 
-	return slices.ContainsFunc(p.Files, func(file string) bool { return t.Watches(file, directory) })
+	names := make([]string, 0, len(p.Files))
+
+	for _, file := range p.Files {
+		names = append(names, file.Path)
+		if file.OldPath != "" {
+			names = append(names, file.OldPath)
+		}
+	}
+
+	watched := t.Watches(names, directory)
+	if watched == trigger.WatchedYes {
+		return PushMatches
+	}
+
+	if watched == trigger.WatchedNo {
+		return PushOtherPaths
+	}
+
+	return PushPathsUnknown
 }
 
 // sameRepository reports whether location, a path such as acme/infra or an https
@@ -173,7 +228,9 @@ func sameRepository(location, host, path string) bool {
 
 	if strings.Contains(location, "://") {
 		u, err := url.Parse(location)
-		if err != nil || u.Scheme != "https" || hostOf(u.Host) != hostOf(host) {
+		// RawPath is set for a path with an escape such as %2F, which is not
+		// the separator of the repository path.
+		if err != nil || u.Scheme != "https" || u.RawPath != "" || hostOf(u.Host) != hostOf(host) {
 			return false
 		}
 
@@ -184,9 +241,9 @@ func sameRepository(location, host, path string) bool {
 }
 
 // hostOf returns the form of a host that a compare uses: lower case, and without
-// the default port of https.
+// the default port of https or an empty port.
 func hostOf(host string) string {
-	return strings.TrimSuffix(lowerASCII(host), ":443")
+	return strings.TrimSuffix(strings.TrimSuffix(lowerASCII(host), ":443"), ":")
 }
 
 // repositoryPath returns the form of a repository path that a compare uses.
