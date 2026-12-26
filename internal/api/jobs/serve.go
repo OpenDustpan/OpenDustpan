@@ -241,9 +241,9 @@ func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Prin
 }
 
 // answerJob writes the document of j for p. It names the pool of the job, and
-// the gates of each plan decision when p may read them. A failed read of the pool answers 500, and never a document
-// with a
-// silent blank in place of the name.
+// the gates of each plan decision when p may read them. A failed read of the
+// pool answers 500, and never a document with a silent blank in place of the
+// name.
 func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, p identity.Principal, j *job.Job) {
 	out := toJobResponse(j, h.approvers, h.freshGuard.Required(ctx))
 

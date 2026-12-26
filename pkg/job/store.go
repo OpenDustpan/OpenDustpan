@@ -240,10 +240,11 @@ type planDecisionStore interface {
 	// ErrUnitGone when the unit is not in the inventory, and ErrPlanStale when
 	// the plan read another state version than the current one or was redacted.
 	DecidePlan(ctx context.Context, expected *Job, d PlanDecision, fence namespace.Fence, e audit.Entry) error
-	// HoldPlan works as Hold, with the wait reason WaitPlanGates. It
-	// writes nothing for a job that has this wait. It returns ErrUnitGone and
-	// ErrPlanStale as DecidePlan does.
-	HoldPlan(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// HoldPlan works as Hold, with the wait reason WaitPlanGates and the holder h.
+	// It writes nothing when that is no news for the job (Job.HoldPlan). It
+	// returns ErrInvalid for an unknown holder, and ErrUnitGone and ErrPlanStale as
+	// DecidePlan does.
+	HoldPlan(ctx context.Context, expected *Job, h PlanHolder, fence namespace.Fence, e audit.Entry) error
 	// StartPlan stores the start of a person in the decision of the queued apply
 	// phase, sets start.At, clears the wait and appends the success entry e, in
 	// one transaction. It returns the errors of QueuedPlanStart, ErrConflict for a
