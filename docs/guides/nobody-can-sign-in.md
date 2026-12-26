@@ -213,6 +213,9 @@ request -X PATCH -H @temp-admin.header -H "If-Match: \"$REVISION\"" \
   jq '.settings[] | select(.key == "signIn.localPassword.enabled") | {value, source}'
 ```
 
+The error `settings.locked` says that the configuration of the server sets the
+value. Delete that option, and restart the server.
+
 When the provider is on again at the end, set the value back to `"false"`.
 
 In maintenance mode, the host command and the disable of a provider work. The
@@ -232,6 +235,9 @@ attacker can hold sessions and access tokens of these people.
 4. List the providers. Disable the provider of the attacker with the command
    above, and each other provider that nobody can explain. The server ends each
    session of their people in the same step. It does not end their access tokens.
+   A provider with another source than `api` is in the configuration: restart the
+   server without its options, as this step says. This restart ends no session, so
+   go on with item 5 at once.
    The error `local-user.no-sign-in-path` in maintenance mode needs one more
    step. Check that the rule of item 1 works, and leave the mode with the last
    command after this list. Then turn the password sign-in on, and disable the
