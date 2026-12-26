@@ -7,9 +7,10 @@ Changed by:
 - ADR 286 changes: the words catalog and promotion become self-service and
   failover.
 - ADR 310 extends decision 1: sources and units that have no git commit.
-- ADR 476 extends decision 2: the manifest of an upload holds a random value.
-- ADR 476 changes decision 3: the same content gives the same bytes only for a
-  file set that the server renders.
+- ADR 476 extends decision 2: the manifest of an upload holds a value that the
+  upload token gives.
+- ADR 476 changes decision 3: equal files give equal bytes only inside one
+  upload, or for a file set that the server renders.
 
 ## Context
 

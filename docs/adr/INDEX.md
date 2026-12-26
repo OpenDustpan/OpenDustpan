@@ -410,4 +410,4 @@ that the named part applies, and the later ADR adds to it.
 | [451](0451-the-job-of-a-profile-open-through-a-job-session.md) | An open through a job session takes the job from the live claim | accepted | changes ADR 203 decision 4; changes ADR 273 decision 5 | - | this ADR |
 | [452](0452-the-remote-apply-of-opentofu.md) | The remote apply of OpenTofu runs as one job and waits at the terminal | accepted | extends ADR 100 decision 4; changes ADR 102 decision 7; changes ADR 254 decisions 1, 7, 9 and 10; extends ADR 300 decision 6 | - | this ADR |
 | [470](0470-a-data-role-on-the-installation-protects-its-group.md) | A data role on the installation protects its group | accepted | extends ADR 70 decision 13 | - | this ADR |
-| [476](0476-the-digest-of-an-uploaded-file-set-confirms-no-guess.md) | The digest of an uploaded file set confirms no guess | accepted | changes ADR 199 decision 3; extends ADR 199 decision 2 | - | this ADR |
+| [476](0476-the-digest-of-an-uploaded-file-set-confirms-no-guess.md) | The digest of an uploaded file set confirms no guess | proposed | changes ADR 199 decision 3; extends ADR 199 decision 2 | - | this ADR |
