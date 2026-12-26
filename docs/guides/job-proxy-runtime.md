@@ -155,7 +155,8 @@ blocked by the job proxy: GET registry.example.com/admin: no-rule-matched
 The reason `no-rule-host` says that no proxy rule has this host. The reason
 `no-rule-matched` says that a rule has the host, but no rule allows this
 method and path. The line does not name a rule, because a job log can be
-read by people who cannot read the rules.
+read by people who cannot read the rules. The
+[records of the job proxy](job-proxy-records.md) do name it.
 
 The reason `session-refused` says that a connection did not send the session
 credential of its own claim. The reason `proxy-lost` says that the proxy
@@ -185,6 +186,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 If the host or the path is missing, add a rule with the steps in
 [Set the proxy rules of a job](job-proxy-rules.md). If the rule exists and the
 proxy still refuses the host, check the allowed ranges of the pool.
+
+To read all the requests of a phase, also the allowed ones, see
+[Read the requests of a job through the job proxy](job-proxy-records.md).
 
 A refusal does not stop the job. The proxy answers 403, and the tool decides if
 the phase goes on.

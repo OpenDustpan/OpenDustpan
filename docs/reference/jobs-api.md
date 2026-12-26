@@ -34,6 +34,7 @@ access token or a console session.
 | `GET /namespaces/{namespace}/jobs/{job_id}` | `namespace:read` on the namespace, and `job:read` on the stack or workspace of the job | One job |
 | `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-logs` on the same object | The log of the phase, as a stream |
 | `GET /namespaces/{namespace}/jobs/{job_id}/plan/summary` | `namespace:read` on the namespace, `job:read` on the stack or workspace of the job, and `job:read-plans` on the same object | What the stored plan of the job changes, with masked values |
+| `GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` | The same actions as for the log | A page of the requests that the steps of a phase sent through the job proxy |
 | `POST /namespaces/{namespace}/jobs/{job_id}/plan/reveal` | The same as for the summary, and `unit:read-secrets` on the stack or workspace of the job | The same summary with the plain values |
 
 The server serves the `POST` route only when it has the stores of runners, the
@@ -413,6 +414,26 @@ token that was changed, or that another query made, gets 400 with the code
 reaches that limit, the page can hold fewer jobs than `pageSize`, and it still has a
 `nextPageToken`. Continue with the token.
 
+## Read the proxy records of a job
+
+`GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` reads the requests that
+the steps of one phase sent through the job proxy. See
+[Read the requests of a job through the job proxy](../guides/job-proxy-records.md)
+for an example and the fields of the answer.
+
+| Query value | Content |
+| --- | --- |
+| `phase` | `plan`, `apply` or `deliver`. Required. |
+| `after` | The `seq` of the last record that the client has. The default is `0`. |
+| `limit` | The largest number of records on the page, from 1 to 1000. The default is 100. |
+
+A value that is not valid gets 400 with the code `request.invalid-query`. A phase
+that the job does not have gets 404 with the code `job.log-not-available`. Records
+whose retention period ended get 410 with the code `job.log-gone`. A read counts
+as an open stream while it runs, so it has the two limits of open log streams. It also
+has the time limit of a log stream, 10 minutes. At this limit, or when the server
+stops, the answer is 503 with the code `job.records-read-stopped` and no record.
+
 ## Read a job log
 
 `GET /namespaces/{namespace}/jobs/{job_id}/logs/{phase}` streams the log of one
@@ -463,12 +484,14 @@ of a chunk that failed its check.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.invalid-query` | The `after` value is not valid |
+| 400 | `request.invalid-query` | The `after` value, or the `phase` or the `limit` of the proxy records, is not valid |
 | 403 | `access.denied` | The caller has `job:read` but lacks `job:read-logs` |
 | 429 | `job.limit` | The principal has 8 open log streams, or the server has 256 |
 | 404 | `job.not-found` | The namespace or the job does not exist in the path, the phase is not `plan`, `apply` or `deliver`, or the caller cannot read the job |
 | 404 | `job.log-not-available` | The phase did not start, so it has no log yet |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 410 | `job.log-gone` | The retention period of the proxy records ended |
+| 503 | `job.records-read-stopped` | The read of the proxy records reached its time limit, or the server stops. Send the request again |
 
 ## Read what a job will change
 

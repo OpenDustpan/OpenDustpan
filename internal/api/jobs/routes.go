@@ -120,6 +120,24 @@ type Route struct {
 	Serve RouteHandler
 }
 
+// artifactRoutes returns the routes that read the logs of a job.
+func (h *Handler) artifactRoutes() []Route {
+	return []Route{
+		{
+			Method: http.MethodGet, Path: logPath,
+			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
+			Actions: []identity.Action{identity.ActionJobReadLogs}, Filters: nil, Writes: nil,
+			IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getLog,
+		},
+		{
+			Method: http.MethodGet, Path: proxyRecordsPath,
+			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
+			Actions: []identity.Action{identity.ActionJobReadLogs}, Filters: nil, Writes: nil,
+			IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getProxyRecords,
+		},
+	}
+}
+
 // buildRoutes returns the route table. It is the single source of the
 // patterns that NewHandler registers and of what each pattern enforces. The
 // path holds the namespace and the job ID, and no tool.
@@ -142,12 +160,7 @@ func (h *Handler) buildRoutes() []Route {
 
 	// Without an artifact reader the server serves no log.
 	if h.artifacts != nil {
-		routes = append(routes, Route{
-			Method: http.MethodGet, Path: logPath,
-			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
-			Actions: []identity.Action{identity.ActionJobReadLogs}, Filters: nil, Writes: nil,
-			IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getLog,
-		})
+		routes = append(routes, h.artifactRoutes()...)
 	}
 
 	routes = append(routes, h.planRoutes()...)
@@ -257,6 +270,9 @@ const (
 	jobsPath = "/api/dustpan/v1/namespaces/{namespace}/jobs"
 	jobPath  = jobsPath + "/{job_id}"
 	logPath  = jobPath + "/logs/{phase}"
+	// proxyRecordsPath is the path of the requests that the steps of a job sent
+	// through its job proxy.
+	proxyRecordsPath = jobPath + "/proxy-records"
 	// approvalsPath is the path of the verdicts of the approvers of a job.
 	approvalsPath = jobPath + "/approvals"
 )

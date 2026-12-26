@@ -5,6 +5,7 @@ job.damaged
 job.finished
 job.git-host-refused
 job.git-host-unavailable
+job.log-gone
 job.log-not-available
 job.no-requirement
 job.not-awaiting-approval
@@ -15,6 +16,7 @@ job.plan-redacted
 job.plan-stale
 job.plan-too-large
 job.plan-unreadable
+job.records-read-stopped
 job.self-approval
 job.source-filter-unavailable
 job.too-many-edits
