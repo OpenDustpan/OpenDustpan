@@ -553,6 +553,16 @@ func objectRuleCases(fx *fixtures) []StoreCase {
 			Checks:   "Put of an approval rule that a final gate names, with no reason in the audit entry, returns ErrFinal. With a reason it commits.",
 		},
 		{
+			Name:     "path-set-fields-must-be-valid",
+			Port:     PortObjects,
+			Method:   gate.Objects[gate.PathSet].Put,
+			Kinds:    []Kind{KindPathSet},
+			Scopes:   []gate.Scope{fx.acme},
+			Policies: nil,
+			Want:     gate.ErrInvalid,
+			Checks:   "Put of a path set that gate.PathSet.Validate refuses returns the same sentinel, ErrInvalid or ErrLimit, stores nothing and appends no entry.",
+		},
+		{
 			Name:     "path-set-of-wider-scope-shadow",
 			Port:     PortObjects,
 			Method:   gate.Objects[gate.PathSet].Put,

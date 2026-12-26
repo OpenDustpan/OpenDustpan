@@ -2,6 +2,7 @@ package gatetest
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -23,6 +24,7 @@ func ruleRunners() map[string]runner {
 		"rule-over-narrower-rule":             once(caseRuleOverNarrower),
 		"rule-named-by-gate-delete":           once(caseRuleNamedDelete),
 		"rule-of-final-gate-needs-reason":     once(caseRuleOfFinalGate),
+		"path-set-fields-must-be-valid":       once(casePathSetFieldsValid),
 		"path-set-of-wider-scope-shadow":      once(casePathSetWiderShadow),
 		"path-set-over-narrower-path-set":     once(casePathSetOverNarrower),
 		"path-set-read-delete":                once(casePathSetReadDelete),
@@ -393,6 +395,54 @@ func caseRuleOfFinalGate(t *testing.T, e *env) {
 	err = e.h.Store.ApprovalRules().Delete(t.Context(), gate.ObjectRef{Scope: e.fx.acme, ID: "dba-review", Version: v},
 		e.acme, entry("acme"))
 	wantErr(t, "Delete(rule of a final gate, no reason)", err, gate.ErrFinal)
+}
+
+// casePathSetFieldsValid sends one path set for each guard of the validation to
+// the port, as a caller that skips the service would.
+func casePathSetFieldsValid(t *testing.T, e *env) {
+	t.Helper()
+
+	many := make([]string, 0, gate.MaxPathSetGlobs+1)
+	for i := range gate.MaxPathSetGlobs + 1 {
+		many = append(many, fmt.Sprintf("modules/m%d/**", i))
+	}
+
+	tests := []struct {
+		name  string
+		globs []string
+		want  error
+	}{
+		{"no glob", nil, gate.ErrInvalid},
+		{"too many globs", many, gate.ErrInvalid},
+		{"too many bytes", []string{strings.Repeat("a", gate.MaxPathSetBytes+1)}, gate.ErrLimit},
+		{"a repeated glob", []string{"guides/**", "guides/**"}, gate.ErrInvalid},
+		{"a parent segment", []string{"modules/../secrets/**"}, gate.ErrInvalid},
+		{"an absolute glob", []string{"/etc/**"}, gate.ErrInvalid},
+		{"a backslash", []string{`modules\net`}, gate.ErrInvalid},
+		{"a control character", []string{"modules\x00net"}, gate.ErrInvalid},
+		{"a zero-width space", []string{"modules\u200bnet"}, gate.ErrInvalid},
+		{"a right-to-left override", []string{"modules\u202enet"}, gate.ErrInvalid},
+		{"a closing bracket", []string{"modules]net"}, gate.ErrInvalid},
+		{"a closing brace", []string{"modules}net"}, gate.ErrInvalid},
+		{"text that is not UTF-8", []string{"modules\xffnet"}, gate.ErrInvalid},
+	}
+
+	for _, tt := range tests {
+		p := sample[gate.PathSet](t, e.fx.acme, "network", "one")
+		p.Globs = tt.globs
+
+		_, err := e.h.Store.PathSets().Put(t.Context(), p, 0, e.acme, entry("acme"))
+		wantErr(t, "Put(path set with "+tt.name+")", err, tt.want)
+	}
+
+	sets, err := e.h.Store.PathSets().List(t.Context(), e.fx.acme)
+	mustNil(t, "List(after the refused puts)", err)
+
+	if len(sets) != 0 {
+		t.Fatalf("List(after the refused puts) = %d path sets, want none", len(sets))
+	}
+
+	e.wantEntries("acme", 0)
 }
 
 func casePathSetWiderShadow(t *testing.T, e *env) {

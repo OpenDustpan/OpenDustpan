@@ -2,7 +2,8 @@
 
 A gate says whether a change may go on. An access limit takes away an action that
 a grant gives. An approval rule names the approvers and the count that a gate
-asks for. An approval default sets the approval for each change of a scope. The
+asks for. An approval default sets the approval for each change of a scope. A
+path set gives an ID to a group of file paths. The
 gate configuration API stores, reads, lists, replaces and deletes these objects.
 The [guide to gates and access limits on state writes](../guides/state-write-gates.md)
 explains what the server checks and what a refusal looks like. The
@@ -71,6 +72,10 @@ The rows of this table hold for a namespace, a collection and a unit:
 | `GET {scope}/approval-default` | `namespace:read-gates` | The approval default of the scope, or 404 when it sets none |
 | `PUT {scope}/approval-default` | `namespace:manage-gates` | The stored approval default |
 | `DELETE {scope}/approval-default` | `namespace:manage-gates` | Status 204, also when the scope sets none |
+| `GET {scope}/path-sets` | `namespace:read-gates` | The path sets stored at the scope, ordered by ID |
+| `GET {scope}/path-sets/{id}` | `namespace:read-gates` | One path set |
+| `PUT {scope}/path-sets/{id}` | `namespace:manage-gates` | The stored path set |
+| `DELETE {scope}/path-sets/{id}` | `namespace:manage-gates` | Status 204 |
 
 Each action applies to the namespace of the path, also for a collection or a unit
 of that namespace. A list shows the objects stored at its own scope. It does not
@@ -153,16 +158,16 @@ and the gate, and its reason names the pack and the version.
 
 ## The installation
 
-The installation holds gates, access limits and approval rules. They act on every
+The installation holds gates, access limits, approval rules and path sets. They act on every
 namespace. A route of the installation has no scope prefix. The installation
 holds no approval default, so no route of the installation has one.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |
-| `GET /gates`, `GET /access-limits`, `GET /approval-rules` | `installation:read-gates` | The objects stored at the installation, ordered by ID |
-| `GET /gates/{id}`, `GET /access-limits/{id}`, `GET /approval-rules/{id}` | `installation:read-gates` | One object |
-| `PUT /gates/{id}`, `PUT /access-limits/{id}`, `PUT /approval-rules/{id}` | `installation:manage-gates` | The stored object |
-| `DELETE /gates/{id}`, `DELETE /access-limits/{id}`, `DELETE /approval-rules/{id}` | `installation:manage-gates` | Status 204 |
+| `GET /gates`, `GET /access-limits`, `GET /approval-rules`, `GET /path-sets` | `installation:read-gates` | The objects stored at the installation, ordered by ID |
+| `GET /gates/{id}`, `GET /access-limits/{id}`, `GET /approval-rules/{id}`, `GET /path-sets/{id}` | `installation:read-gates` | One object |
+| `PUT /gates/{id}`, `PUT /access-limits/{id}`, `PUT /approval-rules/{id}`, `PUT /path-sets/{id}` | `installation:manage-gates` | The stored object |
+| `DELETE /gates/{id}`, `DELETE /access-limits/{id}`, `DELETE /approval-rules/{id}`, `DELETE /path-sets/{id}` | `installation:manage-gates` | Status 204 |
 
 Both actions apply to the installation object. The installation operator and the
 site administrator hold them. A holder of `namespace:read-gates` or
@@ -256,6 +261,19 @@ curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
   "$SCOPE/approval-default"
 ```
 
+A path set. The first `PUT` makes it:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets"
+curl -b session.txt -X PUT -H "Origin: $SERVER" -H "X-Dustpan-Csrf: $CSRF" \
+  -H "Content-Type: application/json" \
+  -d '{"globs":["modules/net/**"]}' \
+  "$SCOPE/path-sets/network"
+```
+
+To replace or delete a path set, add the version that you read, for example
+`-H 'If-Match: "1"'`.
+
 To delete an object, send `-X DELETE` with the three headers and the path of the
 object. To delete an approval default, send `-X DELETE` to `$SCOPE/approval-default`.
 It answers 204 also when the scope sets none.
@@ -265,8 +283,8 @@ It answers 204 also when the scope sets none.
 An ID has 1 to 63 characters: lowercase letters, digits and `-`, and it does not
 start with `-`. An ID that starts with `builtin/` is for a gate that only the
 server makes. A request cannot name it. The IDs `default` and `owners` are not
-valid for an approval rule. A scope holds at most 256 gates, 64 access limits and
-64 approval rules.
+valid for an approval rule. A scope holds at most 256 gates, 64 access limits,
+64 approval rules and 64 path sets.
 
 ## Versions
 
@@ -281,11 +299,16 @@ same value in quotes. A new object has version 1.
   object exists, the answer is 412 with `gate.object-exists`, and nothing changes.
   The server checks this in the transaction of the write, so of two such requests
   at the same time only one makes the object.
-- A `PUT` with neither header replaces the stored object, or makes it. A `PUT` with
-  both headers, or with another value of `If-None-Match`, answers 400.
+- A `PUT` with neither header replaces the stored object, or makes it. For a path
+  set, it only makes a new object. A `PUT` with both headers, or with another
+  value of `If-None-Match`, answers 400.
 - A `DELETE` with `If-Match` deletes that version only. Without it, the
   `DELETE` deletes the stored version. For an object that does not exist, the
   answer is 404.
+- A replace and a delete of a path set need `If-Match`. Without it, the answer is
+  428 with `request.precondition-required`, and the path set does not change. A
+  `PUT` with `If-Match: "0"` also makes a new path set, and answers 409 for one
+  that exists.
 
 ## The gate document
 
@@ -313,7 +336,7 @@ effective `mode` and `onError`, also when the request left them empty.
 The server checks the condition and the `unless` clause against the fact schema
 of the decision point before it stores the gate. A gate that does not parse, that
 names an unknown fact, or that has a type error fails with 422. A gate cannot yet
-read a path set, because no route stores path sets.
+read a path set (see [The path set document](#the-path-set-document)).
 
 This gate body denies an unlock:
 
@@ -403,11 +426,49 @@ name, also for a job that started before a rename. After a rename, the policy do
 not follow the stack to its new name. To keep a limit on a stack after a rename,
 save it at the scope of the stack.
 
+## The path set document
+
+A path set gives an ID to a group of file paths, for example `network` for the
+files of the network module. The server stores path sets. It does not match them
+against the changed paths of a change yet, so a path set has no effect today.
+
+| Field | Content |
+| --- | --- |
+| `globs` | 1 to 64 globs, with at most 8 KiB in total. A path is in the set when it matches one or more globs. |
+| `reason` | A request only. The reason of a change of a path set that a final gate reads. At most 1 KiB, in one line. For a delete, use the query parameter `reason`. |
+
+An answer also holds `id` and `version`. A glob is a path from the root of the
+repository, with `/` between its segments:
+
+| Text in a glob | Meaning |
+| --- | --- |
+| `*` | Any number of characters in one segment, also none |
+| `?` | One character in one segment |
+| `**` as a whole segment | Any number of whole segments, also none |
+| Any other character | The same character |
+
+The server refuses these globs with 422 and `gate.invalid`. The message names the
+position of the glob, for example `globs[0]`:
+
+- An empty glob, and the same glob two times.
+- A glob that starts or ends with `/`, or that holds `//`.
+- A glob with a segment `.` or `..`.
+- A glob with `**` next to other characters, for example `**.tf`. Write
+  `**/*.tf`.
+- A glob with one of the characters `\ [ ] { } !`, or with a hidden character.
+  A hidden character is, for example, a control character, a soft hyphen or a
+  zero-width joiner. Write `?` to match one such character of a path. A path set
+  has no negation.
+
+A narrower scope cannot use the ID of a path set of a wider scope, and a wider
+scope cannot use the ID of a path set of a narrower scope. The answer is 422 with
+`gate.invalid`, and the message names the other scope.
+
 ## Audit entries
 
 Each successful change at a namespace, a collection or a unit writes one audit
 entry of the kind `change` in the audit log of the namespace. The entry holds the subject, the object, the old and the
-new version, and, for a final gate, the reason.
+new version, and the reason of the request, if it has one.
 
 | Change | Action in the entry |
 | --- | --- |
@@ -419,11 +480,14 @@ new version, and, for a final gate, the reason.
 | A delete of an approval rule | `namespace:delete-approval-rule` |
 | A set of an approval default | `namespace:set-approval-default` |
 | A delete of an approval default | `namespace:delete-approval-default` |
+| A set of a path set | `namespace:set-path-set` |
+| A delete of a path set | `namespace:delete-path-set` |
 
 A change at the installation writes its entry in the audit log of the installation
 (`@server`), with the action `installation:set-gate`, `installation:delete-gate`,
 `installation:set-access-limit`, `installation:delete-access-limit`,
-`installation:set-approval-rule` or `installation:delete-approval-rule`. The entry
+`installation:set-approval-rule`, `installation:delete-approval-rule`,
+`installation:set-path-set` or `installation:delete-path-set`. The entry
 names the caller. The object of the entry is the scope key of the object, for
 example `installation/gates/no-unlock`.
 
@@ -436,7 +500,7 @@ Each answer holds the field `errorCode`.
 
 | Status | `errorCode` | Cause | The command that helps |
 | --- | --- | --- | --- |
-| 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document) or of [the access limit document](#the-access-limit-document), with no `id` and no `scope` |
+| 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document), of [the access limit document](#the-access-limit-document) or of [the path set document](#the-path-set-document), with no `id` and no `scope` |
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
 | 400 | `request.if-none-match-invalid` | The `If-None-Match` header is not `*`, or the request has an `If-Match` header too | Send `-H 'If-None-Match: *'` to only make an object, or `-H 'If-Match: "1"'` to replace one |
@@ -448,7 +512,8 @@ Each answer holds the field `errorCode`.
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
 | 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then choose another ID or replace it with `If-Match` |
+| 428 | `request.precondition-required` | A replace or a delete of a path set has no `If-Match` header | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/path-sets/network"`, then repeat the change with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
-| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB, or the scope holds the most objects of the kind. For approval rules the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
+| 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB. The globs of a path set are over 8 KiB. The scope holds the most objects of the kind. For approval rules and path sets the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |
 | 503 | `gate.unavailable` | The server has no policy engine, or the engine does not answer. For a gate at `state.write`: the server cannot read the held locks. For an access limit that names a group: the server cannot decide if the caller may manage groups. The server stores nothing. | Check the server with `curl "$SERVER/health/ready"`, then repeat the call |

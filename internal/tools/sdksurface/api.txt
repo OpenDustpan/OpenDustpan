@@ -639,16 +639,20 @@ const pkg/gate.AuditDeleteAccessLimit untyped string = "namespace:delete-access-
 const pkg/gate.AuditDeleteApprovalDefault untyped string = "namespace:delete-approval-default"
 const pkg/gate.AuditDeleteApprovalRule untyped string = "namespace:delete-approval-rule"
 const pkg/gate.AuditDeleteGate untyped string = "namespace:delete-gate"
+const pkg/gate.AuditDeletePathSet untyped string = "namespace:delete-path-set"
 const pkg/gate.AuditInstallationDeleteAccessLimit untyped string = "installation:delete-access-limit"
 const pkg/gate.AuditInstallationDeleteApprovalRule untyped string = "installation:delete-approval-rule"
 const pkg/gate.AuditInstallationDeleteGate untyped string = "installation:delete-gate"
+const pkg/gate.AuditInstallationDeletePathSet untyped string = "installation:delete-path-set"
 const pkg/gate.AuditInstallationSetAccessLimit untyped string = "installation:set-access-limit"
 const pkg/gate.AuditInstallationSetApprovalRule untyped string = "installation:set-approval-rule"
 const pkg/gate.AuditInstallationSetGate untyped string = "installation:set-gate"
+const pkg/gate.AuditInstallationSetPathSet untyped string = "installation:set-path-set"
 const pkg/gate.AuditSetAccessLimit untyped string = "namespace:set-access-limit"
 const pkg/gate.AuditSetApprovalDefault untyped string = "namespace:set-approval-default"
 const pkg/gate.AuditSetApprovalRule untyped string = "namespace:set-approval-rule"
 const pkg/gate.AuditSetGate untyped string = "namespace:set-gate"
+const pkg/gate.AuditSetPathSet untyped string = "namespace:set-path-set"
 const pkg/gate.BreakGateErrorAction untyped string = "namespace:break-gate-error"
 const pkg/gate.BreakGlassPassWindow time.Duration = 900000000000
 const pkg/gate.BudgetExceeded pkg/gate.BudgetLevel = "exceeded"
@@ -729,6 +733,7 @@ const pkg/gate.MaxHeldLockBytes untyped int = 512
 const pkg/gate.MaxHeldLocks untyped int = 1000
 const pkg/gate.MaxMessageBytes untyped int = 1024
 const pkg/gate.MaxOwnershipRulesPerScope untyped int = 256
+const pkg/gate.MaxPathSetBytes untyped int = 8192
 const pkg/gate.MaxPathSetGlobs untyped int = 64
 const pkg/gate.MaxPathSetsPerScope untyped int = 64
 const pkg/gate.MaxPolicyIDLength int = 1179
@@ -2889,12 +2894,16 @@ func (*pkg/gate.ConfigService).DeleteAccessLimit(ctx context.Context, ref pkg/ga
 func (*pkg/gate.ConfigService).DeleteApprovalDefault(ctx context.Context, scope pkg/gate.Scope, prev int64, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).DeleteApprovalRule(ctx context.Context, ref pkg/gate.ObjectRef, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).DeleteGate(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
+func (*pkg/gate.ConfigService).DeletePathSet(ctx context.Context, ref pkg/gate.ObjectRef, reason string, e pkg/audit.Entry) error
 func (*pkg/gate.ConfigService).Gate(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.Gate, error)
 func (*pkg/gate.ConfigService).Gates(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.Gate, error)
+func (*pkg/gate.ConfigService).PathSet(ctx context.Context, scope pkg/gate.Scope, id pkg/gate.ID) (pkg/gate.PathSet, error)
+func (*pkg/gate.ConfigService).PathSets(ctx context.Context, scope pkg/gate.Scope) ([]pkg/gate.PathSet, error)
 func (*pkg/gate.ConfigService).PutAccessLimit(ctx context.Context, l pkg/gate.AccessLimit, prev int64, caller pkg/identity.Principal, e pkg/audit.Entry) (pkg/gate.AccessLimit, error)
 func (*pkg/gate.ConfigService).PutApprovalDefault(ctx context.Context, d pkg/gate.ApprovalDefault, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalDefault, error)
 func (*pkg/gate.ConfigService).PutApprovalRule(ctx context.Context, r pkg/gate.ApprovalRule, prev int64, e pkg/audit.Entry) (pkg/gate.ApprovalRule, error)
 func (*pkg/gate.ConfigService).PutGate(ctx context.Context, g pkg/gate.Gate, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.Gate, error)
+func (*pkg/gate.ConfigService).PutPathSet(ctx context.Context, p pkg/gate.PathSet, prev int64, reason string, e pkg/audit.Entry) (pkg/gate.PathSet, error)
 func (*pkg/gate.FreshAuth).UnmarshalJSON(data []byte) error
 func (*pkg/gate.PolicyID).UnmarshalText(text []byte) error
 func (*pkg/gate.RecordID).UnmarshalText(text []byte) error
@@ -3820,6 +3829,7 @@ func (pkg/gate.Outcome).Rule() (pkg/gate.ID, bool)
 func (pkg/gate.OwnershipRule).Ref() pkg/gate.ObjectRef
 func (pkg/gate.OwnershipRule).Unmeetable() bool
 func (pkg/gate.PathSet).Ref() pkg/gate.ObjectRef
+func (pkg/gate.PathSet).Validate() error
 func (pkg/gate.PolicyID).MarshalText() ([]byte, error)
 func (pkg/gate.PolicyID).String() string
 func (pkg/gate.PruneRequest).Batch() int
