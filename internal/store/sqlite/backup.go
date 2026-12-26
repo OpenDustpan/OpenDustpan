@@ -1543,9 +1543,14 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 }
 
 // checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
-// of the staged agent records and sponsors, and of the probe ledger.
+// of the classification rules, of the external principals of the agent
+// records and their sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if err := checkStagedTrustRules(ctx, conn, restoreAt); err != nil {
+		return err
+	}
+
+	if err := checkStagedClassifications(ctx, conn); err != nil {
 		return err
 	}
 

@@ -64,7 +64,8 @@ func (q *recordingQuerier) Read(_ context.Context, s devstrip.Statement, _ ...an
 // or a request. A new table needs a new line here.
 func allowedTables() []string {
 	return []string{
-		"access_tokens", "agent_record", "agent_sponsor", "forge_account_links", "forge_link_requests",
+		"access_tokens", "agent_record", "agent_sponsor", "external_principals", "forge_account_links",
+		"forge_link_requests",
 		"gate_objects", "group_members", "grants", "job_tokens", "local_users", "mfa_totp_factors", "oidc_providers",
 		"passkeys",
 		"person_preferences", "principal_session_generations", "principals", "sessions", "sign_in_providers",

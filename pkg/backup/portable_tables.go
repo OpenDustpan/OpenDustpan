@@ -54,6 +54,7 @@ const (
 	portColProject       = "project"
 	portColUnitID        = "unit_id"
 	portColPrincipalID   = "principal_id"
+	portColOwnerID       = "owner_id"
 	portColDigest        = "digest"
 	portColSink          = "sink"
 	portColExpiresAtMs   = "expires_at_ms"
@@ -438,14 +439,14 @@ func portableSpec() []PortableTable {
 		},
 		{
 			Table:   "gate_references",
-			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", "owner_id"},
+			OrderBy: []string{"ref_kind", "ref_id", portColNamespaceID, portColScopeKey, "owner_kind", portColOwnerID},
 			Columns: []Column{
 				{Name: "ref_kind", Kind: KindText},
 				{Name: "ref_id", Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColScopeKey, Kind: KindText},
 				{Name: "owner_kind", Kind: KindText},
-				{Name: "owner_id", Kind: KindText},
+				{Name: portColOwnerID, Kind: KindText},
 			},
 		},
 		{
@@ -884,6 +885,7 @@ func portableSpec() []PortableTable {
 		portableSelfServiceTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
+		portableClassificationTables(),
 		portableAgentRecordTables(),
 		portableUnmanagedTables(),
 		portableBreakGlassReviewTables(),

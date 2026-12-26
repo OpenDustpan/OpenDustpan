@@ -159,6 +159,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopySelfServiceTables()...)
 	tables = append(tables, pgCopyQuotaTables()...)
 	tables = append(tables, pgCopyTrustRuleTables()...)
+	tables = append(tables, pgCopyClassificationTables()...)
 	tables = append(tables, pgCopyAgentRecordTables()...)
 	tables = append(tables, pgCopyBreakGlassReviewTables()...)
 	tables = append(tables, pgCopyUnmanagedTables()...)
@@ -2639,11 +2640,16 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 }
 
 // checkStagedTrustAndAgentRecords checks the rows of the staged trust rules,
-// of the agent records and their sponsors, and of the probe ledger.
+// of the classification rules, of the external principals of the agent
+// records and their sponsors, and of the probe ledger.
 func checkStagedTrustAndAgentRecords(
 	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
 ) error {
 	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+		return err
+	}
+
+	if err := checkStagedClassifications(ctx, pool, staging); err != nil {
 		return err
 	}
 
