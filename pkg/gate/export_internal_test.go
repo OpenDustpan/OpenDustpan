@@ -34,3 +34,46 @@ func (s *ConfigService) PrepareApprovalDefaultForTest(
 ) (namespace.Fence, audit.Entry, error) {
 	return s.prepare(ctx, scope, e, scope.Key()+"/approval-default", writeSetApprovalDefault)
 }
+
+// OwnershipStep exposes the step of a write of an ownership rule to black-box
+// tests.
+type OwnershipStep = ownershipStep
+
+// OwnershipCreateStepForTest exposes the rule of a create.
+func OwnershipCreateStepForTest(next OwnershipRule) OwnershipStep { return ownershipCreateStep(next) }
+
+// OwnershipChangeStepForTest exposes the rule of a change.
+func OwnershipChangeStepForTest(stored, next OwnershipRule) OwnershipStep {
+	return ownershipChangeStep(stored, next)
+}
+
+// OwnershipDeleteStepForTest exposes the rule of a delete.
+func OwnershipDeleteStepForTest(stored OwnershipRule) OwnershipStep {
+	return ownershipDeleteStep(stored)
+}
+
+// ChangedPaths exposes the paths of a change to black-box tests.
+type ChangedPaths = changedPaths
+
+// PathList exposes the list that a source gives to black-box tests.
+type PathList = pathList
+
+// The limits of a list of changed paths, for black-box tests.
+const (
+	MaxChangedPaths      = maxChangedPaths
+	MaxChangedPathsBytes = maxChangedPathsBytes
+	MaxChangedPathBytes  = maxChangedPathBytes
+)
+
+// NewChangedPathsForTest exposes the check of a list of changed paths.
+func NewChangedPathsForTest(list PathList) (ChangedPaths, error) { return newChangedPaths(list) }
+
+// ComputePathFactsForTest exposes the path facts of a change.
+func ComputePathFactsForTest(ctx context.Context, changed ChangedPaths, sets []PathSet) (PathFacts, error) {
+	return computePathFacts(ctx, changed, sets)
+}
+
+// MatchRunsForTest exposes the matcher of patterns with stars.
+func MatchRunsForTest(m, n int, star func(i int) bool, one func(i, j int) bool) bool {
+	return matchRuns(m, n, star, one)
+}

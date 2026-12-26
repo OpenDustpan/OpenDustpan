@@ -5,7 +5,7 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 ## Decisions
 
 1. **The proxy log is a part of the phase, not a step.** `job.Phase` gets `ProxyLogs []ProxyLog`, one for each claim that opened a proxy session. A step record is not used: the rule for a lost claim (`job.AfterLostClaim`) reads the step records to decide if a phase can run again, and a proxy log must not change that.
-2. **The bytes use the store of the job logs.** A proxy log has a `job.LogRef`. Its chunks go through the same reserve, seal and confirm as a chunk of a step log, with a row in `job_logs`. So the retention, the artifact sweep, the backup and the item keys work with no second path. The `step` of the row is empty, which no step name can be.
+2. **The bytes use the store of the job logs.** A proxy log has a `job.LogRef`. Its chunks go through the same reserve, seal and confirm as a chunk of a step log, with a row in `job_logs`. So the retention, the artifact sweep, the backup and the item keys work with no second path. The `step` of the row is empty, which no step name can be. Two things differ from a step log. A proxy log has no hash of the whole log, because its phase can end with no live claim. The seal of each chunk still binds the chunk to its place, and the job counts the chunks. A person cannot replace text in a proxy log, because the server writes it from checked fields.
 3. **The server writes the stored bytes.** The body of a batch is a JSON list of records. The handler decodes it strictly, checks each field, and stores its own encoding, one JSON object on each line. The bytes of the job proxy are never stored.
 4. **One record for each request, in at most two writes.** A record has an `id` that counts up in one job proxy. The job proxy writes the record of an allowed request two times: the start, before it connects to the host, and the end. A refused request has one write. The field `part` of a write is `start`, `end` or `refused`. The API and the job log show one record for each request, never a write. A record that got no end shows this: its field `end` is `not-recorded`.
 5. **No wait before the server.** The only stop is a full buffer of 10,000 records, as ADR 330 says. A CONNECT to the host of the server starts a send of the waiting records at once, and the CONNECT does not wait for the answer. So a server that is slow to take records does not hold back the state or the end of a phase. The launcher closes its idle connections before it ends a phase, so the end of a phase starts such a send too. The server can still miss a record that the job proxy made just before the end of the phase. The record is then lost, and the job proxy writes the number of lost records to the log of the coordinator.
@@ -13,19 +13,20 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 
 ## Contract
 
-- `job.ProxyLog{Token int64, Session string, RulesDigest string, OpenedAt time.Time, Allowed, Refused int64, Log *LogRef}`. `Allowed` counts the parts `start`, and `Refused` the parts `refused`.
+- `job.ProxyLog{Token int64, Owner, Session, RulesDigest string, OpenedAt, EndedAt time.Time, Counts proxyrecord.RecordCounts, Log *LogRef}`. `Counts.Allowed` counts the parts `start`, and `Counts.Refused` the parts `refused`. `EndedAt` is the time that the phase ended. The audit entry of the phase counts a log only when it sets this time.
 - `job.ProxyRecorder`, a NEW port that `*job.DurableRecorder` implements:
-  - `OpenProxyLog(ctx, c PhaseClaim, session, rulesDigest string) error`. A second call with the same values changes nothing. Another session under the same token is `job.ErrConflict`.
-  - `AppendProxyRecords(ctx, c PhaseClaim, session string, seq int, b ProxyBatch) error`. The same `seq` with the same content changes nothing. Other content is `job.ErrConflict`. A `seq` that is not the next one is `job.ErrInvalid`.
-  - Both return `durable.ErrClaimLost` when the claim is not live.
-- `job.ProxyBatch` has unexported fields. `job.NewProxyBatch(records []ProxyRecord) (ProxyBatch, error)` checks each record and returns `job.ErrInvalid` with the index and the field, never the value.
+  - `OpenProxyLog(ctx, c PhaseClaim, o ProxyLogOpen{Session, RulesDigest}) error`. A second call with the same values changes nothing. Another session under the same token is `job.ErrConflict`.
+  - `AppendProxyRecords(ctx, c PhaseClaim, a ProxyAppend{Session, Seq, Batch, MaxChunks, MaxBytes}) error`. The same `Seq` with the same content changes nothing. Other content is `job.ErrConflict`. A `Seq` that is not the next one is `job.ErrInvalid`. A batch above a limit is a `job.LogCapError`.
+  - Both return `job.ErrClaimLost` when the claim is not live.
+- `proxyrecord.RecordBatch` has an unexported field. `proxyrecord.NewRecordBatch(records []Record) (RecordBatch, error)` checks each record and returns `proxyrecord.ErrRecord` with the index and the field, never the value. The types are in `pkg/jobproxy/proxyrecord`, because the job proxy, the runner API and the job store all use them.
+- `proxyrecord.Record.Clean()` empties a method, a host or a path that a record must not hold. The job proxy calls it before it sends a record. So a hostile request of a step cannot make the server refuse a batch.
 - `POST /runner/v1/proxy/session/records/{seq}` with `{"records": [...]}`, 1 to 1000 records and at most `job.MaxLogChunk` bytes. The answer is 204. A launcher session gets 403 `wrong-session-kind`.
 - `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/proxy-records?phase=plan&after=<cursor>&limit=<1 to 1000>`. The default limit is 100. The answer is `{"proxied": bool, "rulesDigest": "...", "allowed": n, "refused": n, "records": [...], "next": "<cursor>"}`. It has one record for each request, with `id`, `time`, `mode`, `method`, `host`, `path`, `rule`, `allowed`, `reason`, `status`, `bytes` and `end`. `end` is `recorded` or `not-recorded`. For `not-recorded`, `status` and `bytes` are absent.
-- Audit entry: action `runner:claim`, kind `change`, the reason `proxy-phase-ended`, the object of the unit, the job, and the changes `phase`, `allowed`, `refused`, `rulesDigest` and `sessions`.
+- Audit entry: action `runner:claim`, kind `change`, the reason `proxy-phase-ended`, the object of the unit, the job, and the changes `phase`, `allowed`, `refused`, `rulesDigest`, `sessions` and `lastSession`. The digest is the one of the last session.
 
 ## Structure
 
-`job.ProxyRecord` and `job.ProxyBatch` have unexported fields and one constructor, so a store or a handler cannot get a record that no check saw. The recorder accepts only a `ProxyBatch`.
+`proxyrecord.RecordBatch` has an unexported field and one constructor, so a store or a handler cannot get a record that no check saw. The recorder accepts only a `RecordBatch`.
 
 ## Risks
 
@@ -40,7 +41,7 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 | job proxy | A request reserves two places in the buffer before any work. | Stop the sink and fill the buffer. The next request gets 503 and reaches no host. |
 | protocol | Only a proxy session can use the route. The claim comes from the session, never from the body. | A launcher session, a runner key and a proxy session of another claim. Each one is refused. |
 | handler | Strict decode, size limit, record limit. | Unknown field, duplicate key, 1001 records, a body over the limit, bytes that are not UTF-8. |
-| `NewProxyBatch` | An allowlist for each field. | A line break in the host, a query in the path, an unknown reason, an unknown part, a negative count, a time from another day. |
+| `NewRecordBatch` | An allowlist for each field. | A line break in the host, a query in the path, an unknown reason, an unknown part, a negative count, the zero time, a year above 9999. |
 | recorder | Checks the session and the token of the proxy log. | A batch with the session of an earlier claim. |
 | store | The fence, the live claim and the chunk number, in one transaction. | A batch after the end of the claim, a batch in another namespace, a chunk number again with other content. |
 | storage | Seals each chunk with the item key of the log. | Read the blob: it holds no host and no path. |
