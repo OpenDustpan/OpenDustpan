@@ -32,8 +32,9 @@ type UnitReadFailure struct {
 }
 
 // RunUnitReadFailure proves that a start whose store cannot read the unit of
-// the job fails closed: the job service answers job.ErrInvalid, the store holds
-// no job, the error holds no text of the cause of the read, and the namespace of the fence
+// the job fails closed: the job service answers job.ErrInvalid and
+// job.ErrCheckUnavailable, the store holds no job, the error holds no text of the cause of the read, and the namespace
+// of the fence
 // holds one denial entry for the start.
 func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFailure) {
 	t.Helper()
@@ -60,6 +61,7 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 	started, err := readFailStart(t, fx, unit, fence)
 
 	wantError(t, "Start with a failed read of the unit", err, job.ErrInvalid)
+	wantError(t, "Start with a failed read of the unit", err, job.ErrCheckUnavailable)
 
 	if started.ID != "" {
 		t.Fatalf("Start returned job %s, want no job", started.ID)

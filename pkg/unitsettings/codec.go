@@ -96,7 +96,7 @@ func Parse(doc []byte) (Settings, error) {
 		}
 
 		for _, o := range st.Outputs {
-			step.Outputs = append(step.Outputs, job.Output{Kind: o.Kind, Path: o.Path})
+			step.Outputs = append(step.Outputs, job.Output{Kind: o.Kind, Path: o.Path, Args: nil})
 		}
 
 		s.Steps = append(s.Steps, step)
