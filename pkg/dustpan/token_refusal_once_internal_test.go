@@ -46,8 +46,10 @@ func countedRefusals(t *testing.T, f *budgetFixture) int {
 	t.Helper()
 
 	total := len(refusalEntries(t, f))
-	for _, p := range f.cfg.tokenRefusals.limiter.Drain() {
-		total += p.Suppressed
+
+	held := f.cfg.tokenRefusals.limiter.Drain()
+	for i := range held {
+		total += held[i].Suppressed
 	}
 
 	return total
