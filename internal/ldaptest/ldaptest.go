@@ -137,7 +137,7 @@ type Server struct {
 	conns           map[net.Conn]struct{}
 	closeErrs       []error
 	cache           []entry
-	index           map[string]int
+	index           *entryIndex
 	users           []User
 	groups          []Group
 	binds           []string
