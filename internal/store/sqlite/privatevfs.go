@@ -49,8 +49,8 @@ type statFile interface {
 //
 // Limit: SQLite opens the -shm file through the shared-memory code of the
 // driver at its first use, not through this VFS. makeBeforeOpen makes that file
-// private, the path checks of the store and of privateConnector cover it, and the directory permissions are
-// the layer that stops a swap of it.
+// private, the path checks of the store and of privateConnector cover it, and
+// the directory permissions are the layer that stops a swap of it.
 type privateVFS struct {
 	vfs.VFSFilename
 
@@ -107,10 +107,15 @@ func (p privateVFS) OpenFilename(name *vfs.Filename, flags vfs.OpenFlag) (vfs.Fi
 //
 // For the -wal file it makes the -shm file too. The last connection that
 // closes deletes both files, and it needs the exclusive lock on the database
-// file for this. SQLite opens the -wal file when it holds a shared lock on the
+// file for this. SQLite also deletes the -wal file of a database with no pages,
+// with a shared lock only, but it opens no -wal file for such a database. SQLite
+// opens the -wal file when it holds a shared lock on the
 // database file, and keeps this lock while it uses the -shm file. Thus no other
 // connection, also of another process, can delete the files between this call
 // and their use.
+//
+// A failure stops the open, because the driver could then make a wide file. An
+// open that must not make a file (no OPEN_CREATE) makes none here.
 //
 // Defense in depth: privateConnector makes the files before the connect and
 // checks them after it. This step does not rely on either: another connection

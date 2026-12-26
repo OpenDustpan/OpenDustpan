@@ -1131,7 +1131,7 @@ func (s *Store) copyDurableFirstPass(
 		return err
 	}
 
-	conn, err := openStagedFirstPass(path)
+	conn, err := openStagedFirstPass(path, s.widePolicy())
 	if err != nil {
 		return err
 	}

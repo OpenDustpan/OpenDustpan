@@ -8,10 +8,17 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"github.com/ncruces/go-sqlite3/vfs"
+
 	"opendustpan.org/opendustpan/internal/store/storeerr"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // The last connection that closes deletes the -wal and -shm files. These tests
@@ -142,6 +149,12 @@ func TestOpenDatabaseWhileTheLastConnectionCloses(t *testing.T) {
 
 	path := writeDatabaseStub(t)
 
+	// The database must have pages. SQLite deletes the -wal file of an empty
+	// database with a shared lock only, so two first opens can disturb each
+	// other. The lock of the store on the database file stops this in the
+	// server.
+	requireNoError(t, "make the database", openAndClose(t.Context(), path))
+
 	var wg sync.WaitGroup
 
 	for range openers {
@@ -157,4 +170,230 @@ func TestOpenDatabaseWhileTheLastConnectionCloses(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+// probeVFS is the inner VFS of a private VFS under test. It calls onJournal
+// before it opens a rollback journal.
+type probeVFS struct {
+	vfs.VFSFilename
+
+	onJournal func(name *vfs.Filename, flags vfs.OpenFlag)
+}
+
+func (p probeVFS) OpenFilename(name *vfs.Filename, flags vfs.OpenFlag) (vfs.File, vfs.OpenFlag, error) {
+	if flags&vfs.OPEN_MAIN_JOURNAL != 0 {
+		p.onJournal(name, flags)
+	}
+
+	file, out, err := p.VFSFilename.OpenFilename(name, flags)
+	if err != nil {
+		return nil, out, fmt.Errorf("open: %w", err)
+	}
+
+	return file, out, nil
+}
+
+// Access reports a file with a name that is not valid as missing, so that
+// SQLite goes on to the open of the file.
+func (p probeVFS) Access(name string, flags vfs.AccessFlag) (bool, error) {
+	if _, err := os.Lstat(name); errors.Is(err, syscall.ENAMETOOLONG) {
+		return false, nil
+	}
+
+	ok, err := p.VFSFilename.Access(name, flags)
+	if err != nil {
+		return false, fmt.Errorf("access: %w", err)
+	}
+
+	return ok, nil
+}
+
+// writeThroughProbe writes to the database at path in rollback-journal mode,
+// through a private VFS with a probe, and returns the error of the write.
+func writeThroughProbe(
+	t *testing.T, vfsName, path string, onJournal func(name *vfs.Filename, flags vfs.OpenFlag),
+) error {
+	t.Helper()
+
+	inner := newPrivateVFS(refuseWide).VFSFilename
+	vfs.Register(vfsName, privateVFS{
+		VFSFilename: probeVFS{VFSFilename: inner, onJournal: onJournal}, policy: refuseWide,
+	})
+	t.Cleanup(func() { vfs.Unregister(vfsName) })
+
+	dsn := (&url.URL{
+		Scheme: fileScheme, Path: path, RawQuery: encodeDSNQuery(url.Values{dsnVFSKey: {vfsName}}),
+	}).String()
+
+	db, err := sql.Open("sqlite3", dsn)
+	requireNoError(t, "open", err)
+
+	defer func() { requireNoError(t, "close", db.Close()) }()
+
+	if _, err = db.ExecContext(t.Context(), "CREATE TABLE t (id INTEGER)"); err != nil {
+		return fmt.Errorf("create table: %w", err)
+	}
+
+	return nil
+}
+
+// A file that the store cannot make must not reach the driver. The name of the
+// database is so long that the name of its journal is not valid.
+func TestPrivateVFSStopsWhenItCannotMakeTheFile(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(filepath.Dir(writeDatabaseStub(t)), strings.Repeat("a", 250))
+	requireNoError(t, "write database file", os.WriteFile(path, nil, databaseFileMode))
+
+	opened := false
+
+	err := writeThroughProbe(t, "dustpan-test-stop", path, func(*vfs.Filename, vfs.OpenFlag) { opened = true })
+	if err == nil || opened {
+		t.Fatalf("write = %v, journal opened by the driver = %t, want an error and no open", err, opened)
+	}
+}
+
+// An open that must not make a file makes none.
+func TestMakeBeforeOpenNeedsTheCreateFlag(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+
+	err := writeThroughProbe(
+		t,
+		"dustpan-test-create",
+		writeDatabaseStub(t),
+		func(name *vfs.Filename, flags vfs.OpenFlag) {
+			calls++
+
+			requireNoError(t, "remove journal", os.Remove(name.String()))
+			requireNoError(t, "makeBeforeOpen", makeBeforeOpen(name, flags&^vfs.OPEN_CREATE))
+
+			if _, statErr := os.Lstat(name.String()); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("lstat journal = %v, want no file without OPEN_CREATE", statErr)
+			}
+
+			requireNoError(t, "makeBeforeOpen", makeBeforeOpen(name, flags))
+		},
+	)
+	requireNoError(t, "write", err)
+
+	if calls == 0 {
+		t.Fatal("SQLite opened no journal, so the test proves nothing")
+	}
+}
+
+// databasePair holds the paths of a staged and of a live database.
+type databasePair struct{ staged, live string }
+
+// stagedAndLive makes a staged database in rollback-journal mode and a live
+// database in WAL mode that no connection holds open.
+func stagedAndLive(t *testing.T) databasePair {
+	t.Helper()
+
+	pair := databasePair{staged: writeDatabaseStub(t), live: writeDatabaseStub(t)}
+
+	for path, mode := range map[string]string{pair.staged: "delete", pair.live: "wal"} {
+		db, err := openPrivate((&url.URL{
+			Scheme: fileScheme, Path: path,
+			RawQuery: encodeDSNQuery(url.Values{"_pragma": {"journal_mode(" + mode + ")"}}),
+		}).String(), path)
+		requireNoError(t, "open", err)
+
+		_, err = db.ExecContext(t.Context(), "CREATE TABLE t (id INTEGER)")
+		requireNoError(t, "create table", err)
+		requireNoError(t, "close", db.Close())
+	}
+
+	return pair
+}
+
+// The restore writes the staged file with a rollback journal, which holds old
+// pages of the database, and attaches the live database. Each file that SQLite
+// makes for the two databases is private while the transaction is open.
+func TestStagedOpensMakePrivateFiles(t *testing.T) {
+	t.Parallel()
+
+	for name, open := range map[string]func(string, widePolicy) (*sql.DB, error){
+		"fenced": openFencedStaged, "first pass": openStagedFirstPass,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pair := stagedAndLive(t)
+			staged, live := pair.staged, pair.live
+
+			conn, err := open(staged, refuseWide)
+			requireNoError(t, "open staged", err)
+			t.Cleanup(func() { requireNoError(t, "close", conn.Close()) })
+			requireNoError(t, "attach", attachLiveDatabase(t.Context(), conn, live))
+
+			tx, err := conn.BeginTx(t.Context(), nil)
+			requireNoError(t, "begin", err)
+
+			defer func() { requireNoError(t, "rollback", tx.Rollback()) }()
+
+			for _, statement := range []string{
+				"INSERT INTO main.t VALUES (1)", "INSERT INTO live.t VALUES (1)",
+			} {
+				_, err = tx.ExecContext(t.Context(), statement)
+				requireNoError(t, statement, err)
+			}
+
+			for _, file := range []string{staged, staged + "-journal", live, live + walSuffix, live + shmSuffix} {
+				if got := sidecarModeOf(t, file).Perm(); got != databaseFileMode {
+					t.Errorf("%s mode = %04o, want %04o", file, got, databaseFileMode)
+				}
+			}
+		})
+	}
+}
+
+// The attach of a wide live database follows the choice of the operator.
+func TestStagedOpenFollowsThePolicyOfTheLiveDatabase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		policy  widePolicy
+		refused bool
+	}{
+		{name: "refuse", policy: refuseWide, refused: true},
+		{name: "allow", policy: listWide, refused: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			pair := stagedAndLive(t)
+			staged, live := pair.staged, pair.live
+			requireNoError(t, "chmod live", os.Chmod(live, wideMode()))
+
+			conn, err := openFencedStaged(staged, tc.policy)
+			requireNoError(t, "open staged", err)
+			t.Cleanup(func() { requireNoError(t, "close", conn.Close()) })
+
+			if err = attachLiveDatabase(t.Context(), conn, live); (err != nil) != tc.refused {
+				t.Fatalf("attach = %v, want refused %t", err, tc.refused)
+			}
+		})
+	}
+}
+
+// A restore into a live database with a wide mode works when the operator
+// allows the mode: both opens of the staged file attach the live database with
+// the policy of the store.
+func TestRestoreIntoAnAllowedWideDatabase(t *testing.T) {
+	t.Parallel()
+
+	path := writeDatabaseStub(t)
+	requireNoError(t, "chmod live", os.Chmod(path, wideMode()))
+
+	st, err := Open(t.Context(), path, WithAllowWideFileMode())
+	requireNoError(t, "open", err)
+	t.Cleanup(func() { requireNoError(t, "close", st.Close()) })
+
+	staged := storetest.StageRestoreArea(t, st)
+
+	_, err = st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+	requireNoError(t, "apply", err)
 }

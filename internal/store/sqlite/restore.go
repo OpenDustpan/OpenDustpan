@@ -459,7 +459,7 @@ func (s *Store) fenceStagedFile(
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	conn, err := openFencedStaged(path)
+	conn, err := openFencedStaged(path, s.widePolicy())
 	if err != nil {
 		return 0, err
 	}
@@ -481,8 +481,8 @@ func (s *Store) fenceStagedFile(
 // with one pooled connection, so ATTACH holds for the fence. The file must
 // exist. Each transaction of the connection begins IMMEDIATE: it takes the
 // write lock of each attached database at its start.
-func openFencedStaged(path string) (*sql.DB, error) {
-	return openStaged(path, "immediate")
+func openFencedStaged(path string, live widePolicy) (*sql.DB, error) {
+	return openStaged(path, "immediate", live)
 }
 
 // openStagedFirstPass opens the staged file at path as openFencedStaged
@@ -491,13 +491,19 @@ func openFencedStaged(path string) (*sql.DB, error) {
 // copy of the durable operations and steps writes only the staged file and
 // reads the attached live database, so the live database stays open for
 // the writes of the store, the renewal of the claim of the restore too.
-func openStagedFirstPass(path string) (*sql.DB, error) {
-	return openStaged(path, "deferred")
+func openStagedFirstPass(path string, live widePolicy) (*sql.DB, error) {
+	return openStaged(path, "deferred", live)
 }
 
 // openStaged opens the staged file at path with one pooled connection whose
 // transactions begin in the mode txlock.
-func openStaged(path, txlock string) (*sql.DB, error) {
+//
+// SQLite opens each file of the connection through the private VFS, so the
+// rollback journal of the staged file is private to the owner. The attached
+// live database uses the same VFS. Its policy is live, because the operator can
+// allow a wide mode for the live database. The staged file has no such option:
+// the checks of the restore refuse a wide staged file in each case.
+func openStaged(path, txlock string, live widePolicy) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
@@ -512,7 +518,12 @@ func openStaged(path, txlock string) (*sql.DB, error) {
 	query.Add("_pragma", "journal_mode(delete)")
 	query.Add("_pragma", "foreign_keys(on)")
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn, err := withPrivateVFS(
+		(&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String(), live,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
 
 	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
