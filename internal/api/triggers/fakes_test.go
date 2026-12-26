@@ -72,10 +72,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 	}, nil
 }
 
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
 
 func (fakeNamespaces) Ping(context.Context) error { return nil }
@@ -149,8 +145,8 @@ func (f fakeInventory) allEntries() []coreinventory.Entry {
 	return all
 }
 
-// unitsPort is the trigger.Units over fakeInventory.
-type unitsPort struct{ inv fakeInventory }
+// unitsPort resolves trigger units through the inventory.
+type unitsPort struct{ inv coreinventory.Reader }
 
 func (u unitsPort) Object(ctx context.Context, unit graph.Unit) (identity.Object, error) {
 	e, err := u.inv.GetUnit(ctx, unit.ID)
