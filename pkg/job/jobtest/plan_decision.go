@@ -369,7 +369,7 @@ func testHoldPlan(t *testing.T, h Harness) {
 
 	x.e.Outcome = audit.OutcomeDenied
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, "text of a caller", x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+	if err := x.store.HoldPlan(t.Context(), &x.q, "runner", x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("unknown holder = %v, want ErrInvalid", err)
 	}
 
@@ -589,7 +589,7 @@ func checkAskedAgain(t *testing.T, h Harness, f fixture, id job.ID, result gate.
 	for _, at := range []struct {
 		ahead time.Duration
 		asks  bool
-	}{{planRetry - 2*time.Minute, false}, {planRetry, true}, {planRetry, true}, {-48 * time.Hour, true}} {
+	}{{planRetry - 2*time.Minute, false}, {-time.Hour, false}, {planRetry, true}, {planRetry, true}, {-48 * time.Hour, true}} {
 		if at.asks && result == gate.ResultError {
 			want++
 		}
