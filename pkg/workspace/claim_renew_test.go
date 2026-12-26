@@ -163,13 +163,14 @@ func TestRegistryRenewRefusesForeignRowsOfTheStore(t *testing.T) {
 
 	for name, claim := range foreignRenewals(now) {
 		registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-			Workspaces: noWorkspaces{},
-			Versions:   noVersions{},
-			Deleted:    nil,
-			Manual:     nil,
-			Now:        func() time.Time { return now },
-			Store:      foreignRenewStore{ClaimStore: nil, claim: claim},
-			Lease:      0,
+			Workspaces:    noWorkspaces{},
+			Versions:      noVersions{},
+			Deleted:       nil,
+			Manual:        nil,
+			CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+			Now:           func() time.Time { return now },
+			Store:         foreignRenewStore{ClaimStore: nil, claim: claim},
+			Lease:         0,
 		})
 		if err != nil {
 			t.Fatalf("registry: %v", err)
@@ -205,13 +206,14 @@ func TestRegistryRenewRefusesAJobToken(t *testing.T) {
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: noWorkspaces{},
-		Versions:   noVersions{},
-		Deleted:    nil,
-		Manual:     nil,
-		Now:        func() time.Time { return now },
-		Store:      foreignRenewStore{ClaimStore: nil, claim: foreignRenewals(now)["claim of the principal"]},
-		Lease:      0,
+		Workspaces:    noWorkspaces{},
+		Versions:      noVersions{},
+		Deleted:       nil,
+		Manual:        nil,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Now:           func() time.Time { return now },
+		Store:         foreignRenewStore{ClaimStore: nil, claim: foreignRenewals(now)["claim of the principal"]},
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

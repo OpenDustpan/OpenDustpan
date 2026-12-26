@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -67,7 +68,9 @@ func wantDamagedTouchRefused(t *testing.T, addresses string, all int) {
 	}
 
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         s, Now: nil, Lease: 0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

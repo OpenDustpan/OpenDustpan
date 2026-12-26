@@ -188,13 +188,14 @@ func (f *claimFixture) registry() *workspace.ClaimRegistry {
 	f.store = workspace.NewMemoryClaimStore(f.workspaces)
 
 	r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: f.workspaces,
-		Versions:   f.versions,
-		Deleted:    f.deleted,
-		Manual:     nil,
-		Store:      f.store,
-		Now:        func() time.Time { return now },
-		Lease:      0,
+		Workspaces:    f.workspaces,
+		Versions:      f.versions,
+		Deleted:       f.deleted,
+		Manual:        nil,
+		CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+		Store:         f.store,
+		Now:           func() time.Time { return now },
+		Lease:         0,
 	})
 	if err != nil {
 		panic(err)
@@ -909,13 +910,14 @@ func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
 			f.register(t, f.registry(), "job-1", "aws_instance.a")
 
 			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-				Workspaces: f.workspaces,
-				Versions:   f.versions,
-				Deleted:    f.deleted,
-				Manual:     nil,
-				Store:      &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
-				Now:        func() time.Time { return now },
-				Lease:      0,
+				Workspaces:    f.workspaces,
+				Versions:      f.versions,
+				Deleted:       f.deleted,
+				Manual:        nil,
+				CheckApplyJob: func(context.Context, string, workspace.ID) error { return nil },
+				Store:         &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
+				Now:           func() time.Time { return now },
+				Lease:         0,
 			})
 			if err != nil {
 				t.Fatalf("registry: %v", err)

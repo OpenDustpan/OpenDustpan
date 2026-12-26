@@ -235,6 +235,9 @@ type claimErrorDoc struct {
 // claimWorld is the fixture of the claims route tests: one workspace,
 // one base version and the tokens of two jobs on it.
 type claimWorld struct {
+	// applies is the reader of jobs of the registry.
+	applies *worldApplyJobs
+
 	env     *env
 	wsID    string
 	base    string
@@ -389,14 +392,17 @@ func newClaimWorldWith(
 
 	store := workspace.NewMemoryClaimStore(spaces)
 
+	applies := new(worldApplyJobs)
+
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
-		Workspaces: spaces,
-		Versions:   versions,
-		Deleted:    deleted,
-		Manual:     nil,
-		Store:      store,
-		Now:        func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
-		Lease:      0,
+		Workspaces:    spaces,
+		Versions:      versions,
+		Deleted:       deleted,
+		Manual:        nil,
+		CheckApplyJob: applies.CheckApplyJob,
+		Store:         store,
+		Now:           func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
+		Lease:         0,
 	})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
@@ -429,12 +435,13 @@ func newClaimWorldWith(
 	}
 
 	for _, id := range []string{"job-1", "job-2", "job-3"} {
-		dispatchJob(t, e, job.ID(id), "ci", unit)
+		dispatchOperation(t, e, job.ID(id), dispatchSpec{pool: "ci", unit: unit, operation: job.OperationApply})
 	}
 
 	return &claimWorld{
 		env: e, wsID: string(wsID), base: string(base), unit: unit, secret: secrets, tokens: tokens,
 		deleted: deleted, spaces: spaces, clock: clock, registry: registry, store: store,
+		applies: applies,
 	}
 }
 
@@ -1120,4 +1127,129 @@ func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 			t.Fatalf("register without credential = %d, want 401", status)
 		}
 	})
+}
+
+var errJobsDown = errors.New("the job store does not answer")
+
+// worldApplyJobs is the reader of jobs of the registry of a claimWorld. It lets each
+// job register a claim, so that a test of the handler shows the check of the handler
+// alone. With refuse set it refuses each job.
+type worldApplyJobs struct{ refuse atomic.Bool }
+
+func (a *worldApplyJobs) CheckApplyJob(context.Context, string, workspace.ID) error {
+	if a.refuse.Load() {
+		return workspace.ErrClaimNoApply
+	}
+
+	return nil
+}
+
+// TestClaimRefusalOfTheRegistryIsAudited makes only the registry refuse the job. The
+// answer is 403, and the refusal writes the same denied entry.
+func TestClaimRefusalOfTheRegistryIsAudited(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	w := newClaimWorldAudited(t, allowAllAuthorizer{}, log)
+	w.applies.refuse.Store(true)
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.a"))
+	if status != http.StatusForbidden || !strings.Contains(string(raw), "the job has no apply phase") {
+		t.Fatalf("register = %d %s, want 403 that says why", status, raw)
+	}
+
+	checkClaimDenial(t, w, log, "the job has no apply phase")
+}
+
+// planOnlyJobs answers each job as a job that only plans.
+type planOnlyJobs struct{ runnerapi.JobReader }
+
+func (p planOnlyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := p.JobReader.Get(ctx, id)
+	if err == nil {
+		j.Phases = j.Phases[:1]
+	}
+
+	return j, err
+}
+
+// brokenJobs reads no job.
+type brokenJobs struct{ err error }
+
+func (b brokenJobs) Get(context.Context, job.ID) (job.Job, error) {
+	var none job.Job
+
+	return none, b.err
+}
+
+// TestClaimNeedsAnApplyPhase registers a claim with a job token whose job cannot
+// apply. The registry of the world lets each job pass, so the refusal comes from the
+// handler. The server stores no claim, and it writes a denied entry for a denial.
+func TestClaimNeedsAnApplyPhase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		jobs   func(runnerapi.JobReader) runnerapi.JobReader
+		status int
+		reason string
+	}{
+		{
+			"a plan job", func(r runnerapi.JobReader) runnerapi.JobReader { return planOnlyJobs{JobReader: r} },
+			http.StatusForbidden, "the job has no apply phase",
+		},
+		{
+			"a missing job", func(runnerapi.JobReader) runnerapi.JobReader { return brokenJobs{err: job.ErrNotFound} },
+			http.StatusForbidden, "the job of the token cannot register the claim",
+		},
+		{
+			"a job that the store cannot read",
+			func(runnerapi.JobReader) runnerapi.JobReader { return brokenJobs{err: errJobsDown} },
+			http.StatusInternalServerError, "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := newTestAudit()
+			w := newClaimWorldWith(t, allowAllAuthorizer{},
+				func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+				func(cfg *runnerapi.Config) { cfg.Audit, cfg.Jobs = log, tc.jobs(cfg.Jobs) })
+
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+				registerBody(w, "job-2", "aws_instance.a"))
+			if status != tc.status {
+				t.Fatalf("register = %d %s, want %d", status, raw, tc.status)
+			}
+
+			claims, err := w.registry.List(t.Context(), workspace.ID(w.wsID))
+			if err != nil || len(claims) != 0 {
+				t.Errorf("claims = %+v, %v, want none", claims, err)
+			}
+
+			checkClaimDenial(t, w, log, tc.reason)
+		})
+	}
+}
+
+// checkClaimDenial checks the one denied entry of a claim on the workspace of w, or
+// that there is none for an empty reason.
+func checkClaimDenial(t *testing.T, w *claimWorld, log *testAudit, reason string) {
+	t.Helper()
+
+	entries := deniedEntries(t, log, string(identity.ActionUnitClaimRegister))
+
+	if reason == "" {
+		if len(entries) != 0 {
+			t.Errorf("denied entries = %+v, want none", entries)
+		}
+
+		return
+	}
+
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Reason, reason) ||
+		entries[0].Object != w.unit.String() || entries[0].JobID != "job-2" {
+		t.Errorf("denied entries = %+v, want one of job-2 on the workspace with %q", entries, reason)
+	}
 }
