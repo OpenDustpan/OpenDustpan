@@ -93,6 +93,8 @@ var ControlTables = []string{
 // The restore also discards probe states and their start times. A
 // pending sign-in lives for minutes, so a restore cancels it. A recovery code
 // that a restore brought back would be valid again after its use. A backup
+// holds no source snapshot, because it does not hold the blobs of one: the next
+// job fetches its commit again. A backup
 // holds no session key version, and a restore makes a new ring, so a copy of
 // a backup opens no cookie and verifies no signed URL. The
 // schema holds these tables and the tables of Tables and ControlTables, and
@@ -119,6 +121,8 @@ var EmptiedTables = []string{
 	TablePasskeyChallenges,
 	TableProfileOpenSessions,
 	TableSessionKeys,
+	TableSourceSnapshotJobs,
+	TableSourceSnapshots,
 	TableUnitState,
 	TableWorkspaceClaimTouches,
 	TableWorkspaceClaims,

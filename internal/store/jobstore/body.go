@@ -41,6 +41,8 @@ type locationBody struct {
 type outputBody struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
+	// Args is empty for an output with a path.
+	Args []string `json:"args,omitempty"`
 }
 
 type stepBody struct {
@@ -323,7 +325,7 @@ func encodeSpec(s *job.Spec) specBody {
 		}
 
 		for _, o := range st.Outputs {
-			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path})
+			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, sb)
@@ -371,7 +373,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, st)
