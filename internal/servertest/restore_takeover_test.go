@@ -90,7 +90,7 @@ func newTakeoverRig(t *testing.T) *takeoverRig {
 	gate := &copyGate{Store: blobs, once: sync.Once{}, entered: make(chan struct{})}
 	sets := []dustpan.Components{api, dustpan.AllComponents(), dustpan.AllComponents()}
 	c := servertest.StartSplit(t, sets, dustpan.WithBackupTarget(target, "test"), dustpan.WithBlobStore(gate),
-		dustpan.WithOperationLease(restartLease))
+		dustpan.WithOperationLease(backupLease))
 
 	if status, body := c.Do(t, 0, http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`); status !=
 		http.StatusCreated {

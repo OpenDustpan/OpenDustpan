@@ -361,6 +361,15 @@ func (s *Server) AddGroup(g Group) {
 	s.cache, s.index = nil, nil
 }
 
+// RemoveGroup removes each group with the name name.
+func (s *Server) RemoveGroup(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.groups = slices.DeleteFunc(s.groups, func(g Group) bool { return g.Name == name })
+	s.cache, s.index = nil, nil
+}
+
 // SetFault makes the directory answer with the fault f.
 func (s *Server) SetFault(f Fault) {
 	s.mu.Lock()
