@@ -40,6 +40,10 @@ A change to the architecture starts as an RFC in `docs/rfc/`.
    and its version stays the same. Do not raise the version of the API
    description. When a merge conflicts in a generated file, run the generator
    again. Do not edit the file by hand.
+8. For a breaking change, add a release note as a new file in
+   `docs/release-notes/unreleased/`. Do not add it to
+   `docs/release-notes/unreleased.md`. `docs/release-notes/README.md` gives the
+   form.
 
 Ask in the issue before you add a dependency.
 

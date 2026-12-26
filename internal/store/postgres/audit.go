@@ -162,6 +162,25 @@ type serverAuditTx struct {
 	q *db.Queries
 }
 
+// errNoServerAuditLock reports a connection with no search path. The lock of the
+// scope @server has no key there.
+var errNoServerAuditLock = errors.New("the connection has no search path, so the lock has no key")
+
+// takeServerAuditLock takes the advisory lock of the scope @server. It fails when
+// the statement took no lock, so no write continues without it.
+func takeServerAuditLock(ctx context.Context, q *db.Queries) error {
+	locks, err := q.LockServerAuditScope(ctx)
+	if err != nil {
+		return fmt.Errorf("lock server audit scope: %w", err)
+	}
+
+	if locks != 1 {
+		return fmt.Errorf("lock server audit scope: %w", errNoServerAuditLock)
+	}
+
+	return nil
+}
+
 // runServerAuditTx opens a transaction with run and, as its first statement,
 // takes the advisory lock of the scope @server, before fn runs and before
 // the transaction writes any other row. run opens a new transaction, for
@@ -173,8 +192,8 @@ type serverAuditTx struct {
 // compile.
 func runServerAuditTx(ctx context.Context, run txRunner, fn func(tx serverAuditTx) error) error {
 	return run(ctx, func(q *db.Queries) error {
-		if err := q.LockServerAuditScope(ctx); err != nil {
-			return fmt.Errorf("lock server audit scope: %w", err)
+		if err := takeServerAuditLock(ctx, q); err != nil {
+			return err
 		}
 
 		return fn(serverAuditTx{q: q})
@@ -195,8 +214,8 @@ func (s *Store) inServerAuditTxHandle(
 	ctx context.Context, fn func(tx pgx.Tx, stx serverAuditTx) error,
 ) error {
 	return s.runTxHandle(ctx, func(tx pgx.Tx, q *db.Queries) error {
-		if err := q.LockServerAuditScope(ctx); err != nil {
-			return fmt.Errorf("lock server audit scope: %w", err)
+		if err := takeServerAuditLock(ctx, q); err != nil {
+			return err
 		}
 
 		return fn(tx, serverAuditTx{q: q})

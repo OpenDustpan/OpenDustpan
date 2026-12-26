@@ -55,6 +55,7 @@ func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 		workspaceCases(),
 		batchReadCases(),
 		releaseAuditCases(),
+		overrideAuditCases(),
 		lastReleaseCases(),
 		workspacePageCases(),
 		restoreAuditCases(),

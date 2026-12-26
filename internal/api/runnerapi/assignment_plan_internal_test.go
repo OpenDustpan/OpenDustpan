@@ -273,3 +273,46 @@ func TestCheckPlanBindingRefusesAnotherJob(t *testing.T) {
 		t.Fatalf("checkPlanBinding(the job of the claim) = %v, want nil", err)
 	}
 }
+
+// TestApplyPathTakesTheOneDeclaredOutput proves that the path of the plan comes
+// only from the one output plan-apply of the plan phase, and that a path that is
+// not valid never goes to a launcher.
+func TestApplyPathTakesTheOneDeclaredOutput(t *testing.T) {
+	t.Parallel()
+
+	step := func(phase job.PhaseKind, outputs ...job.Output) job.Step {
+		var s job.Step
+
+		s.Phase, s.Outputs = phase, outputs
+
+		return s
+	}
+	apply := func(path string) job.Output { return job.Output{Kind: job.OutputPlanApply, Path: path} }
+
+	tests := []struct {
+		name  string
+		steps []job.Step
+		want  string
+	}{
+		{"one output", []job.Step{step(job.PhasePlan), step(job.PhasePlan, apply("infra/tfplan"))}, "infra/tfplan"},
+		{"no step", nil, ""},
+		{"a readable plan only", []job.Step{
+			step(job.PhasePlan, job.Output{Kind: job.OutputPlanDisplay, Path: "plan.json"}),
+		}, ""},
+		{"an output of the apply phase", []job.Step{step(job.PhaseApply, apply("tfplan"))}, ""},
+		{"two outputs", []job.Step{step(job.PhasePlan, apply("a")), step(job.PhasePlan, apply("b"))}, ""},
+		{"a path out of the checkout", []job.Step{step(job.PhasePlan, apply("../tfplan"))}, ""},
+		{"an absolute path", []job.Step{step(job.PhasePlan, apply("/etc/passwd"))}, ""},
+		{"an empty path", []job.Step{step(job.PhasePlan, apply(""))}, ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := applyPath(tc.steps); got != tc.want {
+				t.Fatalf("applyPath = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

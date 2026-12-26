@@ -207,7 +207,7 @@ func seedFixtureJob(ctx context.Context, p ports, unit identity.Object, fence na
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0,
+		State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "", Phases: phases, Current: 0,
 		StartedBy: loadProject, Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
 		Intent: nil, Cleanup: nil,
 		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",

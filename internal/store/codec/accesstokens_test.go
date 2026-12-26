@@ -2,6 +2,7 @@ package codec_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -119,9 +120,40 @@ func TestFromAccessTokenRowRefusesOversizeList(t *testing.T) {
 	t.Parallel()
 	row := knownRow(string(accesstoken.KindPersonal))
 	row.IPAllowlist = strings.Repeat("192.0.2.1,", ipallow.MaxListBytes/10+1) + "192.0.2.1"
-	if _, err := codec.FromAccessTokenRow(row); !errors.Is(err, ipallow.ErrInvalidList) {
+
+	tok, err := codec.FromAccessTokenRow(row)
+	if !errors.Is(err, ipallow.ErrInvalidList) {
 		t.Fatal("accepted a list over the byte limit")
 	}
+
+	wantUnreadableList(t, tok)
+}
+
+// wantUnreadableList checks that tok says that its list cannot be read. A caller
+// that drops the error of the codec would else read "no list", which admits each
+// address.
+func wantUnreadableList(t *testing.T, tok accesstoken.Token) {
+	t.Helper()
+
+	if !reflect.DeepEqual(tok, tok.WithUnreadableIPAllowlist()) ||
+		reflect.DeepEqual(tok, tok.WithIPAllowlist(ipallow.List{})) {
+		t.Fatal("the token does not say that its list cannot be read")
+	}
+}
+
+// TestFromAccessTokenRowMarksAnUnreadableList reads a list that does not parse.
+func TestFromAccessTokenRowMarksAnUnreadableList(t *testing.T) {
+	t.Parallel()
+
+	row := knownRow(string(accesstoken.KindPersonal))
+	row.IPAllowlist = "192.0.2.1,not-an-address"
+
+	tok, err := codec.FromAccessTokenRow(row)
+	if !errors.Is(err, ipallow.ErrInvalidList) {
+		t.Fatalf("err = %v, want ErrInvalidList", err)
+	}
+
+	wantUnreadableList(t, tok)
 }
 
 // TestTokenListChangeRefusesAnEndedRow sends an ended row straight to Check,

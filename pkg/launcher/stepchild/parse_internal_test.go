@@ -39,6 +39,7 @@ func TestParseRefusesOneBadArgument(t *testing.T) {
 		{"check", sdir, "profile"},
 		{"check", sdir, "pulumi-home", "credentials.json"},
 		{"plugins", sdir, home},
+		{"link", home},
 		{"write", sdir, "pulumi-home", "credentials.json"},
 	} {
 		if _, err := parse(args); err != nil {
