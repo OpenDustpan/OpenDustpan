@@ -148,3 +148,18 @@ func TestStoredBlobBackupRegistryFiles(t *testing.T) {
 
 	storetest.RunStoredBlobBackupRegistryFiles(t, newStoredBlobRig)
 }
+
+func TestRestoreLostFiles(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunRestoreLostFiles(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		st, ok := openBackup(t).(storetest.BlobDeleteStore)
+		if !ok {
+			t.Fatal("the backup store is not a storetest.BlobDeleteStore")
+		}
+
+		return st
+	}, newStoredBlobRig)
+}

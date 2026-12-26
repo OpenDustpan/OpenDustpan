@@ -11,19 +11,27 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// suspendCreator suspends a subscription whose creator lost access.
+// suspendCreator suspends a subscription whose creator can no longer read the
+// scope or manage its notifications. reason is the answer of
+// notify.Reader.ScopeRefusal. The subscription and the notice both show it.
 func (d *Dispatcher) suspendCreator(
-	ctx context.Context, fence namespace.Fence, scope notify.Scope, sub notify.Subscription, now time.Time,
+	ctx context.Context, fence namespace.Fence, sub notify.Subscription, reason string, now time.Time,
 ) {
-	e := d.auditEntry(scope, now)
+	e := d.auditEntry(sub.Scope, now)
+
+	code := "creator-access"
+	if reason == notify.ReasonCreatorAddress {
+		code = "ip-allowlist"
+	}
+
 	notice := notify.SubscriptionFailingNotice(sub, sub.Version+1, e)
-	notice.Summary = "Subscription " + sub.ID + " is suspended: its creator lost access. Resume it to send again."
-	notice.Attributes = map[string]string{"subscription": sub.ID, "sink": sub.Sink, "reason": "creator-access"}
+	notice.Summary = "Subscription " + sub.ID + " is suspended: " + reason + ". Resume it to send again."
+	notice.Attributes = map[string]string{"subscription": sub.ID, "sink": sub.Sink, "reason": code}
 	if err := d.cfg.Outbox.Append(ctx, fence, []notify.Notification{notice.Fit()}); err != nil {
 		d.warn(ctx, "append suspend notice", sub.ID, err)
 	}
 
-	if err := d.suspend(ctx, fence, sub, notify.ReasonCreatorAccess, e); err != nil {
+	if err := d.suspend(ctx, fence, sub, reason, e); err != nil {
 		d.warn(ctx, "suspend subscription", sub.ID, err)
 	}
 }
@@ -109,9 +117,7 @@ func (d *Dispatcher) failingRun(
 			if page[i].State == notify.DeliveryDone {
 				return oldest, true, nil
 			}
-			if oldest.IsZero() || page[i].CreatedAt.Before(oldest) {
-				oldest = page[i].CreatedAt
-			}
+			oldest = oldestFailure(oldest, &page[i])
 		}
 
 		if len(page) < HistoryPage {
@@ -124,4 +130,14 @@ func (d *Dispatcher) failingRun(
 	}
 
 	return oldest, false, nil
+}
+
+// oldestFailure returns the earlier one of oldest and the creation time of d. A
+// skipped delivery is no failure of the destination, so it does not count.
+func oldestFailure(oldest time.Time, d *notify.Delivery) time.Time {
+	if d.State == notify.DeliverySkipped || (!oldest.IsZero() && !d.CreatedAt.Before(oldest)) {
+		return oldest
+	}
+
+	return d.CreatedAt
 }
