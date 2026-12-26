@@ -5,7 +5,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 func TestFollowsDeliveryNamespaces(t *testing.T) {
@@ -15,8 +14,8 @@ func TestFollowsDeliveryNamespaces(t *testing.T) {
 	fixture := storetest.DueNamespaces{
 		Seed: dueFixture(t, s).Seed,
 		Read: reader.dueNamespaces,
-		At: func(after namespace.ID, limit int, now int64) ([]triggerstore.DueNamespace, error) {
-			return dueNamespacesAt(t.Context(), s.queries, after, limit, now)
+		At: func(round triggerstore.DueRound, now int64) (triggerstore.DuePage, error) {
+			return dueNamespacesAt(t.Context(), s.queries, round, now)
 		},
 	}
 	fixture.Check(t)

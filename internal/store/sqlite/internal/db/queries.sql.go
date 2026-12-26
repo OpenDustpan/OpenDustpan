@@ -19564,20 +19564,21 @@ func (q *Queries) ListDeletedProfiles(ctx context.Context, arg ListDeletedProfil
 }
 
 const listDueFollowsNamespaces = `-- name: ListDueFollowsNamespaces :many
-WITH cursor_id AS (SELECT CAST(?3 AS TEXT) AS after_id)
+WITH cursor_id AS (SELECT CAST(?4 AS TEXT) AS after_id)
 SELECT n.id, n.name
 FROM namespaces AS n CROSS JOIN cursor_id
-WHERE EXISTS (
+WHERE n.primary_installation = ?1 AND EXISTS (
     SELECT 1 FROM follows_deliveries AS d
     WHERE d.namespace_id = n.id AND d.outcome = 'pending'
-      AND d.next_attempt_ms <= ?1
+      AND d.next_attempt_ms <= ?2
 )
 ORDER BY CASE WHEN n.id > cursor_id.after_id THEN 0 ELSE 1 END,
          n.id
-LIMIT CAST(?2 AS INTEGER)
+LIMIT CAST(?3 AS INTEGER)
 `
 
 type ListDueFollowsNamespacesParams struct {
+	Home    string
 	NowMs   int64
 	MaxRows int64
 	AfterID string
@@ -19588,8 +19589,15 @@ type ListDueFollowsNamespacesRow struct {
 	Name string
 }
 
+// Only the namespaces of the installation home. The fence refuses a claim in
+// another one, so it must not use a place in the round.
 func (q *Queries) ListDueFollowsNamespaces(ctx context.Context, arg ListDueFollowsNamespacesParams) ([]ListDueFollowsNamespacesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDueFollowsNamespaces, arg.NowMs, arg.MaxRows, arg.AfterID)
+	rows, err := q.db.QueryContext(ctx, listDueFollowsNamespaces,
+		arg.Home,
+		arg.NowMs,
+		arg.MaxRows,
+		arg.AfterID,
+	)
 	if err != nil {
 		return nil, err
 	}

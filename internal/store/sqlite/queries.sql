@@ -6756,10 +6756,12 @@ ORDER BY unit_tool, unit_id
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListDueFollowsNamespaces :many
+-- Only the namespaces of the installation home. The fence refuses a claim in
+-- another one, so it must not use a place in the round.
 WITH cursor_id AS (SELECT CAST(sqlc.arg(after_id) AS TEXT) AS after_id)
 SELECT n.id, n.name
 FROM namespaces AS n CROSS JOIN cursor_id
-WHERE EXISTS (
+WHERE n.primary_installation = sqlc.arg(home) AND EXISTS (
     SELECT 1 FROM follows_deliveries AS d
     WHERE d.namespace_id = n.id AND d.outcome = 'pending'
       AND d.next_attempt_ms <= sqlc.arg(now_ms)

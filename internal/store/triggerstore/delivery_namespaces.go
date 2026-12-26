@@ -8,29 +8,55 @@ type DueNamespace struct {
 	Name namespace.Name
 }
 
-// CheckDuePage accepts an empty initial cursor or a stable ID, even if deleted.
-func CheckDuePage(after namespace.ID, limit int) error {
+// DueCursor marks the place of a round. Its zero value starts at the first
+// namespace. Only a DuePage gives the next one. It holds the stored bytes, so
+// a round also moves past a damaged namespace.
+type DueCursor string
+
+// DueRound asks for the next namespaces with a due delivery. Home limits it
+// to the namespaces that this installation can write.
+type DueRound struct {
+	Home  namespace.InstallationName
+	After DueCursor
+	Limit int
+}
+
+// Check validates the request without a raw value in the error.
+func (r DueRound) Check() error {
 	const maxPageLimit = 1001 // Same bound as namespace page queries.
-	if limit < 1 || limit > maxPageLimit {
+	if r.Limit < 1 || r.Limit > maxPageLimit {
 		return namespace.ErrInvalidPage
 	}
-	if after != "" {
-		if _, err := namespace.ParseID(after.String()); err != nil {
-			return namespace.ErrInvalidID
-		}
+
+	if _, err := namespace.ParseInstallationName(r.Home.String()); err != nil {
+		return namespace.ErrInvalidInstallationName
 	}
+
 	return nil
 }
 
-// ParseDueNamespace validates stored identities without returning raw values in errors.
-func ParseDueNamespace(id, name string) (DueNamespace, error) {
-	nsID, err := namespace.ParseID(id)
-	if err != nil {
-		return DueNamespace{}, namespace.ErrInvalidID
+// DuePage is one page of a round. Damaged counts the namespaces of the page
+// whose stored ID or name is not valid. They get no turn. The caller must log
+// a count above zero.
+type DuePage struct {
+	Namespaces []DueNamespace
+	Damaged    int
+	Next       DueCursor
+}
+
+// Add puts one stored namespace on the page. A damaged one adds to the count
+// only, so that it cannot stop the turn of the others.
+func (p *DuePage) Add(id, name string) {
+	p.Next = DueCursor(id)
+
+	nsID, idErr := namespace.ParseID(id)
+	nsName, nameErr := namespace.ParseName(name)
+
+	if idErr != nil || nameErr != nil {
+		p.Damaged++
+
+		return
 	}
-	nsName, err := namespace.ParseName(name)
-	if err != nil {
-		return DueNamespace{}, namespace.ErrInvalidName
-	}
-	return DueNamespace{ID: nsID, Name: nsName}, nil
+
+	p.Namespaces = append(p.Namespaces, DueNamespace{ID: nsID, Name: nsName})
 }
