@@ -75,7 +75,7 @@ func (damageLog) Enabled(_ context.Context, level slog.Level) bool { return leve
 
 // Handle calls seen when the line names the way in.
 func (l damageLog) Handle(_ context.Context, r slog.Record) error {
-	if strings.HasSuffix(r.Message, wayInText) {
+	if strings.Contains(r.Message, "run opendustpan host create-temp-admin on the server host") {
 		l.seen()
 	}
 

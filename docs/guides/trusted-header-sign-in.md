@@ -162,7 +162,7 @@ ways in:
    its value and its source.
 
 Each of them can repair the provider. The ERROR line and the audit entry name
-the command of the third way.
+the command of the third way. Only the audit entry names the provider.
 
 No change repairs a damaged `mode`. Make a sound provider with another ID, then
 disable the damaged one. While `signIn.localPassword.enabled` is `false`, the
