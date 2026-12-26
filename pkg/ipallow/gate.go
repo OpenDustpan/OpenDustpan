@@ -33,9 +33,7 @@ type Gate struct {
 	onSwitchError func(context.Context, error)
 }
 
-var _ identity.Authorizer = Gate{
-	next: nil, rules: nil, enabled: nil, onSwitchError: nil,
-}
+var _ identity.Authorizer = Gate{next: nil, rules: nil, enabled: nil, onSwitchError: nil}
 
 // errGateNoSwitch reports a gate without a switch. A gate with no switch cannot
 // exist: NewGate refuses it, so no gate silently allows.
@@ -87,6 +85,32 @@ func (g Gate) Authorize(ctx context.Context, p identity.Principal, action identi
 func (g Gate) ScopeExact() bool {
 	// Defense in depth: the switch is dynamic, so the gate cannot prove it is off.
 	return false
+}
+
+// DiscoveryGrantID asks Next for the grant that lets p discover ns, then refuses
+// the answer when the list of ns does not contain the client address in ctx. The
+// check of Authorize does not cover this read: Authorize asks Next first, and a
+// caller who discovers a namespace from inside has no right on the namespace.
+func (g Gate) DiscoveryGrantID(ctx context.Context, p identity.Principal, ns namespace.Name) (string, error) {
+	id, err := identity.DiscoveryGrantOf(ctx, g.next, p, ns)
+	if err != nil || id == "" {
+		return "", err
+	}
+
+	if err := g.CheckAddress(ctx, ns); err != nil {
+		return "", err
+	}
+
+	return id, nil
+}
+
+// GrantID asks Next for the grant that gives p action on obj. It names the reason
+// of a decision that Authorize made, with the check of the client address, so it
+// checks no address again.
+func (g Gate) GrantID(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) (string, error) {
+	return identity.GrantOf(ctx, g.next, p, action, obj)
 }
 
 // ListObjects asks Next, then leaves out each object in a namespace whose
