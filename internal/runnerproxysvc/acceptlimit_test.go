@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -152,8 +151,8 @@ func TestSessionListenerCloseEndsTheWait(t *testing.T) {
 	l := runnerproxysvc.NewSessionListenerForTest(newPipeListener(2, nil), 1)
 
 	// The connection has a request, so the job proxy does not close it.
-	c := stateConn(t, l)
-	c.ServerState(http.StateActive)
+	c := nextConn(t, l)
+	c.RequestBegan()
 
 	defer closeQuiet(c)
 
