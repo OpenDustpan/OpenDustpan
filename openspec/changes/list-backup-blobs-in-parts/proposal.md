@@ -68,7 +68,7 @@ This is the result of reading the writer and the reader on main.
 These merge first. Without them, this change is not complete or breaks a user:
 
 - **#5852**, the read of the manifest after the swap with no comparison. Pull request #5896.
-- **#5878**, the backup before a restore that stops at a lost registry file. It is a fault on main. The scenario "Lost release file" needs its fix.
+- **#5878**, the backup before a restore that stopped at a lost registry file. Pull request #6133 fixed it, and it is on main. The scenario "Lost release file" keeps that behavior.
 - **The console** accepts the two forms of the answer: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`. It reads only `manifest.blobs` today, for the number and the sum of the bytes, and shows an error without that list. Console #323 does it. It merges first, and then pull request 3 of this change, which changes the format.
 
 ## ADR check

@@ -17,7 +17,7 @@ The reader has one form for the bytes. `parseManifest` and `decodePart` encode t
 `checkLists` checks these rules between the lists:
 
 - A key is in one of `blobs`, `damaged` and `unverified` only, as `damagedOnce` checks now.
-- Each registry file has its blob in `blobs`, with the same size and the same SHA-256, or in `damaged`, with the same size. The backup before a restore records a lost file as damaged. A restore of that backup leaves the file out and names it in `notHeld`. On main, such a backup stops (issue #5878).
+- Each registry file has its blob in `blobs`, with the same size and the same SHA-256, or in `damaged`, with the same size. The backup before a restore records a lost file as damaged. A restore of that backup leaves the file out and names it in `notHeld`. Main does this since the fix of issue #5878. This change keeps it for the list in parts.
 
 ## The objects of a backup
 
@@ -246,4 +246,4 @@ Each one is safe alone on main.
 
 The console change is in its own repository. The console must accept the two forms before pull request 3 merges: `manifest.blobs` as a list, or `manifest.blobCount` and `manifest.blobBytes`.
 
-The fixes of issue #5852 and of issue #5878 merge before pull request 1.
+The fix of issue #5852 merges before pull request 1. The fix of issue #5878 is on main.

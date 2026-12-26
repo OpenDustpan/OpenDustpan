@@ -1,6 +1,6 @@
 # Tasks
 
-Issue #5852 and issue #5878 are closed before task 1.1 starts.
+Issue #5852 is closed before task 1.1 starts. Issue #5878 is closed.
 
 ## 1. The users of the list read pages
 
