@@ -99,7 +99,16 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 // Read implements jobstore.Runner.
 func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	err := pgx.BeginTxFunc(ctx, r.s.txs, r.s.snapshotOptions(), func(tx pgx.Tx) error {
-		return fn(&jobTx{tx: tx, q: r.s.queries.WithTx(tx), locked: auditlock.Tx{}, attempt: nil, starts: nil, logger: r.s.logger})
+		return fn(
+			&jobTx{
+				tx:      tx,
+				q:       r.s.queries.WithTx(tx),
+				locked:  auditlock.Tx{},
+				attempt: nil,
+				starts:  nil,
+				logger:  r.s.logger,
+			},
+		)
 	})
 	if err != nil {
 		return fmt.Errorf("snapshot transaction: %w", readConflict(err))
