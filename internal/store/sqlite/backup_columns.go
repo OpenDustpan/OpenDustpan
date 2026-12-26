@@ -1199,6 +1199,10 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
+		},
+		{
 			table: "agent_secret_items",
 			columns: []string{
 				sinkColRef,

@@ -265,6 +265,7 @@ func checkSavedGraph(t *testing.T, db saveDatabase, unit, source unitRef, id str
 	want := trigger.Trigger{
 		ID: trigger.ID(id), Unit: target, Source: upstream, Enabled: true, Kind: trigger.KindFollows,
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, LastSaver: ada, LastSaverID: "prn-" + ada, RunAsID: "",
+		Paths: trigger.StoredPaths(""),
 	}
 	if rows[0] != want {
 		t.Errorf("saved row = %+v, want %+v", rows[0], want)

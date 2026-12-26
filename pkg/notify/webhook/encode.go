@@ -3,8 +3,8 @@ package webhook
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 
+	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -41,16 +41,13 @@ type link struct {
 // scope, object, objectId, subject, agent, severity, summary, links,
 // attributes, dedupeKey, at (Unix milliseconds) and sequence. links is an
 // array and attributes is an object, also when empty. The body never holds
-// the recipients of n. The keys of attributes are in order, so equal
-// notifications give equal bytes.
+// the recipients of n. For trigger.delivery-delayed it also omits the
+// sourceUnitId attribute. Sorted keys give equal notifications equal bytes.
 func Encode(n notify.Notification) ([]byte, error) {
 	links := make([]link, 0, len(n.Links))
 	for _, l := range n.Links {
 		links = append(links, link{Title: l.Title, Kind: l.Kind, URL: l.URL})
 	}
-
-	attrs := make(map[string]string, len(n.Attributes))
-	maps.Copy(attrs, n.Attributes)
 
 	b, err := json.Marshal(body{
 		SchemaVersion: SchemaVersion,
@@ -64,7 +61,7 @@ func Encode(n notify.Notification) ([]byte, error) {
 		Severity:      n.Severity.String(),
 		Summary:       n.Summary,
 		Links:         links,
-		Attributes:    attrs,
+		Attributes:    post.Attributes(n.Type, n.Attributes),
 		DedupeKey:     n.DedupeKey,
 		At:            n.At.UnixMilli(),
 		Sequence:      n.Sequence,

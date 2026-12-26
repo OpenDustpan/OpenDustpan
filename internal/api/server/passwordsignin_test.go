@@ -471,48 +471,20 @@ func TestLDAPProviderListShowsNoPassword(t *testing.T) {
 
 // TestLDAPRouteRefusesAnotherSite proves the check against login CSRF at the
 // password route of a provider: a request that another site can send gets the
-// answer of a failed sign-in, no cookie, no spend of the budget and no
+// answer of its own cause, no cookie, no spend of the budget and no
 // connection to the directory, also with the right password. A request of the
 // console signs in.
 func TestLDAPRouteRefusesAnotherSite(t *testing.T) {
 	t.Parallel()
 
-	const evil = "https://evil.example"
-
 	body := signInBody("alice", ldapRoutePassword)
-
-	cases := []struct {
-		headers map[string]string
-		name    string
-	}{
-		{name: "a text/plain request of another site", headers: map[string]string{
-			"Content-Type": "text/plain", "Origin": evil, "Sec-Fetch-Site": "cross-site",
-		}},
-		{name: "a URL-encoded form", headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}},
-		{name: "a multipart form", headers: map[string]string{"Content-Type": "multipart/form-data; boundary=x"}},
-		{name: "no media type", headers: map[string]string{}},
-		{
-			name:    "JSON from a foreign origin",
-			headers: map[string]string{"Content-Type": "application/json", "Origin": evil},
-		},
-		{
-			name:    "JSON from the null origin",
-			headers: map[string]string{"Content-Type": "application/json", "Origin": "null"},
-		},
-		{name: "JSON marked cross-site", headers: map[string]string{
-			"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site",
-		}},
-	}
-
 	e := newLDAPRouteEnv(t)
 
-	for _, tc := range cases {
+	for _, tc := range hostileBodyRows() {
 		before := e.limiter.count()
 
 		rec := e.postWith(t, ldapRoutePath, body, tc.headers)
-		if rec.Code != http.StatusUnauthorized || errorCodeOf(t, rec.Body.String()) != "sign-in.failed" {
-			t.Fatalf("%s: answer = %d %s, want 401 sign-in.failed", tc.name, rec.Code, rec.Body.String())
-		}
+		tc.answer.check(t, tc.name, rec)
 
 		if e.limiter.count() != before {
 			t.Fatalf("%s: the refusal spent the budget", tc.name)
@@ -556,8 +528,8 @@ func TestLDAPRouteOfAnotherSiteHasABoundedAudit(t *testing.T) {
 			rec := httptest.NewRecorder()
 			e.handler.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("refusal %d at %s = %d %s, want 401", i, path, rec.Code, rec.Body.String())
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("refusal %d at %s = %d %s, want 403", i, path, rec.Code, rec.Body.String())
 			}
 		}
 	}

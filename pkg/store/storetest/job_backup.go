@@ -2,7 +2,10 @@ package storetest
 
 import (
 	"context"
+	"crypto/sha256"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 )
 
 // JobBackup is what a SQL store gives the job backup case: the store that
@@ -24,10 +28,10 @@ type JobBackup struct {
 	Namespaces job.NamespaceReader
 }
 
-// RunJobBackup proves that the values a job took by default survive a
-// portable export, the stage of that export and the apply of the stage. The
-// store keeps them in the body of the job row, which the backup copies as it
-// is, so a restore must give back the list that the start wrote.
+// RunJobBackup proves that the values a job took by default and its proxy logs
+// survive a portable export, the stage of that export and the apply of the
+// stage. The store keeps them in the body of the job row, which the backup
+// copies as it is, so a restore must give back what the job had.
 func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 	t.Helper()
 
@@ -45,6 +49,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 	}
 
 	want := map[job.ID][]string{}
+	proxyLogs := backedUpProxyLogs()
 
 	for _, list := range [][]string{nil, {"pool"}, {"pool", "location", "profile"}} {
 		j := job.Job{
@@ -65,11 +70,23 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 				RefProtected: false,
 			},
 			State: job.StateQueued, Wait: job.WaitNone, WaitsFor: "", Reason: "",
-			Phases: []job.Phase{{
-				Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
-				Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-				Refusals: 0,
-			}},
+			Phases: []job.Phase{
+				{
+					Kind:         job.PhasePlan,
+					Operation:    "",
+					Claims:       0,
+					Executor:     "",
+					Steps:        nil,
+					ProxyLogs:    proxyLogs,
+					StateVersion: "",
+					Plan:         nil,
+					Gates:        nil,
+					Approvals:    nil,
+					StartedAt:    time.Time{},
+					FinishedAt:   time.Time{},
+					Refusals:     0,
+				},
+			},
 			Current: 0, StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
 			Intent: nil, Cleanup: nil,
 			Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
@@ -116,6 +133,38 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 		if !slices.Equal(got.Spec.Defaulted, list) {
 			t.Errorf("job %s: Spec.Defaulted after the restore = %v, want %v", id, got.Spec.Defaulted, list)
 		}
+
+		if !reflect.DeepEqual(got.Phases[0].ProxyLogs, proxyLogs) {
+			t.Errorf("job %s: proxy logs after the restore = %+v, want %+v", id, got.Phases[0].ProxyLogs, proxyLogs)
+		}
+	}
+}
+
+// backedUpProxyLogs returns the proxy logs of the jobs of the case: one that
+// ended with a log version, and one with no record.
+func backedUpProxyLogs() []job.ProxyLog {
+	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+	digest := strings.Repeat("ab", sha256.Size)
+
+	return []job.ProxyLog{
+		{
+			Token:       1,
+			Owner:       "runner-1",
+			Session:     "rps-1",
+			RulesDigest: digest,
+			OpenedAt:    at,
+			EndedAt:     at.Add(time.Minute),
+			Counts:      proxyrecord.RecordCounts{Allowed: 2, Refused: 1},
+			Log: &job.LogRef{
+				ID: "jlv-1", ItemKey: "ik-1", Version: 1, Chunks: 1, SHA256: "", Size: 9, CreatedAt: at,
+				ClosedAt: at.Add(time.Minute), ExpiresAt: at.Add(time.Hour), RedactedAt: time.Time{}, ReplacedBy: "",
+				Matches: 0, Replaces: "",
+			},
+		},
+		{
+			Token: 2, Owner: "runner-2", Session: "rps-2", RulesDigest: digest, OpenedAt: at, EndedAt: time.Time{},
+			Counts: proxyrecord.RecordCounts{Allowed: 0, Refused: 0}, Log: nil,
+		},
 	}
 }
 

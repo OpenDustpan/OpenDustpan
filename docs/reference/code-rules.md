@@ -52,11 +52,10 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. It is also `true` when the group holds, on
-  the installation, one of the actions that give access in a namespace:
-  `namespace:manage-access`, `collection:manage-access`,
-  `unit:manage-access`, `namespace:manage-principals`,
-  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds a
+  data action there that the roles `viewer` and `auditor` do not hold: such a
+  grant can act on each namespace. A new data action protects a group until the
+  code lists it as read-only. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an

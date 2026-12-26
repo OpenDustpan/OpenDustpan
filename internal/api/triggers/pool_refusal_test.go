@@ -61,7 +61,7 @@ func TestTriggerRefusedWithoutRunnerPool(t *testing.T) {
 			r.store.plant(trigger.Trigger{
 				ID: "trg-seed", Unit: unitNet(), Kind: trigger.KindReviewRequestPush,
 				Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: noUnit(), Enabled: true,
-				LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+				LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 			})
 			r.pools.Rows, r.pools.Err = nil, tc.poolsErr
 			writes := r.storeWrites()

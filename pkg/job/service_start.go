@@ -46,7 +46,7 @@ func indexExecutors(list []Executor) (map[ExecutorKind]Executor, error) {
 
 // checkRequest returns the source kind of the start and the error of a
 // request that is not valid. It changes nothing in req.
-func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
+func checkRequest(a Actor, req *StartRequest, f *followsAdmission) (SourceKind, error) {
 	if a.Principal.Subject == "" {
 		return "", fmt.Errorf("%w: a start needs a principal", ErrInvalid)
 	}
@@ -86,7 +86,7 @@ func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
 		return "", err
 	}
 
-	err = checkTrigger(a, source, req.Trigger)
+	err = checkTrigger(a, source, req.Trigger, f)
 	if err != nil {
 		return "", err
 	}
@@ -251,6 +251,28 @@ func checkUnitName(name string) error {
 	}
 
 	return nil
+}
+
+func (s *service) startUnit(
+	ctx context.Context,
+	a Actor,
+	source SourceKind,
+	req *StartRequest,
+	f *followsAdmission,
+) (identity.Object, error) {
+	if f != nil {
+		if err := s.admitFollows(ctx, a, req, f); err != nil {
+			return identity.Object{}, err
+		}
+	}
+	unit, err := s.unitOf(ctx, a, source, req)
+	if f != nil && err != nil {
+		return identity.Object{}, s.followsRefusal(ctx, f, err)
+	}
+	if f != nil && unit != f.Expected.Unit {
+		return identity.Object{}, identity.ErrDenied
+	}
+	return unit, err
 }
 
 // unitOf finds the unit. A unit that does not exist gives an error that wraps
@@ -729,7 +751,7 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		Cleanup:        nil,
 		Verification:   VerificationNone,
 		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash:    requestHash(c.source, c.req),
+		RequestHash:    requestHash(c.source, c.req, c.starterID),
 		Version:        0,
 		CreatedAt:      time.Time{},
 		UpdatedAt:      time.Time{},
@@ -780,7 +802,7 @@ func scopedKey(subject, key string) string {
 // with ErrKeyConflict. The store compares the spec too. The spec alone is not
 // enough, because it holds neither the reason nor the pool name as the caller
 // gave it.
-func requestHash(source SourceKind, req *StartRequest) string {
+func requestHash(source SourceKind, req *StartRequest, starterID string) string {
 	if req.IdempotencyKey == "" {
 		return ""
 	}
@@ -797,6 +819,10 @@ func requestHash(source SourceKind, req *StartRequest) string {
 	}
 
 	put(string(source))
+	if source == SourceTrigger {
+		put(starterID)
+		put(req.Unit.UnitID())
+	}
 	put(req.Unit.String())
 	put(string(req.Operation))
 	put(string(req.Purpose))
@@ -1077,8 +1103,30 @@ func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e au
 // valid with refusal, when the denial entry of the refusal was not written. The
 // error wraps the sentinels of refusal, so that the caller refuses the start as
 // before, and has a fixed text: it holds no text of refusal or of the append,
-// because those can hold driver text.
+// because those can hold driver text. An outage often fails the check and the
+// append, so the error also keeps ErrCheckUnavailable: a caller that retries
+// must not take the outage for a final refusal.
 func unrecordedRefusal(refusal error) error {
+	err := unrecordedError(refusal)
+	if errors.Is(refusal, ErrCheckUnavailable) {
+		return unavailableRefusalError{refusal: err}
+	}
+
+	return err
+}
+
+// unavailableRefusalError adds the match of ErrCheckUnavailable to refusal and keeps
+// its text.
+type unavailableRefusalError struct{ refusal error }
+
+func (e unavailableRefusalError) Error() string { return e.refusal.Error() }
+
+func (e unavailableRefusalError) Unwrap() error { return e.refusal }
+
+func (unavailableRefusalError) Is(target error) bool { return target == ErrCheckUnavailable }
+
+// unrecordedError returns the fixed text and the sentinels of refusal.
+func unrecordedError(refusal error) error {
 	if errors.Is(refusal, ErrUnitOutsideFence) {
 		return fmt.Errorf("create job: %w: %w: the denial entry of the refused start was not written",
 			ErrInvalid, ErrUnitOutsideFence)
