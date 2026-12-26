@@ -38,8 +38,9 @@ const (
 	// one run lists. The result sets Truncated when the run deleted more.
 	MaxSweptKeys = 1000
 	// ArtifactSweepWindow is how long after its last change of state an ended
-	// job is still swept. Only a job that runs writes artifact blobs, so the
-	// last blob of an ended job is older than the grace period after
+	// job is still swept. Only a job that runs writes artifact blobs, but for
+	// the last proxy records, which can come LateProxyRecords after the end. So the
+	// last blob of an ended job is older than the grace period soon after
 	// blob.UnnamedGracePeriod. The window gives each ended job about 24 runs.
 	ArtifactSweepWindow = 24*time.Hour + blob.UnnamedGracePeriod
 )
@@ -66,7 +67,7 @@ const (
 // ArtifactNames is what the rows of one job name in the blob store.
 type ArtifactNames struct {
 	// Plans holds the ID of each plan row of the job: a stored plan, a plan
-	// that a replan cleared and a reserved plan with no part yet.
+	// that a replan or a later claim cleared and a reserved plan with no part yet.
 	Plans []string
 	// Parts holds, for each stored plan of Plans, the kinds of the parts that
 	// its manifest names. A plan that is not in Parts, or that has no kind in
