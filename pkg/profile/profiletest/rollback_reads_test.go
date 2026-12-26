@@ -75,6 +75,18 @@ func (f fixture) createDoc(t *testing.T, name, doc string) profile.Profile {
 	return p
 }
 
+// stored returns the row of the profile id in the store.
+func (f fixture) stored(t *testing.T, id profile.ID) *memProfile {
+	t.Helper()
+
+	p := f.m.profiles[id]
+	if p == nil {
+		t.Fatalf("no profile %s in the store", id)
+	}
+
+	return p
+}
+
 // appWithOldText creates the profile app with two revisions, and puts doc into
 // revision 1, as a save of an earlier time stored it.
 func (f fixture) appWithOldText(t *testing.T, doc string) profile.Target {
@@ -88,7 +100,7 @@ func (f fixture) appWithOldText(t *testing.T, doc string) profile.Target {
 		t.Fatalf("save app: %v", err)
 	}
 
-	f.m.profiles[p.ID].revisions[0].Document = []byte(doc)
+	f.stored(t, p.ID).revisions[0].Document = []byte(doc)
 
 	return target
 }
@@ -281,7 +293,7 @@ func TestSaveReadsAPurgedProfile(t *testing.T) {
 	deep := f.createDoc(t, "hidden-deep", "schemaVersion: 1\n")
 	f.createDoc(t, "base", "schemaVersion: 1\nimports: [hidden-deep]\n")
 
-	f.m.profiles[deep.ID].revisions = nil
+	f.stored(t, deep.ID).revisions = nil
 
 	_, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns,
 		newProfileInput("app", "schemaVersion: 1\nimports: [base]\n", ""))
