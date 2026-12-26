@@ -230,7 +230,7 @@ func TestEditValuesKeepTheAccessLimits(t *testing.T) {
 
 	_, err := limits.AccessLimits().Put(t.Context(), gate.AccessLimit{
 		Scope: gate.NamespaceScope("acme"), ID: "no-values", Version: 0,
-		Policy: `forbid (principal, action, resource);`,
+		Policy: `forbid (principal, action == OpenDustpan::Action::"job:view-edits", resource);`,
 	}, 0, w.fence, abandonEntry("acme", "namespace:manage-gates", "acme"))
 	if err != nil {
 		t.Fatalf("store the access limit: %v", err)
