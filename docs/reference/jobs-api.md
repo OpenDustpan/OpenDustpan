@@ -360,10 +360,11 @@ A refusal with the code `access.denied`, `job.no-requirement`, `job.agent-denied
 `denied` to the audit log. A request that is not valid, a job that does not wait, and a
 version conflict add none.
 
-This version cannot give the server the MFA step of a console session yet. So the
-server refuses the approval of a destroy with 403 and the code `mfa.fresh-step-required`, and
-changes nothing. A rejection of a destroy works.
-The refusal names the sign-in path and the ways to enroll the first factor.
+With the setting `freshAuthEnabled` on, the approval of a destroy needs a recent passkey or MFA step of the
+console session. Without one, the server answers 403 with the code `mfa.fresh-step-required` and changes
+nothing. For a console session, the field `reauthenticate` names `/api/dustpan/v1/sign-in/passkey/begin`, the
+sign-in with a passkey. A request with an access token gets no such field. The message names the ways to enroll
+the first factor. A rejection of a destroy needs no step.
 See [Destroy approval and the fresh step](../guides/approval-rules.md#destroy-approval-and-the-fresh-step).
 
 Example:
@@ -388,6 +389,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | --- | --- | --- |
 | 400 | `request.body-invalid` | The body is not one JSON object, has an unknown field, or has an `Idempotency-Key` header |
 | 401 | `auth.unauthenticated` | The caller did not sign in |
+| 401 | `session.ended-by-time` | The console session of the caller ended by its idle limit or its maximum length |
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit |
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
@@ -619,7 +621,10 @@ runs each tick. The schedule does these steps in this order:
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
    job back: start a new job. A job that still waits for a busy workspace, a change freeze
-   or a manual lock stays `queued`, and the server writes nothing for it.
+   or a manual lock stays `queued`. Its fields `wait` and `waitsFor` then show
+   what holds it. The server writes them, with one audit entry with outcome
+   `denied`, when the reason or the holder changes, and not at each run. A second
+   change freeze is another holder. The dispatch of the job clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
 entry is `@server`, the principal kind is `service`, and the entry holds the
@@ -638,6 +643,7 @@ schedule.
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. Or `git-host-budget`: a `dispatched` write-back job waits for its share of the calls to the Git host, and the server takes it again after the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
+| `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
 | `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
@@ -681,7 +687,7 @@ the item key of a plan or of a log.
 | `claims` | How many claims the phase had. A takeover adds one. |
 | `executor` | The runner or the instance that holds or held the last claim |
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
-| `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. |
+| `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
 | `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |

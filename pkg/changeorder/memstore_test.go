@@ -77,6 +77,10 @@ func (s *memStore) CreateChangeOrder(
 		return changeorder.Order{}, err
 	}
 
+	if !initial(o) {
+		return changeorder.Order{}, changeorder.ErrInvalid
+	}
+
 	units := o.Current().Units()
 	for i := range units {
 		u := &units[i]
@@ -98,6 +102,10 @@ func (s *memStore) CreateChangeOrder(
 	s.entries = append(s.entries, e...)
 
 	return o, nil
+}
+
+func initial(o changeorder.Order) bool {
+	return o.State() == changeorder.StatePlanning && o.Current().Number() == 1 && o.Version() == 1
 }
 
 // record returns the stored fields of o.

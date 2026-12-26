@@ -230,6 +230,13 @@ is 409 for the default connection while the namespace has another connection.
 Make another connection the default first. You can delete the only connection
 of a namespace.
 
+The answer is also 409 while the settings of a stack or a workspace name the
+connection, or a job that has not ended names it. Change the code location in the
+[settings of the stack or workspace](../reference/unit-settings-api.md), or wait
+for the job. A [deleted stack or workspace](deleted-units.md) keeps its settings
+until you purge it or its recovery window ends. Settings that name no connection use the default connection, and they
+do not stop the delete.
+
 ## Step 4: check the connection
 
 ```sh

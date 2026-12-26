@@ -226,12 +226,13 @@ type defaultStore interface {
 	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
 	// and ErrInvalid for an incompatible gate or no increase.
 	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
-	// HoldDefaults keeps the queued job at WaitApprovalDefaults and appends
-	// e, the denied entry of the recheck, in one transaction. It changes no
-	// gate and no approval. It returns ErrConflict for a stale job or a job
-	// that is not queued, ErrNotFound outside the fence, and ErrInvalid for
-	// an entry that is not a denied entry of the job.
-	HoldDefaults(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// Hold keeps the queued job at the wait h and appends e, the denied entry of
+	// the refused dispatch, in one transaction. It changes no gate and no
+	// approval. It returns ErrConflict for a stale job or a job that is not
+	// queued, ErrNotFound outside the fence, and ErrInvalid for a wait that is
+	// not valid (WaitHold.Validate) or an entry that is not a denied entry of
+	// the job.
+	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements

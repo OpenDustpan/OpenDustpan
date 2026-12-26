@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/internal/listentest"
 )
 
 // composeStack is what a CLI run needs to reach the stack.
@@ -125,12 +126,9 @@ func TestComposeQuickstart(t *testing.T) {
 	copyComposeFiles(t, filepath.Join(root, "deploy", "compose"), dir)
 	runIn(ctx, t, command{dir: dir, env: nil, name: "./init.sh", args: nil, clean: false})
 
-	port := freePort(t)
 	project := "dustpan-smoke-" + strconv.Itoa(os.Getpid())
-	composeEnv := []string{
-		"OPENDUSTPAN_PORT=" + port,
-		"OPENDUSTPAN_IMAGE=" + image,
-	}
+	port := ""
+	composeEnv := []string{"OPENDUSTPAN_IMAGE=" + image}
 
 	compose := func(ctx context.Context, args ...string) string {
 		t.Helper()
@@ -161,7 +159,14 @@ func TestComposeQuickstart(t *testing.T) {
 		}
 	})
 
-	compose(ctx, "up", "--detach", "--wait", "--wait-timeout", "300")
+	upArgs := []string{"compose", "-p", project, "up", "--detach", "--wait", "--wait-timeout", "300"}
+
+	composeUp(ctx, t, func() command {
+		port = freePort(ctx, t)
+		composeEnv = []string{"OPENDUSTPAN_PORT=" + port, "OPENDUSTPAN_IMAGE=" + image}
+
+		return command{dir: dir, env: composeEnv, name: "docker", args: upArgs, clean: false}
+	})
 
 	token := envFileValue(t, filepath.Join(dir, ".env"), "OPENDUSTPAN_ADMIN_TOKEN")
 	cert := filepath.Join(dir, "tls", "cert.pem")
@@ -211,7 +216,10 @@ func TestComposeQuickstart(t *testing.T) {
 		defer cancel()
 
 		compose(restartCtx, "down")
-		compose(restartCtx, "up", "--detach", "--wait", "--wait-timeout", "300")
+		// The CLI settings name the port, so the stack starts on it again.
+		composeUp(restartCtx, t, func() command {
+			return command{dir: dir, env: composeEnv, name: "docker", args: upArgs, clean: false}
+		})
 
 		if out := listStacks(restartCtx, t); !strings.Contains(out, "dev") {
 			t.Errorf("pulumi stack ls does not list the stack after a restart:\n%s", out)
@@ -437,26 +445,39 @@ func closeRoot(t *testing.T, root *os.Root) {
 	}
 }
 
-func freePort(t *testing.T) string {
+// freePort returns a port of listentest.FreeAddr.
+func freePort(ctx context.Context, t *testing.T) string {
 	t.Helper()
 
-	var lc net.ListenConfig
+	addr := listentest.FreeAddr(ctx, t)
 
-	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		t.Fatalf("find a free port: %v", err)
-	}
-
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	if err != nil {
-		t.Fatalf("split %q: %v", l.Addr(), err)
-	}
-
-	if err := l.Close(); err != nil {
-		t.Fatalf("close the port probe: %v", err)
+		t.Fatalf("split %q: %v", addr, err)
 	}
 
 	return port
+}
+
+// composeUp runs the command of attempt, which starts the stack on a port that
+// attempt chose. Another process can take the port before the Docker daemon
+// binds it. The start then runs again with a new call of attempt.
+func composeUp(ctx context.Context, t *testing.T, attempt func() command) {
+	t.Helper()
+
+	err := listentest.Retry(ctx, composeStepLimit, func() (string, error) {
+		c := attempt()
+
+		out, err := composeCommand(ctx, c.dir, c.env, c.name, c.args...)
+		if err != nil {
+			t.Logf("%s %s: %v\n%s", c.name, strings.Join(c.args, " "), err, out)
+		}
+
+		return out, err
+	})
+	if err != nil {
+		t.Fatalf("start the stack: %v", err)
+	}
 }
 
 func writeFile(t *testing.T, path, body string) {

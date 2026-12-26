@@ -207,6 +207,13 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit = unit
 	j.Phases[0].Plan = f.plan
 
+	// The plan phase declares where it writes its plan.
+	var planStep job.Step
+
+	planStep.Name, planStep.Phase = "plan-output", job.PhasePlan
+	planStep.Outputs = []job.Output{{Kind: job.OutputPlanApply, Path: "tfplan"}}
+	j.Spec.Steps = append(slices.Clone(j.Spec.Steps), planStep)
+
 	if later := f.later.Load(); later != nil {
 		j.Phases[0].Plan = later
 	}
@@ -991,7 +998,7 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 	want := &protocol.Plan{ID: planID, Parts: []protocol.PlanPart{
 		{Kind: string(job.OutputPlanDisplay), Size: int64(len(planDisplayText)), SHA256: textHash(planDisplayText)},
 		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText)},
-	}}
+	}, ApplyPath: "tfplan"}
 
 	tests := []struct {
 		name   string
@@ -1021,7 +1028,7 @@ func TestAssignmentNamesThePlanToApply(t *testing.T) {
 
 				got := resp.Assignment.Plan
 				if (got == nil) != (tc.want == nil) ||
-					(got != nil && (got.ID != tc.want.ID || !slices.Equal(got.Parts, tc.want.Parts))) {
+					(got != nil && (got.ID != tc.want.ID || got.ApplyPath != tc.want.ApplyPath || !slices.Equal(got.Parts, tc.want.Parts))) {
 					t.Fatalf("assignment plan = %+v, want %+v", got, tc.want)
 				}
 			})
