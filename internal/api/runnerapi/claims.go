@@ -204,9 +204,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 	// The fence above is older than this read, so a restore after it refuses the
 	// claim by the fence.
-	if lostErr := h.checkRestoredClaim(r, &caller, &target, req.JobID); lostErr != nil {
-		h.writeError(ctx, w, lostErr)
-
+	if h.refuseRestoredClaim(w, r, &caller, &target, req.JobID) {
 		return
 	}
 
@@ -230,28 +228,35 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim))
 }
 
-// checkRestoredClaim refuses the claim of a job that a restore ended or removed
-// and writes the denied entry. It writes none for an error of the job store.
+// refuseRestoredClaim refuses the claim of a job that a restore ended or
+// removed: it writes the answer and the denied entry, and returns true. For an
+// error of the job store it writes the answer and no entry, and returns true.
 //
 // Defense in depth: a restore ends each job token and each operation of such
 // a job, so its token does not pass. This check stays so that a job that a
 // restore ended or removed gets no claim, whatever base it names, also with a
 // token that passed before the restore. It does not rely on the token or on
 // the operation.
-func (h *Handler) checkRestoredClaim(r *http.Request, caller *claimCaller, target *claimTarget, jobID string) error {
+func (h *Handler) refuseRestoredClaim(
+	w http.ResponseWriter, r *http.Request, caller *claimCaller, target *claimTarget, jobID string,
+) bool {
 	err := h.afterRestore(r.Context(), jobID)
-	if !lateResult(err) {
-		return err
+	if err == nil {
+		return false
 	}
 
-	why := lateReason(err)
+	if lateResult(err) {
+		why := lateReason(err)
 
-	h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
-		Action: identity.ActionUnitClaimRegister, Object: target.unit,
-		Reason: "claim refused: reason " + why + "; job " + caller.principal.JobID, ReasonWithin: nil, Window: 0,
-	}, refusal.KeyHint{Code: why, ByClient: false})
+		h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
+			Action: identity.ActionUnitClaimRegister, Object: target.unit,
+			Reason: "claim refused: reason " + why + "; job " + caller.principal.JobID, ReasonWithin: nil, Window: 0,
+		}, refusal.KeyHint{Code: why, ByClient: false})
+	}
 
-	return err
+	h.writeError(r.Context(), w, err)
+
+	return true
 }
 
 // Reasons of the denied entry of a register body that the handler refuses.
