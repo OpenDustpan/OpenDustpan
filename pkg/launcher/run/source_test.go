@@ -22,11 +22,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/gitpack"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -1063,5 +1065,25 @@ func TestAProgramStartsWhereItsStepStarts(t *testing.T) {
 				t.Errorf("parts = %q, want the plan and %q", c.planParts, want)
 			}
 		})
+	}
+}
+
+// TestLongReasonOfAFailedSource proves that a long reason of the server does not make the
+// report of the phase too long for the server.
+//
+// Guard under test: stepchild.OneReason in runWork.
+func TestLongReasonOfAFailedSource(t *testing.T) {
+	t.Parallel()
+
+	c := newCodeServer(t)
+	c.answers = []any{answer(409, &protocol.Error{
+		Code: protocol.ErrorSourceFailed, Message: strings.Repeat("é\r\n", 5000), Supported: "",
+	})}
+
+	wantExit(t, sourceRun(t, c, asLauncher), launcher.ExitSource)
+
+	if c.finish == nil || !strings.HasPrefix(c.finish.Message, "source: é??é") ||
+		len(c.finish.Message) > len("source: ")+stepchild.MaxCheckoutReason || !utf8.ValidString(c.finish.Message) {
+		t.Errorf("finish = %.80v, want one line of at most %d bytes", c.finish, stepchild.MaxCheckoutReason)
 	}
 }
