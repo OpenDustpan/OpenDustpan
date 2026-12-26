@@ -626,6 +626,47 @@ func TestOpenWithoutTheNeverStorePaths(t *testing.T) {
 	}
 }
 
+// TestOpenRefusesANullFromANeverStoreValue computes a null from a never-store value
+// in an import. The caller must not learn that the result is null.
+func TestOpenRefusesANullFromANeverStoreValue(t *testing.T) {
+	t.Parallel()
+
+	for name, paths := range map[string][]string{"no list": nil, "asked": {"e"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newOpenFixture(t)
+			createOpenProfile(t, fx, "base", "schemaVersion: 1\nvalues:\n"+
+				"  token: { $secret: "+openSecret+", $neverStore: true }\n"+
+				"  e: '${values.token == \"zzz\" ? 1 : nil}'\n")
+			createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\nvalues:\n  token: plain\n")
+
+			_, err := openAs(t, fx, "admin", openSpec{
+				ref: profile.RefByName("root"), paths: paths, consumer: profile.OpenConsumerAPI, duration: 0,
+			})
+			if !errors.Is(err, profile.ErrNeverStore) || !strings.Contains(err.Error(), `["e"]`) {
+				t.Errorf("open error = %v, want ErrNeverStore that names only e", err)
+			}
+		})
+	}
+}
+
+// TestOpenOfARemovedNeverStoreValue removes a never-store value of an import with a
+// null in the document. The profile does not have the value, so the open succeeds.
+func TestOpenOfARemovedNeverStoreValue(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "base",
+		"schemaVersion: 1\nvalues:\n  region: eu-west-1\n  token: { $secret: "+openSecret+", $neverStore: true }\n")
+	createOpenProfile(t, fx, "root", "schemaVersion: 1\nimports: [base]\nvalues:\n  token: null\n")
+
+	_, data := openRef(t, fx)
+	if len(data.Values) != 1 || data.Values["region"] != "eu-west-1" {
+		t.Errorf("values = %v, want only region", data.Values)
+	}
+}
+
 // TestOpenLimitsTheNamesOfNeverStorePaths opens a profile with thousands of
 // never-store values. The error names the first ones and counts the rest.
 func TestOpenLimitsTheNamesOfNeverStorePaths(t *testing.T) {

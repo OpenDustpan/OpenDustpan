@@ -364,7 +364,9 @@ func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]
 
 	if r.asked == nil {
 		for _, n := range tree.root.appendLeaves(nil) {
-			if n.leaf.value != nil {
+			// A computed null of a never-store value counts too: the caller must not
+			// learn from its absence that the result is null.
+			if n.leaf.never || n.leaf.value != nil {
 				take(n.leaf.key, n.leaf)
 			}
 		}
@@ -372,7 +374,7 @@ func (r *openResolver) selectPaths(tree *profileTree, root Profile) (map[string]
 
 	for path, segments := range r.asked {
 		leaf := tree.leafAt(segments)
-		if leaf == nil || leaf.value == nil {
+		if leaf == nil || (leaf.value == nil && !leaf.never) {
 			return nil, fmt.Errorf("%w: open of %s asks a path that is not in values: %q",
 				ErrInvalid, root.Name, path)
 		}
