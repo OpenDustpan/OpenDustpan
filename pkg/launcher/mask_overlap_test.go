@@ -95,28 +95,27 @@ func TestMaskerHidesEachSecretInARandomText(t *testing.T) {
 		maxText    = 40
 	)
 
-	//nolint:gosec // The test needs numbers that repeat, not numbers that are secret.
-	rnd := rand.New(rand.NewPCG(1, 2))
+	below := numbersBelow(t)
 	word := func(n int) string {
 		b := make([]byte, n)
 		for i := range b {
-			b[i] = "xy"[rnd.IntN(2)]
+			b[i] = "xy"[below(2)]
 		}
 
 		return string(b)
 	}
 
 	for range rounds {
-		secrets := make([]string, 1+rnd.IntN(maxSecrets))
+		secrets := make([]string, 1+below(maxSecrets))
 		for i := range secrets {
-			secrets[i] = word(launcher.MinMaskLen + rnd.IntN(moreLen))
+			secrets[i] = word(launcher.MinMaskLen + below(moreLen))
 		}
 
-		text := word(rnd.IntN(maxText))
+		text := word(below(maxText))
 
 		var parts []string
 		for rest := text; rest != ""; {
-			n := 1 + rnd.IntN(len(rest))
+			n := 1 + below(len(rest))
 			parts, rest = append(parts, rest[:n]), rest[n:]
 		}
 
@@ -130,6 +129,23 @@ func TestMaskerHidesEachSecretInARandomText(t *testing.T) {
 				t.Fatalf("secrets %q, parts %q: %q holds %q", secrets, parts, got, secret)
 			}
 		}
+	}
+}
+
+// numbersBelow returns a function that gives a number from 0 to n-1, for n up to 256.
+// The seed is fixed.
+func numbersBelow(t *testing.T) func(n int) int {
+	t.Helper()
+
+	src := rand.NewChaCha8([32]byte{1})
+
+	return func(n int) int {
+		var b [1]byte
+		if _, err := src.Read(b[:]); err != nil {
+			t.Fatalf("read a random byte: %v", err)
+		}
+
+		return int(b[0]) % n
 	}
 }
 
