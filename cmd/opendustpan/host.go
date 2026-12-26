@@ -145,6 +145,10 @@ func hostTokenService(st store) (*accesstoken.Service, error) {
 const hostReviewNote = "note: no break-glass review opens for this temporary administrator yet: " +
 	"review its audit entries by hand after the expiry"
 
+// hostGuideNote is the line that the host command writes to standard error
+// after hostReviewNote: it names the guide with the steps that come next.
+const hostGuideNote = "next: follow docs/guides/nobody-can-sign-in.md to bring an administrator back"
+
 // maxReasonBytes caps the reason that the host command reads from the
 // prompt, so the read never takes all memory.
 const maxReasonBytes = 4096
@@ -319,7 +323,7 @@ func hostCreateTempAdminWithIO(
 		return fmt.Errorf("write host output: %w", err)
 	}
 
-	if _, err := fmt.Fprintln(stderr, hostReviewNote); err != nil {
+	if _, err := fmt.Fprintf(stderr, "%s\n%s\n", hostReviewNote, hostGuideNote); err != nil {
 		return fmt.Errorf("write host note: %w", err)
 	}
 
