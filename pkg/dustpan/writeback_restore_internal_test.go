@@ -97,13 +97,16 @@ func (w *abandonWorld) background(t *testing.T, path, body string) string {
 		t.Fatalf("decode the start of %s: %v", path, err)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), abandonWait)
+	defer cancel()
+
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 
-	for end := time.Now().Add(abandonWait); time.Now().Before(end); {
+	for got.State != "succeeded" {
 		select {
-		case <-t.Context().Done():
-			t.Fatalf("wait for %s: %v", path, t.Context().Err())
+		case <-ctx.Done():
+			t.Fatalf("%s did not complete: %v: %s", path, ctx.Err(), answer)
 		case <-tick.C:
 		}
 
@@ -111,15 +114,9 @@ func (w *abandonWorld) background(t *testing.T, path, body string) string {
 		if err := json.Unmarshal(answer, &got); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
 		}
-
-		if got.State == "succeeded" {
-			return got.ID
-		}
 	}
 
-	t.Fatalf("%s did not complete: %s", path, answer)
-
-	return ""
+	return got.ID
 }
 
 // leave leaves maintenance mode in the second installation.
