@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pagetoken"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -164,7 +165,7 @@ func (h *Handler) createFreeze(w http.ResponseWriter, r *http.Request, p identit
 		EndsAt: time.Time{}, CreatedBy: p.Subject, EndedBy: "",
 	}
 
-	e := freezeEntry(now, p, t.ns.Name, f.ID, f.Reason)
+	e := freezeEntry(r, now, p, &f, f.Reason)
 
 	err = h.freezes.CreateFreeze(ctx, f, t.ns.Fence(), e)
 	if err != nil {
@@ -213,7 +214,7 @@ func (h *Handler) endFreeze(w http.ResponseWriter, r *http.Request, p identity.P
 		return
 	}
 
-	e := freezeEntry(now, p, t.ns.Name, active.ID, "")
+	e := freezeEntry(r, now, p, &active, "")
 
 	err = h.freezes.EndFreeze(ctx, active.ID, p.Subject, t.ns.Fence(), e)
 	// A freeze that another caller ended after the read is no active freeze now.
@@ -392,16 +393,22 @@ func (h *Handler) authorizeFreezeManage(
 	}
 
 	denied := &job.DeniedError{Action: action, Object: obj, Err: err}
-	reason := reasonFreezeDenied
 
-	if !errors.Is(err, identity.ErrDenied) {
+	switch {
+	case errors.Is(err, identity.ErrDenied):
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reasonFreezeDenied)
+		h.writeError(ctx, w, denied)
+	case errors.Is(err, namespace.ErrUnavailable):
+		// An outage is not a refusal: the client may send the request again. The
+		// write does not go on.
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, refusal.FailureReason(err))
+		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", action, err))
+	default:
 		// A failed authorizer is not a refusal of policy. The entry says so.
 		denied.Err = fmt.Errorf("%w: %w: %w", identity.ErrDenied, job.ErrAuthorizerFailed, err)
-		reason = reasonFreezeAuthzFailed
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, refusal.FailureReason(err))
+		h.writeError(ctx, w, denied)
 	}
-
-	h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reason)
-	h.writeError(ctx, w, denied)
 
 	return false
 }
@@ -430,8 +437,7 @@ const (
 	reasonFreezeRead     = "the change freezes could not be read"
 	reasonFreezeDamaged  = "a stored change freeze is damaged"
 
-	reasonFreezeDenied      = "the principal does not hold namespace:manage-freezes"
-	reasonFreezeAuthzFailed = "the authorizer failed for namespace:manage-freezes"
+	reasonFreezeDenied = "the principal does not hold namespace:manage-freezes"
 
 	reasonFreezeUnlisted = "the store does not list the ended change freeze"
 )
@@ -458,18 +464,40 @@ func (h *Handler) recordFreezeListRefusal(
 	})
 }
 
-// freezeEntry returns the audit entry of a freeze write by p on the namespace
-// ns. The action is the freeze manage action of the namespace. The entry names
-// the subject, the freeze and the reason, and no request data.
-func freezeEntry(at time.Time, p identity.Principal, ns namespace.Name, freezeID, reason string) audit.Entry {
+// freezeEntry returns the audit entry of the write of f by p in the request r.
+// The action is the freeze manage action of the namespace. The entry names the
+// subject, the freeze, the reason and the channel, and no other request data.
+func freezeEntry(r *http.Request, at time.Time, p identity.Principal, f *job.Freeze, reason string) audit.Entry {
 	action := identity.ActionNamespaceManageFreezes
 
 	return audit.Entry{
-		At: at, Namespace: ns, Subject: p.Subject, IDPSubject: "", TokenID: p.TokenID, Action: string(action),
-		Object: identity.NamespaceObject(ns).String(), Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
-		SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
-		RequestID: "", ObjectID: freezeID, PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
-		PrincipalKind: string(p.Kind), JobID: "", Reason: reason, Origin: nil,
+		At:         at,
+		Namespace:  f.Namespace,
+		Subject:    p.Subject,
+		IDPSubject: "",
+		TokenID:    p.TokenID,
+		Action:     string(action),
+		Object: identity.NamespaceObject(f.Namespace).
+			String(),
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       sessionauth.AuditChannel(r, channelHeader),
+		Kind:          audit.KindChange,
+		Outcome:       audit.OutcomeSuccess,
+		RequestID:     "",
+		ObjectID:      f.ID,
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		PrincipalKind: string(p.Kind),
+		JobID:         "",
+		Reason:        reason,
+		Origin:        nil,
 	}
 }
 

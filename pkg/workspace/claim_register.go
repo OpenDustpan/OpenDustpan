@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -517,11 +518,21 @@ func (r *ClaimRegistry) ExpireLeases(ctx context.Context, fence namespace.Fence,
 // an error that matches ErrClaimNotFound for a claim that does not exist on the
 // workspace or that another principal registered, ErrClaimEnded for a claim
 // that ended or whose lease ended, and ErrClaimInvalid for a claim of a job,
-// which has no lease.
+// which has no lease. It returns ErrClaimNotFound for a principal with a mark of
+// a job token.
 func (r *ClaimRegistry) Renew(
-	ctx context.Context, ws ID, claimID, principal string, fence namespace.Fence,
+	ctx context.Context, ws ID, claimID string, principal *identity.Principal, fence namespace.Fence,
 ) (Claim, error) {
-	renewal := ClaimRenewal{Workspace: ws, ClaimID: claimID, Principal: principal, Now: r.now(), Lease: r.lease}
+	// Defense in depth: the handler refuses a job token too. This check stays
+	// because a job token has the subject of the person who started the job, so
+	// the store cannot tell the two apart.
+	if principal.ClaimsJob() {
+		return Claim{}, fmt.Errorf("%w: a job token renews no claim", ErrClaimNotFound)
+	}
+
+	renewal := ClaimRenewal{
+		Workspace: ws, ClaimID: claimID, Principal: principal.Subject, Now: r.now(), Lease: r.lease,
+	}
 
 	claim, err := r.store.RenewClaim(ctx, fence, renewal)
 	if errors.Is(err, ErrNotFound) {

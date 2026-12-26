@@ -52,7 +52,7 @@ func (c *Checker) recordDenial(ctx context.Context, caller identity.Principal, d
 		Action:    string(identity.ActionUnitReadOutputs),
 		Kind:      denied.Producer.Tool(),
 		Scope:     denied.Producer.Namespace().String(),
-	}
+	}.ForJob(caller.JobID)
 
 	// The write outlives the request: a canceled request must not lose the
 	// entry of the denial.

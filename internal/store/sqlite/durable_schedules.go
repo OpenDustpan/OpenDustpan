@@ -8,72 +8,107 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 var _ durable.ScheduleStore = (*DurableOperations)(nil)
 
-// EnsureSchedule implements durable.ScheduleStore.
-func (o *DurableOperations) EnsureSchedule(ctx context.Context, spec durable.ScheduleSpec) (durable.Schedule, error) {
+// EnsureSchedule implements durable.ScheduleStore. The write lock of the
+// transaction orders concurrent calls.
+func (o *DurableOperations) EnsureSchedule(
+	ctx context.Context, spec durable.ScheduleSpec, by string,
+) (durable.EnsuredSchedule, error) {
 	s := o.store
 
-	if err := spec.Validate(); err != nil {
-		return durable.Schedule{}, err
+	if err := spec.ValidateEnsure(by); err != nil {
+		return durable.EnsuredSchedule{}, err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var sc durable.Schedule
+	var ensured durable.EnsuredSchedule
 
 	err := s.inMinimumTx(ctx, func(q *db.Queries) error {
-		now, err := storeNow(ctx, q)
-		if err != nil {
-			return err
-		}
+		var ensureErr error
 
-		interval := durationMs(spec.Interval)
+		ensured, ensureErr = ensureSchedule(ctx, q, spec, by)
 
-		_, err = q.GetDurableSchedule(ctx, spec.Name)
-
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// A new schedule is due at once.
-			var rows int64
-
-			rows, err = q.InsertDurableSchedule(ctx, db.InsertDurableScheduleParams{
-				Name: spec.Name, IntervalMs: interval, NextRunAtMs: now,
-			})
-
-			// Two instances can start at the same time and both find no
-			// row. The insert then reports no row, because the other
-			// instance inserted the schedule first.
-			if err == nil && rows == 0 {
-				err = q.SetDurableScheduleInterval(ctx, db.SetDurableScheduleIntervalParams{
-					IntervalMs: interval, NowMs: now, Name: spec.Name,
-				})
-			}
-		case err == nil:
-			err = q.SetDurableScheduleInterval(ctx, db.SetDurableScheduleIntervalParams{
-				IntervalMs: interval, NowMs: now, Name: spec.Name,
-			})
-		default:
-			return fmt.Errorf("read durable schedule: %w", err)
-		}
-
-		if err != nil {
-			return fmt.Errorf("write durable schedule: %w", err)
-		}
-
-		sc, err = readSchedule(ctx, q, spec.Name, now)
-
-		return err
+		return ensureErr
 	})
 	if err != nil {
-		return durable.Schedule{}, err
+		return durable.EnsuredSchedule{}, err
 	}
 
-	return sc, nil
+	return ensured, nil
+}
+
+// ensureSchedule creates the schedule of spec or sets its interval in the
+// transaction of q, and appends the audit entry of a changed interval.
+func ensureSchedule(
+	ctx context.Context, q *db.Queries, spec durable.ScheduleSpec, by string,
+) (durable.EnsuredSchedule, error) {
+	var ensured durable.EnsuredSchedule
+
+	now, err := storeNow(ctx, q)
+	if err != nil {
+		return ensured, err
+	}
+
+	interval := durationMs(spec.Interval)
+
+	// A new schedule is due at once.
+	created, err := q.InsertDurableSchedule(ctx, db.InsertDurableScheduleParams{
+		Name: spec.Name, IntervalMs: interval, NextRunAtMs: now,
+	})
+	if err != nil {
+		return ensured, fmt.Errorf("write durable schedule: %w", err)
+	}
+
+	if created == 0 {
+		ensured.Replaced, err = setScheduleInterval(ctx, q, db.SetDurableScheduleIntervalParams{
+			IntervalMs: interval, NowMs: now, Name: spec.Name,
+		})
+		if err != nil {
+			return ensured, err
+		}
+	}
+
+	ensured.Schedule, err = readSchedule(ctx, q, spec.Name, now)
+	if err != nil || ensured.Replaced == 0 {
+		return ensured, err
+	}
+
+	entry := audit.ScheduleIntervalEntry(ensured, by)
+	if validErr := validServerEntry(entry); validErr != nil {
+		return ensured, validErr
+	}
+
+	_, err = appendAuditEntry(ctx, q, entry)
+
+	return ensured, err
+}
+
+// setScheduleInterval sets the interval of the schedule that set names. It
+// answers the interval that it replaced, or 0 when the row held the same one.
+func setScheduleInterval(
+	ctx context.Context, q *db.Queries, set db.SetDurableScheduleIntervalParams,
+) (time.Duration, error) {
+	row, err := q.GetDurableSchedule(ctx, set.Name)
+	if err != nil {
+		return 0, fmt.Errorf("read durable schedule: %w", err)
+	}
+
+	if err = q.SetDurableScheduleInterval(ctx, set); err != nil {
+		return 0, fmt.Errorf("write durable schedule: %w", err)
+	}
+
+	if row.IntervalMs == set.IntervalMs {
+		return 0, nil
+	}
+
+	return time.Duration(row.IntervalMs) * time.Millisecond, nil
 }
 
 // GetSchedule implements durable.ScheduleStore.
