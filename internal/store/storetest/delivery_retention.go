@@ -52,7 +52,8 @@ func (f DeliveryRetention) checkRows(t *testing.T) {
 	}
 	// Only the other namespace has the deleted trigger. Its newer delivery
 	// must not hide the latest publication in this namespace. A zero end
-	// time and a pending row with an end time both stay.
+	// time and a pending row with an end time both stay. The uppercase version
+	// is older than "b" in byte order, but not in the order of a language.
 	rows := []row{
 		{here, gone, "v1", refused, 9, retentionCut - 1, false},
 		{other, gone, "v1", refused, 1, retentionCut - 1, true},
@@ -63,6 +64,7 @@ func (f DeliveryRetention) checkRows(t *testing.T) {
 		{here, live, "z", canceled, 2, retentionCut - 1, false},
 		{here, live, "a", deliverySuperseded, 3, 6, false},
 		{here, live, "b", expired, 3, 5, true},
+		{here, live, "C", expired, 3, 4, false},
 		{other, live, "c", deliveryPending, 4, 0, true},
 		{here, "jobs", "v0", expired, 1, 2, false},
 		{other, "jobs", "v0", expired, 1, 2, true},
