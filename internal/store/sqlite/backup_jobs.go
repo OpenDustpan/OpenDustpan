@@ -54,7 +54,7 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 			},
 		},
 		{
-			table: "job_logs",
+			table: jobLogsTable,
 			columns: []string{
 				"id", backupColNamespaceID, backupColJobID, "phase", "step", "token", backupColCreatedAtMs,
 				backupColExpiresAtMs,

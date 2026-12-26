@@ -48,7 +48,7 @@ func pgCopyJobTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 		{
-			table: "job_logs",
+			table: jobLogsTable,
 			columns: []string{
 				"id", pgColNamespaceID, pgColJobID, "phase", "step", "token", pgColCreatedAtMs, pgColExpiresAtMs,
 			},

@@ -127,6 +127,9 @@ func checkStagedItemKeys(ctx context.Context, pool pgQuerier, staging string) er
 	return nil
 }
 
+// jobLogsTable is the table of the log versions of jobs.
+const jobLogsTable = "job_logs"
+
 // checkStagedJobArtifacts checks the rows of plans, log versions and log chunks
 // of a staged backup: each row names a namespace that the backup holds, each
 // chunk row belongs to a log version of its namespace and has the rules of a
@@ -145,6 +148,10 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 	}
 
 	if err := checkStagedLogChunks(ctx, pool, staging); err != nil {
+		return err
+	}
+
+	if err := checkStagedJobNamespaces(ctx, pool, staging); err != nil {
 		return err
 	}
 
@@ -195,6 +202,40 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 	return nil
 }
 
+// checkStagedJobNamespaces checks that each plan and each log version of a staged backup,
+// also of a job proxy, is in the namespace of its job. It returns backup.ErrCorrupt.
+//
+// No foreign key covers this. The retention reads an item together with its job in one
+// namespace, so it would keep a row of another namespace with no trace.
+func checkStagedJobNamespaces(ctx context.Context, pool pgQuerier, staging string) error {
+	if err := checkStagingIdent(staging); err != nil {
+		return err
+	}
+
+	for _, table := range []string{jobLogsTable, "job_plans"} {
+		var strays int64
+
+		query := "SELECT COUNT(*) FROM " + stagingTable(
+			staging,
+			table,
+		) + " AS t JOIN " + stagingTable(
+			staging,
+			"jobs",
+		) +
+			" AS j ON j.id = t.job_id WHERE j.namespace_id <> t.namespace_id"
+		if err := statementOf(query).queryRow(ctx, pool).Scan(&strays); err != nil {
+			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
+		}
+
+		if strays > 0 {
+			return fmt.Errorf("staged %s has %d rows in another namespace than their job: %w",
+				table, strays, backup.ErrCorrupt)
+		}
+	}
+
+	return nil
+}
+
 // checkStagedLogExpiries checks that the row of each log version of a staged backup holds
 // the end of the retention period that its job records. It returns backup.ErrCorrupt.
 //
@@ -214,7 +255,7 @@ func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string)
 	// The walk below starts after the empty ID, so it would not see these rows. The store
 	// never writes one.
 	err := statementOf(
-		"SELECT COUNT(*) FROM "+stagingTable(staging, "job_logs")+" WHERE job_id = ''",
+		"SELECT COUNT(*) FROM "+stagingTable(staging, jobLogsTable)+" WHERE job_id = ''",
 	).queryRow(ctx, pool).
 		Scan(&unnamed)
 	if err != nil {
@@ -226,7 +267,7 @@ func checkStagedLogExpiries(ctx context.Context, pool pgQuerier, staging string)
 	}
 
 	next := statementOf(
-		"SELECT COALESCE(MIN(job_id), '') FROM " + stagingTable(staging, "job_logs") + " WHERE job_id > $1",
+		"SELECT COALESCE(MIN(job_id), '') FROM " + stagingTable(staging, jobLogsTable) + " WHERE job_id > $1",
 	)
 
 	for jobID := ""; ; {
@@ -271,7 +312,7 @@ func checkStagedLogsOfJob(ctx context.Context, pool pgQuerier, staging, jobID st
 	}
 
 	rows, err := statementOf(
-		"SELECT id, expires_at_ms FROM "+stagingTable(staging, "job_logs")+" WHERE job_id = $1 AND namespace_id = $2",
+		"SELECT id, expires_at_ms FROM "+stagingTable(staging, jobLogsTable)+" WHERE job_id = $1 AND namespace_id = $2",
 	).query(ctx, pool, jobID, namespaceID)
 	if err != nil {
 		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
@@ -318,7 +359,7 @@ func checkStagedLogChunks(ctx context.Context, pool pgQuerier, staging string) e
 	) +
 		" AS c LEFT JOIN " + stagingTable(
 		staging,
-		"job_logs",
+		jobLogsTable,
 	) +
 		" AS l ON l.id = c.log_id AND l.namespace_id = c.namespace_id"
 
@@ -368,7 +409,7 @@ func checkStagedLogNamespaces(ctx context.Context, pool pgQuerier, staging strin
 		return err
 	}
 
-	for _, table := range []string{"job_logs", "job_log_chunks"} {
+	for _, table := range []string{jobLogsTable, "job_log_chunks"} {
 		var orphans int64
 
 		query := "SELECT COUNT(*) FROM " + stagingTable(staging, table) + " AS t LEFT JOIN " +

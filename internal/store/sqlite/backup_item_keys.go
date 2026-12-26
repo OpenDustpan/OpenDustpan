@@ -98,6 +98,9 @@ FROM item_keys AS k LEFT JOIN namespaces AS n ON n.id = k.namespace_id`
 	return nil
 }
 
+// jobLogsTable is the table of the log versions of jobs.
+const jobLogsTable = "job_logs"
+
 // checkStagedJobArtifacts checks the rows of plans, log versions and log chunks
 // of a staged backup: each row names a namespace that the backup holds, each
 // chunk row belongs to a log version of its namespace and has the rules of a
@@ -107,7 +110,7 @@ FROM item_keys AS k LEFT JOIN namespaces AS n ON n.id = k.namespace_id`
 // Defense in depth: the store checks a plan again when it reads it. This check
 // stays so that a bad row fails the restore and does not wait for a reader.
 func checkStagedJobArtifacts(ctx context.Context, conn *sql.DB) error {
-	for _, table := range []string{"job_logs", "job_log_chunks"} {
+	for _, table := range []string{jobLogsTable, "job_log_chunks"} {
 		var orphans int64
 
 		query := "SELECT COUNT(*) FROM " + table + " AS t LEFT JOIN namespaces AS n ON n.id = t.namespace_id " +
@@ -122,6 +125,10 @@ func checkStagedJobArtifacts(ctx context.Context, conn *sql.DB) error {
 	}
 
 	if err := checkStagedLogChunks(ctx, conn); err != nil {
+		return err
+	}
+
+	if err := checkStagedJobNamespaces(ctx, conn); err != nil {
 		return err
 	}
 
@@ -166,6 +173,30 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return fmt.Errorf("read staged plans: %w", backup.ErrExportRead)
+	}
+
+	return nil
+}
+
+// checkStagedJobNamespaces checks that each plan and each log version of a staged backup,
+// also of a job proxy, is in the namespace of its job. It returns backup.ErrCorrupt.
+//
+// No foreign key covers this. The retention reads an item together with its job in one
+// namespace, so it would keep a row of another namespace with no trace.
+func checkStagedJobNamespaces(ctx context.Context, conn *sql.DB) error {
+	for _, table := range []string{jobLogsTable, "job_plans"} {
+		var strays int64
+
+		query := "SELECT COUNT(*) FROM " + table + " AS t JOIN jobs AS j ON j.id = t.job_id " +
+			"WHERE j.namespace_id <> t.namespace_id"
+		if err := statementOf(query).queryRow(ctx, conn).Scan(&strays); err != nil {
+			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
+		}
+
+		if strays > 0 {
+			return fmt.Errorf("staged %s has %d rows in another namespace than their job: %w",
+				table, strays, backup.ErrCorrupt)
+		}
 	}
 
 	return nil

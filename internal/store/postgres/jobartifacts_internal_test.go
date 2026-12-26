@@ -210,6 +210,75 @@ SELECT 'jlv-1', n.id, '', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
 	}
 }
 
+// storeWithJobRow returns a store with the namespaces acme and other, the job job-1 of acme
+// with the body body, and the row of the statement insert.
+func storeWithJobRow(t *testing.T, body, insert string) *Store {
+	t.Helper()
+
+	s := openForSavedViews(t)
+	seedItemKey(t, s)
+	createOtherNamespace(t, s)
+
+	for _, stmt := range []string{
+		`INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
+current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
+SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, FALSE, '', '', 1, '` + body + `', 1, 1
+FROM namespaces AS n WHERE n.name = 'acme'`,
+		insert,
+	} {
+		if _, err := s.pool.Exec(t.Context(), stmt); err != nil {
+			t.Fatalf("prepare the rows: %v", err)
+		}
+	}
+
+	return s
+}
+
+// TestCheckStagedJobArtifactsRefusesAnotherNamespace proves that a plan, a step log and a
+// proxy log in another namespace than their job are corrupt, with an end that is right.
+// The same rows in the namespace of the job pass.
+func TestCheckStagedJobArtifactsRefusesAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ref  = `{"id":"jlv-1","expiresAt":"2027-01-01T00:00:00Z","redactedAt":"0001-01-01T00:00:00Z"}`
+		logs = `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+SELECT 'jlv-1', n.id, 'job-1', 0, '%s', 1, 1, %d FROM namespaces AS n WHERE n.name = '%s'`
+		plans = `INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
+SELECT 'pln-1', n.id, 'job-1', '%s', 1, %d FROM namespaces AS n WHERE n.name = '%s'`
+	)
+
+	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	plan := planBodyJSON("pln-1", `[{"kind":"plan-display","size":1,"sha256":"`+artifactHash+`","secret":false}]`)
+
+	for name, tc := range map[string]struct {
+		body   string
+		insert func(ns string) string
+	}{
+		"a plan": {`{}`, func(ns string) string { return fmt.Sprintf(plans, plan, planBodyEnd(), ns) }},
+		"a step log": {
+			`{"phases":[{"steps":[{"name":"plan","log":` + ref + `}]}]}`,
+			func(ns string) string { return fmt.Sprintf(logs, "plan", end, ns) },
+		},
+		"a proxy log": {
+			`{"phases":[{"proxyLogs":[{"log":` + ref + `}]}]}`,
+			func(ns string) string { return fmt.Sprintf(logs, job.ProxyLogStep, end, ns) },
+		},
+	} {
+		for ns, want := range map[string]error{"acme": nil, "other": backup.ErrCorrupt} {
+			t.Run(name+" in "+ns, func(t *testing.T) {
+				t.Parallel()
+
+				s := storeWithJobRow(t, tc.body, tc.insert(ns))
+
+				if err := checkStagedJobArtifacts(t.Context(), s.pool, currentSchema(t, s)); !errors.Is(err, want) {
+					t.Fatalf("check = %v, want %v", err, want)
+				}
+			})
+		}
+	}
+}
+
 // TestCheckStagedJobArtifactsRefusesAMissingNamespace proves that a plan, a
 // log version or a chunk of a namespace that the backup does not hold is
 // corrupt. An inner join would skip such a row.
