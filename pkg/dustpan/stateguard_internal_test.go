@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // errReaderDown is the error of an inventory reader that does not answer.
@@ -499,7 +500,14 @@ func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) 
 
 			ctx := t.Context()
 			if tc.signedIn {
-				ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{At: at, Provider: "corp"})
+				ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+					At: at, Provider: "corp",
+					Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+					Owner: session.Owner{
+						ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+						Kind: "", BreakGlass: false,
+					},
+				})
 			}
 
 			s, err := principalSubjects{principals: reads}.Subject(ctx, tc.principal)

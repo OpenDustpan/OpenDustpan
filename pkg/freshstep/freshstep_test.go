@@ -23,6 +23,7 @@ import (
 func freshCallees() []string {
 	return []string{
 		"Fresh",
+		"CheckSignIn",
 		"RequireFresh",
 		"requireFresh",
 		"checkFreshAuth",
@@ -48,20 +49,24 @@ func freshCallSites() []freshSite {
 	return []freshSite{
 		// The checks that a Guard wraps: the Guard asks the policy first.
 		{"pkg/dustpan/dustpan.go", "tokenFreshCheck", "Fresh"},
+		{"pkg/dustpan/dustpan.go", "tokenFreshCheck", "CheckSignIn"},
 		{"internal/trustrulesvc/service.go", "Service.checkFresh", "Fresh"},
-		{"internal/api/issuer/freshness.go", "Handler.freshCheck", "Fresh"},
-		{"internal/api/profile/freshness.go", "Handler.freshCheck", "Fresh"},
-		{"internal/api/pulumi/freshness.go", "Handler.freshCheck", "Fresh"},
-		{"internal/api/tfe/freshness.go", "Handler.freshCheck", "Fresh"},
+		{"pkg/dustpan/trustrules.go", "trustRuleSignInCheck", "CheckSignIn"},
+		{"internal/api/issuer/freshness.go", "Handler.freshCheck", "CheckSignIn"},
+		{"internal/api/profile/freshness.go", "Handler.freshCheck", "CheckSignIn"},
+		{"internal/api/pulumi/freshness.go", "Handler.freshCheck", "CheckSignIn"},
+		{"internal/api/tfe/freshness.go", "Handler.freshCheck", "CheckSignIn"},
 
 		// The proof of a person, which the setting does not turn off: the
-		// first administrator, a passkey change, a local-user reset and a
-		// password change with no current password.
+		// first administrator, a passkey change, a change of a break-glass
+		// account, a local-user reset and a password change with no current
+		// password.
 		{"internal/api/server/firstadmin.go", "Handler.checkRedeemFreshness", "Fresh"},
 		{"internal/api/server/freshness.go", "Handler.requireAlwaysFresh", "checkSignInFreshness"},
 		{"internal/api/server/freshness.go", "Handler.freshAlways", "requireAlwaysFresh"},
 		{"internal/api/server/passkeys.go", "Handler.passkeyActor", "requireAlwaysFresh"},
 		{"internal/api/server/break_glass.go", "Handler.breakGlassFresh", "requireAlwaysFresh"},
+		{"internal/api/server/break_glass.go", "Handler.breakGlassActor", "requireAlwaysFresh"},
 		{"internal/mfasvc/service.go", "Service.checkFreshSignIn", "Fresh"},
 		{"internal/api/server/localusers.go", "Handler.changeOwnPassword", "checkSignInFreshness"},
 

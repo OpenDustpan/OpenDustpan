@@ -59,7 +59,7 @@ func newMFAServerWith(t *testing.T, patch string, extra ...dustpan.Option) mfaSe
 	st, blobs, authn := requireServerPorts(t)
 	opts := append(fullServerOptions(t, st, blobs, authn),
 		localUserSettings(st), dustpan.WithPublicURL(localPublicURL), dustpan.WithClock(mfaNow),
-		dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))))
+		dustpan.WithTrustRules(st.TrustRules()), dustpan.WithIdempotencyStore(st.Idempotency(testWrapper(t))))
 
 	srv, err := dustpan.NewServer(append(opts, extra...)...)
 	if err != nil {

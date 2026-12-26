@@ -19,6 +19,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -26,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // breakGlassPath is the path of the add and the list of the break-glass
@@ -1344,7 +1346,7 @@ func TestBreakGlassActorWithoutSessionIsFailClosed(t *testing.T) {
 		Origin: nil,
 	}
 
-	actor := apiserver.BreakGlassActorForTest(r, entry, caller)
+	actor := apiserver.BreakGlassActorForTest(f.handler.Handler, r, entry, caller)
 	if actor.PrincipalID != "" || actor.SessionID != "" || !actor.SignedInAt.IsZero() || actor.Fresh {
 		t.Fatalf("actor without a session = %+v, want no principal, no session, no sign-in time and no fresh step",
 			actor)
@@ -1390,5 +1392,43 @@ func checkBreakGlassKeptPasskey(t *testing.T, f accessFixture, account breakGlas
 	if kept == nil || len(kept.Passkeys) != 1 || kept.Passkeys[0].ID != account.Passkeys[0].ID {
 		t.Fatalf("accounts = %+v, want the old passkey %s of the real account only", accounts,
 			account.Passkeys[0].ID)
+	}
+}
+
+// TestBreakGlassActorCarriesTheFreshStep checks that the actor of the service
+// gets the answer of the check itself, with no help from the wrapper of the
+// route: a session with an old sign-in gives no fresh step.
+func TestBreakGlassActorCarriesTheFreshStep(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	now := f.sessions.Now()
+
+	for name, tc := range map[string]struct {
+		at   time.Time
+		want bool
+	}{
+		"a new sign-in":  {at: now, want: true},
+		"an old sign-in": {at: now.Add(-48 * time.Hour), want: false},
+	} {
+		var (
+			caller sessionauth.Caller
+			entry  audit.Entry
+			who    identity.Principal
+		)
+
+		caller.Match.Owner.ID, caller.Match.Session.ID = "prn-admin", "ses-1"
+		caller.Match.Session.Provider, caller.Match.Session.AuthTime = "corp", tc.at
+		caller.Match.Owner.Kind = principal.KindPerson
+		caller.Fresh = sessionauth.FreshFact{MFAAt: time.Time{}, At: tc.at, Kind: session.FreshSSO}
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, breakGlassPath, nil)
+
+		actor := apiserver.BreakGlassActorForTest(
+			f.handler.Handler, apiserver.WithSessionForTest(r, &caller), entry, who,
+		)
+		if actor.PrincipalID != "prn-admin" || actor.Fresh != tc.want {
+			t.Errorf("%s: actor = %+v, want the person with fresh %t", name, actor, tc.want)
+		}
 	}
 }

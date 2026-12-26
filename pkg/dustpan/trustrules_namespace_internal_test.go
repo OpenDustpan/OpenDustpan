@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -72,6 +73,7 @@ func newTrustNamespaceWorld(t *testing.T) *trustNamespaceWorld {
 	cfg.authorizer = identity.AdminOnly{}
 	cfg.publicURL = "https://api.example.com"
 	cfg.now = trustNamespaceNow
+	cfg.sessionCookies = trustNamespaceSessions(t, st)
 
 	caller := identity.Principal{
 		Subject: "ada", DisplayName: "ada", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
@@ -80,6 +82,26 @@ func newTrustNamespaceWorld(t *testing.T) *trustNamespaceWorld {
 	}
 
 	return &trustNamespaceWorld{st: st, cfg: cfg, svc: svc, ns: ns, caller: caller}
+}
+
+// trustNamespaceSessions returns the session check of a server whose built-in
+// MFA is off, so the age of the sign-in decides the fresh step.
+func trustNamespaceSessions(t *testing.T, st *sqlite.Store) *sessionauth.Checker {
+	t.Helper()
+
+	sessions, err := session.NewSessions(session.SessionsConfig{
+		Store: st, Providers: nil, Inactivity: nil, Now: trustNamespaceNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checker, err := sessionauth.New(sessions, []string{"https://api.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return checker
 }
 
 func (w *trustNamespaceWorld) service(t *testing.T) *trustrulesvc.Service {
@@ -98,7 +120,14 @@ func (w *trustNamespaceWorld) service(t *testing.T) *trustrulesvc.Service {
 func freshContext(t *testing.T) context.Context {
 	t.Helper()
 
-	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: trustNamespaceNow(), Provider: "test"})
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{
+		At: trustNamespaceNow(), Provider: "test",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
+		},
+	})
 }
 
 func (w *trustNamespaceWorld) save(ctx context.Context, rules *trustrulesvc.Service) error {
@@ -157,6 +186,19 @@ func TestTrustNamespaceUndecidedAudit(t *testing.T) {
 
 	if _, err := w.st.TrustRules().GetBundle(t.Context(), w.ns.Name); !errors.Is(err, trustrule.ErrNotFound) {
 		t.Fatalf("bundle: %v, want no bundle", err)
+	}
+}
+
+// TestTrustNamespaceNoSessionCheck proves that a server with no console sign-in
+// refuses the fresh step of a trust rule write, also for a new sign-in.
+func TestTrustNamespaceNoSessionCheck(t *testing.T) {
+	t.Parallel()
+
+	w := newTrustNamespaceWorld(t)
+	w.cfg.sessionCookies = nil
+
+	if err := w.save(freshContext(t), w.service(t)); !errors.Is(err, trustrulesvc.ErrFreshRequired) {
+		t.Fatalf("save: %v, want %v", err, trustrulesvc.ErrFreshRequired)
 	}
 }
 

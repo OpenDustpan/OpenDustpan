@@ -89,10 +89,12 @@ func (h *Handler) freshCheck(ctx context.Context, _ string) error {
 		window = policy.FreshAuth
 	}
 
-	// A sign-in after now has a negative age and is refused like an old one.
-	if sessionauth.Fresh(h.sessions.Now(), in.At, window) {
-		return nil
+	// The check applies the rule of built-in MFA, and the age of the sign-in
+	// while built-in MFA is off.
+	err := h.sessions.CheckSignIn(ctx, in, window)
+	if errors.Is(err, sessionauth.ErrSignInStale) {
+		return reauthenticateError{path: in.FreshPath(ctx)}
 	}
 
-	return reauthenticateError{path: in.FreshPath(ctx)}
+	return err
 }

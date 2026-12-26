@@ -36,6 +36,7 @@ type world struct {
 	ssoNext   bool
 	ssoErr    error
 	stateErr  error
+	onState   func()
 
 	mu sync.Mutex
 
@@ -115,6 +116,10 @@ func (h *capturedLog) text() string {
 
 // PrincipalState implements signinsvc.States: each person has the generation 5.
 func (w *world) PrincipalState(context.Context, string) (session.PrincipalState, error) {
+	if w.onState != nil {
+		w.onState()
+	}
+
 	var st session.PrincipalState
 
 	st.Generation = 5

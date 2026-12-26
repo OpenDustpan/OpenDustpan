@@ -25,45 +25,46 @@ var errNoFactorStep = &codedError{
 		"enroll a passkey with POST " + passkeyBeginPath + ", then do the step",
 }
 
-// stepVerdict checks the fresh fact of the session of caller at now under
-// window. It reads the factors of the person and the providers of the
-// installation only when the fact does not pass without them: those facts
+// stepVerdict checks the fresh fact of the sign-in in at now under window. It
+// reads the factors of the person and the providers of the installation only when the fact does not pass without them:
+// those facts
 // change only whether a password counts, and which refusal a stale fact gets.
 // It also returns the facts that it read. An error of a lookup returns the
 // error: the caller refuses the step.
+//
+// hasFactor reports whether the person of the sign-in has a factor.
 func (h *Handler) stepVerdict(
-	r *http.Request, caller *sessionCaller, now time.Time, window time.Duration,
+	ctx context.Context, in sessionauth.SignIn, now time.Time, window time.Duration,
+	hasFactor func() (bool, error),
 ) (sessionauth.StepVerdict, sessionauth.StepFacts, error) {
-	ctx := r.Context()
-
-	method, err := h.signIn.methods(ctx, caller.Match.Session.Provider)
+	method, err := h.signIn.methods(ctx, in.Provider)
 	if err != nil {
 		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
 
-	requireForAll, err := h.requiresFactor(ctx)
+	policy, err := h.mfaPolicy(ctx)
 	if err != nil {
 		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
 
 	facts := sessionauth.StepFacts{
-		Owner: caller.Match.Owner.Kind, Method: method, HasFactor: true, SSOProviderExists: true,
-		RequireForAll: requireForAll,
+		Owner: in.Owner.Kind, Method: method, HasFactor: true, SSOProviderExists: true,
+		RequireForAll: policy.Enabled && policy.RequireForAll, MFAOn: policy.Enabled,
 	}
 
 	// With a factor and an SSO provider, a password never counts. So a fact
 	// that passes here passes with each value of the two facts.
-	if v := sessionauth.CheckStep(caller.Fresh, facts, now, window); v == sessionauth.StepPassed {
+	if v := sessionauth.CheckStep(in.Fresh, facts, now, window); v == sessionauth.StepPassed {
 		return v, facts, nil
 	}
 
 	// For OIDC, SAML and CAS, the provider gives a step and a password never
 	// counts, so the two facts change nothing.
 	if method == sessionauth.StepMethodSSO {
-		return sessionauth.CheckStep(caller.Fresh, facts, now, window), facts, nil
+		return sessionauth.CheckStep(in.Fresh, facts, now, window), facts, nil
 	}
 
-	if facts.HasFactor, err = h.hasFactor(r, caller); err != nil {
+	if facts.HasFactor, err = hasFactor(); err != nil {
 		return sessionauth.StepRefused, facts, err
 	}
 
@@ -74,7 +75,46 @@ func (h *Handler) stepVerdict(
 		}
 	}
 
-	return sessionauth.CheckStep(caller.Fresh, facts, now, window), facts, nil
+	return sessionauth.CheckStep(in.Fresh, facts, now, window), facts, nil
+}
+
+// errNoFactorGate reports a server with an MFA policy and no gate of the second
+// factor, which cannot say whether a person has a factor.
+var errNoFactorGate = errors.New("the server has an MFA policy and no gate of the second factor")
+
+// StepRule is the rule of built-in MFA for a fresh step on the other APIs: the
+// verdict of the same check as the changes of this API. It returns
+// sessionauth.ErrMFAOff while built-in MFA is off. An error refuses the step.
+func (h *Handler) StepRule(
+	ctx context.Context, in sessionauth.SignIn, window time.Duration,
+) (sessionauth.StepAnswer, error) {
+	refused := sessionauth.StepAnswer{Path: "", Verdict: sessionauth.StepRefused}
+
+	if h.signIn == nil || h.signIn.mfa == nil {
+		return refused, sessionauth.ErrMFAOff
+	}
+
+	policy, err := h.signIn.mfa.Policy(ctx)
+	if err != nil {
+		return refused, fmt.Errorf("read the MFA policy: %w", err)
+	}
+
+	if !policy.Enabled {
+		return refused, sessionauth.ErrMFAOff
+	}
+
+	verdict, facts, err := h.stepVerdict(ctx, in, h.signIn.sessions.Now(), window, func() (bool, error) {
+		if h.signIn.secondFactor == nil {
+			return false, errNoFactorGate
+		}
+
+		return h.signIn.secondFactor.HasFactor(ctx, in.Owner.ID)
+	})
+	if err != nil {
+		return refused, err
+	}
+
+	return sessionauth.StepAnswer{Path: sessionauth.NewSignInPath(facts, in.Provider), Verdict: verdict}, nil
 }
 
 // StepMethod returns the group of the sign-in method of the provider id of a
@@ -117,21 +157,21 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 	return sessionauth.StepMethodOwnFactor, nil
 }
 
-// requiresFactor reports whether each person needs a factor: mfa.enabled and
-// mfa.requireForAll are both on. While built-in MFA is off, requireForAll asks
-// for nothing, else nobody could enroll the first factor. An error of the read
-// refuses the step.
-func (h *Handler) requiresFactor(ctx context.Context) (bool, error) {
+// mfaPolicy returns the effective MFA policy, and the default without the
+// settings. While built-in MFA is off, the caller must ignore RequireForAll,
+// else nobody could enroll the first factor. An error of the read refuses the
+// step.
+func (h *Handler) mfaPolicy(ctx context.Context) (mfa.Policy, error) {
 	if h.signIn.mfa == nil {
-		return mfa.DefaultPolicy().RequireForAll, nil
+		return mfa.DefaultPolicy(), nil
 	}
 
 	p, err := h.signIn.mfa.Policy(ctx)
 	if err != nil {
-		return true, fmt.Errorf("read the MFA policy: %w", err)
+		return p, fmt.Errorf("read the MFA policy: %w", err)
 	}
 
-	return p.Enabled && p.RequireForAll, nil
+	return p, nil
 }
 
 // hasFactor reports whether the person of caller has a factor. The gate of the
