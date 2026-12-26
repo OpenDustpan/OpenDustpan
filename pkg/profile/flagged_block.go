@@ -172,19 +172,12 @@ func (in *blockInputs) followPath(p []string) error {
 		return nil
 	}
 
-	if n.Kind == yaml.MappingNode && !isEntryMap(n) && hasImports(in.doc) {
+	// Each listed import counts, also one that the open refuses to read.
+	if n.Kind == yaml.MappingNode && !isEntryMap(n) && in.doc.hasImports() {
 		return in.refuse(at + ", because an import can add values to a map: read one value")
 	}
 
 	return in.followValue(at, n)
-}
-
-// hasImports reports whether doc lists an import. It counts each item, also one
-// that the open refuses: an item that does not read must not count as no import.
-func hasImports(doc *Document) bool {
-	imports := mapGet(doc.root, topImports)
-
-	return imports != nil && len(imports.Content) > 0
 }
 
 // latest returns the last position of an expression at or under n.
