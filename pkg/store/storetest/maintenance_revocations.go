@@ -401,7 +401,7 @@ func revMustProviderConfig(t *testing.T, s RevocationStore, id string) {
 		Issuer: "https://" + id + ".idp.example", DisplayName: "Corporate", ClientID: "dustpan-" + id,
 		SealedSecret: []byte("sealed secret"), Scopes: []string{"profile", "email"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
 		},
 		Version: 1, AutoCreate: true, Enabled: true,

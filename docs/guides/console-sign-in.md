@@ -169,13 +169,24 @@ The rules:
   `local-user.unavailable` and changes nothing.
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
+- Each create, change or delete of a provider writes an audit entry, and
+  then one WARN line `sign-in provider changed` in the server log. The line
+  names the provider ID, the kind of the change and the changed settings,
+  and never a value. When the server cannot write the audit entry, the
+  request answers 500 and the provider stays as it was.
 
 ## Plain OAuth 2.0 providers
 
-A provider with no OpenID Connect, for example GitHub, signs persons in
-through plain OAuth 2.0. Such a provider has no discovery document and no
-ID token. So the server calls its user-info endpoint with the access
-token, and a claim of the answer identifies the person.
+A provider with no OpenID Connect signs persons in through plain OAuth 2.0.
+Such a provider has no discovery document and no ID token. So the server
+calls its user-info endpoint with the access token. The `sub` claim of the
+answer identifies the person.
+
+The provider must send a `sub` claim that never changes for a person. The
+server uses no other claim as the subject, and it has no setting for one. A
+name or an email address can move to another person, who would then sign in
+as the first one. The user API of GitHub sends `id` and no `sub`, so GitHub
+does not work as a plain OAuth 2.0 provider.
 
 Create such a provider through the API with `"mode": "oauth"`. It needs
 the authorization URL, the token URL and the user-info URL, and no
@@ -187,12 +198,12 @@ curl -X POST https://dustpan.example/api/server/sign-in-providers \
   -H "Origin: https://dustpan.example" \
   -H "X-Dustpan-CSRF: $CSRF" \
   -H "Content-Type: application/json" \
-  -d '{"id":"github","mode":"oauth","displayName":"GitHub",
-       "clientID":"...","clientSecret":"...","scopes":["read:user"],
-       "authorizationURL":"https://github.com/login/oauth/authorize",
-       "tokenURL":"https://github.com/login/oauth/access_token",
-       "userinfoURL":"https://api.github.com/user",
-       "claims":{"subject":"id","name":"name","username":"login","email":"email"},
+  -d '{"id":"accounts","mode":"oauth","displayName":"Example accounts",
+       "clientID":"...","clientSecret":"...","scopes":["profile"],
+       "authorizationURL":"https://accounts.example.com/oauth/authorize",
+       "tokenURL":"https://accounts.example.com/oauth/token",
+       "userinfoURL":"https://accounts.example.com/oauth/userinfo",
+       "claims":{"name":"name","username":"login","email":"email"},
        "autoCreate":false}'
 ```
 
@@ -200,19 +211,21 @@ The rules:
 
 - Each URL must be an `https` URL. The server accepts an `http` URL only
   on a loopback host, for tests.
-- `claims.subject` names the claim that identifies the person. Its value
-  must be a string or a whole number, and it must never change for a
-  person. Use an ID, not a name or an email address. The defaults are
-  `sub`, `name`, `preferred_username` and `email`.
-- The subject of a person is `<provider ID>:<value of the subject claim>`.
+- `claims` names the claims that give the name of the person that the
+  console shows: `name`, `username` and `email`. The defaults are `name`, `preferred_username` and `email`.
+  They never identify a person. A request with `claims.subject` answers 400.
+- The subject of a person is `<provider ID>:<value of the sub claim>`. The
+  value must be a string or a whole number.
+- When the answer has no usable `sub` claim, the callback answers 400 with
+  `sign-in failed: start the sign-in again`, and no session starts. The
+  audit entry of the refusal has the reason `sign-in.subject-missing`.
 - `autoCreate` is false when absent: any account at such a provider, for
-  example any GitHub user, can complete a sign-in. So an administrator
+  example any customer of it, can complete a sign-in. So an administrator
   makes the principal of each person first, with that subject. Set
   `"autoCreate": true` only for a provider whose accounts are all your
   people.
-- The server records the user-info URL and the subject claim of each
-  provider ID. A change of either one answers 409, as a change of the
-  issuer of an OpenID provider does. A change of the mode answers 400.
+- The server records the user-info URL of each provider ID. A change of it
+  answers 409, as a change of the issuer of an OpenID provider does. A change of the mode answers 400.
   Make a new provider ID for another identity provider.
 - The server sends a PKCE challenge and a state, as for an OpenID
   provider.

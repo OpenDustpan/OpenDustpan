@@ -7875,8 +7875,8 @@ type pkg/session.KeyStore interface{AddKey(ctx context.Context, k pkg/session.Wr
 type pkg/session.Limits struct{Idle time.Duration; MaxLength time.Duration}
 type pkg/session.Match struct{Session pkg/session.Session; Owner pkg/session.Owner; Digest pkg/session.Digest; Policy pkg/session.Policy; Accounts pkg/session.AccountPolicy; Generation uint64}
 type pkg/session.MethodKind string
-type pkg/session.OAuthChange struct{AuthorizationURL *string; TokenURL *string; UserinfoURL *string; SubjectClaim *string; NameClaim *string; UsernameClaim *string; EmailClaim *string}
-type pkg/session.OAuthSettings struct{AuthorizationURL string; TokenURL string; UserinfoURL string; SubjectClaim string; NameClaim string; UsernameClaim string; EmailClaim string}
+type pkg/session.OAuthChange struct{AuthorizationURL *string; TokenURL *string; UserinfoURL *string; NameClaim *string; UsernameClaim *string; EmailClaim *string}
+type pkg/session.OAuthSettings struct{AuthorizationURL string; TokenURL string; UserinfoURL string; NameClaim string; UsernameClaim string; EmailClaim string}
 type pkg/session.Owner struct{ActiveAt time.Time; DisabledAt time.Time; ID string; Subject string; DisplayName string; Kind pkg/principal.Kind; BreakGlass bool}
 type pkg/session.Password struct{}
 type pkg/session.PasswordMethod interface{Kind() pkg/session.MethodKind; Verify(ctx context.Context, c pkg/session.Credentials, gate pkg/session.BindGate) (pkg/session.Assertion, error)}
@@ -7892,9 +7892,9 @@ type pkg/session.PrincipalState struct{Owner pkg/session.Owner; Policy pkg/sessi
 type pkg/session.PrincipalStateStore interface{BumpGeneration(ctx context.Context, id string, cause pkg/session.BumpCause, expected uint64, e pkg/audit.Entry) (uint64, error); PrincipalState(ctx context.Context, id string) (pkg/session.PrincipalState, error)}
 type pkg/session.ProofTarget struct{Method string; URL string}
 type pkg/session.ProofVerifier interface{Verify(ctx context.Context, raw string, want pkg/session.ProofTarget, now time.Time) (pkg/session.VerifiedProof, error)}
-type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; SubjectClaim string; DirectoryURL string}
+type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; DirectoryURL string}
 type pkg/session.ProviderAdmin struct{}
-type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Binder pkg/session.ProviderStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Static []string}
+type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string}
 type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; AutoCreate *bool; Enabled *bool; Version int64}
 type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; Version int64; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error; GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error}

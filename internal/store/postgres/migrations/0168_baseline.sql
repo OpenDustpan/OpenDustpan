@@ -1824,7 +1824,6 @@ CREATE TABLE sign_in_providers (
     authorization_url text DEFAULT ''::text NOT NULL,
     token_url text DEFAULT ''::text NOT NULL,
     userinfo_url text DEFAULT ''::text NOT NULL,
-    subject_claim text DEFAULT ''::text NOT NULL,
     name_claim text DEFAULT ''::text NOT NULL,
     username_claim text DEFAULT ''::text NOT NULL,
     email_claim text DEFAULT ''::text NOT NULL,

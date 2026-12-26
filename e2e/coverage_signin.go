@@ -264,7 +264,8 @@ func coverageProviderAdmin(tb testing.TB, st *sqlite.Store) *session.ProviderAdm
 	}
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
-		Store: st, Binder: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Store: st, Secrets: secrets, Now: nil, Guard: nil, Static: nil,
+		Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		tb.Fatalf("sign-in provider service: %v", err)

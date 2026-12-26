@@ -475,6 +475,7 @@ const (
 	ErrorCodeSignInFailed                          ErrorCode = "sign-in.failed"
 	ErrorCodeSignInOtherSite                       ErrorCode = "sign-in.other-site"
 	ErrorCodeSignInRefused                         ErrorCode = "sign-in.refused"
+	ErrorCodeSignInSubjectMissing                  ErrorCode = "sign-in.subject-missing"
 	ErrorCodeSignInUnavailable                     ErrorCode = "sign-in.unavailable"
 	ErrorCodeSinkAccessToken                       ErrorCode = "sink.access-token"
 	ErrorCodeSinkConflict                          ErrorCode = "sink.conflict"

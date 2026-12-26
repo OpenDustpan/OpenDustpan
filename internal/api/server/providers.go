@@ -85,18 +85,19 @@ type providerResponse struct {
 }
 
 // providerClaims is the claim mapping of a provider in the oauth mode: the
-// names of the claims of the user-info answer.
+// names of the claims of the user-info answer that give the display name. The
+// sub claim always identifies the person, so it is not in the mapping.
 type providerClaims struct {
-	Subject  string `json:"subject"`
 	Name     string `json:"name"`
 	Username string `json:"username"`
 	Email    string `json:"email"`
 }
 
 // providerClaimsChange is the claim mapping in a request. A missing claim
-// takes its default at a create, and keeps its value at a change.
+// takes its default at a create, and keeps its value at a change. The strict
+// decode refuses a subject claim: a claim that can change must not identify a
+// person.
 type providerClaimsChange struct {
-	Subject  *string `json:"subject"`
 	Name     *string `json:"name"`
 	Username *string `json:"username"`
 	Email    *string `json:"email"`
@@ -113,7 +114,7 @@ type providersResponse struct {
 // ID when absent; scopes is empty when absent; enabled is true when
 // absent; mode is "oidc" when absent. autoCreate is true when absent for
 // the oidc mode, and false for the oauth mode: any account at a plain
-// OAuth 2.0 provider, such as any GitHub user, can sign in. A provider in the oidc mode
+// OAuth 2.0 provider can sign in. A provider in the oidc mode
 // needs issuer; a provider in the oauth mode needs authorizationURL,
 // tokenURL and userinfoURL, and no issuer.
 type providerCreateRequest struct {
@@ -308,7 +309,7 @@ func (h *Handler) createProvider(
 		ClientID: *req.ClientID, ClientSecret: *req.ClientSecret, Scopes: valueOr(req.Scopes, []string{}),
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: valueOr(req.AuthorizationURL, ""), TokenURL: valueOr(req.TokenURL, ""),
-			UserinfoURL: valueOr(req.UserinfoURL, ""), SubjectClaim: req.Claims.subject(), NameClaim: req.Claims.name(),
+			UserinfoURL: valueOr(req.UserinfoURL, ""), NameClaim: req.Claims.name(),
 			UsernameClaim: req.Claims.username(), EmailClaim: req.Claims.email(),
 		},
 		AutoCreate: valueOr(req.AutoCreate, mode != session.ModeOAuth), Enabled: valueOr(req.Enabled, true),
@@ -507,7 +508,7 @@ func storedProviderOf(p *session.ProviderConfig) providerResponse {
 		out.AuthorizationURL, out.TokenURL, out.UserinfoURL = p.OAuth.AuthorizationURL, p.OAuth.TokenURL,
 			p.OAuth.UserinfoURL
 		out.Claims = &providerClaims{
-			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
+			Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
 			Email: p.OAuth.EmailClaim,
 		}
 	}
@@ -531,28 +532,17 @@ func (req *providerChangeRequest) noOAuth() bool {
 func (req *providerChangeRequest) oauthChange() session.OAuthChange {
 	c := session.OAuthChange{
 		AuthorizationURL: req.AuthorizationURL, TokenURL: req.TokenURL, UserinfoURL: req.UserinfoURL,
-		SubjectClaim: nil, NameClaim: nil, UsernameClaim: nil, EmailClaim: nil,
+		NameClaim: nil, UsernameClaim: nil, EmailClaim: nil,
 	}
 
 	if req.Claims != nil {
-		c.SubjectClaim, c.NameClaim, c.UsernameClaim, c.EmailClaim = req.Claims.Subject, req.Claims.Name,
-			req.Claims.Username, req.Claims.Email
+		c.NameClaim, c.UsernameClaim, c.EmailClaim = req.Claims.Name, req.Claims.Username, req.Claims.Email
 	}
 
 	return c
 }
 
-// subject returns the subject claim of c, or "" when c or the claim is
-// absent.
-func (c *providerClaimsChange) subject() string {
-	if c == nil {
-		return ""
-	}
-
-	return valueOr(c.Subject, "")
-}
-
-// name returns the name claim of c, or "".
+// name returns the name claim of c, or "" when c or the claim is absent.
 func (c *providerClaimsChange) name() string {
 	if c == nil {
 		return ""

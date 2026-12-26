@@ -33,7 +33,7 @@ func (s phantomProviderList) ListProviderConfigs(ctx context.Context) ([]session
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: "phantom", Mode: session.ModeOIDC,
 		Issuer: "https://phantom.example", DisplayName: "Phantom", ClientID: "dustpan", SealedSecret: nil,
 		Scopes: nil, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		}, Version: 1, AutoCreate: false, Enabled: true,
 	}

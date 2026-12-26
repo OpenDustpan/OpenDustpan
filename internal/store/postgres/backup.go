@@ -872,7 +872,7 @@ func pgCopySessionTables() []pgCopyTable {
 			columns: []string{
 				pgColProviderID, "issuer", pgColDisplayName, "client_id", "client_secret", "scopes", "auto_create",
 				pgColEnabled, pgColCreatedAtMs, pgColUpdatedAtMs, "version", "mode", "authorization_url", "token_url",
-				"userinfo_url", "subject_claim", "name_claim", "username_claim", "email_claim",
+				"userinfo_url", "name_claim", "username_claim", "email_claim",
 			},
 			orderBy: []string{pgColProviderID},
 		},

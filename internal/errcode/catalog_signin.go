@@ -13,6 +13,10 @@ const (
 	// SignInUnavailable means that the directory of the sign-in provider does not
 	// answer.
 	SignInUnavailable = "sign-in.unavailable"
+	// SignInSubjectMissing means that the identity provider sent no usable sub
+	// claim. It is the reason of the audit entry. The browser gets the generic
+	// answer of a failed sign-in.
+	SignInSubjectMissing = "sign-in.subject-missing"
 )
 
 // signInSpecs are the codes of the sign-in.
@@ -36,6 +40,11 @@ func signInSpecs() []Spec {
 		{
 			Code:    SignInUnavailable,
 			Meaning: "the directory of the sign-in provider does not answer",
+			Args:    nil,
+		},
+		{
+			Code:    SignInSubjectMissing,
+			Meaning: "the identity provider sent no usable sub claim, so the server cannot identify the person",
 			Args:    nil,
 		},
 	}

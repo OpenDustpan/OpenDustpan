@@ -3851,6 +3851,7 @@
           "sign-in.failed",
           "sign-in.other-site",
           "sign-in.refused",
+          "sign-in.subject-missing",
           "sign-in.unavailable",
           "sink.access-token",
           "sink.conflict",
