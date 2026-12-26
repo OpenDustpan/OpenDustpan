@@ -405,7 +405,7 @@ func planFixture(in credentialsJob) job.Job {
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: 0,
 		}},
 		Current:        0,
 		StartedBy:      "ada",
