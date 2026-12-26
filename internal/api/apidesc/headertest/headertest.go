@@ -91,7 +91,8 @@ func StaleOf(etag string) string {
 //     failed or missing precondition (412 or 428), so a handler cannot read the
 //     header and leave the flag out of the description.
 //   - IdempotencyKey: two requests with one key give one answer, and the
-//     second one says that it is a replay.
+//     second one says that it is a replay. The second answer also matches
+//     what KeptRecords says that the record keeps.
 //   - Options.RefusesKey: a route that writes and has no key flag refuses a
 //     request that carries the key with 400.
 func Check(t *testing.T, op apidesc.Operation, scenario Scenario, opts Options) {
@@ -224,6 +225,10 @@ func checkReplay(t *testing.T, op apidesc.Operation, scenario Scenario, current 
 
 	if !first.ok() {
 		t.Fatalf("%s with an Idempotency-Key = %d %s, want 2xx", op.ID, first.Status, first.Body)
+	}
+
+	if problem := recordProblem(op.ID, first, again); problem != "" {
+		t.Errorf("%s with one Idempotency-Key twice: %s", op.ID, problem)
 	}
 
 	if p.Replayed != nil {
