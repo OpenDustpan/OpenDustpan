@@ -62,6 +62,27 @@ func TestAssignmentHoldsRulesOfClaimOnly(t *testing.T) {
 	}
 }
 
+// TestAssignmentUsesTheCurrentName checks that a rule with the name of the unit gets
+// the name in the inventory. The job of the fixture has the name from before a rename.
+//
+// Removal test: use the name of the job in varsOf.
+func TestAssignmentUsesTheCurrentName(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.rules.set(rulestore.Scope{Namespace: nsAcme, UnitID: unitWeb},
+		rulesDoc("unit-rule", "registry.example.com", "/{{ unit.name }}/**"))
+
+	got, err := f.svc.Assignment(t.Context(), assignmentRequest(runner.SessionKindProxy, pool(poolA, nsAcme)))
+	if err != nil {
+		t.Fatalf("Assignment: %v", err)
+	}
+
+	if len(got.Rules) != 1 || !slices.Equal(got.Rules[0].Paths, []string{"/web-prod/**"}) {
+		t.Fatalf("rules = %+v, want one rule with the path of the current name", got.Rules)
+	}
+}
+
 // checkAssignmentRules checks that got holds the namespace rule, then the
 // unit rule with the label of the unit, and no other rule.
 func checkAssignmentRules(t *testing.T, got *proxysessionsvc.Assignment) {

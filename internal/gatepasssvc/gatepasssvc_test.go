@@ -456,7 +456,7 @@ func TestIssueNeedsAFreshSession(t *testing.T) {
 			t.Helper()
 
 			return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""})
-		}, gatepasssvc.ErrSignInRequired},
+		}, gatepasssvc.ErrStaleSignIn},
 	}
 
 	for _, tc := range cases {

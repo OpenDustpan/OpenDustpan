@@ -37,6 +37,9 @@ const (
 	// StateVersionUploadDenied means that the upload capability of the state version is not valid, has expired, or the
 	// state version takes no upload.
 	StateVersionUploadDenied = "state-version.upload-denied"
+	// StateVersionUploadLocked means that a manual lock stopped the upload of the state version. It names no
+	// holder: the upload URL is the only credential of the caller.
+	StateVersionUploadLocked = "state-version.upload-locked"
 )
 
 // stateVersionSpecs are the codes of the state versions of the TFE-compatible API.
@@ -103,6 +106,11 @@ func stateVersionSpecs() []Spec {
 		{
 			Code:    StateVersionUploadDenied,
 			Meaning: "the upload capability of the state version is not valid, has expired, or the state version takes no upload",
+			Args:    nil,
+		},
+		{
+			Code:    StateVersionUploadLocked,
+			Meaning: "a manual lock stopped the upload of the state version",
 			Args:    nil,
 		},
 	}
