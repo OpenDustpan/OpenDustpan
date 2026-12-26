@@ -100,3 +100,38 @@ func panicOf(t *testing.T, value any, log *slog.Logger) any {
 
 	return <-got
 }
+
+// TestARequestThatPanicsHasARecord checks that the handler of the server gives a
+// panic to serveLogged: the record has the ID that the answer header holds.
+func TestARequestThatPanicsHasARecord(t *testing.T) {
+	t.Parallel()
+
+	var (
+		out     bytes.Buffer
+		callers requestCaller
+		labels  labelSet
+	)
+
+	root := &rootMux{mux: http.NewServeMux(), patterns: nil, mounted: nil, labels: labels}
+	handler := withRequestLog(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(peerText) }),
+		requestAddr{resolver: nil, warns: nil}, slog.New(slog.NewTextHandler(&out, nil)), callers,
+		requestMetrics{observed: nil, root: root, labels: nil},
+	)
+	rec := httptest.NewRecorder()
+
+	func() {
+		defer func() {
+			if err, ok := recover().(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+				t.Errorf("panic = %v, want http.ErrAbortHandler", err)
+			}
+		}()
+
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", http.NoBody))
+	}()
+
+	id := rec.Header().Get(requestIDHeader)
+	if got := out.String(); id == "" || !strings.Contains(got, "request_id="+id) || strings.Contains(got, peerText) {
+		t.Errorf("record = %q, want the request ID %q and no value of the panic", got, id)
+	}
+}
