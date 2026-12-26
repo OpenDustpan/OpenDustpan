@@ -142,5 +142,11 @@ func (s queuedConn) Write(p []byte) (int, error) {
 	return keepIO(s.Conn.Write(p))
 }
 
-// CloseWrite ends the write side of the step.
-func (s queuedConn) CloseWrite() error { return closeWrite(s.Conn) }
+// CloseWrite ends the write side of the step. The connection comes into the queue before
+// that and stays there. A step that sees the end can open a new connection at once, and
+// that one must close this connection, not one that still sends.
+func (s queuedConn) CloseWrite() error {
+	s.q.add(s.c)
+
+	return closeWrite(s.Conn)
+}

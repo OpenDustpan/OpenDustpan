@@ -819,7 +819,7 @@ func endAnswers(t *testing.T, c net.Conn, got chan<- struct{}) {
 // TestForwardModeKeepsAnUpload checks which ended connection closes at the limit: the one
 // whose step is silent, and not an older one that still sends.
 //
-// Guards under test: moved in queuedConn.Read, and the add in carry.
+// Guards under test: moved in queuedConn.Read, and the add in queuedConn.CloseWrite.
 func TestForwardModeKeepsAnUpload(t *testing.T) {
 	t.Parallel()
 
@@ -844,6 +844,10 @@ func TestForwardModeKeepsAnUpload(t *testing.T) {
 
 		return c
 	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
 	upload := begin("u")
 	silent := begin("s")
 
@@ -852,7 +856,11 @@ func TestForwardModeKeepsAnUpload(t *testing.T) {
 			t.Fatalf("the upload ended: %v", err)
 		}
 
-		<-got
+		select {
+		case <-got:
+		case <-ctx.Done():
+			t.Fatal("the byte of the upload does not reach the job proxy")
+		}
 
 		closeForTest(t, begin("s"))
 	}
@@ -863,6 +871,52 @@ func TestForwardModeKeepsAnUpload(t *testing.T) {
 
 	if err == nil {
 		t.Error("the silent connection is open, want it closed")
+	}
+}
+
+// queueAtEnd is the connection of a step that notes, at the end of its write side, which
+// connection the queue would close.
+type queueAtEnd struct {
+	net.Conn
+
+	stalled *stalledConns
+	oldest  *carried
+}
+
+func (c *queueAtEnd) CloseWrite() error {
+	c.oldest = c.stalled.oldest()
+
+	return nil
+}
+
+// TestForwardModeQueuesBeforeTheEnd checks that a connection is in the queue before its step
+// can see the end of the job proxy. If it came later, a new connection of the step could
+// close one that still sends in its place.
+//
+// Guard under test: the add in queuedConn.CloseWrite.
+func TestForwardModeQueuesBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+
+	socket := serveSocket(t, func(c net.Conn) { endAndRead(t, c) })
+
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.idle = 50 * time.Millisecond
+
+	step, inner := net.Pipe()
+	defer closeForTest(t, step)
+
+	stalled := newStalledConns()
+	conn := &queueAtEnd{Conn: inner, stalled: stalled, oldest: nil}
+	c := newCarried(conn, func() {})
+
+	f.carry(t.Context(), c, stalled)
+
+	if conn.oldest != c {
+		t.Error("the step sees the end before its connection is in the queue")
 	}
 }
 

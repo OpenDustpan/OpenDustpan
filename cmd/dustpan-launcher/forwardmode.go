@@ -403,8 +403,6 @@ func (f *forwarder) carry(ctx context.Context, c *carried, stalled *stalledConns
 		if copyHalf(client, up, bound) && client.arm() != nil {
 			closeBoth()
 		}
-
-		stalled.add(c)
 	})
 	wg.Wait()
 }
