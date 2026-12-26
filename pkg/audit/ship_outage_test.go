@@ -18,6 +18,7 @@ import (
 type outageLeaser struct {
 	audit.SinkLeaser
 
+	now   func() time.Time
 	mu    sync.Mutex
 	calls []time.Time
 }
@@ -26,7 +27,7 @@ func (l *outageLeaser) AcquireSinkLease(context.Context, string, string, time.Du
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.calls = append(l.calls, time.Now())
+	l.calls = append(l.calls, l.now())
 
 	return durable.Claim{}, fmt.Errorf("take the lease: %w", namespace.ErrUnreachable)
 }
@@ -38,7 +39,7 @@ func TestShippingBacksOffDuringOutage(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		leases := &outageLeaser{SinkLeaser: nil, mu: sync.Mutex{}, calls: nil}
+		leases := &outageLeaser{SinkLeaser: nil, now: time.Now, mu: sync.Mutex{}, calls: nil}
 		s := newLeasedShipperFull(t, leasedShipperConfig{
 			feed: newMemFeed(map[namespace.Name]int{"acme": 1}), leases: leases, holder: "ins-a",
 			sink: &timeoutSink{mu: sync.Mutex{}, calls: 0},

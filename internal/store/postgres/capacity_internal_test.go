@@ -137,6 +137,29 @@ func TestWaitForAPoolSlotIsNoGap(t *testing.T) {
 	}
 }
 
+// testPoolIdleFor opens a pool whose connections count as idle for idle at each
+// acquire, so that a test does not wait for the ping of an idle connection.
+func testPoolIdleFor(t *testing.T, dbURL string, idle time.Duration) *pgxpool.Pool {
+	t.Helper()
+
+	cfg := testPool(t, dbURL, nil, withCheck).Config()
+	ping := cfg.ShouldPing
+	cfg.ShouldPing = func(ctx context.Context, params pgxpool.ShouldPingParams) bool {
+		params.IdleDuration = idle
+
+		return ping(ctx, params)
+	}
+
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("open the pool: %v", err)
+	}
+
+	t.Cleanup(pool.Close)
+
+	return pool
+}
+
 // TestSilentConnectionOfAFullPoolIsAGap proves that a call that holds the one
 // connection of its pool reports a gap when that connection goes silent: at
 // the statement, and at the ping that the pool sends on an idle connection.
@@ -151,13 +174,8 @@ func TestSilentConnectionOfAFullPoolIsAGap(t *testing.T) {
 				t.Parallel()
 
 				proxy, proxied := startHoldProxy(t, base)
-				pool := testPool(t, withOneConn(t, proxied), nil, withCheck)
+				pool := testPoolIdleFor(t, withOneConn(t, proxied), idle)
 				warmFirstConn(t, pool)
-
-				select {
-				case <-time.After(idle):
-				case <-t.Context().Done():
-				}
 
 				proxy.hold()
 

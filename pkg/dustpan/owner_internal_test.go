@@ -188,7 +188,11 @@ func runForOwner(t *testing.T, extra ...Option) string {
 
 	go func() { done <- srv.Run(ctx) }()
 
-	deadline := time.Now().Add(30 * time.Second)
+	waitCtx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 
 	for {
 		work := log.work()
@@ -198,16 +202,15 @@ func runForOwner(t *testing.T, extra ...Option) string {
 			break
 		}
 
-		if time.Now().After(deadline) {
+		if waitCtx.Err() != nil {
 			t.Errorf("work that did not run: %v; work that ran: %v", missing, work)
 
 			break
 		}
 
 		select {
-		case <-t.Context().Done():
-			t.Fatal("the test ended early")
-		case <-time.After(10 * time.Millisecond):
+		case <-waitCtx.Done():
+		case <-poll.C:
 		}
 	}
 

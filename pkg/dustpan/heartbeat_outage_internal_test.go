@@ -34,11 +34,15 @@ func (o *outageBeats) Beat(context.Context, string, time.Duration) error {
 func claimFor(t *testing.T, w *workerWatch, d time.Duration) {
 	t.Helper()
 
-	ticker := time.NewTicker(100 * time.Millisecond)
+	const every = 100 * time.Millisecond
+
+	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
-	for end := time.Now().Add(d); time.Now().Before(end); <-ticker.C {
+	for range d / every {
 		w.beatIfDue(t.Context())
+
+		<-ticker.C
 	}
 }
 
