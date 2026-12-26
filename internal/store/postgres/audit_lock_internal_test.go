@@ -435,7 +435,6 @@ func TestAuditLockRefusals(t *testing.T) {
 func TestFenceWithRefusals(t *testing.T) {
 	t.Parallel()
 
-	errRead := errors.New("read failed")
 	stale := int64(8)
 
 	cases := []struct {
@@ -446,7 +445,7 @@ func TestFenceWithRefusals(t *testing.T) {
 	}{
 		{name: "a missing namespace", version: nil, err: nil, want: namespace.ErrNotFound},
 		{name: "a stale fence", version: &stale, err: nil, want: namespace.ErrFenced},
-		{name: "a failed read", version: nil, err: errRead, want: errRead},
+		{name: "a failed read", version: nil, err: namespace.ErrUnavailable, want: namespace.ErrUnavailable},
 	}
 	for _, tc := range cases {
 		locked, err := auditlock.FenceWith(
