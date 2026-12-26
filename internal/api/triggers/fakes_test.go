@@ -533,7 +533,7 @@ func newRigGuarded(
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
 		Pools:   r.pools,
 		Records: nil, Tokens: nil,
-		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
+		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: &r.inv},
 		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID: func() trigger.ID {
 			n++

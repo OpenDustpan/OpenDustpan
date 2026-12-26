@@ -117,6 +117,13 @@ type triggerResponse struct {
 	NeedsNewSave bool `json:"needsNewSave"`
 }
 
+// triggerDetail adds the fields that only a read of one trigger can return.
+type triggerDetail struct {
+	triggerResponse
+
+	DeliveryHidden bool `json:"deliveryHidden,omitempty"`
+}
+
 type listResponse struct {
 	Triggers []triggerResponse `json:"triggers"`
 }
@@ -166,7 +173,7 @@ func (h *Handler) listTriggers(w http.ResponseWriter, r *http.Request, p identit
 			return
 		}
 
-		out.Triggers = append(out.Triggers, one)
+		out.Triggers = append(out.Triggers, one.triggerResponse)
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
@@ -264,7 +271,7 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	w.Header().Set("Location", triggerLocation(t, got.ID))
-	h.writeJSON(ctx, w, http.StatusCreated, out)
+	h.writeJSON(ctx, w, http.StatusCreated, out.triggerResponse)
 }
 
 // replaceTrigger answers PUT .../triggers/{trigger_id} with the trigger that the
@@ -311,7 +318,7 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, out)
+	h.writeJSON(ctx, w, http.StatusOK, out.triggerResponse)
 }
 
 // deleteTrigger answers DELETE .../triggers/{trigger_id} with 204.
@@ -667,7 +674,7 @@ func (h *Handler) saveInput(w http.ResponseWriter, r *http.Request, t *target) (
 // expression. The caller answers it as a failure of the server.
 func (h *Handler) toResponse(
 	r *http.Request, p identity.Principal, got *trigger.Trigger, t *target,
-) (triggerResponse, error) {
+) (triggerDetail, error) {
 	out := triggerResponse{
 		RunAsID:      "",
 		ID:           string(got.ID),
@@ -689,7 +696,7 @@ func (h *Handler) toResponse(
 			faultlog.LogFault(r.Context(), h.logger, "stored frequency has no expression",
 				faultlog.Cause(err), "trigger.frequency")
 
-			return triggerResponse{}, errBrokenFrequency
+			return triggerDetail{}, errBrokenFrequency
 		}
 
 		out.Frequency = &frequencyAnswer{Preset: got.Frequency.Preset, Cron: got.Frequency.Cron, Expression: expr}
@@ -705,7 +712,7 @@ func (h *Handler) toResponse(
 
 			settings, err = h.unitSettings(r.Context(), t)
 			if err != nil {
-				return triggerResponse{}, err
+				return triggerDetail{}, err
 			}
 		}
 
@@ -717,11 +724,12 @@ func (h *Handler) toResponse(
 		out.RunAsID = got.RunAsID
 	}
 
+	detail := triggerDetail{triggerResponse: out, DeliveryHidden: false}
 	if got.Kind == trigger.KindFollows {
-		out.Source = h.sourceResponse(r, p, got.Source)
+		detail.Source, detail.DeliveryHidden = h.sourceResponse(r, p, got.Source)
 	}
 
-	return out, nil
+	return detail, nil
 }
 
 // unitSettings returns the settings record of the unit of t, or nil for a unit
@@ -764,19 +772,20 @@ func (h *Handler) readBeforeSave(ctx context.Context, in *trigger.SaveInput, t *
 
 // sourceResponse describes the source unit of a follows trigger. A source that
 // the inventory no longer knows, and a source that p cannot read, have their ID
-// and tool only.
-func (h *Handler) sourceResponse(r *http.Request, p identity.Principal, source graph.Unit) *unitResponse {
+// and tool only. The boolean tells whether the caller lacks read access.
+func (h *Handler) sourceResponse(r *http.Request, p identity.Principal, source graph.Unit) (*unitResponse, bool) {
 	out := &unitResponse{ID: source.ID, Tool: toolLabel(source.Tool), Name: ""}
 
 	if !h.manager.CanRead(r.Context(), p, source) {
-		return out
+		return out, true
 	}
 
-	if e, err := h.units.GetUnit(r.Context(), source.ID); err == nil && e.Namespace == source.Namespace {
-		out.Tool, out.Name = toolLabel(e.Tool), e.Name
+	e, err := h.units.GetUnit(r.Context(), source.ID)
+	if err == nil && e.Namespace == source.Namespace && e.UnitID == source.ID && e.Tool == source.Tool {
+		out.Name = e.Name
 	}
 
-	return out
+	return out, false
 }
 
 // cycleUnits describes the units of a loop in order, for the answer of a
