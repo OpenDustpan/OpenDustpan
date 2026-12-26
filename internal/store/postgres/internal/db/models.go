@@ -1652,6 +1652,26 @@ type SignInRequest struct {
 	MaxAgeMs    pgtype.Int8
 }
 
+type SourceSnapshot struct {
+	ID          string
+	NamespaceID string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+}
+
+type SourceSnapshotJob struct {
+	SnapshotID string
+	JobID      string
+	LinkedAtMs int64
+}
+
 type Stack struct {
 	Namespace   string
 	Project     string
