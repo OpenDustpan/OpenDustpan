@@ -24,7 +24,7 @@ FROM file_sets AS f LEFT JOIN item_keys AS k ON k.namespace_id = f.namespace_id 
 		err := rows.Scan(&row.NamespaceID, &row.Tool, &row.UnitID, &row.Item, &row.Attempt, &row.StoredSize,
 			&row.StoredMD5, &row.Redacted, &row.Shredded)
 		if err != nil {
-			return fmt.Errorf("read backup file set blob references: %w", err)
+			return fmt.Errorf("read staged file set blob references: %w", backup.ErrExportRead)
 		}
 
 		return c.FileSet(row)

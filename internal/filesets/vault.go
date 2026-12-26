@@ -353,10 +353,11 @@ func (v *Vault) sealTar(
 	}
 
 	hash := sha256.New()
-	// One byte above the size shows a tar file that is too long, and the read
-	// stops there.
+
 	var size counter
 
+	// One byte above the size shows a tar file that is too long, and the read
+	// stops there.
 	plain := io.TeeReader(io.LimitReader(tar, rec.Tar.Size+1), io.MultiWriter(hash, &size))
 
 	sealed, err := v.cfg.Items.SealContent(ctx, item, tarBinding(at.key), plain)
