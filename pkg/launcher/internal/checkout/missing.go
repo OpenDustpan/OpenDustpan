@@ -47,7 +47,8 @@ func (p *plan) missing() []string {
 
 	return append([]string{fmt.Sprintf("the code of this job is not complete: %d submodule(s) and %d Git LFS file(s) "+
 		"have no content. The source filter of the namespace does not allow them, or the server cannot get them. "+
-		"The field failOnDenied of the filter makes such a job fail", count[kindModule], count[kindPointer])}, lines...)
+		"The field failOnDenied of the filter makes such a job fail. In this release it fails each job of the "+
+		"namespace that gets code", count[kindModule], count[kindPointer])}, lines...)
 }
 
 // headWriter writes to w and keeps the start of the text, as long as pointerStart.
