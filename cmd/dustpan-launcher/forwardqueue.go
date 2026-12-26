@@ -72,7 +72,8 @@ type stalledConns struct {
 	stall time.Duration
 
 	mu sync.Mutex
-	// ended holds the connections whose step has the whole answer and the end of it.
+	// ended holds the connections that the job proxy ended and whose whole answer the
+	// step, or the kernel for it, has.
 	ended connList
 	// writing holds the connections with a write to their step that goes on.
 	writing connList
@@ -88,7 +89,7 @@ func newStalledConns(stall time.Duration) *stalledConns {
 	}
 }
 
-// add notes that the job proxy ended c and that the step has the whole answer.
+// add notes that the job proxy ended c and that no write to its step comes any more.
 func (s *stalledConns) add(c *carried) { s.put(s.ended, c) }
 
 // began notes that a write to the step of c began.
