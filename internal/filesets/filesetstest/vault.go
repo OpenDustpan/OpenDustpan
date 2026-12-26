@@ -32,6 +32,7 @@ func RunVault(t *testing.T, newFixture Factory) {
 		"no plain text is stored":         vaultSealed,
 		"second put":                      vaultSecondPut,
 		"put after a crash":               vaultCrash,
+		"put over a changed reserve":      vaultChangedReserve,
 		"TestTarSwap":                     vaultTarSwap,
 		"changed tar file":                vaultChangedTar,
 		"tar file that does not match":    vaultWrongTar,
@@ -594,6 +595,34 @@ func vaultFences(t *testing.T, w *world) {
 
 	if keys := w.tarKeys(t); len(keys) != 0 {
 		t.Errorf("tar files after the refused puts = %q, want none", keys)
+	}
+}
+
+// changedReserve answers a reserved record whose size another writer changed.
+type changedReserve struct{ openStore }
+
+func (s changedReserve) Reserve(
+	ctx context.Context, r filesets.Reserve, f namespace.Fence,
+) (filesets.Record, error) {
+	rec, err := s.openStore.Reserve(ctx, r, f)
+	rec.TarSize++
+
+	return rec, err
+}
+
+func (changedReserve) CheckUnit(context.Context, history.Unit) error { return nil }
+
+// vaultChangedReserve puts a file set over a changed row of an earlier try.
+func vaultChangedReserve(t *testing.T, w *world) {
+	t.Helper()
+
+	v := w.vaultOver(t, w.blobs, changedReserve{Store: nil})
+
+	_, err := v.Put(t.Context(), convert(t, planSecret).put(w.unit(unitOne)), w.acme.Fence())
+	wantErr(t, "put", err, filesets.ErrCorrupt)
+
+	if keys := w.tarKeys(t); len(keys) != 0 {
+		t.Errorf("tar files after the refused put = %q, want none", keys)
 	}
 }
 

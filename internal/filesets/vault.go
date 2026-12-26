@@ -128,6 +128,12 @@ func (v *Vault) Put(ctx context.Context, p Put, fence namespace.Fence) (Record, 
 		return rec, nil
 	}
 
+	// Defense in depth: Open compares the size again. This check stays so that
+	// a changed row of an earlier try gets no tar file.
+	if rec.TarSize != p.Set.TarSize() {
+		return Record{}, fmt.Errorf("%w: the record names another tar file than the manifest", ErrCorrupt)
+	}
+
 	return v.writeTar(ctx, ns, &rec, &p, fence)
 }
 
