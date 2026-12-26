@@ -731,6 +731,7 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 		t.Fatalf("job with no rule: status %d, want 403: %v", refusal.Status, err)
 	}
 	denied := refusal.Body
+	checkNoSecretName(t, "refusal", denied, refusal.Header)
 
 	var problem struct {
 		Code    string `json:"errorCode"`
@@ -806,27 +807,67 @@ func checkJobReadHidesSecret(t *testing.T, env *e2e.Env, token, path string) {
 		t.Fatalf("read the outputs as the job: status %d, %v", answer.Status, err)
 	}
 
-	if headers := fmt.Sprint(answer.Header); strings.Contains(headers, "secret") {
-		t.Errorf("the headers name the secret output: %s", headers)
-	}
+	checkNoSecretName(t, "answer", "", answer.Header)
 
+	checkJobReadEntry(t, env, answer.Header.Get("X-Request-ID"))
+
+	audit, err := env.ServerAPIHeadersAs(ctx, token, "/api/audit/entries?organization="+e2e.Namespace)
+	if err != nil || audit.Status != http.StatusForbidden {
+		t.Errorf("audit log as the job: status %d, %v, want 403", audit.Status, err)
+	}
+}
+
+// checkJobReadEntry proves that the audit entry of the read with this request ID
+// names the plain output and its rule, and has no trace of the secret output.
+func checkJobReadEntry(t *testing.T, env *e2e.Env, requestID string) {
+	t.Helper()
+
+	ctx := t.Context()
 	entries := readAuditEntries(ctx, t, env, e2e.Namespace)
 
 	i := slices.IndexFunc(entries, func(e auditListItem) bool {
-		return e.RequestID != "" && e.RequestID == answer.Header.Get("X-Request-ID")
+		return e.RequestID != "" && e.RequestID == requestID
 	})
 	if i < 0 {
 		t.Fatal("the read of the job has no audit entry")
 	}
 
-	entry := fmt.Sprintf("%+v", entries[i])
-	if entries[i].Outcome != "success" || !strings.Contains(entry, "greeting") || strings.Contains(entry, "secret") {
-		t.Errorf("audit entry = %s, want a success that names the plain output only", entry)
+	// The raw entry also has the fields that auditListItem leaves out.
+	status, entry, err := env.APIStatus(ctx, http.MethodGet, "/api/audit/entries/"+
+		strconv.FormatInt(entries[i].Sequence, 10)+"?organization="+e2e.Namespace, "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("read the audit entry: status %d, %v", status, err)
 	}
 
-	audit, err := env.ServerAPIHeadersAs(ctx, token, "/api/audit/entries?organization="+e2e.Namespace)
-	if err != nil || audit.Status != http.StatusForbidden {
-		t.Errorf("audit log as the job: status %d, %v, want 403", audit.Status, err)
+	checkNoSecretName(t, "audit entry", entry, nil)
+
+	keys := make([]string, 0, len(entries[i].Changes))
+	for _, c := range entries[i].Changes {
+		keys = append(keys, c.Key)
+	}
+
+	if entries[i].Outcome != "success" || !strings.Contains(entry, "greeting") || entries[i].ValueCount != nil ||
+		!slices.Equal(keys, []string{"outputs", "rules"}) {
+		t.Errorf("audit entry = %s, want a success with the plain output and its rule only", entry)
+	}
+}
+
+// checkNoSecretName proves that body and headers have no trace of the output
+// with the name "secret", in any case, and that no header is there that could
+// hold a count of the outputs.
+func checkNoSecretName(t *testing.T, what, body string, headers http.Header) {
+	t.Helper()
+
+	if text := strings.ToLower(body + fmt.Sprint(headers)); strings.Contains(text, "secret") {
+		t.Errorf("the %s names the secret output: %s", what, text)
+	}
+
+	known := []string{"Cache-Control", "Content-Length", "Content-Type", "Date", "Vary", "X-Request-Id"}
+
+	for name := range headers {
+		if !slices.Contains(known, name) {
+			t.Errorf("the %s has the header %s, which this test does not know", what, name)
+		}
 	}
 }
 
@@ -2034,6 +2075,8 @@ type neutralOutputs struct {
 	UnitID  string          `json:"unitId"`  //nolint:tagliatelle // The tool-neutral API names this field in lower camel case.
 	StateID string          `json:"stateId"` //nolint:tagliatelle // The tool-neutral API names this field in lower camel case.
 	Outputs []neutralOutput `json:"outputs"`
+	// UpdateRunning is not checked here.
+	UpdateRunning bool `json:"updateRunning"`
 }
 
 // neutralOutput is one output of neutralOutputs.
@@ -2059,8 +2102,12 @@ type neutralWant struct {
 func checkNeutralOutputs(t *testing.T, body string, want neutralWant) {
 	t.Helper()
 
+	// An unknown field can hold a count of the outputs that the reader does not get.
+	strict := json.NewDecoder(strings.NewReader(body))
+	strict.DisallowUnknownFields()
+
 	var doc neutralOutputs
-	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+	if err := strict.Decode(&doc); err != nil {
 		t.Fatalf("decode the outputs answer: %v: %s", err, body)
 	}
 
