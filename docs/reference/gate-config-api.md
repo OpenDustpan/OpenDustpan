@@ -472,6 +472,12 @@ An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
 an action that the server does not know also fails with 422.
 
+A policy can name one stack or workspace as the resource, for example
+`OpenDustpan::Object::"pulumi:acme/web/prod"`. The server compares the current
+name, also for a job that started before a rename. After a rename, the policy does
+not follow the stack to its new name. To keep a limit on a stack after a rename,
+save it at the scope of the stack.
+
 ## The path set document
 
 A path set gives an ID to a group of file paths, for example `network` for the
