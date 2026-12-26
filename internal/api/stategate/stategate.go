@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/schema"
@@ -257,9 +258,12 @@ const causeStore = "store-unavailable"
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
-//   - Unavailable is the error of a store that cannot take the decision
-//     record. It is not a decision of a gate: the adapter answers the 503 of
-//     every other write path for it, and the client may retry.
+//   - Unavailable is the error of a store that is lost or that cannot take the
+//     decision record. It is not a decision of a gate: the adapter answers the
+//     503 of every other write path for it, and the client may retry. The
+//     audit entry of a lost store has the reason StoreLostReason. When a gate
+//     refused the write and only its decision record is lost, the entry names
+//     the refusal and ends with UnrecordedText.
 //   - Refusal is the refusal that the client must keep. Code is its code of
 //     the catalog, and Detail is its text on one line.
 //
@@ -287,6 +291,12 @@ const (
 	UnknownResultText = "The gates gave a result that this server does not know, so the write is refused."
 	// NoGuardText is the message when the adapter has no guard.
 	NoGuardText = "The server has no state.write guard, so the write is refused."
+	// StoreLostReason is the reason in the audit entry of a write that the
+	// server could not decide, because the store was lost.
+	StoreLostReason = refusal.ReasonStoreLost
+	// UnrecordedText ends the reason in the audit entry of a write that the
+	// gates refused, when the store did not take the decision record.
+	UnrecordedText = "; the decision record was not stored"
 	// NoRecorderText is the message when the adapter cannot write the audit
 	// entry of a refusal.
 	NoRecorderText = "The server cannot record a refusal of this write, so the write is refused."
@@ -435,6 +445,12 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	// write is refused and no gate sees an empty fact. The refusal and the
 	// audit entry name the cause.
 	if w.StateErr != nil {
+		// A lost store is an outage and not a refusal: the client sends the
+		// write again. The write still does not go on.
+		if errors.Is(w.StateErr, namespace.ErrUnavailable) {
+			return storeLost(ctx, log, w, record, w.StateErr), true
+		}
+
 		faultlog.LogFault(
 			ctx,
 			log,
@@ -447,6 +463,18 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	}
 
 	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
+}
+
+// storeLost returns the Outcome of a write while the store is lost. The write
+// does not go on, so it writes an audit entry when the audit log can still take
+// one. The reason names the outage, because the server knows of no gate and no
+// rule that refused the write. See unrecordedRefusal for the other case.
+func storeLost(ctx context.Context, log *slog.Logger, w Write, record Recorder, err error) Outcome {
+	log.WarnContext(ctx, "state write not decided: the store is not available",
+		slog.String("object", w.Unit.String()), slog.Any("error", err))
+	recordLostStore(ctx, record, err, StoreLostReason)
+
+	return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could
@@ -491,10 +519,33 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// another instance or run later. The check reads the chain of the error,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
-	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
-		log.WarnContext(ctx, "state write not decided: the store is lost",
+	lost, belowMinimum := errors.Is(err, namespace.ErrUnavailable), errors.Is(err, schema.ErrBinaryBelowMinimum)
+
+	// The gates did refuse this write, and only the record of it is lost. The
+	// client may still send the write again, so the answer is the same. The
+	// audit entry names the refusal.
+	if entry, ok := unrecordedRefusal(err); ok {
+		log.WarnContext(ctx, "state write refused, but the store did not take the decision record",
+			slog.String("object", w.Unit.String()), slog.String("code", entry.code), slog.Any("error", err))
+		record(ctx, entry.reason+UnrecordedText, entry.cause)
+
+		if lost || belowMinimum {
+			return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
+		}
+
+		// Any other error of the store is no reason to send the write again.
+		// The entry is written, so refuse gets no recorder.
+		return refuse(ctx, log, w, nil, notDecided(ctx, log, err))
+	}
+
+	if lost {
+		return storeLost(ctx, log, w, record, err)
+	}
+
+	if belowMinimum {
+		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
-		recordLostStore(ctx, record, err)
+		recordLostStore(ctx, record, err, "the store cannot take the decision record")
 
 		return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 	}
@@ -519,7 +570,7 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 // not say whether the store committed. So the entry names the pass and does not
 // say whether it is used. Its cause is its own, so that the limiter never hides
 // it behind another failure of the store.
-func recordLostStore(ctx context.Context, record Recorder, err error) {
+func recordLostStore(ctx context.Context, record Recorder, err error, reason string) {
 	if errors.Is(err, gate.ErrPassRefused) {
 		record(
 			ctx,
@@ -530,7 +581,44 @@ func recordLostStore(ctx context.Context, record Recorder, err error) {
 		return
 	}
 
-	record(ctx, "the store cannot take the decision record", causeStore)
+	record(ctx, reason, causeStore)
+}
+
+// refusalEntry is what the audit entry of a refused write says: the code of the
+// refusal, the reason and the cause for the limiter.
+type refusalEntry struct{ code, reason, cause string }
+
+// newRefusalEntry returns the entry of the refusal refused with code.
+func newRefusalEntry(refused error, code string) refusalEntry {
+	e := refusalEntry{code: code, reason: "state.write refused with " + code, cause: code}
+	if errors.Is(refused, gate.ErrPassRefused) {
+		// A pass that someone else sends, or sends again, must differ from
+		// a plain refusal in the audit log.
+		e.reason += ", and the break-glass pass of the request was refused"
+		e.cause += CausePassRefused
+	}
+
+	return e
+}
+
+// unrecordedRefusal returns the entry of the refusal of the gates whose decision
+// record is lost, and true. It returns false when the gates did not refuse the
+// write, and when they could not decide because the store was lost.
+func unrecordedRefusal(err error) (refusalEntry, bool) {
+	var none refusalEntry
+
+	unrecorded, ok := errors.AsType[*gate.UnrecordedRefusalError](err)
+	if !ok || unrecorded == nil || unrecorded.Refusal == nil ||
+		errors.Is(unrecorded.Refusal, namespace.ErrUnavailable) {
+		return none, false
+	}
+
+	code, known := gate.Code(unrecorded.Refusal)
+	if !known {
+		return none, false
+	}
+
+	return newRefusalEntry(unrecorded.Refusal, code), true
 }
 
 // jobModelDenial reports whether refused is a refusal of the job model: it
@@ -616,15 +704,8 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		reason, cause := "state.write refused with "+code, code
-		if errors.Is(refused, gate.ErrPassRefused) {
-			// A pass that someone else sends, or sends again, must differ from
-			// a plain refusal in the audit log.
-			reason += ", and the break-glass pass of the request was refused"
-			cause += CausePassRefused
-		}
-
-		record(ctx, reason, cause)
+		entry := newRefusalEntry(refused, code)
+		record(ctx, entry.reason, entry.cause)
 	}
 
 	return Outcome{

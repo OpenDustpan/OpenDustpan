@@ -226,8 +226,11 @@ type Runner interface {
 	// after fn. For the installation, fence is the zero fence and e is in
 	// audit.ServerScope. An error of fn rolls the transaction back. The
 	// transaction orders itself against every other write of the
-	// configuration, so a check across scopes cannot race a write.
-	Write(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) error) error
+	// configuration, so a check across scopes cannot race a write. When ctx
+	// carries an idempotency.Completion and the result of fn is not nil, the
+	// last step of the transaction stores the answer for that result. A nil
+	// result stores no answer.
+	Write(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error)) error
 	// WriteRecord runs fn in one transaction that checks fence first, with no
 	// audit entry. ns is audit.ServerScope for a record of the installation,
 	// with the zero fence.
@@ -284,7 +287,7 @@ type Store struct {
 	gates          *Objects[gate.Gate]
 	accessLimits   *accessLimits
 	approvalRules  *Objects[gate.ApprovalRule]
-	ownershipRules *Objects[gate.OwnershipRule]
+	ownershipRules replaceObjects[gate.OwnershipRule]
 	pathSets       *Objects[gate.PathSet]
 	settings       *Settings
 	records        *Records
@@ -323,7 +326,7 @@ func New(run Runner, opts ...Option) *Store {
 		gates:          newObjects[gate.Gate](run, checker),
 		accessLimits:   &accessLimits{Objects: newObjects[gate.AccessLimit](run, checker)},
 		approvalRules:  newObjects[gate.ApprovalRule](run, checker),
-		ownershipRules: newObjects[gate.OwnershipRule](run, checker),
+		ownershipRules: replaceObjects[gate.OwnershipRule]{Objects: newObjects[gate.OwnershipRule](run, checker)},
 		pathSets:       newObjects[gate.PathSet](run, checker),
 		settings:       &Settings{run: run, approvers: checker},
 		records:        &Records{run: run},
@@ -353,11 +356,11 @@ type unitRunner struct {
 
 // Write implements Runner.
 func (r unitRunner) Write(
-	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) error,
+	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error),
 ) error {
-	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) error {
+	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
 		if err := requireUnit(ctx, tx, scope); err != nil {
-			return err
+			return nil, err
 		}
 
 		return fn(tx)
@@ -390,7 +393,7 @@ func (r unitRunner) WriteCounted(
 		return err
 	}
 
-	return r.inner.Write(ctx, scope, fence, e, run)
+	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) { return nil, run(tx) })
 }
 
 // HasKind implements Runner.
@@ -439,7 +442,7 @@ func (s *Store) AccessLimits() gate.CheckedObjects[gate.AccessLimit] { return s.
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.approvalRules }
 
 // OwnershipRules implements gate.Store.
-func (s *Store) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.ownershipRules }
+func (s *Store) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] { return s.ownershipRules }
 
 // PathSets implements gate.Store.
 func (s *Store) PathSets() gate.Objects[gate.PathSet] { return s.pathSets }

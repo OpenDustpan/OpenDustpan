@@ -19,7 +19,7 @@ func TestDigestTellsNodesApart(t *testing.T) {
 			t.Fatalf("decodeHead(%q): %v", source, err)
 		}
 
-		return nodeDigests{}.of(head.Content[0])
+		return newDigests(false).of(head.Content[0])
 	}
 
 	for _, pair := range [][2]string{
@@ -49,7 +49,7 @@ func TestDigestTellsNodesApart(t *testing.T) {
 		}
 	}
 
-	if sum("a: 1\n") == (nodeDigests{}).of(nil) {
+	if sum("a: 1\n") == newDigests(false).of(nil) {
 		t.Error("a node has the digest of no node")
 	}
 }
@@ -165,7 +165,7 @@ func TestDigestTellsKeysApartAsTheReaderDoes(t *testing.T) {
 		for _, b := range keys {
 			one, two := parsed(t, "values:\n  "+a+": x\n"), parsed(t, "values:\n  "+b+": x\n")
 
-			same := nodeDigests{}.of(one.root) == nodeDigests{}.of(two.root)
+			same := newDigests(false).of(one.root) == newDigests(false).of(two.root)
 			if same && path(a) != path(b) {
 				t.Errorf("the keys %s and %s have one digest and the paths %q and %q", a, b, path(a), path(b))
 			}
@@ -179,7 +179,7 @@ func TestDigestIsComputedOnce(t *testing.T) {
 	t.Parallel()
 
 	doc := parsed(t, "values:\n  a: x\n")
-	sums, child := nodeDigests{}, doc.nodeAt([]string{"a"})
+	sums, child := newDigests(false), doc.nodeAt([]string{"a"})
 
 	if child == nil {
 		t.Fatal("the document has no node at a")
@@ -187,11 +187,34 @@ func TestDigestIsComputedOnce(t *testing.T) {
 
 	sums.of(doc.root)
 
-	want := nodeDigests{}.of(child)
+	want := newDigests(false).of(child)
 	child.Value = "y"
 
 	if sums.of(child) != want {
 		t.Error("the digest of a child is computed again")
+	}
+}
+
+// TestPathHasALimit writes paths of the longest length and of one byte more, with one key
+// and with keys in each other.
+func TestPathHasALimit(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("k", MaxPathBytes)
+	half := long[:MaxPathBytes/2]
+
+	for text, want := range map[string]error{
+		long + ": 1": nil, long + "k: 1": ErrLimit,
+		half + ": { " + half[1:] + ": 1 }": nil, half + ": { " + half + ": 1 }": ErrLimit,
+	} {
+		_, err := ParseDocument([]byte("schemaVersion: 1\nvalues:\n  " + text + "\n"))
+		if !errors.Is(err, want) {
+			t.Errorf("a line of %d bytes: %v, want %v", len(text), err, want)
+		}
+
+		if err != nil && (!strings.Contains(err.Error(), `"`+long[:40]+`"`) || strings.Contains(err.Error(), half)) {
+			t.Errorf("error %v, want the first 40 characters of the path", err)
+		}
 	}
 }
 

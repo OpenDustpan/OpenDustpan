@@ -76,7 +76,8 @@ type UserResolver interface {
 }
 
 // ConfigService reads and writes the gates, the access limits, the approval
-// defaults and the approval rules of the scopes that hold a namespace. It reads the fence of the
+// defaults, the approval rules, the path sets and the ownership rules of the scopes that hold a namespace. It reads the
+// fence of the
 // namespace, completes the audit entry of the caller, and calls the Store,
 // which checks the fence and appends the entry in the transaction of the
 // write.
@@ -92,6 +93,7 @@ type ConfigService struct {
 	reach  func(ctx context.Context, caller identity.Principal, text string) error
 	// managers gives the persons who can remove an access limit.
 	managers managerSource
+	fresh    func(ctx context.Context) error
 	now      func() time.Time
 }
 
@@ -123,6 +125,11 @@ type ConfigServiceConfig struct {
 	// access limit of the installation or of a namespace fails with
 	// ErrUnavailable.
 	Managers managerSource
+	// Fresh returns nil when the installation asks for no fresh authentication,
+	// and when the session in ctx has one. The service asks it for each write of
+	// an ownership rule that needs the step. With a nil Fresh, such a write fails
+	// with ErrFreshRequired.
+	Fresh func(ctx context.Context) error
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 }
@@ -143,7 +150,7 @@ func NewConfigService(cfg ConfigServiceConfig) (*ConfigService, error) {
 
 	return &ConfigService{
 		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, users: cfg.Users, engine: cfg.Engine,
-		reach: cfg.LimitGroups, managers: cfg.Managers, now: now,
+		reach: cfg.LimitGroups, managers: cfg.Managers, fresh: cfg.Fresh, now: now,
 	}, nil
 }
 
@@ -177,6 +184,10 @@ const (
 	writeDeleteGate
 	writeSetAccessLimit
 	writeDeleteAccessLimit
+	writeSetPathSet
+	writeDeletePathSet
+	writeSetOwnershipRule
+	writeDeleteOwnershipRule
 )
 
 // auditNames holds the audit action of one write for each level of scope. An
@@ -189,35 +200,29 @@ type auditNames struct {
 // names returns the audit actions of the write w. An unknown write has no
 // action at any level, so prepare refuses it.
 func (w auditWrite) names() auditNames {
-	switch w {
-	case writeSetApprovalDefault:
-		return auditNames{namespace: AuditSetApprovalDefault, installation: ""}
-	case writeDeleteApprovalDefault:
-		return auditNames{namespace: AuditDeleteApprovalDefault, installation: ""}
-	case writeSetApprovalRule:
-		return auditNames{namespace: AuditSetApprovalRule, installation: AuditInstallationSetApprovalRule}
-	case writeDeleteApprovalRule:
-		return auditNames{namespace: AuditDeleteApprovalRule, installation: AuditInstallationDeleteApprovalRule}
-	case writeSetGate:
-		return auditNames{namespace: AuditSetGate, installation: AuditInstallationSetGate}
-	case writeDeleteGate:
-		return auditNames{namespace: AuditDeleteGate, installation: AuditInstallationDeleteGate}
-	case writeSetAccessLimit:
-		return auditNames{namespace: AuditSetAccessLimit, installation: AuditInstallationSetAccessLimit}
-	case writeDeleteAccessLimit:
-		return auditNames{namespace: AuditDeleteAccessLimit, installation: AuditInstallationDeleteAccessLimit}
-	default:
-		return auditNames{namespace: "", installation: ""}
-	}
+	return map[auditWrite]auditNames{
+		writeSetApprovalDefault:    {namespace: AuditSetApprovalDefault, installation: ""},
+		writeDeleteApprovalDefault: {namespace: AuditDeleteApprovalDefault, installation: ""},
+		writeSetApprovalRule:       {namespace: AuditSetApprovalRule, installation: AuditInstallationSetApprovalRule},
+		writeDeleteApprovalRule:    {namespace: AuditDeleteApprovalRule, installation: AuditInstallationDeleteApprovalRule},
+		writeSetGate:               {namespace: AuditSetGate, installation: AuditInstallationSetGate},
+		writeDeleteGate:            {namespace: AuditDeleteGate, installation: AuditInstallationDeleteGate},
+		writeSetAccessLimit:        {namespace: AuditSetAccessLimit, installation: AuditInstallationSetAccessLimit},
+		writeDeleteAccessLimit:     {namespace: AuditDeleteAccessLimit, installation: AuditInstallationDeleteAccessLimit},
+		writeSetPathSet:            {namespace: AuditSetPathSet, installation: AuditInstallationSetPathSet},
+		writeDeletePathSet:         {namespace: AuditDeletePathSet, installation: AuditInstallationDeletePathSet},
+		writeSetOwnershipRule:      {namespace: AuditSetOwnershipRule, installation: AuditInstallationSetOwnershipRule},
+		writeDeleteOwnershipRule:   {namespace: AuditDeleteOwnershipRule, installation: AuditInstallationDeleteOwnershipRule},
+	}[w]
 }
 
 // scopeUse says what a method does with a scope.
 type scopeUse int
 
 const (
-	// useRead reads a gate, an access limit or an approval rule.
+	// useRead reads a gate, an access limit, an approval rule or a path set.
 	useRead scopeUse = iota + 1
-	// useWrite saves or deletes a gate, an access limit or an approval rule.
+	// useWrite saves or deletes a gate, an access limit, an approval rule or a path set.
 	useWrite
 	// useApprovalDefault reads, saves or deletes an approval default.
 	useApprovalDefault
@@ -428,8 +433,8 @@ func (s *ConfigService) DeleteApprovalRule(ctx context.Context, ref ObjectRef, e
 
 // requireScope refuses a scope that the use does not allow. A namespace, a
 // collection and a unit pass for each use. The installation passes for the
-// read and the write of a gate, an access limit and an approval rule, and
-// fails for an approval default, which the installation holds none of. A
+// read and the write of a gate, an access limit, an approval rule and a path
+// set, and fails for an approval default, which the installation holds none of. A
 // blueprint, a profile, the empty scope and an unknown use fail. Defense in
 // depth: the store refuses a scope that holds no configuration too, and the
 // route builds the scope from its path only.
