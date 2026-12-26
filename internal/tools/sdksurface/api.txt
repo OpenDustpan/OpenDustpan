@@ -1172,6 +1172,8 @@ const pkg/job.MaxSubstitutions untyped int = 100
 const pkg/job.MaxSweptKeys untyped int = 1000
 const pkg/job.MaxTriggerIDBytes untyped int = 64
 const pkg/job.MaxTriggerSaverBytes untyped int = 255
+const pkg/job.OpenLimitNamespace untyped string = "namespace"
+const pkg/job.OpenLimitUnit untyped string = "unit"
 const pkg/job.OperationApply pkg/job.Operation = "apply"
 const pkg/job.OperationDestroy pkg/job.Operation = "destroy"
 const pkg/job.OperationPlan pkg/job.Operation = "plan"
@@ -3001,6 +3003,10 @@ func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).Hold() pkg/job.WaitHold
 func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
+func (*pkg/job.LimitError).Error() string
+func (*pkg/job.LimitError).Limit() string
+func (*pkg/job.LimitError).Max() int
+func (*pkg/job.LimitError).Unwrap() error
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
@@ -4920,6 +4926,7 @@ func pkg/job.CheckCancel(j *pkg/job.Job) error
 func pkg/job.CheckChunkKey(step string, seq int) error
 func pkg/job.CheckDelivered(j *pkg/job.Job, phase int, d *pkg/job.DeliveryResult) (bool, error)
 func pkg/job.CheckLogRedaction(v *pkg/job.LogRef, current bool, c pkg/history.Cause) error
+func pkg/job.CheckNamespaceOpen(ns pkg/namespace.Name, count int) error
 func pkg/job.CheckPlan(p *pkg/job.PlanRef, bound *pkg/job.PlanBinding, current string, notBefore time.Time) error
 func pkg/job.CheckPlanParts(parts []pkg/job.PlanPart) error
 func pkg/job.CheckPlanRedaction(s pkg/job.State) error
@@ -4927,6 +4934,7 @@ func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
 func pkg/job.CheckSuccess(j *pkg/job.Job, phase int, token int64) error
+func pkg/job.CheckUnitOpen(unitID string, count int) error
 func pkg/job.ChunkBlobKey(id pkg/job.ID, version string, seq int, stored string) (pkg/blob.Key, error)
 func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
@@ -6819,6 +6827,7 @@ type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (s
 type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)}
 type pkg/job.ID string
 type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
+type pkg/job.LimitError struct{}
 type pkg/job.Location struct{Connection string; Repository string; Ref string; Directory string; Revision string}
 type pkg/job.LocationSource string
 type pkg/job.LogCap string

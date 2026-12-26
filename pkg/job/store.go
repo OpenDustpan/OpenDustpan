@@ -266,8 +266,9 @@ type Store interface {
 	// that job:
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
-	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
+	// a *LimitError, which wraps ErrLimit, when the unit has MaxOpenPerUnit
+	// jobs that are not terminal, or the namespace MaxOpenPerNamespace. When
+	// both are full, it names the unit.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
