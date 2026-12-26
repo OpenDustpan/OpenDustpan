@@ -12,7 +12,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
-	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -110,13 +109,9 @@ func AuditRaceWritesForTest(t *testing.T, s *Store, f namespace.Fence, n int) []
 	return writes
 }
 
-// SharedNamespaceForTest is a transaction that holds the shared lock of a
-// namespace, as a write that appends no audit entry does.
-type SharedNamespaceForTest struct{ tx pgx.Tx }
-
-// ShareNamespaceForTest takes the shared lock of the namespace ns. The lock ends
-// with Release or with the test.
-func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) SharedNamespaceForTest {
+// ShareNamespaceForTest holds the shared lock of the namespace ns until the test
+// ends, as a write that appends no audit entry does.
+func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) {
 	t.Helper()
 
 	tx, err := s.pool.Begin(t.Context())
@@ -129,41 +124,20 @@ func ShareNamespaceForTest(t *testing.T, s *Store, ns namespace.Name) SharedName
 	if _, err = tx.Exec(t.Context(), "SELECT 1 FROM namespaces WHERE name = $1 FOR SHARE", ns.String()); err != nil {
 		t.Fatalf("share the namespace: %v", err)
 	}
-
-	return SharedNamespaceForTest{tx: tx}
 }
 
-// WaitForWaiter waits until another session waits for the lock. It fails the test
-// when the write of done answers first.
-func (n SharedNamespaceForTest) WaitForWaiter(t *testing.T, done <-chan error) {
+// waitForBlockedWrite waits until a session of the database of s waits for a lock.
+// Each test has its own database. It fails the test when done has an answer first.
+// Each round trip is the pause between two asks.
+func waitForBlockedWrite(t *testing.T, s *Store, done <-chan error) {
 	t.Helper()
 
-	waitForWaiter(t, n.tx, done)
-}
-
-// Release ends the shared lock.
-func (n SharedNamespaceForTest) Release(t *testing.T) {
-	t.Helper()
-
-	if err := n.tx.Commit(t.Context()); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-}
-
-// waitForWaiter waits until another session waits for a lock of tx. It fails the
-// test when done has an answer first. Each round trip is the pause between two asks.
-func waitForWaiter(t *testing.T, tx pgx.Tx, done <-chan error) {
-	t.Helper()
-
-	const ask = `SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`
+	const ask = `SELECT count(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`
 
 	for {
-		if _, err := tx.Exec(t.Context(), `SELECT pg_stat_clear_snapshot()`); err != nil {
-			t.Fatalf("clear the activity snapshot: %v", err)
-		}
-
 		var waiting int
-		if err := tx.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
+		if err := s.pool.QueryRow(t.Context(), ask).Scan(&waiting); err != nil {
 			t.Fatalf("ask for the lock waiters: %v", err)
 		}
 
@@ -430,9 +404,9 @@ func TestAuditLockRefusals(t *testing.T) {
 	}
 }
 
-// TestFenceWithRefusals gives FenceWith each answer of its read that is not the
+// TestSharedRefusals gives Shared each answer of its lock function that is not the
 // version of the fence. Each one is refused and gives no lock.
-func TestFenceWithRefusals(t *testing.T) {
+func TestSharedRefusals(t *testing.T) {
 	t.Parallel()
 
 	stale := int64(8)
@@ -448,12 +422,12 @@ func TestFenceWithRefusals(t *testing.T) {
 		{name: "a failed read", version: nil, err: namespace.ErrUnavailable, want: namespace.ErrUnavailable},
 	}
 	for _, tc := range cases {
-		locked, err := auditlock.FenceWith(
-			t.Context(), db.New(nil), namespace.Fence{Namespace: "acme", FailoverVersion: 7},
-			func(context.Context, string, namespace.Name) (*int64, error) { return tc.version, tc.err },
+		locked, err := auditlock.Shared(
+			t.Context(), nil, namespace.Fence{Namespace: "acme", FailoverVersion: 7},
+			func(context.Context, pgx.Tx, namespace.Name, string) (*int64, error) { return tc.version, tc.err },
 		)
 		if !errors.Is(err, tc.want) {
-			t.Errorf("FenceWith of %s = %v, want %v", tc.name, err, tc.want)
+			t.Errorf("Shared of %s = %v, want %v", tc.name, err, tc.want)
 		}
 
 		if err = locked.Check("acme"); !errors.Is(err, auditlock.ErrNotLocked) {
@@ -484,37 +458,126 @@ func TestFinalStateNeedsTheAuditLock(t *testing.T) {
 	}
 }
 
-// TestAuditLockWaitsForTheHolder checks that two transactions cannot hold the
-// lock of one namespace: the second one waits, and its statement timeout ends it.
+// TestAuditLockWaitsForTheHolder checks that two transactions cannot hold the lock
+// of one namespace, for each pair of the exclusive form and the shared form: the
+// second one waits until the first one ends.
 func TestAuditLockWaitsForTheHolder(t *testing.T) {
+	t.Parallel()
+
+	exclusive := func(ctx context.Context, s *Store, f namespace.Fence, fn func(auditlock.Tx) error) error {
+		return s.inFencedUpdateTx(ctx, f, fn)
+	}
+	shared := func(ctx context.Context, s *Store, f namespace.Fence, fn func(auditlock.Tx) error) error {
+		return s.inSharedAppendTx(ctx, f, fn)
+	}
+
+	type form func(ctx context.Context, s *Store, f namespace.Fence, fn func(auditlock.Tx) error) error
+
+	cases := []struct {
+		first, second form
+		name          string
+	}{
+		{name: "shared and shared", first: shared, second: shared},
+		{name: "shared and exclusive", first: shared, second: exclusive},
+		{name: "exclusive and shared", first: exclusive, second: shared},
+		{name: "exclusive and exclusive", first: exclusive, second: exclusive},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newChangeOrderFixture(openChangeOrderStore(t))
+			f := fx.MakeNamespace(t, "acme")
+			second := make(chan error, 1)
+
+			err := tc.first(t.Context(), fx.Store, f, func(locked auditlock.Tx) error {
+				go func() {
+					second <- tc.second(t.Context(), fx.Store, f, func(next auditlock.Tx) error { return next.Check("acme") })
+				}()
+
+				waitForBlockedWrite(t, fx.Store, second)
+
+				return locked.Check("acme")
+			})
+			if err != nil {
+				t.Fatalf("the first write = %v", err)
+			}
+
+			if err = <-second; err != nil {
+				t.Fatalf("the second write = %v", err)
+			}
+		})
+	}
+}
+
+// TestSharedAppendOfAnotherNamespace checks that the lock is one for each namespace.
+func TestSharedAppendOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	fx := newChangeOrderFixture(openChangeOrderStore(t))
+	acme, beta := fx.MakeNamespace(t, "acme"), fx.MakeNamespace(t, "beta")
+
+	err := fx.inSharedAppendTx(t.Context(), acme, func(auditlock.Tx) error {
+		return fx.inSharedAppendTx(t.Context(), beta, func(locked auditlock.Tx) error { return locked.Check("beta") })
+	})
+	if err != nil {
+		t.Fatalf("append in beta next to acme = %v", err)
+	}
+}
+
+// TestFailedOrderStatementFailsTheWrite runs a statement that fails in the place of
+// the one that orders the appends. The write does not go on without its lock.
+func TestFailedOrderStatementFailsTheWrite(t *testing.T) {
+	t.Parallel()
+
+	fx := newChangeOrderFixture(openChangeOrderStore(t))
+	fx.MakeNamespace(t, "acme")
+
+	name := "acme"
+
+	tx, err := fx.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	t.Cleanup(func() { rollbackTestTx(t, tx) })
+
+	const failed = "SELECT 1 / (length($1::text) - 4)"
+
+	// The error comes from the read. The commit of a failed transaction fails too,
+	// and it must not be the only stop.
+	read := writableRead{sql: readStateAndFenceSQL, then: failed, fenceName: &name}
+	if _, err = readWritableThen(t.Context(), tx, read, fx.binaryVersion); err == nil {
+		t.Fatal("a write with a failed order statement = nil, want an error")
+	}
+}
+
+// TestCanceledWaitKeepsItsCause cancels a write while it waits for the lock of
+// another append. The error names the cancel and not the installation state.
+func TestCanceledWaitKeepsItsCause(t *testing.T) {
 	t.Parallel()
 
 	fx := newChangeOrderFixture(openChangeOrderStore(t))
 	f := fx.MakeNamespace(t, "acme")
 
-	first, err := fx.pool.Begin(t.Context())
+	err := fx.inSharedAppendTx(t.Context(), f, func(auditlock.Tx) error {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		second := make(chan error, 1)
+
+		go func() { second <- fx.inSharedAppendTx(ctx, f, func(auditlock.Tx) error { return nil }) }()
+
+		waitForBlockedWrite(t, fx.Store, second)
+		cancel()
+
+		if err := <-second; !errors.Is(err, context.Canceled) {
+			t.Errorf("a canceled wait = %v, want context.Canceled", err)
+		}
+
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-
-	t.Cleanup(func() { rollbackTestTx(t, first) })
-
-	if _, err = auditlock.Fence(t.Context(), db.New(first), f); err != nil {
-		t.Fatalf("first lock: %v", err)
-	}
-
-	second, err := fx.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-
-	t.Cleanup(func() { rollbackTestTx(t, second) })
-
-	if _, err = second.Exec(t.Context(), `SET LOCAL lock_timeout = '200ms'`); err != nil {
-		t.Fatalf("set the lock timeout: %v", err)
-	}
-
-	if _, err = auditlock.Fence(t.Context(), db.New(second), f); err == nil {
-		t.Fatal("the second transaction got the lock, want a wait")
+		t.Fatalf("the first write = %v", err)
 	}
 }

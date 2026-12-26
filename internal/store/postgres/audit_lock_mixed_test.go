@@ -106,10 +106,10 @@ func TestFinalStatesThatEndClaims(t *testing.T) {
 	}
 }
 
-// TestStateWritesNextToASharedLock holds the shared lock of the namespace, as each
-// write that appends no audit entry does. A write that takes the workspace lock and
-// a finalize under it can end no claim, so they do not wait.
-func TestStateWritesNextToASharedLock(t *testing.T) {
+// TestWritesNextToASharedLock holds the shared lock of the namespace, as each write
+// that appends no audit entry does. No state write waits for it, also when the write
+// ends a claim. So constant writes with no entry cannot hold up a state write.
+func TestWritesNextToASharedLock(t *testing.T) {
 	t.Parallel()
 
 	s := openUnitStateStore(t)
@@ -119,53 +119,32 @@ func TestStateWritesNextToASharedLock(t *testing.T) {
 		t.Fatalf("CreateNamespace = %v", err)
 	}
 
+	writes := postgres.AuditRaceWritesForTest(t, s, fence, 1)
+	want := len(writes)
+
+	for _, w := range []auditedWrite{mixedFinalState(t, s, fence, 0), mixedUnlockedFinal(t, s, fence, 0)} {
+		writes = append(writes, w.run)
+		want += w.entries
+	}
+
 	unit := mixedUnit(t, s, fence, "shared")
+	before := postgres.AuditCountForTest(t, s, "acme")
 
 	postgres.ShareNamespaceForTest(t, s, "acme")
 
-	// The helper fails the test when a write fails. A write that waits ends at the
-	// statement deadline of the store.
-	unitStateTofuFinalize(t, s, fence, unit)
-}
-
-// TestFinalStatesWaitForASharedLock holds the shared lock of the namespace. The
-// release of the workspace lock and a finalize without the lock can end a claim, so
-// each one waits for the holder. It succeeds when the holder ends.
-func TestFinalStatesWaitForASharedLock(t *testing.T) {
-	t.Parallel()
-
-	kinds := map[string]func(t *testing.T, s *postgres.Store, fence namespace.Fence, i int) auditedWrite{
-		"release": mixedFinalState, "unlocked finalize": mixedUnlockedFinal,
+	// The holder ends with the test. So a write that waits for it ends at the
+	// statement timeout of the store, with an error.
+	for i, write := range writes {
+		if err := write(t.Context()); err != nil {
+			t.Fatalf("write %d next to a shared lock = %v", i, err)
+		}
 	}
-	for name, prepare := range kinds {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 
-			s := openUnitStateStore(t)
+	// The helper takes the workspace lock and finalizes a version under it.
+	unitStateTofuFinalize(t, s, fence, unit)
 
-			fence, err := (&jobDomain{s: s}).CreateNamespace(t.Context(), "acme")
-			if err != nil {
-				t.Fatalf("CreateNamespace = %v", err)
-			}
-
-			write := prepare(t, s, fence, 0)
-			before := postgres.AuditCountForTest(t, s, "acme")
-			shared := postgres.ShareNamespaceForTest(t, s, "acme")
-			done := make(chan error, 1)
-
-			go func() { done <- write.run(t.Context()) }()
-
-			shared.WaitForWaiter(t, done)
-			shared.Release(t)
-
-			if err = <-done; err != nil {
-				t.Fatalf("%s after the shared lock = %v", name, err)
-			}
-
-			if got := postgres.AuditCountForTest(t, s, "acme") - before; got != write.entries {
-				t.Fatalf("audit entries = %d more, want %d", got, write.entries)
-			}
-		})
+	if got := postgres.AuditCountForTest(t, s, "acme") - before; got != want {
+		t.Fatalf("audit entries = %d more, want %d", got, want)
 	}
 }
 
@@ -199,7 +178,7 @@ func mixedClaim(t *testing.T, s *postgres.Store, fence namespace.Fence, unit ide
 		State:          workspace.ClaimAccepted,
 		BlockerID:      "",
 		OverlapAddress: "",
-		StartedAt:      time.Now().UTC().Truncate(time.Millisecond),
+		StartedAt:      time.UnixMilli(1_750_000_000_000).UTC(),
 		EndedAt:        time.Time{},
 		LeaseEndsAt:    time.Time{},
 		RenewedAt:      time.Time{},

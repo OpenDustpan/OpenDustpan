@@ -1566,7 +1566,7 @@ func (s *Store) ExpireGrants(
 
 	call := expireCall{fence: fence, now: now, limit: limit, entry: e}
 
-	err := s.inFencedUpdateTx(ctx, fence, func(locked auditlock.Tx) error {
+	err := s.inSharedAppendTx(ctx, fence, func(locked auditlock.Tx) error {
 		var err error
 
 		ids, err = endExpiredGrants(ctx, locked.Queries(), call, func(entry audit.Entry) error {

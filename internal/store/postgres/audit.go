@@ -715,29 +715,20 @@ func insertPlacedEntry(
 // the namespace row FOR UPDATE for the whole transaction. Audit appends use
 // it instead of inFencedTx: FOR SHARE lets two appends read the same last
 // entry and collide on the sequence, while FOR UPDATE makes the second wait
-// until the first commits, so it reads the new last entry. A promotion (an
+// until the first commits, so it reads the new last entry. A write that must not
+// wait for the writes with no entry uses inSharedAppendTx. A promotion (an
 // UPDATE of the namespace row) still waits the same way, so the fence still
 // holds.
 func (s *Store) inFencedUpdateTx(
 	ctx context.Context, fence namespace.Fence, fn func(tx auditlock.Tx) error,
 ) error {
-	var locked auditlock.Tx
+	return s.inTx(ctx, func(q *db.Queries) error {
+		tx, err := auditlock.Fence(ctx, q, fence)
+		if err != nil {
+			return err
+		}
 
-	return s.runTx(ctx, func(*db.Queries) error { return fn(locked) }, func(tx pgx.Tx) error {
-		var err error
-
-		// The lock goes with the read of the installation state in one statement,
-		// as the shared lock of inFencedTx does.
-		locked, err = auditlock.FenceWith(
-			ctx, s.queries.WithTx(tx), fence,
-			func(ctx context.Context, column string, ns namespace.Name) (*int64, error) {
-				name := ns.String()
-
-				return readWritable(ctx, tx, readStateHeadSQL+column+", "+minimumsSQL, &name, s.binaryVersion)
-			},
-		)
-
-		return err
+		return fn(tx)
 	})
 }
 
