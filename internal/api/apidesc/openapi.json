@@ -3595,6 +3595,7 @@
           "job.agent-denied",
           "job.already-approved",
           "job.base-commit-gone",
+          "job.check-unavailable",
           "job.conflict",
           "job.damaged",
           "job.finished",

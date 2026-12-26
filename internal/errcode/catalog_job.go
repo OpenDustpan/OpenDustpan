@@ -30,6 +30,9 @@ const (
 	// JobGitHostUnavailable means that the Git host did not answer at the start
 	// of a write-back.
 	JobGitHostUnavailable = "job.git-host-unavailable"
+	// JobCheckUnavailable means that the server could not read the unit at the
+	// start of a job, so it refuses the start. A second try can pass.
+	JobCheckUnavailable = "job.check-unavailable"
 	// JobInvalid means that the request to start the job is not valid.
 	JobInvalid = "job.invalid"
 	// JobNoRequirement means that no requirement of the phase holds the approver.
@@ -64,6 +67,7 @@ func jobSpecs() []Spec {
 	meanings := [][2]string{
 		{JobAgentDenied, "the rules of the agent refuse the job"},
 		{JobAlreadyApproved, "the caller approved this phase already"},
+		{JobCheckUnavailable, "the server cannot read the unit at the start of the job, so it refuses the start"},
 		{JobConflict, "the job changed since the caller read it"},
 		{JobDamaged, "the stored job cannot be read, and only a cancel can clear it"},
 		{JobFinished, "the job ended already"},
