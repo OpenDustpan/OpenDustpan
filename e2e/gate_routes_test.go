@@ -209,6 +209,8 @@ func gateRoutesInstallationTokenWrites(ctx context.Context, t *testing.T, env *e
 func gateRoutesWarnings(ctx context.Context, t *testing.T, env *e2e.Env, base string) {
 	t.Helper()
 
+	const warning = `"warnings":["This gate cannot match while the server does not know the plan.`
+
 	path := base + "/gates/no-destroy"
 
 	for _, tc := range []struct {
@@ -222,7 +224,7 @@ func gateRoutesWarnings(ctx context.Context, t *testing.T, env *e2e.Env, base st
 			`","outcome":"deny","message":"No destroy","mode":"evaluate"}`
 
 		body := gateRoutesCall(ctx, t, env, principalStep{http.MethodPut, path, doc, http.StatusOK})
-		if strings.Contains(body, `"warnings":["This gate cannot match while the server does not know the plan.`) != tc.warns {
+		if strings.Contains(body, warning) != tc.warns {
 			t.Fatalf("save of %s answers %s, want a warning: %t", tc.condition, body, tc.warns)
 		}
 
