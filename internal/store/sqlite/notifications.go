@@ -1310,6 +1310,78 @@ func deliveryScope(id string) func(context.Context, *db.Queries) (notify.Scope, 
 	}
 }
 
+// ReadClaim implements notify.Deliveries.
+func (k NotificationStore) ReadClaim(
+	ctx context.Context, scope notify.Scope, d notify.Delivery, now time.Time,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var (
+		none   notify.Sink
+		sink   notify.Sink
+		sealed []notify.SealedSecret
+	)
+
+	if d.Owner == "" || now.IsZero() {
+		return none, nil, fmt.Errorf("read claim of %s: %w: a claim has an owner and a time", d.ID, notify.ErrInvalid)
+	}
+
+	k.s.mu.RLock()
+	defer k.s.mu.RUnlock()
+
+	// One snapshot, so the place of the sink is the place of the claim.
+	err := k.s.inReadTx(ctx, func(q *db.Queries) error {
+		stored, err := liveDeliveryClaim(ctx, q, scope, d, now)
+		if err != nil {
+			return err
+		}
+
+		sends, err := subscriptionSends(ctx, q, stored)
+		if err != nil {
+			return err
+		}
+
+		if !sends {
+			return fmt.Errorf("read claim of %s: the subscription no longer sends it: %w", d.ID, notify.ErrNoAccess)
+		}
+
+		sink, sealed, err = k.claimedSink(ctx, q, scope, stored.Sink)
+
+		return err
+	})
+	if err != nil {
+		return none, nil, err
+	}
+
+	return sink, sealed, nil
+}
+
+// liveDeliveryClaim returns the stored delivery that the claim of d holds at now.
+func liveDeliveryClaim(
+	ctx context.Context, q *db.Queries, scope notify.Scope, d notify.Delivery, now time.Time,
+) (notify.Delivery, error) {
+	var none notify.Delivery
+
+	row, err := q.GetNotificationDelivery(ctx, d.ID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Scope != scope.ID().String() {
+		return none, fmt.Errorf("read claim of %s: %w", d.ID, notify.ErrNotFound)
+	}
+
+	if err != nil {
+		return none, fmt.Errorf("select delivery: %w", err)
+	}
+
+	stored, err := notifystore.Delivery(deliveryRow(&row))
+	if err != nil {
+		return none, fmt.Errorf("delivery %s: %w", d.ID, err)
+	}
+
+	if stored.State != notify.DeliveryPending || stored.Owner != d.Owner || stored.Version != d.Version ||
+		!stored.LeaseUntil.After(now) {
+		return none, fmt.Errorf("read claim of %s: %w: no live claim", d.ID, notify.ErrConflict)
+	}
+
+	return stored, nil
+}
+
 // Record implements notify.Deliveries.
 func (k NotificationStore) Record(ctx context.Context, fence namespace.Fence, a notify.Attempt) error {
 	if err := a.Validate(); err != nil {
@@ -1452,8 +1524,13 @@ func (k NotificationStore) Redeliver(
 			return refusal
 		}
 
-		if sendErr := checkSubscriptionSends(ctx, q, d); sendErr != nil {
-			return sendErr
+		sends, err := subscriptionSends(ctx, q, d)
+		if err != nil {
+			return err
+		}
+
+		if !sends {
+			return fmt.Errorf("redeliver %s: %w: the subscription no longer sends it", d.ID, notify.ErrConflict)
 		}
 
 		n, err := redeliverRow(ctx, q, id, scope)
@@ -1513,12 +1590,12 @@ func checkRedeliver(d notify.Delivery, now time.Time) error {
 	}
 }
 
-// checkSubscriptionSends returns notify.ErrConflict when d belongs to a
-// subscription that no longer sends it, so a delivery from before a change of
-// the sink or of the subscription never goes to the new place.
-func checkSubscriptionSends(ctx context.Context, q *db.Queries, d notify.Delivery) error {
+// subscriptionSends reports whether the stored subscription of d still sends it,
+// so a delivery from before a change of the sink or of the subscription never
+// goes to the new place. A delivery with no subscription passes.
+func subscriptionSends(ctx context.Context, q *db.Queries, d notify.Delivery) (bool, error) {
 	if d.Subscription == "" {
-		return nil
+		return true, nil
 	}
 
 	var sub notify.Subscription
@@ -1533,19 +1610,15 @@ func checkSubscriptionSends(ctx context.Context, q *db.Queries, d notify.Deliver
 			CreatedBy: row.CreatedBy, Version: row.Version,
 		}})
 		if convErr != nil {
-			return convErr
+			return false, convErr
 		}
 
 		sub = subs[0]
 	case !errors.Is(err, sql.ErrNoRows):
-		return fmt.Errorf("select subscription: %w", err)
+		return false, fmt.Errorf("select subscription: %w", err)
 	default:
 		// The subscription is gone, and the zero subscription sends nothing.
 	}
 
-	if !notify.SendsFor(sub, d) {
-		return fmt.Errorf("redeliver %s: %w: the subscription no longer sends it", d.ID, notify.ErrConflict)
-	}
-
-	return nil
+	return notify.SendsFor(sub, d), nil
 }

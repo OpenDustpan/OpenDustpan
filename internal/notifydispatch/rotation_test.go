@@ -7,104 +7,220 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// rotatingStore rotates the signing key of the sink one time, between the read
-// of the sink and the read of its secrets.
-type rotatingStore struct {
+// changingStore changes the database one time, just before the read of a claim:
+// after the access check of an attempt and before its send.
+type changingStore struct {
 	notifStore
 
 	once   sync.Once
-	rotate func() error
-	// readErr, when set, is the error of each read of the sinks after the
-	// rotation.
-	readErr error
-	rotated atomic.Bool
+	change func() error
+	// err, when set, is the error of each read of a claim.
+	err error
 }
 
-func (s *rotatingStore) Sinks(ctx context.Context, scope notify.Scope) ([]notify.Sink, error) {
-	if s.readErr != nil && s.rotated.Load() {
-		return nil, s.readErr
-	}
+func (s *changingStore) ReadClaim(
+	ctx context.Context, scope notify.Scope, d notify.Delivery, now time.Time,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var (
+		none notify.Sink
+		err  error
+	)
 
-	list, err := s.notifStore.Sinks(ctx, scope)
-	if err != nil {
-		return nil, fmt.Errorf("the store of the double: %w", err)
-	}
-
-	return list, nil
-}
-
-func (s *rotatingStore) SinkSecrets(
-	ctx context.Context, scope notify.Scope, id string,
-) ([]notify.SealedSecret, error) {
-	var err error
-
-	s.once.Do(func() { err = s.rotate(); s.rotated.Store(true) })
+	s.once.Do(func() { err = s.change() })
 
 	if err != nil {
-		return nil, fmt.Errorf("rotate: %w", err)
+		return none, nil, fmt.Errorf("change the database: %w", err)
 	}
 
-	sealed, err := s.notifStore.SinkSecrets(ctx, scope, id)
+	if s.err != nil {
+		return none, nil, s.err
+	}
+
+	sink, sealed, err := s.notifStore.ReadClaim(ctx, scope, d, now)
 	if err != nil {
-		return nil, fmt.Errorf("the store of the double: %w", err)
+		return none, nil, fmt.Errorf("the store of the double: %w", err)
 	}
 
-	return sealed, nil
+	return sink, sealed, nil
 }
 
-// errSinkRead is a short fault of the database.
-var errSinkRead = errors.New("the database does not answer")
-
-// TestRotationDuringASendKeepsTheDelivery proves that a rotation of the
-// signing keys between the two reads of a send does not abandon the delivery:
-// it stays pending for the next attempt, also when the check for the change
-// cannot read the sink.
-func TestRotationDuringASendKeepsTheDelivery(t *testing.T) {
-	t.Parallel()
-
-	for name, readErr := range map[string]error{"the check reads the sink": nil, "the check cannot read": errSinkRead} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			checkRotationDuringASend(t, readErr)
-		})
-	}
-}
-
-func checkRotationDuringASend(t *testing.T, readErr error) {
-	t.Helper()
-
-	r := newRig(t)
-	r.seed()
+// changeBeforeSend runs one round of r with change just before the send, and
+// returns the messages of ntf-1 that the sender got.
+func changeBeforeSend(r *rig, change func() error, readErr error) []notify.Message {
+	r.t.Helper()
 
 	rec := newRecorder()
 	r.senders = webhookSenders(fakeSender{err: nil, rec: rec})
 
 	inner := r.st
-	r.st = &rotatingStore{
-		notifStore: inner,
-		once:       sync.Once{},
-		readErr:    readErr,
-		rotated:    atomic.Bool{},
-		rotate:     func() error { return r.addKey(inner) },
+	r.st = &changingStore{notifStore: inner, once: sync.Once{}, change: change, err: readErr}
+	r.tryRun(r.dispatcher())
+	r.st = inner
+
+	var out []notify.Message
+
+	all := rec.all()
+	for i := range all {
+		if all[i].Notification.ID == "ntf-1" {
+			out = append(out, all[i])
+		}
 	}
 
-	r.tryRun(r.dispatcher())
+	return out
+}
+
+// onEachStore runs the test with a rig on SQLite and with a rig on PostgreSQL.
+func onEachStore(t *testing.T, test func(r *rig)) {
+	t.Helper()
+
+	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
+		test(newRig(t))
+	})
+
+	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
+		test(newPostgresRig(t))
+	})
+}
+
+// TestANewURLDuringASendSendsNothing proves that a delivery that was routed to
+// the old URL never goes to the new one, when the URL changes after the access
+// check of the attempt, also when the creator approves the new URL at once.
+//
+// Removal test: read the sink with no check of the claim, and the row with the
+// approval fails.
+func TestANewURLDuringASendSendsNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, approve := range map[string]bool{"the URL changes": false, "the creator approves the new URL": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			onEachStore(t, func(r *rig) {
+				r.seed()
+
+				got := changeBeforeSend(r, func() error {
+					r.newURL()
+
+					if approve {
+						r.setState(notify.SubscriptionStateActive, "")
+					}
+
+					return nil
+				}, nil)
+				if len(got) != 0 {
+					r.t.Fatalf("the sender got %d messages, the first to %s; want none", len(got), got[0].Sink.Target)
+				}
+
+				hist := r.history("sub-1")
+				if i := slices.IndexFunc(hist, isNtf1); i < 0 || hist[i].State != notify.DeliverySkipped {
+					r.t.Fatalf("History = %+v, want the delivery of ntf-1 skipped", hist)
+				}
+			})
+		})
+	}
+}
+
+func isNtf1(d notify.Delivery) bool { return d.Notification == "ntf-1" }
+
+// TestARotationDuringASendUsesTheNewKeys proves that a change of only the
+// signing keys keeps the delivery: the send goes out with the new keys, and the
+// subscription stays active.
+func TestARotationDuringASendUsesTheNewKeys(t *testing.T) {
+	t.Parallel()
+
+	onEachStore(t, func(r *rig) {
+		r.seed()
+
+		got := changeBeforeSend(r, r.addKey, nil)
+		if len(got) != 1 || !slices.Contains(got[0].Sink.SecretRefs, "itm-second") || len(got[0].Secrets) != 2 {
+			r.t.Fatalf("messages = %d, want one with both keys", len(got))
+		}
+
+		if s := r.stored("sub-1"); s.State != notify.SubscriptionStateActive {
+			r.t.Fatalf("subscription = %+v, want active", s)
+		}
+	})
+}
+
+// TestASubscriptionThatStopsDuringASendSendsNothing proves that the send checks
+// the subscription again.
+//
+// Removal test: drop the check of the subscription in ReadClaim, and this
+// test fails.
+func TestASubscriptionThatStopsDuringASendSendsNothing(t *testing.T) {
+	t.Parallel()
+
+	onEachStore(t, func(r *rig) {
+		r.seed()
+
+		got := changeBeforeSend(r, func() error {
+			r.setState(notify.SubscriptionStateSuspended, "a person stopped it")
+
+			return nil
+		}, nil)
+
+		hist := r.history("sub-1")
+		if len(got) != 0 || len(hist) != 1 || hist[0].State != notify.DeliverySkipped {
+			r.t.Fatalf("%d messages and History = %+v, want none and a skipped delivery", len(got), hist)
+		}
+	})
+}
+
+// errClaimRead is a short fault of the database.
+var errClaimRead = errors.New("the database does not answer")
+
+// TestAFailedReadOfAClaimRetries proves that a read error decides nothing: the
+// delivery stays pending for the next attempt.
+func TestAFailedReadOfAClaimRetries(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+
+	got := changeBeforeSend(r, func() error { return nil }, errClaimRead)
 
 	hist := r.history("sub-1")
-	if len(hist) != 1 || hist[0].State != notify.DeliveryPending || hist[0].Attempts != 1 {
-		t.Fatalf("History = %+v, want one delivery that stays pending", hist)
+	if len(got) != 0 || len(hist) != 1 || hist[0].State != notify.DeliveryPending || hist[0].Attempts != 1 {
+		t.Fatalf("%d messages and History = %+v, want none and a pending delivery", len(got), hist)
+	}
+}
+
+// goneStore holds no sink for a claim, as after the delete of a sink.
+type goneStore struct{ notifStore }
+
+func (s goneStore) ReadClaim(
+	ctx context.Context, scope notify.Scope, d notify.Delivery, now time.Time,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var none notify.Sink
+
+	if _, _, err := s.notifStore.ReadClaim(ctx, scope, d, now); err != nil {
+		return none, nil, fmt.Errorf("the store of the double: %w", err)
 	}
 
-	if got := len(rec.all()); got != 0 {
-		t.Fatalf("the sender got %d messages, want none before the next attempt", got)
+	return none, nil, notify.ErrPermanent
+}
+
+// TestADeletedSinkAbandons proves that a delivery whose sink is gone does not
+// retry.
+func TestADeletedSinkAbandons(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+	r.senders = webhookSenders(fakeSender{err: nil, rec: nil})
+	r.st = goneStore{notifStore: r.st}
+	r.tryRun(r.dispatcher())
+
+	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliveryAbandoned {
+		t.Fatalf("History = %+v, want one abandoned delivery", hist)
 	}
 }
 
@@ -181,80 +297,64 @@ func TestAPendingDeliveryUsesTheActiveKeys(t *testing.T) {
 	}
 }
 
-// TestARotationDuringASendSuspendsNothing proves that an attempt that a
-// rotation overtook is no failure of the receiver: a subscription whose
-// deliveries failed for a day stays active after it. When the server cannot
-// read the sink again, it does not know about the rotation, so the attempt
-// counts as each failed attempt does.
-func TestARotationDuringASendSuspendsNothing(t *testing.T) {
-	t.Parallel()
+// newURL gives the sink snk-1 a new URL. The change suspends its subscriptions
+// and skips their pending deliveries.
+func (r *rig) newURL() {
+	r.t.Helper()
 
-	for name, tc := range map[string]struct {
-		readErr error
-		want    notify.SubscriptionState
-	}{
-		"a rotation":               {nil, notify.SubscriptionStateActive},
-		"a sink that nobody reads": {errSinkRead, notify.SubscriptionStateSuspended},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	s := r.sink("snk-1")
+	s.Version, s.SecretRefs = 1, []string{"itm-new-url", s.SecretRefs[1]}
 
-			r := newRig(t)
-			r.seed()
-			r.senders = webhookSenders(fakeSender{err: notify.ErrTemporary, rec: nil})
-			r.runOnce()
-			r.now = r.now.Add(notify.SuspendAfter + time.Hour)
+	sealed, err := testSealer().Seal(r.t.Context(), s, []notify.SinkSecret{
+		{Ref: "itm-new-url", Value: []byte("https://hooks.example.com/another")},
+	})
+	if err != nil {
+		r.t.Errorf("Seal: %v", err)
 
-			inner := r.st
-			r.st = &rotatingStore{
-				notifStore: inner, once: sync.Once{}, readErr: tc.readErr, rotated: atomic.Bool{},
-				rotate: func() error { return r.addKey(inner) },
-			}
-			r.tryRun(r.dispatcher())
+		return
+	}
 
-			subs, err := inner.Subscriptions(t.Context(), r.scope)
-			if err != nil || len(subs) != 1 || subs[0].State != tc.want {
-				t.Fatalf("subscriptions = %+v (%v), want one that is %s", subs, err, tc.want)
-			}
-		})
+	if err = r.st.PutSink(r.t.Context(), s, sealed, r.fence, r.entry()); err != nil {
+		r.t.Errorf("PutSink with a new URL: %v", err)
 	}
 }
 
-// TestADeletedSinkDuringASendAbandons proves that a delivery whose sink is gone
-// between the two reads does not retry.
-func TestADeletedSinkDuringASendAbandons(t *testing.T) {
-	t.Parallel()
+// stored returns the stored subscription id.
+func (r *rig) stored(id string) notify.Subscription {
+	r.t.Helper()
 
-	r := newRig(t)
-	r.seed()
-	r.senders = webhookSenders(fakeSender{err: nil, rec: nil})
-	inner := r.st
-	r.st = &rotatingStore{
-		notifStore: goneStore{
-			notifStore: inner,
-		},
-		once:    sync.Once{},
-		readErr: notify.ErrNotFound,
-		rotated: atomic.Bool{},
-		rotate:  func() error { return nil },
+	var none notify.Subscription
+
+	subs, err := r.st.Subscriptions(r.t.Context(), r.scope)
+	if err != nil {
+		r.t.Errorf("Subscriptions: %v", err)
 	}
-	r.tryRun(r.dispatcher())
-	r.st = inner
 
-	if hist := r.history("sub-1"); len(hist) != 1 || hist[0].State != notify.DeliveryAbandoned {
-		t.Fatalf("History = %+v, want one abandoned delivery", hist)
+	for i := range subs {
+		if subs[i].ID == id {
+			return subs[i]
+		}
+	}
+
+	r.t.Errorf("no subscription %s", id)
+
+	return none
+}
+
+// setState writes the state and the reason of the subscription sub-1.
+func (r *rig) setState(state notify.SubscriptionState, reason string) {
+	r.t.Helper()
+
+	sub := r.stored("sub-1")
+	sub.State, sub.Reason = state, reason
+
+	if err := r.st.PutSubscription(r.t.Context(), sub, r.fence, r.entry()); err != nil {
+		r.t.Errorf("PutSubscription: %v", err)
 	}
 }
 
-// goneStore holds no secret item, as after the delete of a sink.
-type goneStore struct{ notifStore }
-
-func (goneStore) SinkSecrets(context.Context, notify.Scope, string) ([]notify.SealedSecret, error) {
-	return nil, nil
-}
-
-// addKey adds the signing key key-2 to the sink snk-1 in st.
-func (r *rig) addKey(st notifStore) error {
+// addKey adds the signing key key-2 to the sink snk-1.
+func (r *rig) addKey() error {
 	s := r.sink("snk-1")
 	s.Version, s.SecretRefs = 1, append(s.SecretRefs, "itm-second")
 
@@ -263,7 +363,7 @@ func (r *rig) addKey(st notifStore) error {
 		return fmt.Errorf("seal: %w", err)
 	}
 
-	if err = st.PutSink(r.t.Context(), s, sealed, r.fence, r.entry()); err != nil {
+	if err = r.st.PutSink(r.t.Context(), s, sealed, r.fence, r.entry()); err != nil {
 		return fmt.Errorf("put the sink: %w", err)
 	}
 

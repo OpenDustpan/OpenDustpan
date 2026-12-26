@@ -183,14 +183,6 @@ type Subscriptions interface {
 	// ErrNotFound when the stored sink s.ID is in another scope;
 	// ErrConflict; namespace.ErrFenced and namespace.ErrNotFound.
 	PutSink(ctx context.Context, s Sink, secrets []SealedSecret, fence namespace.Fence, e audit.Entry) error
-	// SinkSecrets returns the sealed secret items of the sink id in scope,
-	// in the order of its SecretRefs, each as PutSink got it. It never
-	// returns a plaintext value: the dispatcher opens the items with
-	// SinkSealer.Open just before a send, and keeps the values only in
-	// memory for that send. Only the dispatcher calls it; the API never
-	// answers a value. It returns ErrNotFound for an unknown sink or a
-	// sink of another scope.
-	SinkSecrets(ctx context.Context, scope Scope, id string) ([]SealedSecret, error)
 	// DeleteSink deletes the sink id. It returns ErrNotFound for an
 	// unknown sink or a sink of another scope than fence, ErrInUse while a
 	// subscription names it, namespace.ErrFenced and namespace.ErrNotFound.
@@ -416,6 +408,22 @@ type Deliveries interface {
 	// It returns ErrInvalid for a request that fails Validate or a fence
 	// of another scope, namespace.ErrFenced and namespace.ErrNotFound.
 	Claim(ctx context.Context, fence namespace.Fence, req ClaimRequest) ([]Delivery, error)
+	// ReadClaim returns the sink of the claimed delivery d and the sealed secret
+	// items of the sink, in the order of its SecretRefs. The dispatcher calls it
+	// just before a send, and has no other read of the secret items. d is the
+	// delivery as Claim returned it, and now is the time of the read.
+	//
+	// The claim, the subscription, the sink and the items come from one
+	// snapshot. PutSink skips each pending delivery of a sink that sends to
+	// another place, in its transaction. So a snapshot with a live claim holds
+	// the place that the delivery was routed to, and never the new one.
+	//
+	// It returns ErrInvalid for a claim with no owner or no time, ErrNotFound for
+	// an unknown delivery or a delivery of another scope, ErrConflict when the
+	// owner and the version of d are not the live claim of a pending delivery at
+	// now, ErrNoAccess when SendsFor is false for the stored subscription, and
+	// ErrPermanent when the sink is gone or the stored sink fails its checks.
+	ReadClaim(ctx context.Context, scope Scope, d Delivery, now time.Time) (Sink, []SealedSecret, error)
 	// Record stores the result a of an attempt and clears the claim. It
 	// changes only State, Attempts, NextAt, LastError and DeliveredAt:
 	// never CreatedAt, the scope, the notification, the subscription, the contact or

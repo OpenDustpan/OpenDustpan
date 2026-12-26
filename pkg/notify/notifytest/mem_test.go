@@ -36,7 +36,9 @@ func TestMemConformance(t *testing.T) {
 			usedRefs:      map[secretKey]bool{},
 		}
 
-		return notifytest.Harness{Outbox: db, Subscriptions: db, Deliveries: db, Domain: db, Objects: nil, Units: nil}
+		return notifytest.Harness{
+			Outbox: db, Subscriptions: db, Sinks: db, Deliveries: db, Domain: db, Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -327,10 +329,7 @@ func (m *memStore) SinkSecrets(_ context.Context, scope notify.Scope, id string)
 
 		found = true
 
-		for _, ref := range s.SecretRefs {
-			out = append(out, notify.StoredSecret(scope.Name(), id, ref,
-				m.secrets[secretKey{scope.ID(), ref}].ciphertext))
-		}
+		out = sealedOf(m, s)
 	})
 
 	if !found {
@@ -552,6 +551,44 @@ func (m *memStore) Claim(_ context.Context, fence namespace.Fence, req notify.Cl
 	}
 
 	return out, nil
+}
+
+func (m *memStore) ReadClaim(
+	_ context.Context, scope notify.Scope, held notify.Delivery, now time.Time,
+) (notify.Sink, []notify.SealedSecret, error) {
+	var (
+		sink   notify.Sink
+		sealed []notify.SealedSecret
+		err    error
+	)
+
+	if held.Owner == "" || now.IsZero() {
+		return sink, nil, fmt.Errorf("read claim of %s: %w", held.ID, notify.ErrInvalid)
+	}
+
+	m.Read(func() {
+		d, ok := m.deliveries[held.ID]
+
+		switch {
+		case !ok || !d.Scope.SameID(scope):
+			err = notify.ErrNotFound
+		case !holds(m, held, now):
+			err = notify.ErrConflict
+		case d.Subscription != "" && !notify.SendsFor(m.subs[d.Subscription], d):
+			err = notify.ErrNoAccess
+		case !m.sinks[d.Sink].Scope.SameID(scope):
+			err = notify.ErrPermanent
+		default:
+			sink = m.sinks[d.Sink]
+			sealed = sealedOf(m, sink)
+		}
+	})
+
+	if err != nil {
+		return sink, nil, fmt.Errorf("read claim of %s: %w", held.ID, err)
+	}
+
+	return sink, sealed, nil
 }
 
 func (m *memStore) Record(_ context.Context, fence namespace.Fence, a notify.Attempt) error {
@@ -962,4 +999,24 @@ func (m *memStore) checkReferences(d notify.Delivery) error {
 	}
 
 	return nil
+}
+
+// sealedOf returns the sealed secret items of s in m. The caller holds the lock.
+func sealedOf(m *memStore, s notify.Sink) []notify.SealedSecret {
+	out := make([]notify.SealedSecret, 0, len(s.SecretRefs))
+
+	for _, ref := range s.SecretRefs {
+		out = append(out, notify.StoredSecret(s.Scope.Name(), s.ID, ref,
+			m.secrets[secretKey{s.Scope.ID(), ref}].ciphertext))
+	}
+
+	return out
+}
+
+// holds reports whether the claim that returned held is live in m at now.
+func holds(m *memStore, held notify.Delivery, now time.Time) bool {
+	d := m.deliveries[held.ID]
+
+	return d.State == notify.DeliveryPending && d.Version == held.Version && d.Owner == held.Owner &&
+		d.LeaseUntil.After(now)
 }
