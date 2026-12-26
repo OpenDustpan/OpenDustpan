@@ -351,10 +351,10 @@ func (s *Store) NoteShredFailure(
 	})
 }
 
-// RequeueShreds implements historyshred.Log. It runs in the transaction of
-// the restore, which holds maintenance mode, so it has no installation state
-// check. It checks the fence in that transaction and changes only the targets
-// of the records of the namespace of the fence.
+// RequeueShreds implements historyshred.Log. It opens its own
+// transaction. A restore calls it while it holds maintenance mode, so the
+// transaction does not check the state of the installation. It checks the fence
+// and changes only the targets of the records of the namespace of the fence.
 func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespace.Fence) error {
 	if slices.Contains(names, "") {
 		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
