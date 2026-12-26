@@ -49,6 +49,8 @@ type fakeUnits struct {
 	exists    bool
 	hideOnce  bool
 	createErr error
+	// forceErr, when set, is what ForceUnlockLock answers.
+	forceErr error
 	// writeErr, when set, is what WriteState answers.
 	writeErr error
 	// lockErr, when set, is what LockWithIDForJob answers.
@@ -93,6 +95,7 @@ func newFakeUnits(exists bool) *fakeUnits {
 		},
 		exists:    exists,
 		hideOnce:  false,
+		forceErr:  nil,
 		createErr: nil,
 		writeErr:  nil,
 		lockErr:   nil,
@@ -240,6 +243,10 @@ func (f *fakeUnits) ForceUnlockLock(
 	defer f.mu.Unlock()
 
 	f.forced = append(f.forced, entry)
+
+	if f.forceErr != nil {
+		return workspace.Workspace{}, false, f.forceErr
+	}
 
 	switch {
 	case !f.ws.Lock.Locked():

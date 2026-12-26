@@ -101,8 +101,8 @@ func newBindingHandler(t *testing.T, units *passingUnits, guard *fakeGuard, entr
 // check. Only the token or the job that took the lock writes. Each other
 // caller gets 423 with the lock info, one denied unit:write entry, no guard
 // check and no write. A lock that stores no token and no job keeps the
-// subject rule. It fails when the handler stops comparing the binding of the
-// lock.
+// subject rule for a caller with no job. It fails when the handler stops
+// comparing the binding of the lock.
 func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 	t.Parallel()
 
@@ -124,6 +124,7 @@ func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		},
 		{name: "a job token under a token lock", lockToken: "tok-a", lockJob: "", caller: "bind-job-a", refused: true},
 		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "bind-token-b", refused: false},
+		{name: "a job under a lock of no job", lockToken: "", lockJob: "", caller: "bind-job-a", refused: true},
 	}
 
 	for _, tc := range tests {
@@ -237,5 +238,113 @@ func checkBindingDenial(t *testing.T, entries *testAudit) {
 
 	if denied != 1 {
 		t.Fatalf("audit entries %+v, want one denied unit:write entry of the binding", listing.Entries)
+	}
+}
+
+// deniedLockEntries counts the denied unit:lock entries of an unlock by a job
+// that did not take the lock.
+func deniedLockEntries(t *testing.T, entries *testAudit) int {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	denied := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action == string(identity.ActionUnitLock) && e.Outcome == audit.OutcomeDenied &&
+			strings.HasPrefix(e.Reason, "the lock does not name the job of the token") {
+			denied++
+		}
+	}
+
+	return denied
+}
+
+// TestUnlockByAJobNeedsItsOwnLock unlocks with the ID of the lock. The
+// workspace port compares only the subject, so the handler is the only check
+// of the job. A job ends only its own lock: each other lock of its subject, and
+// the lock of another job of any subject, gives 409 with the lock info and one
+// denied entry, and the lock stays. The person of the job still unlocks by the
+// ID. It fails when the handler stops comparing the job.
+func TestUnlockByAJobNeedsItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, holder, lockJob, caller string
+		refused                       bool
+	}{
+		{name: "the job of the lock", holder: "alice", lockJob: "job-a", caller: "bind-job-a", refused: false},
+		{name: "another job", holder: "alice", lockJob: "job-b", caller: "bind-job-a", refused: true},
+		{name: "another job of another person", holder: "bob", lockJob: "job-b", caller: "bind-job-a", refused: true},
+		{name: "the lock of the person of the job", holder: "alice", lockJob: "", caller: "bind-job-a", refused: true},
+		{name: "the person of the job", holder: "alice", lockJob: "job-b", caller: "bind-token-a", refused: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil, jobs: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt,
+				ID:       lockOne,
+				Holder:   tc.holder,
+				Reason:   "",
+				TokenID:  "",
+				JobID:    tc.lockJob,
+			}
+			entries := newTestAudit()
+
+			rec := do(newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), entries),
+				"UNLOCK", unitPath, lockBody(lockOne, "alice"), bearer(tc.caller))
+
+			want, wantDenied := http.StatusOK, 0
+			if tc.refused {
+				want, wantDenied = http.StatusConflict, 1
+			}
+
+			if rec.Code != want || units.ws.Lock.Locked() != tc.refused {
+				t.Fatalf("status %d with the lock %+v, want %d: %s", rec.Code, units.ws.Lock, want, rec.Body)
+			}
+
+			if got := deniedLockEntries(t, entries); got != wantDenied {
+				t.Fatalf("denied entries = %d, want %d", got, wantDenied)
+			}
+		})
+	}
+}
+
+// TestForceUnlockAuditsTheJobRefusalOfTheService lets the handler see a lock
+// of another person with no job, while the service refuses the force-unlock.
+// The answer is 409 with one denied entry. It fails when the handler stops
+// writing the entry of a refusal of the service.
+func TestForceUnlockAuditsTheJobRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	units := newFakeUnits(true)
+	units.forceErr = workspace.ErrLockTokenMismatch
+	units.ws.Lock = workspace.Lock{
+		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "bob", Reason: "", TokenID: "", JobID: "",
+	}
+	entries := newTestAudit()
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		AddressGate:   nil,
+		Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
+		DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil), Placer: testPlacer(),
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	rec := do(h, "UNLOCK", unitPath, lockBody(lockOne, "bob"), bearer("bind-job-a"))
+	if rec.Code != http.StatusConflict || deniedLockEntries(t, entries) != 1 {
+		t.Fatalf("status %d with %d denied entries, want 409 and 1: %s",
+			rec.Code, deniedLockEntries(t, entries), rec.Body)
 	}
 }

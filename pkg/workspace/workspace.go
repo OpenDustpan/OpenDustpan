@@ -309,11 +309,15 @@ func (w Workspace) RepeatsRelease(now time.Time, q ReleaseRepeat) bool {
 }
 
 // RepeatsLock reports whether a lock request of holder under lockID repeats
-// the lock that w holds: the lock is held, with the same lock ID and the same
-// holder. The client of the HTTP backend chose the ID, so a match is the same
-// request. A repeat changes nothing.
-func (w Workspace) RepeatsLock(holder, lockID string) bool {
-	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder
+// the lock that w holds: the lock is held, with the same lock ID, the same
+// holder and the same job. jobID is empty for a request with no job token. The
+// refusal of a lock request names the lock ID, so another job of the same
+// holder knows it, and the ID alone does not prove the same request. A lock
+// that stores an access token is no lock of the HTTP backend, so no request
+// repeats it. A repeat changes nothing.
+func (w Workspace) RepeatsLock(holder, lockID, jobID string) bool {
+	return w.Lock.Locked() && lockID != "" && w.Lock.ID == lockID && w.Lock.Holder == holder &&
+		w.Lock.JobID == jobID && w.Lock.TokenID == ""
 }
 
 // lock takes the lock for holder under a new lock ID.
@@ -383,11 +387,21 @@ func (w Workspace) unlockBound(now time.Time, holder, tokenID, jobID string) (Wo
 // job that took the lock: ErrLockTokenMismatch, which matches
 // ErrLockedByOther. tokenID and jobID name the caller. Each is empty when the
 // caller has none, and an empty ID never matches an ID that the lock holds,
-// so a caller that names no token fails closed. A free workspace, a lock of
-// another subject and a lock that is not bound give nil: the subject check of
-// the write applies to them.
+// so a caller that names no token fails closed. A job writes only under a lock
+// that names it, so a job under a lock that is not bound is refused too: the
+// lock is the lock of the person who started the job. A free workspace and a
+// lock of another subject give nil, and so does a lock that is not bound for a
+// caller with no job: the subject check of the write applies to them.
 func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
-	if !w.Lock.Locked() || w.Lock.Holder != holder || !w.Lock.Bound() {
+	if !w.Lock.Locked() || w.Lock.Holder != holder {
+		return nil
+	}
+
+	if err := w.refuseOtherJob(jobID); err != nil {
+		return err
+	}
+
+	if !w.Lock.Bound() {
 		return nil
 	}
 
@@ -396,6 +410,29 @@ func (w Workspace) refuseOtherBinding(holder, tokenID, jobID string) error {
 	}
 
 	return lockRefused(w.Lock, fmt.Errorf("%w: held by %s", ErrLockTokenMismatch, w.Lock.Holder))
+}
+
+// refuseOtherJob refuses a caller that is the job jobID when the lock of w
+// does not name this job: ErrLockTokenMismatch. An empty jobID is a caller
+// with no job token, and gives nil.
+func (w Workspace) refuseOtherJob(jobID string) error {
+	if !w.Lock.Locked() || jobID == "" || jobID == w.Lock.JobID {
+		return nil
+	}
+
+	return lockRefused(w.Lock, fmt.Errorf("%w: held by %s", ErrLockTokenMismatch, w.Lock.Holder))
+}
+
+// refuseForcedByOtherJob refuses a force-unlock by the job jobID, with the
+// subject by, of a lock that another job took and of a lock that by holds
+// without this job: ErrLockTokenMismatch. The force-unlock is the way out of a
+// person, and a job that uses it ends the run of someone else.
+func (w Workspace) refuseForcedByOtherJob(by, jobID string) error {
+	if w.Lock.JobID == "" && w.Lock.Holder != by {
+		return nil
+	}
+
+	return w.refuseOtherJob(jobID)
 }
 
 // forceUnlock releases the lock whoever holds it, and records a forced

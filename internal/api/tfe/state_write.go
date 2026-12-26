@@ -405,24 +405,36 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal
 }
 
 // lockTakenByOtherToken reports whether the subject of p holds the lock of
-// ws, the lock stores the token or the job that took it, and p is neither that
-// token nor that job. A state write of p under such a lock is refused. A
-// caller with no token ID and no job ID matches no stored ID, so it is
-// refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject rule applies to them.
+// ws and p is not the caller that took it. A job token passes only under a
+// lock that names its job. Each other caller passes under the lock that stores
+// its token, and under a lock that stores no token and no job, where the rules
+// of the subject and of the lock ID apply. A free workspace and a lock of
+// another subject give false: the subject rule applies to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
 	}
 
-	if l.TokenID != "" && p.TokenID == l.TokenID {
-		return false
+	// A job token has no stored token ID, so only the job decides.
+	if jobID := p.JobTokenID(); jobID != "" {
+		return jobID != l.JobID
 	}
 
+	if l.TokenID != "" {
+		return p.TokenID != l.TokenID
+	}
+
+	return l.JobID != ""
+}
+
+// lockTakenByOtherJob reports whether p is a job token, and the lock l belongs
+// to another job or to the person who started the job of p. Such a caller
+// never ends the lock, also with a force-unlock.
+func lockTakenByOtherJob(l workspace.Lock, p identity.Principal) bool {
 	jobID := p.JobTokenID()
 
-	return l.JobID == "" || jobID != l.JobID
+	return l.Locked() && jobID != "" && jobID != l.JobID && (l.JobID != "" || l.Holder == p.Subject)
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state

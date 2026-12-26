@@ -361,12 +361,32 @@ func (h *Handler) recordLockBindingDenied(r *http.Request, p identity.Principal,
 	})
 }
 
+// refuseForceUnlock answers a force-unlock by a job that did not take the lock
+// with conflict, and writes the denied entry.
+func (h *Handler) refuseForceUnlock(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, conflict errorClass,
+) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWriteForced, Object: obj,
+		Reason: "the lock does not name the job of the token", ReasonWithin: nil, Window: 0,
+	})
+	h.writeClassError(r.Context(), w, conflict)
+}
+
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
 // attribute is optional.
 type forceUnlockAttributes struct {
 	Reason     string `json:"reason"`
 	LockID     string `json:"lock-id"`     //nolint:tagliatelle // The TFE wire name; it must not change.
 	LockHolder string `json:"lock-holder"` //nolint:tagliatelle // The TFE wire name; it must not change.
+}
+
+// namedLock returns the lock that the caller saw. Its ID and holder are empty
+// when the body names none.
+func (a forceUnlockAttributes) namedLock() workspace.Lock {
+	return workspace.Lock{
+		LockedAt: time.Time{}, ID: a.LockID, Holder: a.LockHolder, Reason: "", TokenID: "", JobID: "",
+	}
 }
 
 // forceUnlockData holds the data object of a force-unlock body.
@@ -378,6 +398,18 @@ type forceUnlockData struct {
 // sends none. Every field other than data.attributes is ignored.
 type forceUnlockBody struct {
 	Data forceUnlockData `json:"data"`
+}
+
+// readForceUnlock reads the body of a force-unlock request.
+func readForceUnlock(w http.ResponseWriter, r *http.Request) (forceUnlockAttributes, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var none forceUnlockAttributes
+
+		return none, errInvalidBody
+	}
+
+	return parseForceUnlock(body)
 }
 
 // parseForceUnlock reads the attributes of a force-unlock body. An empty body
@@ -420,9 +452,10 @@ func forceUnlockEntry(r *http.Request, p identity.Principal, obj identity.Object
 
 // forceUnlockWorkspace serves POST
 // /api/v2/workspaces/{id}/actions/force-unlock. It releases the lock whoever
-// holds it. The body is optional: `tofu force-unlock` sends none. A body can
-// hold data.attributes.reason, which the audit entry of the release keeps,
-// and data.attributes.lock-id and lock-holder, which name the lock that the
+// holds it, but a job token does not release the lock of another job or of the
+// person who started its job. The body is optional: `tofu force-unlock` sends
+// none. A body can hold data.attributes.reason, which the audit entry of the
+// release keeps, and data.attributes.lock-id and lock-holder, which name the lock that the
 // caller saw. A lock that differs answers 409 and changes nothing. A
 // force-unlock of an unlocked workspace answers 409, except a repeat of the
 // last forced release by the same principal: the workspace service answers it
@@ -438,14 +471,7 @@ func (h *Handler) forceUnlockWorkspace(
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		h.writeError(ctx, w, errInvalidBody)
-
-		return
-	}
-
-	attrs, err := parseForceUnlock(body)
+	attrs, err := readForceUnlock(w, r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -466,6 +492,15 @@ func (h *Handler) forceUnlockWorkspace(
 		holder = ws.Lock.Holder
 	}
 
+	// Defense in depth: the workspace service refuses this force-unlock too.
+	// This check does not rely on that refusal, on the permission of the job or
+	// on the gates.
+	if lockTakenByOtherJob(ws.Lock, p) {
+		h.refuseForceUnlock(w, r, p, obj, lockConflict(id, holder))
+
+		return
+	}
+
 	allow, err := h.rules().Allowance(ctx, p, ws, obj)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -483,19 +518,16 @@ func (h *Handler) forceUnlockWorkspace(
 		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
 	}
 
-	expect := workspace.Lock{
-		LockedAt: time.Time{},
-		ID:       attrs.LockID,
-		Holder:   attrs.LockHolder,
-		Reason:   "",
-		TokenID:  "",
-		JobID:    "",
-	}
-
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
-		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,
+		workspace.WithJob(ctx, p.JobTokenID()), id, attrs.namedLock(), p.Subject, allow, record,
 		forceUnlockEntry(r, p, obj, attrs.Reason),
 	)
+	if errors.Is(err, workspace.ErrLockTokenMismatch) {
+		h.refuseForceUnlock(w, r, p, obj, lockConflict(id, h.refusingHolder(ctx, id, err)))
+
+		return
+	}
+
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.writeError(ctx, w, err)

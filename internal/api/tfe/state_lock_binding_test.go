@@ -132,9 +132,9 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 }
 
 // TestDeclareRefusesALockWithNoTokenID holds the lock with an empty token ID,
-// as a lock that a console session, a job token or the bootstrap token took.
-// A job token of the same subject declares. The lock names no one token, so
-// the job token does not pass as the holder: the full guard runs, refuses, and
+// as a lock that a console session or the bootstrap token took. A console
+// session of the same subject declares. The lock names no one token, so the
+// session does not pass as the holder: the full guard runs, refuses, and
 // the route answers 403 with one denied audit entry and no declare. It fails
 // when the holder check accepts an empty token ID.
 func TestDeclareRefusesALockWithNoTokenID(t *testing.T) {
@@ -146,7 +146,7 @@ func TestDeclareRefusesALockWithNoTokenID(t *testing.T) {
 	entries := newTestAudit()
 
 	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
-	req.Header.Set("Authorization", "Bearer token-job")
+	req.Header.Set("Authorization", "Bearer token-session")
 
 	rec := httptest.NewRecorder()
 	newTwoTokenHandlerWithAudit(t, ws, guard, entries).ServeHTTP(rec, req)
@@ -314,7 +314,7 @@ func TestDeclareBindsTheLockToTheJobThatTookIt(t *testing.T) {
 		},
 		{
 			name: "a job token under a lock with no binding", tokenID: "", jobID: "", caller: "token-job-a",
-			wantCode: http.StatusForbidden, wantGuard: 1,
+			wantCode: http.StatusConflict, wantGuard: 0,
 		},
 		{
 			name: "a session under a job lock", tokenID: "", jobID: "job-a", caller: "token-session",
@@ -651,6 +651,7 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		{name: "another job of the subject", lockToken: "", lockJob: "job-a", caller: "token-job", refused: true},
 		{name: "an access token under a job lock", lockToken: "", lockJob: "job-a", caller: "token-a", refused: true},
 		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "token-b", refused: false},
+		{name: "a job under a lock with no binding", lockToken: "", lockJob: "", caller: "token-job-a", refused: true},
 	}
 
 	for _, tc := range tests {
@@ -791,4 +792,130 @@ func TestRestoreFailsClosedWhenTheLockReadFails(t *testing.T) {
 	if reads < 2 {
 		t.Fatalf("GetByID ran %d times, want the read of the binding check too", reads)
 	}
+}
+
+// forceUnlockUnderALock shows the lock lock, and records each force-unlock.
+type forceUnlockUnderALock struct {
+	recordingForceUnlock
+
+	lock workspace.Lock
+}
+
+func (f forceUnlockUnderALock) GetByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
+	w, err := stubWorkspaceByID(id)
+	w.Lock = f.lock
+
+	return w, err
+}
+
+// TestForceUnlockByAJobKeepsTheLockOfAnotherJob sends a force-unlock. A job
+// never ends the lock of another job or of its own person: 409 with one denied
+// entry and no call of the service. The last row lets the service refuse alone,
+// and the entry is there too. A person passes. It fails when the handler stops
+// comparing the job, or stops writing the entry.
+func TestForceUnlockByAJobKeepsTheLockOfAnotherJob(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, holder, lockJob, caller string
+		err                           error
+		calls                         int
+		refused                       bool
+	}{
+		{
+			name:    "another job",
+			holder:  "tester",
+			lockJob: "job-b",
+			caller:  "token-job-a",
+			err:     nil,
+			calls:   0,
+			refused: true,
+		},
+		{
+			name:    "a job of another person",
+			holder:  "bob",
+			lockJob: "job-b",
+			caller:  "token-job-a",
+			err:     nil,
+			calls:   0,
+			refused: true,
+		},
+		{
+			name:    "the person of the job",
+			holder:  "tester",
+			lockJob: "",
+			caller:  "token-job-a",
+			err:     nil,
+			calls:   0,
+			refused: true,
+		},
+		{
+			name:    "the job of the lock",
+			holder:  "tester",
+			lockJob: "job-a",
+			caller:  "token-job-a",
+			err:     nil,
+			calls:   1,
+			refused: false,
+		},
+		{name: "a person", holder: "tester", lockJob: "job-b", caller: "token-a", err: nil, calls: 1, refused: false},
+		{
+			name: "a refusal of the service", holder: "tester", lockJob: "job-a", caller: "token-job-a",
+			err: workspace.ErrLockTokenMismatch, calls: 1, refused: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := forceUnlockUnderALock{
+				recordingForceUnlock: newRecordingForceUnlock(tc.err),
+				lock: workspace.Lock{
+					LockedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ID: "lock-1",
+					Holder: tc.holder, Reason: "", TokenID: "", JobID: tc.lockJob,
+				},
+			}
+			entries := newTestAudit()
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, forceUnlockTarget, http.NoBody)
+			req.Header.Set("Authorization", "Bearer "+tc.caller)
+
+			rec := httptest.NewRecorder()
+			newTwoTokenHandlerWithAudit(t, ws, newFakeGuard(nil), entries).ServeHTTP(rec, req)
+
+			want, wantDenied := http.StatusOK, 0
+			if tc.refused {
+				want, wantDenied = http.StatusConflict, 1
+			}
+
+			if calls := len(ws.recorded()); rec.Code != want || calls != tc.calls {
+				t.Fatalf("force-unlock answers %d with %d calls, want %d and %d: %s",
+					rec.Code, calls, want, tc.calls, rec.Body)
+			}
+
+			if got := forceUnlockDenials(entries); got != wantDenied {
+				t.Fatalf("denied entries = %d, want %d", got, wantDenied)
+			}
+		})
+	}
+}
+
+// forceUnlockDenials counts the denied unit:write-forced entries of a job that
+// did not take the lock.
+func forceUnlockDenials(entries *testAudit) int {
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	denied := 0
+
+	for i := range entries.entries {
+		e := &entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(identity.ActionUnitWriteForced) &&
+			strings.HasPrefix(e.Reason, "the lock does not name the job of the token") {
+			denied++
+		}
+	}
+
+	return denied
 }

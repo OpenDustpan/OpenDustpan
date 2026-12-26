@@ -164,6 +164,27 @@ Error saving state: error uploading state: conflict Workspace ws-... is locked b
 The same rule applies to a `POST` of the HTTP backend that names the ID of
 such a lock: it gets 423 with the lock info.
 
+A lock that a job token takes through the HTTP backend stores the ID of its job
+too, so only that job writes state under it. The refusal of a `LOCK` names the ID
+of the lock, but another job cannot use this ID. Its `LOCK` with the same ID gets
+423, and its `UNLOCK` gets 409.
+
+A job token never ends the lock of another job. It also never ends a lock that its
+own person holds without that job. This rule holds for an unlock and for a
+force-unlock, on both APIs, and the server writes a denied entry to the audit log.
+A person with another credential can end the lock of a job. The person who holds
+the lock names its ID in `tofu force-unlock`. Each other person also needs
+`unit:write-forced`.
+
+One case is different: a lock that names no job, and that another person holds. A
+job token in the apply phase can end this lock when its grant has
+`unit:write-forced`. The audit entry names the job.
+
+A lock that an access token takes through the HTTP backend stores no token. A
+`POST` of the HTTP backend must name the ID of this lock. The TFE-compatible API
+names no lock ID, so another access token of the same principal can write state
+under this lock there, after the check. A job token gets a refusal on both APIs.
+
 To write from the other token, end the lock first. The run of the token that
 took the lock releases it when the run ends. If that run stopped, a principal
 with `unit:write-forced` runs `tofu force-unlock`. Then the other token takes a
@@ -172,7 +193,8 @@ new lock and writes under it.
 A lock that the server cannot tie to a token or a job, for example one that a
 session, the bootstrap token or the HTTP backend took, binds only the
 principal. Each state version of that principal under it meets the check, with
-the access limit of the token that writes.
+the access limit of the token that writes. A job token writes no state under such
+a lock, because the lock does not name its job.
 
 A lock that a tool holds when you save a new gate was taken under the old
 gates. The new gate does not change it: the holder can write state versions

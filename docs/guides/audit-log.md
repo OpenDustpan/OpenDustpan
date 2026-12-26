@@ -395,6 +395,7 @@ A refusal that a domain package decides also writes an entry, in the place where
 These refusals write an entry:
 
 - An OpenTofu `UNLOCK` that names a lock that is not the current lock, and an `UNLOCK` that finds the lock changed or held by another principal. The `action` is `unit:lock`.
+- An unlock or a force-unlock by a job token whose job did not take the lock. The lock belongs to another job, or to the person who started the job. The `action` is `unit:lock` for the HTTP backend, `unit:write` for the unlock of the TFE-compatible API, and `unit:write-forced` for its force-unlock.
 - The removal of a manual lock by a principal that is not the holder, and a removal that finds the lock changed. The `action` is the action of the route: `unit:lock` for the removal, `unit:manage` for the force-unlock.
 - A grant, a role or a membership add that gives more than the principal who makes it holds. The `action` is the action of the route. A refusal that names the missing actions writes `outside the reach of the caller: ` and then each missing action with its object, for example `outside the reach of the caller: server:backup on the installation`. A refusal with no missing action keeps `grant gives more than the granter holds`.
 - A create or a rotation of a token whose service principal reaches outside the reach of the caller. The `reason` names the missing actions and their objects, as above.
