@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -417,7 +418,15 @@ func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.St
 // SetProviderAdminForTest sets the service of the stored sign-in providers of
 // h. Call it before h serves a request.
 func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
-	h.signIn.admin = admin
+	var cfg SignIn
+
+	cfg.Admin = admin
+	h.signIn.admin, h.signIn.methods = admin, cfg.StepMethod
+}
+
+// OwnershipEntriesForTest calls ownershipEntries, the read of the text of when.
+func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error) {
+	return ownershipEntries(raw)
 }
 
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry

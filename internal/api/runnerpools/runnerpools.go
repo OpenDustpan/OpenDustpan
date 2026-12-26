@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -42,9 +43,11 @@ const (
 // session cookie of a request with no Authorization header; nil accepts
 // access tokens only.
 type Config struct {
-	Namespaces *namespace.Service
-	Pools      runner.PoolStore
-	Members    runner.MemberStore
+	// Idempotency handles drain and retire. Nil refuses a key.
+	Idempotency *idempotent.Middleware
+	Namespaces  *namespace.Service
+	Pools       runner.PoolStore
+	Members     runner.MemberStore
 
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
@@ -78,6 +81,7 @@ type Config struct {
 
 // Handler serves the runner management API.
 type Handler struct {
+	idem       *idempotent.Middleware
 	namespaces *namespace.Service
 	pools      runner.PoolStore
 	members    runner.MemberStore
@@ -144,6 +148,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	h := &Handler{
+		idem:       cfg.Idempotency,
 		namespaces: cfg.Namespaces,
 		pools:      cfg.Pools,
 		members:    cfg.Members,

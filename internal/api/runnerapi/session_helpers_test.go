@@ -42,6 +42,12 @@ type sessionJobs struct {
 	// seed holds log counters above the bytes that the case sent, so a case of
 	// a cap does not write 256 MiB. The reserve adds them to the stored chunks.
 	seed map[string]logSeed
+	// proxyOpen is the open of the proxy log, and batches its records.
+	proxyOpen job.ProxyLogOpen
+	batches   [][]byte
+
+	// recordToken is the claim token of each step record.
+	recordToken int64
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -57,7 +63,50 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
+		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil,
+		recordToken: 1,
 	}
+}
+
+// OpenProxyLog keeps the open. The fake holds the log of one claim.
+func (f *sessionJobs) OpenProxyLog(_ context.Context, _ job.PhaseClaim, o job.ProxyLogOpen) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-open"]; err != nil {
+		return err
+	}
+
+	f.proxyOpen = o
+
+	return nil
+}
+
+// AppendProxyRecords keeps a batch by the rules of the port: the next number
+// adds it, a stored number with the same bytes changes nothing.
+func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a job.ProxyAppend) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-append"]; err != nil {
+		return err
+	}
+
+	lines := a.Batch.Lines()
+
+	switch {
+	case a.Session != f.proxyOpen.Session:
+		return fmt.Errorf("%w: another session", job.ErrInvalid)
+	case a.Seq < len(f.batches) && !bytes.Equal(f.batches[a.Seq], lines):
+		return fmt.Errorf("%w: other records", job.ErrConflict)
+	case a.Seq > len(f.batches):
+		return fmt.Errorf("%w: not the next batch", job.ErrInvalid)
+	case a.Seq == len(f.batches):
+		f.batches = append(f.batches, lines)
+	default:
+	}
+
+	return nil
 }
 
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {
@@ -201,7 +250,12 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		}
 
 		records = append(records, job.StepRecord{
-			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
+			Name:        name,
+			Token:       f.recordToken,
+			ExitCode:    code,
+			StartedAt:   time.Unix(1, 0),
+			FinishedAt:  time.Unix(2, 0),
+			Log:         ref,
 			Earlier:     nil,
 			CleanupMode: "",
 			RunAs:       nil,
@@ -217,16 +271,37 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: 0,
 	}
 
 	return job.Job{
-		Intent: nil, Cleanup: nil,
-		ID: id, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: []job.Phase{phase}, Current: 0,
-		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
-		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
-		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		ID:             id,
+		NamespaceID:    "",
+		Spec:           spec,
+		State:          "",
+		Wait:           "",
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         []job.Phase{phase},
+		Current:        0,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   "",
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 	}, nil
 }
 
@@ -307,7 +382,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		phases[i] = job.Phase{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 			Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: 0,
 		}
 	}
 
@@ -335,12 +410,33 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	var spec job.Spec
 
 	return job.Job{
-		Intent: nil, Cleanup: nil,
-		ID: c.Job, NamespaceID: "", Spec: spec, State: "", Wait: "", Reason: "", Phases: phases, Current: 0,
-		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
-		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
-		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
-		StartedByID: "",
+		ID:             c.Job,
+		NamespaceID:    "",
+		Spec:           spec,
+		State:          "",
+		Wait:           "",
+		WaitsFor:       "",
+		Reason:         "",
+		Phases:         phases,
+		Current:        0,
+		StartedBy:      "",
+		Source:         "",
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   "",
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		StartedByID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 	}
 }
 
@@ -366,6 +462,14 @@ func (f *sessionJobs) seedLog(step string, chunks int, size int64) {
 	defer f.mu.Unlock()
 
 	f.seed[step] = logSeed{chunks: chunks, bytes: size}
+}
+
+// endPlan records the end of each step of the plan phase, with no call.
+func (f *sessionJobs) endPlan() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ended["init"], f.ended["plan"] = 0, 0
 }
 
 // initChunks returns the chunks that the fake stored for the step init.

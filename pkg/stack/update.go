@@ -29,6 +29,15 @@ var (
 	ErrWrongUpdateState = errors.New("update does not allow this in its current state")
 	// ErrLeaseInvalid reports a lease token that does not belong to the update.
 	ErrLeaseInvalid = errors.New("invalid update lease token")
+	// ErrJobClaimEnded reports a lease request for an update whose job lost the
+	// claim that it had when it started the update: the job ended, it runs
+	// another phase, another runner took the phase over, or the claim expired.
+	// It wraps ErrLeaseInvalid, because the lease ends with that claim.
+	ErrJobClaimEnded = fmt.Errorf("%w: the job phase that started the update ended", ErrLeaseInvalid)
+	// ErrJobNotLive reports the start of an update by a job that holds no live
+	// claim on a phase of the stack. It wraps identity.ErrJobTokenEnded, so
+	// that the start answers as for a job token that ended.
+	ErrJobNotLive = fmt.Errorf("%w: the job has no live claim on the stack", identity.ErrJobTokenEnded)
 	// ErrAccessTokenUnchecked reports a lease request for an update that an access
 	// token started, when no token checker is wired (fail closed).
 	ErrAccessTokenUnchecked = errors.New("access token of update cannot be checked")
@@ -277,6 +286,10 @@ type Update struct {
 	// checkpoint write of the update records it as the origin job of the
 	// state version it publishes, and so does the end of the update.
 	JobID string
+	// JobClaim is the claim that the job JobID had when the update started.
+	// StartUpdate of the store reads it and sets it. It is the zero value for
+	// an update with no JobID.
+	JobClaim JobClaim
 	// GitHead is the commit the client reported with the update, or empty.
 	// Every checkpoint write of the update records it as the origin commit
 	// of the state version it publishes, and so does the end of the update.
@@ -302,12 +315,39 @@ type Update struct {
 	CheckpointBytes int64
 }
 
+// JobClaim names one claim of a job on the durable operation of one of its
+// phases. Another phase of the job has another operation, and a runner that
+// takes the phase over has a higher token, so the operation and the token name
+// one runner that runs one phase.
+type JobClaim struct {
+	// Operation is the ID of the durable operation of the phase.
+	Operation string
+	// Token is the claim token of the claim. The first claim of an operation
+	// has the token 1.
+	Token int64
+	// Fence is the failover version of the namespace when the update started. A
+	// restore can bring back an operation with a claim token that a runner took
+	// before the restore, so the first two fields do not tell the two claims
+	// apart. A restore and a failover raise this version.
+	Fence int64
+}
+
 // Mutates reports whether the update may change the stack's state: neither a
 // "preview" nor a dry run of another kind. Only one mutating update runs per
 // stack at a time; previews never block or wait, take no version and are not
 // history.
 func (u Update) Mutates() bool {
-	return !u.DryRun && u.Kind != KindPreview
+	return mutates(u.Kind, u.DryRun)
+}
+
+// Mutates reports whether an update of the plan may change the state of the
+// stack, as Update.Mutates does.
+func (p Plan) Mutates() bool {
+	return mutates(p.Kind, p.DryRun)
+}
+
+func mutates(kind UpdateKind, dryRun bool) bool {
+	return !dryRun && kind != KindPreview
 }
 
 // Origin is the writer that every state version of the update records: the

@@ -70,7 +70,7 @@ const (
 
 // The tables of the replay records of the Idempotency-Key header, the server
 // key of their fingerprints, the heartbeats of the workers, and the state
-// version of each unit. See EmptiedTables. TableBlobDeleteLeases stays in this
+// version of each unit. See EmptiedTables and DerivedTables. TableBlobDeleteLeases stays in this
 // block with the lease tables, but a restore keeps its live rows: see
 // ControlTables.
 const (
@@ -80,6 +80,10 @@ const (
 	// it: the code lives 10 minutes and names a person of the installation
 	// that made it. The marker table, TableFirstAdministrator, travels.
 	TableFirstAdministratorCodes = "first_administrator_codes"
+	// TableFollowsDeliveries stays empty until publication. Before the
+	// first writer ships, move it out of EmptiedTables and handle restore.
+	TableFollowsDeliveries = "follows_deliveries"
+
 	// TableGateBreakGlassPasses holds the break-glass passes of gates in
 	// error. A pass lives 15 minutes and is used once, so a backup leaves it
 	// out and a restore empties it: a restored pass that a write used after
@@ -99,7 +103,12 @@ const (
 	// restore empties it, so the next walk starts at the newest job.
 	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
 	TableJobTokens              = "job_tokens"
-	TableLocalUserResets        = "local_user_resets"
+	// TableSourceSnapshotJobs names the jobs that use a source snapshot.
+	TableSourceSnapshotJobs = "source_snapshot_jobs"
+	// TableSourceSnapshots holds the source snapshots. Their blobs are not in
+	// a backup, so the rows are not in it.
+	TableSourceSnapshots = "source_snapshots"
+	TableLocalUserResets = "local_user_resets"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
@@ -113,6 +122,11 @@ const (
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.
 	TableProfileOpenSessions = "profile_open_sessions"
+	// TableRegistryBlobHolds holds the holds of the publishes and of the
+	// registry sweep on content blobs. A hold names work that runs now, so a
+	// backup leaves it out. A restore empties it: a publish from before the
+	// restore then holds nothing, and the store refuses its release.
+	TableRegistryBlobHolds = "registry_blob_holds"
 	// TableSessionKeys holds the session key versions, wrapped by the
 	// key-encryption key. A backup leaves it out, and a restore empties it:
 	// the running server then makes a new ring, so each session and each
@@ -182,9 +196,9 @@ const TableTOTPFactors = "mfa_totp_factors"
 //nolint:gochecknoglobals // The shared frozen table list: Go has no constant slices, and both adapters use this one source.
 var Tables = []string{
 	portTableNamespaces,
-	"stacks",
+	portTableStacks,
 	"stack_tags",
-	"updates",
+	portTableUpdates,
 	"checkpoints",
 	"checkpoint_supersedes",
 	"update_events",
@@ -209,7 +223,7 @@ var Tables = []string{
 	"gate_records",
 	"blob_purges",
 	"workspaces",
-	"state_versions",
+	portTableStateVersions,
 	"audit_entries",
 	TablePrincipals,
 	TablePrincipalGroups,
@@ -279,6 +293,7 @@ var Tables = []string{
 	"notification_sink_secrets",
 	"notification_sink_refs",
 	"agent_probe_usage",
+	TableAgentHMACKey,
 	"agent_secret_items",
 	"agent_connection_current",
 	"agent_secret_refs",

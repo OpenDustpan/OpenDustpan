@@ -174,6 +174,7 @@ func (f *benchSaveFixture) startBenchUpdate(b *testing.B, id string) stack.Updat
 	ctx := b.Context()
 
 	u := stack.Update{
+		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		TokenID:         "",
 		JournalVersion:  0,
 		CLIVersion:      "",

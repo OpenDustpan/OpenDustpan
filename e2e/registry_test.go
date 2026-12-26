@@ -290,6 +290,7 @@ func runRegistryOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	sc.publishGood(ctx, t)
+	sc.installByID(ctx, t)
 	sc.answerNotFound(ctx, t)
 	sc.refuseHostileReleases(ctx, t)
 	sc.removeASecondKey(ctx, t)
@@ -338,6 +339,56 @@ func (sc *registryScenario) publishGood(ctx context.Context, t *testing.T) {
 	const name = "registry init"
 
 	sc.env.StepIn(ctx, t, dir, step(name, sc.checkInit(name, dir, good), "init", "-input=false", "-no-color"))
+}
+
+// listedNamespace is the part of a namespace of the namespace list that
+// installByID reads.
+type listedNamespace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// listedNamespaces is one page of the namespace list.
+type listedNamespaces struct {
+	Namespaces []listedNamespace `json:"namespaces"`
+}
+
+// installByID reads the ID of the namespace from the namespace list and installs
+// the published version with the real CLI from the address that holds the ID.
+func (sc *registryScenario) installByID(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	status, body, err := sc.env.ServerAPIStatus(ctx, http.MethodGet, "/api/server/namespaces", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list namespaces = %d %s, %v", status, body, err)
+	}
+
+	var page listedNamespaces
+
+	if err = json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatalf("list namespaces: %v", err)
+	}
+
+	id := ""
+
+	for _, ns := range page.Namespaces {
+		if ns.Name == e2e.Namespace {
+			id = ns.ID
+		}
+	}
+
+	if id == "" {
+		t.Fatalf("the namespace list holds no ID of %s: %s", e2e.Namespace, body)
+	}
+
+	byID := *sc
+	byID.address = sc.env.Host() + "/" + id + "/" + providerName
+
+	dir := sc.env.WriteRegistryProject(t, "project-by-id", fmt.Sprintf(registryConfig, byID.address, "1.0.0"))
+
+	const name = "registry init with the namespace ID"
+
+	sc.env.StepIn(ctx, t, dir, step(name, byID.checkInit(name, dir, sc.good), "init", "-input=false", "-no-color"))
 }
 
 // checkProviders proves that the provider list answers 200 with one page that
@@ -500,8 +551,9 @@ func (sc *registryScenario) checkInit(name, dir string, p registryProvider) func
 			return fmt.Errorf("%w: the lock file lacks zh:%s: %s", errUnexpected, p.archiveSHA(), lock)
 		}
 
-		versions := "/v1/providers/" + e2e.Namespace + "/payments/versions"
-		download := "/v1/providers/" + e2e.Namespace + "/payments/" + p.version + "/download/linux/amd64"
+		base := "/v1/providers/" + strings.TrimPrefix(sc.address, sc.env.Host()+"/")
+		versions := base + "/versions"
+		download := base + "/" + p.version + "/download/linux/amd64"
 
 		if !sc.env.Requested(name, http.MethodGet, versions) ||
 			!sc.env.Requested(name, http.MethodGet, download) {

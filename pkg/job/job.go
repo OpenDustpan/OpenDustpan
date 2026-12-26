@@ -84,6 +84,9 @@ var (
 	// the lock (manuallock.LockedError), which names the holder and the
 	// reason. A phase that runs already is not affected.
 	ErrLocked = errors.New("a manual lock covers the unit")
+	// ErrUnprovenSuccess reports a success of a phase that the step records of
+	// the phase do not support. An error that wraps it wraps ErrInvalid too.
+	ErrUnprovenSuccess = errors.New("the step records do not support the success of the phase")
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
@@ -99,6 +102,11 @@ var (
 	// change.propose or state.write covers. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
+	// ErrCheckUnavailable reports that a start check could not run. Check it
+	// before each refusal, because the error also matches the refusal: a failed
+	// gate read matches ErrGateEnforced, and a failed read of the unit matches
+	// ErrInvalid and ErrUnitOutsideFence.
+	ErrCheckUnavailable = errors.New("a start check is unavailable")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
 	ErrFinished = errors.New("job already ended")
@@ -462,10 +470,16 @@ type Job struct {
 	// Wait tells why a queued job does not dispatch now. It is empty when
 	// the job is not queued, or when nothing holds it.
 	Wait WaitReason
+	// WaitsFor names what holds a queued job: the ID of the other job or of the
+	// change freeze, or the kind of the object with the manual lock (unit,
+	// collection or namespace), because a lock has no ID. It is empty when Wait is
+	// empty, and when the server does not know the holder.
+	WaitsFor string
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
 	// which names the state versions that made its plan stale. A recheck
-	// that adds an approval wait records ReasonApprovalDefault.
+	// that adds an approval wait records ReasonApprovalDefault. A dispatch
+	// clears the reason.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.
@@ -550,6 +564,9 @@ type Phase struct {
 	// the phase runs again from its first step, and the records of the
 	// earlier claims stay.
 	Steps []StepRecord
+	// ProxyLogs are the logs of the job proxies of the phase, one for each
+	// claim that opened a proxy session, in order.
+	ProxyLogs []ProxyLog
 	// StateVersion is the current state version of the unit at the last
 	// claim of a plan phase. The store sets it in the transaction of the
 	// claim. PutPlan copies it to the stored plan, and fails the phase when
@@ -802,3 +819,9 @@ func (logDiffersError) Error() string { return "the log differs from the stored 
 
 // Is makes ErrLogDiffers an ErrConflict.
 func (logDiffersError) Is(target error) bool { return target == ErrConflict }
+
+// Hold returns what keeps the queued job j from its dispatch. Its reason is
+// WaitNone when nothing does.
+func (j *Job) Hold() WaitHold {
+	return WaitHold{Reason: j.Wait, For: j.WaitsFor}
+}

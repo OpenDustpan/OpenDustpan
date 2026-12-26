@@ -105,6 +105,36 @@ func (r *progressReader) Read(b []byte) (int, error) {
 	return same(n, err)
 }
 
+// answer returns r, the reader of the body of an answer with no scan for a credential.
+// size is the Content-Length of the answer, or -1 when the host gave none.
+//
+// A client that has all bytes can close before the end of the answer comes from the
+// host. Its close cancels the request. That cancellation is the end of the answer, and
+// not a failure of the host. Every other error stays.
+func (p *progress) answer(r io.ReadCloser, size int64) io.ReadCloser {
+	return &answerReader{ReadCloser: r, p: p, left: size}
+}
+
+type answerReader struct {
+	io.ReadCloser
+
+	p *progress
+	// left is the number of bytes that did not come yet. It is below 0 when the
+	// size is not known.
+	left int64
+}
+
+func (r *answerReader) Read(b []byte) (int, error) {
+	n, err := r.ReadCloser.Read(b)
+	r.left -= int64(n)
+
+	if r.left == 0 && errors.Is(err, context.Canceled) && !r.p.stalled() {
+		return n, io.EOF
+	}
+
+	return same(n, err)
+}
+
 // idleListener gives each connection of a client the idle limit.
 type idleListener struct {
 	net.Listener

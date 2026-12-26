@@ -11,9 +11,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// Writer saves triggers. A store must enforce both write paths so that a
+// Writer saves triggers. A store must enforce all write paths so that a
 // caller cannot save a service binding through an unchecked write.
 type Writer interface {
+	// PutSchedule is the manager's unbound schedule write. Like PutBound
+	// for schedules, it requires a jobs pool in the same namespace in the
+	// fenced transaction. Without one it returns runner.ErrPoolRequired
+	// and writes nothing. Put remains available for storage-only writes.
+	PutSchedule(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry) error
+
 	// PutBound calls binding.Check with the reads of the write transaction
 	// under the grant lock. A missing or stale binding returns ErrRunAs and
 	// writes nothing. All other checks and errors are the same as for Put.
@@ -24,7 +30,7 @@ type Writer interface {
 	// replace cannot change the unit or the kind. In one transaction it checks
 	// the fence, reads both live installation limits in one snapshot,
 	// checks any new trigger or follower against all saved rows (including
-	// disabled ones), reads the follows triggers of the namespace, applies
+	// disabled ones), reads follows triggers for non-schedules, applies
 	// CheckCycle, writes the trigger, and appends the audit entry e. The
 	// caller stamps the time and the actor on e.
 	//
@@ -213,8 +219,8 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// A manual fire uses the caller. A schedule has no principal and starts
-// nothing. A follows trigger uses its run-as principal.
+// A manual fire uses the caller. A schedule trigger can name a run-as
+// principal, but it starts nothing. A follows trigger uses its run-as principal.
 // A resolver can identify the selected service for a refusal audit. Even
 // with a resolver, automatic follows plans stay closed until the job and
 // output paths can enforce the binding.
@@ -242,6 +248,11 @@ type Dispatcher interface {
 	// in ID order. It returns ErrInvalid for a malformed event and
 	// ErrVersionMismatch for a stale or intermediate version. A failed
 	// recheck stops the remaining followers and preserves earlier outcomes.
+	// A denial stays in its outcome. If its audit fails, the returned error
+	// also includes the denial and audit failure, even after a later stop.
+	// So check for ErrVersionMismatch before ErrRunAs. The text holds trigger
+	// IDs and can hold driver text: write it to the server log only, never to
+	// an answer. A replay of the event audits each denial again.
 	// Automatic starts return ErrRunAs even with a valid service until the
 	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)
@@ -296,15 +307,19 @@ func (a Applied) Validate() error {
 		return fmt.Errorf("%w: unit: %w", ErrInvalid, err)
 	}
 
-	if a.Version == "" || len(a.Version) > MaxVersionBytes {
+	return validateVersion(a.Version)
+}
+
+func validateVersion(version string) error {
+	if version == "" || len(version) > MaxVersionBytes {
 		return fmt.Errorf("%w: an applied event names its state version", ErrInvalid)
 	}
 
 	// Defense in depth: the version goes into an idempotency key, so the
 	// check allows only the bytes that keep the key in one piece. The tool
 	// package that sends the event checks the version too.
-	for i := range len(a.Version) {
-		if !versionByte(a.Version[i]) {
+	for i := range len(version) {
+		if !versionByte(version[i]) {
 			return fmt.Errorf("%w: a state version has a byte that is not in a-z, A-Z, 0-9, \"-\", \"_\" or \".\"",
 				ErrInvalid)
 		}

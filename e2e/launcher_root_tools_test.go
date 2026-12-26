@@ -84,9 +84,10 @@ func TestRootLauncherRunsTheRealTools(t *testing.T) {
 			env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
 			c := claimAPhase(t, env)
 
-			code, stderr := startLauncher(t, env, &launcherCall{
+			cmd, stderr := startLauncher(t, env, &launcherCall{
 				bin: bin, handoff: c.handoff, shim: shim, workDir: run.work, attr: attr,
 			})
+			code := waitLauncher(t, cmd)
 			out := readFileIn(t, run.out)
 			t.Logf("the launcher ended with %d:\n%s\nthe tool wrote:\n%s", code, stderr, out)
 
@@ -169,8 +170,9 @@ func prepareRootTool(t *testing.T, fetcher *e2e.Fetcher, tt *rootToolCase, cli e
 	}
 
 	// The first lines of the output show the user and the capabilities of the
-	// step. The script holds no credential of the server.
-	head := "#!/bin/sh\nset -e\nexec >>'" + run.out + "' 2>&1\nid -u\ngrep '^CapEff:' /proc/self/status\n"
+	// step. The script holds no credential of the server. Descriptor 3 is the
+	// output that the launcher reads: the readable plan goes there.
+	head := "#!/bin/sh\nset -e\nexec 3>&1 >>'" + run.out + "' 2>&1\nid -u\ngrep '^CapEff:' /proc/self/status\n"
 
 	var source toolSource
 
@@ -244,13 +246,15 @@ resource "random_pet" "greeting" {}
 
 	return toolSource{path: source, script: "export TF_PLUGIN_CACHE_DIR='" + run.cache + "' TF_CLI_ARGS=-no-color\n" +
 		"export TF_CLI_CONFIG_FILE='" + config + "'\n" +
+		"if [ \"$1\" = show ]; then exec '" + cli.Binary() + "' \"$@\" >&3; fi\n" +
 		"exec '" + cli.Binary() + "' \"$@\"\n"}
 }
 
 // pulumiRootTool writes a Pulumi program, and returns its path and the script
 // that starts the Pulumi CLI with PULUMI_HOME, which holds the plugin cache. The
 // step init installs a plugin and makes a stack, and the step plan runs a
-// preview. The state is in a directory, so the script needs no token.
+// preview. The state is in a directory, so the script needs no token. The job is
+// an OpenTofu job, so the script also writes the plan file and the readable plan.
 func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2e.Install) toolSource {
 	t.Helper()
 
@@ -260,6 +264,18 @@ func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2
 	plugin, err := fetcher.TerraformPlugin(ctx)
 	if err != nil {
 		t.Fatalf("fetch the Pulumi plugin: %v", err)
+	}
+
+	yaml, err := fetcher.YAMLPlugin(ctx, cli)
+	if err != nil {
+		t.Fatalf("fetch the YAML plugin: %v", err)
+	}
+
+	// The CLI cannot download the plugin here, so a CLI that does not ship it
+	// gets it from the verified archive.
+	installYAML := ""
+	if yaml != "" {
+		installYAML = "  pulumi plugin install language yaml " + e2e.YAMLPluginVersion + " --exact --file '" + yaml + "'\n"
 	}
 
 	source := filepath.Join(run.checkout, "Pulumi.yaml")
@@ -276,9 +292,11 @@ func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2
 		"export PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true PATH='" + cli.Dir + "':\"$PATH\"\n" +
 		"if [ \"$1\" = init ]; then\n" +
 		"  pulumi plugin install resource terraform " + e2e.TerraformPluginVersion + " --exact --file '" + plugin + "'\n" +
+		installYAML +
 		"  exec pulumi stack init dev --non-interactive\n" +
 		"fi\n" +
-		"exec pulumi preview --stack dev --non-interactive\n"}
+		"if [ \"$1\" = show ]; then echo '{}' >&3; exit; fi\n" +
+		"pulumi preview --stack dev --non-interactive\n" + writePlan}
 }
 
 // firstStepFailed checks that the job failed at its first step, with the exit
@@ -296,7 +314,7 @@ func firstStepFailed(t *testing.T, env *e2e.Env, jobID string) {
 			}
 
 			if doc.State != "failed" || len(doc.Phases) == 0 || len(doc.Phases[0].Steps) != 1 ||
-				doc.Phases[0].Steps[0].ExitCode == 0 {
+				doc.Phases[0].Steps[0].ExitCode == nil || *doc.Phases[0].Steps[0].ExitCode == 0 {
 				return fmt.Errorf("%w: want a failed job with one failed step: %s", errLauncherRun, body)
 			}
 
