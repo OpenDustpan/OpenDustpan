@@ -64,7 +64,9 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 			return refusePlanf("the step declares output %q, and only a plan phase stores an output", kind)
 		case o.Kind != string(job.OutputPlanDisplay) && o.Kind != string(job.OutputPlanApply):
 			return refusePlanf("this launcher release cannot upload output %q", kind)
-		case !job.ValidOutputPath(o.Path):
+		case len(o.Args) != 0 && !validOutputProgram(o):
+			return refusePlanf("the program of output %q is not valid", kind)
+		case len(o.Args) == 0 && !job.ValidOutputPath(o.Path):
 			return refusePlanf("the path of output %q is not inside the checkout", kind)
 		case r.countOutputs(o.Kind) != 1:
 			return refusePlanf("the phase declares output %q more than once", kind)
@@ -115,10 +117,20 @@ func (r *phaseRun) storePlan(
 		return res
 	}
 
+	// The wait for a program takes the events of the state itself, so the
+	// programs run before the context of the uploads exists.
+	kept, err := r.keepOutputs(ctx, step, log)
+	defer kept.close()
+
 	work, end := r.interruptible(ctx)
 	defer end()
 
-	parts, err := r.uploadOutputs(work, log)
+	var parts []protocol.PlanPart
+
+	if err == nil {
+		parts, err = r.uploadOutputs(work, log, kept)
+	}
+
 	if err == nil {
 		err = r.retry(work, func() error { return r.sess.CommitPlan(work, parts) })
 	}
@@ -136,12 +148,14 @@ func (r *phaseRun) storePlan(
 }
 
 // uploadOutputs uploads each output of the phase and returns the parts.
-func (r *phaseRun) uploadOutputs(ctx context.Context, log launcher.Masker) ([]protocol.PlanPart, error) {
+func (r *phaseRun) uploadOutputs(
+	ctx context.Context, log launcher.Masker, kept keptOutputs,
+) ([]protocol.PlanPart, error) {
 	var parts []protocol.PlanPart
 
 	for i := range r.sess.Assignment.Steps {
 		for _, o := range r.sess.Assignment.Steps[i].Outputs {
-			part, err := r.uploadOutput(ctx, o)
+			part, err := r.uploadOutput(ctx, o, kept)
 			if err != nil {
 				return nil, err
 			}
@@ -158,7 +172,13 @@ func (r *phaseRun) uploadOutputs(ctx context.Context, log launcher.Masker) ([]pr
 // uploadOutput uploads the output o. It reads the file two times: for the hash
 // that the proof signs, and for the upload. The server refuses the upload when
 // the file changed between the two.
-func (r *phaseRun) uploadOutput(ctx context.Context, o protocol.Output) (protocol.PlanPart, error) {
+func (r *phaseRun) uploadOutput(
+	ctx context.Context, o protocol.Output, kept keptOutputs,
+) (protocol.PlanPart, error) {
+	if k := kept[o.Kind]; k != nil {
+		return r.uploadFile(ctx, o.Kind, k.file, k.size)
+	}
+
 	var part protocol.PlanPart
 
 	f, size, err := r.identity.openPlanFile(r.checkout, o.Path)
@@ -175,18 +195,25 @@ func (r *phaseRun) uploadOutput(ctx context.Context, o protocol.Output) (protoco
 
 	defer closeQuietly(f)
 
+	return r.uploadFile(ctx, o.Kind, f, size)
+}
+
+// uploadFile uploads the first size bytes of f as the part kind.
+func (r *phaseRun) uploadFile(ctx context.Context, kind string, f *os.File, size int64) (protocol.PlanPart, error) {
+	var part protocol.PlanPart
+
 	sum, err := hashPlanFile(f, size)
 	if err != nil {
 		return part, err
 	}
 
-	part = protocol.PlanPart{Kind: o.Kind, Size: size, SHA256: sum}
+	part = protocol.PlanPart{Kind: kind, Size: size, SHA256: sum}
 
 	err = r.retry(ctx, func() error {
 		return r.sess.PutPlanPart(ctx, part, io.NewSectionReader(f, 0, size))
 	})
 	if err != nil {
-		return part, fmt.Errorf("upload output %s: %w", o.Kind, err)
+		return part, fmt.Errorf("upload output %s: %w", kind, err)
 	}
 
 	return part, nil
