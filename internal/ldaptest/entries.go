@@ -116,7 +116,7 @@ func (e entry) packet(attrs []string) *ber.Packet {
 // entries returns each entry of the directory: the tree, the service
 // account, the users and the groups, with the member and memberOf values
 // of each link.
-func (s *Server) entries() ([]entry, map[string]int) {
+func (s *Server) entries() ([]entry, *entryIndex) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -176,13 +176,82 @@ func (s *Server) entries() ([]entry, map[string]int) {
 	}
 
 	s.cache = out
-	s.index = make(map[string]int, len(out))
-
-	for i, e := range out {
-		s.index[strings.ToLower(e.text)] = i
-	}
+	s.index = newEntryIndex(out)
 
 	return s.cache, s.index
+}
+
+// entryIndex finds entries with no scan of the directory. Each value is a
+// position in the list of the entries.
+type entryIndex struct {
+	// byText has the entry of each DN, in lowercase.
+	byText map[string]int
+	// byDN has, for each DN attribute and each dnKey, the entries that hold the
+	// DN in the attribute, in the order of the list.
+	byDN map[string]map[string][]int
+}
+
+func newEntryIndex(entries []entry) *entryIndex {
+	x := &entryIndex{byText: make(map[string]int, len(entries)), byDN: map[string]map[string][]int{}}
+
+	for i, e := range entries {
+		x.byText[strings.ToLower(e.text)] = i
+
+		for name, keys := range e.dnKeys {
+			if x.byDN[name] == nil {
+				x.byDN[name] = map[string][]int{}
+			}
+
+			for key := range keys {
+				x.byDN[name][key] = append(x.byDN[name][key], i)
+			}
+		}
+	}
+
+	return x
+}
+
+// holders returns the entries for an equality of a DN attribute: the children
+// are the name and the value.
+func (x *entryIndex) holders(equality []*ber.Packet) ([]int, bool) {
+	if len(equality) != equalityParts {
+		return nil, false
+	}
+
+	name := strings.ToLower(string(octets(equality[0])))
+	if !isDNAttribute(name) {
+		return nil, false
+	}
+
+	return x.byDN[name][dnKey(string(octets(equality[1])))], true
+}
+
+// equalityParts is the count of the children of an equality item.
+const equalityParts = 2
+
+// candidates returns the entries that can match the filter f, and false when
+// the index does not help. It reads an equality of a DN attribute, alone or as
+// a part of an "and". Without it, a walk of nested groups compares each group
+// with each group. The caller still checks the full filter for each candidate.
+func (x *entryIndex) candidates(f *ber.Packet) ([]int, bool) {
+	if f == nil || f.ClassType != ber.ClassContext {
+		return nil, false
+	}
+
+	switch uint64(f.Tag) {
+	case filterAnd:
+		for _, c := range f.Children {
+			if found, ok := x.candidates(c); ok {
+				return found, true
+			}
+		}
+
+		return nil, false
+	case filterEquality:
+		return x.holders(f.Children)
+	default:
+		return nil, false
+	}
 }
 
 // memberOf returns the memberOf values of each member DN, in lowercase,
