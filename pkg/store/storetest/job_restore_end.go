@@ -136,10 +136,12 @@ func restoredJobCases() []restoredJobCase {
 // claimedWriteBacks returns the write-backs whose commit can exist. The server
 // cleans up after a review request, and nobody can undo a direct push.
 func claimedWriteBacks(template restoredJobCase) []restoredJobCase {
-	var out []restoredJobCase
+	states := []job.State{job.StateRunning, job.StateCanceling}
+	deliveries := []job.Delivery{job.DeliveryReviewRequest, job.DeliveryDirectPush}
+	out := make([]restoredJobCase, 0, len(states)*len(deliveries))
 
-	for _, state := range []job.State{job.StateRunning, job.StateCanceling} {
-		for _, delivery := range []job.Delivery{job.DeliveryReviewRequest, job.DeliveryDirectPush} {
+	for _, state := range states {
+		for _, delivery := range deliveries {
 			c := template
 			c.name = fmt.Sprintf("a write-back with a commit, %s, %s", state, delivery)
 			c.state, c.delivery, c.claimed = state, delivery, true

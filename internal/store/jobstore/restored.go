@@ -156,17 +156,8 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 		return "", err
 	}
 
-	if err := cancelRestored(ctx, tx, r.ID, len(j.Phases)); err != nil {
+	if err := replaceOperations(ctx, tx, &next); err != nil {
 		return "", err
-	}
-
-	// The cleanup starts after the cancel of the operations of the phases. Its
-	// start key holds the time of this end, so an operation of an earlier end
-	// does not stand in for it.
-	if next.NeedsAbandon() {
-		if err := followUp(ctx, tx, &next, job.KindAbandon); err != nil {
-			return "", err
-		}
 	}
 
 	e := restoredEntry(r, next.Reason, now)
@@ -181,6 +172,22 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	}
 
 	return next.State, tx.AppendAudit(ctx, []audit.Entry{e})
+}
+
+// replaceOperations cancels the operations of the phases of j, a job that the
+// restore ended, and then starts the cleanup of a write-back that needs one.
+// The start key of the cleanup holds the time of this end, so an operation of
+// an earlier end does not stand in for it.
+func replaceOperations(ctx context.Context, tx RestoreTx, j *job.Job) error {
+	if err := cancelRestored(ctx, tx, j.ID, len(j.Phases)); err != nil {
+		return err
+	}
+
+	if !j.NeedsAbandon() {
+		return nil
+	}
+
+	return followUp(ctx, tx, j, job.KindAbandon)
 }
 
 // endDamagedRow ends the open job of r, whose body does not decode. The body

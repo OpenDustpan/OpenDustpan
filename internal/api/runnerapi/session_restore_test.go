@@ -83,9 +83,7 @@ func lateCases() []lateCase {
 func restoredSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launcher, *testAudit) {
 	t.Helper()
 
-	s, l, log, _ := markedSession(t, b, tc)
-
-	return s, l, log
+	return markedSession(t, b, tc, newLateMarks())
 }
 
 // lateMarks counts the marks of late reports that the session store keeps.
@@ -93,6 +91,11 @@ type lateMarks struct {
 	runner.SessionStore
 
 	kept atomic.Int64
+}
+
+// newLateMarks returns a counter with no store. markedSession sets it.
+func newLateMarks() *lateMarks {
+	return &lateMarks{SessionStore: nil, kept: atomic.Int64{}}
 }
 
 func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
@@ -113,11 +116,19 @@ func (m *lateMarks) CheckHandoffToken(
 	return forwardHandoffCheck(ctx, m.SessionStore, sum, kind, now)
 }
 
-// markedSession is restoredSession with the counter of the marks.
-func markedSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launcher, *testAudit, *lateMarks) {
+// check fails the test when the store keeps another number of marks than want.
+func (m *lateMarks) check(t *testing.T, of string, want int64) {
 	t.Helper()
 
-	marks := &lateMarks{SessionStore: nil, kept: atomic.Int64{}}
+	if got := m.kept.Load(); got != want {
+		t.Fatalf("marks of %s = %d, want %d", of, got, want)
+	}
+}
+
+// markedSession is restoredSession with marks as the counter of the marks.
+func markedSession(t *testing.T, b backend, tc lateCase, marks *lateMarks) (*sessionEnv, *launcher, *testAudit) {
+	t.Helper()
+
 	jobs := &restoredJobs{JobReader: nil, mode: atomic.Pointer[string]{}}
 	s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
 		jobs.JobReader = cfg.Jobs
@@ -133,7 +144,7 @@ func markedSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launcher
 		s.lapse(s.work.Operation)
 	}
 
-	return s, l, log, marks
+	return s, l, log
 }
 
 // TestLateReportOfAnUnknownStepKeepsNoMark proves that a runner cannot add rows
@@ -147,16 +158,15 @@ func TestLateReportOfAnUnknownStepKeepsNoMark(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, l, _, marks := markedSession(t, b, tc)
+				marks := newLateMarks()
+				s, l, _ := markedSession(t, b, tc, marks)
 
 				for _, step := range []string{"made-up-1", "made-up-2"} {
 					status, body := l.do(l.post(stepPath(protocol.PathSessionStepEnd, step), lateStepEnd()))
 					checkLateAnswer(t, s, tc, status, body)
 				}
 
-				if got := marks.kept.Load(); got != 0 {
-					t.Fatalf("marks of unknown steps = %d, want 0", got)
-				}
+				marks.check(t, "unknown steps", 0)
 
 				l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), lateStepEnd()))
 
@@ -165,9 +175,7 @@ func TestLateReportOfAnUnknownStepKeepsNoMark(t *testing.T) {
 					want = 1
 				}
 
-				if got := marks.kept.Load(); got != want {
-					t.Fatalf("marks of the step init = %d, want %d", got, want)
-				}
+				marks.check(t, "the step init", want)
 			})
 		}
 	}
