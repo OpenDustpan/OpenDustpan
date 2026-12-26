@@ -110,6 +110,7 @@ type Recorder struct {
 	failFor map[graph.Unit]error
 	byKey   map[string]job.ID
 	starts  []Start
+	calls   int // Includes calls that FailFor refuses.
 	mu      sync.Mutex
 }
 
@@ -119,6 +120,7 @@ func NewRecorder() *Recorder {
 		failFor: map[graph.Unit]error{},
 		byKey:   map[string]job.ID{},
 		starts:  nil,
+		calls:   0,
 		mu:      sync.Mutex{},
 	}
 }
@@ -141,6 +143,7 @@ func (r *Recorder) StartPlan(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.calls++
 	if err, ok := r.failFor[unit]; ok {
 		return "", err
 	}
@@ -178,6 +181,13 @@ func (r *Recorder) Jobs() []job.ID {
 	slices.Sort(out)
 
 	return out
+}
+
+func (r *Recorder) startCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.calls
 }
 
 // Sizes and times that the cases use.
@@ -247,7 +257,7 @@ func followsTrigger(id trigger.ID, u, src graph.Unit) trigger.Trigger {
 		Frequency: noFrequency(),
 		Source:    src,
 		Enabled:   true,
-		LastSaver: ada, RunAsID: "", LastSaverID: SaverIDOf(ada),
+		LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: SaverIDOf(ada),
 	}
 }
 
@@ -256,7 +266,7 @@ func scheduleTrigger(id trigger.ID, u graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
 		ID: id, Unit: u, Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}, Source: noUnit(), Enabled: true,
-		LastSaver: ada, RunAsID: "", LastSaverID: SaverIDOf(ada),
+		LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: SaverIDOf(ada),
 	}
 }
 
@@ -269,7 +279,7 @@ func reviewTrigger(id trigger.ID, u graph.Unit) trigger.Trigger {
 		Frequency: noFrequency(),
 		Source:    noUnit(),
 		Enabled:   true,
-		LastSaver: ada, RunAsID: "", LastSaverID: SaverIDOf(ada),
+		LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: SaverIDOf(ada),
 	}
 }
 

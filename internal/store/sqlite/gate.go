@@ -27,7 +27,9 @@ func (s *Store) AccessLimits() gate.Objects[gate.AccessLimit] { return s.gate.Ac
 func (s *Store) ApprovalRules() gate.Objects[gate.ApprovalRule] { return s.gate.ApprovalRules() }
 
 // OwnershipRules implements gate.Store.
-func (s *Store) OwnershipRules() gate.Objects[gate.OwnershipRule] { return s.gate.OwnershipRules() }
+func (s *Store) OwnershipRules() gate.ReplaceObjects[gate.OwnershipRule] {
+	return s.gate.OwnershipRules()
+}
 
 // PathSets implements gate.Store.
 func (s *Store) PathSets() gate.Objects[gate.PathSet] { return s.gate.PathSets() }
@@ -73,18 +75,34 @@ var _ gatestore.Runner = gateRunner{s: nil}
 
 // Write implements gatestore.Runner.
 func (r gateRunner) Write(
-	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(gatestore.Tx) error,
+	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(gatestore.Tx) (any, error),
 ) error {
 	r.s.mu.RLock()
 	defer r.s.mu.RUnlock()
 
-	run := func(q *db.Queries) error { return fn(newGateTx(q)) }
+	var result any
 
-	if scope.Level() == gate.LevelInstallation {
-		return r.s.inAuditedTx(ctx, e, run)
+	run := func(q *db.Queries) error {
+		var err error
+
+		result, err = fn(newGateTx(q))
+
+		return err
 	}
 
-	return r.s.inFencedAuditedTx(ctx, fence, &e, run)
+	last := func(q *db.Queries) error {
+		if result == nil {
+			return nil
+		}
+
+		return finishCompletion(ctx, q, result)
+	}
+
+	if scope.Level() == gate.LevelInstallation {
+		return r.s.inAuditedTxThen(ctx, &e, run, last)
+	}
+
+	return r.s.inFencedAuditedTxThen(ctx, fence, &e, run, last)
 }
 
 // WriteCounted implements gatestore.Runner.
@@ -97,7 +115,7 @@ func (r gateRunner) WriteCounted(
 		return err
 	}
 
-	return r.Write(ctx, scope, fence, e, run)
+	return r.Write(ctx, scope, fence, e, func(tx gatestore.Tx) (any, error) { return nil, run(tx) })
 }
 
 // WriteRecord implements gatestore.Runner.
@@ -912,8 +930,8 @@ func (t *gateTx) namespaceID(ctx context.Context, ns namespace.Name) (string, bo
 }
 
 // checkGateJoin returns collection.ErrGateConflict when a gate, an approval
-// rule or a path set of the unit of the move m conflicts with one of the
-// collection that the unit joins.
+// rule, an ownership rule or a path set of the unit of the move m conflicts with
+// one of the collection that the unit joins.
 func checkGateJoin(ctx context.Context, q *db.Queries, m collection.Move) error {
 	unit, err := gate.UnitScope(m.Unit.Namespace, m.Unit.Tool, m.Unit.Name)
 	if err != nil {
