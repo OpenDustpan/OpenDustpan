@@ -764,7 +764,6 @@ func portableSpec() []PortableTable {
 				{Name: "authorization_url", Kind: KindText},
 				{Name: "token_url", Kind: KindText},
 				{Name: "userinfo_url", Kind: KindText},
-				{Name: "subject_claim", Kind: KindText},
 				{Name: "name_claim", Kind: KindText},
 				{Name: "username_claim", Kind: KindText},
 				{Name: "email_claim", Kind: KindText},

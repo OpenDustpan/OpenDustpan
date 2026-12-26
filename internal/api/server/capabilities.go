@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -110,10 +109,7 @@ func (h *Handler) mayReadCaller(r *http.Request) bool {
 		return false
 	}
 
-	ctx := withPrincipal(r.Context(), p)
-	if caller != nil {
-		ctx = context.WithValue(ctx, sessionKey{}, *caller)
-	}
+	ctx := withCaller(r.Context(), p, caller)
 
 	return h.authz.Authorize(ctx, p, identity.ActionCallerRead, identity.CallerObject()) == nil
 }
