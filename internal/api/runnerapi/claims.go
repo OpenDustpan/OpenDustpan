@@ -193,15 +193,8 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
-	if jobErr := caller.bindJob(req.JobID); jobErr != nil {
-		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target, reasonNoAction)
+	if jobErr := h.checkClaimJob(r, &caller, &target, req.JobID); jobErr != nil {
 		h.writeError(ctx, w, jobErr)
-
-		return
-	}
-
-	if applyErr := h.checkApplyJob(r, &caller, &target); applyErr != nil {
-		h.writeError(ctx, w, applyErr)
 
 		return
 	}
@@ -225,6 +218,18 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
+}
+
+// checkClaimJob refuses the register call of a job token that names another job, and
+// of one whose job has no apply phase. It writes the denied entry.
+func (h *Handler) checkClaimJob(r *http.Request, caller *claimCaller, target *claimTarget, jobID string) error {
+	if err := caller.bindJob(jobID); err != nil {
+		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonNoAction)
+
+		return err
+	}
+
+	return h.checkApplyJob(r, caller, target)
 }
 
 // checkApplyJob refuses the register call of a job token whose job has no apply
