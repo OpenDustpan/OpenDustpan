@@ -31,17 +31,17 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 	var j job.Job
 	j.Phases = []job.Phase{phase}
 
-	if e := job.EndProxyLogs(&j, 0, at); e == nil {
+	if e := job.EndProxyLogs(&j, 0, nil, at); e == nil {
 		t.Fatal("no entry at the end of the phase")
 	}
 
-	if e := job.EndProxyLogs(&j, 0, at.Add(time.Hour)); e != nil {
+	if e := job.EndProxyLogs(&j, 0, nil, at.Add(time.Hour)); e != nil {
 		t.Fatalf("a second end gives the entry %+v, want none", e)
 	}
 
 	j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, second)
 
-	e := job.EndProxyLogs(&j, 0, at.Add(time.Hour))
+	e := job.EndProxyLogs(&j, 0, nil, at.Add(time.Hour))
 	if e == nil {
 		t.Fatal("no entry for the log that did not end")
 	}
@@ -57,7 +57,7 @@ func TestEndProxyLogsCountsALogOnce(t *testing.T) {
 	}
 
 	for _, phase := range []int{-1, 1} {
-		if e = job.EndProxyLogs(&j, phase, at); e != nil {
+		if e = job.EndProxyLogs(&j, phase, nil, at); e != nil {
 			t.Errorf("the phase %d gives an entry, want none", phase)
 		}
 	}
@@ -77,12 +77,12 @@ func TestCountProxyRecords(t *testing.T) {
 		ok    bool
 		want  int64
 	}{
-		"the open log":     {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1}, time.Time{}, true, 1},
-		"a step log":       {job.StepKey{Phase: 0, Name: "init", Token: 1}, time.Time{}, true, 0},
-		"another claim":    {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 2}, time.Time{}, false, 0},
-		"a log that ended": {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1}, at, false, 0},
-		"another phase":    {job.StepKey{Phase: 1, Name: job.ProxyLogStep, Token: 1}, time.Time{}, false, 0},
-		"no phase":         {job.StepKey{Phase: -1, Name: job.ProxyLogStep, Token: 1}, time.Time{}, false, 0},
+		"the open log":     {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, time.Time{}, true, 1},
+		"a step log":       {job.StepKey{Phase: 0, Name: "init", Token: 1, LateAt: time.Time{}}, time.Time{}, true, 0},
+		"another claim":    {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 2, LateAt: time.Time{}}, time.Time{}, false, 0},
+		"a log that ended": {job.StepKey{Phase: 0, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, at, false, 0},
+		"another phase":    {job.StepKey{Phase: 1, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, time.Time{}, false, 0},
+		"no phase":         {job.StepKey{Phase: -1, Name: job.ProxyLogStep, Token: 1, LateAt: time.Time{}}, time.Time{}, false, 0},
 	} {
 		// The literals name no field on purpose: this test needs only the token
 		// and the end.
@@ -113,4 +113,49 @@ func TestABatchFitsAChunk(t *testing.T) {
 	if proxyrecord.MaxBatchBytes > job.MaxLogChunk {
 		t.Errorf("a batch has at most %d bytes and a chunk %d", proxyrecord.MaxBatchBytes, job.MaxLogChunk)
 	}
+}
+
+// TestEndProxyLogsNamesOneClaim checks which log may take late records: the log of the
+// claim that ended the phase last. A phase that runs again after a new plan ends again.
+//
+// Guards under test: the token of the end, and the clear of EndedPhase.
+func TestEndProxyLogsNamesOneClaim(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+
+	var first, second, third job.ProxyLog
+
+	first.Token, second.Token, third.Token = 1, 2, 3
+
+	var j job.Job
+
+	j.Phases = make([]job.Phase, 1)
+	j.Phases[0].ProxyLogs = []job.ProxyLog{first, second}
+
+	check := func(when string, end *job.OperationEnd, want ...bool) {
+		t.Helper()
+
+		if job.EndProxyLogs(&j, 0, end, at) == nil {
+			t.Fatalf("%s: no entry", when)
+		}
+
+		for i, l := range j.Phases[0].ProxyLogs {
+			if l.EndedPhase != want[i] {
+				t.Errorf("%s: the log of claim %d ended the phase = %t, want %t", when, l.Token, l.EndedPhase, want[i])
+			}
+		}
+	}
+
+	var end job.OperationEnd
+
+	end.Claim.Token = 2
+	check("the first end", &end, false, true)
+
+	j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, third)
+	end.Claim.Token = 3
+	check("the end after a new plan", &end, false, false, true)
+
+	j.Phases[0].ProxyLogs = append(j.Phases[0].ProxyLogs, first)
+	check("an end with no claim", nil, false, false, false, false)
 }
