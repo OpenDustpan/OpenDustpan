@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 Issue: @@ISSUE@@. It depends on #6194, which gives the result of a restore the counts for the runners.
@@ -13,7 +13,7 @@ This change tells the operator, before the data is replaced and after it. It cha
 The user path:
 
 1. **Check.** The operator runs `opendustpan restore --backup <id> --check-only`. The answer lists each kind of record that the restore would replace, with two counts: how many records ended since the backup and would work again, and how many stops somebody set since the backup and would be gone.
-2. **IP allowlist.** The check also says when the IP allowlist after the restore would shut the operator out. It names the start option `--ip-allowlists=false`. So the operator learns it before the restore, not after it.
+2. **IP allowlist.** The check compares the address ranges of the IP allowlists in both directions: whether the live list allows addresses that the backup does not, and the reverse. It also says when the IP allowlist after the restore would shut the operator out. It names the start option `--ip-allowlists=false`. So the operator learns it before the restore, not after it.
 3. **Restore.** The operator runs the same command without `--check-only`. The command prints the same lines when the check of the server is complete. The restore does not stop for them.
 4. **Result.** The answer of the ended restore holds the counts again, from the transaction that replaced the data. One audit entry holds them.
 5. **Console.** `GET /api/dustpan/v1/restores/{id}` holds the same data for the console.
@@ -41,6 +41,7 @@ Evidence:
 
 - A NEW package `internal/store/restorecompare`. It holds the list of the kinds and builds one read for both SQL stores. The read counts in the database, so no row of the backup or of the live data comes into the memory of the server.
 - A NEW field `Comparison` of `backup.DevStripReport`, next to `Runners`. The check step sets it from the staged data. The swap sets it again in its transaction, at the end, after each step that keeps a live end. The value of the swap replaces the value of the check.
+- NEW counts for the IP allowlists, in both directions, in the same field.
 - A NEW field `comparison` in the answer of `GET /api/dustpan/v1/restores/{id}`.
 - NEW warning codes, in the list of `backup.RestoreWarningCode`: `restored-ended-records`, `restored-without-stops`, `ip-allowlist-no-common-address`, `ip-allowlist-excludes-caller` and `ip-allowlist-excludes-everyone`.
 - One NEW audit entry `restore:compare-with-live-data` in `@server` for each restore that replaced the data. It holds the state and the two counts of each kind that has one above zero.
@@ -58,8 +59,7 @@ Each restore compares these kinds:
 | --- | --- | --- |
 | `agent-egress-allowlist` | ended | The backup allows a host or an address range that the live data does not |
 | `proxy-rules` | ended | The rules of a namespace, a stack or a workspace differ, or the live data has none |
-| `collection-members` | ended | A stack or workspace is in another collection, or in none |
-| `ip-allowlists` | ended | A list of the installation or of a namespace differs, or the switch is on only in the live data |
+| `collection-members` | ended | A stack or workspace is in another collection in the live data, or in none. After the restore it is in the collection of the backup, with the grants that the restore leaves in force |
 | `output-sharing-rules` | ended | The live data does not hold the rule, or one of its outputs |
 | `triggers` | ended | The backup has it enabled, and the live data has it disabled or not at all |
 | `registry-releases` | ended | The backup has it published, and the live data has it retracted, revoked or not at all |
@@ -69,7 +69,7 @@ Each restore compares these kinds:
 | `git-host-connections` | ended | The live data does not hold it |
 | `freezes` | set | The freeze did not end, and the restored data does not hold it |
 | `manual-locks` | set | The restored data does not hold the lock |
-| `gates` | set | The restored data does not hold the gate or the approval rule, or holds another version |
+| `gates` | set | The restored data does not hold the gate, the approval rule or default, the ownership rule or the access limit, or holds another version |
 
 Only a restore that replaces the access tables compares these kinds too:
 
@@ -77,9 +77,19 @@ Only a restore that replaces the access tables compares these kinds too:
 | --- | --- | --- |
 | `access-tokens`, `principals`, `temporary-administrators`, `sign-in-providers` | ended | The backup has it active, and the live data has it ended, disabled or not at all |
 | `grants`, `group-members` | ended | The backup has it active, and the live data has it ended or not at all |
-| `trust-rules`, `agent-sponsors`, `git-host-installations`, `git-host-account-links` | ended | The live data does not hold it, or holds it for another namespace or principal |
+| `trust-rules`, `git-host-installations`, `git-host-account-links` | ended | The live data does not hold it, or holds it for another namespace or principal |
 | `passwords`, `passkeys`, `totp-factors` | ended | The live data does not hold it, holds another one, or holds it as suspended or disabled |
 | `access-token-policy`, `session-policy` | ended | One limit of the backup is less strict than the live limit |
+
+The IP allowlists have their own counts, because each direction matters:
+
+| Scope | Compared in | Counts |
+| --- | --- | --- |
+| `installation` | Each restore | 0 or 1 in each direction |
+| `namespace` | Each restore | The namespaces that both sides hold |
+| `access-token` | Only a restore that replaces the access tables | The tokens that both sides hold |
+
+`liveAllowsMore` counts the lists where the live side allows an address that the backup does not. `backupAllowsMore` counts the reverse. One list can count in both. The comparison uses the address ranges, not the text: `10.0.0.0/8` is equal to `10.0.0.0/9` with `10.128.0.0/9`. A namespace or a token with no list allows each address. An installation with the switch off allows each address in each scope.
 
 A table that the restore keeps has no line. A kind that a step of the swap already ends again, for example runners and join tokens, has no line. It has its own counts. When a later change keeps the live end of a kind, that change removes the kind from this list and adds its own count.
 
@@ -88,11 +98,11 @@ A changed record counts as ended, because the database cannot tell a wider chang
 ### Points that this text settles
 
 1. **A restore into an empty installation.** No live record exists, so nothing can be compared. The answer says `no-live-data` and gives no kind and no zero. The rule for "empty" is the one of #6194: the installation holds no namespace, and no earlier restore replaced its data.
-2. **Memory.** Both stores hold the staged data in tables, so one read compares the tables and gives two numbers for each kind. The exception is the IP allowlist: the server reads at most two values, and refuses to read a value above the length that a list can have.
+2. **Memory.** Both stores hold the staged data in tables, so one read compares the tables and gives two numbers for each kind. The exception is the IP allowlists. The database selects the pairs whose text differs. The server reads one pair at a time, and does not read a value above the length that a list can have.
 3. **A change between the check and the swap.** The swap counts again in its own transaction, when no other write can change the live data. The answer then holds only the counts of the swap, and `comparison.takenAt` says `swap`. The two counts can differ, and that is correct.
 4. **A failed read.** The findings never stop a restore. A read that fails is an error of the database, and it fails the step as each other read of the step does. The server does not go on with a comparison that is missing.
 5. **What the IP allowlist warning means today.** The restore takes the list and the switch of the backup. So the danger is a list of the backup that does not hold the address of the caller. When the two lists have no address in common, no address that can use the API now can use it after the restore.
-6. **What it means after a yes to question 5 of ADR 461.** Then only an address that both lists allow is allowed, and a list that was on stays on. With no address in common, no address can use the API after the restore. One function gives the list and the switch after the restore, and the warnings read only its result. The change that builds the yes changes this function and the text of `ip-allowlist-no-common-address`.
+6. **What it means after a yes to question 5 of ADR 461.** Then the live lists and the live switch stay, so no restore shuts anybody out with a list. One function gives the list and the switch after the restore, and the warnings read only its result. The change that builds the yes changes this function, and `ip-allowlist-no-common-address` then never applies. The counts in both directions stay useful: `liveAllowsMore` then shows a list that somebody made wider after the backup and that stays wide. That can be a hostile change.
 7. **The option `--ip-allowlists` during the restore.** When the server runs with `--ip-allowlists=false`, the lists do not apply, so there is no warning. With `--ip-allowlists=true`, the switch is on, whatever the backup holds.
 8. **The address of the caller.** It is the client address that the IP allowlist checks, never a forwarded header from a peer that is not trusted. An unknown address counts as outside each list, as the allowlist treats it. A later request can come from another address, so the text names "the address of this request".
 
@@ -101,7 +111,8 @@ Out of scope:
 - To keep an end or a stop. ADR 461 decides this.
 - To stop a restore, or to ask for a confirmation.
 - The names or IDs of the records. The answer has counts and kinds only.
-- The list of a token. It belongs to the token, and only a restore that replaces the access tables brings it back with the token.
+- The addresses of a list. The answer says in which direction the lists differ, and not which addresses. A holder of `server:restore` does not always hold `server:manage-settings`.
+- The sponsor of an agent, and one output of a sharing rule that somebody took out. No route can end them today.
 - A stricter value of another setting (#5669), jobs (#6099), and records with little harm, for example a retired blueprint.
 
 ## ADR check
@@ -129,4 +140,5 @@ The questions that this text considered, with their answers: the empty installat
 
 - The operator sees the counts before the data changes only with `--check-only`, or in the first lines of a running restore. The restore does not wait.
 - A count does not name the record. The guide gives the list to compare for each kind. The console can link to that list.
+- The check does not show the addresses of the backup list. The operator reads the live list with `GET /api/dustpan/v1/settings`, and must know the old list to see the difference.
 - A kind with two zeros is in the answer, so a reader can tell "compared and equal" from "not compared". The command prints only the kinds with a count above zero.
