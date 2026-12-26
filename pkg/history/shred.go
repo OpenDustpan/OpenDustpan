@@ -106,8 +106,9 @@ func (r ShredReason) waits() bool {
 }
 
 // ShredLease is the shortest time from the start of a try to the next one. It is
-// longer than the longest try. So no other try starts while one runs, and a
-// server that stops during a try delays the target by this time at most.
+// longer than the longest try, so no other try starts while one runs. When a
+// server stops during a try, the target waits for this time, or for the pause
+// after its failures when that is longer.
 const ShredLease = 20 * time.Minute
 
 // ShredPause returns the pause after the failures-th failure in a row:
@@ -302,7 +303,7 @@ func (t ShredTarget) Finish(try ShredTryID, at time.Time) (ShredTarget, bool, er
 // boolean reports whether the store writes the audit entry: not for a target
 // that is done, and not for a wait that keeps its reason. It returns
 // ErrShredSuperseded for a try that started and is not the current one, and
-// ErrShredNotDue for one that did not start while another try runs.
+// ErrShredNotDue for one that did not start before the time of the next try.
 func (t ShredTarget) Fail(f ShredFailure) (ShredTarget, bool, error) {
 	if t.State == ShredDone {
 		return t, false, nil
@@ -312,7 +313,7 @@ func (t ShredTarget) Fail(f ShredFailure) (ShredTarget, bool, error) {
 		return t, false, ErrShredSuperseded
 	}
 
-	if !f.Started && t.TryID != "" && t.NextTryAt.After(f.At) {
+	if !f.Started && t.NextTryAt.After(f.At) {
 		return t, false, ErrShredNotDue
 	}
 

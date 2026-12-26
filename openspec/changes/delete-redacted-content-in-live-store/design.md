@@ -62,6 +62,12 @@ The request of a person that redacts an item also makes one try, in the service 
 
 A try holds its target for `ShredLease`, which is longer than the longest try of 15 minutes. `StartShred` refuses a new try before the next try is due, with `ErrShredNotDue`. `NoteShredFailure` refuses the failure of a try that did not start in the same way. The run then goes on with the next target and writes no entry. Without this rule, two runs could replace the try of each other without end, and a long log would never store its `erased_count`. When a server stops during a try, the target waits for 20 minutes at most, or for its pause.
 
+The caller keeps these rules, or a long log can lose its progress again:
+
+- It reads the clock of the database for each `StartShred` and each result, not one time for a run. A wrong clock of a server could move the next try far away.
+- It writes the result with a time budget of its own, not with the context that ended the try.
+- A renewal does not start the time limit of the try again. The try goes on from its place in memory and does not erase the content again.
+
 Two tries can still overlap when one takes longer than the lease, or after a requeue. Both deletes are safe, because a missing blob is no error, and the store never lowers `erased_count` but in a requeue. `FinishShred` on a target that is done changes nothing and writes no entry.
 
 Each `StartShred` gives the try a random ID and stores it in `try_id`. `FinishShred` and `NoteShredFailure` refuse the result of a try with another ID with `ErrShredSuperseded`, and change nothing. A requeue clears the ID, and a result clears it too, so a try stores one result. This stops two errors:
@@ -69,7 +75,7 @@ Each `StartShred` gives the try a random ID and stores it in `try_id`. `FinishSh
 - A try that stalls during a whole restore cannot store `done` or an old `erased_count` after it. The fence and a number are not enough: a restore brings back an old number, so two restores of one backup can give the same one again. A restore that ends without a swap does not raise the fence at all.
 - A try cannot store `done` after a later try found one more key blob, which the first try did not erase.
 
-The operation then writes the audit entry of the refused result alone, with the reason `superseded`. So each try has one entry before and one after. `superseded` is only in the audit entry and never in the target.
+The operation then writes the audit entry of the refused result alone, with the reason `superseded`. So each try has one entry before and one after, and a renewed try has one more before for each renewal. `superseded` is only in the audit entry and never in the target.
 
 After a purge of the unit, the record and its targets stay. The checks of `condemned` need no row of the unit, so the delete still ends.
 

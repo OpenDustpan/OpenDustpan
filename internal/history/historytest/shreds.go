@@ -492,8 +492,19 @@ func testWaitsAtOnce(t *testing.T, s RedactionStore) {
 
 	wg.Wait()
 
-	if err := errors.Join(errs...); err != nil {
-		t.Fatalf("waits: %v", err)
+	stored := 0
+
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			stored++
+		case !errors.Is(err, history.ErrShredNotDue):
+			t.Errorf("wait: %v", err)
+		}
+	}
+
+	if stored != 1 {
+		t.Errorf("stored waits = %d of %d, want 1: the others are not due", stored, waits)
 	}
 
 	if n := len(auditEntries(t, s)); n != 1 {
