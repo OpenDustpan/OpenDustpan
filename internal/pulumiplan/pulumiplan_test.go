@@ -2,8 +2,10 @@ package pulumiplan_test
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -337,6 +339,9 @@ func TestSummaryUnknownSecret(t *testing.T) {
 		"a signature that the reader does not know, with a value": {
 			`{"` + sigKey + `":"0000","user":"zq-user","value":"` + computed + `"}`, plansummary.MaskUnclassified, true,
 		},
+		"a signature that is unknown, with a value": {
+			`{"` + sigKey + `":"` + computed + `","user":"zq-user"}`, plansummary.MaskUnclassified, true,
+		},
 		"a secret with an unknown text under another key": {
 			`{"` + sigKey + `":"` + secretSig + `","plaintext":"` + computed + `"}`, plansummary.MaskSensitive, false,
 		},
@@ -356,6 +361,71 @@ func TestSummaryUnknownSecret(t *testing.T) {
 			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown %q, %t and no content",
 				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.reason, tc.hidden)
 		}
+	}
+}
+
+// TestUnknownPartWithNoMask checks a text that becomes a value with an unknown
+// part, in the summary and in the reveal. Nothing is masked. Both say whether
+// the preview holds a part of the value. A signature is a constant of Pulumi and
+// no part of the value.
+func TestUnknownPartWithNoMask(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		input  string
+		hidden bool
+	}{
+		"an object with a known field": {`{"user":"zq-user","id":"` + computed + `"}`, true},
+		"an object with only a null":   {`{"user":null,"id":"` + computed + `"}`, false},
+		"an asset that is unknown in full": {
+			`{"` + sigKey + `":"c44067f5952c0a294b673a41bacd8c17","text":"` + computed + `"}`, false,
+		},
+		"an asset with a known part": {
+			`{"` + sigKey + `":"c44067f5952c0a294b673a41bacd8c17","path":"zq-path","text":"` + computed + `"}`, true,
+		},
+		"a reference with no ID": {`{"` + sigKey + `":"5cf8f73096256a8f31e491e813e4eb8e","id":""}`, false},
+	} {
+		body := previewWith(stepOf("update", `,"oldState":{"type":"r","inputs":{"a":"zq-old"}},`+
+			`"newState":{"type":"r","inputs":{"a":`+tc.input+`}}`))
+
+		for reader, read := range map[string]func(context.Context, io.Reader) (plansummary.UnitSummary, error){
+			"summary": pulumiplan.SummaryReader{}.Summarize, "reveal": pulumiplan.SummaryRevealer{}.Reveal,
+		} {
+			summary, err := read(t.Context(), bytes.NewReader(body))
+			if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+				t.Errorf("%s, %s: %+v, %v; want one value", name, reader, summary, err)
+
+				continue
+			}
+
+			got := summary.Changes[0].Values[0].After
+			if got.State() != plansummary.ValueUnknown || got.Reason() != "" || got.HiddenPart() != tc.hidden ||
+				got.JSON() != nil {
+				t.Errorf("%s, %s: after = %s %q, hidden part %t, content %s; want unknown, no reason, %t, no content",
+					name, reader, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.hidden)
+			}
+		}
+	}
+}
+
+// TestRevealUnknownSignature checks that the reveal shows an object as unknown
+// when the preview does not know its signature, and does not show the mark that
+// Pulumi writes for an unknown value.
+func TestRevealUnknownSignature(t *testing.T) {
+	t.Parallel()
+
+	body := previewWith(stepOf("update", `,"oldState":{"type":"r","inputs":{"a":"zq-old"}},`+
+		`"newState":{"type":"r","inputs":{"a":{"`+sigKey+`":"`+computed+`","user":"zq-user"}}}`))
+
+	summary, err := pulumiplan.SummaryRevealer{}.Reveal(t.Context(), bytes.NewReader(body))
+	if err != nil || len(summary.Changes) != 1 || len(summary.Changes[0].Values) != 1 {
+		t.Fatalf("Reveal = %+v, %v; want one value", summary, err)
+	}
+
+	got := summary.Changes[0].Values[0].After
+	if got.State() != plansummary.ValueUnknown || !got.HiddenPart() || got.JSON() != nil {
+		t.Errorf("after = %s, hidden part %t, content %s; want unknown, a hidden part and no content",
+			got.State(), got.HiddenPart(), got.JSON())
 	}
 }
 

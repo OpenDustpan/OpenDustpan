@@ -407,6 +407,13 @@ func TestCompareMaskedUnknown(t *testing.T) {
 			}).Hidden(),
 			plansummary.MaskSensitive, true,
 		},
+		"a masked part that is empty": {
+			planread.Absent(), planread.Object(fields{
+				"a": planread.Unknown(1),
+				"b": planread.Masked(plansummary.MaskSensitive, map[string]any{"c": []any{nil}}),
+			}).Hidden(),
+			plansummary.MaskSensitive, false,
+		},
 		"a part that is not stored": {
 			planread.Absent(), planread.Object(fields{
 				"a": planread.Unknown(1), "b": planread.Masked(plansummary.MaskNotStored, "x"),

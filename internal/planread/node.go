@@ -106,9 +106,28 @@ func Masked(reason plansummary.MaskReason, value any) *Node {
 	n.reason = reason
 	n.digest = DigestOf(value)
 	n.opaque = reason == plansummary.MaskNotStored
-	n.known = value != nil && !n.opaque
+	n.known = HoldsKnown(value) && !n.opaque
 
 	return n
+}
+
+// HoldsKnown reports whether value holds something that is not null. An object
+// or a list that is empty, or holds only nulls, holds nothing.
+func HoldsKnown(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if HoldsKnown(item) {
+				return true
+			}
+		}
+
+		return false
+	case []any:
+		return slices.ContainsFunc(v, HoldsKnown)
+	default:
+		return v != nil
+	}
 }
 
 // Unreadable returns the node of a value that the plan should hold and does
@@ -145,6 +164,16 @@ func Scalar(value any) *Node {
 	if n.size > MaxShown {
 		n.text = ""
 	}
+
+	return n
+}
+
+// Constant returns the node of a text that a tool always writes, for example the
+// mark of a kind of value. A person can read it, but it is no part of the value
+// around it, so Known does not count it.
+func Constant(text string) *Node {
+	n := Scalar(text)
+	n.known = false
 
 	return n
 }

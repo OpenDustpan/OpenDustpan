@@ -165,7 +165,7 @@ approve a plan in its first 24 hours only.
 | `(unknown until the apply)` | The tool knows the value only after the apply. |
 | `(a part is unknown until the apply, and the plan holds the other part)` | Nothing here is masked, but the summary cannot compare the two sides part by part. This occurs, for example, when a text becomes an object. The summary does not show the part that the plan holds, and the reveal does not show it either. |
 | `(unknown until the apply, and masked: sensitive)` | The tool knows the value only after the apply, and one side of the change is or holds a secret. The reveal shows nothing more. The reason can also be `unclassified`. |
-| `(masked: sensitive, and a part is unknown until the apply)` | The plan holds one part of the value, and the tool knows the other part only after the apply. The reveal shows the part that the plan holds when the change changes that part, except when the two sides have different types. The reason can also be `unclassified`. |
+| `(masked: sensitive, and a part is unknown until the apply)` | The plan holds one part of the value, and the tool knows the other part only after the apply. The reveal shows the part that the plan holds when the change changes that part. [The jobs API](../reference/jobs-api.md) lists the exceptions. The reason can also be `unclassified`. |
 | `(no value)` | The value does not exist on this side. |
 | `(too large to show: 20000 bytes)` | The value is larger than 16 KiB. No answer shows it, and the reveal does not show it either. |
 | `(the whole resource)` | The value is the resource, and not one of its fields. |

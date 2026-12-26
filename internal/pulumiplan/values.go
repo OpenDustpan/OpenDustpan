@@ -1,7 +1,6 @@
 package pulumiplan
 
 import (
-	"maps"
 	"slices"
 	"strings"
 
@@ -89,6 +88,11 @@ func (c classifier) object(value map[string]any) *planread.Node {
 		fields[key] = c.node(item)
 	}
 
+	// The signature is a constant of Pulumi and no part of the value.
+	if text, ok := signature.(string); ok && text != secretText && !isComputed(text) {
+		fields[signatureKey] = planread.Constant(text)
+	}
+
 	// The CLI writes a reference to a resource whose ID is not known with an
 	// empty ID.
 	if signature == referenceSig && value["id"] == "" {
@@ -125,11 +129,7 @@ func hide(reason plansummary.MaskReason, value map[string]any) *planread.Node {
 		return planread.Masked(reason, value)
 	}
 
-	// The signature is a constant of Pulumi and no part of the value.
-	content := maps.Clone(value)
-	delete(content, signatureKey)
-
-	return planread.MaskedUnknown(reason, 1, classifier{reveal: true}.object(content).Known())
+	return planread.MaskedUnknown(reason, 1, classifier{reveal: true}.object(value).Known())
 }
 
 // holdsUnknown reports whether a part of value is not known before the apply.
