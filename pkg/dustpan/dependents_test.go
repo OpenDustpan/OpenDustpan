@@ -3,6 +3,7 @@ package dustpan_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -62,6 +64,8 @@ type followerInventory interface {
 }
 
 type followerStore interface {
+	stack.Store
+	stack.PlacedStore
 	graph.EdgeReader
 	unitfacts.Store
 	access.ReviewStore
@@ -89,10 +93,16 @@ type followerProbe struct {
 	followerStore
 	followerInventory
 
-	reads   atomic.Int32
-	lookups atomic.Int32
-	mode    atomic.Value
-	ids     map[string]string
+	authority  *access.Authorizer
+	revoked    atomic.Bool
+	replaced   atomic.Bool
+	logs       requestLogSink
+	hiddenRead atomic.Bool
+	reviews    atomic.Int32
+	reads      atomic.Int32
+	lookups    atomic.Int32
+	mode       atomic.Value
+	ids        map[string]string
 }
 
 func (s *followerProbe) Edges(
@@ -109,6 +119,13 @@ func (s *followerProbe) Edges(
 	}
 	if len(edges) > 0 {
 		changeDeclaration(s.mode.Load(), &edges[0])
+		if s.mode.Load() == "replacement" {
+			for i := range edges {
+				if edges[i].Dependent.ID == s.ids["hidden-canary"] {
+					edges[i].Dependent.ID = "stk-replacement"
+				}
+			}
+		}
 	}
 	return edges, err
 }
@@ -178,7 +195,23 @@ func changeProjection(mode any, e *inventory.Entry) {
 	}
 }
 
-func (s *followerProbe) Authorize(_ context.Context, _ identity.Principal, a identity.Action, _ identity.Object) error {
+func (s *followerProbe) Authorize(
+	ctx context.Context,
+	p identity.Principal,
+	a identity.Action,
+	obj identity.Object,
+) error {
+	switch p.Subject {
+	case "membership", "role", "current":
+		return s.authorizeConflict(ctx, p, a, obj)
+	}
+	if a == identity.ActionUnitRead && s.mode.Load() == "lost-source" && obj.UnitID() == s.ids["source"] &&
+		s.reads.Load() > 0 {
+		return identity.ErrDenied
+	}
+	if a == identity.ActionUnitRead && s.mode.Load() == "lost" && obj.UnitID() == s.ids["visible"] {
+		return identity.ErrDenied
+	}
 	if a == identity.ActionUnitRead && s.mode.Load() == "denied" {
 		return identity.ErrDenied
 	}
@@ -190,7 +223,8 @@ func (s *followerProbe) ListObjects(
 	p identity.Principal,
 	a identity.Action,
 ) (identity.Scope, error) {
-	if a != identity.ActionUnitRead || s.mode.Load() == nil {
+	if a != identity.ActionUnitRead || s.mode.Load() == nil || s.mode.Load() == "all" ||
+		s.mode.Load() == "all-recovery" {
 		return identity.Every(), nil
 	}
 	var scope identity.Scope
@@ -232,6 +266,7 @@ func runFollowers(t *testing.T, dialect, path string) {
 	}
 	probe := new(followerProbe)
 	probe.followerStore = store
+	setupFollowerAuthority(t, probe, st)
 	reader, ok := st.(followerInventory)
 	if !ok {
 		t.Fatal("missing inventory ports")
@@ -252,6 +287,8 @@ func runFollowers(t *testing.T, dialect, path string) {
 	opts = append(
 		opts,
 		dustpan.WithInventoryReader(probe),
+		dustpan.WithStackStore(probe),
+		dustpan.WithLogger(slog.New(slog.NewTextHandler(&probe.logs, nil))),
 		dustpan.WithClock(flowNow),
 		dustpan.WithAuthenticator(followerAuth{StaticToken: authn, probe: probe}),
 		dustpan.WithAuthorizer(probe),
@@ -276,29 +313,19 @@ func runFollowers(t *testing.T, dialect, path string) {
 	}
 	seedCatchAllPlacement(t, st, "acme")
 	ids := map[string]string{}
+	probe.ids = ids
 	for _, name := range []string{"source", "visible", "hidden-canary"} {
 		createStack(t, f, name)
 		ids[name] = stackIDOf(t, f, name)
 		if name == "source" {
 			continue
 		}
-		tr := trigger.Trigger{
-			ID:          trigger.ID("follow-" + name),
-			Kind:        trigger.KindFollows,
-			Unit:        graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids[name]},
-			Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: ids["source"]},
-			Enabled:     false,
-			Frequency:   trigger.Frequency{Preset: "", Cron: ""},
-			LastSaver:   "operator",
-			RunAsID:     "",
-			LastSaverID: "prn-alice",
-		}
-		if err := store.Triggers().Put(t.Context(), tr, ns.Fence(), flowEntry("trigger:put")); err != nil {
-			t.Fatal(err)
-		}
+		addFollower(t, probe, ns, name)
 	}
-	probe.ids = ids
 	checkFollowers(t, f, probe, ids, path)
+	if path == "acme" {
+		checkStackDelete(t, f, probe, ns)
+	}
 }
 
 func checkFollowers(t *testing.T, f fixture, probe *followerProbe, ids map[string]string, path string) {
@@ -413,6 +440,24 @@ func (s *followerProbe) ReviewUnits(
 	refs []access.UnitRef,
 ) (map[access.UnitRef]access.UnitState, error) {
 	states, err := s.followerStore.ReviewUnits(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	s.reviews.Add(1)
+	for _, ref := range refs {
+		if ref.ID == s.ids["hidden-canary"] {
+			s.hiddenRead.Store(true)
+		}
+		if ref.ID == s.ids["source"] && s.mode.Load() == "renamed" {
+			states[ref] = changeFollower("renamed", states[ref])
+		}
+		if ref.ID == s.ids["visible"] {
+			if s.mode.Load() == "facts-failure" {
+				return states, errCanary
+			}
+			states[ref] = changeFollower(s.mode.Load(), states[ref])
+		}
+	}
 	if s.mode.Load() == "deleted" {
 		for ref := range states {
 			state := states[ref]
@@ -420,5 +465,289 @@ func (s *followerProbe) ReviewUnits(
 			states[ref] = state
 		}
 	}
-	return states, err
+	return states, nil
+}
+
+func changeFollower(mode any, state access.UnitState) access.UnitState {
+	obj := state.Object
+	ns, tool, name, id := obj.Namespace(), obj.Tool(), obj.UnitName(), obj.UnitID()
+	switch mode {
+	case "renamed":
+		name = "web/renamed"
+	case "bad-id":
+		id = "stk-other"
+	case "bad-ns":
+		ns = "other"
+	case "bad-tool":
+		tool = "opentofu"
+		name = "visible"
+	case "unsafe":
+		name = "web/unsafe!"
+	case "gone":
+		state.Deleted = true
+		return state
+	default:
+		return state
+	}
+	changed, err := identity.UnitObject(tool, ns, name)
+	if err != nil {
+		panic(err)
+	}
+	state.Object = changed.WithUnitID(id)
+	return state
+}
+
+func addFollower(t *testing.T, probe *followerProbe, ns namespace.Namespace, name string) {
+	t.Helper()
+	tr := trigger.Trigger{
+		ID:          trigger.ID("follow-" + name),
+		Kind:        trigger.KindFollows,
+		Unit:        graph.Unit{Namespace: "acme", Tool: "pulumi", ID: probe.ids[name]},
+		Source:      graph.Unit{Namespace: "acme", Tool: "pulumi", ID: probe.ids["source"]},
+		Enabled:     false,
+		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		LastSaver:   "operator",
+		RunAsID:     "",
+		LastSaverID: "prn-alice",
+	}
+	if err := probe.Triggers().Put(t.Context(), tr, ns.Fence(), flowEntry("trigger:put")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkStackDelete(t *testing.T, f fixture, probe *followerProbe, ns namespace.Namespace) {
+	t.Helper()
+	const path = "/api/stacks/acme/web/source"
+	for _, mode := range []string{
+		"current", "membership", "role", "late-replacement", "mixed", "lost-source", "renamed", "denied", "revoked", "lost", "replacement", "failure",
+		"facts-failure", "bad-id", "bad-ns", "bad-tool", "unsafe", "gone", "deleted",
+		"foreign", "kind", "evidence", "ambiguous", "undated",
+	} {
+		checkConflict(t, f, probe, path, mode)
+	}
+	probe.mode.Store("all")
+	for _, name := range []string{"third", "fourth"} {
+		createStack(t, f, name)
+		probe.ids[name] = stackIDOf(t, f, name)
+		addFollower(t, probe, ns, name)
+	}
+	checkNameLimit(t, f, probe, path, "")
+	// A follower in its recovery window still counts. The other names stay.
+	// Another subject, because the audit log counts repeated denials of one.
+	probe.mode.Store("all-recovery")
+	code, _ := f.do(t, http.MethodDelete, "/api/stacks/acme/web/visible", adminToken, "")
+	if code != http.StatusNoContent {
+		t.Fatalf("delete a follower: status %d", code)
+	}
+	checkNameLimit(t, f, probe, path, "web/visible")
+	probe.mode.Store("forced")
+	probe.reads.Store(0)
+	code, _ = f.do(t, http.MethodDelete, path+"?force=true", adminToken, "")
+	if code != http.StatusNoContent || probe.reads.Load() != 0 {
+		t.Errorf("force status %d, reads %d", code, probe.reads.Load())
+	}
+}
+
+func checkDeleteAudit(t *testing.T, probe *followerProbe, before int, mode string) {
+	t.Helper()
+	after := followerAudit(t, probe)
+	if len(after) != before+1 {
+		t.Fatalf("%s: expected one refusal, got %d", mode, len(after)-before)
+	}
+	e := after[0]
+	if e.Namespace != "acme" || e.Object != "pulumi:acme/web/source" || e.Action != "unit:manage" ||
+		e.Subject != mode || e.ObjectID != probe.ids["source"] || e.Kind != audit.KindChange || e.Outcome != audit.OutcomeDenied || len(e.Changes) != 0 ||
+		e.Reason != "trigger.dependents on DELETE /api/stacks/{namespace}/{project}/{stack}" {
+		t.Errorf("%s: incorrect refusal", mode)
+	}
+}
+
+func checkNameLimit(t *testing.T, f fixture, probe *followerProbe, path, deleted string) {
+	t.Helper()
+	before := len(followerAudit(t, probe))
+	code, data := f.do(t, http.MethodDelete, path, adminToken, "")
+	const prefix = `{"message":"Dependent stacks and workspaces: 4. To delete this stack, use pulumi stack rm --force. Readable dependents: `
+	const suffix = `.","code":409,"errorCode":"trigger.dependents"}`
+	names := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(data), prefix), suffix), ", ")
+	if code != http.StatusConflict || len(names) != 3 {
+		t.Fatal("expected three names")
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "web/") || name == "web/source" || name == deleted || seen[name] ||
+			probe.ids[strings.TrimPrefix(name, "web/")] == "" {
+			t.Fatal("unexpected follower")
+		}
+		seen[name] = true
+	}
+	mode, ok := probe.mode.Load().(string)
+	if !ok {
+		t.Fatal("missing mode")
+	}
+	checkDeleteAudit(t, probe, before, mode)
+}
+
+func checkConflict(t *testing.T, f fixture, probe *followerProbe, path, mode string) {
+	t.Helper()
+	probe.mode.Store(mode)
+	probe.revoked.Store(false)
+	probe.replaced.Store(false)
+	probe.reads.Store(0)
+	probe.reviews.Store(0)
+	probe.hiddenRead.Store(false)
+	before := len(followerAudit(t, probe))
+	start := len(probe.logs.String())
+	code, data := f.do(t, http.MethodDelete, path, adminToken, "")
+	suffix := ""
+	if mode == "mixed" || mode == "current" {
+		suffix = " Readable dependents: web/visible."
+	}
+	want := `{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.` + suffix + `","code":409,"errorCode":"trigger.dependents"}`
+	if code != 409 || strings.TrimSpace(data) != want || probe.hiddenRead.Load() {
+		t.Errorf(
+			"%s: unexpected conflict or hidden lookup, status %d, reviews %d, edges %d",
+			mode,
+			code,
+			probe.reviews.Load(),
+			probe.reads.Load(),
+		)
+	}
+	checkConflictReads(t, probe, mode)
+	checkDeleteAudit(t, probe, before, mode)
+	checkFollowerLogs(t, probe, mode, probe.logs.String()[start:])
+}
+
+func checkConflictReads(t *testing.T, probe *followerProbe, mode string) {
+	t.Helper()
+	if (mode == "role" || mode == "membership") && !probe.revoked.Load() {
+		t.Errorf("%s: did not revoke access", mode)
+	}
+	if mode == "late-replacement" && !probe.replaced.Load() {
+		t.Error("missing final stack lookup")
+	}
+	if (mode == "membership" || mode == "denied" || mode == "revoked") &&
+		(probe.reads.Load() != 0 || probe.reviews.Load() != 0) {
+		t.Errorf("%s: protected read", mode)
+	}
+}
+
+func checkFollowerLogs(t *testing.T, probe *followerProbe, mode, logs string) {
+	t.Helper()
+	if strings.Contains(logs, "web/visible") || strings.Contains(logs, "hidden-canary") ||
+		strings.Contains(logs, probe.ids["visible"]) ||
+		strings.Contains(logs, probe.ids["hidden-canary"]) {
+		t.Errorf("%s: follower in logs", mode)
+	}
+}
+
+func (s *followerProbe) SubjectsOf(_ context.Context, subject string) ([]access.Subject, error) {
+	members := make([]access.Subject, 1, 2)
+	members[0] = access.Subject{Kind: access.SubjectPrincipal, ID: "prn-reader"}
+	if subject == "membership" && s.revoked.Load() {
+		return members, nil
+	}
+	return append(members, access.Subject{Kind: access.SubjectGroup, ID: "grp-reader"}), nil
+}
+
+type followerRoles struct {
+	access.Store
+
+	probe *followerProbe
+}
+
+func (s *followerRoles) GrantsOn(
+	_ context.Context,
+	subjects []access.Subject,
+	_ []identity.Object,
+) ([]access.Grant, error) {
+	if len(subjects) != 2 {
+		return nil, nil
+	}
+	return []access.Grant{
+		{
+			Subject:   subjects[1],
+			Object:    identity.NamespaceObject("acme"),
+			Role:      "rol-test",
+			ID:        "grt-test",
+			CreatedAt: flowNow(),
+			CreatedBy: "admin",
+			Condition: nil,
+			ExpiresAt: nil,
+		},
+	}, nil
+}
+
+func (s *followerRoles) GetRoles(_ context.Context, _ []string) ([]access.Role, error) {
+	actions := []identity.Action{identity.ActionUnitManage, identity.ActionUnitRead}
+	if s.probe.mode.Load() == "role" && s.probe.revoked.Load() {
+		actions = actions[:1]
+	}
+	return []access.Role{
+		{
+			ID:          "rol-test",
+			Name:        "reader",
+			Actions:     actions,
+			CreatedAt:   flowNow(),
+			UpdatedAt:   flowNow(),
+			BuiltIn:     false,
+			Description: "",
+		},
+	}, nil
+}
+
+func (s *followerProbe) GetStack(ctx context.Context, ref stack.Ref) (stack.Stack, error) {
+	live, err := s.followerStore.GetStack(ctx, ref)
+	if err == nil && s.mode.Load() == "late-replacement" && s.reviews.Load() >= 2 {
+		live.ID = stack.ID(s.ids["visible"])
+		s.replaced.Store(true)
+	}
+	return live, err
+}
+
+// Use the real request cache and authorizer. Keep the scope narrow and
+// unchanged so a stale point check alone would disclose the visible name.
+func (s *followerProbe) authorizeConflict(
+	ctx context.Context,
+	p identity.Principal,
+	a identity.Action,
+	obj identity.Object,
+) error {
+	if err := s.authority.Authorize(ctx, p, a, obj); err != nil {
+		return err
+	}
+	if a == identity.ActionUnitManage && p.Subject == "membership" {
+		s.revoked.Store(true)
+		// The manage check primed this request. A cached read still succeeds.
+		return s.authority.Authorize(ctx, p, identity.ActionUnitRead, obj)
+	}
+	if p.Subject == "role" && a == identity.ActionUnitRead && obj.UnitID() == s.ids["visible"] {
+		s.revoked.Store(true)
+	}
+	return nil
+}
+
+func setupFollowerAuthority(t *testing.T, probe *followerProbe, st any) {
+	t.Helper()
+	store, ok := st.(interface {
+		access.Store
+		access.PrincipalNamespaces
+	})
+	if !ok {
+		t.Fatal("missing access ports")
+	}
+	authority, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Store: &followerRoles{
+			Store: store,
+			probe: probe,
+		},
+		Callers:     probe,
+		Principals:  store,
+		Units:       nil,
+		Collections: nil,
+		Now:         flowNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.authority = authority
 }

@@ -115,6 +115,18 @@ test("a key or an If-Match value with a line break is refused", async () => {
   assert.equal(s.seen.length, 0);
 });
 
+test("a create-only call sends If-None-Match and no If-Match", async () => {
+  const s = scripted(ok({}), ok({}));
+  const c = client(s.fetch);
+  const input = { path: { namespace: "dev", id: "freeze" }, body: {} };
+  // The answer is not a gate, so the call fails after the request was sent.
+  await rejection(c.setGate({ ...input, createOnly: true }));
+  await rejection(c.setGate({ ...input, createOnly: false }));
+  assert.equal(s.seen[0].headers["if-none-match"], "*");
+  assert.equal(s.seen[0].headers["if-match"], undefined);
+  assert.equal(s.seen[1].headers["if-none-match"], undefined);
+});
+
 test("a token with a line break is refused", async () => {
   const s = scripted(ok({ sinks: [] }));
   const c = client(s.fetch, { token: "a\r\nX-Evil: 1" });

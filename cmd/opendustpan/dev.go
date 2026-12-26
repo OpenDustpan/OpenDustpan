@@ -912,9 +912,13 @@ func (r *devRun) placementLine(serverURL string) string {
 
 	path := serverURL + "/api/dustpan/v1/namespaces/<namespace>/placement-rules"
 
+	// curl reads the token from standard input, so that the token is not in the
+	// arguments of a process.
+	const curl = `printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- `
+
 	return where + `, a rule for each tool puts each new Pulumi stack and each new OpenTofu workspace in the collection ` +
-		devCollection + `. List it with: curl -H "Authorization: Bearer $TOKEN" ` + path +
-		`; delete it with: curl -X DELETE -H "Authorization: Bearer $TOKEN" ` + path + `/<id>`
+		devCollection + `. List it with: ` + curl + path +
+		`; delete it with: ` + curl + `-X DELETE ` + path + `/<id>`
 }
 
 // startChanges answers the changes of the start audit entry: the command,

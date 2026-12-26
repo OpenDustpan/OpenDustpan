@@ -52,7 +52,7 @@ func remoteChecks(
 		return []checkResult{{statusFail, nameServerKind, err.Error()}}
 	}
 
-	token, tokenErr := backupTokenFor(rerun)
+	token, tokenErr := backupTokenFor(ctx, rerun)
 	if tokenErr != nil {
 		const skipped = "not checked: the token of the client commands is missing"
 
