@@ -118,7 +118,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 299: Review requests and change orders** (decision 30, not owner-tagged; decision 29, owner-tagged).
 
 - Quote: "The `job.review-watch` poll of ADR 100 decisions 12 and 15 ends."
-- Effect: The webhook and one catch-up read at start record the merge and the close. The operation `job.review-watch` reads one time after the delivery and does not poll.
+- Effect: The webhook and one catch-up read at a start, after a maintenance and after a store failure record the merge and the close. The operation `job.review-watch` reads one time after the delivery and does not poll.
 - Conflict: none.
 
 **ADR 407: decision 5** (owner-tagged, 2026-12-05).
