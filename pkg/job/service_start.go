@@ -295,8 +295,7 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	unit, err := s.units.Unit(ctx, ref)
 
 	switch {
-	// A failed check does not prove that the unit is missing.
-	case errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCheckUnavailable):
+	case unitMissing(err):
 		return identity.Object{}, fmt.Errorf("%w: %s", identity.ErrDenied, errNoUnit)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit: %w", err)
@@ -313,6 +312,12 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	}
 
 	return unit, nil
+}
+
+// unitMissing says that the unit does not exist. A failed check does not prove
+// it, also when its error wraps ErrNotFound.
+func unitMissing(err error) bool {
+	return errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCheckUnavailable)
 }
 
 // preAuthorize returns nil when the principal of a holds the start action of
