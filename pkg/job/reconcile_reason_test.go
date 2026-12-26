@@ -62,10 +62,9 @@ func TestReconcileCutsTheReasonOfAnOrphan(t *testing.T) {
 	}
 
 	got := s.entries[0].Reason
-	if n := utf8.RuneCountInString(
-		got,
-	); n != audit.MaxReasonLen ||
-		!strings.HasPrefix(got, job.ReconcileName+": job ") {
-		t.Errorf("the reason has %d characters, want %d with the prefix: %s", n, audit.MaxReasonLen, got)
+	length := utf8.RuneCountInString(got)
+
+	if length != audit.MaxReasonLen || !strings.HasPrefix(got, job.ReconcileName+": job ") {
+		t.Errorf("the reason has %d characters, want %d with the prefix: %s", length, audit.MaxReasonLen, got)
 	}
 }
