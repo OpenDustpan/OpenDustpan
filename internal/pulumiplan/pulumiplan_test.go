@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/plansummary/plansummarytest"
@@ -474,6 +475,35 @@ func TestSummaryMaskedPartOfAnUnknownValue(t *testing.T) {
 			got.JSON() != nil {
 			t.Errorf("%s: after = %s %q, hidden part %t, content %s; want unknown, a reason, %t and no content",
 				name, got.State(), got.Reason(), got.HiddenPart(), got.JSON(), tc.hidden)
+		}
+	}
+}
+
+// TestNestedSignaturesTakeLinearTime checks that the summary and the reveal read
+// each part of a preview one time. A reader that reads a signature two times
+// doubles its work at each level, and needs many seconds for this small preview.
+func TestNestedSignaturesTakeLinearTime(t *testing.T) {
+	t.Parallel()
+
+	const (
+		levels = 22
+		limit  = 5 * time.Second
+	)
+
+	value := strings.Repeat(`{"`+sigKey+`":`, levels) + "7" + strings.Repeat("}", levels)
+	body := previewWith(createOf(`{"a":` + value + `}`))
+
+	for reader, read := range map[string]func(context.Context, io.Reader) (plansummary.UnitSummary, error){
+		"summary": pulumiplan.SummaryReader{}.Summarize, "reveal": pulumiplan.SummaryRevealer{}.Reveal,
+	} {
+		start := time.Now()
+
+		if _, err := read(t.Context(), bytes.NewReader(body)); err != nil {
+			t.Errorf("%s: %v", reader, err)
+		}
+
+		if took := time.Since(start); took > limit {
+			t.Errorf("%s of a preview of %d bytes took %s, want less than %s", reader, len(body), took, limit)
 		}
 	}
 }

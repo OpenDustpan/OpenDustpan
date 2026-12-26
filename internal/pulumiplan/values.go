@@ -85,11 +85,13 @@ func (c classifier) object(value map[string]any) *planread.Node {
 			return planread.Unknown(1)
 		}
 
-		fields[key] = c.node(item)
-	}
-
-	if special {
-		fields[signatureKey] = c.signatureNode(signature)
+		// Read each value one time: a second read of a signature doubles the work
+		// at each level of nested signatures.
+		if key == signatureKey {
+			fields[key] = c.signatureNode(item)
+		} else {
+			fields[key] = c.node(item)
+		}
 	}
 
 	// The CLI writes a reference to a resource whose ID is not known with an
