@@ -1115,26 +1115,30 @@ UPDATE follows_deliveries
 SET claim_id = $1, attempt_count = attempt_count + 1,
     next_attempt_ms = $2
 WHERE namespace_id = $3
-  AND trigger_id = $4
-  AND version_id = $5
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = $4 AND n.failover_version = $5)
+  AND trigger_id = $6
+  AND version_id = $7
   AND outcome = 'pending'
-  AND source_unit_id = $6
-  AND target_unit_id = $7
-  AND run_as_id = $8
-  AND published_at_ms = $9
-  AND attempt_count = $10
-  AND claim_id = $11
-  AND next_attempt_ms = $12
-  AND next_attempt_ms <= $13
+  AND source_unit_id = $8
+  AND target_unit_id = $9
+  AND run_as_id = $10
+  AND published_at_ms = $11
+  AND attempt_count = $12
+  AND claim_id = $13
+  AND next_attempt_ms = $14
+  AND next_attempt_ms <= $15
   AND $1 <> ''
   AND $1 <> claim_id
-  AND $2 > $13
+  AND $2 > $15
 `
 
 type ClaimFollowsDeliveryParams struct {
 	ClaimID          string
 	NextAttemptMs    int64
 	NamespaceID      string
+	Namespace        string
+	FenceVersion     int64
 	TriggerID        string
 	VersionID        string
 	SourceUnitID     string
@@ -1148,13 +1152,15 @@ type ClaimFollowsDeliveryParams struct {
 }
 
 // Run after LockDueFollowsDelivery and claim validation in the fenced transaction.
-// Defense in depth: repeat the snapshot and due checks at the write, even
-// under the lock. The caller must see exactly one changed row.
+// Defense in depth: repeat the fence, snapshot and due checks at the write,
+// even under the lock. The caller must see exactly one changed row.
 func (q *Queries) ClaimFollowsDelivery(ctx context.Context, arg ClaimFollowsDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimFollowsDelivery,
 		arg.ClaimID,
 		arg.NextAttemptMs,
 		arg.NamespaceID,
+		arg.Namespace,
+		arg.FenceVersion,
 		arg.TriggerID,
 		arg.VersionID,
 		arg.SourceUnitID,

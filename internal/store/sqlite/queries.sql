@@ -6591,12 +6591,14 @@ WHERE scope_id = sqlc.arg(scope_id) AND (key = sqlc.arg(unit_key) OR key = sqlc.
 
 -- name: ClaimFollowsDelivery :execrows
 -- Run after LockDueFollowsDelivery and claim validation in the fenced transaction.
--- Defense in depth: repeat the snapshot and due checks at the write, even
--- under the lock. The caller must see exactly one changed row.
+-- Defense in depth: repeat the fence, snapshot and due checks at the write,
+-- even under the lock. The caller must see exactly one changed row.
 UPDATE follows_deliveries
 SET claim_id = sqlc.arg(claim_id), attempt_count = attempt_count + 1,
     next_attempt_ms = sqlc.arg(next_attempt_ms)
 WHERE namespace_id = sqlc.arg(namespace_id)
+  AND namespace_id = (SELECT n.id FROM namespaces AS n
+                      WHERE n.name = sqlc.arg(namespace) AND n.failover_version = sqlc.arg(fence_version))
   AND trigger_id = sqlc.arg(trigger_id)
   AND version_id = sqlc.arg(version_id)
   AND outcome = 'pending'
