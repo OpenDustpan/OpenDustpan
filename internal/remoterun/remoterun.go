@@ -104,8 +104,9 @@ type ConfigVersion struct {
 	Upload token.Digest
 	// BodyMAC names the uploaded bytes, or is zero while the version waits. A
 	// repeated upload of the same bytes changes nothing. Its key is the
-	// capability, which the server does not store. So a copy of the record does
-	// not tell whether a guess of the content is right.
+	// capability, which the server does not store. So this value does not tell
+	// whether a guess of the content is right. FileSet can: it is a hash with no
+	// key of the paths, modes, sizes and hashes of the files.
 	BodyMAC   BodyMAC
 	ID        ConfigVersionID
 	Workspace workspace.ID

@@ -196,7 +196,7 @@ func (w *runWorld) upload(id remoterun.ConfigVersionID, body string) remoterun.U
 
 	return remoterun.Upload{
 		At: now().Add(time.Minute), Capability: w.capability, Body: sum, ID: id,
-		FileSet: fmt.Sprintf("sha256:%x", sum), Reason: "",
+		FileSet: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("the file set of "+body))), Reason: "",
 	}
 }
 
@@ -441,9 +441,10 @@ func macOf(u *remoterun.Upload) remoterun.BodyMAC {
 	return remoterun.BodyMAC(h.Sum(nil))
 }
 
-// runUploadGuess proves that the stored version does not tell whether a guess of
-// the content is right: neither the hash of the content nor a MAC with a key that
-// the version holds is in it.
+// runUploadGuess proves that the stored MAC does not tell whether a guess of the
+// content is right: it is neither the hash of the content nor a MAC with a key
+// that the version holds. The digest of the file set is not part of this test: it
+// has no key.
 func runUploadGuess(t *testing.T, w *runWorld) {
 	t.Helper()
 
