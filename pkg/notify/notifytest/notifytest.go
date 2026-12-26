@@ -339,6 +339,10 @@ func routedFor(t *testing.T, h Harness, scope notify.Scope) []notify.Subscriptio
 func enqueue(t *testing.T, h Harness, fence namespace.Fence, ds ...notify.Delivery) {
 	t.Helper()
 
+	if len(ds) == 0 {
+		t.Fatal("enqueue needs a delivery")
+	}
+
 	if err := h.Deliveries.Enqueue(t.Context(), fence, ds, routedFor(t, h, ds[0].Scope)); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
