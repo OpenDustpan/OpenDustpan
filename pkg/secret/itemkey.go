@@ -304,14 +304,14 @@ type ItemSealer interface {
 	// and the result is Stored. It returns ErrKeyNotConfigured when no
 	// key-encryption key is configured, and namespace.ErrFenced when ns is not
 	// the namespace of ref. On each error there is no prepared key, so no record
-	// can name the blob. A blob that no record names is garbage after
-	// ItemKeyBlobGracePeriod (see ItemKeyBlobs.Garbage).
+	// can name the blob. ItemKeyBlobs.Garbage finds a blob that no record names
+	// after ItemKeyBlobGracePeriod, but nothing calls it now.
 	PrepareItemKey(ctx context.Context, ref ItemRef, ns namespace.Namespace) (PreparedItemKey, error)
 	// DiscardItemKey deletes the blob of p, best effort. The caller calls it
 	// only when the answer of the store proves that the store did not use p:
 	// another record or another item won. After an error of the store it does
 	// not call it, because the commit can be unknown. If no record names the
-	// blob, it is garbage after ItemKeyBlobGracePeriod.
+	// blob, nothing deletes it now.
 	DiscardItemKey(ctx context.Context, p PreparedItemKey)
 	// SealContent seals the plaintext in r with the item key of ref. The
 	// caller streams the result. It returns ErrKeyNotFound when ref has no

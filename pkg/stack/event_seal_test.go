@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -257,5 +258,66 @@ func TestCreateOnRemadeStack(t *testing.T) {
 	_, err := svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false))
 	if !errors.Is(err, stack.ErrConcurrentModification) || !errors.Is(err, secret.ErrInvalidItemRef) {
 		t.Fatalf("Create on a stack that was made again = %v, want ErrConcurrentModification", err)
+	}
+}
+
+// countingKeys counts the item keys that an update prepares.
+type countingKeys struct {
+	secret.ItemSealer
+
+	prepared atomic.Int64
+}
+
+func (c *countingKeys) PrepareItemKey(
+	ctx context.Context, ref secret.ItemRef, ns namespace.Namespace,
+) (secret.PreparedItemKey, error) {
+	c.prepared.Add(1)
+
+	return c.ItemSealer.PrepareItemKey(ctx, ref, ns)
+}
+
+// TestCreateAwayFromHomeWritesNoKey checks that the create of an update in a
+// namespace that another installation took over prepares no item key, so it
+// leaves no key blob. The create reads the fence itself and has no claim.
+func TestCreateAwayFromHomeWritesNoKey(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		installation namespace.InstallationName
+		want         error
+		prepared     int64
+	}{
+		"at home":                 {"local", nil, 1},
+		"at another installation": {"remote", namespace.ErrNotHome, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newUpdates(t)
+
+			namespaces, err := namespace.NewService(
+				namespace.Config{Store: f.nsStore, Now: f.clock.Now, Installation: tc.installation},
+			)
+			if err != nil {
+				t.Fatalf("namespace service: %v", err)
+			}
+
+			keys := &countingKeys{ItemSealer: f.sealer, prepared: atomic.Int64{}}
+			cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
+			cfg.Namespaces, cfg.Sealer, cfg.Now = namespaces, keys, f.clock.Now
+
+			svc, err := stack.NewUpdates(cfg)
+			if err != nil {
+				t.Fatalf("NewUpdates = %v", err)
+			}
+
+			if _, err = svc.Create(t.Context(), f.ref, planOf(stack.KindUpdate, false)); !errors.Is(err, tc.want) {
+				t.Errorf("Create = %v, want %v", err, tc.want)
+			}
+
+			if n := keys.prepared.Load(); n != tc.prepared {
+				t.Errorf("Create prepared %d item keys, want %d", n, tc.prepared)
+			}
+		})
 	}
 }

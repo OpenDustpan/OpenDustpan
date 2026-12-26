@@ -573,8 +573,7 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 	// The wrapped key goes to the blob store before the transaction, so a slow
 	// blob store never holds the namespace. The update ID is new, so a create
 	// that succeeds used this key. After an error the commit can be unknown,
-	// so the blob stays: it is garbage after the grace period if no record
-	// names it.
+	// so the blob stays. If no record names it, nothing deletes it now.
 	key, err := s.sealer.PrepareItemKey(ctx, item, ns)
 	if err != nil {
 		return Update{}, fmt.Errorf("create %s update of %s: %w", plan.Kind, ref, err)

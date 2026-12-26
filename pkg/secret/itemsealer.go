@@ -88,8 +88,8 @@ func checkRef(ref ItemRef) error {
 }
 
 // PrepareItemKey implements ItemSealer. It reads the index first, so an item
-// that has its record gets no second blob. A failed write can leave a blob: no
-// record names it, so it is garbage after ItemKeyBlobGracePeriod.
+// that has its record gets no second blob. A failed write can leave a blob that
+// no record names. Nothing deletes that blob now.
 func (s *ItemKeySealer) PrepareItemKey(
 	ctx context.Context, ref ItemRef, ns namespace.Namespace,
 ) (PreparedItemKey, error) {
@@ -138,8 +138,8 @@ func (s *ItemKeySealer) PrepareItemKey(
 const discardTimeout = 10 * time.Second
 
 // DiscardItemKey implements ItemSealer. The delete survives a canceled
-// request. A failed delete is not an error: the blob is garbage after
-// ItemKeyBlobGracePeriod.
+// request. A failed delete is not an error: the blob stays, no record names it,
+// and nothing deletes it now.
 func (s *ItemKeySealer) DiscardItemKey(ctx context.Context, p PreparedItemKey) {
 	// A stored key wrote no blob, and its record names a blob in use. A value
 	// of NewPreparedItemKey names no namespace, so it has no blob.
@@ -169,8 +169,7 @@ func (s *ItemKeySealer) DiscardItemKey(ctx context.Context, p PreparedItemKey) {
 	}
 
 	// The key is unique to the attempt of p, so the delete never removes a
-	// blob of another write. After a failed delete the blob stays, and it is
-	// garbage after the grace period.
+	// blob of another write. After a failed delete the blob stays.
 	if err = s.blobs.Delete(ctx, p.ns, blobKey); err != nil {
 		return
 	}

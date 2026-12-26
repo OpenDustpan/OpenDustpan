@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
@@ -577,7 +578,7 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		return lateErr
 	}
 
-	newLog, err := r.newLogVersion(ctx, j, c.Fence.Namespace, key, seq)
+	newLog, err := r.newLogVersion(ctx, j, &c, key, seq)
 	if err != nil {
 		return err
 	}
@@ -590,8 +591,8 @@ func (r *DurableRecorder) storeChunkOf(ctx context.Context, c PhaseClaim, j *Job
 		newLog,
 	)
 	if err != nil {
-		// The commit can be unknown, so the key blob of newLog stays. It is
-		// garbage after the grace period if no record names it.
+		// The commit can be unknown, so the key blob of newLog stays.
+		// If no record names it, nothing deletes it now.
 		return err
 	}
 
@@ -879,7 +880,7 @@ func (r *DurableRecorder) jobOf(ctx context.Context, c PhaseClaim) (Job, error) 
 // It returns nil, and writes no blob, when the step has a log or the chunk is
 // not chunk 0: the store then decides.
 func (r *DurableRecorder) newLogVersion(
-	ctx context.Context, j *Job, name namespace.Name, k StepKey, seq int,
+	ctx context.Context, j *Job, c *PhaseClaim, k StepKey, seq int,
 ) (*NewLog, error) {
 	if seq != 0 || !openWithNoLog(j, k) {
 		return nil, nil //nolint:nilnil // The store decides a chunk that is not a first chunk.
@@ -894,9 +895,13 @@ func (r *DurableRecorder) newLogVersion(
 		return nil, err
 	}
 
-	ns, err := r.namespaceOf(ctx, name)
+	ns, err := r.namespaceOf(ctx, c.Fence.Namespace)
 	if err != nil {
 		return nil, err
+	}
+
+	if staleErr := staleBeforeBlob(j, c, k.LateAt, &ns); staleErr != nil {
+		return nil, staleErr
 	}
 
 	key, err := r.sealer.PrepareItemKey(ctx, ref, ns)
@@ -915,6 +920,41 @@ func (r *DurableRecorder) newLogVersion(
 		},
 		Key: key,
 	}, nil
+}
+
+// staleBeforeBlob refuses a write that is stale already, before its item key blob
+// exists, so the write leaves no blob that no record names. It compares the claim c
+// with the job j and the namespace ns, which the caller read for the write anyway. A
+// lateAt that is not zero is the time of a late write to a proxy log.
+//
+// It is no guard: the write can become stale after it, and it does not see a
+// takeover or the end of a lease. The check in the transaction of the store
+// decides.
+func staleBeforeBlob(j *Job, c *PhaseClaim, lateAt time.Time, ns *namespace.Namespace) error {
+	if ns.Fence() != c.Fence {
+		return fmt.Errorf("namespace %s: %w", c.Fence.Namespace, namespace.ErrFenced)
+	}
+
+	if !lateAt.IsZero() {
+		_, err := LateProxyKey(j, c, lateAt)
+
+		return err
+	}
+
+	runs := (j.State == StateRunning || j.State == StateCanceling) && j.Current == c.Phase &&
+		c.Phase >= 0 && c.Phase < len(j.Phases) && j.Phases[c.Phase].Operation == string(c.Claim.Operation)
+	if !runs {
+		return fmt.Errorf(
+			"%w: %w: job %s is %s at phase %d",
+			ErrClaimLost,
+			durable.ErrClaimLost,
+			j.ID,
+			j.State,
+			j.Current,
+		)
+	}
+
+	return nil
 }
 
 // namespaceOf reads the namespace ns.

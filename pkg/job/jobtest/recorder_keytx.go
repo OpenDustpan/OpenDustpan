@@ -42,6 +42,8 @@ func keyTxCases() []recorderCase {
 		{"keys: a log reserve that another call won deletes its key blob", testLostLogReserve},
 		{"keys: an unknown answer of a reserve keeps the key blob", testUnknownReserve},
 		{"keys: a repeat of a plan reserve and a refused reserve write no key blob", testNoKeyBlobForNothing},
+		{"keys: a write with a stale fence writes no key blob and the store refuses it", testStaleFenceKeyBlob},
+		{"keys: a write of an ended claim writes no key blob and the store refuses it", testEndedClaimKeyBlob},
 	}
 }
 
@@ -440,6 +442,81 @@ func testNoKeyBlobForNothing(t *testing.T, h RecorderHarness) {
 
 	if n := counted.puts.Load(); n != 1 {
 		t.Errorf("two reserves of one plan wrote %d key blobs, want 1", n)
+	}
+}
+
+// testStaleFenceKeyBlob moves the fence of the namespace after the claim.
+func testStaleFenceKeyBlob(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	staleKeyBlobs(t, h, namespace.ErrFenced, func(t *testing.T, a *job.Assignment) {
+		t.Helper()
+
+		if _, err := h.Domain.BumpFence(t.Context(), a.Claim.Fence); err != nil {
+			t.Fatalf("BumpFence = %v", err)
+		}
+	})
+}
+
+// testEndedClaimKeyBlob ends the phase of the claim.
+func testEndedClaimKeyBlob(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	staleKeyBlobs(t, h, job.ErrClaimLost, func(t *testing.T, a *job.Assignment) {
+		t.Helper()
+
+		err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "ended before the write"})
+		if err != nil {
+			t.Fatalf("Finish = %v", err)
+		}
+	})
+}
+
+// staleKeyBlobs makes a claim stale with spoil. Then each write of the recorder that
+// prepares a key fails with want and writes no blob. The early check of the recorder
+// is no guard, so the case also sends each write directly to the store, which refuses
+// it in its transaction and keeps no record of the key.
+func staleKeyBlobs(
+	t *testing.T, h RecorderHarness, want error, spoil func(t *testing.T, a *job.Assignment),
+) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	a := openPlan(t, h, f, "")
+	mustBegin(t, h, a, stepPlan)
+
+	np, nl := newPlanFor(t, h, a), newLogFor(t, h, a)
+
+	spoil(t, a)
+
+	counted := &countingPuts{Store: h.Blobs, puts: atomic.Int64{}}
+	rec := recorderOver(t, h, h.Records, counted)
+
+	_, beginErr := rec.BeginPlan(t.Context(), a.Claim)
+	_, putErr := rec.PutPlan(t.Context(), a.Claim, planParts("display", "apply"))
+	appendErr := rec.AppendLog(t.Context(), a.Claim, stepPlan, 0, strings.NewReader("line\n"))
+
+	_, planErr := h.Records.ReservePlan(t.Context(), a.Claim, np)
+	_, logErr := h.Records.ReserveLogChunk(t.Context(), a.Claim, stepPlan,
+		job.ChunkReserve{Seq: 0, SHA256: emptySHA256, Size: 0, Caps: nil, Newest: time.Time{}}, nl)
+
+	for name, err := range map[string]error{
+		"BeginPlan": beginErr, "PutPlan": putErr, "AppendLog": appendErr,
+		"ReservePlan of the store": planErr, "ReserveLogChunk of the store": logErr,
+	} {
+		if !errors.Is(err, want) {
+			t.Errorf("%s of a stale claim = %v, want %v", name, err, want)
+		}
+	}
+
+	if n := counted.puts.Load(); n != 0 {
+		t.Errorf("the stale writes wrote %d key blobs, want none", n)
+	}
+
+	for _, ref := range []secret.ItemRef{np.Key.Ref(), nl.Key.Ref()} {
+		if k, err := h.ItemKeys.GetItemKey(t.Context(), ref); !errors.Is(err, secret.ErrKeyNotFound) {
+			t.Errorf("record of %s after the refused reserve = %+v, %v; want ErrKeyNotFound", ref, k, err)
+		}
 	}
 }
 

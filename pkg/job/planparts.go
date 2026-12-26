@@ -165,6 +165,10 @@ func (r *DurableRecorder) reserveNew(
 		return PlanRef{}, err
 	}
 
+	if staleErr := staleBeforeBlob(j, &c, time.Time{}, &ns); staleErr != nil {
+		return PlanRef{}, staleErr
+	}
+
 	key, err := r.sealer.PrepareItemKey(ctx, ref, ns)
 	if err != nil {
 		return PlanRef{}, fmt.Errorf("item key of plan %s: %w", planID, err)
@@ -180,8 +184,8 @@ func (r *DurableRecorder) reserveNew(
 		Key: key,
 	})
 	if err != nil {
-		// The commit can be unknown, so the key blob stays. It is garbage
-		// after the grace period if no record names it.
+		// The commit can be unknown, so the key blob stays. If no
+		// record names it, nothing deletes it now.
 		return PlanRef{}, fmt.Errorf("reserve plan %s: %w", planID, err)
 	}
 
