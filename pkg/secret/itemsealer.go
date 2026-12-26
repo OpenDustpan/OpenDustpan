@@ -31,7 +31,8 @@ type ItemSealerConfig struct {
 	// ErrKeyNotConfigured.
 	Wrapper    Wrapper
 	Namespaces NamespaceReader
-	Now        func() time.Time
+	// Now gives the creation times of the records. Nil means time.Now.
+	Now func() time.Time
 }
 
 // ItemKeySealer is the ItemSealer over the key records of an ItemKeyIndex and
@@ -109,8 +110,10 @@ func (s *ItemKeySealer) PrepareItemKey(
 	}
 
 	// The attempt starts before the blob write, so the time from the write to
-	// the commit is always shorter than the attempt.
-	deadline := AttemptDeadline(ctx, s.now())
+	// the commit is always shorter than the attempt. The deadline bounds elapsed
+	// time, and the stores and ctx use the clock of the process. So it does not
+	// use the configured clock, which gives the times of the records only.
+	deadline := AttemptDeadline(ctx, time.Now())
 
 	existing, err := s.index.GetItemKey(ctx, ref)
 
