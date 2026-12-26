@@ -40,6 +40,7 @@ pairs.
 | 400 | `namespace.invalid-name` | The name of the namespace is not valid |
 | 400 | `instance.invalid-id` | The instance ID of a `DELETE /api/server/instances/{id}` request has a character that is not allowed, or a wrong length |
 | 401 | `auth.unauthenticated` | The request has no valid token and no valid session |
+| 401 | `session.ended-by-time` | The console session ended because of its idle limit or its maximum length, and for no other cause |
 | 403 | `access.denied`, `access.ip-not-allowed`, `session.csrf`, `session.other-site` | See the error codes of a 403 answer |
 | 404 | `namespace.not-found` | No namespace with this name |
 | 404 | `instance.not-found` | No instance version row has this ID |

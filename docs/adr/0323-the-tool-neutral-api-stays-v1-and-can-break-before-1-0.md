@@ -57,7 +57,7 @@ dev reset. This ADR records the API part.
 2. **One version of the description until the first release (owner).**
    `DocumentVersion` in `internal/api/apidesc/document.go` stays at one value.
    A pull request that changes the description does not change it.
-   `TestVersionFollowsTheDescription` skips with a TODO until the first
+   `TestVersionFollowsTheDescription` skips until the first
    release, and `openapi.pin` stays in the tree. Issue #2305 lists the test.
    At the first release, the release sets the version, writes the pin again
    and turns the test on again.

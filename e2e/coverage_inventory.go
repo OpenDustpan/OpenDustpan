@@ -123,7 +123,7 @@ func (coverageStates) Latest(_ context.Context, _ identity.Object) (outputshare.
 
 //nolint:gocritic // The port passes the request by value.
 func (coverageOutputChecker) CheckRead(_ context.Context, _ outputshare.ReadRequest) (outputshare.Decision, error) {
-	return outputshare.Decision{Kind: "", Rule: "", Secrets: false}, outputshare.ErrUnknownProducer
+	return outputshare.Decision{Kind: "", Rules: nil, Secrets: false}, outputshare.ErrUnknownProducer
 }
 
 func (coverageOutputSource) Outputs(
