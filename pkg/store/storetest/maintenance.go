@@ -133,15 +133,15 @@ func changeChainRecord(t *testing.T, s any, change func(rec *audit.ChainRecord))
 	}
 }
 
-// mustChainNote checks the note that the chain entered maintenance mode.
-func mustChainNote(t *testing.T, s any, want bool) {
+// chainNote answers the note that the chain entered maintenance mode.
+func chainNote(t *testing.T, s any) bool {
 	t.Helper()
 
-	changeChainRecord(t, s, func(rec *audit.ChainRecord) {
-		if rec.EnteredMaintenance != want {
-			t.Errorf("maintenance note of the audit chain = %t, want %t", rec.EnteredMaintenance, want)
-		}
-	})
+	noted := false
+
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { noted = rec.EnteredMaintenance })
+
+	return noted
 }
 
 // testLeaveWhileAChangeWaits leaves maintenance mode while a change of the
@@ -172,7 +172,9 @@ func testLeaveWhileAChangeWaits(t *testing.T, newStore RestoreFactory) {
 		t.Errorf("installation state after the refused leave = %q, %v, want maintenance", got, err)
 	}
 
-	mustChainNote(t, s, true)
+	if !chainNote(t, s) {
+		t.Error("the refused leave cleared the maintenance note of the audit chain")
+	}
 
 	if err := s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
 		t.Errorf("roll back an enter while a change waits: %v", err)
@@ -208,7 +210,9 @@ func testLeaveClearsTheChainNote(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("leave: %v", err)
 	}
 
-	mustChainNote(t, s, false)
+	if chainNote(t, s) {
+		t.Error("the leave kept the maintenance note of the audit chain")
+	}
 
 	// An instance can store the note after another instance left already.
 	changeChainRecord(t, s, note)
@@ -217,7 +221,9 @@ func testLeaveClearsTheChainNote(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("enter again: %v", err)
 	}
 
-	mustChainNote(t, s, false)
+	if chainNote(t, s) {
+		t.Error("the enter kept an old maintenance note of the audit chain")
+	}
 }
 
 // testMaintenanceStateIfInvalid covers the conditional write with values

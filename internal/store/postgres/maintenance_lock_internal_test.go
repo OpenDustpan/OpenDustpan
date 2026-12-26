@@ -35,6 +35,27 @@ func commit(t *testing.T, tx pgx.Tx) {
 	}
 }
 
+// beginReleased begins a transaction that also ends when the test fails, so that
+// a call that waits for its locks ends and the store can close.
+func beginReleased(t *testing.T, s *Store) pgx.Tx {
+	t.Helper()
+
+	ctx := context.WithoutCancel(t.Context())
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back: %v", err)
+		}
+	})
+
+	return tx
+}
+
 // TestEnterWaitsForWriteInFlight proves that an enter waits while a write
 // transaction holds the shared write lock, and goes on when that transaction
 // ends.
@@ -120,12 +141,9 @@ func TestLeaveWaitsForTheWaitOfAChange(t *testing.T) {
 		t.Fatalf("enter: %v", err)
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
+	tx := beginReleased(t, s)
 
-	if _, err = tx.Exec(ctx, "UPDATE audit_chain_state SET pending = true"); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE audit_chain_state SET pending = true"); err != nil {
 		t.Fatalf("mark the change: %v", err)
 	}
 
@@ -136,7 +154,7 @@ func TestLeaveWaitsForTheWaitOfAChange(t *testing.T) {
 	assertBlocked(t, done, "leave")
 	commit(t, tx)
 
-	if err = <-done; !errors.Is(err, maintenance.ErrHeld) {
+	if err := <-done; !errors.Is(err, maintenance.ErrHeld) {
 		t.Errorf("leave after the change started to wait: %v, want ErrHeld", err)
 	}
 
@@ -159,12 +177,9 @@ func TestLeaveLocksTheStateBeforeTheChain(t *testing.T) {
 		t.Fatalf("enter: %v", err)
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
+	tx := beginReleased(t, s)
 
-	if _, err = s.queries.WithTx(tx).LockInstallationState(ctx); err != nil {
+	if _, err := s.queries.WithTx(tx).LockInstallationState(ctx); err != nil {
 		t.Fatalf("lock the installation state: %v", err)
 	}
 
@@ -174,13 +189,13 @@ func TestLeaveLocksTheStateBeforeTheChain(t *testing.T) {
 
 	assertBlocked(t, done, "leave")
 
-	if _, err = tx.Exec(ctx, "LOCK TABLE audit_chain_state IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
+	if _, err := tx.Exec(ctx, "LOCK TABLE audit_chain_state IN ACCESS EXCLUSIVE MODE NOWAIT"); err != nil {
 		t.Fatalf("the leave holds the record of the chain while it waits for the state: %v", err)
 	}
 
 	commit(t, tx)
 
-	if err = <-done; err != nil {
+	if err := <-done; err != nil {
 		t.Errorf("leave after the other transaction ended: %v", err)
 	}
 }

@@ -71,7 +71,8 @@ func newLeaveRace(t *testing.T, st namespace.Store, waits bool) leaveRace {
 	}
 
 	err := r.on.store.SaveChainRecord(t.Context(), audit.ChainRecord{
-		ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: waits,
+		ChangedAt: time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC),
+		ChangedBy: "", State: audit.ChainStateOn, Pending: waits,
 		EnteredMaintenance: waits, MigratingAt: time.Time{}, LogReplaced: false,
 	})
 	if err != nil {
@@ -117,8 +118,14 @@ func maintenanceOf(
 	return maint
 }
 
-// want checks the installation state and whether a change waits.
-func (r leaveRace) want(t *testing.T, state maintenance.State, waits bool) {
+// leaveEnd is the installation state after a race, and whether a change waits.
+type leaveEnd struct {
+	state maintenance.State
+	waits bool
+}
+
+// mustEnd checks the installation state and whether a change waits.
+func (r leaveRace) mustEnd(t *testing.T, want leaveEnd) {
 	t.Helper()
 
 	got, err := r.states.GetState(t.Context())
@@ -131,8 +138,8 @@ func (r leaveRace) want(t *testing.T, state maintenance.State, waits bool) {
 		t.Fatalf("read the chain record: %v", err)
 	}
 
-	if got != state || rec.Pending != waits {
-		t.Errorf("installation state = %s with the record %+v, want %s and a wait %t", got, rec, state, waits)
+	if got != want.state || rec.Pending != want.waits {
+		t.Errorf("installation state = %s with the record %+v, want %+v", got, rec, want)
 	}
 }
 
@@ -143,7 +150,23 @@ func (r leaveRace) want(t *testing.T, state maintenance.State, waits bool) {
 func TestLeaveKeepsMaintenanceOfAWaitThatStartsDuringIt(t *testing.T) {
 	t.Parallel()
 
-	for name, approve := range map[string]bool{"waits": false, "approved": true} {
+	start := func(t *testing.T, r leaveRace) {
+		t.Helper()
+
+		if err := r.off.startUp(t.Context()); err != nil {
+			t.Errorf("start of the other instance: %v", err)
+		}
+	}
+	approve := func(t *testing.T, r leaveRace) {
+		t.Helper()
+		start(t, r)
+
+		if err := r.off.Approve(t.Context(), approver()); err != nil {
+			t.Errorf("approve: %v", err)
+		}
+	}
+
+	for name, other := range map[string]func(t *testing.T, r leaveRace){"waits": start, "approved": approve} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -153,15 +176,7 @@ func TestLeaveKeepsMaintenanceOfAWaitThatStartsDuringIt(t *testing.T) {
 				leaving := maintenanceOf(t, r.states, func(ctx context.Context) (bool, error) {
 					held, err := r.on.held(ctx)
 
-					if startErr := r.off.startUp(ctx); startErr != nil {
-						t.Errorf("start of the other instance: %v", startErr)
-					}
-
-					if approve {
-						if approveErr := r.off.Approve(ctx, approver()); approveErr != nil {
-							t.Errorf("approve: %v", approveErr)
-						}
-					}
+					other(t, r)
 
 					return held, err
 				})
@@ -170,7 +185,7 @@ func TestLeaveKeepsMaintenanceOfAWaitThatStartsDuringIt(t *testing.T) {
 					t.Error("the leave succeeded while a change waits")
 				}
 
-				r.want(t, maintenance.StateMaintenance, true)
+				r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: true})
 			})
 		})
 	}
@@ -219,7 +234,7 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 			t.Fatalf("start: %v", err)
 		}
 
-		r.want(t, maintenance.StateMaintenance, false)
+		r.mustEnd(t, leaveEnd{state: maintenance.StateMaintenance, waits: false})
 
 		change := audit.ChainChange{At: r.off.chainNow(), By: "alice", To: audit.ChainStateOff}
 		if err := r.off.commitApproval(t.Context(), approver(), change); err == nil {
@@ -230,6 +245,6 @@ func TestLostApprovalLeavesTheMaintenanceItEntered(t *testing.T) {
 			t.Errorf("undo the approval: %v", err)
 		}
 
-		r.want(t, maintenance.StateNormal, false)
+		r.mustEnd(t, leaveEnd{state: maintenance.StateNormal, waits: false})
 	})
 }
