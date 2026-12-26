@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -45,7 +46,10 @@ type Config struct {
 	// Sessions checks the console session cookie of a request with no
 	// Authorization header. Nil accepts access tokens only.
 	Sessions *sessionauth.Checker
-	Logger   *slog.Logger
+	// Idempotency serves the Idempotency-Key header of the issue of a pass. Nil
+	// makes a request with the header answer 400.
+	Idempotency *idempotent.Middleware
+	Logger      *slog.Logger
 }
 
 // Handler serves the decision record API under /api/dustpan/v1/.
@@ -57,12 +61,13 @@ type Handler struct {
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
+	idem       *idempotent.Middleware
 	logger     *slog.Logger
 	mux        *route.Mux
 	routes     []Route
 }
 
-// NewHandler returns a Handler. Every Config field except Sessions,
+// NewHandler returns a Handler. Every Config field except Sessions, Idempotency,
 // OnAuditFailure and DenialLimiter is required.
 func NewHandler(cfg Config) (*Handler, error) {
 	switch {
@@ -99,6 +104,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("decision-records"),
+		idem:       cfg.Idempotency,
 		addresses:  cfg.AddressGate,
 		logger:     cfg.Logger,
 		mux:        route.NewMux(),

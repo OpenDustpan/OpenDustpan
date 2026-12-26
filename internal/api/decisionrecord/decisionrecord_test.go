@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/apidesc/apidesctest"
 	"opendustpan.org/opendustpan/internal/api/decisionrecord"
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -376,6 +377,21 @@ func buildWith(
 ) testHandler {
 	t.Helper()
 
+	return buildKeyed(t, authz, records, passes, handlerParts{sink: sink, idem: nil})
+}
+
+// handlerParts are the stores of a handler that a test chooses.
+type handlerParts struct {
+	sink *testAudit
+	idem *idempotent.Middleware
+}
+
+func buildKeyed(
+	t *testing.T, authz identity.Authorizer, records decisionrecord.Records, passes decisionrecord.Passes,
+	parts handlerParts,
+) testHandler {
+	t.Helper()
+
 	namespaces, err := namespace.NewService(
 		namespace.Config{Store: fakeNamespaces{}, Now: nil, Installation: "test-region"},
 	)
@@ -390,7 +406,8 @@ func buildWith(
 		Passes:         passes,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     authz,
-		Audit:          sink,
+		Audit:          parts.sink,
+		Idempotency:    parts.idem,
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
