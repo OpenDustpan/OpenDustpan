@@ -606,18 +606,28 @@ func (h *rtHarness) send(method, target, auth, body string) (int, string) {
 func (h *rtHarness) sendWithKey(method, target, auth, body, key string) (int, string) {
 	h.t.Helper()
 
+	header := http.Header{}
+	if auth != "" {
+		header.Set("Authorization", auth)
+	}
+
+	if key != "" {
+		header.Set("Idempotency-Key", key)
+	}
+
+	return h.sendHeader(method, target, header, body)
+}
+
+// sendHeader is send with the headers of the request.
+func (h *rtHarness) sendHeader(method, target string, header http.Header, body string) (int, string) {
+	h.t.Helper()
+
 	req, err := http.NewRequestWithContext(h.t.Context(), method, target, strings.NewReader(body))
 	if err != nil {
 		h.t.Fatalf("new request: %v", err)
 	}
 
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
+	req.Header = header
 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")

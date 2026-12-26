@@ -432,13 +432,13 @@ func (h *Handler) bulkLockFailure(r *http.Request, p identity.Principal, unit bu
 		// The Authorizer failed inside the service after the check of the item
 		// passed. The item fails closed and writes one entry. An error of a
 		// canceled or expired context is in this case too. The check of the item
-		// in bulkItem treats it the same way: refusal.ReasonFor gives
-		// refusal.ReasonFailed for any error that is not identity.ErrDenied, and
+		// in bulkItem treats it the same way: refusal.ReasonFor gives the
+		// reason of refusal.FailureReason for any error that is not identity.ErrDenied, and
 		// no classifier maps a context error, so both layers answer 500.
 		h.guard.Record(r.Context(), r, p, refusal.Denial{
 			Action:       identity.ActionUnitLock,
 			Object:       unit.obj,
-			Reason:       refusal.ReasonFailed,
+			Reason:       refusal.FailureReason(err),
 			ReasonWithin: nil,
 			Window:       0,
 		})

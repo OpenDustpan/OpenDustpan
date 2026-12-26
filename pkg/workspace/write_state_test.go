@@ -1,12 +1,14 @@
 package workspace_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // The test checks the MD5 the service records, which the protocol names.
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,7 +153,7 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 		f.ws.ID,
 		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: "", ExpectCurrent: nil},
 		streamAuthority(noOverrides(), nil),
-		strings.NewReader(streamDoc("lin-s", 5)),
+		strings.NewReader(`{"serial":5,"lineage":"lin-s","outputs":{}}`),
 	)
 	if !errors.Is(err, workspace.ErrStaleSerial) {
 		t.Fatalf("equal serial: err = %v, want ErrStaleSerial", err)
@@ -178,6 +180,274 @@ func TestWriteStateRefusesAStaleSerialAndDeletesItsBlob(t *testing.T) {
 	}
 
 	assertNoOrphanBlobs(t, f)
+}
+
+// TestWriteStateRepeated proves that a write that the client sends again gets
+// the version of the first one, and that the current version, the blobs and the
+// pending rows do not change. A write that differs from the first one in the
+// lock, the holder or the bytes is still stale.
+func TestWriteStateRepeated(t *testing.T) {
+	t.Parallel()
+
+	doc := streamDoc("lin-r", 5)
+
+	cases := []struct {
+		name string
+		// between runs after the first write.
+		between func(t *testing.T, f fixture)
+		holder  string
+		lock    string
+		doc     string
+		want    error
+	}{
+		{name: "the same write", between: nil, holder: "alice", lock: "lock-1", doc: doc, want: nil},
+		{
+			name: "other bytes with the same serial", between: nil, holder: "alice", lock: "lock-1",
+			doc: `{"serial":5,"lineage":"lin-r","outputs":{}}`, want: workspace.ErrStaleSerial,
+		},
+		{
+			name: "the same bytes under a later lock", between: relock("alice", "lock-2"), holder: "alice",
+			lock: "lock-2", doc: doc, want: workspace.ErrStaleSerial,
+		},
+		{
+			name: "the same bytes and lock ID from another holder", between: relock("bob", "lock-1"), holder: "bob",
+			lock: "lock-1", doc: doc, want: workspace.ErrStaleSerial,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := lockedFixture(t)
+
+			first, err := writeAs(t, f, "alice", "lock-1", doc)
+			if err != nil {
+				t.Fatalf("first write: %v", err)
+			}
+
+			if tc.between != nil {
+				tc.between(t, f)
+			}
+
+			again, err := writeAs(t, f, tc.holder, tc.lock, tc.doc)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("second write: err = %v, want %v", err, tc.want)
+			}
+
+			if tc.want == nil && (again.ID != first.ID || !bytes.Equal(again.Outputs, first.Outputs)) {
+				t.Fatalf("second write = %s %s, want %s %s", again.ID, again.Outputs, first.ID, first.Outputs)
+			}
+
+			assertOnlyVersion(t, f, first.ID)
+			assertNoOrphanBlobs(t, f)
+		})
+	}
+}
+
+// errStateRead is a failed read that is not an outage.
+var errStateRead = errors.New("read of the current version failed")
+
+// errDiscard is a failed discard of a refused version.
+var errDiscard = errors.New("discard failed")
+
+// repeatStates is a state store that fails or changes one step of a repeated
+// write. A nil field changes nothing.
+type repeatStates struct {
+	workspace.StateStore
+
+	readErr    error
+	discardErr error
+	// beforeFinalize runs after the admission of the write, before its
+	// transaction.
+	beforeFinalize func()
+}
+
+func (s repeatStates) CurrentStateVersion(ctx context.Context, id workspace.ID) (workspace.StateVersion, error) {
+	if s.readErr != nil {
+		var none workspace.StateVersion
+
+		return none, s.readErr
+	}
+
+	return s.StateStore.CurrentStateVersion(ctx, id)
+}
+
+func (s repeatStates) DiscardStateVersion(
+	ctx context.Context, id workspace.StateVersionID, fence namespace.Fence,
+) error {
+	if s.discardErr != nil {
+		return s.discardErr
+	}
+
+	return s.StateStore.DiscardStateVersion(ctx, id, fence)
+}
+
+func (s repeatStates) FinalizeStateVersion(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence,
+) error {
+	if s.beforeFinalize != nil {
+		s.beforeFinalize()
+	}
+
+	return s.StateStore.FinalizeStateVersion(ctx, sv, fence)
+}
+
+// TestWriteStateRepeatedNeedsTheCurrentVersion proves that a repeat whose
+// comparison fails gives the error of the read. It does not give success, and it
+// does not give ErrStaleSerial, which the client reads as a refusal that a new
+// request cannot change.
+func TestWriteStateRepeatedNeedsTheCurrentVersion(t *testing.T) {
+	t.Parallel()
+
+	for name, readErr := range map[string]error{
+		"the store is lost": fmt.Errorf("read: %w", namespace.ErrUnavailable),
+		"the read fails":    errStateRead,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := lockedFixture(t)
+			doc := streamDoc("lin-r", 5)
+
+			first, err := writeAs(t, f, "alice", "lock-1", doc)
+			if err != nil {
+				t.Fatalf("first write: %v", err)
+			}
+
+			broken := f
+			broken.svc = serviceOverStore(t, f, repeatStates{
+				StateStore: f.store, readErr: readErr, discardErr: nil, beforeFinalize: nil,
+			})
+
+			_, err = writeAs(t, broken, "alice", "lock-1", doc)
+			if !errors.Is(err, readErr) || errors.Is(err, workspace.ErrStaleSerial) {
+				t.Fatalf("second write: err = %v, want %v and not ErrStaleSerial", err, readErr)
+			}
+
+			assertOnlyVersion(t, f, first.ID)
+			assertNoOrphanBlobs(t, f)
+		})
+	}
+}
+
+// TestWriteStateRepeatedAfterTheLockEnds proves that only a stale serial can be
+// a repeat. The lock ends between the admission and the transaction of the
+// second write. The write is then refused, although the current version is the
+// one that the same write made.
+func TestWriteStateRepeatedAfterTheLockEnds(t *testing.T) {
+	t.Parallel()
+
+	f := lockedFixture(t)
+	doc := streamDoc("lin-r", 5)
+
+	first, err := writeAs(t, f, "alice", "lock-1", doc)
+	if err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+
+	raced := f
+	raced.svc = serviceOverStore(t, f, repeatStates{
+		StateStore: f.store, readErr: nil, discardErr: nil,
+		beforeFinalize: func() {
+			if _, unlockErr := f.svc.UnlockLock(t.Context(), f.ws.ID, "lock-1", "alice"); unlockErr != nil {
+				t.Errorf("unlock: %v", unlockErr)
+			}
+		},
+	})
+
+	if _, err = writeAs(t, raced, "alice", "lock-1", doc); !errors.Is(err, workspace.ErrNotLocked) {
+		t.Fatalf("second write: err = %v, want ErrNotLocked", err)
+	}
+
+	assertOnlyVersion(t, f, first.ID)
+	assertNoOrphanBlobs(t, f)
+}
+
+// TestWriteStateRepeatedLogsAFailedCleanup proves that a repeat gets success
+// when the discard of its own placeholder fails, and that the log names the
+// failure.
+func TestWriteStateRepeatedLogsAFailedCleanup(t *testing.T) {
+	t.Parallel()
+
+	f := lockedFixture(t)
+	doc := streamDoc("lin-r", 5)
+
+	first, err := writeAs(t, f, "alice", "lock-1", doc)
+	if err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+
+	var log bytes.Buffer
+
+	broken := f
+	broken.svc = loggedServiceOverStore(t, f, repeatStates{
+		StateStore: f.store, readErr: nil, discardErr: errDiscard, beforeFinalize: nil,
+	}, slog.New(slog.NewTextHandler(&log, nil)))
+
+	again, err := writeAs(t, broken, "alice", "lock-1", doc)
+	if err != nil || again.ID != first.ID {
+		t.Fatalf("second write = %s, %v, want %s", again.ID, err, first.ID)
+	}
+
+	if !strings.Contains(log.String(), errDiscard.Error()) {
+		t.Fatalf("log = %q, want the failed discard", log.String())
+	}
+
+	assertOnlyVersion(t, f, first.ID)
+}
+
+// writeAs streams body as a state write of holder under the lock.
+func writeAs(t *testing.T, f fixture, holder, lock, body string) (workspace.StateVersion, error) {
+	t.Helper()
+
+	return f.svc.WriteState(
+		t.Context(),
+		f.ws.ID,
+		workspace.StreamInput{Holder: holder, LockID: lock, MD5: "", ExpectCurrent: nil},
+		streamAuthority(noOverrides(), nil),
+		strings.NewReader(body),
+	)
+}
+
+// assertOnlyVersion checks that id is the current version, and that no other
+// version was finalized.
+func assertOnlyVersion(t *testing.T, f fixture, id workspace.StateVersionID) {
+	t.Helper()
+
+	current, err := f.svc.Current(t.Context(), f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+
+	if current.ID != id {
+		t.Fatalf("current = %s, want %s", current.ID, id)
+	}
+
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	for other := range f.store.versions {
+		if other != id && f.store.versions[other].Status == workspace.StatusFinalized {
+			t.Fatalf("version %s is finalized beside %s", other, id)
+		}
+	}
+}
+
+// relock returns a step that ends the lock of the fixture and locks the unit
+// again for holder under id.
+func relock(holder, id string) func(t *testing.T, f fixture) {
+	return func(t *testing.T, f fixture) {
+		t.Helper()
+
+		if _, err := f.svc.UnlockLock(t.Context(), f.ws.ID, "lock-1", "alice"); err != nil {
+			t.Fatalf("unlock: %v", err)
+		}
+
+		if _, err := f.svc.LockWithID(t.Context(), f.ws.ID, holder, "apply", id); err != nil {
+			t.Fatalf("lock again: %v", err)
+		}
+	}
 }
 
 // TestWriteStateChecksTheDeclaredMD5 proves a body that does not match its

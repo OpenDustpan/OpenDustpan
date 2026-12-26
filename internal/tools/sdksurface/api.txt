@@ -2908,6 +2908,8 @@ func (*pkg/gate.Service).Evaluate(ctx context.Context, c pkg/gate.Change) (pkg/g
 func (*pkg/gate.Service).GuardJobWrite(ctx context.Context, w pkg/gate.StateWrite) error
 func (*pkg/gate.Service).GuardStateWrite(ctx context.Context, w pkg/gate.StateWrite) (pkg/gate.Decision, error)
 func (*pkg/gate.UnitRef).UnmarshalText(text []byte) error
+func (*pkg/gate.UnrecordedRefusalError).Error() string
+func (*pkg/gate.UnrecordedRefusalError).Unwrap() error
 func (*pkg/gate/cedargo.Engine).Check(ctx context.Context, schema pkg/gate.Schema, policies []pkg/gate.Policy) ([]pkg/gate.Diagnostic, error)
 func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text string) error
 func (*pkg/gate/cedargo.Engine).Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error)
@@ -6580,6 +6582,7 @@ type pkg/gate.UnitInfo struct{Current pkg/identity.Object; Collection pkg/collec
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts,omitzero\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Cause pkg/gate.Cause "json:\"cause\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
+type pkg/gate.UnrecordedRefusalError struct{Refusal *pkg/gate.RefusalError; Err error}
 type pkg/gate.UserRef struct{ID string; Name string; Person bool}
 type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
 type pkg/gate/approverdirectorytest.Factory func(t *testing.T) pkg/gate/approverdirectorytest.Fixture

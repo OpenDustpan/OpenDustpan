@@ -384,7 +384,8 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 
 The check of the action can fail with an error that is not a refusal. The request then gets that error, and the server writes an entry too.
-The `reason` is then `authorization failed on` and the route. It never holds the text of the error.
+If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
+A gate can refuse a state write and the database can then fail to store the decision record. If the database did not answer, the client gets 503, because it may send the write again. For any other error, the client gets 403 with the code `gate.unavailable`. In both cases, the `reason` names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
@@ -420,6 +421,7 @@ The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opent
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
 The API is part of the key too.
 A refusal on the TFE-compatible API and a refusal on the OpenTofu HTTP backend write one entry each.
+An entry with the reason `the store did not answer` has its own key, so an outage does not hide a refusal, and a refusal does not hide an outage.
 Each namespace that does not exist counts as the same namespace, so a principal cannot make keys with names that it invents.
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.

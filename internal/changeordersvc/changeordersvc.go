@@ -61,6 +61,11 @@ type Denials interface {
 	// Deny writes the entry of the refusal of action on obj for p. reason
 	// says why, in a short sentence with no text of the request.
 	Deny(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, reason string)
+	// Undecided writes the entry of a check of action on obj for p that failed
+	// with err, which is not a refusal. The writer gives the reason from the
+	// class of err, so an outage reads the same in each API. The entry never
+	// holds the text of err.
+	Undecided(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, err error)
 }
 
 // Config holds the dependencies of a Service. Each field except Now and
@@ -156,11 +161,10 @@ type ListResult struct {
 
 // The reasons of the denial entries of the service.
 const (
-	reasonNoAction   = "the caller has no grant of the action on the object"
-	reasonAgent      = "an agent cannot do this on a change order"
-	reasonNotAuthor  = "the caller is not an author of the change order"
-	reasonNoRecord   = "the caller has no stored principal"
-	reasonFailedAuth = "authorization failed"
+	reasonNoAction  = "the caller has no grant of the action on the object"
+	reasonAgent     = "an agent cannot do this on a change order"
+	reasonNotAuthor = "the caller is not an author of the change order"
+	reasonNoRecord  = "the caller has no stored principal"
 )
 
 // UnitNotUsable returns the one error of the unit at index i of a create
@@ -468,7 +472,7 @@ func (s *Service) readableUnits(
 		}
 
 		if err != nil {
-			s.denials.Deny(ctx, p, identity.ActionChangeOrderRead, obj, reasonFailedAuth)
+			s.denials.Undecided(ctx, p, identity.ActionChangeOrderRead, obj, err)
 
 			return nil, fmt.Errorf("authorize %s: %w", identity.ActionChangeOrderRead, err)
 		}
@@ -549,7 +553,7 @@ func (s *Service) readable(
 		}
 
 		if err != nil {
-			s.denials.Deny(ctx, p, identity.ActionChangeOrderRead, u, reasonFailedAuth)
+			s.denials.Undecided(ctx, p, identity.ActionChangeOrderRead, u, err)
 
 			return namespace.Namespace{}, changeorder.Order{}, fmt.Errorf(
 				"authorize %s: %w", identity.ActionChangeOrderRead, err,
@@ -591,7 +595,7 @@ func (s *Service) readNamespace(
 	}
 
 	if err != nil {
-		s.denials.Deny(ctx, p, identity.ActionNamespaceRead, obj, reasonFailedAuth)
+		s.denials.Undecided(ctx, p, identity.ActionNamespaceRead, obj, err)
 
 		return namespace.Namespace{}, fmt.Errorf("authorize %s: %w", identity.ActionNamespaceRead, err)
 	}
@@ -625,7 +629,7 @@ func (s *Service) unitFilterReadable(
 	}
 
 	if err != nil {
-		s.denials.Deny(ctx, p, identity.ActionChangeOrderRead, obj, reasonFailedAuth)
+		s.denials.Undecided(ctx, p, identity.ActionChangeOrderRead, obj, err)
 
 		return false, fmt.Errorf("authorize %s: %w", identity.ActionChangeOrderRead, err)
 	}
@@ -653,12 +657,11 @@ func (s *Service) authorizeEach(
 			continue
 		}
 
-		reason := reasonNoAction
-		if !errors.Is(err, identity.ErrDenied) {
-			reason = reasonFailedAuth
+		if errors.Is(err, identity.ErrDenied) {
+			s.denials.Deny(ctx, p, action, u, reasonNoAction)
+		} else {
+			s.denials.Undecided(ctx, p, action, u, err)
 		}
-
-		s.denials.Deny(ctx, p, action, u, reason)
 
 		return fmt.Errorf("authorize %s: %w", action, err)
 	}

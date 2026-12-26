@@ -241,6 +241,7 @@ type moveFixture struct {
 	store    *memCollections
 	unitRef  collection.UnitRef
 	unitText string
+	audit    *testAudit
 }
 
 func newMoveFixture(t *testing.T, authz identity.Authorizer) moveFixture {
@@ -304,6 +305,8 @@ func newMoveFixtureFull(
 		locks = lockSvc(nsStore)
 	}
 
+	entries := newTestAudit()
+
 	handler, err := newCheckedHandler(t, apiinventory.Config{
 		AddressGate:   nil,
 		Records:       nil,
@@ -311,7 +314,7 @@ func newMoveFixtureFull(
 		OutputSharing: nil,
 		Outputs:       nil,
 		Views:         nil,
-		Audit:         newTestAudit(), OnAuditFailure: nil, Locks: locks, PublicURL: "",
+		Audit:         entries, OnAuditFailure: nil, Locks: locks, PublicURL: "",
 		Namespaces:    nsSvc,
 		Units:         &memReader{entries: map[namespace.Name][]coreinventory.Entry{}, err: nil},
 		Collections:   svc,
@@ -332,7 +335,7 @@ func newMoveFixtureFull(
 		t.Fatalf("inventory handler: %v", err)
 	}
 
-	return moveFixture{handler: handler, store: store, unitRef: unit, unitText: unit.String()}
+	return moveFixture{handler: handler, store: store, unitRef: unit, unitText: unit.String(), audit: entries}
 }
 
 // move sends the unit move of the fixture to the collection target.

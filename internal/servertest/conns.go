@@ -2,6 +2,7 @@ package servertest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -153,6 +154,9 @@ type connProxy struct {
 	cancel context.CancelFunc
 	ln     net.Listener
 	conns  *connSet
+	// lost holds the client address of each connection that loses its next
+	// answer.
+	lost   *sync.Map
 	target string
 	url    string
 	wg     sync.WaitGroup
@@ -195,6 +199,7 @@ func startProxy(t *testing.T, dbURL string) *connProxy {
 		cancel: cancel,
 		ln:     ln,
 		conns:  newConnSet(),
+		lost:   &sync.Map{},
 		target: target,
 		url:    u.String(),
 		wg:     sync.WaitGroup{},
@@ -250,8 +255,42 @@ func (p *connProxy) forward(conn net.Conn) {
 	var copies sync.WaitGroup
 
 	copies.Go(func() { copyThenClose(upstream, conn) })
-	copies.Go(func() { copyThenClose(conn, upstream) })
+	copies.Go(func() { copyThenClose(answerWriter{Conn: conn, lost: p.lost}, upstream) })
 	copies.Wait()
+}
+
+// loseAnswer makes the connection of the client address lose its next answer:
+// the database sends the answer, the client never gets it, and the connection
+// closes.
+func (p *connProxy) loseAnswer(client string) {
+	p.lost.Store(client, struct{}{})
+}
+
+// errAnswerLost ends the copy of a connection that loses its answer.
+var errAnswerLost = errors.New("the proxy dropped the answer")
+
+// answerWriter is the client side of a forwarded connection. It drops an
+// answer that loseAnswer marked.
+type answerWriter struct {
+	net.Conn
+
+	lost *sync.Map
+}
+
+// Write implements net.Conn. The bytes of a marked answer do not reach the
+// client: Write returns an error, and the copy then closes both sides. The
+// database sent the answer, so it already ran the statement.
+func (w answerWriter) Write(b []byte) (int, error) {
+	if _, marked := w.lost.LoadAndDelete(w.RemoteAddr().String()); marked {
+		return 0, errAnswerLost
+	}
+
+	n, err := w.Conn.Write(b)
+	if err != nil {
+		return n, fmt.Errorf("write to the client: %w", err)
+	}
+
+	return n, nil
 }
 
 // copyThenClose copies src to dst, then closes both, so the other copy of

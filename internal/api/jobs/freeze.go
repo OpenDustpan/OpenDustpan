@@ -392,16 +392,22 @@ func (h *Handler) authorizeFreezeManage(
 	}
 
 	denied := &job.DeniedError{Action: action, Object: obj, Err: err}
-	reason := reasonFreezeDenied
 
-	if !errors.Is(err, identity.ErrDenied) {
+	switch {
+	case errors.Is(err, identity.ErrDenied):
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reasonFreezeDenied)
+		h.writeError(ctx, w, denied)
+	case errors.Is(err, namespace.ErrUnavailable):
+		// An outage is not a refusal: the client may send the request again. The
+		// write does not go on.
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, refusal.FailureReason(err))
+		h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", action, err))
+	default:
 		// A failed authorizer is not a refusal of policy. The entry says so.
 		denied.Err = fmt.Errorf("%w: %w: %w", identity.ErrDenied, job.ErrAuthorizerFailed, err)
-		reason = reasonFreezeAuthzFailed
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, refusal.FailureReason(err))
+		h.writeError(ctx, w, denied)
 	}
-
-	h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reason)
-	h.writeError(ctx, w, denied)
 
 	return false
 }
@@ -430,8 +436,7 @@ const (
 	reasonFreezeRead     = "the change freezes could not be read"
 	reasonFreezeDamaged  = "a stored change freeze is damaged"
 
-	reasonFreezeDenied      = "the principal does not hold namespace:manage-freezes"
-	reasonFreezeAuthzFailed = "the authorizer failed for namespace:manage-freezes"
+	reasonFreezeDenied = "the principal does not hold namespace:manage-freezes"
 
 	reasonFreezeUnlisted = "the store does not list the ended change freeze"
 )
