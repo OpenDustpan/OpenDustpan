@@ -96,6 +96,10 @@ const (
 	// defaults of the unit before the dispatch of a phase that changes. The
 	// job stays queued, and each later run reads the defaults again.
 	WaitApprovalDefaults WaitReason = "approval-defaults"
+	// WaitPlanGates: the gates did not decide the stored plan, for example
+	// because the server cannot evaluate them. The job stays queued, and each
+	// later run asks the gates again.
+	WaitPlanGates WaitReason = "plan-gates"
 )
 
 // maxWaitsForLen is the longest holder that a wait can name.
@@ -111,12 +115,15 @@ type WaitHold struct {
 }
 
 // Validate returns ErrInvalid for a hold with no known wait reason, and for a
-// holder that is not valid (ValidWaitsFor).
+// holder that is not valid (ValidWaitsFor). The wait WaitPlanGates is not valid
+// here: it has its own write, which checks the stored plan.
 func (h WaitHold) Validate() error {
 	switch h.Reason {
 	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitApprovalDefaults:
 	case WaitNone:
 		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
+	case WaitPlanGates:
+		return fmt.Errorf("%w: the wait for the plan gates has its own write", ErrInvalid)
 	default:
 		return fmt.Errorf("%w: unknown wait reason", ErrInvalid)
 	}

@@ -322,6 +322,7 @@ func phaseOf(k job.PhaseKind, claims int, steps []job.StepRecord) job.Phase {
 		Kind: k, Operation: "op-1", Claims: claims, Executor: "runner-1", Steps: steps, StateVersion: "", Plan: nil,
 		Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: 0,
+		Decision: nil,
 	}
 }
 

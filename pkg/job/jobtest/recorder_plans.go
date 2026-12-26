@@ -733,6 +733,8 @@ func testPlanRunsAgain(t *testing.T, h RecorderHarness) {
 		t.Fatalf("records of the plan phase = %d, want one of each run", n)
 	}
 
+	cur = allowPlan(t, h.Harness, f, &cur)
+
 	moved := apply(t, h.Harness, f, freshDispatch(&cur))
 	if moved.State != job.StateDispatched || moved.Current != 1 {
 		t.Fatalf("job = %s at phase %d, want the apply phase dispatched", moved.State, moved.Current)

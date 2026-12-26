@@ -227,6 +227,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 		Refusals: 0,
+		Decision: nil,
 	}
 
 	return job.Job{
@@ -338,6 +339,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 			Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			Refusals: 0,
+			Decision: nil,
 		}
 	}
 

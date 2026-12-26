@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -1042,7 +1043,101 @@ func (m *memDB) RequireDefaults(
 func (m *memDB) Hold(
 	_ context.Context, q *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
 ) error {
-	if !holdEntryOf(q, &e) || h.Validate() != nil {
+	if h.Validate() != nil {
+		return job.ErrInvalid
+	}
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		cur.Wait, cur.WaitsFor = h.Reason, h.For
+
+		return true, nil
+	})
+}
+
+// HoldPlan implements the plan decision store of the suite.
+func (m *memDB) HoldPlan(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		held := cur.Wait == job.WaitPlanGates
+		cur.Wait, cur.WaitsFor = job.WaitPlanGates, ""
+
+		return !held, nil
+	})
+}
+
+// DecidePlan implements the plan decision store of the suite.
+func (m *memDB) DecidePlan(
+	_ context.Context, q *job.Job, d job.PlanDecision, f namespace.Fence, e audit.Entry,
+) error {
+	want := audit.OutcomeSuccess
+	if d.Result == gate.ResultDeny {
+		want = audit.OutcomeDenied
+	}
+
+	if e.Outcome != want {
+		return job.ErrInvalid
+	}
+
+	e.Outcome = audit.OutcomeDenied
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := job.QueuedPlanDecision(cur, &d); err != nil {
+			return false, err
+		}
+
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		d.At = time.Now().UTC()
+		cur.Phases[cur.Current].Decision = &d
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+
+		return true, nil
+	}, want)
+}
+
+// checkStoredPlan checks the unit and the plan of j before a write of the plan
+// decision or of its wait. The caller holds m.mu.
+func (m *memDB) checkStoredPlan(j *job.Job) error {
+	if !job.NeedsPlanDecision(j) {
+		return job.ErrInvalid
+	}
+
+	if _, ok := m.units[j.Spec.Unit.UnitID()]; !ok {
+		return job.ErrUnitGone
+	}
+
+	if err := job.CheckPlan(j.Phases[j.Current-1].Plan, nil, "", time.Time{}); err != nil {
+		return fmt.Errorf("check the stored plan: %w", err)
+	}
+
+	return nil
+}
+
+// lookupQueued returns the stored job of the queued copy q. The caller holds m.mu.
+func (m *memDB) lookupQueued(q *job.Job, ns namespace.Name) (*job.Job, error) {
+	cur, ok := m.lookup(q.ID)
+	if !ok || cur.Spec.Unit.Namespace() != ns {
+		return nil, job.ErrNotFound
+	}
+
+	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
+		return nil, job.ErrConflict
+	}
+
+	return cur, nil
+}
+
+// editQueued makes the change edit of the queued job q and appends e. A value of
+// outcome replaces the outcome of the entry that it stores.
+func (m *memDB) editQueued(
+	q *job.Job, f namespace.Fence, e audit.Entry, edit func(*job.Job) (bool, error), outcome ...audit.Outcome,
+) error {
+	if !holdEntryOf(q, &e) {
 		return job.ErrInvalid
 	}
 	if err := checkNamespace(f.Namespace, f, []audit.Entry{e}); err != nil {
@@ -1053,17 +1148,19 @@ func (m *memDB) Hold(
 	if err := m.checkFence(f); err != nil {
 		return err
 	}
-	cur, ok := m.lookup(q.ID)
-	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
-		return job.ErrNotFound
-	}
-	if staleQueued(cur, q) || cur.Spec.Operation != q.Spec.Operation || cur.State != job.StateQueued {
-		return job.ErrConflict
+	cur, err := m.lookupQueued(q, f.Namespace)
+	if err != nil {
+		return err
 	}
 	if m.failAudit {
 		return errAuditAppend
 	}
-	cur.Wait, cur.WaitsFor = h.Reason, h.For
+	if write, err := edit(cur); err != nil || !write {
+		return err
+	}
+	for _, o := range outcome {
+		e.Outcome = o
+	}
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
@@ -1327,6 +1424,10 @@ func (m *memDB) checkPlans(j *job.Job, notBefore time.Time) error {
 		}
 	}
 
+	if err := job.CheckPlanDecision(j); err != nil {
+		return fmt.Errorf("dispatch of phase %d: %w", j.Current, err)
+	}
+
 	return nil
 }
 
@@ -1580,6 +1681,10 @@ var changes = map[job.Event]func(next *job.Job, c *job.Change, now time.Time) er
 
 // claimChange records a claim or a takeover of the current phase.
 func claimChange(next *job.Job, c *job.Change, now time.Time) error {
+	if err := job.CheckPlanDecision(next); err != nil {
+		return fmt.Errorf("claim of phase %d: %w", next.Current, err)
+	}
+
 	p := &next.Phases[next.Current]
 	p.Claims++
 	p.Executor = c.Executor
@@ -1599,6 +1704,7 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	}
 
 	next.Phases[next.Current].Approvals = nil
+	next.Phases[next.Current].Decision = nil
 	next.Current--
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
@@ -1852,4 +1958,22 @@ func holdEntryOf(q *job.Job, e *audit.Entry) bool {
 func staleQueued(cur, q *job.Job) bool {
 	return cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
 		cur.NamespaceID != q.NamespaceID || cur.Spec.Unit != q.Spec.Unit
+}
+
+// TestMemClaimNeedsDecision sends an apply phase with no decision directly to the
+// claim of the reference adapter, as if the dispatch did not refuse it.
+func TestMemClaimNeedsDecision(t *testing.T) {
+	t.Parallel()
+
+	var (
+		j job.Job
+		c job.Change
+	)
+
+	j.Current, j.Phases = 1, make([]job.Phase, 2)
+	j.Phases[0].Kind, j.Phases[1].Kind = job.PhasePlan, job.PhaseApply
+
+	if err := claimChange(&j, &c, time.Now()); !errors.Is(err, job.ErrPlanUndecided) || j.Phases[1].Claims != 0 {
+		t.Fatalf("claim = %v with %d claims, want ErrPlanUndecided and no claim", err, j.Phases[1].Claims)
+	}
 }

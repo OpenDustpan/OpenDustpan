@@ -115,6 +115,7 @@ func fullJob(t *testing.T) job.Job {
 			},
 			StartedAt: at, FinishedAt: at,
 			Refusals: 0,
+			Decision: &job.PlanDecision{Record: "gdr-1", Result: gate.ResultWarn, Plan: binding, At: at},
 		}},
 		Current:    1,
 		StartedBy:  "ada",

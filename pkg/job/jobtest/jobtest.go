@@ -292,7 +292,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a running job whose operation fails ends failed at the reconcile", testRunningOperationFails},
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
-	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), approveCases(), damagedCases(), claimerCases(),
+	}, namespaceCases(), concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), holdCases(), planDecisionCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
@@ -361,6 +361,7 @@ func testBlockedTerminal(t *testing.T, h Harness) {
 // stateVersionCases returns the cases that need a state version of a unit.
 func stateVersionCases() []suiteCase {
 	return []suiteCase{
+		{"a plan decision and a hold refuse a plan of an older state version", testPlanWritesOldVersion},
 		{"a stale fence on a state version closes nothing", testObserveStaleFence},
 		{"only a final state version closes the delivered jobs of its unit", testFinalStateVersionCloses},
 		{"a review request closes after its merge, and then verifies", testMergeAndVerify},

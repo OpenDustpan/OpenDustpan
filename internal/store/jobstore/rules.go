@@ -205,7 +205,8 @@ func checkFreeze(ctx context.Context, tx Tx, j *job.Job, now time.Time) error {
 }
 
 // checkPlans checks the plans of the plan phase before the current phase
-// of j, and the binding of each approval of the current phase.
+// of j, the binding of each approval of the current phase, and the decision of
+// the gates for the plan.
 func checkPlans(ctx context.Context, tx Tx, j *job.Job, notBefore time.Time) error {
 	if j.Current == 0 || j.Phases[j.Current-1].Kind != job.PhasePlan {
 		return nil
@@ -230,6 +231,14 @@ func checkPlans(ctx context.Context, tx Tx, j *job.Job, notBefore time.Time) err
 		if err := job.CheckPlan(plan, b, current, notBefore); err != nil {
 			return fmt.Errorf("dispatch of phase %d: %w", j.Current, err)
 		}
+	}
+
+	// Defense in depth: the reconcile asks the gates before it dispatches. This
+	// check stays so that no other caller of the store starts an apply that the
+	// gates did not decide or that they denied. It does not rely on the
+	// reconcile.
+	if err := job.CheckPlanDecision(j); err != nil {
+		return fmt.Errorf("dispatch of phase %d: %w", j.Current, err)
 	}
 
 	return nil

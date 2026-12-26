@@ -574,7 +574,11 @@ type Phase struct {
 	// confirmation gate of an agent job in AgentModeApproveFirst.
 	Gates []Gate
 	// Approvals are the approvals and confirmations that the gates got.
-	Approvals  []Approval
+	Approvals []Approval
+	// Decision is the decision of the gates for the plan of the phase before,
+	// or nil. Only an apply phase after a plan phase has one. A new plan phase
+	// drops it.
+	Decision   *PlanDecision
 	StartedAt  time.Time
 	FinishedAt time.Time
 }

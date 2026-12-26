@@ -140,6 +140,7 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
 		Batch: 0, Now: nil, Log: nil,
+		DecidePlan: nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)
@@ -189,6 +190,7 @@ func restoreJob(unit identity.Object) job.Job {
 			Kind: k, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil, Gates: nil,
 			Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
 			Refusals: 0,
+			Decision: nil,
 		}
 	}
 

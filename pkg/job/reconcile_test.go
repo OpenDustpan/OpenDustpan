@@ -47,6 +47,7 @@ func reconcilerConfig(change func(*job.ReconcilerConfig)) job.ReconcilerConfig {
 		StateTimeout: 0, MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil},
 		FreshGuard: freshstep.Guard{}, Batch: 0,
 		Now: nil, Log: nil,
+		DecidePlan: nil,
 	}
 
 	change(&cfg)

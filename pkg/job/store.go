@@ -228,6 +228,23 @@ type defaultStore interface {
 	Hold(ctx context.Context, expected *Job, h WaitHold, fence namespace.Fence, e audit.Entry) error
 }
 
+// planDecisionStore persists the decision of the gates for a stored plan.
+type planDecisionStore interface {
+	// DecidePlan stores d as the decision of the queued apply phase and appends
+	// e in one transaction. It sets d.At and clears the wait reason, and it does
+	// not change the state. The outcome of e is denied for a deny, else success.
+	// It returns ErrConflict for a stale job or a job that is not queued,
+	// ErrNotFound outside the fence, and ErrInvalid for the errors of
+	// QueuedPlanDecision and for an entry that does not describe d. It returns
+	// ErrUnitGone when the unit is not in the inventory, and ErrPlanStale when
+	// the plan read another state version than the current one or was redacted.
+	DecidePlan(ctx context.Context, expected *Job, d PlanDecision, fence namespace.Fence, e audit.Entry) error
+	// HoldPlan works as Hold, with the wait reason WaitPlanGates. It
+	// writes nothing for a job that has this wait. It returns ErrUnitGone and
+	// ErrPlanStale as DecidePlan does.
+	HoldPlan(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //
@@ -333,12 +350,15 @@ type Store interface {
 	//     approval of the apply phase, the current state version of the
 	//     unit and c.PlanNotBefore. A plan phase that stored no plan is
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
-	//     caller applies EventReplan.
+	//     caller applies EventReplan. Then the error of CheckPlanDecision:
+	//     ErrPlanUndecided or ErrPlanDenied.
+	//   - EventClaim of an apply phase after a plan phase: the error of
+	//     CheckPlanDecision, also for a job that is already dispatched.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
 	//     current state version of the unit, at each claim.
 	//   - EventReplan: Current moves back to the plan phase before it, and
-	//     the plan of that phase and the approvals of the next phase are
-	//     cleared. The old plan stays as a history item until its
+	//     the plan of that phase, and the approvals and the plan decision of
+	//     the next phase, are cleared. The old plan stays as a history item until its
 	//     retention ends. The next EventDispatch of the plan phase starts
 	//     its ended operation again, and the claim token goes on, so no
 	//     claim of the run before is live and no step record is replaced.
