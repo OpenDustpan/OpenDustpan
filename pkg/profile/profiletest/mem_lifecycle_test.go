@@ -79,6 +79,20 @@ func (m *mem) liveReferrers(ns namespace.Name, id profile.ID) []profile.Referrer
 	return out
 }
 
+func (m *mem) DeletedNewest(
+	_ context.Context, ns namespace.Name, id profile.ID,
+) (profile.Profile, profile.Revision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	p, ok := m.profiles[id]
+	if !ok || !p.deleted || p.Namespace != ns {
+		return profile.Profile{}, profile.Revision{}, profile.ErrNotFound
+	}
+
+	return p.Profile, p.revisions[len(p.revisions)-1], nil
+}
+
 func (m *mem) Restore(
 	ctx context.Context, at profile.Anchor, f namespace.Fence, es []audit.Entry,
 ) (profile.Profile, error) {
@@ -89,13 +103,17 @@ func (m *mem) Restore(
 		return profile.Profile{}, err
 	}
 
-	if at.Latest != 0 {
+	if at.Latest < 1 {
 		return profile.Profile{}, profile.ErrInvalid
 	}
 
 	p, ok := m.profiles[at.ID]
 	if !ok || !p.deleted || p.Namespace != at.Namespace || !es[0].At.Before(p.purgeAfter) {
 		return profile.Profile{}, profile.ErrNotFound
+	}
+
+	if p.Latest != at.Latest {
+		return profile.Profile{}, profile.ErrConflict
 	}
 
 	if err := m.restorable(p); err != nil {

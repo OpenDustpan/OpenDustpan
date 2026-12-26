@@ -58,7 +58,7 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 		if idNode := mapGet(b.node, blockID); idNode != nil {
 			id, err := parseEntryID(idNode)
 			if err != nil {
-				return fmt.Errorf("%s.%s: %w", topProviders, b.entry.Path, err)
+				return fmt.Errorf("%s.%s: %w", topProviders, pathKey(b.entry.Path), err)
 			}
 
 			b.entry.ID = id
@@ -66,7 +66,7 @@ func (d *Document) collectBlocks(n *yaml.Node) error {
 
 		if flag := mapGet(b.node, blockPreviews); flag != nil {
 			if err := setTrue(&b.entry.AllowUntrustedPreviews, blockPreviews, flag); err != nil {
-				return fmt.Errorf("%s.%s: %w", topProviders, b.entry.Path, err)
+				return fmt.Errorf("%s.%s: %w", topProviders, pathKey(b.entry.Path), err)
 			}
 		}
 

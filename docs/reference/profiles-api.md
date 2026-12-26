@@ -19,7 +19,7 @@ relative to `/api/dustpan/v1/namespaces/{namespace}`.
 | `GET /profiles/{profile}` | `profile:read`, the profile | The profile |
 | `DELETE /profiles/{profile}` | `profile:manage`, the profile | No body. A soft delete |
 | `GET /deleted-profiles` | `profile:read`, the namespace | One page of the deleted profiles of the namespace |
-| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace | The restored profile. `{profile}` is the `prf-` ID |
+| `POST /profiles/{profile}/restore` | `profile:manage`, the namespace. Also `profile:open` when the newest revision has an [execution block](#execution) | The restored profile. `{profile}` is the `prf-` ID |
 | `GET /profiles/{profile}/settings` | `profile:read`, the profile | The settings of the profile |
 | `PATCH /profiles/{profile}/settings` | `profile:manage`, the profile | The settings after the change |
 | `GET /profiles/{profile}/revisions` | `profile:read`, the profile | One page of the revisions, newest first |
@@ -246,7 +246,11 @@ for each of the two phases.
 - A change of the block needs `profile:open` as well as `profile:write`,
   because a command can send the secrets of its job to another place. See
   [Routing changes](#routing-changes).
+- A restore of a deleted profile needs `profile:open` as well as
+  `profile:manage` when the newest revision has a block.
 - An import does not give its block to the profile that imports it.
+- The name of a command is not secret. The job and its log show it to each
+  person who can read the job. Do not write a secret in a name.
 
 ## Exports
 
@@ -846,8 +850,13 @@ curl -s -X POST -H "Authorization: token $TOKEN" \
   "$SERVER/api/dustpan/v1/namespaces/acme/profiles/prf-k3v9q2m7x4t8p1w6z5r0/restore"
 ```
 
-The answer is 200 with the profile and its `ETag`. Each refusal writes an
-audit entry with the outcome `failure`:
+A profile whose newest revision has an [execution block](#execution) comes back
+only for a person who also has `profile:open`. If you do not have it, the answer
+is 403 `profile.routing-change-needs-open`, and the audit log gets an entry with
+the outcome `denied`.
+
+The answer is 200 with the profile and its `ETag`. Each of these refusals
+writes an audit entry with the outcome `failure`:
 
 | Status | When |
 | --- | --- |
