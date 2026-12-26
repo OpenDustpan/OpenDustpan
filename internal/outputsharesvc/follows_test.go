@@ -3,10 +3,13 @@ package outputsharesvc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -22,6 +25,7 @@ type followsRead struct {
 	principal.RecordStore
 	identity.Authorizer
 
+	lookups   int
 	binding   *triggerReads
 	service   principal.Principal
 	lookupErr error
@@ -31,6 +35,7 @@ type followsRead struct {
 }
 
 func (f *followsRead) GetPrincipal(_ context.Context, id string) (principal.Principal, error) {
+	f.lookups++
 	if id != f.jobs.current.StartedByID {
 		return principal.Principal{}, errStoreDown
 	}
@@ -194,14 +199,14 @@ func TestFollowsRestoredRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := reader.Read(t.Context(), f.request.Caller, f.request.Producer.Unit)
+			got, err := reader.Read(f.claimContext(t.Context(), t), f.request.Caller, f.request.Producer.Unit)
 			wantHiddenGrant(t, err)
 			if got.StateID != "" ||
 				got.Outputs != nil ||
 				got.UpdateRunning {
 				t.Fatalf("read: %+v, %v", got, err)
 			}
-			if source.reads != 0 || f.states.calls != 0 || f.rules.calls != tc.rules ||
+			if f.lookups == 0 || source.reads != 0 || f.states.calls != 0 || f.rules.calls != tc.rules ||
 				!slices.Equal(f.actions, []identity.Action{identity.ActionUnitReadOutputs}) ||
 				len(f.audit.entries) != 1 {
 				t.Fatalf(
@@ -244,7 +249,7 @@ func TestFollowsRefusalClass(t *testing.T) {
 			t.Parallel()
 			f := newFollowsRead(t)
 			tc.change(f)
-			_, err := f.checker.CheckRead(t.Context(), f.request)
+			_, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
 			wantHiddenGrant(t, err)
 			if len(f.audit.entries) != 1 {
 				t.Fatalf("entries %d, want 1", len(f.audit.entries))
@@ -259,7 +264,7 @@ func TestFollowsSecretRefusal(t *testing.T) {
 	f := newFollowsRead(t)
 	f.request.Secrets = true
 	f.deny = identity.ActionUnitReadSecrets
-	dec, err := f.checker.CheckRead(t.Context(), f.request)
+	dec, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
 	wantHiddenGrant(t, err)
 	var empty outputshare.Decision
 	if !reflect.DeepEqual(dec, empty) {
@@ -310,7 +315,7 @@ func TestFollowsStaleCaller(t *testing.T) {
 		f := newFollowsRead(t)
 		change(f)
 		var empty outputshare.Decision
-		dec, err := f.checker.CheckRead(t.Context(), f.request)
+		dec, err := f.checker.CheckRead(f.claimContext(t.Context(), t), f.request)
 		wantDenial(t, err, outputshare.CheckCaller, outputshare.ErrUnknownProducer)
 		if !reflect.DeepEqual(dec, empty) || len(f.actions) != 0 || f.rules.calls != 0 || f.states.calls != 0 {
 			t.Fatalf("decision %+v grants %v rules %d states %d", dec, f.actions, f.rules.calls, f.states.calls)
@@ -320,5 +325,123 @@ func TestFollowsStaleCaller(t *testing.T) {
 			f.jobReadFixture,
 			jobRefusalWant{scope: "acme", path: "acme", unitID: "ws-1", check: outputshare.CheckCaller},
 		)
+	}
+}
+
+func (f *jobReadFixture) claimContext(ctx context.Context, t *testing.T) context.Context {
+	t.Helper()
+	ctx, release := jobclaim.Capture(jobclaim.WithRequest(ctx), []identity.Action{identity.ActionUnitReadOutputs})
+	t.Cleanup(release)
+	jobclaim.Bind(ctx, f.verifyClaim)
+	return ctx
+}
+
+func (f *jobReadFixture) verifyClaim(_ context.Context, caller identity.Principal, consumer *job.Job) error {
+	if caller != f.request.Caller || !reflect.DeepEqual(consumer, &f.jobs.current) {
+		return jobclaim.ErrChanged
+	}
+	return nil
+}
+
+var errClaimDriver = errors.New("claim-driver-canary")
+
+type claimRefusalCase struct {
+	name string
+	err  error
+}
+
+func TestFollowsClaimRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []claimRefusalCase{
+		{"missing", nil},
+		{"unbound", nil},
+		{"closed", nil},
+		{"closed during check", nil},
+		{"changed", jobclaim.ErrChanged},
+		{"unavailable", jobclaim.ErrUnavailable},
+		{"driver", errClaimDriver},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.run(t)
+		})
+	}
+}
+
+func (tc claimRefusalCase) run(t *testing.T) {
+	t.Helper()
+	f := newFollowsRead(t)
+	ctx := jobclaim.WithRequest(t.Context())
+	if tc.name == "missing" {
+		f.wantClaimRefusal(ctx, t)
+		return
+	}
+	ctx, release := jobclaim.Capture(ctx, []identity.Action{identity.ActionUnitReadOutputs})
+	defer release()
+	if tc.name == "unbound" {
+		f.wantClaimRefusal(ctx, t)
+		return
+	}
+	jobclaim.Bind(ctx, func(checkCtx context.Context, caller identity.Principal, consumer *job.Job) error {
+		if f.verifyClaim(checkCtx, caller, consumer) != nil {
+			t.Fatal("wrong caller or consumer")
+		}
+		if tc.name == "closed during check" {
+			release()
+		}
+		return tc.err
+	})
+	if tc.name == "closed" {
+		release()
+	}
+	f.wantClaimRefusal(ctx, t)
+}
+
+func (f *followsRead) wantClaimRefusal(ctx context.Context, t *testing.T) {
+	t.Helper()
+	source := new(recordingSource)
+	reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
+		States: f.states, Checker: f.checker, Sources: map[string]outputshare.Outputs{"opentofu": source},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.Read(ctx, f.request.Caller, f.request.Producer.Unit)
+	wantHiddenGrant(t, err)
+	var empty outputsharesvc.Result
+	if !reflect.DeepEqual(got, empty) || f.binding.gets != 0 || f.lookups != 0 || len(f.actions) != 0 ||
+		f.rules.calls != 0 || f.states.calls != 0 || source.reads != 0 {
+		t.Fatal("claim refusal returned data or consulted a protected dependency")
+	}
+	f.wantClaimError(t, err)
+	if len(f.audit.entries) != 1 {
+		t.Fatalf("audit entries %d, want 1", len(f.audit.entries))
+	}
+	f.wantGrantAudit(t, classStart)
+	f.wantClaimAudit(t)
+}
+
+func (f *followsRead) wantClaimError(t *testing.T, err error) {
+	t.Helper()
+	denial, ok := errors.AsType[*outputshare.DeniedError](err)
+	if !ok || errors.Is(err, errClaimDriver) ||
+		denial.Consumer != f.jobs.current.Spec.Unit || denial.Producer != f.request.Producer.Unit ||
+		denial.Err == nil || denial.Err.Error() != identity.ErrDenied.Error()+": "+classStart ||
+		err.Error() != "check the job read of outputs: read of the outputs of opentofu:acme/prod "+
+			"by a job of pulumi:acme/project/test denied by the grant check" {
+		t.Fatal("unexpected claim refusal")
+	}
+}
+
+func (f *followsRead) wantClaimAudit(t *testing.T) {
+	t.Helper()
+	e := f.audit.entries[0]
+	if strings.Contains(fmt.Sprintf("%+v", e), errClaimDriver.Error()) {
+		t.Fatal("claim driver error escaped")
+	}
+	if e.Changes != nil || e.Object != f.request.Producer.Unit.String() ||
+		e.Action != string(identity.ActionUnitReadOutputs) || e.PrincipalKind != string(f.request.Caller.Kind) ||
+		e.TokenID != f.request.Caller.TokenID || !e.At.Equal(f.clock.Now()) {
+		t.Fatal("unexpected claim audit fields")
 	}
 }

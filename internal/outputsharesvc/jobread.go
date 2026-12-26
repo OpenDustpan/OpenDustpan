@@ -288,10 +288,15 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j 
 	if j.Source == job.SourceTrigger {
 		var p jobProbe
 		p.consumer.Unit = j.Spec.Unit
+		// Defense in depth: the claim can change after authentication.
+		// Check it again before reading the service or its grants.
+		if jobclaim.Recheck(ctx, req.Caller, j) != nil {
+			p.followErr = errTriggerStart
+			return p
+		}
 		err := c.jobs.CheckFollowsAuthority(ctx, j, req)
-		// Neither the trigger reference nor an unexpired job token proves
-		// the original source version and binding or the current operation
-		// claim. Refuse even a matching row before looking up any state.
+		// A live claim and current grants do not prove which delivery
+		// started the job. Refuse before reading state.
 		p.followErr = followsCause(err)
 		return p
 	}
