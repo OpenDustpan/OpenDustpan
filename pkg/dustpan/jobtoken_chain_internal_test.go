@@ -295,12 +295,12 @@ func TestNewAuthPortsAcceptsAJobToken(t *testing.T) {
 func checkJobTokenReach(t *testing.T, authz identity.Authorizer, p identity.Principal, w jobTokenWorld) {
 	t.Helper()
 
-	allowed := authz.Authorize(t.Context(), p, identity.ActionUnitRead, w.unit)
+	allowed := authz.Authorize(onListedRoute(t.Context()), p, identity.ActionUnitRead, w.unit)
 	if allowed != nil {
 		t.Errorf("read of the unit of the job = %v, want allowed", allowed)
 	}
 
-	denied := authz.Authorize(t.Context(), p, identity.ActionUnitRead, w.other)
+	denied := authz.Authorize(onListedRoute(t.Context()), p, identity.ActionUnitRead, w.other)
 	if !errors.Is(denied, identity.ErrDenied) {
 		t.Errorf("read of another unit = %v, want a denial", denied)
 	}
@@ -308,7 +308,7 @@ func checkJobTokenReach(t *testing.T, authz identity.Authorizer, p identity.Prin
 	// The two reads of the outputs of another unit reach the next authorizer,
 	// which decides them with the grants of the starter.
 	for _, action := range []identity.Action{identity.ActionUnitReadOutputs, identity.ActionUnitReadSecrets} {
-		err := authz.Authorize(t.Context(), p, action, w.other)
+		err := authz.Authorize(onListedRoute(t.Context()), p, action, w.other)
 		if err != nil {
 			t.Errorf("%s of another unit = %v, want the next authorizer to decide", action, err)
 		}
@@ -320,7 +320,7 @@ func checkJobTokenReach(t *testing.T, authz identity.Authorizer, p identity.Prin
 func checkJobTokenList(t *testing.T, authz identity.Authorizer, p identity.Principal, w jobTokenWorld) {
 	t.Helper()
 
-	scope, err := authz.ListObjects(t.Context(), p, identity.ActionUnitRead)
+	scope, err := authz.ListObjects(onListedRoute(t.Context()), p, identity.ActionUnitRead)
 	if err != nil {
 		t.Fatalf("list objects: %v", err)
 	}
@@ -631,14 +631,14 @@ func denySubject(t *testing.T, recorder *refusal.Recorder, w jobTokenWorld, subj
 	// The read of the unit of the job is allowed, and writes nothing.
 	req := denyRequest(t)
 
-	allowed := recorder.Authorize(req.Context(), req, p, identity.ActionUnitRead, w.unit)
+	allowed := recorder.Authorize(onListedRoute(req.Context()), req, p, identity.ActionUnitRead, w.unit)
 	if allowed != nil {
 		t.Fatalf("read of the unit of the job of %s = %v, want allowed", subject, allowed)
 	}
 
 	req = denyRequest(t)
 
-	denied := recorder.Authorize(req.Context(), req, p, identity.ActionUnitRead, w.other)
+	denied := recorder.Authorize(onListedRoute(req.Context()), req, p, identity.ActionUnitRead, w.other)
 	if !errors.Is(denied, identity.ErrDenied) {
 		t.Fatalf("read of another unit by %s = %v, want a denial", subject, denied)
 	}
@@ -689,7 +689,13 @@ func TestJobTokenRuleFailedReadWritesAnAuthorizationFailure(t *testing.T) {
 
 	req := denyRequest(t)
 
-	err = recorder.Authorize(req.Context(), req, jobTokenPrincipal("alice"), identity.ActionUnitRead, w.unit)
+	err = recorder.Authorize(
+		onListedRoute(req.Context()),
+		req,
+		jobTokenPrincipal("alice"),
+		identity.ActionUnitRead,
+		w.unit,
+	)
 	if err == nil || errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("read with a failed unit read = %v, want an error that is not a denial", err)
 	}

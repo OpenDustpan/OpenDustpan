@@ -265,26 +265,68 @@ type closedResponse struct {
 // getJob answers GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}
 // with the job. The route wrapper already allowed namespace:read on the
 // namespace and job:read on the unit of the job.
-func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, _ identity.Principal, t *target) {
+//
+// A job token gets the document of its own job with no name of a person.
+func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	if h.refuseDamaged(r.Context(), w, t) {
 		return
 	}
 
+	if !p.ClaimsJob() {
+		setETag(w, &t.job)
+		h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+
+		return
+	}
+
+	// Defense in depth: the route wrapper compares the job in the path with the job
+	// of the token before the lookup. This check compares the job that the lookup
+	// found, and does not rely on the wrapper.
+	if string(t.job.ID) != p.JobTokenID() {
+		h.writeError(r.Context(), w, errNotFound)
+
+		return
+	}
+
 	setETag(w, &t.job)
-	h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+	h.answerOwnJob(r.Context(), w, &t.job)
 }
 
 // answerJob writes the document of j with the status. It names the pool of
 // the job. A failed read of the pool answers 500, and never a document with a
 // silent blank in place of the name.
 func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
-	out := toJobResponse(j, h.approvers, h.freshGuard.Required(ctx))
-
-	name, err := h.poolName(ctx, j)
+	out, err := h.document(ctx, j)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
+	}
+
+	h.writeJSON(ctx, w, status, out)
+}
+
+// answerOwnJob writes the document of j for the job token of j. The document names
+// no person.
+func (h *Handler) answerOwnJob(ctx context.Context, w http.ResponseWriter, j *job.Job) {
+	out, err := h.document(ctx, j)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, withoutPersons(&out))
+}
+
+// document returns the document of j with the name of its pool and its missing
+// labels.
+func (h *Handler) document(ctx context.Context, j *job.Job) (jobResponse, error) {
+	out := toJobResponse(j, h.approvers, h.freshGuard.Required(ctx))
+
+	name, err := h.poolName(ctx, j)
+	if err != nil {
+		return jobResponse{}, err
 	}
 
 	out.Pool = name
@@ -292,12 +334,10 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 	// A failed list of the runners answers 500, and never a document that
 	// says that no label is missing.
 	if err := h.fillMissingLabels(ctx, j, &out); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
+		return jobResponse{}, err
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	return out, nil
 }
 
 // answerStartedJob writes the document of a job that the start stored. A

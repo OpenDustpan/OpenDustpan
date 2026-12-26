@@ -392,6 +392,16 @@ records `unit:write` with outcome `denied` in the audit log.
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can call only a fixed list of routes. [Routes of a job
+  token](../guides/job-token-routes.md) has the list. The server answers 403 with the
+  code `access.denied` on each other route, before the route does any work. The audit
+  entry has the action `caller:use-route` and the outcome `denied`, and its reason
+  names the route. The reason for the rule: an action such as `unit:read` opens more
+  routes than a run needs, and a new route is closed to a job until a change opens it.
+- A job token can read the document of its own job, and of no other job. The document
+  has no login, no approver group, no comment and no reason, because a step of a plan
+  can read it. For another job, the server answers the 404 of an unknown job and writes
+  an audit entry with the outcome `denied`.
 - A job token can also read the entitlement set of the organization of its job,
   because OpenTofu with a `cloud` block reads it at its start. The person who
   started the job must still have a grant that opens the namespace. The answer

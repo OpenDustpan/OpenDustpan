@@ -141,6 +141,17 @@ func (e *Env) TofuDirOfWorkspace(tb testing.TB, token, workspaceName string) str
 	return dir
 }
 
+// TofuRemoteDirOfWorkspace is TofuDirOfWorkspace with the remote backend in place of
+// the cloud block.
+func (e *Env) TofuRemoteDirOfWorkspace(tb testing.TB, token, workspaceName string) string {
+	tb.Helper()
+
+	dir := e.TofuDirWithToken(tb, token)
+	e.write(tb, filepath.Join(dir, "main.tf"), fmt.Sprintf(tofuRemoteNameConfig, e.Host(), Namespace, workspaceName))
+
+	return dir
+}
+
 // RunTofuIn runs the OpenTofu CLI tofu with args in dir, a directory from
 // TofuDirWithToken. A non-zero exit is reported in the Result, not as an
 // error.

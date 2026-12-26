@@ -129,6 +129,22 @@ output "greeting" {
   value = "hello"
 }
 `
+	// tofuRemoteNameConfig uses the remote backend with the name of one workspace, as
+	// the configuration of a unit that a job runs.
+	tofuRemoteNameConfig = `terraform {
+  backend "remote" {
+    hostname     = %q
+    organization = %q
+    workspaces {
+      name = %q
+    }
+  }
+}
+
+output "greeting" {
+  value = "hello"
+}
+`
 	tofuCLIConfig = "credentials %q {\n  token = %q\n}\n"
 )
 

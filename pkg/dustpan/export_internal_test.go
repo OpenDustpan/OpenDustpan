@@ -400,6 +400,31 @@ func OpenBuiltinPostgresForTest(dsn string) error {
 	return openBuiltinPostgres(cfg, &builtin)
 }
 
+// WithEveryJobTokenRoute opens every route to a job token. Only the tests have
+// this option: they show that the guards behind the list of routes stop a request
+// alone.
+func WithEveryJobTokenRoute() Option {
+	return func(cfg *settings) {
+		cfg.jobTokenRoutes, cfg.jobTokenGateRoutes = []string{"/"}, []string{"/"}
+	}
+}
+
+// WithOpenJobRouteGate opens the gate in front of the handlers and keeps the rule of
+// the routes, so that a test shows that the rule stops a request alone.
+func WithOpenJobRouteGate() Option {
+	return func(cfg *settings) { cfg.jobTokenGateRoutes = []string{"/"} }
+}
+
+// JobRouteCode returns the code of a route in the key of the limiter.
+func JobRouteCode(name string) string { return routeCode(name) }
+
+// ListedJobTokenRoutes returns the patterns of the routes that a job token may call.
+func ListedJobTokenRoutes() []string { return jobTokenRoutes() }
+
+// JobTokenRouteListed reports whether the list of the routes of a job token has
+// the route of r.
+func JobTokenRouteListed(r *http.Request) bool { return newJobRouteList(jobTokenRoutes()).holds(r) }
+
 // FlushDenials writes the audit entries that wait in memory, as the end of Run
 // does, so that a black-box test can read them without a wait.
 func (s *Server) FlushDenials(ctx context.Context) { s.flushDenials(ctx) }

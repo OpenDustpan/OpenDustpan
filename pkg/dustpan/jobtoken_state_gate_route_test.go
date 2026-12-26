@@ -178,6 +178,22 @@ func newJobTokenStateGateServer(
 // unlocked and forced writes are switched on.
 func setupJobTokenStateGate(t *testing.T) gateEnv {
 	t.Helper()
+
+	return setupJobGateWith(t)
+}
+
+// setupJobTokenGuards is setupJobTokenStateGate with a server that opens every
+// route to a job token. The list of routes is one layer. The tests of the guards
+// behind it use this server, so that each guard stops the request alone.
+func setupJobTokenGuards(t *testing.T) gateEnv {
+	t.Helper()
+
+	return setupJobGateWith(t, dustpan.WithEveryJobTokenRoute())
+}
+
+func setupJobGateWith(t *testing.T, extra ...dustpan.Option) gateEnv {
+	t.Helper()
+
 	return setupJobGate(t, func(st *sqlite.Store) (time.Time, []dustpan.Option) {
 		// Checkpoint writes need a start time close to the database clock.
 		now, err := st.DatabaseNow(t.Context())
@@ -185,7 +201,7 @@ func setupJobTokenStateGate(t *testing.T) gateEnv {
 			t.Fatalf("database now: %v", err)
 		}
 
-		return now.UTC().Truncate(time.Second), nil
+		return now.UTC().Truncate(time.Second), extra
 	})
 }
 
@@ -858,7 +874,7 @@ func TestJobTokenStateGatePlanOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			tc.prep(t, env)
 
 			status, body := env.send(t, env.token, tc.req(t, env))
@@ -930,7 +946,7 @@ func TestJobTokenStateGateApplyPhase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			tc.prep(t, env)
 			env.setApplyPhase(t, "job-1")
 
@@ -1004,7 +1020,7 @@ func TestJobTokenStateGateOtherUnit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			env.seedWorkspace(t, "other")
 
 			if tc.apply {
@@ -1079,7 +1095,7 @@ func TestJobTokenStateGateEndedJob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := setupJobTokenStateGate(t)
+			env := setupJobTokenGuards(t)
 			tc.prep(t, env)
 
 			r := tc.write

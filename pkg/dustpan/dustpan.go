@@ -182,6 +182,13 @@ type settings struct {
 	// denialLimiter is the one limiter of the audit entries of refused requests.
 	// Every adapter gets it, so its bound on keys holds for the whole server.
 	denialLimiter *denylimit.Limiter
+	// jobTokenRoutes are the patterns of the routes that a job token may call. No
+	// option changes them.
+	jobTokenRoutes []string
+	// jobTokenGateRoutes are the patterns of the gate in front of the handlers. They
+	// are the same list. Each layer has its own field, so that a test can open one
+	// layer and show that the other one stops the request.
+	jobTokenGateRoutes []string
 	// giveBackCounter counts the claim give-backs on read errors of the
 	// built-in claimer. It is the one of the server, so the flush at shutdown
 	// writes the counts that no entry carries yet.
@@ -875,6 +882,8 @@ type services struct {
 func defaultSettings() *settings {
 	return &settings{
 		denialLimiter:           defaultDenialLimiter(),
+		jobTokenRoutes:          jobTokenRoutes(),
+		jobTokenGateRoutes:      jobTokenRoutes(),
 		giveBackCounter:         claimdenial.New(nil),
 		allowlistLimiter:        defaultDenialLimiter(),
 		breakGlassLimitLimiter:  defaultDenialLimiter(),
@@ -1139,8 +1148,8 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens and then the rule of
-// canceling jobs. The statements here have this order.
+// when the server issues job tokens, the rule of job tokens with the list of their
+// routes, and then the rule of canceling jobs. The statements here have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1184,7 +1193,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 		// the unlock. The rule is the outermost one, so no other rule can give a
 		// right back.
 		authz = jobcancel.Rule{
-			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+			Next: jobRouteRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
 		}
 	}
 
@@ -1318,7 +1327,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	handlers, err := routes(mount, cfg, observed)
+	handlers, err := gatedRoutes(mount, cfg, svc, observed)
 	if err != nil {
 		return nil, err
 	}
@@ -1528,6 +1537,8 @@ type adapters struct {
 	// handlers.
 	neutralHandlers
 
+	// jobRoutes refuses a job token on a route that is not for it.
+	jobRoutes   jobRouteGate
 	pulumi      http.Handler
 	tfe         http.Handler
 	tofuHTTP    http.Handler
@@ -1614,7 +1625,9 @@ func newAdapters(
 
 	mounted := adapters{
 		neutralHandlers: neutral,
-		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
+		// gatedRoutes builds the gate.
+		jobRoutes: closedJobRouteGate(cfg.logger),
+		pulumi:    api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
 		server:      parts.handler,
 		ready:       newReadiness(cfg, observed, chain),
 		maintenance: watcher,
@@ -4459,6 +4472,7 @@ func withRequestLog(
 		// taken once here and used for the gauge, the counter and the log, so
 		// one request has one label, also when the adapter finds no route.
 		adapter := metered.startAdapter(r)
+		r = callers.jobRoutes.marked.mark(r)
 		if metered.observed != nil {
 			metered.observed.IncInFlight(adapter)
 			defer metered.observed.DecInFlight(adapter)
@@ -4466,7 +4480,7 @@ func withRequestLog(
 
 		start := time.Now()
 
-		if !admitted.refused {
+		if !admitted.refused && !callers.jobRoutes.refuses(wrapped, r, admitted.caller) {
 			next.ServeHTTP(wrapped, r)
 		}
 
@@ -4488,10 +4502,7 @@ func withRequestLog(
 		}
 
 		attrs = appendClientIP(attrs, resolved)
-
-		if admitted.signedIn {
-			attrs = append(attrs, slog.String("subject", admitted.caller.Subject))
-		}
+		attrs = admitted.appendSubject(attrs)
 
 		level := slog.LevelInfo
 		if debugRoute(r.Pattern) {
@@ -4878,7 +4889,10 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 	return routeHandlers{
 		served: withMisuseReporter(apidesc.NewReporter(cfg.logger), withRequestCache(withRequestLog(
 			gateComponents(gated, cfg.components), addr, cfg.logger,
-			requestCaller{authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP)},
+			requestCaller{
+				authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP),
+				jobRoutes: a.jobRoutes,
+			},
 			requestMetrics{observed: observed, root: mux, labels: labels},
 		))),
 		ungated: gated,

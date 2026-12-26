@@ -501,8 +501,15 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
+		if err = h.checkOwnJob(ctx, r, p, &rt); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
 		t, err := rt.resolveRequest(r, caller)
 		if err != nil {
+			h.recordMissedJob(ctx, r, p, err)
 			h.writeError(ctx, w, err)
 
 			return
@@ -526,17 +533,74 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	}
 }
 
+// checkOwnJob refuses a job token on each request but the read of its own job,
+// before any lookup, and writes a denied entry. The answer is the 404 of an
+// unknown job, so it does not tell which jobs exist. Any other caller passes.
+//
+// Code rule: a job token reads the document of its own job, and no other job.
+//
+// Defense in depth: the server also refuses a job token on the other routes, and
+// the rule of job tokens bounds job:read to the unit of the job. This check does
+// not rely on them: another job of the same unit has the same unit.
+func (h *Handler) checkOwnJob(ctx context.Context, r *http.Request, p identity.Principal, rt *Route) error {
+	if !p.ClaimsJob() {
+		return nil
+	}
+
+	own := p.JobTokenID()
+	if rt.Method == http.MethodGet && rt.Path == jobPath && own != "" && r.PathValue("job_id") == own {
+		return nil
+	}
+
+	h.recordOtherJob(ctx, r, p)
+
+	return errNotFound
+}
+
+// recordMissedJob writes a denied entry when a job token names its own job in a
+// place that does not hold it, for example another namespace. err is the error of
+// the lookup.
+func (h *Handler) recordMissedJob(ctx context.Context, r *http.Request, p identity.Principal, err error) {
+	if p.ClaimsJob() && errors.Is(err, errNotFound) {
+		h.recordOtherJob(ctx, r, p)
+	}
+}
+
+// recordOtherJob writes the denied entry of a job token that asks for more than its
+// own job.
+func (h *Handler) recordOtherJob(ctx context.Context, r *http.Request, p identity.Principal) {
+	obj := identity.CallerObject()
+	if name, err := namespace.ParseName(r.PathValue("namespace")); err == nil {
+		obj = identity.NamespaceObject(name)
+	}
+
+	h.guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionJobRead, Object: obj, Reason: reasonOtherJob, ReasonWithin: nil, Window: 0,
+	})
+}
+
+// reasonOtherJob is the reason of the entry of a job token that asks for more than
+// its own job.
+const reasonOtherJob = "a job token reads the document of its own job only"
+
 // authorizeRow checks the actions of the row rt on the object of t.
 func (h *Handler) authorizeRow(r *http.Request, p identity.Principal, t *target, rt *Route) error {
 	g := route.Guard{Tokens: nil, Sessions: nil, Refusals: h.guard, Addresses: h.addresses}
-
-	return g.AuthorizeObject(r.Context(), r, p, t.obj, route.Checks{
+	checks := route.Checks{
 		Namespace:     identity.NamespaceObject(t.ns.Name),
 		Reads:         rt.Reads,
 		Actions:       rt.Actions,
 		NotFound:      errNotFound,
 		RequireAction: false,
-	})
+	}
+
+	// A job token has no action on a namespace. checkOwnJob let only the read of
+	// its own job pass.
+	if p.ClaimsJob() {
+		return g.AuthorizeUnit(r.Context(), r, p, t.obj, checks)
+	}
+
+	return g.AuthorizeObject(r.Context(), r, p, t.obj, checks)
 }
 
 // provenPath reports whether the route of path reads the proof of a fresh

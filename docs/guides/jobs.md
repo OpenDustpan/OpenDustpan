@@ -13,6 +13,9 @@ To try the commands on your machine, see [Start a local server for these guides]
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations` | the run action of the job operation | the unit of the job |
 | `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` | `unit:redact` | the unit of the job |
 
+A step can read its own job with the job token. See [Routes of a job
+token](job-token-routes.md).
+
 ## Cancel a job
 
 See [Cancel a job](job-cancel.md) for the full procedure.

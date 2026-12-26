@@ -151,7 +151,7 @@ func TestJobTokenReadsNoNameOfAPerson(t *testing.T) {
 			t.Run(tc.name+"/"+phaseName, func(t *testing.T) {
 				t.Parallel()
 
-				e := setupJobTokenStateGate(t)
+				e := setupJobTokenGuards(t)
 				if tc.stack {
 					e.bindJobToStack(t)
 				}
@@ -231,7 +231,7 @@ func TestJobTokenWritesUnderALockWithNoName(t *testing.T) {
 func TestJobTokenSeesTheJobOfAnUpdate(t *testing.T) {
 	t.Parallel()
 
-	e := setupJobTokenStateGate(t)
+	e := setupJobTokenGuards(t)
 	e.bindJobToStack(t)
 	e.setApplyPhase(t, "job-1")
 
