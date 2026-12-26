@@ -18,7 +18,7 @@ The list has `tfe.upload`, a producer of uploads. The first producer of the serv
 
 ## The upload
 
-This order replaces the one of `cli-driven-remote-execution`. It is the order of the state upload on main ((read only) `internal/api/tfe/state_write.go`):
+This order replaces the one of `cli-driven-remote-execution`. It starts as the state upload on main does ((read only) `internal/api/tfe/state_write.go`):
 
 1. The handler checks the token and its end against the stored version, before it reads a byte of the body. A wrong or ended token gets 403. So a caller with no token cannot make the server write to its disk.
 2. It takes a slot of the body gate, and hashes the body while it writes the spool file.
@@ -38,7 +38,7 @@ What stays after a fault:
 | Two requests with different bytes at the same time | One version, and one file set that no version names. The removal of unused uploads after 24 hours takes it |
 | The token ends during the conversion | The version stays `pending`, and no version names the file set. The same removal takes it |
 
-No request redacts a file set because of a repeat or a race. So a repeat never destroys the file set in use. The storage limit of the workspace still redacts old uploads that no open run uses, as `cli-driven-remote-execution` says.
+No request redacts a file set because of a repeat or a race. So a repeat never destroys the file set in use. The storage limit of the workspace still redacts old uploads whose runs all ended with no apply phase, as `cli-driven-remote-execution` says.
 
 ## The bytes of the manifest are secret
 
@@ -46,7 +46,7 @@ No request redacts a file set because of a repeat or a race. So a repeat never d
 
 `fmt` prints unexported fields. `Set` has the manifest, the paths and hashes of the files, and the hash of the tar file. A plain hash of a file confirms a guess with no token. So two layers keep them out of a text:
 
-- `Set` and `Producer` get `Format` and `LogValue` methods with value receivers. They print the digest and the name of the producer only. Each other method of the two types gets a value receiver too, so that the linter accepts the mix.
+- `Set` and `Producer` get `Format` and `LogValue` methods with value receivers. They print the digest of a set, and the name and the version of a producer. Each other method of the two types gets a value receiver too, so that the linter accepts the mix.
 - `fmt` does not call a method on an unexported field of another type. So `Set` keeps the digest and one unexported function that returns the rest: the manifest, the entries, the directories and the tar file. `Producer` keeps its salt in the same way. `fmt` prints a function as an address with each verb. A pointer to a struct is not enough: with `%s`, `%q` and `%t`, `fmt` follows it.
 
 ## Contract
