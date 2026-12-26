@@ -11,8 +11,10 @@ The connection document holds references such as `itm-abc1`, never values.
 No route answers a value. No route writes a connection document yet: this
 page covers the routes that store, read and delete.
 
-Use the token of an administrator. Each route below needs its action on
-`@server`.
+Use the token of a person with the role `installation-operator` or
+`site-administrator` on the installation. To make one, see
+[Make a personal token](access-tokens.md#make-a-personal-token). Each route below needs its action on
+`@server`, and both roles hold these actions.
 
 ## The routes
 
