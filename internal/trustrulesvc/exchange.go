@@ -428,7 +428,7 @@ func (x *Exchanger) warnKeys(ctx context.Context, r *trustrule.Rule, err error) 
 // could not be read: one key for each issuer, so one failing issuer writes at
 // most one warning in each minute.
 func keysWarnKey(issuer string) denylimit.Key {
-	return denylimit.Key{Principal: issuer, Action: ActionExchange, Kind: "trustrules:keys", Scope: issuer}
+	return denylimit.Key{Principal: issuer, Action: ActionExchange, Kind: "trustrules:keys", Scope: audit.ServerScope}
 }
 
 // checkGrant checks the issuer and the principal of the matched rule r again,
@@ -573,7 +573,7 @@ func (x *Exchanger) refuse(
 func unsignedKey(ns namespace.Name) denylimit.Key {
 	return denylimit.Key{
 		Principal: refusedSubject + ":" + ns.String(), Action: ActionExchange, Kind: "trustrules:exchange",
-		Scope: ns.String(),
+		Scope: ns,
 	}
 }
 
@@ -588,7 +588,7 @@ func signedKey(ns namespace.Name, s *signedBy) denylimit.Key {
 	return denylimit.Key{
 		Principal: refusedSubject + "-signed:" + ns.String(), Action: ActionExchange,
 		Kind:  "trustrules:exchange:" + string(s.rule) + ":" + hex.EncodeToString(sum[:16]),
-		Scope: ns.String(),
+		Scope: ns,
 	}
 }
 
@@ -605,7 +605,7 @@ func (x *Exchanger) flush(ctx context.Context, request audit.Entry, pending []de
 		if scope == denylimit.AggregateMark {
 			// The aggregate of a limiter principal has no scope of its own,
 			// but each limiter principal of the exchange names one namespace.
-			scope = namespaceOfLimiterPrincipal(p.Key.Principal)
+			scope = namespace.Name(namespaceOfLimiterPrincipal(p.Key.Principal))
 		}
 
 		if p.Overflow && p.Suppressed > 0 {
@@ -622,7 +622,7 @@ func (x *Exchanger) flush(ctx context.Context, request audit.Entry, pending []de
 		// Defense in depth: the keys of the exchange hold only names of
 		// namespaces that exist. This check stays so that a key of another
 		// form never reaches the read of a namespace.
-		name, err := namespace.ParseName(scope)
+		name, err := namespace.ParseName(scope.String())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the count of refused exchanges names no namespace: %w", err))
 

@@ -52,8 +52,8 @@ func (r *phaseRun) stepGitCredential(
 		return none, nil
 	}
 
-	// Defense in depth: the server checks the host, the user name, the token
-	// and the expiry before it answers. This check stays so that a credential
+	// Defense in depth: the server checks the host, the repository, the user
+	// name, the token and the expiry before it answers. This check stays so that a credential
 	// of another release, or of a server that skips a check, never reaches git.
 	if err := checkGitCredential(got, r.now()); err != nil {
 		r.log.WarnContext(ctx, "dropped a git credential that is not valid",
@@ -63,7 +63,7 @@ func (r *phaseRun) stepGitCredential(
 	}
 
 	return gitCredential{
-		host: got.Host, username: got.Username, token: got.Token, expires: got.ExpiresAt,
+		host: got.Host, repository: got.Repository, username: got.Username, token: got.Token, expires: got.ExpiresAt,
 	}, nil
 }
 
@@ -74,6 +74,10 @@ func checkGitCredential(c *protocol.GitCredential, now time.Time) error {
 	switch {
 	case !helper.ValidHost(c.Host):
 		return fmt.Errorf("%w: the host is not a host name", errGitCredential)
+	case !helper.ValidRepository(c.Repository):
+		// Fail closed: with no repository the launcher cannot tell a request
+		// for another repository.
+		return fmt.Errorf("%w: the repository is not a repository path", errGitCredential)
 	case c.Username == "" || !visibleASCII(c.Username) || strings.ContainsAny(c.Username, ":="):
 		// Git reads the user name in a line of the form key=value, and the Git
 		// host reads it in front of a colon.

@@ -42,7 +42,7 @@ The message never repeats the value that you sent. These are the valid values:
 | `lease` | 0, or 30000 to 600000 milliseconds. Zero takes 90000. |
 | `concurrency` | 0, or 1 to 64. Zero takes 1. |
 | `isolation` | A list of `kubernetes`, `firecracker`, `gvisor` or `process`. |
-| `gitCredentials.mode` | `none`, `forge` or `custom`. |
+| `gitCredentials.mode` | `none`, `forge` or `custom`. For `forge`, see [Read the repository of the job with git](#read-the-repository-of-the-job-with-git). |
 | `podCheck` | `designed` or `strict`. An empty value takes `designed`. The answer always shows the effective value. The setting has no effect on a job yet, because no user can start a job in the pod of an operation. See [the pod of an operation](runners.md#parts-that-the-cluster-adds). |
 
 A step on a runner with the isolation `process` uses the network of the
@@ -236,6 +236,41 @@ TFE agent tokens are refused: a runner joins a pool with a one-use join token. T
 Send that request to make a join token (see
 [Make a join token](#make-a-join-token)). The refusal writes one audit entry
 with the outcome denied. No answer stores a token.
+
+## Read the repository of the job with git
+
+With the git credential mode `forge`, a tool step gets a token that reads the
+repository of the code location of its job, and no other repository. This
+release does not configure git in a step. Configure it in the image of the step:
+
+1. Link the launcher binary as `git-credential-dustpan` in a directory of the
+   `PATH`.
+2. Set the helper, and send the path of the repository to it. Replace
+   `github.com` with the host of your Git host, and with its port when the
+   address has one:
+
+```sh
+git config --system credential.helper dustpan
+git config --system credential.https://github.com.useHttpPath true
+```
+
+Without `useHttpPath`, git does not send the path, and the launcher refuses each
+request. Set it for this host only, so that other credential helpers continue
+to get the host alone.
+
+A step that asks for another repository of the same host gets no credential.
+The audit log of the namespace then holds an entry with the action
+`source:fetch`, the outcome `denied` and one of these reasons:
+
+| Reason | What to do |
+| --- | --- |
+| `git-other-repository` | The entry names the repository. To read more than the repository of the job, set `gitCredentials.mode` to `custom` and use your own helper. |
+| `git-no-path` | Set `credential.https://<host>.useHttpPath` to `true` in the image. |
+| `git-path-invalid` | Use an address such as `https://github.com/acme/infra.git`. |
+| `git-more-refusals` | The step asked for more than 15 different repositories. The entry counts the other requests. |
+
+The entries arrive at the end of the step. To read them, see
+[the audit log](audit-log.md).
 
 ## Errors
 

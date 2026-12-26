@@ -112,9 +112,16 @@ func checkHelperLog(t *testing.T, log string) {
 func linkHelper(t *testing.T, src, dir string) string {
 	t.Helper()
 
-	dst := filepath.Join(dir, launcher.HelperOpenTofu)
+	return linkAs(t, src, dir, launcher.HelperOpenTofu)
+}
+
+// linkAs links the launcher binary src to a new file named name in dir.
+func linkAs(t *testing.T, src, dir, name string) string {
+	t.Helper()
+
+	dst := filepath.Join(dir, name)
 	if err := os.Link(src, dst); err != nil {
-		t.Fatalf("link the launcher as %s: %v", launcher.HelperOpenTofu, err)
+		t.Fatalf("link the launcher as %s: %v", name, err)
 	}
 
 	return dst

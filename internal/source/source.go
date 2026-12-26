@@ -62,6 +62,10 @@ var (
 	ErrConflict = errors.New("source snapshot has another state")
 )
 
+// ActionFetch is the action of the audit entry of a refused fetch: a fetch of
+// the server, or a git request of a step.
+const ActionFetch = "source:fetch"
+
 // KindFetch is the durable kind of a fetch. The job store starts one
 // operation of the kind in the transaction of the start of a runner job,
 // for each live snapshot, so two jobs on one commit with one

@@ -51,7 +51,7 @@ func (c *Checker) recordDenial(ctx context.Context, caller identity.Principal, d
 		Principal: caller.Subject,
 		Action:    string(identity.ActionUnitReadOutputs),
 		Kind:      denied.Producer.Tool(),
-		Scope:     denied.Producer.Namespace().String(),
+		Scope:     denied.Producer.Namespace(),
 	}
 
 	// The write outlives the request: a canceled request must not lose the

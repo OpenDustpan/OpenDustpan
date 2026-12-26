@@ -191,6 +191,40 @@ func TestRefusalLimitNeverHidesAStoredToken(t *testing.T) {
 	}
 }
 
+// TestRefusalLimitGroupsTheClientsOfOneToken proves that a stored token that
+// more clients use than one principal has keys for gets one count for the rest.
+// That entry names the token and no client.
+func TestRefusalLimitGroupsTheClientsOfOneToken(t *testing.T) {
+	t.Parallel()
+
+	const extra = 6
+
+	r := newLimitRig(newRecordingStore(nil))
+	for i := range denylimit.DefaultMaxKeysPerPrincipal + extra {
+		r.refuse(t, fmt.Sprintf("192.0.2.%d", i+1), accesstoken.ReasonRevoked, "tok-1")
+	}
+
+	before := len(r.got())
+
+	r.nextWindow()
+	r.decorator.flush(t.Context())
+
+	entries := r.got()
+	if got := standsFor(t, entries); got != denylimit.DefaultMaxKeysPerPrincipal+extra {
+		t.Errorf("the entries stand for %d refusals, want %d", got, denylimit.DefaultMaxKeysPerPrincipal+extra)
+	}
+
+	if len(entries) != before+1 {
+		t.Fatalf("the flush wrote %d entries, want 1", len(entries)-before)
+	}
+
+	last := entries[before]
+	if last.Subject != "token:tok-1" || last.TokenID != "tok-1" || last.SourceIP != "" ||
+		!strings.HasSuffix(last.Reason, "in the last window were not recorded one by one") {
+		t.Errorf("the entry of the rest = %q from %q: %q", last.Subject, last.SourceIP, last.Reason)
+	}
+}
+
 // TestRefusalLimitBoundsAFloodOfClients proves that a flood from many networks
 // writes a bounded number of entries and that no refusal leaves the count.
 func TestRefusalLimitBoundsAFloodOfClients(t *testing.T) {

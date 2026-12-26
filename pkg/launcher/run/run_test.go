@@ -1254,6 +1254,51 @@ func TestToolStepReportsHelperDenials(t *testing.T) {
 	}
 }
 
+// TestToolStepReportsGitRefusals proves that the step end carries the git
+// requests that the launcher refused: a step asks for the repository of the
+// job, for another repository and with no path. The first one gets the
+// credential, and the server gets one record for each of the others. The next
+// step reports none of them.
+//
+// Removal test: send no refusals in the step end, and the records are missing.
+func TestToolStepReportsGitRefusals(t *testing.T) {
+	t.Parallel()
+
+	tool := selfStep(t, "tool", "helper-git")
+	tool.Role = string(job.RoleTool)
+
+	f := newFake(tool, step("hook", "true"))
+	f.assignment.GitCredentials = "forge"
+	f.credentials = func(string) *session.Response {
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+			Git: &protocol.GitCredential{
+				Host: "git.example.test", Repository: "acme/infra", Username: "x-access-token",
+				Token: stubBearer() + "-git", ExpiresAt: time.Now().Add(time.Hour),
+			},
+		})
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	const wantLog = "credential=true refused=false\ncredential=false refused=true\ncredential=false refused=true\n"
+	if got := f.log("tool"); !strings.Contains(got, wantLog) {
+		t.Fatalf("log = %q, want %q", got, wantLog)
+	}
+
+	want := []protocol.GitRefusal{
+		{Reason: protocol.GitRefusedRepository, Repository: "acme/other", Count: 1},
+		{Reason: protocol.GitRefusedNoPath, Repository: "", Count: 1},
+	}
+	if got := f.ends["tool"].GitRefusals; !slices.Equal(got, want) {
+		t.Fatalf("git refusals = %+v, want %+v", got, want)
+	}
+
+	if got := f.ends["hook"].GitRefusals; len(got) != 0 {
+		t.Fatalf("git refusals of the next step = %+v, want none", got)
+	}
+}
+
 // TestToolStepFailsWhenTheCredentialsFail proves that a tool step does not
 // start when the server refuses its credentials, and that the reason holds no
 // token.

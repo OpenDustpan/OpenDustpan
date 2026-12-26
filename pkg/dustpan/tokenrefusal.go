@@ -33,6 +33,10 @@ const (
 // unknownClient is the client and the network of a request with no address.
 const unknownClient = "unknown"
 
+// clientMark stands between the reason and the client in the kind of the key of
+// a stored token. No reason and no client holds this mark.
+const clientMark = " client "
+
 // tokenRefusalAudit wraps the access token service under the failure gate. It
 // writes the audit entries of the refusals of values of the form of a secret in
 // the scope of the server, and never changes the answer.
@@ -189,13 +193,13 @@ func (a tokenRefusalAudit) allow(
 	token := tokenSubjectOf(refusal.TokenID)
 	key := denylimit.Key{
 		Principal: client, Action: accesstoken.ActionAuthenticate, Kind: refusalReasonOf(refusal.Reason),
-		Scope: audit.ServerScope.String(),
+		Scope: audit.ServerScope,
 	}
 
 	if token.id == "" {
 		decision = a.queue.limiter.AllowClient(key, network, 0)
 	} else {
-		key.Principal, key.Scope = token.subject, client
+		key.Principal, key.Kind = token.subject, key.Kind+clientMark+client
 		decision = a.queue.limiter.Allow(key)
 	}
 
@@ -268,19 +272,21 @@ func (a tokenRefusalAudit) pendingEntry(p denylimit.Pending) audit.Entry {
 		return a.overflowEntry(p.Suppressed)
 	}
 
-	// The key of a token holds the subject of the token as its principal and the
-	// client as its scope. Any other key holds the client or the network as its
-	// principal.
+	// The key of a token holds the subject of the token as its principal, and the
+	// client after the reason in its kind. The aggregate key of a token holds no
+	// client. Any other key holds the client or the network as its principal.
 	token, client := tokenSubjectOf(""), p.Key.Principal
+
+	kind, tokenClient, _ := strings.Cut(p.Key.Kind, clientMark)
 	if id, ok := strings.CutPrefix(p.Key.Principal, tokenSubjectPrefix); ok {
-		token, client = tokenSubjectOf(id), p.Key.Scope
+		token, client = tokenSubjectOf(id), tokenClient
 	}
 
 	e := a.baseEntry(token)
 
 	reason := ""
-	if p.Key.Kind != denylimit.AggregateMark && p.Network == "" {
-		reason = p.Key.Kind + "; "
+	if kind != denylimit.AggregateMark && p.Network == "" {
+		reason = kind + "; "
 	}
 
 	e.Reason = fmt.Sprintf(
@@ -293,7 +299,7 @@ func (a tokenRefusalAudit) pendingEntry(p denylimit.Pending) audit.Entry {
 			"%d further refusals of clients of network %s were not recorded one by one; first client %s",
 			p.Suppressed, p.Network, p.First,
 		)
-	case client != denylimit.AggregateMark && client != unknownClient:
+	case client != "" && client != denylimit.AggregateMark && client != unknownClient:
 		e.Reason += "; client " + client
 
 		// An IPv6 client is a prefix, which is not an address.

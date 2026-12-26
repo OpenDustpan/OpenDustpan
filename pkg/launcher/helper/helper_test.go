@@ -290,7 +290,7 @@ func TestHelperFailsClosed(t *testing.T) {
 func gitAnswerOf(t *testing.T, username, token string) string {
 	t.Helper()
 
-	line, err := json.Marshal(helper.Answer{Token: token, Username: username})
+	line, err := json.Marshal(helper.Answer{Token: token, Username: username, Refused: ""})
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
 	}

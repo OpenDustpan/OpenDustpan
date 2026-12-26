@@ -692,7 +692,7 @@ func TestRawScopeIsCleanedInTheKey(t *testing.T) {
 		t.Fatalf("pending = %+v, want one key", pending)
 	}
 
-	scope := pending[0].Key.Scope
+	scope := pending[0].Key.Scope.String()
 	if strings.ContainsAny(scope, "\r\n\x1b\u202e") || len(scope) > 255 {
 		t.Fatalf("scope in the key = %q (%d bytes), want it cleaned and at most 255 bytes", scope, len(scope))
 	}

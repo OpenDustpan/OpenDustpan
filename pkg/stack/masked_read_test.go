@@ -750,7 +750,7 @@ func TestMaskedReadRefusalsCounted(t *testing.T) {
 	sink := stack.RefusalSink(func(p identity.Principal, unit identity.Object, _ string) {
 		d := limiter.Allow(denylimit.Key{
 			Principal: p.Subject, Action: string(identity.ActionUnitRead),
-			Kind: "unit:pulumi", Scope: unit.UnitID(),
+			Kind: "unit:pulumi:" + unit.UnitID(), Scope: unit.Namespace(),
 		})
 
 		if d.Write {

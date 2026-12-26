@@ -128,7 +128,8 @@ func closeHelperAfter(h *helperServer, cause error) error {
 }
 
 // closeToolHelper closes the helper of a step that ended: no new connection,
-// no open connection. It keeps the denials for the step end. A failed close
+// no open connection. It keeps the denials and the refused git requests for the
+// step end, and logs each refused git request. A failed close
 // fails the step that has no other failure. The removal of the directory of
 // the step runs after this, so no connection can open the socket again.
 func (r *phaseRun) closeToolHelper(
@@ -142,7 +143,15 @@ func (r *phaseRun) closeToolHelper(
 
 	r.mu.Lock()
 	r.helperDenials = denials
+	r.gitRefusals = tool.server.gitRefusals()
+	refusals := r.gitRefusals
 	r.mu.Unlock()
+
+	for _, g := range refusals {
+		r.log.WarnContext(ctx, "refused a git request of a step", slog.String("step", step.Name),
+			slog.String("reason", string(g.Reason)), slog.String("repository", g.Repository),
+			slog.Int64("count", g.Count))
+	}
 
 	if err == nil {
 		return res
@@ -167,4 +176,16 @@ func (r *phaseRun) takeHelperDenials() []protocol.HelperDenial {
 	r.helperDenials = nil
 
 	return d
+}
+
+// takeGitRefusals returns the refused git requests of the step that just
+// ended, and clears them.
+func (r *phaseRun) takeGitRefusals() []protocol.GitRefusal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	g := r.gitRefusals
+	r.gitRefusals = nil
+
+	return g
 }

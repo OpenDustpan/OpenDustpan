@@ -564,6 +564,28 @@ the outcome `denied`, before it answers 204. The entry names each reason and
 its count. When the server cannot write the entry, it answers 503 with the
 code `unavailable`, and the launcher sends the end again.
 
+A step end can also carry `gitRefusals`: a list of the git requests that the
+launcher refused because of their repository. Each entry has these fields:
+
+| Field | Content |
+| --- | --- |
+| `reason` | `git-other-repository`: the path names another repository. `git-no-path`: git sent no path. `git-path-invalid`: the path is not a repository path. `git-more-refusals`: the refusals that have no entry of their own. |
+| `repository` | The repository of the request, at most 1024 bytes. Only the reason `git-other-repository` has this field. |
+| `count` | The number of requests with this reason and this repository, from 1 to 2147483647. |
+
+The list has at most 16 entries, and no two entries have the same reason and
+repository. The server answers 400 with the code `invalid` for a list that
+breaks a rule, and writes one `runner.step.end-refused` entry.
+
+For each entry of the list, the server writes one audit entry before it answers
+204. The audit entry has the action `source:fetch`, the event
+`git-request-refused` and the outcome `denied`. It names the step, the reason,
+the repository, the count and the connection. The job, the namespace and the
+stack or workspace come from the claim of the session. The server writes the
+entries of a step one time in each minute, also when the launcher sends the
+step end again. When the server cannot write an entry, it answers 503 with the
+code `unavailable`, and the launcher sends the end again.
+
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
 namespace of the pool, before it answers 204. The reason is
@@ -675,14 +697,15 @@ object `git`, the git credential of the step:
 | Field | Content |
 | --- | --- |
 | `git.host` | The host of the git address of the repository, with its port when the address has one. |
+| `git.repository` | The path of the repository on `git.host`, for example `acme/infra`. It has no `/` at the start and no `.git` at the end. |
 | `git.username` | The user name that the Git host expects with the token. |
 | `git.token` | The token. The server shows it in this answer only. |
 | `git.expiresAt` | The time after which the Git host refuses the token. |
 
 The token reads only the repository of the code location of the job, on the
 connection of that code location. It expires within one hour. The launcher
-gives it to git only for `git.host`, only over HTTPS and only until
-`git.expiresAt`. A git request for another host, for another port of the host
+gives it to git only for `git.repository` on `git.host`, only over HTTPS and
+only until `git.expiresAt`. A git request for another host, for another port of the host
 or for a name under the host gets no credential. A pool with the mode `none` or `custom` gets no `git` object.
 
 The server writes one audit entry with the event `git-credential-issued` for
@@ -699,15 +722,20 @@ outcome `denied` and one of these reasons:
 | `git-not-a-connection-repository` | The repository of the code location is not a repository path of the connection, for example an address of another host. |
 | `git-connection-refused` | The connection does not exist, or the server may not use it for the namespace. |
 | `git-token-not-scoped` | The connection cannot give a token for one repository that expires within one hour. A connection that authenticates with its own token is such a connection. |
-| `git-address-invalid` | The git address of the repository is not an `https` address with a host and no user. |
+| `git-address-invalid` | The git address of the repository is not an `https` address with a host, no user and the path of the repository. |
 | `git-token-refused` | The Git host refused the token, for example because the repository does not exist. |
 
 When the Git host does not answer, the server issues no job token, writes an
 audit entry with the outcome `failure`, and answers 5xx. The launcher asks
 again.
 
+The launcher refuses a git request for another repository of `git.host`, and a
+request with no path. Git then gets no credential, and the end of the step
+reports the refusal in `gitRefusals`.
+
 This release does not yet configure git in a step to use the credential helper
-of the launcher.
+of the launcher. To configure it in the image of the step, see
+[Read the repository of the job with git](../guides/runner-pools.md#read-the-repository-of-the-job-with-git).
 
 A route of the tool, for example the state of another unit, answers 403 with the
 text `job token is for one unit only. Read the job to see its unit.` A job token

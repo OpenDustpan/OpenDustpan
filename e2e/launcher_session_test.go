@@ -198,7 +198,7 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 		CleanupMode:   protocol.CleanupProcessGroup,
 		SweepFailure:  protocol.SweepFailureNone,
 		RunAs:         nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 
 	wantInvalid(t, "end a step that never began", func() (int, []byte) {
@@ -236,7 +236,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 	wrongEnd := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 1, LogSHA256: strings.Repeat("0", len(sum)),
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-		HelperDenials: nil,
+		HelperDenials: nil, GitRefusals: nil,
 	}
 	endPath := pathOf(protocol.PathSessionStepEnd, step, 0)
 	if status, body := r.launcher.Post(ctx, t, endPath, wrongEnd); status != http.StatusConflict {
@@ -247,7 +247,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 1, LogSHA256: sum,
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-			HelperDenials: nil,
+			HelperDenials: nil, GitRefusals: nil,
 		})
 	})
 }
@@ -275,7 +275,7 @@ func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []proto
 			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step.Name, 0), protocol.StepEnd{
 				ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
-				HelperDenials: nil,
+				HelperDenials: nil, GitRefusals: nil,
 			})
 		})
 	}

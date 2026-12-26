@@ -518,7 +518,7 @@ func (r *Recorder) writeAll(ctx context.Context, pending []denylimit.Pending) {
 // target is the scope of one refusal: the key for the limiter, and the
 // namespace when the scope is one that exists.
 type target struct {
-	key string
+	key namespace.Name
 	// ns is set when the scope is a namespace that exists.
 	ns *namespace.Namespace
 	// unknown is true when the namespace does not exist.
@@ -532,7 +532,7 @@ type target struct {
 // not exist is one fixed value, so the names that a caller makes up do not make
 // keys.
 func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
-	t := target{key: scope.String(), ns: nil, unknown: false, about: ""}
+	t := target{key: scope, ns: nil, unknown: false, about: ""}
 
 	if scope == audit.ServerScope || r.namespaces == nil {
 		return t
@@ -548,7 +548,7 @@ func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
 	default:
 		// Another error: the append reads the namespace again and reports it.
 		// The raw scope is request text, so the key holds a cleaned, bounded copy.
-		t.key = Clean(scope.String(), maxSubjectBytes)
+		t.key = namespace.Name(Clean(scope.String(), maxSubjectBytes))
 	}
 
 	return t
@@ -775,7 +775,7 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 		return overflowEntry(pending.Suppressed)
 	}
 
-	scope := namespace.Name(pending.Key.Scope)
+	scope := pending.Key.Scope
 	if pending.Key.Scope == unknownScope || pending.Key.Scope == denylimit.AggregateMark {
 		scope = audit.ServerScope
 	}
