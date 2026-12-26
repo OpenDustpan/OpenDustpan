@@ -697,6 +697,10 @@ func (c *restoredJobCase) job(t *testing.T, unit identity.Object) job.Job {
 	}
 
 	if c.began {
+		if len(j.Spec.Steps) == 0 {
+			t.Fatalf("%s: the job has no step that can begin", c.name)
+		}
+
 		at := time.Now().UTC().Truncate(time.Millisecond)
 		j.Phases[j.Current].StartedAt = at
 		j.Phases[j.Current].Steps = []job.StepRecord{{
