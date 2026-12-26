@@ -49,6 +49,10 @@ func refusalReason(err error) (string, bool) {
 		return "integrity", true
 	case errors.Is(err, ErrNoKeys):
 		return "no-signing-key", true
+	case errors.Is(err, registry.ErrBlobDeleting):
+		return "blob-deleting", true
+	case errors.Is(err, registry.ErrHoldEnded):
+		return "hold-ended", true
 	}
 
 	return "", false
@@ -383,7 +387,7 @@ func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending)
 		e := s.serverEntry(nil, serverDenial{
 			action:  identity.Action(p.Key.Action),
 			outcome: audit.OutcomeDenied,
-			reason:  fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed),
+			reason:  p.Reason(),
 			changes: nil,
 		})
 		e.Subject = p.Key.Principal
@@ -426,7 +430,7 @@ func (s *Service) overflowEntry(suppressed int) audit.Entry {
 	e := s.serverEntry(nil, serverDenial{
 		action:  identity.Action("denials:suppressed"),
 		outcome: audit.OutcomeDenied,
-		reason:  fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed),
+		reason:  denylimit.OverflowReason(suppressed),
 		changes: nil,
 	})
 	e.Subject = limiterSubject

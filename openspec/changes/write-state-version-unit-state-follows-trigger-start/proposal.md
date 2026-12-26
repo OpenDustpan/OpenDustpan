@@ -99,7 +99,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 370 changes. ADR 378 extends decision 1. Current rule: this ADR, with ADR 370, 378.
 - Quote: "The run-as principal must be a service principal."
 - Quote: "The audit entry names the run-as principal as the actor, the automation and its trigger. The person who configured the automation is recorded as the configurer."
-- Effect: The try, the commit and each read use the run-as principal. The last saver gives no right to an automatic plan. The entry holds the stable ID of the last saver as the configurer.
+- Effect: The try, the commit and each read use the run-as principal. The last saver gives no right to an automatic plan. The entry holds the stable ID of the last saver as the configurer. A damaged delivery row gives the entry of its trigger the same names. The entry says `system` only when no valid trigger can be read, because then no run-as principal is known.
 - Conflict: none.
 
 **ADR 370: Housekeeping principals replace the namespace service principal** (owner).
@@ -124,7 +124,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 382 extends ADR 250 decision 3. ADR 396 extends ADR 250 decision 5. Current rule: ADR 250, with ADR 382, 396.
 - Quote: "Every denial and every use of a privilege goes to the audit log."
 - Quote: "A new domain refusal that a caller can repeat records its audit entry through the shared denial limiter."
-- Effect: A refused fire by hand goes through the limiter. An automatic refusal has one entry for each delivery: no caller repeats it, a delivery ends one time, and the entry names the trigger and the version. The limiter would join the entries of the followers that share a run-as principal.
+- Effect: A refused fire by hand goes through the limiter. An automatic refusal has one entry for each delivery: no caller repeats it, a delivery ends one time, and the entry names the trigger and the version, or says that it could not read them. A try with no valid receipt goes through the limiter, because a fault can repeat it. The limiter would join the entries of the followers that share a run-as principal.
 - Conflict: none.
 
 **ADR 407: A feature that needs the server to act needs a runner** (owner).

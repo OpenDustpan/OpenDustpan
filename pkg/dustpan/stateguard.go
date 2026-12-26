@@ -249,15 +249,24 @@ func (f inventoryFacts) Collection(ctx context.Context, unit identity.Object) (c
 	return collection.Name(e.Collection), nil
 }
 
-// Unit implements gate.UnitSource: the collection and the labels of unit
-// from one read of its inventory entry.
+// Unit implements gate.UnitSource: the current reference, the collection and the
+// labels of unit from one read of its inventory entry.
 func (f inventoryFacts) Unit(ctx context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	none := gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}
+
 	e, err := f.entry(ctx, unit)
 	if err != nil {
-		return gate.UnitInfo{Collection: "", Labels: nil}, err
+		return none, err
 	}
 
-	return gate.UnitInfo{Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
+	current, err := identity.UnitObject(e.Tool, e.Namespace, e.Name)
+	if err != nil {
+		return none, fmt.Errorf("current reference of unit %s: %w", unit, err)
+	}
+
+	return gate.UnitInfo{
+		Current: current.WithUnitID(e.UnitID), Collection: collection.Name(e.Collection), Labels: entryLabels(e),
+	}, nil
 }
 
 // entryLabels returns the labels of e as sorted key=value strings.
@@ -314,8 +323,9 @@ func (f inventoryFacts) entry(ctx context.Context, unit identity.Object) (invent
 // because that error reads as a unit with no collection.
 var errUnitMismatch = errors.New("the stable ID names a unit in another namespace or of another tool")
 
-// deletedEntry returns the collection and the labels of a deleted unit that
-// the reference names by its stable ID. The membership of a collection stays
+// deletedEntry returns the name, the collection and the labels of a deleted unit
+// that the reference names by its stable ID. The name of the reference can be an
+// old one, so it is not used. The membership of a collection stays
 // until the purge, so the facts are the real ones. A unit that is neither live
 // nor deleted fails closed: the error is not gate.ErrNotFound, because that
 // error reads as a unit with no collection.
@@ -331,7 +341,7 @@ func (f inventoryFacts) deletedEntry(ctx context.Context, unit identity.Object) 
 
 	return inventory.Entry{
 		LastRelease: nil,
-		LastChanged: time.Time{}, Namespace: unit.Namespace(), Tool: unit.Tool(), Name: unit.UnitName(),
+		LastChanged: time.Time{}, Namespace: unit.Namespace(), Tool: unit.Tool(), Name: facts.Name,
 		UnitID: unit.UnitID(), DisplayName: "", Status: "", ResourceCount: nil, Lock: nil, ManualLock: nil,
 		Collection: facts.Collection, Labels: facts.Labels,
 	}, nil

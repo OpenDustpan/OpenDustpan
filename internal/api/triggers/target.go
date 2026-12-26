@@ -14,6 +14,7 @@ import (
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/trigger"
+	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
 // maxUnitIDLength bounds the unit ID of a path. A longer value is no unit ID.
@@ -27,6 +28,10 @@ type target struct {
 	unit    coreinventory.Entry
 	obj     identity.Object
 	trigger trigger.Trigger
+	// settings is the settings record of the unit, or nil for a unit with no
+	// record. It is known only when settingsRead is true (Handler.unitSettings).
+	settings     *unitsettings.Settings
+	settingsRead bool
 }
 
 // findNamespace returns the namespace that the path names. A name that is not
@@ -91,7 +96,14 @@ func (h *Handler) resolveUnit(r *http.Request) (target, error) {
 		return target{}, errNotFound
 	}
 
-	return target{ns: ns, unit: e, obj: obj.WithUnitID(e.UnitID), trigger: noTrigger()}, nil
+	return target{
+		ns:           ns,
+		unit:         e,
+		obj:          obj.WithUnitID(e.UnitID),
+		trigger:      noTrigger(),
+		settings:     nil,
+		settingsRead: false,
+	}, nil
 }
 
 // resolveTrigger finds the unit of the path and the trigger of the path on it.
@@ -177,6 +189,6 @@ func noTrigger() trigger.Trigger {
 	return trigger.Trigger{
 		ID: "", Unit: graph.Unit{Namespace: "", Tool: "", ID: ""}, Kind: "",
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: graph.Unit{Namespace: "", Tool: "", ID: ""},
-		Enabled: false, LastSaver: "", RunAsID: "", LastSaverID: "",
+		Enabled: false, LastSaver: "", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "",
 	}
 }
