@@ -115,7 +115,7 @@ func claimChecker(
 ) (*outputsharesvc.Checker, *bytes.Buffer) {
 	t.Helper()
 	logs := new(bytes.Buffer)
-	base := outputRules{Store: nil, missing: false}
+	base := outputRules{Store: nil, shares: nil, missing: false}
 	rules := claimRules{outputRules: base, lookups: lookups}
 	reads, err := outputsharesvc.NewJobReads(jobs, outputUnits{Reader: nil}, new(collection.Service), rules, nil)
 	if err != nil {

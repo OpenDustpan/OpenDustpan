@@ -80,6 +80,12 @@ func TestJobReadsNamedOutputs(t *testing.T) {
 				)
 			}
 
+			// A list gives one output here, and its counts do not tell of another one.
+			if tt.target == outputsList &&
+				(!strings.Contains(body, `"total-count":1`) || !strings.Contains(body, `"page-size":1`)) {
+				t.Errorf("list = %s, want the counts of one output", body)
+			}
+
 			entries.mu.Lock()
 			defer entries.mu.Unlock()
 
