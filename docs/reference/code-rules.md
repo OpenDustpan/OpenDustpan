@@ -400,6 +400,17 @@ records `unit:write` with outcome `denied` in the audit log.
   `tokenLimit` of a job lists each action and each start-up read of its token. For another organization,
   the server answers the 404 of an unknown organization and writes an audit entry
   with the outcome `denied`.
+- A job token can also read `GET /api/user`, because the Pulumi CLI reads it at its
+  first sign-in. The answer has only the name of the job and the organization of the
+  job. It has no name, no email address and no other organization of the person who
+  started the job. That person must still have a grant that opens the namespace. The
+  item of the token limit is `user`. The Pulumi CLI also reads
+  `GET /api/user/organizations/default`. A job token gets the organization of its job there, under
+  the same conditions. The item is `default-organization`. Only the method
+  `GET` works, and `HEAD` does not. The server answers 403 to a refused read and
+  writes an audit entry with the outcome `denied`. The entry is in the audit log of the
+  server, not of the organization. The server can join equal refusals of one minute
+  into one entry.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

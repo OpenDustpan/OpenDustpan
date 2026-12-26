@@ -1008,7 +1008,9 @@ const pkg/identity.KindWorkload pkg/identity.Kind = "workload"
 const pkg/identity.MaxToolLength untyped int = 100
 const pkg/identity.MaxUnitLength untyped int = 300
 const pkg/identity.NamespaceServicePrefix untyped string = "system:namespace-service:"
+const pkg/identity.StartupReadDefaultOrganization untyped string = "default-organization"
 const pkg/identity.StartupReadEntitlements untyped string = "entitlement-set"
+const pkg/identity.StartupReadUser untyped string = "user"
 const pkg/installation.KindDev pkg/installation.Kind = "dev"
 const pkg/installation.KindProduction pkg/installation.Kind = "production"
 const pkg/installation.MaxInstanceFieldLength untyped int = 64
@@ -3879,6 +3881,7 @@ func (pkg/identity.Chain).AuthenticateToken(ctx context.Context, token string) (
 func (pkg/identity.JobTokenRule).Authorize(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action, obj pkg/identity.Object) error
 func (pkg/identity.JobTokenRule).AuthorizeStartupRead(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
 func (pkg/identity.JobTokenRule).DiscoveryGrantID(ctx context.Context, p pkg/identity.Principal, ns pkg/namespace.Name) (string, error)
+func (pkg/identity.JobTokenRule).JobOrganization(ctx context.Context, p pkg/identity.Principal) (pkg/namespace.Name, string, error)
 func (pkg/identity.JobTokenRule).ListObjects(ctx context.Context, p pkg/identity.Principal, action pkg/identity.Action) (pkg/identity.Scope, error)
 func (pkg/identity.JobTokenRule).ScopeExact() bool
 func (pkg/identity.JobUnit).Object() pkg/identity.Object
