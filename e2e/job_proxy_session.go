@@ -86,7 +86,7 @@ func (e *Env) OpenProxySession(ctx context.Context, tb testing.TB, handoff strin
 
 	resp, err := client.Signed(ctx, priv, hex.EncodeToString(tok[:]), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathProxySession, Body: raw,
-		Header: map[string]string{contentTypeHeader: "application/json"},
+		Header: map[string]string{contentTypeHeader: "application/json"}, NewConn: false,
 	}, nil)
 	if err != nil {
 		tb.Fatalf("POST %s: %v", protocol.PathProxySession, err)
@@ -110,7 +110,7 @@ func (p *FakeProxy) UpstreamCredential(ctx context.Context, tb testing.TB) (int,
 	tb.Helper()
 
 	resp, err := p.client.Signed(ctx, p.key, p.ID, &session.Request{
-		Method: http.MethodPost, Path: protocol.PathProxyUpstreamCredential, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: protocol.PathProxyUpstreamCredential, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		tb.Fatalf("POST %s: %v", protocol.PathProxyUpstreamCredential, err)
@@ -124,7 +124,7 @@ func (p *FakeProxy) Post(ctx context.Context, tb testing.TB, path string) (int, 
 	tb.Helper()
 
 	resp, err := p.client.Signed(ctx, p.key, p.ID, &session.Request{
-		Method: http.MethodPost, Path: path, Body: nil, Header: nil,
+		Method: http.MethodPost, Path: path, Body: nil, Header: nil, NewConn: false,
 	}, nil)
 	if err != nil {
 		tb.Fatalf("POST %s: %v", path, err)

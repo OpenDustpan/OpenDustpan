@@ -61,6 +61,10 @@ func (p *progress) stop() {
 // stalled reports whether the watch ended the request.
 func (p *progress) stalled() bool { return errors.Is(p.cause(), errStalled) }
 
+// clientLeft reports whether the end of the request of the client ended the request
+// to the host.
+func (p *progress) clientLeft() bool { return errors.Is(p.cause(), context.Canceled) }
+
 // reason returns the reason for the record of an answer that did not end.
 func (p *progress) reason() Reason {
 	if p.stalled() {

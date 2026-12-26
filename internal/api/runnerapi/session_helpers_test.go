@@ -45,6 +45,9 @@ type sessionJobs struct {
 	// proxyOpen is the open of the proxy log, and batches its records.
 	proxyOpen job.ProxyLogOpen
 	batches   [][]byte
+	// proxyChunks and proxyBytes are the caps of the last append.
+	proxyChunks int
+	proxyBytes  int64
 
 	// recordToken is the claim token of each step record.
 	recordToken int64
@@ -64,6 +67,7 @@ func newSessionJobs() *sessionJobs {
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
 		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil,
+		proxyChunks: 0, proxyBytes: 0,
 		recordToken: 1,
 	}
 }
@@ -87,6 +91,8 @@ func (f *sessionJobs) OpenProxyLog(_ context.Context, _ job.PhaseClaim, o job.Pr
 func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a job.ProxyAppend) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.proxyChunks, f.proxyBytes = a.MaxChunks, a.MaxBytes
 
 	if err := f.failure["proxy-append"]; err != nil {
 		return err
@@ -303,6 +309,19 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Intent:         nil,
 		Cleanup:        nil,
 	}, nil
+}
+
+// proxyBatches returns the stored batches as text.
+func (f *sessionJobs) proxyBatches() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]string, 0, len(f.batches))
+	for _, b := range f.batches {
+		out = append(out, string(b))
+	}
+
+	return out
 }
 
 // appendChunk records the call, reads the body of ch and reserves it.
