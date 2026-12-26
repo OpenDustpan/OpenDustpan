@@ -106,19 +106,19 @@ Within the claim transaction the store SHALL validate the locked due pending row
 
 #### Scenario: Bad row before a valid follower
 - **WHEN** the oldest due row has a malformed ID or schedule
-- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, and the fence namespace. The entry names the trigger ID and the version ID when each one is valid. It lists the parts that the store could not read, without their bytes. When the trigger ID names a valid trigger of the namespace, the entry names its run-as principal as the actor and its last saver as the configurer. Else it names `system` and no configurer. The store returns no try, does no other lookup and creates no job or dispatch. The next round can take the next row.
+- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, and the fence namespace. The entry names the trigger ID and the version ID when each one is valid. It lists the parts that the store could not read, without their bytes. When the trigger ID names a valid follows trigger of the namespace that matches the row, the entry names its last saver as the configurer, and its run-as principal as the actor when that is an enabled service principal. Else the actor is `system`. The store returns no try, does no lookup other than of this trigger and principal, and creates no job or dispatch. The next round can take the next row.
 
 #### Scenario: Backup after a refusal
 - **WHEN** a namespace holds a damaged delivery with any outcome and a backup runs
-- **THEN** the backup leaves out that delivery, records the count, and restores without an error.
+- **THEN** the backup leaves out that delivery, records the count in its manifest, and restores without an error.
 
 #### Scenario: Fire after a refusal of a damaged row
 - **WHEN** a person fires the version of a delivery that was refused as damaged
-- **THEN** the server stores the source, target and run-as IDs of the trigger in the row, and a later backup restores it.
+- **THEN** the server writes each column of the row again, except its key, and a later backup restores it.
 
 #### Scenario: Due time far in the future
 - **WHEN** a pending delivery has a next try more than 61 minutes after the clock of the store
-- **THEN** the delivery is due at once.
+- **THEN** the delivery is due at once. The store claims it when the row is valid and refuses it when the row is damaged.
 
 #### Scenario: Failed selection or refusal
 - **WHEN** the fence is stale, the row is outside the selection, a read fails or the update or audit append fails
@@ -126,7 +126,7 @@ Within the claim transaction the store SHALL validate the locked due pending row
 
 ### Requirement: One outcome with one record
 
-The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except for a missing or corrupt trigger, a corrupt delivery or a restore. A superseded delivery has no audit entry: its row names the newer version.
+The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except for a missing or corrupt trigger, a corrupt delivery that matches no valid trigger, or a restore. A superseded delivery has no audit entry: its row names the newer version.
 
 #### Scenario: Two workers
 - **WHEN** two workers try the same delivery, or a worker continues after another one took its claim
