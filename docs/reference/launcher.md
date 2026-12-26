@@ -100,8 +100,10 @@ once, closes the pipe, and never writes the token to its output or to a log.
    answer names. The launcher does not log these bytes, because they can hold
    a token.
    For a call that gets no valid answer, the log holds the call and the class of
-   the failure, for example `the answer is cut off`. When the class is
-   not known, the log says that the text of the error is left out.
+   the failure, for example `the answer is cut off`. When a proxy refuses the
+   connection, the log holds the status of its answer. For a 407, check the
+   user and the password in `HTTPS_PROXY`. When the class is not known, the log
+   says that the text of the error is left out.
 4. It renews the claim before the first step, and then at each third of the lease,
    at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:

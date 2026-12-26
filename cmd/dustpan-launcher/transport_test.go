@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,6 +168,45 @@ func TestStreamQuotesNoBrokenAnswer(t *testing.T) {
 
 		return err.Error()
 	})
+}
+
+// TestTheTransportQuotesNoProxyStatus checks that the transport of the launcher
+// keeps only the number of a proxy that refuses a call. The proxy sends the text of
+// a TLS version failure, which must not select the advice to allow TLS 1.2.
+//
+// Guard under test: the hook of the transport. Without it, the error has the text
+// for an unknown failure.
+func TestTheTransportQuotesNoProxyStatus(t *testing.T) {
+	t.Parallel()
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("take the connection: %v", err)
+
+			return
+		}
+
+		_, err = io.WriteString(conn, "HTTP/1.1 407 tls: protocol version not supported\r\n\r\n")
+		if err = errors.Join(err, conn.Close()); err != nil {
+			t.Errorf("answer the CONNECT: %v", err)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+
+	tr, err := newTransport("https://server.example", tlspolicy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr.tr.Proxy = func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }
+
+	_, err = tr.Do(t.Context(), &session.Request{Method: http.MethodGet, Path: "/", Body: nil, Header: nil})
+
+	want := "the proxy refused the connection with the status 407: check the user and the password of the proxy"
+	if err == nil || err.Error() != want {
+		t.Errorf("Do = %v, want %q", err, want)
+	}
 }
 
 // TestRetryAfterCap checks the wait that the transport reads from a
