@@ -50,7 +50,7 @@ The server SHALL accept a batch of records only from a live proxy session, and S
 
 ### Requirement: Content of a record
 
-A stored record SHALL hold only the time, the operation, the mode, the method, the host, the canonical path, the proxy rule, the decision, a fixed reason, the status and the bytes. The server SHALL refuse a batch with a value that is not in the allowlist of its field. As for each request of the runner protocol, the server SHALL ignore a field that it does not know: it SHALL NOT store the field, and it SHALL NOT write its name or its value to a log or to the audit log.
+A stored record SHALL hold only the time, the operation, the mode, the method, the host, the canonical path, the proxy rule, the decision, a fixed reason, the status and the bytes. The server SHALL refuse a batch with a value that is not in the allowlist of its field, or with a record that does not have each of these fields. As for each request of the runner protocol, the server SHALL ignore a field that it does not know: it SHALL NOT store the field, and it SHALL NOT write its name or its value to a log or to the audit log.
 
 #### Scenario: Query in the path
 - **WHEN** a request carries a query
@@ -59,6 +59,10 @@ A stored record SHALL hold only the time, the operation, the mode, the method, t
 #### Scenario: Hostile field
 - **WHEN** a batch holds a record with an unknown reason or a control character
 - **THEN** the server refuses the whole batch with 400, and the answer names the field and not the value
+
+#### Scenario: Missing field
+- **WHEN** a record has no reason, or has it under a name that the server does not know
+- **THEN** the server refuses the whole batch with 400 and stores no record with an empty reason
 
 #### Scenario: Field of a later release
 - **WHEN** a batch holds a field that the server does not know
