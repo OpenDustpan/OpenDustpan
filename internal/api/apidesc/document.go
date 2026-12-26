@@ -29,6 +29,7 @@ const OpenAPIVersion = "3.1.0"
 // parameters in an SDK.
 const (
 	errorSchema     = "ErrorResponse"
+	errorUnitSchema = "ErrorUnit"
 	errorCodeSchema = "ErrorCode"
 	bearerScheme    = "bearerAuth"
 	cookieScheme    = "sessionCookie"
@@ -284,7 +285,7 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 // withError returns the schemas of the bodies and the error shape. A body
 // never takes the name of the error shape: the reflector refuses it.
 func withError(bodies object, codes []string, variants []ErrorVariant) object {
-	out := object{errorSchema: errorSchemaObject(codes)}
+	out := object{errorSchema: errorSchemaObject(codes), errorUnitSchema: errorUnitObject()}
 	maps.Copy(out, errorVariantSchemas(variants))
 	if len(codes) > 0 {
 		values := make([]any, len(codes))
@@ -335,6 +336,12 @@ func errorSchemaObject(codes []string) object {
 				keyDescription:         "The arguments of the text of the error.",
 				"additionalProperties": true,
 			},
+			"unit": object{keyRef: refSchemas + errorUnitSchema},
+			"state": object{
+				keyType: typeString,
+				keyDescription: "The state of the stored job, for the code job.damaged. " +
+					"It is absent when the server does not know the stored value.",
+			},
 		},
 	}
 	if withCodes {
@@ -343,6 +350,25 @@ func errorSchemaObject(codes []string) object {
 	}
 
 	return out
+}
+
+// errorUnitObject returns the schema of the unit that an error answer is about.
+func errorUnitObject() object {
+	text := func(description string) object {
+		return object{keyType: typeString, keyDescription: description}
+	}
+
+	return object{
+		keyType: typeObject,
+		keyDescription: "The stack or the workspace that an error answer is about. The code job.damaged has it, " +
+			"for a caller who may read the job.",
+		keyRequired: []any{"id", "tool", keyName},
+		keyProperties: object{
+			"id":    text("The stable ID of the stack or the workspace."),
+			"tool":  text("The label of the tool."),
+			keyName: text("The name of the stack or the workspace."),
+		},
+	}
 }
 
 // tagList returns the tags of the operations, each once, in sorted order.

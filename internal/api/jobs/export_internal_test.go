@@ -139,7 +139,10 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
+		t := target{
+			sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit,
+			damaged: true, damagedState: job.StateRunning,
+		}
 
 		rt.Serve(w, r, p, &t)
 
@@ -147,6 +150,22 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 	}
 
 	return false
+}
+
+// WriteDamagedRefusal writes the answer of the wrapper for a damaged job of
+// unit whose state column holds state. It skips the sign-in, the checks of the
+// route and the resolver, so a test of it proves what the answer checks alone.
+func WriteDamagedRefusal(
+	ctx context.Context, h *Handler, w http.ResponseWriter, p identity.Principal, unit identity.Object, state job.State,
+) {
+	var (
+		stub job.Job
+		ns   namespace.Namespace
+	)
+
+	h.writeError(ctx, w, h.damagedRefusal(ctx, p, &target{
+		sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true, damagedState: state,
+	}))
 }
 
 // DamagedRoutesAnswer is the answer of DamagedRoutes.

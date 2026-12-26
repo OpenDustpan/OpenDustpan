@@ -459,6 +459,7 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 	failure := problem.Body{
 		Message: pr.Message, Code: pr.Status, ErrorCode: errcode.ServerInternal, ErrorArgs: nil,
 		Reauthenticate: "", Units: nil, HeldLocks: nil,
+		Unit: nil, State: "",
 	}
 
 	if made, mErr := errcode.New(pr.Code, pr.Values...); mErr == nil {

@@ -78,6 +78,12 @@ type Problem struct {
 	// HeldLocks are the locks that the answer names, in order, or nil. The
 	// refusal of a gate save while locks are held sets them.
 	HeldLocks []HeldLock
+	// Unit is the one unit that the answer is about, or nil. The refusal of a
+	// damaged job sets it for a caller who may read the unit.
+	Unit *Unit
+	// State is the state of the object that the answer is about, or "". The
+	// refusal of a damaged job sets it together with Unit.
+	State string
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -115,6 +121,8 @@ type Body struct {
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
 	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
+	Unit           *Unit          `json:"unit,omitempty"`
+	State          string         `json:"state,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -298,6 +306,7 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
 		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
+		Unit: p.Unit, State: p.State,
 	})
 }
 

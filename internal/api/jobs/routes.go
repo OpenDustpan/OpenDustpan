@@ -50,6 +50,9 @@ type target struct {
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
+	// damagedState is the state column of the row of a damaged job, or "" when
+	// the job is not damaged.
+	damagedState job.State
 }
 
 // TargetResolver finds the object of a request. It answers errNotFound for
@@ -340,6 +343,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 		job:          noJob,
 		obj:          identity.NamespaceObject(ns.Name),
 		damaged:      false,
+		damagedState: "",
 	}, nil
 }
 
@@ -418,7 +422,10 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
+	return target{
+		sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit,
+		damaged: false, damagedState: "",
+	}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -476,7 +483,10 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
+	return target{
+		sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit,
+		damaged: true, damagedState: row.State,
+	}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,
@@ -517,7 +527,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		// The caller may read the unit, so the answer may tell the damage. Only
 		// the route that cancels serves a damaged job.
 		if t.damaged && !rt.ServesDamaged {
-			h.writeError(ctx, w, errDamaged)
+			h.writeError(ctx, w, h.damagedRefusal(ctx, p, &t))
 
 			return
 		}

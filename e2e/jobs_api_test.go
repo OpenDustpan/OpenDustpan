@@ -266,7 +266,7 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 	} {
 		env.APIStepA(ctx, t, e2e.APIStepSpec{
 			UserAgent: jobsAgent, Name: step.name, Method: step.method, Path: step.path, Body: step.body,
-			Want: http.StatusConflict, Scheme: "token", Check: codeCheck("job.damaged"),
+			Want: http.StatusConflict, Scheme: "token", Check: checkDamagedRefusal,
 		})
 	}
 
@@ -280,6 +280,29 @@ func aDamagedJobIsRefusedAndCanceled(ctx context.Context, t *testing.T, env *e2e
 		Path: jobPath(e2e.Namespace, started.ID) + "/cancel", Body: `{"reason":"damaged"}`,
 		Want: http.StatusOK, Scheme: "token", Check: checkDamagedCanceled,
 	})
+}
+
+// checkDamagedRefusal checks the 409 for a damaged job: it names the workspace
+// of the inventory and the state of the row, and not the name in the body.
+func checkDamagedRefusal(body string) error {
+	if err := codeCheck("job.damaged")(body); err != nil {
+		return err
+	}
+
+	var got struct {
+		State string     `json:"state"`
+		Unit  jobDocUnit `json:"unit"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		return fmt.Errorf("decode the refusal of a damaged job: %w", err)
+	}
+
+	if got.Unit.Name != jobsUnit || got.State == "" || strings.Contains(body, e2e.DamagedUnitName) {
+		return fmt.Errorf("%w: the refusal %s, want the unit %s and a state", errJobDoc, body, jobsUnit)
+	}
+
+	return nil
 }
 
 // checkDamagedCanceled checks the answer of the cancel of a damaged job: it does not

@@ -137,6 +137,7 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 		problem.WriteJSON(ctx, h.logger, w, http.StatusServiceUnavailable, problem.Body{
 			Message: "the decision record store is not available", Code: http.StatusServiceUnavailable,
 			ErrorCode: errcode.GateUnavailable, ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
+			Unit: nil, State: "",
 		})
 		return
 	}
@@ -144,6 +145,7 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	problem.WriteJSON(ctx, h.logger, w, http.StatusNotFound, problem.Body{
 		Message: errNotFound.Error(), Code: http.StatusNotFound, ErrorCode: errcode.GateNotFound,
 		ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
+		Unit: nil, State: "",
 	})
 }
 

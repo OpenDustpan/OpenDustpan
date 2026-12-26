@@ -41,6 +41,7 @@ func TestWriteErrorFencedCopy(t *testing.T) {
 		problem.Body{
 			Message: namespace.ErrFenced.Error(), Code: http.StatusConflict, ErrorCode: errcode.NamespaceFenced,
 			ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
+			Unit: nil, State: "",
 		},
 	)
 	if err != nil {
@@ -53,6 +54,7 @@ func TestWriteErrorFencedCopy(t *testing.T) {
 			Code:      http.StatusConflict,
 			ErrorCode: errcode.RunnerRetired,
 			ErrorArgs: nil, Reauthenticate: "", Units: nil, HeldLocks: nil,
+			Unit: nil, State: "",
 		},
 	)
 	if err != nil {

@@ -30,6 +30,7 @@ func schemasOf(t *testing.T, body apidesc.Body) (map[string]any, error) {
 	}
 
 	delete(parsed.Components.Schemas, "ErrorResponse")
+	delete(parsed.Components.Schemas, "ErrorUnit")
 
 	return parsed.Components.Schemas, nil
 }
@@ -716,6 +717,7 @@ func TestReflectorRefusesWhatItCannotTell(t *testing.T) {
 		{"a schema name in lowerCamelCase", apidesc.Typed[inner]("inner")},
 		{"a schema name with a separator", apidesc.Typed[inner]("Inner_Name")},
 		{"the name of the error shape", apidesc.Typed[inner]("ErrorResponse")},
+		{"the name of the unit of an error", apidesc.Typed[inner]("ErrorUnit")},
 		{"an empty schema name", apidesc.Typed[inner]("")},
 		{
 			"a declaration outside the subset",

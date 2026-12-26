@@ -13,6 +13,7 @@ The user path does not change: one request clears the job.
 1. The cancel of a damaged job ends it `failed`.
 2. The answer has a reason: the server cannot tell if a change began.
 3. The audit entry has the new state, beside the person, their reason and the kind of the damage.
+4. The 409 `job.damaged` names the unit of the job (`unit`) and the state of the row (`state`), for a caller who may read the job. The console needs the unit to check `job:cancel` before it shows the cancel button.
 
 ### Not in this change
 
