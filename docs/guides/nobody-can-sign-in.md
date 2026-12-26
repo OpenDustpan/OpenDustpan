@@ -230,7 +230,7 @@ attacker can hold sessions and access tokens of these people.
    these people made for others, because the disable of a person does not end
    them. Revoke each one that you cannot explain.
 9. Do step 8. Do not enable the provider again until its owner has it back.
-   Remove the rule of item 1 last.
+   Delete the rule of item 1 last.
 
 List the people of the provider:
 
