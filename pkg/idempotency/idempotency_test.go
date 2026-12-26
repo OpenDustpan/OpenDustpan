@@ -146,3 +146,31 @@ var errUnexpectedResult = errors.New("unexpected result")
 func emptyRef() idempotency.Ref {
 	return idempotency.Ref{Principal: "", Method: "", Path: "", Key: ""}
 }
+
+func TestNothingToWrite(t *testing.T) {
+	t.Parallel()
+
+	// A context with no Completion is not an error: the request has no key.
+	idempotency.NothingToWrite(t.Context())
+
+	c := idempotency.NewCompletion(emptyRef(), "tok", func(any) (idempotency.Answer, error) {
+		return idempotency.Answer{Status: 204, Headers: nil, Body: nil}, nil
+	})
+	if c.WroteNothing() {
+		t.Error("WroteNothing() = true for a new Completion")
+	}
+
+	idempotency.NothingToWrite(idempotency.WithCompletion(t.Context(), c))
+
+	if !c.WroteNothing() || c.Stored() {
+		t.Errorf("WroteNothing() = %t, Stored() = %t, want true and false", c.WroteNothing(), c.Stored())
+	}
+
+	if err := c.Finish(nil, func(string, idempotency.Answer) error { return nil }); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	if c.WroteNothing() {
+		t.Error("WroteNothing() = true after a write stored the answer")
+	}
+}

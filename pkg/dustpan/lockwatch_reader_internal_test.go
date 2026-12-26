@@ -55,8 +55,46 @@ func TestManualLockNoticeReachesAReaderOfTheUnit(t *testing.T) {
 	e.Tool, e.Namespace, e.Name, e.UnitID = "opentofu", "shop", "network", "ws-new"
 	e.ManualLock = &inventory.ManualLock{
 		Since: now.Add(-2 * time.Hour), Kind: string(manuallock.KindUnit), Object: "opentofu:shop/network",
-		Holder: "bob", Reason: "release freeze",
+		ObjectID: "ws-new", Holder: "bob", Reason: "release freeze",
 	}
+
+	note := lockNotice(t, e, now)
+	for granted, want := range map[string]bool{"ws-new": true, "ws-old": false} {
+		got := lockReader(t, note, stableIDAuthz{unitID: granted, collectionID: ""})
+		if got.reads != want || !want && got.denied != string(identity.ActionUnitRead) {
+			t.Errorf("CanRead with a grant on %q = %+v, want %t or a denied unit:read", granted, got, want)
+		}
+	}
+}
+
+// TestManualLockNoticeOfACollectionNeedsItsRead proves the same for a manual
+// lock on a collection: a person who can read the namespace and not the
+// collection gets nothing, and the denial names the read of the collection.
+func TestManualLockNoticeOfACollectionNeedsItsRead(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	var e inventory.Entry
+
+	e.Tool, e.Namespace, e.Name, e.UnitID, e.Collection = "opentofu", "shop", "network", "ws-new", "payments"
+	e.ManualLock = &inventory.ManualLock{
+		Since: now.Add(-2 * time.Hour), Kind: string(manuallock.KindCollection), Object: "shop/payments",
+		ObjectID: "col-new", Holder: "bob", Reason: "release freeze",
+	}
+
+	note := lockNotice(t, e, now)
+	for granted, want := range map[string]bool{"col-new": true, "col-old": false, "": false} {
+		got := lockReader(t, note, stableIDAuthz{unitID: "", collectionID: granted})
+		if got.reads != want || !want && got.denied != string(identity.ActionCollectionRead) {
+			t.Errorf("CanRead with a grant on %q = %+v, want %t or a denied collection:read", granted, got, want)
+		}
+	}
+}
+
+// lockNotice runs the lock check on the unit e and returns its one notification.
+func lockNotice(t *testing.T, e inventory.Entry, now time.Time) notify.Notification {
+	t.Helper()
 
 	w := &watchedLocks{entries: []inventory.Entry{e}, notes: nil}
 
@@ -72,42 +110,54 @@ func TestManualLockNoticeReachesAReaderOfTheUnit(t *testing.T) {
 		t.Fatalf("CheckAll = %v with %d notifications, want one", err, len(w.notes))
 	}
 
+	return w.notes[0]
+}
+
+// lockAnswer is the answer of the reader: whether it allows the read, and the
+// action of its denial entry.
+type lockAnswer struct {
+	reads  bool
+	denied string
+}
+
+// lockReader asks whether alice, with the grants of authz, can read note.
+func lockReader(t *testing.T, note notify.Notification, authz stableIDAuthz) lockAnswer {
+	t.Helper()
+
 	alice := testPrincipal()
 	alice.ID, alice.Subject, alice.Kind, alice.Namespace = "prn-alice", "alice", principal.KindPerson, "shop"
 
-	for granted, want := range map[string]bool{"ws-new": true, "ws-old": false} {
-		denials := &stubDenials{entries: nil, err: nil}
-		r := &notifyReader{
-			principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
-			authz: unitIDAuthz{unitID: granted}, denials: denials,
-		}
-
-		got, err := r.CanRead(t.Context(), alice.ID, w.notes[0])
-		if err != nil || got != want {
-			t.Errorf(
-				"CanRead with a grant on %s = %t, %v (denials %+v), want %t",
-				granted,
-				got,
-				err,
-				denials.entries,
-				want,
-			)
-		}
+	denials := &stubDenials{entries: nil, err: nil}
+	r := &notifyReader{
+		principals: stubPrincipals{p: alice, err: nil}, namespaces: stubNamespaces{ns: liveShop(), err: nil},
+		authz: authz, denials: denials,
 	}
+
+	got, err := r.CanRead(t.Context(), alice.ID, note)
+	if err != nil {
+		t.Fatalf("CanRead with %+v: %v", authz, err)
+	}
+
+	answer := lockAnswer{reads: got, denied: ""}
+	for i := range denials.entries {
+		answer.denied += denials.entries[i].Action
+	}
+
+	return answer
 }
 
-// unitIDAuthz allows each action on a namespace, and each action on the unit
-// with the stable ID unitID.
-type unitIDAuthz struct{ unitID string }
+// stableIDAuthz allows each action on a namespace, on the unit with the stable
+// ID unitID and on the collection with the stable ID collectionID.
+type stableIDAuthz struct{ unitID, collectionID string }
 
-func (a unitIDAuthz) Authorize(_ context.Context, _ identity.Principal, _ identity.Action, o identity.Object) error {
-	if o.IsUnit() && o.UnitID() != a.unitID {
+func (a stableIDAuthz) Authorize(_ context.Context, _ identity.Principal, _ identity.Action, o identity.Object) error {
+	if o.IsUnit() && o.UnitID() != a.unitID || o.IsCollection() && o.CollectionID() != a.collectionID {
 		return identity.ErrDenied
 	}
 
 	return nil
 }
 
-func (unitIDAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
+func (stableIDAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
 	return identity.AdminScope(p), nil
 }

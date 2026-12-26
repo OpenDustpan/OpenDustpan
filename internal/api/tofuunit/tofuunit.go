@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -171,6 +172,23 @@ func (u Rules) RecordOverrideRefusal(
 	})
 }
 
+// RecordJobUnlockRefusal writes the denied entry of a force-unlock that the
+// workspace service refused because of the job of the caller. The rule of job
+// tokens and the guard refuse such a call first, so this entry records a refusal
+// of the service alone. It does nothing for any other error.
+func (u Rules) RecordJobUnlockRefusal(
+	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
+) {
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		return
+	}
+
+	u.Guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the job may not force-unlock the workspace",
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
 // Detail is what one audit entry records beyond the request and the caller.
 type Detail struct {
 	// At is the time of the entry. The zero time leaves it to the workspace
@@ -186,11 +204,11 @@ type Detail struct {
 
 // Entry returns the audit entry of the request r by p on obj, with detail. It
 // is the one place that fills the facts of an OpenTofu request: the address,
-// the user agent cut on a character boundary, the declared channel and the
+// the user agent cut on a character boundary, the channel and the
 // request ID. The store assigns the sequence, the previous hash and the hash
 // on append.
 func Entry(r *http.Request, p identity.Principal, obj identity.Object, detail Detail) audit.Entry {
-	facts := requestfacts.Read(r, audit.NormalizeChannel(r.Header.Get(ChannelHeader)))
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, ChannelHeader))
 
 	return audit.Entry{
 		At:            detail.At,

@@ -2,6 +2,7 @@ package trigger_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,6 +217,7 @@ func TestCheckClaim(t *testing.T) {
 	t.Parallel()
 
 	hourly := schedule("s1", cronFreq("0 * * * *"))
+	daily := schedule("s1", cronFreq("0 10 * * *"))
 	off := hourly
 	off.Enabled = false
 
@@ -239,6 +241,9 @@ func TestCheckClaim(t *testing.T) {
 		{"due", claim(slot), hourly, slot, slot, next, nil},
 		{"due inside the skew", claim(slot), hourly, slot, slot.Add(-trigger.MaxClaimSkew), next, nil},
 		{"a later slot skips", claim(later), hourly, slot, later, later.Add(time.Hour), nil},
+		{"between slots", claim(later), hourly, slot.Add(time.Minute), later, time.Time{}, trigger.ErrInvalid},
+		{"fractional slot", claim(later), hourly, slot.Add(time.Millisecond), later, time.Time{}, trigger.ErrInvalid},
+		{"wrong hour of a day", claim(slot), daily, slot.Add(-time.Hour), slot, time.Time{}, trigger.ErrInvalid},
 		{"no stored slot", claim(slot), hourly, time.Time{}, slot, time.Time{}, trigger.ErrInvalid},
 		{"taken", claim(slot), hourly, next, next, time.Time{}, trigger.ErrNotDue},
 		{"off", claim(slot), off, slot, slot, time.Time{}, trigger.ErrDisabled},
@@ -279,6 +284,20 @@ func TestCheckClaim(t *testing.T) {
 				t.Errorf("CheckClaim = %v, %v, want %v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// TestCheckClaimNoStoredSlot checks the text, because the check of the stored
+// time also refuses the zero time.
+func TestCheckClaimNoStoredSlot(t *testing.T) {
+	t.Parallel()
+
+	slot := utc(2026, 10, 30, 10, 0)
+	c := trigger.Claim{Namespace: "acme", Trigger: "s1", Slot: slot}
+
+	_, err := trigger.CheckClaim(c, schedule("s1", cronFreq("0 * * * *")), time.Time{}, slot)
+	if !errors.Is(err, trigger.ErrInvalid) || !strings.Contains(err.Error(), "the trigger has no next slot") {
+		t.Errorf("CheckClaim = %v, want ErrInvalid that says there is no next slot", err)
 	}
 }
 

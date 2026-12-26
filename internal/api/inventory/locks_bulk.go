@@ -767,7 +767,7 @@ func (h *Handler) lockOne(
 
 	l, err := h.locks.Lock(ctx, p, lockTarget(obj), reason, entry)
 	if err != nil {
-		h.recordLockFailure(r, p, lockDenial(obj, identity.ActionUnitLock), err)
+		h.recordLockFailure(r, p, lockDenial(obj), err)
 
 		return manuallock.Lock{}, err
 	}
@@ -781,7 +781,7 @@ func (h *Handler) unlockOne(ctx context.Context, r *http.Request, p identity.Pri
 	entry := lockAuditEntry(r, p, obj, identity.ActionUnitLock, "unlock")
 
 	if err := h.locks.Unlock(ctx, p, lockTarget(obj), entry); err != nil {
-		h.recordLockFailure(r, p, lockDenial(obj, identity.ActionUnitLock), err)
+		h.recordLockFailure(r, p, lockDenial(obj), err)
 
 		return err
 	}
@@ -789,8 +789,8 @@ func (h *Handler) unlockOne(ctx context.Context, r *http.Request, p identity.Pri
 	return nil
 }
 
-// lockDenial returns the refusal record of an action on obj, with no reason
-// yet.
-func lockDenial(obj identity.Object, action identity.Action) refusal.Denial {
-	return refusal.Denial{Action: action, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
+// lockDenial returns the refusal record of a lock or an unlock of obj, with no
+// reason yet.
+func lockDenial(obj identity.Object) refusal.Denial {
+	return refusal.Denial{Action: identity.ActionUnitLock, Object: obj, Reason: "", ReasonWithin: nil, Window: 0}
 }

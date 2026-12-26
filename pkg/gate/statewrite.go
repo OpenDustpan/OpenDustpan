@@ -119,7 +119,7 @@ func (s *Service) GuardJobWrite(ctx context.Context, w StateWrite) error {
 		return fmt.Errorf("%w: the principal has a job and no job token", identity.ErrDenied)
 	}
 
-	denied := jobTokenWrite(Change{
+	denied := s.jobTokenWrite(ctx, Change{
 		Point: PointStateWrite, Namespace: w.Unit.Namespace(), Ref: ChangeRef{Kind: ChangeStateWrite, ID: ""},
 		Subject: subject, Source: SourceFacts{Kind: w.Source, Ref: "", Protected: false, Commit: "", UpstreamUnit: ""},
 		Author: subject.ID, Operation: w.Operation,
@@ -270,7 +270,7 @@ func (s *Service) evaluateWrite(ctx context.Context, c Change, policy ApproverPo
 		// The job model decides first. A write that it refuses runs no gate and
 		// writes no record. A write that it allows meets the gates of
 		// state.write as the write of a person does.
-		if denied := jobTokenWrite(c); denied != nil {
+		if denied := s.jobTokenWrite(ctx, c); denied != nil {
 			return Decision{}, denied
 		}
 
