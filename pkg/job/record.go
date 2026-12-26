@@ -71,6 +71,9 @@ type ChunkReserve struct {
 	SHA256 string
 	Size   int64
 	Caps   *LogCaps
+	// Newest is the latest start of a request in a batch of a proxy log, or the zero
+	// time. The store compares it with the end of the phase for a late batch.
+	Newest time.Time
 }
 
 // ChunkRow is the stored record of one chunk of a log version. Confirmed is
@@ -104,6 +107,8 @@ type ChunkConfirm struct {
 	// chunk of a step log. The store adds them in the transaction that counts
 	// the chunk.
 	Counts proxyrecord.RecordCounts
+	// Newest is ChunkReserve.Newest of the chunk.
+	Newest time.Time
 }
 
 // ChunkPlan is what PlanChunk decides for a reserve of a chunk.
@@ -198,6 +203,15 @@ type RecordStore interface {
 	// rules are in OpenProxyLogRecord. ReserveLogChunk and ConfirmLogChunk with
 	// the step ProxyLogStep then write its chunks.
 	OpenProxyLog(ctx context.Context, pc PhaseClaim, o ProxyLogOpen) error
+	// MarkProxyLog stores the end mark m of the proxy log of the claim pc. The rules
+	// are in MarkProxyLogRecord.
+	//
+	// MarkProxyLog, and ReserveLogChunk and ConfirmLogChunk with the step
+	// ProxyLogStep, also take the claim that ended the phase, with the rules of
+	// LateProxyKey and CheckLateRecords on the clock of the store. The confirm of a
+	// late chunk and a late mark append the entry of LateProxyEntry in their
+	// transaction.
+	MarkProxyLog(ctx context.Context, pc PhaseClaim, session string, m ProxyLogMark) error
 	// ReservePlan records the plan np before its parts exist, with its item key
 	// in the same transaction, and returns it. A reserved plan has no part and
 	// is not readable. It applies the checks of PutPlan: when the current state
@@ -235,6 +249,9 @@ type StepKey struct {
 	Phase int
 	Token int64
 	Name  string
+	// LateAt is the time of a write to a proxy log after the end of its phase, as
+	// LateProxyKey sets it. It is the zero time for each other write.
+	LateAt time.Time
 }
 
 // stepWriteAllowed reports whether the phase at index phase of j may record
@@ -511,11 +528,17 @@ func openLogOf(j *Job, k StepKey) (*LogRef, error) {
 	}
 
 	log := *slot
-	if log != nil && !log.ClosedAt.IsZero() {
+	if log != nil && logClosed(log, k) {
 		return nil, fmt.Errorf("%w: the log of step %q is closed", ErrInvalid, k.Name)
 	}
 
 	return log, nil
+}
+
+// logClosed reports whether log takes no write with the key k. The end of the phase
+// closes a proxy log, and a late key is for such a log only.
+func logClosed(log *LogRef, k StepKey) bool {
+	return !log.ClosedAt.IsZero() && k.LateAt.IsZero()
 }
 
 // openWithNoLog reports whether the step k of j is open and has no log.
@@ -530,7 +553,7 @@ func openWithNoLog(j *Job, k StepKey) bool {
 // proxy log of the claim.
 func openLogSlot(p *Phase, k StepKey) **LogRef {
 	if k.Name == ProxyLogStep {
-		if l := openProxyLog(p, k.Token); l != nil {
+		if l := proxyLogFor(p, k); l != nil {
 			return &l.Log
 		}
 
@@ -577,6 +600,11 @@ func CreateLogRecord(j *Job, k StepKey, newLog *LogRef) error {
 	log := *newLog
 	*slot = &log
 
+	// The phase ended, so nothing closes this log later.
+	if !k.LateAt.IsZero() {
+		log.ClosedAt = k.LateAt
+	}
+
 	return nil
 }
 
@@ -590,7 +618,7 @@ func ConfirmChunkRecord(j *Job, k StepKey, version string, seq int, row ChunkRow
 	}
 
 	slot := openLogSlot(&j.Phases[k.Phase], k)
-	if slot == nil || *slot == nil || (*slot).ID != version || !(*slot).ClosedAt.IsZero() {
+	if slot == nil || *slot == nil || (*slot).ID != version || logClosed(*slot, k) {
 		return false, fmt.Errorf("%w: step %q has no open log %q under claim %d", ErrInvalid, k.Name, version, k.Token)
 	}
 

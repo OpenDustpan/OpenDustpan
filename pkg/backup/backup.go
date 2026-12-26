@@ -264,6 +264,7 @@ var Tables = []string{
 	"change_holds",
 	"profiles",
 	"profile_revisions",
+	"profile_revision_units",
 	"profile_references",
 	"profile_tags",
 	"profile_labels",
