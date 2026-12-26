@@ -192,7 +192,10 @@ type StateStore interface {
 	//   - when sv.RestoredFrom is set, the current state (if any) does not
 	//     restore sv.RestoredFrom for sv.Holder, else ErrAlreadyRestored: two
 	//     concurrent restores of one version write one version, also across
-	//     services.
+	//     services;
+	//   - no strict claim is live on the workspace at sv.FinalizedAt, else a
+	//     *WholeUnitHeldError that names the claim, which matches
+	//     ErrWholeUnitLocked. Only FinalizeStateVersionForClaim commits then.
 	// Those errors, ErrNotFound, ErrStateVersionNotFound,
 	// namespace.ErrNotFound and namespace.ErrFenced mean nothing was
 	// written. Any other error leaves the outcome unknown: the version may
@@ -2260,10 +2263,14 @@ func (s *Service) predecessorIn(
 
 // takeRestoreLock holds w for holder, after the check of the job of ctx. It
 // takes the lock when w is free and reports whether the caller must release it
-// afterwards.
+// afterwards. It takes no lock while a strict claim is live.
 func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder string) (Workspace, bool, error) {
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, jobErr)
+	}
+
+	if heldErr := s.refuseDuringStrictClaim(ctx, w.ID, ""); heldErr != nil {
+		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, heldErr)
 	}
 
 	switch {
@@ -2869,6 +2876,7 @@ func rejected(err error) bool {
 		ErrStaleSerial,
 		ErrNotFound,
 		ErrStateVersionNotFound,
+		ErrWholeUnitLocked,
 		namespace.ErrNotFound,
 		namespace.ErrFenced,
 	} {
@@ -3500,6 +3508,8 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		return PendingState{}, scopeErr
 	}
 
+	// A declare changes no current state, so it does not look for a strict claim.
+	// The upload and the finalize of the version do.
 	if jobErr := s.checkJobWrite(ctx, w); jobErr != nil {
 		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, jobErr)
 	}

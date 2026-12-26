@@ -3604,6 +3604,8 @@ func (*pkg/workspace.Service).WriteState(ctx context.Context, id pkg/workspace.I
 func (*pkg/workspace.StateBlobPage).OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error)
 func (*pkg/workspace.TouchedBaseError).Error() string
 func (*pkg/workspace.TouchedBaseError).Is(target error) bool
+func (*pkg/workspace.WholeUnitHeldError).Error() string
+func (*pkg/workspace.WholeUnitHeldError).Unwrap() error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateNamespace(_ context.Context, ns pkg/namespace.Namespace) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreatePlannedJob(_ context.Context, j *pkg/job.Job, _ pkg/namespace.Fence) error
 func (*pkg/workspace/workspacetest.MemoryClaimBackend).CreateStateVersion(_ context.Context, sv pkg/workspace.StateVersion, _ pkg/namespace.Fence, _ int) error
@@ -6747,7 +6749,7 @@ type pkg/inventory.UnitQuerier interface{QueryUnits(ctx context.Context, q pkg/i
 type pkg/inventory.UnitQuery struct{Namespace pkg/namespace.Name; After string; Labels []pkg/inventory.UnitLabel; Units []pkg/inventory.UnitName; States []pkg/inventory.State; Limit int; RestrictUnits bool; RestrictStates bool}
 type pkg/inventory.UnitsView struct{Units []pkg/inventory.UnitAt; Purged int}
 type pkg/inventory.VersionReader interface{VersionHistory(ctx context.Context, ns pkg/namespace.Name, unitID string, at time.Time) ([]pkg/inventory.VersionRecord, error)}
-type pkg/inventory.VersionRecord struct{VersionID string "json:\"id\""; ParentVersionID string "json:\"parent\""; BaseVersionID string "json:\"base\""; ClaimID string "json:\"claim\""; JobID string "json:\"job\""; FinalizedAtMs int64 "json:\"finalizedAtMs\""}
+type pkg/inventory.VersionRecord struct{VersionID string "json:\"id\""; ParentVersionID string "json:\"parent\""; BaseVersionID string "json:\"base\""; ClaimID string "json:\"claim\""; JobID string "json:\"job\""; StrictCase string "json:\"strictCase\""; FinalizedAtMs int64 "json:\"finalizedAtMs\""}
 type pkg/inventory/inventorytest.Fixture interface{AppendChange(ctx context.Context, c pkg/inventory.Change, fence pkg/namespace.Fence) (pkg/inventory.Change, error); PurgeNamespace(ctx context.Context, ns pkg/namespace.Name) error; pkg/inventory.HistoryReader; pkg/namespace.Store}
 type pkg/ipallow.Gate struct{}
 type pkg/ipallow.List struct{}
@@ -8306,6 +8308,7 @@ type pkg/workspace.UploadActor struct{Workspace pkg/workspace.ID; Holder string;
 type pkg/workspace.UploadReceipt struct{MD5 [16]byte; Size int64}
 type pkg/workspace.VersionReader interface{Open(ctx context.Context, sv pkg/workspace.StateVersion) (io.ReadCloser, error); ReadState(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.VersionSelector struct{Latest bool; ID pkg/workspace.StateVersionID}
+type pkg/workspace.WholeUnitHeldError struct{Claim string; Job string; Case pkg/workspace.StrictCase}
 type pkg/workspace.Workspace struct{CreatedAt time.Time; UpdatedAt time.Time; Lock pkg/workspace.Lock; LastRelease pkg/workspace.Release; ID pkg/workspace.ID; Ref pkg/workspace.Ref; NamespaceID pkg/namespace.ID; InCollection bool; Overrides pkg/namespace.Overrides; Revision int64; Origin pkg/identity.StateOrigin}
 type pkg/workspace/workspacehistorytest.Factory func(t *testing.T) pkg/workspace/workspacehistorytest.Store
 type pkg/workspace/workspacehistorytest.Store interface{CreateWorkspace(ctx context.Context, w pkg/workspace.Workspace, fence pkg/namespace.Fence) error; pkg/namespace.Store; pkg/workspace.BlameStore}

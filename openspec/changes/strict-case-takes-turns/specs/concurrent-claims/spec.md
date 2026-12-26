@@ -74,7 +74,7 @@ When the base of a strict claim is not the current state version, the server SHA
 
 ### Requirement: Strict upload commits the whole document
 
-When a job uploads state under a live strict claim, the server SHALL store the uploaded document with the serial of the current state version plus 1. The server SHALL refuse an upload that changes a managed resource instance outside the claim.
+When a job uploads state under a live strict claim, the server SHALL store the data resources, the outputs and the claimed managed instances of the upload, with the serial of the current state version plus 1. A managed instance that the claim does not name keeps its stored form, except the members that OpenTofu copies from the configuration, which come from the upload. The server SHALL refuse an upload that changes a managed resource instance outside the claim.
 
 #### Scenario: Data resource in the upload
 - **WHEN** the upload changes a data resource and a managed instance of the claim
@@ -94,7 +94,11 @@ When a strict claim makes a state version, the server SHALL record the strict ca
 
 ### Requirement: Direct write refused
 
-While a strict claim is accepted, the server SHALL answer 423 to a state write that is not under that claim.
+While a strict claim is accepted, the server SHALL answer 423 to a state write of a caller that is not the job of that claim. The server SHALL accept a direct write of the job of the claim only when the current state version is the base of the claim or a version of that job.
+
+#### Scenario: Direct write of the job of the claim
+- **WHEN** the job of the strict claim writes its state through the HTTP backend
+- **THEN** the server stores the state, and answers 409 when another version became current after the base
 
 #### Scenario: Direct write
 - **WHEN** a direct write arrives while a strict claim is accepted

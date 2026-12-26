@@ -1277,7 +1277,40 @@ func finalizeInTx(
 		return err
 	}
 
+	if heldErr := checkNoStrictClaim(ctx, tx.q, row); heldErr != nil {
+		return heldErr
+	}
+
 	return writeFinalize(ctx, tx.unitStateTx, wrow, row)
+}
+
+// checkNoStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim registers under the same row lock, so
+// either the claim sees this version as current, or this check sees the claim.
+//
+// Defense in depth: the service refuses the write before it reads the body.
+// This check does not rely on the service; it stays so that a claim that
+// registers after that read still stops the commit.
+func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
+		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the strict claim of the workspace: %w", err)
+	}
+
+	// The job of the claim writes its own state.
+	if codec.SameJob(held.JobID, row.OriginJob) {
+		return nil
+	}
+
+	return &workspace.WholeUnitHeldError{
+		Claim: held.ID, Job: held.JobID, Case: workspace.StrictCase(held.StrictCase),
+	}
 }
 
 // checkFinalizeGuards runs the port checks of a finalize and returns the

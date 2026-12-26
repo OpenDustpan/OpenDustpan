@@ -222,6 +222,14 @@ type claimMergeEnv struct {
 
 func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	t.Helper()
+
+	return newClaimEnv(t, claimplantest.Managed, "a", "b")
+}
+
+// newClaimEnv is newClaimMergeEnv with the plans that the registry reads and
+// one accepted claim for each name: job-<name> on aws_instance.<name>.
+func newClaimEnv(t *testing.T, plans claimplantest.Plans, names ...string) claimMergeEnv {
+	t.Helper()
 	ctx := t.Context()
 	store := sealedTestStore(t)
 	namespaces := sealedTestNamespaces(t, store)
@@ -250,7 +258,7 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 			Versions:   store,
 			Deleted:    nil,
 			Manual:     nil,
-			Plans:      claimplantest.Managed,
+			Plans:      plans,
 			Store:      store,
 			Now:        nil,
 			Lease:      0,
@@ -259,7 +267,7 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"a", "b"} {
+	for _, name := range names {
 		var entry audit.Entry
 		entry.Namespace = "acme"
 		entry.Subject = "tester"

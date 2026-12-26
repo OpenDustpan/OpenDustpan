@@ -10754,6 +10754,33 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 	return i, err
 }
 
+const getLiveStrictClaimOfWorkspace = `-- name: GetLiveStrictClaimOfWorkspace :one
+SELECT id, job_id, strict_case FROM workspace_claims
+WHERE workspace_id = $1 AND strict_case <> '' AND state = 'accepted'
+  AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > $2)
+ORDER BY seq LIMIT 1
+`
+
+type GetLiveStrictClaimOfWorkspaceParams struct {
+	WorkspaceID string
+	NowMs       int64
+}
+
+type GetLiveStrictClaimOfWorkspaceRow struct {
+	ID         string
+	JobID      string
+	StrictCase string
+}
+
+// The first live claim of the workspace that takes turns. No row means that no
+// such claim holds the workspace.
+func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, arg GetLiveStrictClaimOfWorkspaceParams) (GetLiveStrictClaimOfWorkspaceRow, error) {
+	row := q.db.QueryRow(ctx, getLiveStrictClaimOfWorkspace, arg.WorkspaceID, arg.NowMs)
+	var i GetLiveStrictClaimOfWorkspaceRow
+	err := row.Scan(&i.ID, &i.JobID, &i.StrictCase)
+	return i, err
+}
+
 const getLocalUser = `-- name: GetLocalUser :one
 SELECT id, principal_id, user_name, password_hash, password_set_at_ms, change_required, demo, created_by, created_at_ms
 FROM local_users WHERE id = $1
@@ -26007,8 +26034,10 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 }
 
 const listStateVersionHistory = `-- name: ListStateVersionHistory :many
-SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms,
+       COALESCE(c.strict_case, '') AS strict_case
 FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+LEFT JOIN workspace_claims AS c ON c.id = v.claim_id AND c.workspace_id = v.workspace_id
 WHERE w.namespace = $1 AND v.workspace_id = $2
   AND v.status = 'finalized' AND v.finalized_at_ms <= $3
 ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100
@@ -26027,6 +26056,7 @@ type ListStateVersionHistoryRow struct {
 	ClaimID         string
 	OriginJob       string
 	FinalizedAtMs   int64
+	StrictCase      string
 }
 
 // A page of stable identifiers, with no state bytes or output values.
@@ -26046,6 +26076,7 @@ func (q *Queries) ListStateVersionHistory(ctx context.Context, arg ListStateVers
 			&i.ClaimID,
 			&i.OriginJob,
 			&i.FinalizedAtMs,
+			&i.StrictCase,
 		); err != nil {
 			return nil, err
 		}

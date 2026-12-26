@@ -1509,6 +1509,12 @@ func newFixtureClaims(
 	secrets := newMemSealer(t, namespaces)
 	refusals := workspacetest.NewRefusals()
 	claims := workspace.NewMemoryClaimStore(store)
+	claims.SetCurrentVersions(func(_ context.Context, ws workspace.ID) workspace.StateVersionID {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+
+		return store.current[ws]
+	})
 	store.claimSource = claims
 
 	var used workspace.ClaimStore = claims

@@ -13550,6 +13550,9 @@
           },
           "parent": {
             "type": "string"
+          },
+          "strictCase": {
+            "type": "string"
           }
         },
         "required": [
@@ -13558,7 +13561,8 @@
           "finalizedAtMs",
           "id",
           "job",
-          "parent"
+          "parent",
+          "strictCase"
         ],
         "type": "object"
       },

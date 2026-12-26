@@ -235,12 +235,30 @@ func TestReadWithoutClaim_ReturnsLatest(t *testing.T) {
 func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVersionID, addrs ...string) {
 	t.Helper()
 
+	if err := tryRegister(t, f, plannedJob{plans: claimplantest.Managed, job: job}, base, addrs...); err != nil {
+		t.Fatalf("register claim %s: %v", job, err)
+	}
+}
+
+// plannedJob is a job and the reader of its stored plan.
+type plannedJob struct {
+	plans claimplantest.Plans
+	job   string
+}
+
+// tryRegister registers a claim of the job and returns the error. No address
+// means null_resource.a.
+func tryRegister(
+	t *testing.T, f fixture, planned plannedJob, base workspace.StateVersionID, addrs ...string,
+) error {
+	t.Helper()
+
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: f.store,
 		Versions:   f.store,
 		Deleted:    f.store,
 		Manual:     nil,
-		Plans:      claimplantest.Managed,
+		Plans:      planned.plans,
 		Store:      f.claims,
 		Now:        func() time.Time { return *f.now },
 		Lease:      0,
@@ -248,26 +266,28 @@ func registerClaim(t *testing.T, f fixture, job string, base workspace.StateVers
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
+	if len(addrs) == 0 {
+		addrs = []string{"null_resource.a"}
+	}
 	_, err = reg.Register(t.Context(), &workspace.RegisterClaimRequest{
 		WorkspaceID: f.ws.ID,
 		Base:        base,
 		Addresses:   addrs,
 		Replace:     false,
 		Principal:   "alice",
-		JobID:       job,
+		JobID:       planned.job,
 		Trigger:     "",
 		ViaJobToken: false,
 		Audit:       claimMergeAudit(f.ws.Ref.Namespace),
 	}, namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1})
-	if err != nil {
-		t.Fatalf("register claim %s: %v", job, err)
-	}
+	return err
 }
 
 // pushPairBase pushes baseContent as the state of f, then registers one apply
-// claim for each of null_resource.a and null_resource.b on that state. The
+// claim for each of null_resource.a and null_resource.b on that state. The claim
+// of null_resource.b also names moreOfB. The
 // workspace is left locked by alice, as an apply holds it. It returns the base.
-func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVersion {
+func pushPairBase(t *testing.T, f fixture, baseContent string, moreOfB ...string) workspace.StateVersion {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
@@ -284,7 +304,7 @@ func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVe
 		t.Fatalf("unlock: %v", err)
 	}
 	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
-	registerClaim(t, f, "job-b", base.ID, "null_resource.b")
+	registerClaim(t, f, "job-b", base.ID, append([]string{"null_resource.b"}, moreOfB...)...)
 	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
 		t.Fatalf("lock again: %v", err)
 	}
@@ -1815,7 +1835,7 @@ func checkFindClaimTableCase(t *testing.T, tc findClaimCase) {
 	claimedFixture(t, f)
 	ctx := t.Context()
 	if end {
-		endClaimOfJob(ctx, t, f, "job-a")
+		endClaimOfJobA(ctx, t, f)
 	}
 	declCtx := ctx
 	if job != "" {
@@ -1842,7 +1862,8 @@ func checkFindClaimTableCase(t *testing.T, tc findClaimCase) {
 	}
 }
 
-func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
+// endClaimOfJobA ends the claim of job-a, as the end of that job does.
+func endClaimOfJobA(ctx context.Context, t *testing.T, f fixture) {
 	t.Helper()
 
 	reg, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
@@ -1853,7 +1874,7 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 		t.Fatalf("registry: %v", err)
 	}
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
-	if _, err = reg.ReleaseByJob(ctx, fence, job, workspace.ClaimEndedByJob, *f.now); err != nil {
+	if _, err = reg.ReleaseByJob(ctx, fence, "job-a", workspace.ClaimEndedByJob, *f.now); err != nil {
 		t.Fatalf("end claim: %v", err)
 	}
 }
@@ -1867,7 +1888,7 @@ func checkFindClaimNewest(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	base := claimedFixture(t, f)
 	ctx := t.Context()
-	endClaimOfJob(ctx, t, f, "job-a")
+	endClaimOfJobA(ctx, t, f)
 	if _, err := f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
@@ -2525,7 +2546,7 @@ func TestMergeStateUpload_ClaimEndsBeforeCommit(t *testing.T) {
 	pending := declareJobA(t, f, 2, mergeRequest)
 	before := listStateBlobs(t, f.blobs, f.ws.ID)
 	ctx := t.Context()
-	f.store.beforeFinalize = func(workspace.StateVersion) { endClaimOfJob(ctx, t, f, "job-a") }
+	f.store.beforeFinalize = func(workspace.StateVersion) { endClaimOfJobA(ctx, t, f) }
 
 	_, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
 	if !errors.Is(err, workspace.ErrClaimEnded) {

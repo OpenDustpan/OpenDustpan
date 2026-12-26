@@ -106,7 +106,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	_, err = h.ws.WriteState(ctx, ws.ID, in, auth, body)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
-		h.recordLockBindingRefusal(r, c, obj, err)
+		h.recordWriteRefusal(r, c, obj, err)
 		h.writeStateRefusal(ctx, w, c, err)
 
 		return
@@ -325,6 +325,13 @@ func (h *Handler) refuseLockOfOtherToken(
 	return true
 }
 
+// recordWriteRefusal writes the denied unit:write entry of a write that the
+// workspace service refused because of the binding of the lock or a live claim.
+func (h *Handler) recordWriteRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	h.recordLockBindingRefusal(r, c, obj, err)
+	h.recordClaimRefusal(r, c, obj, err)
+}
+
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
 // the workspace service refused because another token or job took the lock, or
 // because the job of the write may not write state. Each other error writes
@@ -340,6 +347,27 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity
 			ReasonWithin: nil, Window: 0,
 		})
 	}
+}
+
+// recordClaimRefusal writes the denied unit:write entry of a write that a live
+// claim of a runner job refuses, or whose base is superseded. Each other error
+// writes nothing here. The entry names no claim: the answer does.
+func (h *Handler) recordClaimRefusal(r *http.Request, c call, obj identity.Object, err error) {
+	var reason string
+
+	switch {
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		reason = "an apply holds the workspace"
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		reason = "another version became current after the base of the claim"
+	default:
+		return
+	}
+
+	h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // recordLockBindingDenied writes the denied unit:write entry of a state write

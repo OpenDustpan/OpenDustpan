@@ -95,10 +95,9 @@ Send the same request again. The local wrapper has no stored plan on the server,
 its claim has no case of its own, but it waits for a strict claim. A blocked job
 does not start again by itself.
 
-The server does not yet merge a state that holds a data resource. It answers the
-state upload of such an apply with 423 and the code
-`state-version.whole-unit-locked`, after the apply made its changes. See
-[Merge concurrent applies](concurrent-applies-merge.md).
+The job of a strict claim uploads its whole state. While the claim is live, the
+server refuses every other state write. See
+[Strict claims take turns](strict-case-takes-turns.md).
 
 ## Renew a claim
 

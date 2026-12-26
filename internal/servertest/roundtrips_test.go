@@ -1316,8 +1316,8 @@ type requestFlow struct {
 // workspace and is final. At Read Committed, WorkspaceForPublication can
 // wait for another writer and return its new pointer. A separate statement
 // sees the version that writer committed while we waited. This takes
-// "lock, upload and unlock" from 163 to 164 trips. "opentofu upload" takes
-// 61 trips and still fits its budget of 63.
+// "lock, upload and unlock" from 164 to 165 trips. "opentofu upload" still
+// fits its budget of 63.
 //
 // Each save of a workspace lock also writes the last released lock of the
 // workspace to its inventory row, with one update in the same transaction.
@@ -1355,6 +1355,10 @@ type requestFlow struct {
 // checkpoints and the journal batches) pay nothing for this check: the store
 // makes it in the transaction of the write, in the statement that already
 // reads the stack.
+//
+// The transaction that makes an uploaded state version current reads the live
+// strict claim of the workspace, to refuse the write of another caller. So "lock,
+// upload and unlock" holds 1 round trip for that read.
 //
 // The end of an update reads the job that started it, in the transaction of the
 // write, so that a job that ended cannot write. This is 1 round trip
@@ -1450,7 +1454,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			147 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {

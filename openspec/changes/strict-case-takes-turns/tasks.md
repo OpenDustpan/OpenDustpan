@@ -19,13 +19,13 @@
 
 ## 3. The upload and the history
 
-- [ ] 3.1 Commit the whole document of a strict claim in `pkg/workspace/claim_merge.go` (NEW test `TestStrictUploadHostile`). Check: the test sends an ended claim, an older base, another lineage, a wrong serial and a managed change outside the claim. Removal test: `TestStrictUploadHostile`. Denial entry: the same test reads the audit entry of each refusal.
-- [ ] 3.2 Refuse another write with 423 while a strict claim is live, with the holder and the case. Check: NEW test `TestDirectWriteDuringStrictClaim` in `internal/api/tfe`. Removal test and denial entry: the same test.
-- [ ] 3.3 Name the case in the history. Check: NEW test `TestStrictHistoryNamesCase` in `internal/api/tfe`.
+- [x] 3.1 Commit the state of a strict claim in the NEW file `pkg/workspace/claim_strict_upload.go` (NEW tests `TestStrictUploadHostile` and `TestStrictUploadRefusesAnotherCurrent`). Check: the tests send an ended claim, an older base, another lineage, a wrong serial and a managed change outside the claim. Removal test: the same tests. Denial entry: `TestDirectWriteDuringStrictClaim` reads the audit entry of a refusal by the merge.
+- [x] 3.2 Refuse another write with 423 while a strict claim is live, with the holder and the case, in the service and in the finalize of each store. Check: NEW test `TestDirectWriteDuringStrictClaim` in `internal/api/tfe`, and the claim finalize suite on both stores. Removal test and denial entry: the same test.
+- [x] 3.3 Name the case in the history. Check: NEW test `TestStrictHistoryNamesCase` in `internal/api/tfe`.
 
 ## 4. Definition of done
 
-- [ ] 4.1 Add an e2e step with real OpenTofu: a job whose plan reads a data source is refused while another claim is live, a new job applies after that claim ends, and the history names the case. Check: `make e2e` passes.
-- [ ] 4.2 Add the docs page `docs/guides/strict-case-takes-turns.md`. Check: `make docs-lint` passes.
-- [ ] 4.3 Run the usability check from the docs page. Check: the pull request body holds the commands and their output.
+- [x] 4.1 Add an e2e step with real OpenTofu: a job whose plan reads a data source is refused while another claim is live, a new job applies after that claim ends, and the history names the case. Check: `make e2e` passes.
+- [x] 4.2 Add the docs page `docs/guides/strict-case-takes-turns.md`. Check: `make docs-lint` passes.
+- [x] 4.3 Run the usability check from the docs page. Check: the pull request body holds the commands and their output.
 - [ ] 4.4 Run the full check, then archive the change. Check: `make check` reports zero findings, and `make openspec-validate` passes.

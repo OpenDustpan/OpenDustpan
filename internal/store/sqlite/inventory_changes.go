@@ -275,6 +275,7 @@ func (s *Store) VersionHistory(
 				BaseVersionID:   r.BaseVersionID,
 				JobID:           r.OriginJob,
 				ClaimID:         r.ClaimID,
+				StrictCase:      r.StrictCase,
 				FinalizedAtMs:   r.FinalizedAtMs,
 			},
 		)
