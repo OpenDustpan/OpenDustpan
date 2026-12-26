@@ -865,11 +865,13 @@ func ParsePlan(id, body string) (*job.PlanRef, error) {
 	return p, nil
 }
 
-// CheckPlanBody returns an error that wraps ErrDamaged unless body is the JSON
-// of a plan with the ID id and valid parts. A restore uses it on the rows of
+// CheckPlanRow returns an error that wraps ErrDamaged unless body is the JSON
+// of a plan with the ID id and valid parts, and expiresMs is the end of its
+// retention period. With another value, the server would keep the plan after the
+// end of the period, and nobody would see why. A restore uses it on the rows of
 // a staged backup, so that a row that the server would not have written never
 // goes live.
-func CheckPlanBody(id, body string) error {
+func CheckPlanRow(id, body string, expiresMs int64) error {
 	p, err := ParsePlan(id, body)
 	if err != nil {
 		return err
@@ -879,14 +881,77 @@ func CheckPlanBody(id, body string) error {
 	// accepts, with the same rules: no kind twice and no part above the size
 	// limit.
 	if len(p.Parts) == 0 {
-		return nil
+		return checkExpiryColumn("plan", id, expiresMs, 0)
 	}
 
 	if err := job.CheckPlanParts(p.Parts); err != nil {
 		return fmt.Errorf("%w: plan %s has parts that are not valid: %w", ErrDamaged, id, err)
 	}
 
+	return checkExpiryColumn("plan", id, expiresMs, expiryColumn(p.ExpiresAt, p.RedactedAt))
+}
+
+// expiryColumn returns the end of the retention period that the lookup row of an
+// item with content holds: 0 after the redaction.
+func expiryColumn(expiresAt, redactedAt time.Time) int64 {
+	if !redactedAt.IsZero() {
+		return 0
+	}
+
+	return expiresAt.UnixMilli()
+}
+
+// checkExpiryColumn returns an error that wraps ErrDamaged when the lookup row of the
+// item id does not hold the end that its record gives.
+func checkExpiryColumn(what, id string, got, want int64) error {
+	if got != want {
+		return fmt.Errorf("%w: %s %s has the end of its retention period at %d and its row has %d",
+			ErrDamaged, what, id, want, got)
+	}
+
 	return nil
+}
+
+// LogExpiries holds the end of the retention period of each log version that a job
+// records, by the ID of the version. The value is the one that the lookup row holds.
+type LogExpiries map[string]int64
+
+// ParseLogExpiries reads the log versions of the job body body. It returns an error
+// that wraps ErrDamaged for a body that does not decode.
+func ParseLogExpiries(body string) (LogExpiries, error) {
+	var b jobBody
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		return nil, fmt.Errorf("%w: job body: %w", ErrDamaged, err)
+	}
+
+	out := LogExpiries{}
+
+	for i := range b.Phases {
+		for k := range b.Phases[i].Steps {
+			step := &b.Phases[i].Steps[k]
+			if step.Log != nil {
+				out[step.Log.ID] = expiryColumn(step.Log.ExpiresAt, step.Log.RedactedAt)
+			}
+
+			for e := range step.Earlier {
+				out[step.Earlier[e].ID] = expiryColumn(step.Earlier[e].ExpiresAt, step.Earlier[e].RedactedAt)
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// CheckRow returns an error that wraps ErrDamaged when the lookup row of the log version
+// id holds another end than the job records. A version that the job does not record is a
+// reserve that no redaction committed. The sweep cannot redact it, so any value passes.
+func (l LogExpiries) CheckRow(id string, expiresMs int64) error {
+	want, ok := l[id]
+	if !ok {
+		return nil
+	}
+
+	return checkExpiryColumn("log version", id, expiresMs, want)
 }
 
 // chunkOutcome is the answer of confirmChunk: won is the answer of the

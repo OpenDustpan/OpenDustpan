@@ -3,8 +3,10 @@ package dustpan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -236,6 +238,9 @@ type fakeExpiry struct {
 	fail    map[string]error
 	ends    map[string]time.Time
 	expired []string
+	// units maps an item to the ID of its unit, and tries holds each call of Expire.
+	units map[string]string
+	tries []string
 }
 
 // ListExpired implements jobexpiry.Store. Each item is a plan.
@@ -268,7 +273,7 @@ func (f *fakeExpiry) Plan(_ context.Context, ns namespace.Name, id string) (job.
 	}
 
 	plan.ID, plan.ExpiresAt = id, f.ends[id]
-	rec.Unit, rec.Plan = unit.WithUnitID("unt-1"), &plan
+	rec.Unit, rec.Plan = unit.WithUnitID(f.units[id]), &plan
 
 	return rec, nil
 }
@@ -284,6 +289,8 @@ func (*fakeExpiry) Log(context.Context, namespace.Name, string) (job.ArtifactRec
 func (f *fakeExpiry) Expire(
 	_ context.Context, _ identity.Object, r history.Redaction, _ []string, _ namespace.Fence,
 ) (history.Redaction, error) {
+	f.tries = append(f.tries, r.Item.Item)
+
 	if err := f.fail[r.Item.Item]; err != nil {
 		return history.Redaction{}, err
 	}
@@ -301,14 +308,14 @@ func fakeExpiryClock() time.Time { return time.Date(2031, time.March, 4, 5, 6, 7
 func newFakeExpiry(maxPerRun int, acme, beta []string) (*historyExpirySweeper, *fakeExpiry) {
 	f := &fakeExpiry{
 		items: map[namespace.Name][]jobexpiry.Item{}, fail: map[string]error{}, ends: map[string]time.Time{},
-		expired: nil,
+		expired: nil, units: map[string]string{}, tries: nil,
 	}
 	list := make([]namespace.Namespace, 0, 2)
 
 	for name, ids := range map[namespace.Name][]string{"acme": acme, "beta": beta} {
 		for _, id := range ids {
 			f.items[name] = append(f.items[name], jobexpiry.Item{ID: id, ExpiresMs: 1})
-			f.ends[id] = fakeExpiryClock()
+			f.ends[id], f.units[id] = fakeExpiryClock(), "unt-"+id
 		}
 	}
 
@@ -323,6 +330,7 @@ func newFakeExpiry(maxPerRun int, acme, beta []string) (*historyExpirySweeper, *
 		expired: f, records: f, expirer: f, namespaces: fakeSweepNamespaces{list: list, err: nil},
 		now: fakeExpiryClock, logger: slog.New(slog.DiscardHandler), maxPerRun: maxPerRun,
 		every: historyExpiryEvery, cursor: atomic.Int64{},
+		mu: sync.Mutex{}, places: map[historyExpiryList]jobexpiry.Item{},
 	}, f
 }
 
@@ -346,7 +354,7 @@ func TestHistoryExpirySweepGoesOnAfterAnError(t *testing.T) {
 			errReadFailed, historyExpiryResult{Plans: 2, Logs: 0, Skipped: 0, Failed: 1}, []string{"a2", "b1"},
 		},
 		"no grant": {
-			identity.ErrDenied, historyExpiryResult{Plans: 1, Logs: 0, Skipped: 0, Failed: 1}, []string{"b1"},
+			identity.ErrDenied, historyExpiryResult{Plans: 2, Logs: 0, Skipped: 0, Failed: 1}, []string{"a2", "b1"},
 		},
 		"a stale fence": {
 			namespace.ErrFenced, historyExpiryResult{Plans: 1, Logs: 0, Skipped: 0, Failed: 1}, []string{"b1"},
@@ -405,6 +413,70 @@ func TestHistoryExpirySweepIsBoundedAndFair(t *testing.T) {
 		if _, err := sweeper.sweepOnce(t.Context()); err != nil || !slices.Equal(ports.expired, want) {
 			t.Fatalf("redacted = %v, %v, want %v", ports.expired, err, want)
 		}
+	}
+}
+
+// TestHistoryExpirySweepAsksAUnitOnce proves that a unit that refuses the principal does
+// not stop the other units of its namespace, and that it gives one denied entry for each
+// run. A namespace whose units all refuse gives a bounded number of entries, and the next
+// run goes on after them.
+func TestHistoryExpirySweepAsksAUnitOnce(t *testing.T) {
+	t.Parallel()
+
+	sweeper, ports := newFakeExpiry(100, []string{"a1", "a2", "a3"}, nil)
+	ports.units["a2"] = ports.units["a1"]
+	ports.fail["a1"], ports.fail["a2"] = identity.ErrDenied, identity.ErrDenied
+
+	got, err := sweeper.sweepOnce(t.Context())
+	if want := (historyExpiryResult{Plans: 1, Logs: 0, Skipped: 0, Failed: 2}); err != nil || got != want {
+		t.Fatalf("sweepOnce = %+v, %v, want %+v", got, err, want)
+	}
+
+	if !slices.Equal(ports.tries, []string{"a1", "a3"}) {
+		t.Fatalf("tries = %v, want one of the unit that refuses and one of the other", ports.tries)
+	}
+
+	many := make([]string, 0, 3*historyExpiryMaxDenied)
+	for i := range 3 * historyExpiryMaxDenied {
+		many = append(many, fmt.Sprintf("a%02d", i))
+	}
+
+	sweeper, ports = newFakeExpiry(100, many, nil)
+	for _, id := range many[:len(many)-1] {
+		ports.fail[id] = identity.ErrDenied
+	}
+
+	if _, err := sweeper.sweepOnce(t.Context()); err != nil || len(ports.tries) != historyExpiryMaxDenied+1 {
+		t.Fatalf("tries = %v, %v, want %d", ports.tries, err, historyExpiryMaxDenied+1)
+	}
+
+	for range 2 {
+		if _, err := sweeper.sweepOnce(t.Context()); err != nil {
+			t.Fatalf("sweepOnce = %v", err)
+		}
+	}
+
+	if !slices.Equal(ports.expired, many[len(many)-1:]) {
+		t.Fatalf("redacted = %v, want the item after the refusals", ports.expired)
+	}
+}
+
+// TestHistoryExpirySweepPassesFailingItems proves that items that fail use the bound of a
+// run and do not stop the items after them.
+func TestHistoryExpirySweepPassesFailingItems(t *testing.T) {
+	t.Parallel()
+
+	sweeper, ports := newFakeExpiry(2, []string{"a1", "a2", "a3"}, nil)
+	ports.fail["a1"], ports.fail["a2"] = errReadFailed, errReadFailed
+
+	for _, want := range [][]string{{"a1", "a2"}, {"a1", "a2", "a3"}, {"a1", "a2", "a3", "a1", "a2"}} {
+		if _, err := sweeper.sweepOnce(t.Context()); err != nil || !slices.Equal(ports.tries, want) {
+			t.Fatalf("tries = %v, %v, want %v", ports.tries, err, want)
+		}
+	}
+
+	if !slices.Equal(ports.expired, []string{"a3"}) {
+		t.Fatalf("redacted = %v, want a3", ports.expired)
 	}
 }
 

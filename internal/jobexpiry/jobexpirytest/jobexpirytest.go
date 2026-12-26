@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/jobexpiry"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -76,6 +77,39 @@ func RunBackup(t *testing.T, f Fixture, restore func(t *testing.T)) {
 	wantExpired(t, f, expiredAt(secret.ItemKindPlan, plan.ExpiresAt.Add(-time.Millisecond)))
 	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, log.ExpiresAt), log.ID)
 	wantExpired(t, f, expiredAt(secret.ItemKindJobLog, log.ExpiresAt.Add(-time.Millisecond)))
+}
+
+// RunDamagedBackup proves that a restore refuses a log version whose row holds another end
+// than its job records. The stage function sets the end of the row of the version id to
+// endMs, exports the store of f and stages the export. It returns the error of the stage.
+func RunDamagedBackup(
+	t *testing.T, newFixture Factory, stage func(t *testing.T, f Fixture, id string, endMs int64) error,
+) {
+	t.Helper()
+
+	log := closedVersion(versionOne, "")
+	end := log.ExpiresAt.UnixMilli()
+
+	for name, tc := range map[string]struct {
+		endMs int64
+		want  error
+	}{
+		"the end of the record": {end, nil},
+		"no end":                {0, backup.ErrCorrupt},
+		"a late end":            {end + 1, backup.ErrCorrupt},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			createNamespace(t, f)
+			f.SeedJob(t, testNamespace, testJob, []job.LogRef{log})
+
+			if err := stage(t, f, log.ID, tc.endMs); !errors.Is(err, tc.want) {
+				t.Fatalf("stage = %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 // The namespace, the jobs, the plan and the log versions of the cases.

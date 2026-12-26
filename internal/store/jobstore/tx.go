@@ -825,18 +825,15 @@ func (s *Store) RedactItem(
 	return stored, nil
 }
 
-// maxExpired is the largest page of ListExpired.
-const maxExpired = 1000
-
 // ListExpired implements jobexpiry.Store.
 func (s *Store) ListExpired(ctx context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
 	if q.Kind != secret.ItemKindPlan && q.Kind != secret.ItemKindJobLog {
 		return nil, fmt.Errorf("%w: item kind %q has no retention period", job.ErrInvalid, q.Kind)
 	}
 
-	if q.Limit < 1 || q.Limit > maxExpired || q.Now.IsZero() {
+	if q.Limit < 1 || q.Limit > jobexpiry.MaxLimit || q.Now.IsZero() {
 		return nil, fmt.Errorf("%w: a list of expired items needs a time and a limit from 1 to %d",
-			job.ErrInvalid, maxExpired)
+			job.ErrInvalid, jobexpiry.MaxLimit)
 	}
 
 	var out []jobexpiry.Item

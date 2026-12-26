@@ -97,6 +97,48 @@ func TestBackupKeepsTheRetentionPeriods(t *testing.T) {
 	})
 }
 
+// TestBackupRefusesAWrongRetentionPeriod proves that a restore refuses a log version whose
+// row does not hold the end of the retention period that its job records.
+func TestBackupRefusesAWrongRetentionPeriod(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	jobexpirytest.RunDamagedBackup(t, func(t *testing.T) jobexpirytest.Fixture {
+		t.Helper()
+
+		s := open(t, base)
+
+		return &redactionStoreFixture{Store: s, jobs: s.Jobs()}
+	}, func(t *testing.T, f jobexpirytest.Fixture, id string, endMs int64) error {
+		t.Helper()
+
+		fixture, ok := f.(*redactionStoreFixture)
+		if !ok {
+			t.Fatalf("fixture = %T", f)
+		}
+
+		s := fixture.Store
+		_, err := postgres.Pool(s).Exec(
+			t.Context(), `UPDATE job_logs SET expires_at_ms = $1 WHERE id = $2`, endMs, id,
+		)
+		if err != nil {
+			t.Fatalf("set the end of %s: %v", id, err)
+		}
+
+		files, sum, descs := storetest.PortableFiles(t, s)
+
+		_, err = s.StagePortable(
+			t.Context(), storetest.PortableOpener(files), sum, descs, storetest.StageAs(t, s),
+		)
+
+		return err
+	})
+}
+
 // ReserveLogVersion implements job.RedactionStore.
 func (f *redactionStoreFixture) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
 	return f.jobs.ReserveLogVersion(ctx, p)

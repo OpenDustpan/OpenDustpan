@@ -48,15 +48,18 @@ func stagedPlanCases() []struct{ name, body string } {
 	}
 }
 
+// planBodyEnd is the end of the retention period that planBodyJSON gives.
+func planBodyEnd() int64 { return time.Date(2027, time.October, 21, 9, 0, 0, 0, time.UTC).UnixMilli() }
+
 // insertPlanRow inserts a row of a plan in the namespace acme.
-func insertPlanRow(t *testing.T, s *Store, body string) {
+func insertPlanRow(t *testing.T, s *Store, body string, expiresMs int64) {
 	t.Helper()
 
 	_, err := s.conn.ExecContext(
 		t.Context(),
 		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms, expires_at_ms)
-VALUES ('pln-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', ?, 1, 0)`,
-		body,
+VALUES ('pln-1', (SELECT id FROM namespaces WHERE name = 'acme'), 'job-1', ?, 1, ?)`,
+		body, expiresMs,
 	)
 	if err != nil {
 		t.Fatalf("insert plan row: %v", err)
@@ -76,7 +79,7 @@ func TestCheckStagedJobArtifacts(t *testing.T) {
 
 		s := openInternalTemplated(t)
 		seedItemKey(t, s)
-		insertPlanRow(t, s, good)
+		insertPlanRow(t, s, good, planBodyEnd())
 
 		if err := checkStagedJobArtifacts(t.Context(), s.conn); err != nil {
 			t.Fatalf("check = %v, want nil", err)
@@ -89,10 +92,47 @@ func TestCheckStagedJobArtifacts(t *testing.T) {
 
 			s := openInternalTemplated(t)
 			seedItemKey(t, s)
-			insertPlanRow(t, s, tc.body)
+			insertPlanRow(t, s, tc.body, planBodyEnd())
 
 			if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
 				t.Fatalf("check = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// TestCheckStagedJobArtifactsRefusesAWrongEnd proves that a row whose end of the
+// retention period differs from its record is corrupt. The server would keep such an item
+// for ever.
+func TestCheckStagedJobArtifactsRefusesAWrongEnd(t *testing.T) {
+	t.Parallel()
+
+	part := `[{"kind":"plan-display","size":1,"sha256":"` + artifactHash + `","secret":false}]`
+	good, reserved := planBodyJSON("pln-1", part), planBodyJSON("pln-1", `[]`)
+	redacted := strings.Replace(good, `"redactedAt":"0001`, `"redactedAt":"2026`, 1)
+
+	for name, tc := range map[string]struct {
+		body  string
+		endMs int64
+		want  error
+	}{
+		"no end":                      {good, 0, backup.ErrCorrupt},
+		"a late end":                  {good, planBodyEnd() + 1, backup.ErrCorrupt},
+		"an early end":                {good, planBodyEnd() - 1, backup.ErrCorrupt},
+		"a reserve with an end":       {reserved, planBodyEnd(), backup.ErrCorrupt},
+		"a redacted plan with an end": {redacted, planBodyEnd(), backup.ErrCorrupt},
+		"a reserve":                   {reserved, 0, nil},
+		"a redacted plan":             {redacted, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openInternalTemplated(t)
+			seedItemKey(t, s)
+			insertPlanRow(t, s, tc.body, tc.endMs)
+
+			if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, tc.want) {
+				t.Fatalf("check = %v, want %v", err, tc.want)
 			}
 		})
 	}

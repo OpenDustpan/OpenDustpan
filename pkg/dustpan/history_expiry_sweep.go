@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,11 +28,14 @@ const (
 	// historyExpiryEvery is the period of the sweep. The shortest retention
 	// period is 24 hours, so an item stays at most a small part of it too long.
 	historyExpiryEvery = 10 * time.Minute
-	// historyExpiryMaxPerRun bounds the items that one run redacts, over all
-	// namespaces. The next run redacts the rest.
+	// historyExpiryMaxPerRun bounds the items that one run tries to redact, over all
+	// namespaces. The next run goes on after them.
 	historyExpiryMaxPerRun = 1000
 	// historyExpiryPage is the number of items that one read lists.
 	historyExpiryPage = 100
+	// historyExpiryMaxDenied is the number of units of one namespace that may refuse
+	// a run before the run leaves the namespace. It bounds the denied audit entries.
+	historyExpiryMaxDenied = 10
 )
 
 const kindHistoryExpiry = historyExpiryScheduleName
@@ -62,12 +66,34 @@ type historyExpirySweeper struct {
 	namespaces claimNamespaces
 	now        func() time.Time
 	logger     *slog.Logger
-	// maxPerRun is the most items that one run redacts.
+	// maxPerRun is the most items that one run tries to redact.
 	maxPerRun int
 	// every is the period of the sweep.
 	every time.Duration
 	// cursor counts the runs, so that each run starts at another namespace.
 	cursor atomic.Int64
+	// mu guards places. A run holds it, so that two runs do not share a place.
+	mu sync.Mutex
+	// places holds the last item that a run tried, for a list that no run finished.
+	// The next run goes on after it, so that items that fail do not stop the others.
+	// A new process starts at the first item again.
+	places map[historyExpiryList]jobexpiry.Item
+}
+
+// historyExpiryList names the list of the expired items of one kind in a namespace.
+type historyExpiryList struct {
+	namespace namespace.Name
+	kind      secret.ItemKind
+}
+
+// historyExpiryRun is one run in one namespace.
+type historyExpiryRun struct {
+	now time.Time
+	ns  *namespace.Namespace
+	// res counts over all namespaces of the run.
+	res *historyExpiryResult
+	// denied holds the IDs of the units that refused the principal in this run.
+	denied map[string]struct{}
 }
 
 // historyExpiryResult is the record of one run: the output of its step.
@@ -119,6 +145,7 @@ func newHistoryExpirySweeper(cfg *settings, svc services) (*historyExpirySweeper
 	return &historyExpirySweeper{
 		expired: expired, records: records, expirer: expirer, namespaces: svc.namespaces, now: cfg.now,
 		logger: cfg.logger, maxPerRun: historyExpiryMaxPerRun, every: historyExpiryEvery, cursor: atomic.Int64{},
+		mu: sync.Mutex{}, places: map[historyExpiryList]jobexpiry.Item{},
 	}, nil
 }
 
@@ -163,11 +190,14 @@ func (s *Server) historyExpiryKind() []durable.KindSpec {
 }
 
 // sweepOnce redacts the items whose retention period ended, in each namespace,
-// until it has redacted maxPerRun items. A failure of one item or one namespace
+// until it has tried maxPerRun items. A failure of one item or one namespace
 // is logged without the error text, which may hold driver detail, and the sweep
 // goes on; the next run tries again.
 func (h *historyExpirySweeper) sweepOnce(ctx context.Context) (historyExpiryResult, error) {
 	var res historyExpiryResult
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
 	list, err := h.namespaces.List(ctx)
 	if err != nil {
@@ -184,7 +214,9 @@ func (h *historyExpirySweeper) sweepOnce(ctx context.Context) (historyExpiryResu
 	now := h.now().UTC()
 
 	for k := range list {
-		h.sweepNamespace(ctx, &list[(start+k)%len(list)], now, &res)
+		h.sweepNamespace(ctx, &historyExpiryRun{
+			now: now, ns: &list[(start+k)%len(list)], res: &res, denied: map[string]struct{}{},
+		})
 
 		if ctx.Err() != nil {
 			return res, fmt.Errorf("history expiry: %w", ctx.Err())
@@ -200,36 +232,36 @@ func (h *historyExpirySweeper) sweepOnce(ctx context.Context) (historyExpiryResu
 	return res, nil
 }
 
+// tried returns the number of items that the run tried.
+func (r *historyExpiryResult) tried() int { return r.Plans + r.Logs + r.Skipped + r.Failed }
+
 // sweepNamespace redacts the expired plans and then the expired log versions of
-// the namespace ns.
-func (h *historyExpirySweeper) sweepNamespace(
-	ctx context.Context, ns *namespace.Namespace, now time.Time, res *historyExpiryResult,
-) {
+// the namespace of run.
+func (h *historyExpirySweeper) sweepNamespace(ctx context.Context, run *historyExpiryRun) {
 	for _, kind := range []secret.ItemKind{secret.ItemKindPlan, secret.ItemKindJobLog} {
-		if err := h.sweepKind(ctx, ns, kind, now, res); err != nil {
-			res.Failed++
+		if err := h.sweepKind(ctx, run, kind); err != nil {
+			run.res.Failed++
 
 			if !errors.Is(ctx.Err(), context.Canceled) {
 				h.logger.WarnContext(ctx, "history expiry stopped in a namespace",
-					slog.String("namespace", ns.Name.String()), slog.Bool("denied", errors.Is(err, identity.ErrDenied)))
+					slog.String("namespace", run.ns.Name.String()),
+					slog.Bool("denied", errors.Is(err, identity.ErrDenied)))
 			}
 
-			// A denial or a stale fence holds for the whole namespace. One denied
-			// entry for each run is enough.
+			// The cause holds for the other kind too: a stale fence, a canceled run, a
+			// list that failed or too many units that refused the principal.
 			return
 		}
 	}
 }
 
-// sweepKind redacts the expired items of one kind in the namespace ns. It
-// returns an error that ends the run for the namespace: a list that failed, a
-// denial, a stale fence or a canceled run.
-func (h *historyExpirySweeper) sweepKind(
-	ctx context.Context, ns *namespace.Namespace, kind secret.ItemKind, now time.Time, res *historyExpiryResult,
-) error {
+// sweepKind redacts the expired items of one kind in the namespace of run, from the
+// place where the last run stopped. It returns an error that ends the run for the
+// namespace.
+func (h *historyExpirySweeper) sweepKind(ctx context.Context, run *historyExpiryRun, kind secret.ItemKind) error {
+	place := historyExpiryList{namespace: run.ns.Name, kind: kind}
 	q := jobexpiry.Query{
-		Now: now, Namespace: ns.Name, Kind: kind, After: jobexpiry.Item{ID: "", ExpiresMs: 0},
-		Limit: historyExpiryPage,
+		Now: run.now, Namespace: run.ns.Name, Kind: kind, After: h.places[place], Limit: historyExpiryPage,
 	}
 
 	for {
@@ -239,16 +271,20 @@ func (h *historyExpirySweeper) sweepKind(
 		}
 
 		for _, item := range items {
-			if res.Plans+res.Logs >= h.maxPerRun {
+			if run.res.tried() >= h.maxPerRun {
 				return nil
 			}
 
-			if err := h.expireItem(ctx, ns, &q, item, res); err != nil {
+			if err := h.expireItem(ctx, run, kind, item); err != nil {
 				return err
 			}
+
+			h.places[place] = item
 		}
 
 		if len(items) < q.Limit {
+			delete(h.places, place)
+
 			return nil
 		}
 
@@ -256,33 +292,40 @@ func (h *historyExpirySweeper) sweepKind(
 	}
 }
 
-// expireItem redacts one item and counts it in res. It returns only an error
-// that ends the run for the namespace.
+// expireItem redacts one item and counts it. It returns only an error that ends the
+// run for the namespace.
 func (h *historyExpirySweeper) expireItem(
-	ctx context.Context, ns *namespace.Namespace, q *jobexpiry.Query, item jobexpiry.Item, res *historyExpiryResult,
+	ctx context.Context, run *historyExpiryRun, kind secret.ItemKind, item jobexpiry.Item,
 ) error {
-	err := h.redact(ctx, ns, q, item)
+	err := h.redact(ctx, run, kind, item)
 
 	switch {
-	case err == nil && q.Kind == secret.ItemKindPlan:
-		res.Plans++
+	case err == nil && kind == secret.ItemKindPlan:
+		run.res.Plans++
 	case err == nil:
-		res.Logs++
-	case errors.Is(err, identity.ErrDenied), errors.Is(err, namespace.ErrFenced), ctx.Err() != nil:
+		run.res.Logs++
+	case errors.Is(err, namespace.ErrFenced), ctx.Err() != nil, len(run.denied) > historyExpiryMaxDenied:
 		return err
 	case errors.Is(err, history.ErrInProgress), errors.Is(err, history.ErrRedacted):
 		// The step still writes the log, or another run or a person was first.
-		res.Skipped++
+		run.res.Skipped++
+	case errors.Is(err, errUnitDenied):
+		// The first refusal of the unit has the audit entry and the log line.
+		run.res.Failed++
 	default:
-		res.Failed++
+		run.res.Failed++
 
 		h.logger.WarnContext(ctx, "could not redact an item whose retention period ended",
-			slog.String("namespace", ns.Name.String()), slog.String("kind", string(q.Kind)),
-			slog.String("item", item.ID))
+			slog.String("namespace", run.ns.Name.String()), slog.String("kind", string(kind)),
+			slog.String("item", item.ID), slog.Bool("denied", errors.Is(err, identity.ErrDenied)))
 	}
 
 	return nil
 }
+
+// errUnitDenied is the refusal of an item whose unit refused the principal earlier in
+// the same run.
+var errUnitDenied = errors.New("the unit refused the housekeeping principal in this run")
 
 // errNotExpired is the refusal of an item whose own record does not say that its
 // retention period ended.
@@ -290,7 +333,7 @@ var errNotExpired = errors.New("the record of the item does not say that its ret
 
 // redact reads the record of item and redacts the item.
 func (h *historyExpirySweeper) redact(
-	ctx context.Context, ns *namespace.Namespace, q *jobexpiry.Query, item jobexpiry.Item,
+	ctx context.Context, run *historyExpiryRun, kind secret.ItemKind, item jobexpiry.Item,
 ) error {
 	var (
 		rec     job.ArtifactRecord
@@ -299,13 +342,13 @@ func (h *historyExpirySweeper) redact(
 		err     error
 	)
 
-	if q.Kind == secret.ItemKindPlan {
-		rec, err = h.records.Plan(ctx, ns.Name, item.ID)
+	if kind == secret.ItemKindPlan {
+		rec, err = h.records.Plan(ctx, run.ns.Name, item.ID)
 		if err == nil && rec.Plan != nil {
 			key, expires = rec.Plan.ItemKey, rec.Plan.ExpiresAt
 		}
 	} else {
-		rec, err = h.records.Log(ctx, ns.Name, item.ID)
+		rec, err = h.records.Log(ctx, run.ns.Name, item.ID)
 		if err == nil && rec.Log != nil {
 			key, expires = rec.Log.ItemKey, rec.Log.ExpiresAt
 		}
@@ -318,8 +361,14 @@ func (h *historyExpirySweeper) redact(
 	// Defense in depth: the list selects by a column of the lookup row. This check
 	// of the record itself stays so that a wrong column, for example from a restored
 	// backup, never redacts an item before its time. It does not rely on the store.
-	if expires.IsZero() || expires.After(q.Now) {
+	if expires.IsZero() || expires.After(run.now) {
 		return errNotExpired
+	}
+
+	// A grant can hold for some units of the namespace only. One denied entry for each
+	// unit and run is enough.
+	if _, denied := run.denied[rec.Unit.UnitID()]; denied {
+		return errUnitDenied
 	}
 
 	unit := history.Unit{Namespace: rec.Unit.Namespace(), Tool: rec.Unit.Tool(), ID: rec.Unit.UnitID()}
@@ -327,9 +376,13 @@ func (h *historyExpirySweeper) redact(
 	var r history.Redaction
 
 	r.ID, r.ItemKey = history.NewRedactionID(), key
-	r.Item = history.ItemRef{Unit: unit, Kind: q.Kind, Item: item.ID}
+	r.Item = history.ItemRef{Unit: unit, Kind: kind, Item: item.ID}
 
-	if _, err = h.expirer.Expire(ctx, rec.Unit, r, nil, ns.Fence()); err != nil {
+	if _, err = h.expirer.Expire(ctx, rec.Unit, r, nil, run.ns.Fence()); err != nil {
+		if errors.Is(err, identity.ErrDenied) {
+			run.denied[rec.Unit.UnitID()] = struct{}{}
+		}
+
 		return fmt.Errorf("redact the item: %w", err)
 	}
 

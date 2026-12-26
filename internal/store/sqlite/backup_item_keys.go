@@ -124,7 +124,16 @@ func checkStagedJobArtifacts(ctx context.Context, conn *sql.DB) error {
 		return err
 	}
 
-	rows, err := statementOf(`SELECT p.id, n.id, p.body FROM job_plans AS p
+	if err := checkStagedLogExpiries(ctx, conn); err != nil {
+		return err
+	}
+
+	return checkStagedPlans(ctx, conn)
+}
+
+// checkStagedPlans checks each plan row of a staged backup. It returns backup.ErrCorrupt.
+func checkStagedPlans(ctx context.Context, conn *sql.DB) error {
+	rows, err := statementOf(`SELECT p.id, n.id, p.body, p.expires_at_ms FROM job_plans AS p
 LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged plans: %w", backup.ErrExportRead)
@@ -136,11 +145,12 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 
 	for rows.Next() {
 		var (
-			id, body string
-			ns       sql.NullString
+			id, body  string
+			ns        sql.NullString
+			expiresMs int64
 		)
 
-		if scanErr := rows.Scan(&id, &ns, &body); scanErr != nil {
+		if scanErr := rows.Scan(&id, &ns, &body, &expiresMs); scanErr != nil {
 			return fmt.Errorf("read staged plans: %w", backup.ErrExportRead)
 		}
 
@@ -148,13 +158,67 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 			return fmt.Errorf("staged plan %q has no namespace: %w", id, backup.ErrCorrupt)
 		}
 
-		if bodyErr := jobstore.CheckPlanBody(id, body); bodyErr != nil {
+		if bodyErr := jobstore.CheckPlanRow(id, body, expiresMs); bodyErr != nil {
 			return fmt.Errorf("staged plan %q is not valid: %w: %w", id, bodyErr, backup.ErrCorrupt)
 		}
 	}
 
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return fmt.Errorf("read staged plans: %w", backup.ErrExportRead)
+	}
+
+	return nil
+}
+
+// checkStagedLogExpiries checks that the row of each log version of a staged backup holds
+// the end of the retention period that its job records. It returns backup.ErrCorrupt.
+//
+// Defense in depth: the sweep of the expired items reads the record of an item too, so a
+// row with an end that is too early redacts nothing. This check stays because a row with
+// no end or a late one would keep the content with no trace.
+func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
+	rows, err := statementOf(`SELECT l.id, l.expires_at_ms, j.id, j.body FROM job_logs AS l
+JOIN jobs AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id ORDER BY j.id`).query(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
+	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			_ = closeErr
+		}
+	}()
+
+	var (
+		current string
+		logs    jobstore.LogExpiries
+	)
+
+	for rows.Next() {
+		var (
+			id, jobID, body string
+			expiresMs       int64
+		)
+
+		if scanErr := rows.Scan(&id, &expiresMs, &jobID, &body); scanErr != nil {
+			return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
+		}
+
+		if jobID != current || logs == nil {
+			if logs, err = jobstore.ParseLogExpiries(body); err != nil {
+				return fmt.Errorf("staged job %q is not valid: %w: %w", jobID, err, backup.ErrCorrupt)
+			}
+
+			current = jobID
+		}
+
+		if rowErr := logs.CheckRow(id, expiresMs); rowErr != nil {
+			return fmt.Errorf("staged log version %q is not valid: %w: %w", id, rowErr, backup.ErrCorrupt)
+		}
+	}
+
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
 	}
 
 	return nil

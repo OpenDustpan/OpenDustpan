@@ -383,11 +383,15 @@ and redacts them. After that, the server refuses to show the content. The job, i
 phases and its approvals stay.
 
 - A plan stays until its job ends, also when its period ended before that.
-- One run redacts at most 1000 items. The next run redacts the rest.
+- One run tries at most 1000 items. The next run goes on after them.
 - Each redaction writes one audit entry with the action `unit:redact`, the subject
   `housekeeping:history-retention` and the reason `retention period ended`.
-- A run that redacts or fails to redact an item writes one log line with the
-  counts `plans`, `logs`, `skipped` and `failed`.
+- A run that finds an item writes one log line with the counts `plans`, `logs`,
+  `skipped` and `failed`. Each item that fails also writes a warning.
+- When the server may not redact the items of a stack or workspace, it writes one
+  denied entry for it in each run, and goes on with the others. The cause is a grant
+  that `housekeeping:history-retention` lost, or the IP allowlist of the namespace.
+  Those plans and logs stay until you repair the cause.
 
 The redaction does not delete the encrypted bytes yet. The points in
 [What stays](#what-stays) apply. After a restore of an old backup, the server

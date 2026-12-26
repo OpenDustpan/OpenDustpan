@@ -80,10 +80,18 @@ func testPlanPut(t *testing.T, h RecorderHarness) {
 
 	checkPlanParts(t, &p)
 	checkPlanRecord(t, h, a, &p)
+	h.stored(t, job.PlanItem(historyUnit(a), p.ID), p.ExpiresAt)
 
 	if n := len(blobsUnder(t, h, f.fence.Namespace)); n != planBlobs {
 		t.Fatalf("plan blobs = %d, want %d", n, planBlobs)
 	}
+}
+
+// historyUnit returns the history reference of the unit of the job of a.
+func historyUnit(a *job.Assignment) history.Unit {
+	u := a.Job.Spec.Unit
+
+	return history.Unit{Namespace: u.Namespace(), Tool: u.Tool(), ID: u.UnitID()}
 }
 
 // checkPlanRecord fails t unless the phase of the job of a holds the plan p
