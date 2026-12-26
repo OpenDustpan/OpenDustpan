@@ -597,7 +597,9 @@ func testProxyTakeover(t *testing.T, h RecorderHarness) {
 		t.Fatalf("append by the new claim = %v", err)
 	}
 
-	mark := job.ProxyLogMark{Batches: 1, Missing: 3}
+	const missing = 3
+
+	mark := job.ProxyLogMark{Batches: 1, Missing: missing}
 	if err = h.Proxy.MarkProxyLog(t.Context(), second.Claim, sessionTwo, mark); err != nil {
 		t.Fatalf("mark by the new claim = %v", err)
 	}

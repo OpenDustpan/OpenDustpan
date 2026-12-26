@@ -752,8 +752,8 @@ func checkNoRecord(t *testing.T, name string, c noRecordCase) {
 	}
 }
 
-// checkEndWins ends the queue ended with the phase, after stopped stopped for another
-// reason, and checks that both ways into the queues give the end of the phase.
+// checkEndWins ends the queue ended with the phase, after the other queue stopped for
+// another reason, and checks that both ways into the queues give the end of the phase.
 func checkEndWins(t *testing.T, stopped, ended *recordQueue) {
 	t.Helper()
 
@@ -767,7 +767,8 @@ func checkEndWins(t *testing.T, stopped, ended *recordQueue) {
 		t.Errorf("reserve = %v, want %v", err, ErrRecordsEnded)
 	}
 
-	if err := qs.start(queued{rec: *new(Record), to: toServer, size: 0}); !errors.Is(err, ErrRecordsEnded) {
+	var rec Record
+	if err := qs.start(queued{rec: rec, to: toServer, size: 0}); !errors.Is(err, ErrRecordsEnded) {
 		t.Errorf("start = %v, want %v", err, ErrRecordsEnded)
 	}
 

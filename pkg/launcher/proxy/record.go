@@ -678,14 +678,19 @@ func (qs recordQueues) reserve(n int) error {
 		if err := q.reserve(n); err != nil {
 			qs[:i].free(n)
 
-			qs.lock()
-			defer qs.unlock()
-
-			return qs.endedOr(err)
+			return qs.lockedEndedOr(err)
 		}
 	}
 
 	return nil
+}
+
+// lockedEndedOr is endedOr for a caller that holds no lock.
+func (qs recordQueues) lockedEndedOr(err error) error {
+	qs.lock()
+	defer qs.unlock()
+
+	return qs.endedOr(err)
 }
 
 // endedOr returns ErrRecordsEnded when the phase of a sink ended, or err. No request
