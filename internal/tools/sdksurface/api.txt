@@ -166,6 +166,7 @@ const pkg/audit.MaxChangeValueLen untyped int = 1048576
 const pkg/audit.MaxChanges untyped int = 256
 const pkg/audit.MaxCheckpointCopies untyped int = 16
 const pkg/audit.MaxEntryObjectIDLen untyped int = 512
+const pkg/audit.MaxFieldLen untyped int = 1048576
 const pkg/audit.MaxJobIDLen untyped int = 128
 const pkg/audit.MaxNewCheckpoints untyped int = 256
 const pkg/audit.MaxObjectIDLen untyped int = 128

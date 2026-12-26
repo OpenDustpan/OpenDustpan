@@ -136,6 +136,7 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 		{name: "batch missing chain state", test: testBatchMissingState},
 		{name: "batch corrupt predecessor", test: testBatchCorrupt},
 		{name: "an oversized user agent leaves the chain head unchanged", test: testChainUserAgentLimit},
+		{name: "an oversized object leaves the chain head unchanged", test: testChainFieldLimit},
 		{name: "a missing chain state row is ErrChainStateMissing", test: testChainStateMissing},
 		{name: "an end entry closes the chain and later entries hold no hash", test: testChainEnd},
 		{name: "a start entry holds the digest of the earlier entries", test: testChainStartDigest},
@@ -887,6 +888,33 @@ func testChainUserAgentLimit(t *testing.T, ts ChainTestStore) {
 
 	if got[0].UserAgent != first.UserAgent {
 		t.Fatal("stored user agent differs at the byte limit")
+	}
+
+	next := tl.append(1)[0]
+	checkValidChain(t, []audit.Entry{head, next})
+	wantValid(t, check(t, ts.Store, tl.ns.Name))
+}
+
+// testChainFieldLimit checks that the store itself refuses a text field over
+// MaxFieldLen, and that the next entry links to the head from before the
+// refusal.
+func testChainFieldLimit(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	tl := newTimeline(t, ts.Store)
+	fence := tl.ns.Fence()
+	head := tl.append(1)[0]
+
+	over := newEntry(tl.ns.Name, "admin", "over-limit", tl.tick())
+	over.Object = strings.Repeat("a", audit.MaxFieldLen+1)
+
+	if _, err := ts.Store.Append(t.Context(), fence, over); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("append an object over the limit: err = %v, want ErrInvalidEntry", err)
+	}
+
+	got := listScope(t, ts.Store, tl.ns.Name)
+	if len(got) != 1 || got[0].Hash != head.Hash || got[0].Sequence != head.Sequence {
+		t.Fatal("the refusal changed the chain head")
 	}
 
 	next := tl.append(1)[0]
