@@ -208,12 +208,66 @@ func (s *writeBackScenario) pullEvent(t *testing.T, number int, merged bool) {
 	}
 }
 
+// readAfterDelivery waits until the server did its one read of the pull request after the
+// delivery. Without this, that read could find the end that the event reports.
+func (s *writeBackScenario) readAfterDelivery(t *testing.T, id string) {
+	t.Helper()
+
+	tick := time.NewTicker(writeBackTick)
+	defer tick.Stop()
+
+	limit := time.NewTimer(writeBackLimit)
+	defer limit.Stop()
+
+	for !s.didRead(id) {
+		select {
+		case <-tick.C:
+		case <-limit.C:
+			t.Fatalf("the server did not read the pull request of %s in %v", id, writeBackLimit)
+		}
+	}
+}
+
+// didRead reports whether the server searched for the pull request of the job after it
+// opened it.
+func (s *writeBackScenario) didRead(id string) bool {
+	opened := false
+
+	for _, r := range s.host.fake.Events().Requests() {
+		if !strings.HasPrefix(r.URI, "/repos/"+writeBackRepo+"/pulls") {
+			continue
+		}
+
+		if opened && r.Method == http.MethodGet && strings.Contains(r.URI, id) {
+			return true
+		}
+
+		opened = opened || r.Method == http.MethodPost && strings.Contains(string(r.Body), id)
+	}
+
+	return false
+}
+
+// stillOpen proves that the job does not know the end of its pull request.
+func (s *writeBackScenario) stillOpen(t *testing.T, id string) {
+	t.Helper()
+
+	s.waitFor(t, id, writeBackWaits, func(j *writeBackJob) bool {
+		if mergedJob(j) {
+			t.Fatal("the job knows the merge before the event")
+		}
+
+		return true
+	})
+}
+
 // opened waits for the pull request of the job and returns its number.
 func (s *writeBackScenario) opened(t *testing.T, id string) int {
 	t.Helper()
 
 	job := s.waitFor(t, id, writeBackWaits, anyJob)
 	s.checkCommit(t, "dustpan/"+id, &job)
+	s.readAfterDelivery(t, id)
 
 	number, err := strconv.Atoi(path.Base(job.Delivery.ReviewRequest))
 	if err != nil {
@@ -244,6 +298,7 @@ func (s *writeBackScenario) editThroughReview(t *testing.T) {
 		t.Fatalf("merge the pull request: %v", err)
 	}
 
+	s.stillOpen(t, id)
 	s.pullEvent(t, number, true)
 	s.waitFor(t, id, writeBackWaits, mergedJob)
 
@@ -263,6 +318,7 @@ func (s *writeBackScenario) closeRejects(t *testing.T) {
 		t.Fatalf("close the pull request: %v", err)
 	}
 
+	s.stillOpen(t, id)
 	s.pullEvent(t, number, false)
 	s.waitFor(t, id, writeBackRejected, anyJob)
 }
@@ -284,7 +340,8 @@ func (s *writeBackScenario) editDirectly(t *testing.T) {
 	s.waitFor(t, id, writeBackDone, anyJob)
 }
 
-// lostAnswerMakesOneCommit makes GitHub fail two times. The server tries again.
+// lostAnswerMakesOneCommit makes GitHub take the push and lose its answer. The server
+// finds the commit and makes no second one.
 func (s *writeBackScenario) lostAnswerMakesOneCommit(t *testing.T) {
 	t.Helper()
 
@@ -293,23 +350,23 @@ func (s *writeBackScenario) lostAnswerMakesOneCommit(t *testing.T) {
 		t.Fatalf("read main: %v", err)
 	}
 
-	const lost = 2
+	seen := s.host.fake.Events().Calls()
 
-	s.host.fake.Events().LoseCommits(lost)
+	s.host.fake.Events().LoseAnswers(1)
 
 	id := s.edit(t, "medium")
 	job := s.waitFor(t, id, writeBackWaits, anyJob)
 
-	refused := 0
+	var pushes []int
 
-	for _, r := range s.host.fake.Events().Requests() {
-		if r.Status == http.StatusServiceUnavailable {
-			refused++
+	for _, r := range s.host.fake.Events().Requests()[seen:] {
+		if r.URI == "/graphql" {
+			pushes = append(pushes, r.Status)
 		}
 	}
 
-	if refused != lost {
-		t.Fatalf("GitHub failed %d calls, want %d", refused, lost)
+	if !slices.Equal(pushes, []int{http.StatusServiceUnavailable}) {
+		t.Fatalf("the pushes got the answers %v, want one push with a lost answer", pushes)
 	}
 
 	if head := s.checkCommit(t, "main", &job); head.Parent != before.ID {
@@ -337,8 +394,8 @@ func (s *writeBackScenario) refusalFailsTheJob(t *testing.T) {
 	}
 
 	job := s.waitFor(t, s.edit(t, "never"), writeBackFailed, anyJob)
-	if job.Reason == "" {
-		t.Error("the failed job has no reason")
+	if !strings.Contains(job.Reason, "refused the write") {
+		t.Errorf("reason = %q, want the refusal of the Git host", job.Reason)
 	}
 
 	if head, headErr := fake.Head(writeBackRepo, "main"); headErr != nil || head.ID != before.ID {

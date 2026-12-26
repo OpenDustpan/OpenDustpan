@@ -20,7 +20,8 @@ You need these things:
   server starts no job in a namespace without such a pool.
 - An [access token](access-tokens.md) of a person with `unit:write-back` and
   `job:read` on the unit. The role `admin` of the namespace has both. To save the
-  settings, the person needs `unit:manage`.
+  settings, the person needs `unit:manage`. To name a connection in them for the first
+  time, the person also needs `namespace:use-git-host-connection`.
 
 Set these variables. `SERVER` has no final slash. Keep the token out of your shell
 history.
@@ -125,8 +126,8 @@ you close it with no merge, the job ends `rejected`.
 
 After the merge, the job gets `delivery.mergedAt`. This needs the
 [webhook](connect-github.md) of the GitHub App. A connection with a token gets no events, so
-its job can show the old state until a server starts again. The change in git is there all
-the same.
+its job can show the old state until a server starts again or a maintenance ends. The
+change in git is there all the same.
 
 ## 5. Apply the change
 

@@ -97,8 +97,8 @@ func writeBackPulumi() writeBackTool {
 // TestWriteBack changes a config value of a stack and of a workspace through the API,
 // with the real server on each store and a fake GitHub. An edit opens a pull request. The
 // plan of the real CLI after the merge shows the new value, and its apply ends the job.
-// With the option, an edit goes to the branch directly. A lost answer of GitHub is tried
-// again and makes one commit. A refusal of GitHub fails the job.
+// With the option, an edit goes to the branch directly. A push whose answer gets lost makes
+// one commit. A refusal of GitHub fails the job.
 func TestWriteBack(t *testing.T) {
 	t.Parallel()
 
