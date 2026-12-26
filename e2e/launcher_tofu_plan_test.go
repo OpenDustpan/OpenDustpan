@@ -91,10 +91,10 @@ func launcherOpenTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin strin
 	t.Helper()
 
 	config := fmt.Sprintf(runnerUnitConfig, env.Host(), e2e.Namespace, jobsUnit)
-	c := claimAPhase(t, env)
+	// The server keeps the state version of the unit at the claim and refuses a plan
+	// of another version, so the test applies the unit before the claim.
+	c := claimAPhaseOf(t, env, func(string) { applyRunnerUnit(t, env, config) })
 	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
-
-	applyRunnerUnit(t, env, config)
 
 	code, out := t.TempDir(), t.TempDir()
 	writeImportConfig(t, code, config)
