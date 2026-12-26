@@ -175,6 +175,8 @@ func classifyProxy(
 	case errors.Is(err, errWrongSessionKind), errors.Is(err, proxysessionsvc.ErrWrongSessionKind):
 		return mk(http.StatusForbidden, protocol.ErrorWrongSessionKind,
 			errWrongSessionKind, proxysessionsvc.ErrWrongSessionKind)
+	case errors.Is(err, runner.ErrIsolation):
+		return mk(http.StatusForbidden, protocol.ErrorIsolationRefused, runner.ErrIsolation)
 	case errors.Is(err, proxysessionsvc.ErrRulesNotRenderable):
 		return mk(http.StatusUnprocessableEntity, protocol.ErrorRulesNotRenderable,
 			proxysessionsvc.ErrRulesNotRenderable)
