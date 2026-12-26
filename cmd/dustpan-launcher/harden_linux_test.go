@@ -88,7 +88,9 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(
 			w,
 			&protocol.RenewResponse{
-				ExpiresAt: time.Now().Add(time.Minute), Lease: protocol.FromStd(time.Minute), Canceled: false,
+				ExpiresAt:   time.Now().Add(time.Minute),
+				Lease:       protocol.FromStd(time.Minute),
+				Canceled:    false,
 				SessionOpen: false,
 			},
 		)

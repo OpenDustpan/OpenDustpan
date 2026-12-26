@@ -1,7 +1,7 @@
 # gate-configuration Specification
 
 ## Purpose
-Gate configuration covers the routes and the service that store, read, list and delete the gates, the access limits, the approval rules and the approval defaults of a scope. The scopes are a namespace, a collection, a unit and the installation, and the installation holds no approval default. It covers the actions, the fresh sign-in, the versions, the limits and the audit entries of these writes. It does not cover how a gate is evaluated, how an approval is given, or the ownership rules and the path sets.
+Gate configuration covers the routes and the service that store, read, list and delete the gates, the access limits, the approval rules and the approval defaults of a scope. The scopes are a namespace, a collection, a unit and the installation, and the installation holds no approval default. It covers the actions, the fresh sign-in, the versions, the limits and the audit entries of these writes, and the refusal of a gate save while tool locks are held. It does not cover how a gate is evaluated, how an approval is given, or the ownership rules and the path sets.
 
 ## Requirements
 
@@ -221,7 +221,6 @@ The service that saves an access limit SHALL refuse a text that names a group wh
 - **WHEN** the service has no group check
 - **THEN** each save of an access limit fails with `ErrUnavailable`
 
-
 ### Requirement: The group guard reads the approval defaults
 
 An add of a member to a group whose ID is in the approvers of an approval default SHALL need a site administrator. The refusal SHALL name the scope of the default and the group. A remove, a delete and a rename SHALL NOT be refused for an approval default. A read error of the defaults SHALL refuse the add.
@@ -237,3 +236,43 @@ An add of a member to a group whose ID is in the approvers of an approval defaul
 #### Scenario: The approval defaults cannot be read
 - **WHEN** the read of the approval defaults fails during an add of a member
 - **THEN** the server refuses the add
+
+### Requirement: A gate save names the held tool locks
+
+The save of a gate at `state.write` SHALL read the tool locks held on the units of its scope. Without `acceptHeldLocks`, a held lock SHALL answer 409 `gate.held-locks`, list each lock with its unit, holder and time, and store nothing. With it, the save SHALL go on and its audit entry SHALL name each lock. A save that would name more than 1000 locks SHALL be refused, so that the entry never hides a lock. A read error SHALL answer 503.
+
+#### Scenario: A lock is held
+- **WHEN** a client holds the lock of a workspace and an administrator saves a gate at `state.write` of its namespace
+- **THEN** the server answers 409 with the code `gate.held-locks` and the lock of the workspace in `heldLocks`, and stores nothing
+
+#### Scenario: The save accepts the held locks
+- **WHEN** the administrator repeats the save with `"acceptHeldLocks": true`
+- **THEN** the server stores the gate and the audit entry of the save names the held lock
+
+#### Scenario: A gate at another decision point
+- **WHEN** an administrator saves a gate at `change.planned` while a lock is held
+- **THEN** the server stores the gate with no flag
+
+#### Scenario: The locks cannot be read
+- **WHEN** the read of the held locks fails
+- **THEN** the server answers 503 with the code `gate.unavailable` and stores nothing
+
+### Requirement: Create-only writes
+
+When a `PUT` of a gate, an access limit, an approval rule or an approval default has the header `If-None-Match: *`, the server SHALL make the object only if it does not exist. The server SHALL check this in the transaction of the write. The server SHALL refuse each other value of the header, and the header together with `If-Match`.
+
+#### Scenario: The object does not exist
+- **WHEN** a manager sends a create-only put of an ID that the scope does not hold
+- **THEN** the server stores the object with version 1
+
+#### Scenario: The object exists
+- **WHEN** a manager sends a create-only put of an ID that the scope holds
+- **THEN** the server answers 412 with code gate.object-exists and the object does not change
+
+#### Scenario: Another request makes the object first
+- **WHEN** another request makes the object after the server read that it does not exist
+- **THEN** the transaction of the write refuses the put, and the server answers 412 with code gate.object-exists
+
+#### Scenario: Unclear precondition
+- **WHEN** a manager sends `If-None-Match` with a version, with more than one value, or together with `If-Match`
+- **THEN** the server answers 400 with code request.if-none-match-invalid and stores nothing
