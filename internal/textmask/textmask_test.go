@@ -85,6 +85,59 @@ func TestReplaceHidesEachValueInARandomText(t *testing.T) {
 	}
 }
 
+// longCases are texts in which a value overlaps itself at many places, or in which many
+// copies of one value occur.
+func longCases() map[string]struct {
+	text   string
+	values []string
+	want   string
+} {
+	const size = 64 << 10
+
+	return map[string]struct {
+		text   string
+		values []string
+		want   string
+	}{
+		"one letter": {
+			strings.Repeat("a", size) + "b", []string{strings.Repeat("a", size/4)}, mark + "b",
+		},
+		"a period of seven": {
+			"c" + strings.Repeat("aaaaaab", size), []string{strings.Repeat("aaaaaab", size/4)}, "c" + mark,
+		},
+		"many copies of a short value": {
+			strings.Repeat("x1", size/2), slices.Repeat([]string{"x"}, 1000), strings.Repeat(mark+"1", size/2),
+		},
+	}
+}
+
+func TestReplaceInALongText(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range longCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := textmask.Replace(tc.text, mark, tc.values); got != tc.want {
+				t.Errorf("Replace gives %d bytes, want %d other bytes", len(got), len(tc.want))
+			}
+		})
+	}
+}
+
+// BenchmarkReplace shows the time and the memory for the texts of longCases.
+func BenchmarkReplace(b *testing.B) {
+	for name, tc := range longCases() {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				textmask.Replace(tc.text, mark, tc.values)
+			}
+		})
+	}
+}
+
 // numbersBelow returns a function that gives a number from 0 to n-1, for n up to 256.
 // The seed is fixed.
 func numbersBelow(t *testing.T) func(n int) int {

@@ -3,75 +3,110 @@
 package textmask
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 )
-
-// place is a part of a text that one or more values cover, from the byte start to
-// the byte before end.
-type place struct{ start, end int }
 
 // Replace returns text with mark in place of each value of values. It hides each byte
 // of each place where a value occurs, also when two values overlap, or when one value
 // is the start or a part of another. Values that overlap give one mark. The order of
 // values has no effect. An empty value hides nothing, and Replace does not look for
 // values in the marks that it writes.
+//
+// The time grows with the length of text times the number of values, but not with the
+// number of places or with their overlap. The memory grows with the length of text, of
+// the longest value and of the result.
 func Replace(text, mark string, values []string) string {
-	var places []place
-	for _, value := range values {
-		places = appendPlaces(places, text, value)
+	// ends holds, for each byte of text, the end of the longest value that starts
+	// there, or 0. It is nil until a value occurs.
+	var ends []int
+
+	// The same value two times has the same places, so it is searched for one time.
+	for _, value := range slices.Compact(slices.Sorted(slices.Values(values))) {
+		ends = markPlaces(ends, text, value)
 	}
 
-	if len(places) == 0 {
+	if ends == nil {
 		return text
 	}
 
-	slices.SortFunc(places, func(a, b place) int { return cmp.Compare(a.start, b.start) })
-
 	var out strings.Builder
 
-	end := 0
+	// kept is the end of the last hidden part. The text after it is not written yet.
+	kept := 0
 
-	for _, p := range places {
-		// A place that starts before the end of the last one is a part of the same mark.
-		if p.start >= end {
-			out.WriteString(text[end:p.start])
+	for start, end := range ends {
+		if end == 0 {
+			continue
+		}
+
+		// A place that starts before the end of the hidden part belongs to the same mark.
+		if start >= kept {
+			out.WriteString(text[kept:start])
 			out.WriteString(mark)
 		}
 
-		end = max(end, p.end)
+		kept = max(kept, end)
 	}
 
-	out.WriteString(text[end:])
+	out.WriteString(text[kept:])
 
 	return out.String()
 }
 
-// appendPlaces appends the places of value in text to places. A place where value
-// overlaps itself is one place.
-func appendPlaces(places []place, text, value string) []place {
+// markPlaces sets in ends the end of each place of value in text, and returns ends. It
+// reads each byte of text a constant number of times on average, also when value
+// overlaps itself.
+func markPlaces(ends []int, text, value string) []int {
 	if value == "" {
-		return places
+		return ends
 	}
 
-	first := len(places)
-
-	for from := 0; ; {
-		i := strings.Index(text[from:], value)
-		if i < 0 {
-			return places
-		}
-
-		start := from + i
-		if last := len(places) - 1; last >= first && start < places[last].end {
-			places[last].end = start + len(value)
-		} else {
-			places = append(places, place{start: start, end: start + len(value)})
-		}
-
-		// The next search starts one byte later, not after the value, because value can
-		// start again inside itself.
-		from = start + 1
+	first := strings.Index(text, value)
+	if first < 0 {
+		return ends
 	}
+
+	if ends == nil {
+		ends = make([]int, len(text))
+	}
+
+	borders := bordersOf(value)
+	matched := 0
+
+	for i := first; i < len(text); i++ {
+		matched = advance(value, borders, matched, text[i])
+		if matched == len(value) {
+			start := i + 1 - len(value)
+			ends[start] = max(ends[start], i+1)
+		}
+	}
+
+	return ends
+}
+
+// bordersOf returns, for each length n from 1 to len(value), the length of the longest
+// text that is the start and the end of value[:n] and is shorter than n. The item of n
+// is at n-1.
+func bordersOf(value string) []int {
+	borders := make([]int, len(value))
+	for i := 1; i < len(value); i++ {
+		borders[i] = advance(value, borders, borders[i-1], value[i])
+	}
+
+	return borders
+}
+
+// advance returns how many bytes of the start of value match after the byte b, when
+// matched bytes matched before it.
+func advance(value string, borders []int, matched int, b byte) int {
+	for matched > 0 && (matched == len(value) || value[matched] != b) {
+		matched = borders[matched-1]
+	}
+
+	if value[matched] == b {
+		matched++
+	}
+
+	return matched
 }
