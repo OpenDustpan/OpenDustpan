@@ -58,7 +58,7 @@ func (f *fixture) lockedNames(t *testing.T) []string {
 	names := make([]string, len(got))
 
 	for i := range got {
-		if got[i].UnitID != want[i].UnitID || (got[i].ManualLock == nil) != (want[i].ManualLock == nil) ||
+		if got[i].UnitID != want[i].UnitID || !sameManualLock(got[i].ManualLock, want[i].ManualLock) ||
 			(got[i].Lock == nil) != (want[i].Lock == nil) {
 			t.Fatalf("locked unit %d = %+v, want %+v", i, got[i], want[i])
 		}
@@ -144,6 +144,16 @@ func testQueryUnitsLocked(t *testing.T, s Store) {
 
 		f.checkFilterCombinations(t, step.name)
 	}
+}
+
+// sameManualLock reports whether two reads of one unit show the same manual
+// lock, with each of its fields.
+func sameManualLock(a, b *inventory.ManualLock) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return *a == *b
 }
 
 // checkFilterCombinations walks the pages of each combination of the unit

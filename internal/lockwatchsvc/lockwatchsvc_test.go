@@ -243,12 +243,12 @@ func TestAManualLockGivesOneNotificationForItsObject(t *testing.T) {
 		{
 			name:   "collection",
 			lock:   manual(manuallock.KindCollection, "dev/payments", since),
-			object: "dev/payments", objectID: "",
+			object: "dev/payments", objectID: "col-1",
 		},
 		{
 			name:   "collection with a space",
 			lock:   manual(manuallock.KindCollection, "dev/Core Team", since),
-			object: "dev/Core Team", objectID: "",
+			object: "dev/Core Team", objectID: "col-1",
 		},
 		{
 			name:   "namespace",
@@ -308,6 +308,46 @@ func TestARenamedUnitGivesNoSecondNotification(t *testing.T) {
 
 	if got := f.outbox.all(); len(got) != 1 {
 		t.Fatalf("notifications = %d, want 1 for one lock", len(got))
+	}
+}
+
+// TestACollectionLockFollowsTheStableID checks that a manual lock of a collection
+// keeps its one notification when the collection gets a new name, and that the
+// lock of a new collection with the old name is another lock.
+func TestACollectionLockFollowsTheStableID(t *testing.T) {
+	t.Parallel()
+
+	ns := newNamespace(t, "dev", "ns-1")
+	since := t0().Add(-2 * time.Hour)
+
+	for _, c := range []struct {
+		name, object, id string
+		want             int
+	}{
+		{"a new name", "dev/billing", "col-1", 1},
+		{"a new collection with the old name", "dev/payments", "col-2", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(ns)
+			second := manual(manuallock.KindCollection, c.object, since)
+			second.ObjectID = c.id
+
+			for _, lock := range []inventory.ManualLock{
+				manual(manuallock.KindCollection, "dev/payments", since), second,
+			} {
+				f.units.entries = []inventory.Entry{manualLocked(ns, "stk-1", "web/prod", lock)}
+
+				if err := f.service(t).CheckAll(t.Context()); err != nil {
+					t.Fatalf("CheckAll of %s: %v", lock.Object, err)
+				}
+			}
+
+			if got := f.outbox.all(); len(got) != c.want {
+				t.Fatalf("notifications = %d, want %d", len(got), c.want)
+			}
+		})
 	}
 }
 
@@ -405,7 +445,12 @@ func TestFailuresAreReportedAndDoNotStopOtherNamespaces(t *testing.T) {
 }
 
 func manual(kind manuallock.Kind, object string, since time.Time) inventory.ManualLock {
+	id := ""
+	if kind == manuallock.KindCollection {
+		id = "col-1"
+	}
+
 	return inventory.ManualLock{
-		Since: since, Kind: string(kind), Object: object, Holder: "alice", Reason: "release freeze",
+		Since: since, Kind: string(kind), Object: object, ObjectID: id, Holder: "alice", Reason: "release freeze",
 	}
 }

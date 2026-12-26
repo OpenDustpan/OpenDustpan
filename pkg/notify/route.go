@@ -702,9 +702,11 @@ type Reader interface {
 	// CanRead reports whether the principal id can read n: the principal
 	// holds each action of ScopeActions(n) on the scope of n, and, for a
 	// unit, each action of UnitActions(n), through the grants on the unit
-	// and on its collections. It returns false and no error for the
-	// notification of a job that names no unit, and for an
-	// unknown or disabled principal. It returns an error only when it
+	// and on its collections. For a notification about a collection, the
+	// principal also holds the read action of that collection. It returns
+	// false and no error for the notification of a job that names no unit,
+	// for a unit or a collection with no stable ID, and for an unknown or
+	// disabled principal. It returns an error only when it
 	// cannot decide. The notification list of the API, Route, Readers and
 	// BeforeAttempt all call it.
 	CanRead(ctx context.Context, id string, n Notification) (bool, error)
