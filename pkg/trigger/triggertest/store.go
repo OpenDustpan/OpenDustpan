@@ -27,6 +27,7 @@ func storeCases() []suiteCase {
 		{"store: put refuses an invalid trigger", casePutInvalid},
 		{"store: a follows binding needs a checked save", caseBinding},
 		{"store: put replaces a trigger of the same ID", casePutReplace},
+		{"store: a replace changes and clears the paths", casePutPaths},
 		{"store: a replace cannot change the unit or the kind", casePutKeepsUnitAndKind},
 		{"store: put refuses a stale fence and a fence of another namespace", casePutFence},
 		{"store: a failed put changes nothing", casePutChangesNothing},
@@ -66,6 +67,7 @@ func caseRoundTrip(t *testing.T, h Harness, _ *Recorder) {
 		scheduleTrigger("s1", a),
 		reviewTrigger("r1", a),
 		withFrequency(scheduleTrigger("s2", a), trigger.Frequency{Preset: "", Cron: "30 4 * * 1-5"}, false),
+		withPaths(reviewTrigger("r2", a), "modules/**\nnet/*.tf"),
 	}
 
 	for i := range triggers {
@@ -80,6 +82,41 @@ func caseRoundTrip(t *testing.T, h Harness, _ *Recorder) {
 			t.Errorf("get %s = %+v, want %+v", tr.ID, got, *tr)
 		}
 	}
+}
+
+// casePutPaths checks that a replace writes the paths of the new save, also when
+// the new save has none.
+func casePutPaths(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+
+	fence := h.Namespace(t, string(acme))
+	a := unit(acme, "a")
+
+	for _, text := range []string{"shared", "modules/**\nshared", ""} {
+		want := withPaths(reviewTrigger("r1", a), text)
+		must(t, "put", h.Store.Put(t.Context(), want, fence, auditOf("trigger:put")))
+
+		got, err := h.Store.Get(t.Context(), acme, want.ID)
+		must(t, "get", err)
+
+		if got != want {
+			t.Errorf("get after a save with the paths %q = %+v, want %+v", text, got, want)
+		}
+
+		list, err := h.Store.List(t.Context(), a)
+		must(t, "list", err)
+
+		if len(list) != 1 || list[0] != want {
+			t.Errorf("list after a save with the paths %q = %+v, want %+v", text, list, want)
+		}
+	}
+}
+
+// withPaths returns tr with the stored paths text, with no check.
+func withPaths(tr trigger.Trigger, text string) trigger.Trigger {
+	tr.Paths = trigger.StoredPaths(text)
+
+	return tr
 }
 
 func caseBinding(t *testing.T, h Harness, _ *Recorder) {
@@ -122,6 +159,11 @@ func casePutInvalid(t *testing.T, h Harness, _ *Recorder) {
 			"review with a frequency",
 			withFrequency(reviewTrigger("x", a), trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}, true),
 		},
+		{"paths on a schedule", withPaths(scheduleTrigger("x", a), "net")},
+		{"paths on a follows trigger", withPaths(followsTrigger("x", b, a), "net")},
+		{"paths that escape the repository", withPaths(reviewTrigger("x", a), "net\n../other")},
+		{"absolute paths", withPaths(reviewTrigger("x", a), "/net")},
+		{"an empty pattern", withPaths(reviewTrigger("x", a), "net\n")},
 	}
 
 	for i := range bad {

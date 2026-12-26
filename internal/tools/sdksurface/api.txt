@@ -2544,9 +2544,12 @@ const pkg/trigger.KindSchedule pkg/trigger.Kind = "schedule"
 const pkg/trigger.MaxClaimSkew time.Duration = 120000000000
 const pkg/trigger.MaxFireReasonLen untyped int = 200
 const pkg/trigger.MaxIDBytes untyped int = 64
+const pkg/trigger.MaxPathPatternBytes untyped int = 255
 const pkg/trigger.MaxPathShown untyped int = 10
+const pkg/trigger.MaxPaths untyped int = 64
 const pkg/trigger.MaxSaverBytes untyped int = 255
 const pkg/trigger.MaxVersionBytes untyped int = 128
+const pkg/trigger.OriginTrigger pkg/unitsettings.Origin = "trigger"
 const pkg/trigger.SettingsAction pkg/identity.Action = "unit:manage"
 const pkg/trigger.StartAction pkg/identity.Action = "unit:run-plan"
 const pkg/trustrule.ClockSkew time.Duration = 60000000000
@@ -4320,6 +4323,11 @@ func (pkg/trigger.Frequency).Validate() error
 func (pkg/trigger.ID).ClaimDelivery(ns pkg/namespace.ID, row pkg/trigger.DeliveryClaimRow, claimID string, nowMS int64) (pkg/trigger.ClaimedDelivery, error)
 func (pkg/trigger.ID).Validate() error
 func (pkg/trigger.Kind).Valid() bool
+func (pkg/trigger.Paths).IsZero() bool
+func (pkg/trigger.Paths).Match(file string) bool
+func (pkg/trigger.Paths).Patterns() []string
+func (pkg/trigger.Paths).Text() string
+func (pkg/trigger.Paths).Validate() error
 func (pkg/trigger.Trigger).DeclaredEdge(updated time.Time) (pkg/graph.Edge, bool)
 func (pkg/trigger.Trigger).Validate() error
 func (pkg/trustrule.BundleID).Validate() error
@@ -5874,6 +5882,7 @@ func pkg/tlspolicy.WrapHandshake(err error, dest string, setting string) error
 func pkg/trigger.CheckClaim(c pkg/trigger.Claim, t pkg/trigger.Trigger, next time.Time, now time.Time) (time.Time, error)
 func pkg/trigger.CheckCycle(existing []pkg/trigger.Trigger, t pkg/trigger.Trigger) error
 func pkg/trigger.CheckLimits(u pkg/trigger.LimitUsage, t *pkg/trigger.Trigger, old *pkg/trigger.Trigger) error
+func pkg/trigger.EffectivePaths(t *pkg/trigger.Trigger, s *pkg/unitsettings.Settings) ([]string, pkg/unitsettings.Origin)
 func pkg/trigger.IsSlot(t pkg/trigger.Trigger, slot time.Time) bool
 func pkg/trigger.Kinds() []pkg/trigger.Kind
 func pkg/trigger.LatestSlot(t pkg/trigger.Trigger, from time.Time, now time.Time) (time.Time, bool, error)
@@ -5882,10 +5891,12 @@ func pkg/trigger.ManualKey(id pkg/trigger.ID, actor string, now time.Time) strin
 func pkg/trigger.NewDispatcher(cfg pkg/trigger.DispatcherConfig) (pkg/trigger.Dispatcher, error)
 func pkg/trigger.NewManager(cfg pkg/trigger.ManagerConfig) (*pkg/trigger.Manager, error)
 func pkg/trigger.NewOutputReadCheck(store pkg/trigger.Store, resolver pkg/trigger.SaverResolver, authorizer pkg/identity.Authorizer) (*pkg/trigger.OutputReadCheck, error)
+func pkg/trigger.NewPaths(patterns []string) (pkg/trigger.Paths, error)
 func pkg/trigger.NewSaverCheck(cfg pkg/trigger.SaverCheckConfig) (pkg/trigger.SaverCheck, error)
 func pkg/trigger.NextSlot(t pkg/trigger.Trigger, after time.Time) (time.Time, error)
 func pkg/trigger.PutSlot(t pkg/trigger.Trigger, at time.Time, prev *pkg/trigger.Trigger, prevNext time.Time) (time.Time, error)
 func pkg/trigger.ScheduleKey(id pkg/trigger.ID, slot time.Time) string
+func pkg/trigger.StoredPaths(text string) pkg/trigger.Paths
 func pkg/trigger.UpstreamKey(id pkg/trigger.ID, version string) string
 func pkg/trigger/jobstarter.New(jobs pkg/trigger/jobstarter.Jobs, units pkg/trigger.Units) (*pkg/trigger/jobstarter.Starter, error)
 func pkg/trigger/triggertest.ActorOf(subject string) pkg/job.Actor
@@ -8231,16 +8242,17 @@ type pkg/trigger.ManualRequest struct{Namespace pkg/namespace.Name; Trigger pkg/
 type pkg/trigger.Outcome struct{Trigger pkg/trigger.ID; Job pkg/job.ID; Err error}
 type pkg/trigger.OutputRead struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Unit pkg/graph.Unit; Source pkg/identity.Object; Secret bool; Caller *pkg/identity.Principal}
 type pkg/trigger.OutputReadCheck struct{}
+type pkg/trigger.Paths struct{}
 type pkg/trigger.PlanRequest struct{Trigger pkg/trigger.ID; Kind pkg/trigger.Kind; IdempotencyKey string; Reason string; Source pkg/job.SourceKind; Saver string; Location pkg/job.Location; Request pkg/trigger.RequestInfo}
 type pkg/trigger.RequestInfo struct{Channel pkg/audit.Channel; SourceIP string; UserAgent string; RequestID string}
-type pkg/trigger.SaveInput struct{RunAsID string; Namespace pkg/namespace.Name; UnitID string; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; SourceID string; Enabled bool}
+type pkg/trigger.SaveInput struct{RunAsID string; Namespace pkg/namespace.Name; UnitID string; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; SourceID string; Paths pkg/trigger.Paths; Enabled bool}
 type pkg/trigger.SaverCheck interface{CheckSave(ctx context.Context, t pkg/trigger.Trigger) error; CheckStart(ctx context.Context, t pkg/trigger.Trigger) error; SaverID(ctx context.Context, subject string) (string, error)}
 type pkg/trigger.SaverCheckConfig struct{Resolver pkg/trigger.SaverResolver; Authorizer pkg/identity.Authorizer; Units pkg/trigger.Units}
 type pkg/trigger.SaverRecord struct{Principal pkg/identity.Principal; ID string}
 type pkg/trigger.SaverResolver interface{Saver(ctx context.Context, subject string) (pkg/trigger.SaverRecord, error)}
 type pkg/trigger.Starter interface{StartPlan(ctx context.Context, actor pkg/job.Actor, unit pkg/graph.Unit, req pkg/trigger.PlanRequest) (pkg/job.ID, error)}
 type pkg/trigger.Store interface{ClaimDue(ctx context.Context, c pkg/trigger.Claim, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Delete(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Followers(ctx context.Context, source pkg/graph.Unit) ([]pkg/trigger.Trigger, error); Get(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, error); List(ctx context.Context, unit pkg/graph.Unit) ([]pkg/trigger.Trigger, error); NextSlot(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (time.Time, error); Stored(ctx context.Context, ns pkg/namespace.Name, id pkg/trigger.ID) (pkg/trigger.Trigger, error); pkg/trigger.Writer}
-type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Enabled bool; LastSaver string; LastSaverID string; RunAsID string}
+type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Paths pkg/trigger.Paths; Enabled bool; LastSaver string; LastSaverID string; RunAsID string}
 type pkg/trigger.Units interface{Find(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error); Object(ctx context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)}
 type pkg/trigger.Versions interface{LastFinal(ctx context.Context, unit pkg/graph.Unit) (string, bool, error)}
 type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error}
