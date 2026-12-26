@@ -543,12 +543,21 @@ func removeOldCorpusCases(t *testing.T, release string, cases []corpusCase) {
 func writeCorpusCase(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 
-	fresh, err := os.MkdirTemp(filepath.Dir(filepath.Dir(dir)), "corpus-*")
-	if err != nil {
-		t.Fatalf("make the directory: %v", err)
+	// The new directory is beside the corpus, so a test never reads a part of it.
+	fresh := filepath.Join(filepath.Dir(filepath.Dir(dir)), "new-"+filepath.Base(dir))
+
+	remove := func() {
+		if err := os.RemoveAll(fresh); err != nil {
+			t.Errorf("remove the new directory: %v", err)
+		}
 	}
 
-	defer func() { _ = os.RemoveAll(fresh) }()
+	remove()
+	t.Cleanup(remove)
+
+	if err := os.Mkdir(fresh, 0o750); err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
 
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(fresh, name), []byte(content), 0o600); err != nil {

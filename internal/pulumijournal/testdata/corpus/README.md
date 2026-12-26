@@ -107,11 +107,11 @@ The cases together hold each kind of journal entry from 0 to 10.
 
 No recorded case holds these forms, because no program was found that makes the
 CLI send them. The tests of `internal/pulumijournal` that build their entries by
-hand cover the first two:
+hand cover them:
 
 - a success that removes a resource which the same update made;
 - a state migration that patches the base or the new states;
-- a state migration that marks a resource for a delete or a replacement;
+- a state migration after a mark for a delete or a replacement;
 - the outputs of a resource that the update does not touch otherwise;
 - an entry that marks a new resource of the same update for a delete or a
   replacement.
