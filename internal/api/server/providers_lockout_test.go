@@ -159,13 +159,13 @@ func (e lockoutEnv) setPasswordSignIn(t *testing.T, value string) {
 	}
 }
 
-// providerEnabled reports whether the stored provider id is enabled.
-func (e lockoutEnv) providerEnabled(t *testing.T, id string) bool {
+// betaEnabled reports whether the stored provider beta is enabled.
+func (e lockoutEnv) betaEnabled(t *testing.T) bool {
 	t.Helper()
 
-	p, err := e.admin.Get(t.Context(), id)
+	p, err := e.admin.Get(t.Context(), "beta")
 	if err != nil {
-		t.Fatalf("get %s: %v", id, err)
+		t.Fatalf("get beta: %v", err)
 	}
 
 	return p.Enabled
@@ -215,7 +215,7 @@ func TestSignInProviderRefusesRemovingTheLastProvider(t *testing.T) {
 
 			wantDenied(t, e.store, noSignInPathCode)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})
@@ -255,7 +255,7 @@ func TestSignInProviderRemovalFailsClosed(t *testing.T) {
 
 			e.failList.Store(false)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})

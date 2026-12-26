@@ -1117,8 +1117,8 @@ func isCheckViolation(err error) bool {
 }
 
 // guardSiteAdministrator returns the body of a transaction that runs change,
-// which ends a principal, a membership or a grant, and returns
-// access.ErrLastSiteAdministrator when the change takes the last site
+// which ends a principal, a membership, a grant or a way to sign in, and
+// returns access.ErrLastSiteAdministrator when the change takes the last site
 // administrator, or the last one that can sign in and whose role has no end.
 // The count runs in the transaction of the change, so a change that commits
 // first is in the count. An installation with no site administrator before the

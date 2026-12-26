@@ -20,7 +20,7 @@ import (
 	"net/url"
 	"slices"
 
-	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -440,14 +440,11 @@ func (h *Handler) failProviderChange(
 
 	err = providerLockoutError(err)
 
-	outcome, reason := audit.OutcomeFailure, ""
-	if isProviderLockout(err) {
+	outcome, reason := audit.OutcomeFailure, providerLockoutReason(err)
+	if reason != "" {
 		// The server refused the change on a rule, or could not check the
 		// rule, so the entry says denied and names the rule by its error code.
-		outcome, reason = audit.OutcomeDenied, errcode.LocalUserNoSignInPath
-		if errors.Is(err, errSignInPathUnknown) {
-			reason = errcode.LocalUserUnavailable
-		}
+		outcome = audit.OutcomeDenied
 	}
 
 	h.appendServerChangeReason(r, caller, serverChange{
@@ -457,13 +454,16 @@ func (h *Handler) failProviderChange(
 	h.writeError(r.Context(), w, err)
 }
 
-// providerLockoutError returns the refusal of the rule of a sign-in path for
-// an error of the store, and err as it is for any other error. The
-// transaction of a disable or a delete applies the rule after the write.
+// providerLockoutError returns the refusal of the rule of a sign-in path, or
+// of the rule of the last site administrator, for an error of the store, and
+// err as it is for any other error. The transaction of the change applies each
+// rule after the write.
 func providerLockoutError(err error) error {
 	switch {
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errProviderNoSignInPath
+	case errors.Is(err, access.ErrLastSiteAdministrator):
+		return errLastAdministratorSignIn
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
 	default:

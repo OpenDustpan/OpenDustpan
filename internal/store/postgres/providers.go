@@ -105,7 +105,8 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 		return err
 	}
 
-	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+	// An enabled provider turns the password sign-in of the local users off.
+	return s.inGuardedServerAuditTx(ctx, func(tx serverAuditTx) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
@@ -187,7 +188,7 @@ func (s *Store) UpdateProviderConfig(
 		return err
 	}
 
-	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+	return s.inGuardedServerAuditTx(ctx, func(tx serverAuditTx) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
@@ -249,7 +250,7 @@ func (s *Store) DisableProviderConfig(
 
 	rev := revocation{kind: maintenance.RevokedProvider, target: id, endReason: string(session.ReasonEnded)}
 
-	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})
@@ -275,7 +276,7 @@ func (s *Store) DisableProviderConfig(
 		}
 
 		return nil
-	})
+	}))
 }
 
 // DeleteProviderConfig implements session.ProviderConfigStore. It runs on the

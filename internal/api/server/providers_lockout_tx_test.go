@@ -85,7 +85,7 @@ func TestSignInProviderRemovalIsCheckedInTheTransaction(t *testing.T) {
 
 			wantDenied(t, e.store, noSignInPathCode)
 
-			if !e.providerEnabled(t, "beta") {
+			if !e.betaEnabled(t) {
 				t.Fatal("the refused change disabled beta")
 			}
 		})

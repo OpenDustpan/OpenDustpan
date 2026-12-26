@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -759,6 +760,8 @@ func settingsChangeError(err error) error {
 	switch {
 	case errors.Is(err, localuser.ErrNoSignInPath):
 		return errNoSignInPath
+	case errors.Is(err, access.ErrLastSiteAdministrator):
+		return errLastAdministratorSignIn
 	case errors.Is(err, localuser.ErrSignInPathUnavailable):
 		return errSignInPathUnknown
 	case errors.Is(err, setting.ErrFreshStepRequired):

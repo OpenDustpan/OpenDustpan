@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -27,6 +28,7 @@ import (
 type LastingAdministratorHarness struct {
 	Store     storetest.BreakGlassWriteStore
 	Providers session.ProviderConfigStore
+	Settings  setting.Store
 	// SetFacts gives the store the values of the configuration.
 	SetFacts func(facts signinpath.Facts)
 	// ClaimTx runs fn in the transaction of a group claim sync.
@@ -213,11 +215,11 @@ func lastingLocalCases() []lastingCase {
 		},
 		{
 			name: "a local user with a password while a provider turns the password sign-in off", refused: true,
-			seed: seeds(password, seedProvider(true)),
+			seed: seeds(seedProvider(true), password),
 		},
 		{
 			name: "a local user with a password while the password sign-in is on beside a provider", refused: true,
-			seed: seeds(password, seedProvider(true), seedPasswordSignIn("true")),
+			seed: seeds(seedProvider(true), password, seedPasswordSignIn("true")),
 		},
 		{
 			name: "a local user with a password beside a provider of the configuration", refused: true,
@@ -743,34 +745,41 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 	return func(t *testing.T, h LastingAdministratorHarness) {
 		t.Helper()
 
-		const id = "corp"
-
-		p := session.ProviderConfig{
-			CreatedAt:    caseTime(),
-			UpdatedAt:    caseTime(),
-			ID:           id,
-			Mode:         session.ModeOIDC,
-			Issuer:       "https://" + id + ".idp.example",
-			DisplayName:  id,
-			ClientID:     "dustpan",
-			SealedSecret: []byte("sealed"),
-			Scopes:       []string{"profile"},
-			OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
-				EmailClaim: "",
-			},
-			Version:    1,
-			AutoCreate: true,
-			Enabled:    enabled,
-		}
-
-		err := h.Providers.CreateProviderConfig(
-			t.Context(),
-			p,
-			storetest.ServerChange(caseTime(), "sign-in-provider:"+id),
-		)
-		if err != nil {
-			t.Fatalf("create the provider %q: %v", id, err)
+		if err := createCorp(t, h, enabled); err != nil {
+			t.Fatalf("create the provider corp: %v", err)
 		}
 	}
+}
+
+// corpProvider returns the identity provider corp.
+func corpProvider(enabled bool) session.ProviderConfig {
+	const id = "corp"
+
+	return session.ProviderConfig{
+		CreatedAt:    caseTime(),
+		UpdatedAt:    caseTime(),
+		ID:           id,
+		Mode:         session.ModeOIDC,
+		Issuer:       "https://" + id + ".idp.example",
+		DisplayName:  id,
+		ClientID:     "dustpan",
+		SealedSecret: []byte("sealed"),
+		Scopes:       []string{"profile"},
+		OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			EmailClaim: "",
+		},
+		Version:    1,
+		AutoCreate: true,
+		Enabled:    enabled,
+	}
+}
+
+// createCorp stores the identity provider corp.
+func createCorp(t *testing.T, h LastingAdministratorHarness, enabled bool) error {
+	t.Helper()
+
+	return h.Providers.CreateProviderConfig(
+		t.Context(), corpProvider(enabled), storetest.ServerChange(caseTime(), "sign-in-provider:corp"),
+	)
 }

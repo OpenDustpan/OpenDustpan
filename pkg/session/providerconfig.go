@@ -489,7 +489,9 @@ func hasControl(s string) bool {
 type ProviderConfigStore interface {
 	// CreateProviderConfig stores p. It returns ErrProviderExists when the
 	// ID is in use and ErrInvalidProvider for a provider that fails
-	// Validate.
+	// Validate. It returns access.ErrLastSiteAdministrator, with no change,
+	// when no site administrator could sign in after the create: an enabled
+	// provider turns the password sign-in of the local users off.
 	CreateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry) error
 	// GetProviderConfig returns the provider id, or ErrProviderNotFound.
 	GetProviderConfig(ctx context.Context, id string) (ProviderConfig, error)
@@ -506,6 +508,8 @@ type ProviderConfigStore interface {
 	// p is disabled, the same transaction also applies path after the write
 	// and returns localuser.ErrNoSignInPath or
 	// localuser.ErrSignInPathUnavailable, with no change, when path refuses.
+	// It returns access.ErrLastSiteAdministrator, with no change, when no site
+	// administrator could sign in after the update.
 	UpdateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) error
 	// DisableProviderConfig sets the provider p.ID to disabled when its stored
 	// version is p.Version-1, and sets the version to p.Version and the update
@@ -518,7 +522,9 @@ type ProviderConfigStore interface {
 	// returns ErrProviderNotFound for an unknown ID and ErrProviderChanged for
 	// another stored version. The same transaction applies guard after the
 	// write and returns its refusal, with no change; a nil guard applies the
-	// strictest rule of the store.
+	// strictest rule of the store. It returns access.ErrLastSiteAdministrator,
+	// with no change, when no site administrator could sign in after the
+	// disable.
 	DisableProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry, guard setting.Guard) error
 	// DeleteProviderConfig deletes the provider id. It returns
 	// ErrProviderNotFound for an unknown ID, and ErrProviderInUse while a

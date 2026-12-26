@@ -116,7 +116,8 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inTx(ctx, func(q *db.Queries) error {
+	// An enabled provider turns the password sign-in of the local users off.
+	return s.inTx(ctx, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
@@ -151,7 +152,7 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 		}
 
 		return appendProviderEntry(ctx, q, e)
-	})
+	}))
 }
 
 // GetProviderConfig implements session.ProviderConfigStore.
@@ -207,7 +208,7 @@ func (s *Store) UpdateProviderConfig(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inTx(ctx, func(q *db.Queries) error {
+	return s.inTx(ctx, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		if err := validServerEntry(e); err != nil {
 			return err
 		}
@@ -255,7 +256,7 @@ func (s *Store) UpdateProviderConfig(
 		}
 
 		return appendProviderEntry(ctx, q, e)
-	})
+	}))
 }
 
 // DisableProviderConfig implements session.ProviderConfigStore. It runs on the
@@ -272,7 +273,7 @@ func (s *Store) DisableProviderConfig(
 
 	rev := revocation{kind: maintenance.RevokedProvider, target: id, endReason: string(session.ReasonEnded)}
 
-	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
+	return s.inRevokingTxOf(ctx, &e, rev, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
 			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})
@@ -298,7 +299,7 @@ func (s *Store) DisableProviderConfig(
 		}
 
 		return nil
-	})
+	}))
 }
 
 // DeleteProviderConfig implements session.ProviderConfigStore. It runs on the

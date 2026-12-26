@@ -17,7 +17,11 @@ func TestLastingAdministratorConformance(t *testing.T) {
 		st := openInternalTemplated(t)
 
 		return storetest.LastingAdministratorHarness{
-			Store: st, Providers: st, SetFacts: st.SetSignInFacts, ClaimTx: claimRunner{s: st}.InTx,
+			Store:     st,
+			Providers: st,
+			Settings:  st.SettingStore(),
+			SetFacts:  st.SetSignInFacts,
+			ClaimTx:   claimRunner{s: st}.InTx,
 			ExecForTest: func(t *testing.T, statement string) {
 				t.Helper()
 
@@ -30,5 +34,6 @@ func TestLastingAdministratorConformance(t *testing.T) {
 
 	storetest.RunLastingAdministrator(t, newHarness)
 	storetest.RunLastingAdministratorWrites(t, newHarness)
+	storetest.RunLastingAdministratorSignIn(t, newHarness)
 	storetest.RunLastingAdministratorWarning(t, newHarness)
 }

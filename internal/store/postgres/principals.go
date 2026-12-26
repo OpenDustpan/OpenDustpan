@@ -1021,8 +1021,8 @@ func isCheckViolation(err error) bool {
 }
 
 // guardSiteAdministrator returns the body of a transaction that runs change,
-// which ends a principal, a membership or a grant, and returns
-// access.ErrLastSiteAdministrator when the change takes the last site
+// which ends a principal, a membership, a grant or a way to sign in, and
+// returns access.ErrLastSiteAdministrator when the change takes the last site
 // administrator, or the last one that can sign in and whose role has no end.
 // The count runs in the transaction of the change, so a change that commits
 // first is in the count. An installation with no site administrator before the
@@ -1064,6 +1064,16 @@ func guardSiteAdministrator(
 
 		return nil
 	}
+}
+
+// inGuardedServerAuditTx is inServerAuditTx for a write that can take the
+// sign-in of a site administrator: it refuses the write with
+// access.ErrLastSiteAdministrator, as guardSiteAdministrator does. The lock of
+// the server audit scope comes before the first count.
+func (s *Store) inGuardedServerAuditTx(ctx context.Context, fn func(tx serverAuditTx) error) error {
+	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+		return guardSiteAdministrator(ctx, s.signInFacts, func(*db.Queries) error { return fn(tx) })(tx.q)
+	})
 }
 
 // countSiteAdministrators counts the holders of the role site-administrator,

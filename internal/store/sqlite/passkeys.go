@@ -90,9 +90,9 @@ func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, s.signInFacts, func(q *db.Queries) error {
 		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
-	})
+	}))
 }
 
 // RotatePasskey implements mfa.PasskeyStore.

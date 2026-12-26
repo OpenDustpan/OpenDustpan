@@ -117,7 +117,8 @@ func patchTouches(patch setting.Patch, key string) bool {
 // isSettingsLockout reports whether err is the refusal of a change that would
 // lock people out.
 func isSettingsLockout(err error) bool {
-	return isIPAllowlistLockout(err) || errors.Is(err, errNoSignInPath) || errors.Is(err, errSignInPathUnknown)
+	return isIPAllowlistLockout(err) || errors.Is(err, errNoSignInPath) || errors.Is(err, errSignInPathUnknown) ||
+		errors.Is(err, errLastAdministratorSignIn)
 }
 
 // errProviderNoSignInPath refuses a disable or a delete of the last enabled
@@ -128,6 +129,15 @@ var errProviderNoSignInPath = &codedError{
 	message: "the change removes the last identity provider while " + localuser.SettingEnabled +
 		" is \"false\", so nobody could sign in to the console: add another identity provider first, or set " +
 		localuser.SettingEnabled + " to \"true\" or to null",
+}
+
+// errLastAdministratorSignIn refuses a change of the ways to sign in that would
+// leave the installation with no site administrator that can sign in. The text
+// names the two steps that make the change possible.
+var errLastAdministratorSignIn = &codedError{
+	status: http.StatusConflict, code: errcode.AccessLastSiteAdministrator, args: nil,
+	message: "after the change, no site administrator could sign in: first add a passkey to a site administrator " +
+		"that is a local user, or add a break-glass account with a passkey and give it the site-administrator role",
 }
 
 // checkProviderRemovalLockout refuses a change that disables or deletes the
@@ -213,8 +223,19 @@ func (h *Handler) localPasswordOff(ctx context.Context) (bool, error) {
 	return item.Value == passwordSignInOff, nil
 }
 
-// isProviderLockout reports whether err is the refusal of a provider change
-// that would leave no sign-in path, or that the server could not check.
-func isProviderLockout(err error) bool {
-	return errors.Is(err, errProviderNoSignInPath) || errors.Is(err, errSignInPathUnknown)
+// providerLockoutReason returns the audit reason of the refusal of a provider
+// change that would leave no sign-in path or no site administrator that can
+// sign in, or that the server could not check. It returns "" for any other
+// error.
+func providerLockoutReason(err error) string {
+	switch {
+	case errors.Is(err, errProviderNoSignInPath):
+		return errcode.LocalUserNoSignInPath
+	case errors.Is(err, errLastAdministratorSignIn):
+		return errcode.AccessLastSiteAdministrator
+	case errors.Is(err, errSignInPathUnknown):
+		return errcode.LocalUserUnavailable
+	default:
+		return ""
+	}
 }
