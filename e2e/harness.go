@@ -609,15 +609,40 @@ func startInprocessServer(
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
 	if in.servesTLS() {
-		if clientAuth != tls.NoClientCert {
-			ts.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: clientAuth}
-		}
+		ts.TLS = inprocessTLS(tb, in, clientAuth)
 		ts.StartTLS()
 	} else {
 		ts.Start()
 	}
 
 	return &inprocessServer{URL: ts.URL, Client: ts.Client(), ts: ts, close: ts.Close}, build, signIn
+}
+
+// inprocessTLS returns the TLS configuration of an in-process server. The
+// public URL of an env with passkeys has the host name localhost, and the
+// server puts it in the links of the state, so the certificate of that env
+// names localhost and the loopback address. The default certificate of httptest
+// does not name localhost.
+func inprocessTLS(tb testing.TB, in envInput, clientAuth tls.ClientAuthType) *tls.Config {
+	tb.Helper()
+
+	config := &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: clientAuth}
+	if clientAuth != tls.NoClientCert {
+		config.MinVersion = tls.VersionTLS13
+	}
+
+	if in.passkeys {
+		files := writeBackendCert(tb, in.dir)
+
+		pair, err := tls.LoadX509KeyPair(files.cert, files.key)
+		if err != nil {
+			tb.Fatalf("load the certificate of the server: %v", err)
+		}
+
+		config.Certificates = []tls.Certificate{pair}
+	}
+
+	return config
 }
 
 // runPublicURL returns the public URL of the server that runs its own
