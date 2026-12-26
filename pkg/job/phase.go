@@ -218,7 +218,7 @@ func stepNamed(steps []Step, name string) (*Step, bool) {
 // ReasonRestored is the reason of a job that a restore ended, and of a job
 // whose phase operation a restore lost.
 const ReasonRestored = "a restore ended this job: it can have run after the backup, " +
-	"so examine its stack or workspace, then start a new job"
+	"so examine its stack or workspace, and for a write-back its branch in git, then start a new job"
 
 // AfterOperationEnded returns the event that a reconcile schedule applies to
 // the job of o. The Reconciler of the schedule job.reconcile calls it. o is a job that is dispatched, running or

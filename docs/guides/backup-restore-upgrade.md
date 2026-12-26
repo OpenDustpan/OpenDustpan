@@ -127,6 +127,43 @@ still `checking`. Use the same key-encryption key and the same schema version as
 source. The database may differ: a backup of SQLite restores into PostgreSQL
 and a backup of PostgreSQL restores into SQLite.
 
+**Before you restore a copy into a second installation:** the copy has the Git
+host connections of the first installation, so it can clean up after the
+write-backs of the first installation. It then closes a good review request that
+waits for its merge, and deletes the branch. This occurs for a job whose commit
+had started when the backup was made. It also occurs later, when a job that waits
+in the copy for its merge reaches its time limit. To prevent this, do these steps
+in the second installation:
+
+1. Enter maintenance mode before the restore. The mode stays on after the
+   restore, and the cleanup waits while it is on:
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/dustpan/v1/maintenance/enter
+   ```
+
+2. Restore the backup.
+3. In each namespace, revoke the grant of `housekeeping:write-back-cleanup`. The
+   list of the grants shows it with the role `housekeeping-write-back-cleanup`.
+   This works in maintenance mode:
+
+   ```sh
+   curl -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/server/namespaces/<namespace>/grants
+   curl -X DELETE -H "Authorization: Bearer $DUSTPAN_ADMIN_TOKEN" \
+     https://dustpan.example/api/server/namespaces/<namespace>/grants/<grantID>
+   ```
+
+4. Leave maintenance mode (see
+   [Console sessions after a restore](#console-sessions-after-a-restore)). The
+   cleanup then calls no Git host, and the field `cleanup` of each such job says
+   that the grant is missing.
+
+The copy then cleans up after none of its write-backs. To start the cleanup
+again, grant the role again (see
+[Housekeeping principals](../explanation/housekeeping-principals.md)).
+
 | Restore error | Cause | What to do |
 | --- | --- | --- |
 | `backup data is corrupt` | A housekeeping principal is missing, deleted or has a different identity. An unknown built-in principal or reserved ID also causes this error. | Restore an unchanged copy that has all the built-in housekeeping principals. |
@@ -280,7 +317,8 @@ before it writes.
 The restore ends each open job of the backup that can change resources or the
 code in git: an apply, a destroy and a write-back. The backup cannot show if a
 person canceled such a job later, so the server never starts it again. Start a
-new job to make a new plan. A plan, a refresh and a drift check stay open.
+new job to make a new plan. A plan, a refresh and a drift check stay open. A
+write-back that made its commit and waits for its state version stays open too.
 
 The state and the reason of an ended job describe the job when the backup was
 made. A job that waited in the backup can have run after the backup, and the
@@ -298,13 +336,13 @@ After each restore, examine each stack and workspace whose job ran after the
 backup. For a write-back, examine the branch in git too: a direct push stays, and
 a review request that the job opened after the backup can still be open.
 
-A write-back that was running in the backup, with a review request as its
-delivery, gets the usual cleanup after the restore. The server closes the review
-request and deletes the branch. It changes nothing when a person merged the
-review request, and it keeps a branch to which a person pushed. The field
-`cleanup` of the job shows the result. If you restore the backup into another
-installation with the same Git host connection, that installation does this
-cleanup, also for a job that still runs in the first installation.
+A write-back whose commit had started when the backup was made, with a review
+request as its delivery, gets the usual cleanup after the restore. The server
+closes the review request and deletes the branch. For each other write-back, the
+paragraph before this one applies. The cleanup changes nothing when a person
+merged the review request. When a person pushed to the branch, the server closes
+the review request and keeps the branch, and the person can open the review
+request again. The field `cleanup` of the job shows the result.
 
 To continue on a workspace that a restore locked, compare its resources with its
 state. Then run `tofu force-unlock` with the lock ID that the refused command

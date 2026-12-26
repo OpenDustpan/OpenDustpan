@@ -436,6 +436,11 @@ records `unit:write` with outcome `denied` in the audit log.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
+- A restore ends each open apply, destroy and write-back of the backup, except a
+  write-back that waits for its state version. No grant and no setting changes
+  this. The reason: a person can have canceled the job after the backup, and the
+  backup does not show it. Each ended job has one entry in the audit log
+  ([Restore](../guides/backup-restore-upgrade.md)).
 - Nobody holds the lock that a restore sets on a workspace. Its holder is
   `housekeeping:restore`, a subject that no principal and no token can have. An
   unlock, a state write and a restore of a state version under this lock get the
