@@ -24,6 +24,7 @@ The user path:
 | The person may plan, but not apply. | The CLI stops with its own text, "Insufficient rights to apply changes". The API answers 403 with the action `unit:run-apply` or `unit:run-destroy`. | `tofu plan` |
 | An approver rejected the job, or nobody approved in time. | The run is `discarded`. The job names who rejected it, or says that the wait ended. | `tofu apply` |
 | The saved plan is older than the maximum plan age. | The run is not confirmable, and the CLI names its status. | `tofu plan -out FILE` |
+| A gate of the plan gave an error. | `yes` answers 409 that names the gate and the decision record. Nothing is applied. | the audited break-glass, or `tofu apply` after the gate works |
 | An address of `-target` or `-replace` is not valid. | 422 that names the attribute, not the value. | `tofu plan -target ADDRESS` |
 
 ## What Changes
@@ -50,9 +51,12 @@ Out of scope:
 Depends on:
 
 - `cli-driven-remote-execution`.
-- The change `launcher-stored-plan` (#5662): the launcher stores the plan and
-  applies exactly that plan.
-- The claim of the apply phase, which comes after #5662.
+- The claim of the apply phase. The launcher already stores the plan and applies
+  exactly that plan (`openspec/specs/launcher-stored-plan`).
+- `evaluate-gates-on-pulumi-jobs`: the evaluation of `change.planned`. This change
+  calls it for a CLI run and stores the approval gates of its requirements (task
+  1.4g).
+- `operation-lifecycle`: the outcome unknown and the lock that stays.
 - The state write of the job token in an apply phase.
 
 ## What main already does
@@ -70,6 +74,13 @@ Depends on:
   approval defaults. No job has a decision record of `change.planned`.
 - Nothing reports a plan with no change:
   `git grep detailed-exitcode -- 'pkg/*.go' 'internal/*.go'` finds no line.
+- Three places refuse an exit code other than 0 of a step with no `AllowFailure`:
+  `storePlan` and the end of the phase in `pkg/launcher/run`, and `checkStepEnded` in
+  `pkg/job/phase.go`.
+- `checkDestroyProof` in `internal/store/jobstore` asks for a fresh step for each
+  approve verdict on a destroy, whatever the type of the gate. `GatesProgress` in
+  `pkg/job/match.go` counts each gate that is no confirmation as an approval gate.
+- `pkg/gate` always writes `autoApply: false`.
 
 ## ADR check
 
@@ -77,27 +88,48 @@ Depends on:
   Quote of decision 2: "`actions/apply` is a request to apply. It is not an
   approval." Quote of decision 4: "The job applies with no second call only when
   the decision record of `change.planned` has `autoApply: true` and no approval
-  requirement waits." Conflict: none.
+  requirement waits." Conflict: none for these. Decision 3 gives one message for
+  a stale plan: "The state changed after the plan. Run tofu apply again." A plan
+  is also stale when it is too old or redacted. For these two causes the message
+  would be false, so `design.md` decision 4 gives each its own text
+  (lead, 2026-12-26). The message of the owner stays word for word for a changed
+  state, and the end of the run is the same.
+- **ADR 224 decision 13** (owner). Quote: "An engine that does not answer stops
+  the change with `gate.ErrUnavailable`." Quote of the part of 2026-10-18: "A
+  change that a gate error stops waits in the approval wait with the cause
+  `gate-error`". The run waits so, each request and each dispatch is refused, and
+  only a break-glass evaluates the gate again (`design.md`, decision 15). On main,
+  `change.planned` refuses each break-glass. Until that changes, the wait ends by
+  its timeout or a discard. Conflict: none.
+- **ADR 439 decisions 1, 9 and 12** (owner). Quote: "The state lock stays until a
+  person examines the infrastructure and releases the lock with an audited
+  force-unlock." A cancel leaves the lock free only when the tool ends in the
+  grace period and its signed result arrives (`design.md`, decision 17). The
+  runner pool sets the grace period, and this change sets none. Conflict: none.
 - **ADR 254** (not owner-tagged). ADR 452 changes decisions 1, 7, 9 and 10.
   Current rule: this ADR, with ADR 300, 310, 350 and 452. Conflict: none.
 - **ADR 229 decision 3** (owner). Quote: "`autoApply` is `true` only when the
   result is `allow`." Current rule: this ADR, with ADR 286. This change reads
   `autoApply` and never sets it. Conflict: none.
-- **ADR 225** (decisions 1, 2, 4, 5, 6 and 9 are owner-tagged). The approval
-  rules decide who approves and how many. The request to apply fills no place of
-  an approval. Conflict: none.
+- **ADR 225** (decisions 1, 2, 4, 5, 6 and 9 are owner-tagged), with ADR 212
+  decision 3, ADR 227 and ADR 385. The
+  approval rules decide who approves and how many. The request to apply fills no
+  place of an approval. Quote of decision 5: "An approval of a change that holds a
+  `destroy` needs a fresh authentication, always." It stays for each approval, and
+  for each request that did not come with a CLI token (`design.md`, decision 18). ADR
+  431 and ADR 435 limit which machine may approve. A request approves nothing, so
+  they do not limit it.
+  Conflict: none.
 - **ADR 102 decision 7** (not owner-tagged). Quote: "The job then goes back to
   its plan phase (`replan`), plans again, and asks for approval again." ADR 452
   decision 3 changes it for the run of a CLI only. Conflict: none.
 - **ADR 100 decisions 4, 7, 10 and 11** (not owner-tagged). ADR 452 extends
-  decision 4 with the phases of a refresh. This change adds no state and no
-  transition. Conflict: none.
+  decision 4 with the phases of a refresh, and ADR 439 changes decision 7. This
+  change adds no state and no transition: a `deny` at the end of the plan is
+  `phase-failed`, and a `deny` in the wait is `rejected`, or `phase-failed` when the job is `queued`. Conflict: none.
 - **ADR 213 decision 3** (not owner-tagged). Quote: "When the plan phase of a
   job finds no change, the job ends `succeeded`." The run is then
   `planned_and_finished`. Conflict: none.
-- **ADR 134 decision 9** (owner). A newer owner decision of 19 December 2026
-  makes the grace period a setting of the runner pool. #5672 records it. This
-  change sets no grace period. Conflict: none.
 - **ADR 310 decisions 2 and 3** (owner). A targeted run is marked in the audit
   (task 3.2). The values of a run stay sealed "for the run only": the apply phase
   reads them for the masker, and the end of the job deletes them. Conflict: none.
