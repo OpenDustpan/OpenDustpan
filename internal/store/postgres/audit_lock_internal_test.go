@@ -88,6 +88,40 @@ func TestAuditedWritesAtTheSameTime(t *testing.T) {
 	}
 }
 
+// AuditRaceWritesForTest returns n writes of each kind of auditRaces in the
+// namespace acme with the fence f. Each write appends one audit entry.
+func AuditRaceWritesForTest(t *testing.T, s *Store, f namespace.Fence, n int) []func(ctx context.Context) error {
+	t.Helper()
+
+	fx := newChangeOrderFixture(s)
+	coExec(t, s, `UPDATE namespaces SET output_sharing_default = 'namespace' WHERE name = 'acme'`)
+
+	races := auditRaces()
+	writes := make([]func(ctx context.Context) error, 0, len(races)*n)
+
+	for k, race := range races {
+		for i := range n {
+			writes = append(writes, race.prepare(t, fx, f, k*n+i))
+		}
+	}
+
+	return writes
+}
+
+// AuditCountForTest returns the number of audit entries of ns.
+func AuditCountForTest(t *testing.T, s *Store, ns namespace.Name) int {
+	t.Helper()
+
+	return len(changeOrderEntries(t, s, ns))
+}
+
+// RunAtOnceForTest is runAtOnce for the tests of the package postgres_test.
+func RunAtOnceForTest(t *testing.T, writes []func(ctx context.Context) error) error {
+	t.Helper()
+
+	return runAtOnce(t, writes)
+}
+
 // runAtOnce starts every write at the same time and joins their errors.
 func runAtOnce(t *testing.T, writes []func(ctx context.Context) error) error {
 	t.Helper()
