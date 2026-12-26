@@ -140,7 +140,7 @@ func runningApplyBody(unitID string) string {
 		`"changesResources":true}],"pool":"rpl-e2e","profile":""},"reason":"",`+
 		`"phases":[{"kind":"plan"},{"kind":"apply","claims":1,"startedAt":"2026-01-02T03:04:05Z",`+
 		`"steps":[{"name":"apply","token":1,"startedAt":"2026-01-02T03:04:06Z"}]}],`+
-		`"startedBy":"alice","source":"api","agent":"","agentMode":"","verification":"none","requestHash":""}`,
+		`"startedBy":"alice","source":"api","agent":"","agentMode":"","verification":"","requestHash":""}`,
 		e2e.Namespace, e2e.Workspace, unitID)
 }
 

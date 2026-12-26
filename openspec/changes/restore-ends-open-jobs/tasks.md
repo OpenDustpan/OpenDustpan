@@ -7,15 +7,15 @@
 
 - [x] 2.1 SECURITY. Set the lock of a restore, keep it through a later restore and show it in the inventory. Check: `TestJobRestoreEnds`.
 - [x] 2.2 SECURITY. Refuse the holder in the workspace service. Check: `TestNobodyHoldsTheLockOfARestore`, `TestRestoreOfAVersionUnderTheLockOfARestore`, `TestForceUnlockEndsTheLockOfARestore`.
-- [ ] 2.3 SECURITY. Refuse the holder in both adapters, with a denial entry. Check: `TestNobodyHoldsTheLockOfARestore` in each adapter, `TestUnlockOfTheLockOfARestoreIsAudited`.
+- [x] 2.3 SECURITY. Refuse the holder in both adapters, with a denial entry. Check: `TestNobodyHoldsTheLockOfARestore` in each adapter, `TestUnlockOfTheLockOfARestoreIsAudited`.
 - [x] 2.4 Let an operator enter maintenance mode under such a lock. Check: `TestEnterPassesUnderTheLockOfARestore`.
 
 ## 3. The runner
 
 - [x] 3.1 SECURITY. Refuse a late report and keep its result in the audit log. Check: `TestLateReportAfterARestore`, `TestLateReportTwiceKeepsOneEntry`, `TestForgedLateReportKeepsNoResult`, `TestRestoredJobGetsNoMoreTime`.
-- [ ] 3.2 SECURITY. Refuse the apply claim of a job that a restore ended, on each layer alone. Check: the case of the job tokens in the restore suite, the operations and the claims in `TestJobRestoreEnds`, each on both stores, and `TestRestoredJobGetsNoClaim` for the route.
+- [x] 3.2 SECURITY. Refuse the apply claim of a job that a restore ended, on each layer alone. Check: the case of the job tokens in the restore suite, the operations and the claims in `TestJobRestoreEnds`, each on both stores, and `TestRestoredJobGetsNoClaim` for the route.
 
 ## 4. User path
 
-- [ ] 4.1 Add the page text to `docs/guides/backup-restore-upgrade.md`. Check: `make docs-lint`.
-- [ ] 4.2 Add an e2e step: a backup during an apply, a restore, a refused `tofu apply`, a force-unlock and an apply that passes. Check: `TestRestoreDuringAnApply`. The server starts plan jobs only, so the step writes the apply job to the database.
+- [x] 4.1 Add the page text to `docs/guides/backup-restore-upgrade.md`. Check: `make docs-lint`.
+- [x] 4.2 Add an e2e step: a backup during an apply, a restore, a refused `tofu apply`, a force-unlock and an apply that passes. Check: `TestRestoreDuringAnApply`. The server starts plan jobs only, so the step writes the apply job to the database.

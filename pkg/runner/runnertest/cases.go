@@ -537,6 +537,15 @@ type handoff struct {
 func handoffSetUp(t *testing.T, h Harness) handoff {
 	t.Helper()
 
+	return handoffOfJob(t, h, "")
+}
+
+// handoffOfJob is handoffSetUp for a claim of the job jobID. The store keeps
+// the first record of a claim, and a handoff token writes one with no job. So
+// the record of the job comes first, as in the poll.
+func handoffOfJob(t *testing.T, h Harness, jobID string) handoff {
+	t.Helper()
+
 	f := setUp(t, h)
 
 	r, err := join(t, f, joinToken(t, f, time.Hour), "cluster-a", now)
@@ -547,6 +556,12 @@ func handoffSetUp(t *testing.T, h Harness) handoff {
 	c, err := h.Domain.ClaimLease(t.Context(), job.RunnerKind(f.pool.ID), r.ID, longLease)
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
+	}
+
+	if jobID != "" {
+		if err = h.Sessions.RecordClaim(t.Context(), c, jobID, 2); err != nil {
+			t.Fatalf("RecordClaim: %v", err)
+		}
 	}
 
 	tok, secret := handoffToken(t, c, r.ID, now)
@@ -752,12 +767,8 @@ func testHandoffTokenClaim(t *testing.T, h Harness) {
 func testSessionAfterTakeover(t *testing.T, h Harness) {
 	t.Helper()
 
-	l := handoffSetUp(t, h)
+	l := handoffOfJob(t, h, "job-1")
 	r, secret := l.r, l.secret
-
-	if err := h.Sessions.RecordClaim(t.Context(), l.c, "job-1", 2); err != nil {
-		t.Fatalf("RecordClaim: %v", err)
-	}
 
 	s, err := h.Sessions.OpenSession(
 		t.Context(),
