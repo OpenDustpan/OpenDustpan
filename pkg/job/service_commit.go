@@ -57,10 +57,17 @@ type codedStart struct {
 func (s *service) startCoded(ctx context.Context, a Actor, origin startOrigin, c *codedStart) (Job, bool, error) {
 	code, err := s.fixCommit(ctx, a, c)
 	if err != nil {
-		return Job{}, false, err
+		return Job{}, false, s.codeRefusal(ctx, origin.follows, err)
 	}
 
 	if code.replayed {
+		// A retry writes nothing, so no other check follows. The job of the key can
+		// need other actions than the spec that the planner made now.
+		err = s.checkStartWrite(ctx, a, c.req, &code.replay, origin)
+		if err != nil {
+			return Job{}, false, err
+		}
+
 		return code.replay, false, nil
 	}
 
@@ -199,9 +206,10 @@ var errPlannedCommit = errors.New("the planner changed the commit that the reque
 
 // replayOf returns the job that the idempotency key of the start c names, and false
 // when it names none. The ref can have another commit now, so a retry must find
-// its job before the server asks the Git host. The unit and the hash of the whole
-// request decide, as in the store: another request with the key is
-// ErrKeyConflict. The store looks the key up again in the transaction of the job,
+// its job before the server asks the Git host. The unit, the ID of
+// the starter and the hash of the whole request decide: another request with the
+// key, or a new principal with the subject of the starter, is ErrKeyConflict. The store looks the key up again in the
+// transaction of the job,
 // for two starts at once.
 func (s *service) replayOf(ctx context.Context, a Actor, c *codedStart) (Job, bool, error) {
 	var none Job
@@ -221,7 +229,8 @@ func (s *service) replayOf(ctx context.Context, a Actor, c *codedStart) (Job, bo
 		return none, false, nil
 	}
 
-	if first.Spec.Unit.UnitID() != unit.UnitID() || first.RequestHash != requestHash(c.source, c.req, c.starterID) {
+	if first.Spec.Unit.UnitID() != unit.UnitID() || first.StartedByID != c.starterID ||
+		first.RequestHash != requestHash(c.source, c.req, c.starterID) {
 		return Job{}, false, ErrKeyConflict
 	}
 

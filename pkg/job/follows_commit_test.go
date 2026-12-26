@@ -10,14 +10,16 @@ import (
 )
 
 // newCodeFollows returns an automatic start of a unit whose settings name a branch.
-func newCodeFollows(t *testing.T) (*followsFixture, *codePorts) {
+func newCodeFollows(t *testing.T, opts ...rigOption) (*followsFixture, *codePorts) {
 	t.Helper()
 
 	p := newCodePorts(branchHead(), nil)
 
-	return newFollows(t, p.install(func(*job.StartRequest) job.Location {
+	at := p.install(func(*job.StartRequest) job.Location {
 		return job.Location{Connection: "gh-1", Repository: "acme/infra", Ref: "main", Directory: "", Revision: ""}
-	})), p
+	})
+
+	return newFollows(t, append([]rigOption{at}, opts...)...), p
 }
 
 // TestFollowsStartFixesTheCommit proves that an automatic start stores the commit of

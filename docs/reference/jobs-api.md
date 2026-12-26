@@ -328,7 +328,8 @@ with 422 and the code `request.idempotency-key-reused`. A key belongs to its
 caller: the same string from another caller makes another job. A key names its
 job for 24 hours from the start of the job. After that, the same key starts a
 new job. A retry gives the same job with the same commit, also after the branch
-moved. [Job-start idempotency](job-start-idempotency.md) has the retention
+moved. A retry needs the permissions that the first job needs: a caller who lost one
+of them gets 403 and not the job. [Job-start idempotency](job-start-idempotency.md) has the retention
 and the retry steps.
 
 ### Answers

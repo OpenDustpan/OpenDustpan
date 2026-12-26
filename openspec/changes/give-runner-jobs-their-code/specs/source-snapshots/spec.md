@@ -52,6 +52,14 @@ The transaction of the start of a runner job SHALL store the full commit ID on t
 - **WHEN** a client sends a start again with the same `Idempotency-Key` after a push to the branch
 - **THEN** the answer is the first job with its commit, and no second fetch exists
 
+#### Scenario: A retry after a lost permission
+- **WHEN** a client sends a start again with the same `Idempotency-Key`, and the caller does not hold each permission of the first job
+- **THEN** the answer is a refusal with no job, and an automatic start of a trigger that is off gets no job either
+
+#### Scenario: A permission that goes away during the start
+- **WHEN** a caller loses the permission for the start while the Git host answers
+- **THEN** the start makes no job, for a direct start, a fired trigger, a drift check and an agent
+
 #### Scenario: A commit in the request
 - **WHEN** a request names a commit and a protected branch
 - **THEN** the job has that commit with the source `request`, `refProtected` is false, and a commit that the Git host does not find gives 422 `job.ref-not-found`

@@ -44,6 +44,8 @@ type codePorts struct {
 	// fetched are the filters of the starts that asked for a snapshot.
 	fetched  []source.Filter
 	storeErr error
+	// onKey runs at the lookup of a key, which comes after the policy. It can be nil.
+	onKey func()
 }
 
 func (p *codePorts) Commit(
@@ -64,6 +66,10 @@ func (p *codePorts) Filter(context.Context, namespace.Name) (source.Filter, erro
 }
 
 func (p *codePorts) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
+	if p.onKey != nil {
+		p.onKey()
+	}
+
 	j, ok := p.keys[key]
 
 	return j, ok, nil
@@ -88,6 +94,7 @@ func codeFilter() source.Filter {
 func newCodePorts(c commit, err error) *codePorts {
 	return &codePorts{
 		svcStore: nil, filterErr: nil, entries: nil, asked: nil, named: nextCommit, fetched: nil, storeErr: nil,
+		onKey:   nil,
 		resolve: func(context.Context) (commit, error) { return c, err },
 	}
 }
