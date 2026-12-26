@@ -142,12 +142,19 @@ func (c runnerCase) token(t *testing.T, pool, id string) runner.JoinToken {
 	tokens, err := c.ports.Pools.JoinTokens(t.Context(), pool)
 	mustDo(t, "read the join tokens of pool "+pool, err)
 
-	i := slices.IndexFunc(tokens, func(tok runner.JoinToken) bool { return tok.ID == id })
-	if i < 0 {
+	var found runner.JoinToken
+
+	for i := range tokens {
+		if tokens[i].ID == id {
+			found = tokens[i]
+		}
+	}
+
+	if found.ID != id {
 		t.Fatalf("pool %s has no join token %s", pool, id)
 	}
 
-	return tokens[i]
+	return found
 }
 
 // checkWork wants the error want from a heartbeat of the runner, which each
