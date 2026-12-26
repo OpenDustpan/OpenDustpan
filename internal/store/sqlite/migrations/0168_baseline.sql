@@ -395,6 +395,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0)
+) STRICT;
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -650,7 +655,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -995,6 +1000,20 @@ CREATE TABLE profile_retractions (
     CHECK (replacement <> number AND reason <> '' AND retracted_by <> '')
 ) STRICT;
 
+CREATE TABLE profile_revision_units (
+    namespace_id TEXT    NOT NULL,
+    profile_id   TEXT    NOT NULL,
+    number       INTEGER NOT NULL,
+    block        TEXT    NOT NULL,
+    unit_key     TEXT    NOT NULL,
+    tool         TEXT    NOT NULL,
+    unit_id      TEXT    NOT NULL,
+    unit_name    TEXT    NOT NULL,
+    PRIMARY KEY (namespace_id, profile_id, number, block, unit_key),
+    FOREIGN KEY (namespace_id, profile_id, number) REFERENCES profile_revisions (namespace_id, profile_id, number),
+    CHECK (block <> '' AND unit_key <> '' AND tool <> '' AND unit_id <> '' AND unit_name <> '')
+) STRICT;
+
 CREATE TABLE profile_revisions (
     namespace_id  TEXT    NOT NULL,
     profile_id    TEXT    NOT NULL,
@@ -1332,6 +1351,19 @@ CREATE TABLE person_preferences (
     updated_at_ms INTEGER NOT NULL
 ) STRICT;
 
+-- The holds on the content blobs of the registry. A publish holds the blobs that
+-- its release names, and a delete of the registry sweep holds the blob that it
+-- deletes. A live hold of one kind refuses the other. A backup leaves the table
+-- out and a restore empties it: a publish from before the restore then fails.
+CREATE TABLE registry_blob_holds (
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    sha256        TEXT    NOT NULL,
+    holder        TEXT    NOT NULL,
+    purpose       TEXT    NOT NULL CHECK (purpose IN ('publish', 'delete')),
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, sha256, holder)
+) STRICT;
+
 CREATE TABLE registry_releases (
     namespace_id     TEXT    NOT NULL REFERENCES namespaces (id),
     kind             TEXT    NOT NULL,
@@ -1514,6 +1546,9 @@ CREATE TABLE triggers (
     source_namespace   TEXT    NOT NULL,
     source_tool        TEXT    NOT NULL,
     source_unit_id     TEXT    NOT NULL,
+    -- The paths filter of a review-request-push trigger, one pattern on each line.
+    -- It is empty for a trigger with no filter of its own.
+    paths              TEXT    NOT NULL,
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,
@@ -1582,6 +1617,33 @@ CREATE TABLE trust_rules (
     spiffe_id_pattern TEXT    NOT NULL,
     bundle_id         TEXT,
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
+) STRICT;
+
+-- The source snapshots: the code of one commit for the jobs that run it. The
+-- pack is a blob, and the row names it. A backup leaves both tables out and a
+-- restore empties them, so the next job fetches its commit again.
+CREATE TABLE source_snapshots (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB 'src-?*'),
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
+    request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
+    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed', 'deleting')),
+    pack_blob     TEXT    NOT NULL,
+    pack_sha256   TEXT    NOT NULL,
+    pack_size     INTEGER NOT NULL,
+    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) <= 1024),
+    created_at_ms INTEGER NOT NULL,
+    ended_at_ms   INTEGER NOT NULL,
+    CHECK ((state = 'ready') = (pack_blob <> '' AND length(pack_sha256) = 64 AND pack_size > 0)),
+    CHECK (state = 'ready' OR (pack_blob = '' AND pack_sha256 = '' AND pack_size = 0)),
+    CHECK ((state = 'failed') = (reason <> ''))
+) STRICT;
+
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id  TEXT    NOT NULL REFERENCES source_snapshots (id),
+    job_id       TEXT    NOT NULL CHECK (job_id <> ''),
+    linked_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id, job_id)
 ) STRICT;
 
 CREATE TABLE self_service_blueprints (
@@ -1885,6 +1947,15 @@ CREATE TABLE placement_rules (
     created_by     TEXT    NOT NULL,
     created_at_ms  INTEGER NOT NULL,
     FOREIGN KEY (namespace, collection_id) REFERENCES collections (namespace, id)
+) STRICT;
+
+CREATE TABLE plan_upload_attempts (
+    attempt_id   TEXT NOT NULL PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    display_key  TEXT NOT NULL UNIQUE,
+    apply_key    TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0)
 ) STRICT;
 
 CREATE TABLE local_users (
@@ -2229,6 +2300,11 @@ CREATE TABLE unmanaged_scans (
 ) STRICT;
 
 CREATE INDEX stack_tags_name_value ON stack_tags (name, value, stack_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key)
+    WHERE state IN ('fetching', 'ready');
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs (job_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks (id);
 
