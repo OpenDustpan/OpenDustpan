@@ -614,11 +614,17 @@ func (s *Service) stableIDOf(ctx context.Context, unit identity.Object) (string,
 		return "", fmt.Errorf("stable ID of %s: %w", unit, err)
 	}
 
-	known, named := read.info.Current.UnitID(), unit.UnitID()
+	return oneStableID(read.info.Current, unit)
+}
 
-	// Defense in depth: the source looks a unit up by the ID of the reference
-	// when it has one. This check stays so that a source with a bug cannot
-	// bind a decision record or a pass to another unit.
+// oneStableID returns the stable ID of current, the reference that the source
+// gave for unit, or the ID of unit when current has none.
+//
+// Defense in depth: answersFor refuses another ID at the read, and the source
+// looks a unit up by its ID. This check relies on neither, so that no caller can
+// bind a decision record or a pass to another unit.
+func oneStableID(current, unit identity.Object) (string, error) {
+	known, named := current.UnitID(), unit.UnitID()
 	if known != "" && named != "" && known != named {
 		return "", fmt.Errorf("%w: the source gave another unit for %s", ErrUnavailable, unit)
 	}
