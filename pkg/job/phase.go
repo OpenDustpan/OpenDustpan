@@ -3,6 +3,8 @@ package job
 import (
 	"fmt"
 	"slices"
+
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // DefaultPhases returns the phases of a job of op through k:
@@ -198,7 +200,7 @@ func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 }
 
 // failedPhase returns the event and the reason of a phase of j that its executor reports
-// as failed with message. A stopped tool reports a failure too. So a cancel before any
+// as failed with message, which is untrusted text. A stopped tool reports a failure too. So a cancel before any
 // change is what happened, and the job ends canceled. A recorded delivery is what happened
 // too. The durable operation keeps the message.
 func (j *Job) failedPhase(message string) (Event, string) {
@@ -212,7 +214,8 @@ func (j *Job) failedPhase(message string) (Event, string) {
 	}
 
 	if unknown := j.deliveryUnknown(); unknown != "" {
-		return EventPhaseFailed, unknown
+		// The text to search for comes first, so a long message cannot cut it.
+		return EventPhaseFailed, cutRunes(unknown+" The executor said: "+logText(message), audit.MaxReasonLen)
 	}
 
 	return EventPhaseFailed, message

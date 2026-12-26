@@ -166,6 +166,42 @@ func TestADeliveryIsAChange(t *testing.T) {
 	}
 }
 
+// TestFailedPhaseKeepsTheMessage checks that the reason of an unknown delivery has the text
+// to search for and the message of the executor, also when that message is hostile.
+func TestFailedPhaseKeepsTheMessage(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		delivery Delivery
+		step     string
+		search   string
+	}{
+		{DeliveryDirectPush, WriteBackStepCommit, `"Dustpan-Job: job-1"`},
+		{DeliveryReviewRequest, WriteBackStepReview, `"` + strings.Repeat("b", maxBranchLen) + `"`},
+	} {
+		var (
+			j  Job
+			ph Phase
+			r  StepRecord
+		)
+
+		r.Name = tc.step
+		ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+		j.ID, j.State, j.Phases, j.Spec.Delivery = "job-1", StateCanceling, []Phase{ph}, tc.delivery
+		j.Intent = &DeliveryIntent{Branch: strings.Repeat("b", maxBranchLen), Changes: "sha256:c0ffee"}
+
+		ev, why := j.failedPhase("the host\nrefused" + strings.Repeat("é", 4*audit.MaxReasonLen))
+		if ev != EventPhaseFailed || !strings.Contains(why, tc.search) ||
+			!strings.Contains(why, "The executor said: the host?refused") {
+			t.Errorf("%s: failedPhase() = %s, %q; want the text %s and the message", tc.delivery, ev, why, tc.search)
+		}
+
+		if n := utf8.RuneCountInString(why); n != audit.MaxReasonLen {
+			t.Errorf("%s: the reason has %d characters, want %d", tc.delivery, n, audit.MaxReasonLen)
+		}
+	}
+}
+
 // TestDeliveryUnknown checks that the reason names what to search for, and that it never
 // says that the commit or the review request exists.
 func TestDeliveryUnknown(t *testing.T) {

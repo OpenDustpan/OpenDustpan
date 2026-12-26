@@ -128,7 +128,7 @@ A job that ends as canceled after a person canceled it while it ran SHALL have a
 
 #### Scenario: Deliver phase failed
 - **WHEN** the deliver phase of a canceling job finishes with a failure and no record of a delivery
-- **THEN** the job state reads failed, with the reason for an unknown result when a direct push or the open of a review request began, and the durable operation reads canceled
+- **THEN** the job state reads failed, with the message of the executor and, when a direct push or the open of a review request began, the reason for an unknown result, and the durable operation reads canceled
 
 #### Scenario: Deliver phase succeeded
 - **WHEN** the deliver phase of a canceling write-back job finishes with a recorded delivery

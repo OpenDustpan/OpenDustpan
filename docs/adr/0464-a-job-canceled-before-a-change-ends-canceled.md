@@ -50,6 +50,9 @@ as canceled".
    - The open of a review request began and the job has no record of its delivery. A
      person can merge the request at once. The reason says that it is not known if
      the request exists or is merged, and names its branch.
+
+     In both cases the reason also has the message of the executor, when the executor
+     reports a failure.
    - The executor reports the failure of a deliver phase, or of another phase that
      can change resources, with no record of a step.
 
@@ -81,7 +84,9 @@ them. They are not words of the owner.
 - A deliver phase that fails during a cancel with no record of a delivery ends the
   job `failed`. Its commit can be in git although the phase failed.
 - A direct push that surely did not reach the branch also ends `failed`, because the
-  server has no record that says so. A lookup of the trailer could tell.
+  server has no record that says so. A later change adds a lookup of the trailer
+  after the stop. A lookup that finds no commit then ends the job `canceled`. A
+  lookup that fails leaves the result not known.
 - An apply job that a person cancels before the first step of its apply phase can
   read `failed`, because decision 3 cannot tell "no step began" from "no record".
   It reads `failed` only when the executor reports the phase as failed. When the

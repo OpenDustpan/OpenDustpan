@@ -212,6 +212,10 @@ func testCanceledPush(t *testing.T, h RecorderHarness) {
 			state = job.StateFailed
 		}
 
+		if tc.end == pushFailed && !strings.Contains(j.Reason, "stopped") {
+			t.Fatalf("%s: reason = %q, want also the message of the executor", tc.name, j.Reason)
+		}
+
 		if j.State != state || got != tc.want {
 			t.Fatalf("%s: job = %s with the reason %q, want %s and the trailer: %t", tc.name, j.State, j.Reason,
 				state, tc.want)
