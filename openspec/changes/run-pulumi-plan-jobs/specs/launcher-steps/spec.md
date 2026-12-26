@@ -26,7 +26,7 @@ A step of the plan phase with the role `tool` SHALL be able to declare its stand
 
 ### Requirement: The launcher marks the secrets of a profile in a Pulumi preview
 
-For a job that got secrets from a profile, the launcher SHALL mark each value of the preview that contains one of these secrets as a secret value of Pulumi, before it stores the preview as `plan-display`. It SHALL use the same rules as the job log for the texts that count. It SHALL NOT change another value. When it cannot read or mark the whole document, it SHALL store no plan and SHALL end the phase as failed, with a reason that does not hold the secret.
+For a job that got secrets from a profile, the launcher SHALL mark each value of the preview that contains one of these secrets as a secret value of Pulumi, before it stores the preview as `plan-display`. It SHALL use the same rules as the job log for the texts that count. It SHALL replace the secret in a name, for example a URN or an ID, with `[masked]`. It SHALL NOT change another value. When it cannot read or mark the whole document, it SHALL store no plan and SHALL end the phase as failed, with a reason that does not hold the secret.
 
 #### Scenario: The program does not mark the secret
 - **WHEN** a program puts a secret of the profile into a property as plain text, and the property changes
@@ -36,6 +36,10 @@ For a job that got secrets from a profile, the launcher SHALL mark each value of
 - **WHEN** a property contains the secret inside a URL, or a map has a key that contains it
 - **THEN** the plan summary masks the whole property or the whole map
 
-#### Scenario: The secret is in a place that cannot hold the mark
-- **WHEN** the name of a resource contains the secret
-- **THEN** the launcher stores no plan, and the phase ends as failed with a reason that names the kind of the place and not the secret
+#### Scenario: The secret is in a name
+- **WHEN** the names of two resources contain the secret
+- **THEN** the plan summary shows `[masked]` in place of the secret in each name, and lists each step on its own row
+
+#### Scenario: The document cannot be marked
+- **WHEN** the document is not a complete preview, or has more than 64 MiB
+- **THEN** the launcher stores no plan, and the phase ends as failed with a reason that holds no text of the document

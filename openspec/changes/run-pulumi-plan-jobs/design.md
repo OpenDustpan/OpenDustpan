@@ -32,8 +32,10 @@ See the proposal for the facts about the CLI. The structure of a job, the claim,
 12. **The secrets of a profile are marked before the upload.** A program can put a secret of a profile into a property and not mark it, and then the preview holds it in plain text. The launcher holds the texts that it hides in the job log. For a job with such texts, it marks each value of the document that contains one, with the rules of issue #6306 for OpenTofu: at least 4 bytes, the encoded forms and the lines of a text, a text inside a longer value, and a text in the key of a map, which marks the whole map.
     - The mark is the object that Pulumi uses for a secret value (the signature key with the signature of a secret), with the value in it. The server masks this object today and still sees that the value changes. The text `[secret]` in place of the value would make two different values equal, and an approver would see no change.
     - `internal/pulumiplan` gets one change: a reveal shows the value in the mark, and not the mark. A reveal needs `unit:read-secrets`, as today.
-    - The marking covers the inputs and the outputs of the old and the new state of each step, and the configuration of the stack in the document. Some places cannot hold the mark, for example a URN, an ID or a message in the list `diagnostics`. A message gets the mask of the job log. For a text in another such place, the launcher stores no plan and the phase fails. The reason names the kind of the place, and never the text.
-    - When the launcher cannot read or mark the document completely, it stores no plan and the phase fails. A job with no such texts skips the marking.
+    - The marking covers the inputs and the outputs of the old and the new state of each step, and the configuration of the stack in the document.
+    - A name cannot hold the mark, for example a URN, an ID or a message in the list `diagnostics`. There, `[masked]` replaces the text, as in the job log, and the phase goes on. A short secret such as "prod" is in many names, and a refusal would fail each plan of the stack.
+    - Two resources can have the same URN after this. The reader joins the steps of a replacement by the URN and the ID. So it does not join a step whose URN or ID has a mask: each step stays on a row of its own.
+    - The phase fails and stores no plan when the launcher cannot read or mark the document completely, when the document of such a job has more than 64 MiB (the limit of the reader of the summary), or when a restart lost the texts. The reason holds no text of the document. A job with no such texts skips the marking.
 
 ## Security
 
@@ -53,6 +55,7 @@ The text of the preview comes from the program of the team, which can be hostile
 | Launcher: the reader of the messages | a message without an end, a very deep document, a message with control characters | `TestHostileDiagnostics`, `FuzzDiagnostics` |
 | Launcher: the log of a failed step | a secret value of the profile in a message, a property of the document | `TestFailedCaptureIsMasked`, `TestDocumentNeverInTheLog` |
 | Launcher: the marking of the readable plan | a secret of a profile in a property, in a key, in a longer text, in an encoded form, in a URN | `TestPreviewMarksProfileSecrets`, `TestPreviewThatCannotBeMarked` |
+| Server: the join of the steps | two resources whose masked URN is the same | `TestMaskedNamesAreNotJoined` |
 | Server: the reader of the plan | a document that is not a preview, a very large document | the tests of `internal/pulumiplan`, which exist |
 
 A checked structure makes an output with two sources impossible in the server. The launcher cannot rely on it, because it can meet a server of another version. So its checks stay, each with a test of its own. The masker knows only the values that the launcher got, and not the secrets of the stack. For those, the protection is that the CLI writes `[secret]`, which the proposal shows for five versions, and that only messages go to the log.
