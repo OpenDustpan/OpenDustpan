@@ -109,7 +109,8 @@ func repeatedHeaderCases() []struct {
 		{"no text and cross-site", "Sec-Fetch-Site", []string{"", cross}, site},
 		{
 			"JSON and text/plain", "Content-Type",
-			[]string{"application/json", "text/plain"}, sessionauth.ErrSignInMediaType,
+			[]string{"application/json", "text/plain"},
+			sessionauth.ErrSignInMediaType,
 		},
 	}
 }
