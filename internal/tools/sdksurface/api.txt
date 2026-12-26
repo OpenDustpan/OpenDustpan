@@ -234,6 +234,7 @@ const pkg/backup.LiveFileRegistry pkg/backup.LiveFileKind = "registry"
 const pkg/backup.LiveFileState pkg/backup.LiveFileKind = "state"
 const pkg/backup.MaxAuditedPrincipals untyped int = 100
 const pkg/backup.MaxCleanupDeferrals untyped int = 10
+const pkg/backup.MaxHeldUnits untyped int = 500
 const pkg/backup.MaxRegistryFileBytes int64 = 536870912
 const pkg/backup.MaxRegistryFilesTotalBytes int64 = 2147483648
 const pkg/backup.MaxReleasesOfFile untyped int = 10
@@ -1250,6 +1251,7 @@ const pkg/job.VerificationPending pkg/job.Verification = "pending"
 const pkg/job.VerificationUnverified pkg/job.Verification = "unverified"
 const pkg/job.VerificationVerified pkg/job.Verification = "verified"
 const pkg/job.WaitApprovalDefaults pkg/job.WaitReason = "approval-defaults"
+const pkg/job.WaitChangeHold pkg/job.WaitReason = "change-hold"
 const pkg/job.WaitFrozen pkg/job.WaitReason = "frozen"
 const pkg/job.WaitLocked pkg/job.WaitReason = "locked"
 const pkg/job.WaitNone pkg/job.WaitReason = ""
@@ -5126,6 +5128,8 @@ func pkg/job/jobtest.NewRecorderHarnessWithRetention(t *testing.T, parts pkg/job
 func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
 func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.ArtifactSweepFactory)
 func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)
+func pkg/job/jobtest.RunChangeHolds(t *testing.T, newHarness func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, unitID string) []string))
+func pkg/job/jobtest.RunHeldUnit(t *testing.T, newStores func(t *testing.T) (pkg/job/jobtest.RecorderHarness, func(t *testing.T, unitID string)))
 func pkg/job/jobtest.RunInventoryRestore(t *testing.T, h pkg/job/jobtest.Harness, dst pkg/inventory.Reader, jobs pkg/job.Store, save func() func())
 func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.RecorderFactory)
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
@@ -5855,6 +5859,7 @@ func pkg/store/storetest.KeepSetPortNames() []string
 func pkg/store/storetest.NewBreakableCounter(inner internal/authgate.FailureCounter) *pkg/store/storetest.BreakableCounter
 func pkg/store/storetest.NewCountingSender() *pkg/store/storetest.CountingSender
 func pkg/store/storetest.NewSharedSinkService(t *testing.T, in pkg/store/storetest.SinkServiceInput) *pkg/notify/sinks.Service
+func pkg/store/storetest.OpenHoldStatement(unitID string) string
 func pkg/store/storetest.PlaceStack(t *testing.T, s any, ref pkg/stack.Ref)
 func pkg/store/storetest.PlaceStackCtx(ctx context.Context, s any, ref pkg/stack.Ref) error
 func pkg/store/storetest.PortableFiles(t *testing.T, s pkg/store/storetest.PortableStore) (map[string][]byte, pkg/backup.Summary, []pkg/backup.PortableFile)
@@ -5871,6 +5876,8 @@ func pkg/store/storetest.RunBinaryMinimum(t *testing.T, h pkg/store/storetest.Co
 func pkg/store/storetest.RunBlobDelete(t *testing.T, newStore pkg/store/storetest.BlobDeleteFactory)
 func pkg/store/storetest.RunBreakGlassGroupWrites(t *testing.T, newStore pkg/store/storetest.BreakGlassWriteFactory)
 func pkg/store/storetest.RunBreakGlassOtherWrites(t *testing.T, newStore pkg/store/storetest.BreakGlassWriteFactory)
+func pkg/store/storetest.RunChangeHoldPaths(t *testing.T, newWorld pkg/store/storetest.ChangeHoldFactory)
+func pkg/store/storetest.RunChangeHoldRestore(t *testing.T, newPair func(t *testing.T) (pkg/store/storetest.ChangeHoldRestoreWorld, pkg/store/storetest.ChangeHoldRestoreWorld))
 func pkg/store/storetest.RunClaimFinalize(t *testing.T, newStore pkg/store/storetest.ClaimFinalizeFactory)
 func pkg/store/storetest.RunControlMinimum(t *testing.T, h pkg/store/storetest.ControlMinimumHarness)
 func pkg/store/storetest.RunControlMinimumRunner(t *testing.T, h pkg/store/storetest.ControlMinimumHarness)
@@ -6264,7 +6271,7 @@ type pkg/backup.InstallationKeyPeeker interface{PeekPortableInstallationKey(ctx 
 type pkg/backup.IssuerKeysDropped struct{Namespace string; Keys int64}
 type pkg/backup.JobRow struct{ID string; Namespace string; NamespaceID string; UnitID string; State string; Wait string; Operation string; Key string; Body string; Seq int64; Phase int64; Version int64; CreatedMs int64; UpdatedMs int64; ChangedMs int64; Changes bool}
 type pkg/backup.JobRowChecker interface{CheckJobRow(row pkg/backup.JobRow) error}
-type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64}
+type pkg/backup.KeepAccessResult struct{ExpiredUpdateLeases int64; HeldUnits []string}
 type pkg/backup.KeyPeeker interface{PeekPortableKey(ctx context.Context, open pkg/backup.PortableOpener, file pkg/backup.PortableFile, wrapperID string) (pkg/secret.WrappedKey, error)}
 type pkg/backup.Kind uint8
 type pkg/backup.KindReader interface{ReadKind(ctx context.Context) (pkg/installation.Kind, error)}
@@ -6980,7 +6987,7 @@ type pkg/job.NewLog struct{Log pkg/job.LogRef; Ref pkg/secret.ItemRef; NewKey pk
 type pkg/job.NewPlan struct{Plan pkg/job.PlanRef; Ref pkg/secret.ItemRef; NewKey pkg/job.NewItemKeyFunc}
 type pkg/job.NoopClaimObserver struct{}
 type pkg/job.Operation string
-type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool}
+type pkg/job.OperationEnd struct{Claim pkg/durable.Claim; Kind pkg/job.EndKind; Failure pkg/durable.Failure; Refusal bool; Reported bool}
 type pkg/job.Orphan struct{Job pkg/job.Job; Missing bool}
 type pkg/job.Outcome struct{Succeeded bool; Message string}
 type pkg/job.Output struct{Kind pkg/job.OutputKind; Path string; Args []string}
@@ -8148,6 +8155,9 @@ type pkg/store/storetest.BreakGlassWriteStore interface{pkg/store/storetest.brea
 type pkg/store/storetest.BreakableCounter struct{}
 type pkg/store/storetest.BusyFactory func(t *testing.T) (pkg/store/storetest.Store, pkg/store/storetest.BusyHarness)
 type pkg/store/storetest.BusyHarness struct{Hold func(t *testing.T) (release func())}
+type pkg/store/storetest.ChangeHoldFactory func(t *testing.T) pkg/store/storetest.ChangeHoldWorld
+type pkg/store/storetest.ChangeHoldRestoreWorld struct{pkg/store/storetest.JobBackup; Workspaces pkg/store/storetest.WorkspaceStore; Exec func(t *testing.T, statement string); Holds func(t *testing.T) []pkg/store/storetest.StoredHold}
+type pkg/store/storetest.ChangeHoldWorld struct{Workspaces pkg/store/storetest.WorkspaceStore; Updates pkg/store/storetest.UpdatesStore; Claims pkg/workspace.ClaimStore; Exec func(t *testing.T, statement string); CountHolds func(t *testing.T) int}
 type pkg/store/storetest.ClaimFinalizeFactory func(t *testing.T) pkg/store/storetest.ClaimFinalizeStore
 type pkg/store/storetest.ClaimFinalizeStore interface{pkg/store/storetest.WorkspaceStore; pkg/workspace.ClaimStore}
 type pkg/store/storetest.ClaimLeaseForcer interface{ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error}
@@ -8252,6 +8262,7 @@ type pkg/store/storetest.StoredBlobBackupFactory func(t *testing.T, in pkg/store
 type pkg/store/storetest.StoredBlobBackupInput struct{Key pkg/secret.Wrapper; Target pkg/blob.Store}
 type pkg/store/storetest.StoredBlobBackupRig struct{Recorder pkg/job/jobtest.RecorderHarness; Registry pkg/registry.Store; Keys interface{pkg/namespace.Store; pkg/secret.KeyStore}; Backups *pkg/backup.Service; Restores *pkg/backup.RestoreService; Eraser pkg/store/storetest.StoredDigestEraser}
 type pkg/store/storetest.StoredDigestEraser interface{EraseLogChunkDigests(ctx context.Context) error; EraseRegistryReleaseFiles(ctx context.Context) error}
+type pkg/store/storetest.StoredHold struct{Job string; NamespaceID string; OpenCode string; EndKind string}
 type pkg/store/storetest.SupersededMarkAger interface{AgeSupersededMarks(ctx context.Context, stackID pkg/stack.ID, at time.Time) error}
 type pkg/store/storetest.SwapRetryCase struct{Name string; First pkg/backup.SwapDecision; Second pkg/backup.SwapDecision; Want string}
 type pkg/store/storetest.SweepPrincipalFactory func(t *testing.T) pkg/store/storetest.SweepPrincipalStore
@@ -8821,6 +8832,7 @@ var pkg/job.ErrApplyClaimRequired error
 var pkg/job.ErrAuthStale error
 var pkg/job.ErrAuthorizerFailed error
 var pkg/job.ErrCanceled error
+var pkg/job.ErrChangeHold error
 var pkg/job.ErrCheckUnavailable error
 var pkg/job.ErrClaimLost error
 var pkg/job.ErrConflict error

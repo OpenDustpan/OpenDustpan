@@ -177,3 +177,58 @@ func TestHeldErrorNamesTheCommand(t *testing.T) {
 		t.Errorf("the refusal of a running job = %q, want the job and no release", got)
 	}
 }
+
+// TestRefuse gives the rows of the store to the rule with no help from the
+// query: the rule itself refuses a damaged row and a row of another unit.
+func TestRefuse(t *testing.T) {
+	t.Parallel()
+
+	unit := changehold.Unit{Noun: "Workspace", Namespace: "acme", Name: "network", ID: "unit-1"}
+	lease := changehold.Lease{Token: token, Until: at(5)}
+	row := func(h changehold.Hold) changehold.Row {
+		return changehold.Row{Hold: h, Lease: lease, HasClaim: false}
+	}
+
+	damaged := opened()
+	damaged.OpenCode = "no-such-code"
+
+	foreign := released()
+	foreign.UnitID = "unit-2"
+
+	cases := map[string]struct {
+		want    error
+		rows    []changehold.Row
+		job     string
+		running bool
+	}{
+		"no hold":          {nil, nil, "", false},
+		"released":         {nil, []changehold.Row{row(released())}, "", false},
+		"own job runs":     {nil, []changehold.Row{row(running())}, jobA, false},
+		"another job runs": {changehold.ErrHeld, []changehold.Row{row(running())}, "job-b", true},
+		"open":             {changehold.ErrHeld, []changehold.Row{row(opened())}, "", false},
+		"open behind a released one": {
+			changehold.ErrHeld,
+			[]changehold.Row{row(released()), row(opened())},
+			"",
+			false,
+		},
+		"damaged":                           {changehold.ErrInvalid, []changehold.Row{row(damaged)}, "", false},
+		"a row of another unit, also ended": {changehold.ErrInvalid, []changehold.Row{row(foreign)}, "", false},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := changehold.Refuse(tc.rows, changehold.Write{Job: tc.job, NewClaim: false}, unit, at(1))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Refuse = %v, want %v", err, tc.want)
+			}
+
+			var held *changehold.HeldError
+			if errors.As(err, &held) && (held.Running != tc.running || held.Job != jobA || held.UnitID != unit.ID) {
+				t.Fatalf("refusal = %+v, want running %t, the job %s and the unit %s", held, tc.running, jobA, unit.ID)
+			}
+		})
+	}
+}

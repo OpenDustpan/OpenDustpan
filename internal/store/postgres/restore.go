@@ -429,6 +429,14 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	// The merge reads the old schema, so it comes before the drop.
+	held, err := mergeChangeHolds(ctx, tx, live, previous)
+	if err != nil {
+		return err
+	}
+
+	kept.HeldUnits = held
+
 	// The drop stays in the swap transaction. It waits for each statement in
 	// flight that still reads an old table, so no statement reads the old
 	// tables after the swap commits. A restore that runs as a durable

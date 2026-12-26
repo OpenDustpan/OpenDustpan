@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
@@ -280,8 +281,8 @@ func (s *Store) DeleteWorkspace(
 			return err
 		}
 
-		if lockErr := refuseWorkspaceDeleteUnderLock(ctx, q, ref); lockErr != nil {
-			return lockErr
+		if refusal := refuseWorkspaceDelete(ctx, q, ref, row.ID); refusal != nil {
+			return refusal
 		}
 
 		if busyErr := refuseBusyWorkspace(ctx, q, row.LockID, row.ID); busyErr != nil {
@@ -1389,10 +1390,18 @@ func checkDeclareSwitches(ctx context.Context, q *db.Queries, sv workspace.State
 }
 
 // checkUnlockedWrite checks an unlocked write in the caller's transaction: the
-// switches that allow it, and the manual lock that stops it. The declare and the
+// switches that allow it, and the change hold and the manual lock that stop it. The declare and the
 // finalize both call it, so that neither can make one check without the other.
 func checkUnlockedWrite(ctx context.Context, q *db.Queries, wrow db.Workspace) error {
 	if err := checkUnlockedSwitches(ctx, q, wrow); err != nil {
+		return err
+	}
+
+	ref := workspace.Ref{Namespace: namespace.Name(wrow.Namespace), Name: workspace.Name(wrow.Name)}
+
+	err := refuseUnderHold(ctx, q, changehold.Write{Job: "", NewClaim: false}, holdUnitOfWorkspace(ref, wrow.ID),
+		workspace.ErrLocked)
+	if err != nil {
 		return err
 	}
 
@@ -1800,7 +1809,7 @@ func refuseToolLockUnderManualLock(ctx context.Context, q *db.Queries, w workspa
 func saveWorkspaceRow(ctx context.Context, tx unitStateTx, w workspace.Workspace) error {
 	row := codec.ToWorkspaceRow(w)
 
-	if lockErr := refuseToolLockUnderManualLock(ctx, tx.q, w); lockErr != nil {
+	if lockErr := refuseToolLock(ctx, tx.q, w); lockErr != nil {
 		return lockErr
 	}
 

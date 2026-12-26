@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // InsertHold implements jobstore.HoldTx.
@@ -30,6 +33,11 @@ func (t *jobTx) InsertHold(ctx context.Context, ns namespace.Name, tool string, 
 	}
 
 	return nil
+}
+
+// StandingHolds implements jobstore.HoldTx.
+func (t *jobTx) StandingHolds(ctx context.Context, unitID string, now time.Time) ([]changehold.Row, error) {
+	return standingHolds(ctx, t.q, unitID, now)
 }
 
 // ConfirmHold implements jobstore.HoldTx.
@@ -58,4 +66,137 @@ func (t *jobTx) OpenHold(
 	}
 
 	return n == 1, nil
+}
+
+// refuseUnderHold returns an error that matches base and changehold.ErrHeld when
+// a change hold of the unit u stops the write w, in the transaction of the
+// write. A read that fails refuses the write.
+//
+// Defense in depth: the runner starts no second job for a unit, and the tool
+// lock stops most writers. This check relies on neither, because the job of a
+// hold can have no lock at all.
+func refuseUnderHold(ctx context.Context, q *db.Queries, w changehold.Write, u changehold.Unit, base error) error {
+	now, err := databaseNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	rows, err := standingHolds(ctx, q, u.ID, now)
+	if err != nil {
+		return err
+	}
+
+	err = changehold.Refuse(rows, w, u, now)
+	if errors.Is(err, changehold.ErrHeld) {
+		return fmt.Errorf("%w: %w", base, err)
+	}
+
+	return err
+}
+
+// standingHolds returns the holds of the unit unitID that did not end.
+func standingHolds(ctx context.Context, q *db.Queries, unitID string, now time.Time) ([]changehold.Row, error) {
+	stored, err := q.ListStandingChangeHolds(ctx, db.ListStandingChangeHoldsParams{
+		NowMs: codec.Millis(now), UnitID: unitID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("select change holds: %w", err)
+	}
+
+	rows := make([]changehold.Row, len(stored))
+
+	for i := range stored {
+		r := &stored[i]
+
+		rows[i] = changehold.Row{
+			Hold: changehold.Hold{
+				Key: changehold.Key{
+					UnitID: r.UnitID, Cause: changehold.Cause(r.Cause), Job: r.JobID, Phase: int(r.Phase),
+				},
+				Operation: r.OperationID, Token: r.ClaimToken, StartedAt: time.UnixMilli(r.StartedAtMs).UTC(),
+				OpenedAt: holdTime(r.OpenedAtMs), OpenCode: changehold.OpenCode(r.OpenCode),
+				EndedAt: holdTime(r.EndedAtMs), EndKind: changehold.EndKind(r.EndKind),
+				EndedBy: r.EndedBy, EndReason: r.EndReason,
+			},
+			Lease:    changehold.Lease{Token: r.LeaseToken, Until: time.UnixMilli(r.LeaseUntilMs).UTC()},
+			HasClaim: r.HasClaim,
+		}
+	}
+
+	return rows, nil
+}
+
+// holdTime returns the time of a column of change_holds, or the zero time for
+// NULL.
+func holdTime(ms sql.NullInt64) time.Time {
+	if !ms.Valid {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(ms.Int64).UTC()
+}
+
+// holdUnitOfWorkspace returns the unit of a refusal for the workspace id.
+func holdUnitOfWorkspace(ref workspace.Ref, id string) changehold.Unit {
+	return changehold.Unit{Noun: "Workspace", Namespace: ref.Namespace.String(), Name: ref.Name.String(), ID: id}
+}
+
+// holdUnitOfStack returns the unit of a refusal for the stack id.
+func holdUnitOfStack(ref stack.Ref, id string) changehold.Unit {
+	return changehold.Unit{
+		Noun: "Stack", Namespace: ref.Namespace.String(), Name: ref.Project.String() + "/" + ref.Stack.String(), ID: id,
+	}
+}
+
+// refuseWorkspaceDelete refuses the delete of the workspace id under a manual lock
+// and under a change hold.
+func refuseWorkspaceDelete(ctx context.Context, q *db.Queries, ref workspace.Ref, id string) error {
+	if err := refuseWorkspaceDeleteUnderLock(ctx, q, ref); err != nil {
+		return err
+	}
+
+	return refuseAnyUnderHold(ctx, q, holdUnitOfWorkspace(ref, id), workspace.ErrLocked)
+}
+
+// refuseToolLock refuses the save of w with a new tool lock under a manual lock
+// and under a change hold.
+func refuseToolLock(ctx context.Context, q *db.Queries, w workspace.Workspace) error {
+	if err := refuseToolLockUnderManualLock(ctx, q, w); err != nil {
+		return err
+	}
+
+	return refuseNewLockUnderHold(ctx, q, w)
+}
+
+// refuseNewLockUnderHold refuses the save of w when it takes a new state lock
+// on a held workspace. A save under the lock that the workspace has already is
+// not a new lock.
+func refuseNewLockUnderHold(ctx context.Context, q *db.Queries, w workspace.Workspace) error {
+	if !w.Lock.Locked() {
+		return nil
+	}
+
+	held := refuseUnderHold(ctx, q, changehold.Write{Job: w.Lock.JobID, NewClaim: false},
+		holdUnitOfWorkspace(w.Ref, w.ID.String()), workspace.ErrLocked)
+	if held == nil {
+		return nil
+	}
+
+	stored, err := q.GetWorkspaceByID(ctx, w.ID.String())
+	if err != nil {
+		// The refusal stays: nothing proves that the lock is not new.
+		return held
+	}
+
+	if stored.LockID != "" && stored.LockID == w.Lock.ID {
+		return nil
+	}
+
+	return held
+}
+
+// refuseAnyUnderHold is refuseUnderHold for a write that no job makes: a delete,
+// an undelete and a rename.
+func refuseAnyUnderHold(ctx context.Context, q *db.Queries, u changehold.Unit, base error) error {
+	return refuseUnderHold(ctx, q, changehold.Write{Job: "", NewClaim: false}, u, base)
 }

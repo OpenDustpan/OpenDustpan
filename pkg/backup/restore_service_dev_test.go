@@ -701,6 +701,45 @@ func TestRestoreAuditsExpiredUpdateLeases(t *testing.T) {
 	}
 }
 
+// TestRestoreAuditsHeldUnits checks that each unit with an open change hold gets
+// one audit entry of the restore, and that one entry stands for the units above
+// the limit.
+func TestRestoreAuditsHeldUnits(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupWith(t, func(*backup.RestoreConfig) {})
+	setup.live.dev.heldUnits = slices.Repeat([]string{"ws-1"}, backup.MaxHeldUnits+1)
+
+	id, err := startRestoreOf(t, setup, plainRestore())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	if row := waitRestoreEnd(t, setup.regs, id); row.State != backup.RestoreSucceeded {
+		t.Fatalf("state = %q (%s), want succeeded", row.State, row.Error)
+	}
+
+	setup.live.mu.Lock()
+	appends := slices.Clone(setup.live.dev.appends)
+	setup.live.mu.Unlock()
+
+	var named, rest int
+
+	for i := range appends {
+		switch object := appends[i].Object; {
+		case strings.Contains(object, id.String()+" keeps a change hold on the unit ws-1:"):
+			named++
+		case strings.Contains(object, id.String()+" keeps a change hold on more than 500 units"):
+			rest++
+		default:
+		}
+	}
+
+	if named != backup.MaxHeldUnits || rest != 1 {
+		t.Fatalf("audit entries = %d units and %d for the rest, want %d and 1", named, rest, backup.MaxHeldUnits)
+	}
+}
+
 // checkExpiredLeaseEntries checks the audit entries of the expired leases in
 // appends. An empty want means no entry. Any entry of the expired leases
 // counts, so a case with no lease also fails for an entry with a count of zero.

@@ -1212,6 +1212,14 @@ func refuseRename(ctx context.Context, q *db.Queries, oldRef stack.Ref, newName 
 		return "", runErr
 	}
 
+	// The import that the Pulumi CLI does after a rename is a write, which the
+	// hold refuses. So the rename is refused first, and no stack stays half
+	// renamed.
+	holdErr := refuseAnyUnderHold(ctx, q, holdUnitOfStack(oldRef, stackID), stack.ErrUpdateConflict)
+	if holdErr != nil {
+		return "", holdErr
+	}
+
 	if takenErr := rejectTakenName(ctx, q, oldRef, newName); takenErr != nil {
 		return "", takenErr
 	}
@@ -1301,6 +1309,10 @@ func (s *Store) DeleteStack(
 			return err
 		}
 
+		if err := refuseAnyUnderHold(ctx, q, holdUnitOfStack(ref, stackID), stack.ErrUpdateConflict); err != nil {
+			return err
+		}
+
 		if err := refuseRunningStack(ctx, q, stackID); err != nil {
 			return err
 		}
@@ -1346,6 +1358,10 @@ func (s *Store) ForceDeleteStack(
 		}
 
 		if err := refuseStackDeleteUnderLock(ctx, q, ref); err != nil {
+			return err
+		}
+
+		if err := refuseAnyUnderHold(ctx, q, holdUnitOfStack(ref, stackID), stack.ErrUpdateConflict); err != nil {
 			return err
 		}
 

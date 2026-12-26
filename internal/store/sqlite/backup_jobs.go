@@ -54,12 +54,16 @@ func sqliteJobBackupTables() []sqliteBackupTable {
 		{
 			table: "job_logs",
 			columns: []string{
-				"id", backupColNamespaceID, backupColJobID, "phase", "step", "token", backupColCreatedAtMs,
+				"id", backupColNamespaceID, backupColJobID, backupColPhase, "step", "token", backupColCreatedAtMs,
 			},
 		},
 		{
 			table:   "job_log_chunks",
 			columns: sqliteJobChunkColumns(),
+		},
+		{
+			table:   changeHoldTable,
+			columns: changeHoldColumns(),
 		},
 	}
 }

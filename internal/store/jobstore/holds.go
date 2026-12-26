@@ -2,10 +2,13 @@ package jobstore
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 // holdKey returns the key of the hold of the phase of j.
@@ -15,16 +18,25 @@ func holdKey(j *job.Job, phase int) changehold.Key {
 	}
 }
 
-// beginHold stores the hold of the phase of pc when the step called name can
-// change resources, in the transaction tx that records the begin of the step.
+// begunStep is the begin of the step called name under the claim pc.
+type begunStep struct {
+	job  *job.Job
+	pc   *job.PhaseClaim
+	name string
+	at   time.Time
+}
+
+// beginHold stores the hold of the phase of b when its step can change resources, in the transaction tx that records
+// the begin of the step.
 // So no change starts without its hold.
-func beginHold(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, name string, now time.Time) error {
-	if !changesResources(j, name) {
+func beginHold(ctx context.Context, tx Tx, b begunStep) error {
+	j, pc := b.job, b.pc
+	if !changesResources(j, b.name) {
 		return nil
 	}
 
 	return tx.InsertHold(ctx, pc.Fence.Namespace, j.Spec.Unit.Tool(), &changehold.Hold{
-		Key: holdKey(j, pc.Phase), Operation: string(pc.Claim.Operation), Token: pc.Claim.Token, StartedAt: now,
+		Key: holdKey(j, pc.Phase), Operation: string(pc.Claim.Operation), Token: pc.Claim.Token, StartedAt: b.at,
 		OpenedAt: time.Time{}, OpenCode: "", EndedAt: time.Time{}, EndKind: "", EndedBy: "", EndReason: "",
 	})
 }
@@ -39,14 +51,14 @@ func settleHold(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 		return nil
 	}
 
-	began, ended := changesOf(cur)
-	if !began {
+	changes := changesOf(cur)
+	if !changes.began {
 		return nil
 	}
 
 	key := holdKey(cur, cur.Current)
 
-	if end != nil && end.Reported && ended {
+	if end != nil && end.Reported && changes.ended {
 		// A hold that already opened stays open: ConfirmHold does not match it.
 		_, err := tx.ConfirmHold(ctx, key, end.Claim.Token, now)
 
@@ -75,10 +87,17 @@ func openCode(cur *job.Job, end *job.OperationEnd) changehold.OpenCode {
 	}
 }
 
-// changesOf reports whether a step that can change resources began in the
-// current phase of j, and whether each such step ended by itself.
-func changesOf(j *job.Job) (began, ended bool) {
-	ended = true
+// phaseChanges tells what the steps of a phase that can change resources did.
+type phaseChanges struct {
+	// began is true when such a step began.
+	began bool
+	// ended is true when each such step ended by itself.
+	ended bool
+}
+
+// changesOf returns what the steps of the current phase of j did.
+func changesOf(j *job.Job) phaseChanges {
+	c := phaseChanges{began: false, ended: true}
 
 	for i := range j.Phases[j.Current].Steps {
 		r := &j.Phases[j.Current].Steps[i]
@@ -86,11 +105,11 @@ func changesOf(j *job.Job) (began, ended bool) {
 			continue
 		}
 
-		began = true
-		ended = ended && !r.FinishedAt.IsZero() && changehold.EndedByItself(r.ExitCode)
+		c.began = true
+		c.ended = c.ended && !r.FinishedAt.IsZero() && changehold.EndedByItself(r.ExitCode)
 	}
 
-	return began, ended
+	return c
 }
 
 // beganUnder reports whether a step that can change resources began under the
@@ -116,4 +135,30 @@ func changesResources(j *job.Job, name string) bool {
 	}
 
 	return false
+}
+
+// checkHold returns an error that wraps job.ErrChangeHold when a change hold
+// stops a phase of j that changes resources. A read that fails refuses the
+// phase.
+func checkHold(ctx context.Context, tx Tx, j *job.Job, now time.Time) error {
+	unit := j.Spec.Unit
+
+	rows, err := tx.StandingHolds(ctx, unit.UnitID(), now)
+	if err != nil {
+		return err
+	}
+
+	noun := "Workspace"
+	if unit.Tool() == stack.InventoryTool {
+		noun = "Stack"
+	}
+
+	err = changehold.Refuse(rows, changehold.Write{Job: string(j.ID), NewClaim: false}, changehold.Unit{
+		Noun: noun, Namespace: unit.Namespace().String(), Name: unit.UnitName(), ID: unit.UnitID(),
+	}, now)
+	if errors.Is(err, changehold.ErrHeld) {
+		return fmt.Errorf("%w: %w", job.ErrChangeHold, err)
+	}
+
+	return err
 }

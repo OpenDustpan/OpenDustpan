@@ -612,7 +612,7 @@ func sqliteControlTables() []sqliteBackupTable {
 			table: backup.TableDurableOperations,
 			columns: []string{
 				"id", "start_key", backupColKind, "input", backupColVersion, "state", colAttempt, "expiries",
-				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
+				"deadline_releases", "failures", "last_error", "claim_owner", backupColClaimToken,
 				"claim_expires_at_ms", "cancel_requested",
 				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
 			},
@@ -711,7 +711,7 @@ func sqliteRevocationControlTables() []sqliteBackupTable {
 				"id",
 				backupColKind,
 				backupColTarget,
-				"end_reason",
+				backupColEndReason,
 				"actor",
 				backupColObject,
 				backupColAtMs,
@@ -872,7 +872,7 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 			table: backup.TableJobTokens,
 			columns: []string{
 				backupColDigest, backupColNamespaceID, "starter_id", backupColJobID, "unit_tool",
-				backupColUnitID, "claim_operation", "claim_token", backupColExpiresAtMs,
+				backupColUnitID, "claim_operation", backupColClaimToken, backupColExpiresAtMs,
 				backupColCreatedAtMs,
 			},
 		},
@@ -911,7 +911,7 @@ func sqliteAgentEmptiedTables() []sqliteBackupTable {
 		},
 		{
 			table:   "agent_probes",
-			columns: []string{backupColProbeID, "started_at_ms", "document_hash", backupColState},
+			columns: []string{backupColProbeID, backupColStartedAtMs, "document_hash", backupColState},
 		},
 	}
 }
@@ -935,7 +935,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			table: backup.TableWorkspaceClaims,
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
-				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
+				backupColState, backupColStartedAtMs, backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
 				"blocker_id", "overlap_address",
 			},
 		},
@@ -956,8 +956,8 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				"last_seen_at_ms",
 				"auth_time_ms",
-				"ended_at_ms",
-				"end_reason",
+				backupColEndedAtMs,
+				backupColEndReason,
 				"source_ip",
 				"user_agent",
 				"generation",
@@ -1106,7 +1106,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColCreatedAtMs,
 				backupColCreatedBy,
 				backupColReason,
-				"ended_at_ms",
+				backupColEndedAtMs,
 				"review_opened_at_ms",
 			},
 		},

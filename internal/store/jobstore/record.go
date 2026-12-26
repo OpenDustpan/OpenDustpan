@@ -80,7 +80,7 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 			return err
 		}
 
-		if err := beginHold(ctx, tx, &j, &pc, name, now); err != nil {
+		if err := beginHold(ctx, tx, begunStep{job: &j, pc: &pc, name: name, at: now}); err != nil {
 			return err
 		}
 

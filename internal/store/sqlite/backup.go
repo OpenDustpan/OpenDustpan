@@ -1503,7 +1503,7 @@ func checkStagedFeatureRows(ctx context.Context, conn *sql.DB, restoreAt time.Ti
 		return err
 	}
 
-	if err := checkStagedJobs(ctx, conn); err != nil {
+	if err := checkStagedJobsAndHolds(ctx, conn); err != nil {
 		return err
 	}
 

@@ -5,32 +5,144 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 func TestChangeHoldConformance(t *testing.T) {
 	t.Parallel()
 
-	jobtest.RunChangeHolds(t, func(t *testing.T) jobtest.ChangeHolds {
+	jobtest.RunChangeHolds(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string) []string) {
 		t.Helper()
 
 		r := newRecorderHarness(t)
 
-		return jobtest.ChangeHolds{
-			RecorderHarness: r.h,
-			Holds: func(t *testing.T, unitID string) []jobtest.HoldRow {
+		return r.h, func(t *testing.T, unitID string) []string {
+			t.Helper()
+
+			return holdRows(t, r.store, unitID)
+		}
+	})
+}
+
+func TestChangeHoldStopsTheJobs(t *testing.T) {
+	t.Parallel()
+
+	jobtest.RunHeldUnit(t, func(t *testing.T) (jobtest.RecorderHarness, func(*testing.T, string)) {
+		t.Helper()
+
+		r := newRecorderHarness(t)
+
+		return r.h, func(t *testing.T, unitID string) {
+			t.Helper()
+
+			if _, err := sqlite.DB(r.store).ExecContext(t.Context(), storetest.OpenHoldStatement(unitID)); err != nil {
+				t.Fatalf("add a change hold: %v", err)
+			}
+		}
+	})
+}
+
+func TestChangeHoldStopsEachWritePath(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunChangeHoldPaths(t, func(t *testing.T) storetest.ChangeHoldWorld {
+		t.Helper()
+
+		s, raw := openJobTokenStore(t)
+
+		return storetest.ChangeHoldWorld{
+			Workspaces: s, Updates: s, Claims: s,
+			Exec: func(t *testing.T, statement string) {
 				t.Helper()
 
-				return holdRows(t, r.store, unitID)
+				if _, err := raw.ExecContext(t.Context(), statement); err != nil {
+					t.Fatalf("exec %q: %v", statement, err)
+				}
+			},
+			CountHolds: func(t *testing.T) int {
+				t.Helper()
+
+				var n int
+				if err := raw.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM change_holds").Scan(&n); err != nil {
+					t.Fatalf("count the change holds: %v", err)
+				}
+
+				return n
 			},
 		}
 	})
 }
 
-// holdRows reads the change holds of the unit unitID.
-func holdRows(t *testing.T, s *sqlite.Store, unitID string) []jobtest.HoldRow {
+func TestChangeHoldRestore(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunChangeHoldRestore(
+		t,
+		func(t *testing.T) (storetest.ChangeHoldRestoreWorld, storetest.ChangeHoldRestoreWorld) {
+			t.Helper()
+
+			return holdRestoreWorld(t), holdRestoreWorld(t)
+		},
+	)
+}
+
+// holdRestoreWorld returns one fresh store of the restore suite.
+func holdRestoreWorld(t *testing.T) storetest.ChangeHoldRestoreWorld {
 	t.Helper()
 
-	const text = `SELECT phase, open_code, end_kind FROM change_holds WHERE unit_id = ? ORDER BY phase`
+	const query = `SELECT job_id, namespace_id, open_code, end_kind FROM change_holds ORDER BY job_id`
+
+	s := open(t)
+
+	return storetest.ChangeHoldRestoreWorld{
+		Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s,
+		Workspaces: s,
+		Exec: func(t *testing.T, statement string) {
+			t.Helper()
+
+			if _, err := sqlite.DB(s).ExecContext(t.Context(), statement); err != nil {
+				t.Fatalf("exec %q: %v", statement, err)
+			}
+		},
+		Holds: func(t *testing.T) []storetest.StoredHold {
+			t.Helper()
+
+			rows, err := sqlite.DB(s).QueryContext(t.Context(), query)
+			if err != nil {
+				t.Fatalf("read the change holds: %v", err)
+			}
+
+			defer func() {
+				if closeErr := rows.Close(); closeErr != nil {
+					t.Errorf("close the rows of the change holds: %v", closeErr)
+				}
+			}()
+
+			var got []storetest.StoredHold
+
+			for rows.Next() {
+				var h storetest.StoredHold
+				if err := rows.Scan(&h.Job, &h.NamespaceID, &h.OpenCode, &h.EndKind); err != nil {
+					t.Fatalf("read a change hold: %v", err)
+				}
+
+				got = append(got, h)
+			}
+
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the change holds: %v", err)
+			}
+
+			return got
+		},
+	}
+}
+
+// holdRows reads the change holds of the unit unitID.
+func holdRows(t *testing.T, s *sqlite.Store, unitID string) []string {
+	t.Helper()
+
+	const text = `SELECT phase || '/' || open_code || '/' || end_kind FROM change_holds WHERE unit_id = ? ORDER BY phase`
 
 	rows, err := sqlite.DB(s).QueryContext(t.Context(), text, unitID)
 	if err != nil {
@@ -43,11 +155,11 @@ func holdRows(t *testing.T, s *sqlite.Store, unitID string) []jobtest.HoldRow {
 		}
 	}()
 
-	var out []jobtest.HoldRow
+	var out []string
 
 	for rows.Next() {
-		var r jobtest.HoldRow
-		if err := rows.Scan(&r.Phase, &r.OpenCode, &r.EndKind); err != nil {
+		var r string
+		if err := rows.Scan(&r); err != nil {
 			t.Fatalf("scan a change hold: %v", err)
 		}
 

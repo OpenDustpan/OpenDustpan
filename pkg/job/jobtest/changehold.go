@@ -2,16 +2,19 @@ package jobtest
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// HoldRow is the stored change hold of one phase, as the suite reads it.
-type HoldRow struct {
+// holdRow is the stored change hold of one phase, as the suite reads it.
+type holdRow struct {
 	Phase int
 	// OpenCode is the reason code of the opening, or empty.
 	OpenCode string
@@ -19,12 +22,27 @@ type HoldRow struct {
 	EndKind string
 }
 
-// ChangeHolds is what RunChangeHolds needs.
-type ChangeHolds struct {
+// String returns the row in the form that RunChangeHolds takes.
+func (r holdRow) String() string {
+	return fmt.Sprintf("%d/%s/%s", r.Phase, r.OpenCode, r.EndKind)
+}
+
+// holdRowStrings returns each of rows in the form that RunChangeHolds takes.
+func holdRowStrings(rows []holdRow) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.String())
+	}
+
+	return out
+}
+
+// heldHarness is a harness whose units can get a hold of another job.
+type heldHarness struct {
 	RecorderHarness
 
-	// Holds returns the stored change holds of the unit unitID, by phase.
-	Holds func(t *testing.T, unitID string) []HoldRow
+	// AddHold stores an open hold of another job on the unit unitID.
+	AddHold func(t *testing.T, unitID string)
 }
 
 // holdCase is one way in which a phase ends.
@@ -32,26 +50,32 @@ type holdCase struct {
 	name string
 	// end runs the phase of a and ends it.
 	end  func(t *testing.T, h RecorderHarness, f fixture, a *job.Assignment)
-	want []HoldRow
+	want []holdRow
 }
 
 // RunChangeHolds tests that the begin of a step that changes resources stores a
 // change hold, and that only the reported result of the phase ends it. Each
-// call of newHarness returns stores on an empty database.
-func RunChangeHolds(t *testing.T, newHarness func(t *testing.T) ChangeHolds) {
+// call of newHarness returns stores on an empty database, and a function that
+// returns the stored holds of a unit by phase. Each hold is a text: the number of
+// the phase, the code of the opening and the kind of the end, with "/" between
+// them.
+func RunChangeHolds(
+	t *testing.T, newHarness func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID string) []string),
+) {
 	t.Helper()
 
-	h := newHarness(t)
+	h, holds := newHarness(t)
 	f := setUp(t, h.Harness)
 
 	for i, tc := range slices.Concat(confirmedHolds(), openHolds()) {
 		// The cases run one after the other, because each claims the next phase.
-		a := openApply(t, h.RecorderHarness, f, unitName(i))
-		tc.end(t, h.RecorderHarness, f, a)
+		a := openApply(t, h, f, unitName(i))
+		tc.end(t, h, f, a)
 
 		j := jobOf(t, h.Harness, a.Claim.Job)
-		if got := h.Holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: holds = %+v, want %+v (job %s, %q)", tc.name, got, tc.want, j.State, j.Reason)
+		want := holdRowStrings(tc.want)
+		if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, want) {
+			t.Errorf("%s: holds = %v, want %v (job %s, %q)", tc.name, got, want, j.State, j.Reason)
 		}
 
 		// A case that leaves its phase claimed must not give it to the next case.
@@ -67,9 +91,106 @@ func RunChangeHolds(t *testing.T, newHarness func(t *testing.T) ChangeHolds) {
 	}
 }
 
+// RunHeldUnit tests that a change hold stops the dispatch and the claim of a
+// phase that changes resources, and lets a plan go on. Each call of newStores
+// returns stores on an empty database, and a function that stores an open hold
+// of another job on a unit.
+func RunHeldUnit(
+	t *testing.T, newStores func(t *testing.T) (RecorderHarness, func(t *testing.T, unitID string)),
+) {
+	t.Helper()
+
+	newHarness := func(t *testing.T) heldHarness {
+		t.Helper()
+
+		h, addHold := newStores(t)
+
+		return heldHarness{RecorderHarness: h, AddHold: addHold}
+	}
+
+	t.Run("a change waits in the queue", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		f := setUp(t, h.Harness)
+		h.AddHold(t, f.unit.UnitID())
+
+		waiting := create(t, h.Harness, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+
+		_, err := h.Jobs.Apply(t.Context(), dispatch(&waiting), f.fence, nil)
+		if !errors.Is(err, job.ErrChangeHold) || !errors.Is(err, changehold.ErrHeld) {
+			t.Fatalf("dispatch on a held unit = %v, want ErrChangeHold and ErrHeld", err)
+		}
+
+		assertState(t, h.Harness, waiting.ID, job.StateQueued)
+	})
+
+	t.Run("a claim that expires during a cancel holds the unit", func(t *testing.T) {
+		t.Parallel()
+
+		testExpiryDuringCancelHolds(t, newHarness(t))
+	})
+
+	t.Run("a plan goes on", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		f := setUp(t, h.Harness)
+		h.AddHold(t, f.unit.UnitID())
+
+		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
+		claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
+	})
+
+	t.Run("a claim after the hold fails the phase", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		f := setUp(t, h.Harness)
+		j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+		h.AddHold(t, f.unit.UnitID())
+
+		_, err := h.Claimer.Claim(t.Context(), request(runnerOne, time.Minute, runnerKind(&j)))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("Claim on a held unit = %v, want durable.ErrNoWork", err)
+		}
+
+		got := jobOf(t, h.Harness, j.ID)
+		if got.State != job.StateFailed || !strings.Contains(got.Reason, "release-hold") || got.Phases[0].Claims != 0 {
+			t.Fatalf("job = %s, %q, %d claims; want failed, the command of the release and no claim",
+				got.State, got.Reason, got.Phases[0].Claims)
+		}
+
+		if denied := deniedClaims(t, h.Harness, &got); len(denied) != 1 {
+			t.Fatalf("denied entries = %+v, want one", denied)
+		}
+	})
+}
+
+// testExpiryDuringCancelHolds proves that a canceled job whose runner stopped
+// after a change began keeps the unit from the next change.
+func testExpiryDuringCancelHolds(t *testing.T, h heldHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	first := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationRefresh, steps: changeSteps()})
+	a := claim(t, h.Harness, runnerOne, longRenew, runnerKind(&first))
+	record(t, h.Harness, &a, beginApply(&a))
+	shorten(t, h.Harness, &a)
+	cancelJob(t, h.Harness, f, first.ID)
+	expired(t, a.Claim)
+	noWork(t, h.Harness, runnerTwo, runnerKind(&first), "after the claim expired during a cancel")
+	assertState(t, h.Harness, first.ID, job.StateFailed)
+
+	next := create(t, h.Harness, f, newJobWithSteps(f.unit, job.OperationRefresh, changeSteps()), nil)
+	if _, err := h.Jobs.Apply(t.Context(), dispatch(&next), f.fence, nil); !errors.Is(err, job.ErrChangeHold) {
+		t.Fatalf("dispatch after the canceled change = %v, want ErrChangeHold", err)
+	}
+}
+
 // confirmedHolds returns the cases with no hold or with a confirmed end.
 func confirmedHolds() []holdCase {
-	confirmed := []HoldRow{{Phase: 0, OpenCode: "", EndKind: "confirmed"}}
+	confirmed := []holdRow{{Phase: 0, OpenCode: "", EndKind: "confirmed"}}
 
 	return []holdCase{
 		{"no changing step began", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
@@ -79,7 +200,7 @@ func confirmedHolds() []holdCase {
 		{"the changing step runs", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, noEnd)
-		}, []HoldRow{{Phase: 0, OpenCode: "", EndKind: ""}}},
+		}, []holdRow{{Phase: 0, OpenCode: "", EndKind: ""}}},
 		{"success", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
 			t.Helper()
 			runSteps(t, h, a, 0)
@@ -95,7 +216,7 @@ func confirmedHolds() []holdCase {
 
 // openHolds returns the cases that leave the hold open.
 func openHolds() []holdCase {
-	opened := func(code string) []HoldRow { return []HoldRow{{Phase: 0, OpenCode: code, EndKind: ""}} }
+	opened := func(code string) []holdRow { return []holdRow{{Phase: 0, OpenCode: code, EndKind: ""}} }
 
 	return []holdCase{
 		{"failure after a signal", func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {

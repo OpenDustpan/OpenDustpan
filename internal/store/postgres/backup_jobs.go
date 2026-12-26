@@ -49,7 +49,7 @@ func pgCopyJobTables() []pgCopyTable {
 		},
 		{
 			table:   "job_logs",
-			columns: []string{"id", pgColNamespaceID, pgColJobID, "phase", "step", "token", pgColCreatedAtMs},
+			columns: []string{"id", pgColNamespaceID, pgColJobID, pgColPhase, "step", "token", pgColCreatedAtMs},
 			orderBy: []string{"id"},
 		},
 		{
@@ -66,6 +66,11 @@ func pgCopyJobTables() []pgCopyTable {
 				pgColBlobKey,
 			},
 			orderBy: []string{"log_id", pgColSeq},
+		},
+		{
+			table:   changeHoldTable,
+			columns: changeHoldColumns(),
+			orderBy: []string{pgColUnitID, pgColCause, pgColJobID, pgColPhase},
 		},
 	}
 }

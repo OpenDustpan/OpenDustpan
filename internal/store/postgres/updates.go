@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -232,6 +233,11 @@ func startVersion(
 	}
 
 	if err := refuseStartUnderManualLock(ctx, q, u.Ref); err != nil {
+		return 0, err
+	}
+
+	by := changehold.Write{Job: u.JobID, NewClaim: false}
+	if err := refuseUnderHold(ctx, q, by, holdUnitOfStack(u.Ref, stackID), stack.ErrUpdateConflict); err != nil {
 		return 0, err
 	}
 

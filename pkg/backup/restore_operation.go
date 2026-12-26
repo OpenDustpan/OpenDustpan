@@ -907,6 +907,7 @@ func swapDecisionConsistent(d SwapDecision) bool {
 // swap step.
 type restoreSwapResult struct {
 	ExpiredUpdateLeases int64    `json:"expiredUpdateLeases"`
+	HeldUnits           []string `json:"heldUnits"`
 	KeepAccessTables    bool     `json:"keepAccessTables"`
 	Widened             bool     `json:"widened"`
 	KeepSettingKeys     []string `json:"keepSettingKeys"`
@@ -924,14 +925,14 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 	}
 
 	out, err := json.Marshal(restoreSwapResult{
-		ExpiredUpdateLeases: kept.ExpiredUpdateLeases,
-		KeepAccessTables:    d.KeepAccessTables, Widened: d.Widened,
+		ExpiredUpdateLeases: kept.ExpiredUpdateLeases, HeldUnits: kept.HeldUnits,
+		KeepAccessTables: d.KeepAccessTables, Widened: d.Widened,
 		KeepSettingKeys: keys, SettingBefore: d.SettingBefore, SettingAfter: d.SettingAfter,
 		SettingStatic: d.SettingStatic,
 	})
 	if err != nil {
 		// A struct of integers, booleans and strings always encodes.
-		return []byte(`{"expiredUpdateLeases":0,"keepAccessTables":true,` +
+		return []byte(`{"expiredUpdateLeases":0,"heldUnits":[],"keepAccessTables":true,` +
 			`"widened":false,"keepSettingKeys":[],"settingBefore":"","settingAfter":"","settingStatic":false}`)
 	}
 
@@ -943,10 +944,10 @@ func EncodeRestoreSwap(kept KeepAccessResult, d SwapDecision) []byte {
 func DecodeRestoreSwap(result []byte) (KeepAccessResult, error) {
 	out, err := parseRestoreSwap(result)
 	if err != nil {
-		return KeepAccessResult{ExpiredUpdateLeases: 0}, err
+		return KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: nil}, err
 	}
 
-	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases}, nil
+	return KeepAccessResult{ExpiredUpdateLeases: out.ExpiredUpdateLeases, HeldUnits: out.HeldUnits}, nil
 }
 
 // DecodeRestoreSwapDecision returns the decision that EncodeRestoreSwap
@@ -984,7 +985,7 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	// line of the restore use these texts. The check does not rely on the store
 	// that wrote the record, or on the checks of the service that reads it.
 	if err := decoder.Decode(&out); err != nil || out.ExpiredUpdateLeases < 0 ||
-		!KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
+		!knownHeldUnits(out.HeldUnits) || !KnownSettingText(out.SettingBefore) || !KnownSettingText(out.SettingAfter) ||
 		!swapDecisionConsistent(SwapDecision{
 			KeepAccessTables: out.KeepAccessTables, Widened: out.Widened, KeepSettingKeys: out.KeepSettingKeys,
 			SettingBefore: out.SettingBefore, SettingAfter: out.SettingAfter, SettingStatic: out.SettingStatic,
@@ -994,6 +995,34 @@ func parseRestoreSwap(result []byte) (restoreSwapResult, error) {
 	}
 
 	return out, nil
+}
+
+// knownHeldUnits reports whether units can be the held units of a swap: not more
+// than the limit, and each one with the form of a stable ID.
+//
+// Defense in depth: the swap reads the IDs from checked rows. The record is read
+// from the database, and the audit entries of the restore use the IDs, so this
+// check does not rely on the swap.
+func knownHeldUnits(units []string) bool {
+	if len(units) > MaxHeldUnits+1 {
+		return false
+	}
+
+	for _, id := range units {
+		if id == "" || len(id) > maxHeldUnitIDBytes || strings.ContainsFunc(id, notInUnitID) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// maxHeldUnitIDBytes bounds the stable ID of a held unit.
+const maxHeldUnitIDBytes = 128
+
+// notInUnitID reports whether r is outside of the characters of a stable ID.
+func notInUnitID(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
 }
 
 // MaxRestoreEvents bounds the audit events of one restore.

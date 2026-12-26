@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -162,6 +163,10 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 		return err
 	}
 
+	if err := t.refuseUnderHold(ctx, c.JobID); err != nil {
+		return err
+	}
+
 	addresses, err := codec.ClaimAddressesText(c.Addresses)
 	if err != nil {
 		return err
@@ -190,6 +195,18 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 	}
 
 	return nil
+}
+
+// refuseUnderHold refuses a new claim of the job on a held workspace. It sits at
+// the write of the claim, so no caller of the store registers one without it.
+func (t *workspaceClaimTx) refuseUnderHold(ctx context.Context, jobID string) error {
+	w, err := t.Workspace(ctx)
+	if err != nil {
+		return err
+	}
+
+	return refuseUnderHold(ctx, t.q, changehold.Write{Job: jobID, NewClaim: true},
+		holdUnitOfWorkspace(w.Ref, t.ws.String()), workspace.ErrLocked)
 }
 
 // readWorkspaceClaims reads the claims of a workspace in accept order.

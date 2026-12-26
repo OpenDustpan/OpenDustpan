@@ -4226,6 +4226,16 @@ func (q *Queries) DeleteBlobPurge(ctx context.Context, arg DeleteBlobPurgeParams
 	return err
 }
 
+const deleteChangeHoldsOfUnit = `-- name: DeleteChangeHoldsOfUnit :exec
+DELETE FROM change_holds WHERE unit_id = ?
+`
+
+// Deletes the change holds of a unit that is purged, with the ended ones.
+func (q *Queries) DeleteChangeHoldsOfUnit(ctx context.Context, unitID string) error {
+	_, err := q.db.ExecContext(ctx, deleteChangeHoldsOfUnit, unitID)
+	return err
+}
+
 const deleteCheckpointsOfStack = `-- name: DeleteCheckpointsOfStack :exec
 DELETE FROM checkpoints
 WHERE stack_id = ?

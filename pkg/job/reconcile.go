@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -533,6 +534,11 @@ func holdOf(err error) WaitHold {
 		h.Reason = WaitLocked
 		if e, ok := errors.AsType[*manuallock.LockedError](err); ok {
 			h.For = string(e.Lock.Target.Kind)
+		}
+	case errors.Is(err, ErrChangeHold):
+		h.Reason = WaitChangeHold
+		if e, ok := errors.AsType[*changehold.HeldError](err); ok {
+			h.For = e.Job
 		}
 	default:
 		if e, ok := errors.AsType[*BusyError](err); ok {

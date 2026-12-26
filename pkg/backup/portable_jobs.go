@@ -1,5 +1,11 @@
 package backup
 
+// Column names that the job tables share with other tables.
+const (
+	portColCause = "cause"
+	portColPhase = "phase"
+)
+
 // portableJobTables is the portable description of the tables of jobs and
 // change freezes, in the order of Tables.
 func portableJobTables() []PortableTable {
@@ -63,7 +69,7 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: "id", Kind: KindText},
 				{Name: portColNamespaceID, Kind: KindText},
 				{Name: portColJobID, Kind: KindText},
-				{Name: "phase", Kind: KindInteger},
+				{Name: portColPhase, Kind: KindInteger},
 				{Name: "step", Kind: KindText},
 				{Name: "token", Kind: KindInteger},
 				{Name: portColCreatedAtMs, Kind: KindTime},
@@ -83,6 +89,34 @@ func portableJobArtifactTables() []PortableTable {
 				{Name: "stored_md5", Kind: KindBytes},
 				{Name: portColBlobKey, Kind: KindText},
 			},
+		},
+		portableChangeHoldTable(),
+	}
+}
+
+// portableChangeHoldTable describes the change holds. A restore merges them with
+// the holds of the installation, so a hold that a person released stays
+// released.
+func portableChangeHoldTable() PortableTable {
+	return PortableTable{
+		Table:   "change_holds",
+		OrderBy: []string{portColUnitID, portColCause, portColJobID, portColPhase},
+		Columns: []Column{
+			{Name: portColUnitID, Kind: KindText},
+			{Name: portColCause, Kind: KindText},
+			{Name: portColJobID, Kind: KindText},
+			{Name: portColPhase, Kind: KindInteger},
+			{Name: portColNamespaceID, Kind: KindText},
+			{Name: portColTool, Kind: KindText},
+			{Name: "operation_id", Kind: KindText},
+			{Name: "claim_token", Kind: KindInteger},
+			{Name: portColStartedAtMs, Kind: KindTime},
+			{Name: "opened_at_ms", Kind: KindTime},
+			{Name: "open_code", Kind: KindText},
+			{Name: portColEndedAtMs, Kind: KindTime},
+			{Name: "end_kind", Kind: KindText},
+			{Name: "ended_by", Kind: KindText},
+			{Name: "end_reason", Kind: KindText},
 		},
 	}
 }

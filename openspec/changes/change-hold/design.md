@@ -70,8 +70,8 @@ would lose the state of a complete change.
 | Claim of such a phase by a runner | `bindClaim` | the claim, because the dispatch can be older than the hold |
 | Rename of a stack | `RenameStack` | the rename, because the import that the Pulumi CLI does next is refused |
 
-A dispatched job has no way back to the queue. When its claim is refused, the claimer gives the operation
-back, and the job expires as it does today. The reason of the job names the hold.
+A dispatched job has no way back to the queue. When its claim is refused, the phase fails with a denied audit
+entry, as for an enforced gate. It changed nothing, and the reason of the job names the hold.
 
 A move to another collection keeps the unit ID and the hold, so it goes on. A plan, a preview and each
 read go on. A drift check has only a plan phase: it goes on, and it never ends a hold.

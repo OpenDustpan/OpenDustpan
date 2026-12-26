@@ -1440,13 +1440,17 @@ func (s *RestoreService) afterApplyEntries(
 		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
 
-	expired, err := expiredUpdateLeasesOf(op)
+	kept, err := swapResultOf(op)
 	if err != nil {
 		return nil, err
 	}
 
-	if expired > 0 {
-		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, expired)))
+	if kept.ExpiredUpdateLeases > 0 {
+		entries = append(entries, s.restoreAuditEntry(in, expiredUpdateLeasesAuditObject(in, kept.ExpiredUpdateLeases)))
+	}
+
+	for _, object := range heldUnitAuditObjects(in, kept.HeldUnits) {
+		entries = append(entries, s.restoreAuditEntry(in, object))
 	}
 
 	for _, object := range devAuditObjects(in.ID, in.BackupID, st.Report) {
@@ -1456,20 +1460,41 @@ func (s *RestoreService) afterApplyEntries(
 	return entries, nil
 }
 
-// expiredUpdateLeasesOf returns the count of the update leases that the swap
-// step of op expired. It returns zero when the step has no result.
-func expiredUpdateLeasesOf(op durable.Operation) (int64, error) {
+// swapResultOf returns the result of the swap step of op. It returns the zero
+// result when the step has none.
+func swapResultOf(op durable.Operation) (KeepAccessResult, error) {
+	none := KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: nil}
+
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return 0, nil
+		return none, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)
 	if err != nil {
-		return 0, durable.Permanent(err)
+		return none, durable.Permanent(err)
 	}
 
-	return kept.ExpiredUpdateLeases, nil
+	return kept, nil
+}
+
+// heldUnitAuditObjects names each unit that has an open change hold after the
+// restore in, for one audit entry each. No change of such a unit starts until a
+// person releases the hold.
+func heldUnitAuditObjects(in restoreInput, units []string) []string {
+	objects := make([]string, 0, len(units))
+
+	for i, id := range units {
+		if i == MaxHeldUnits {
+			return append(objects, "restore "+in.ID.String()+" keeps a change hold on more than "+
+				strconv.Itoa(MaxHeldUnits)+" units: this entry stands for the other units")
+		}
+
+		objects = append(objects, "restore "+in.ID.String()+" keeps a change hold on the unit "+id+
+			": examine the infrastructure, then release the hold")
+	}
+
+	return objects
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in

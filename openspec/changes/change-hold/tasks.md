@@ -7,14 +7,14 @@
 ## 1. Store and domain
 
 - [ ] 1.1 SECURITY. Add the table and the port, with a conformance suite: insert at the recorded start, one row for each job and phase, an end at a signed result only while the row is not open, open at each other end. Check: a test for each way that a job can end, on both stores, and one for a job whose lease ended with no other event.
-- [ ] 1.2 SECURITY. Add the function that says if a row blocks, with hostile cases: missing job, damaged row, claim ended before the job, clock at the end of the lease, a live job that holds only a claim. Check: each guard has a test that fails without it.
+- [x] 1.2 SECURITY. Add the function that says if a row blocks, with hostile cases: missing job, damaged row, claim ended before the job, clock at the end of the lease, a live job that holds only a claim. Check: each guard has a test that fails without it.
 - [ ] 1.3 SECURITY. Refuse on each path of the table in `design.md`. Check: one table test for all paths and both stores, the test of the list of routes, and a race of a new lock and the opening of a hold.
 - [ ] 1.4 Concurrent applies: a runner job and a claim of the local wrapper, because the index `jobs_one_change` allows one changing job for each unit. Check: the wrapper claim that was live before the hold saves its state, and a new claim is refused.
 - [ ] 1.5 Needs `launcher-late-result` on main. Read `leaseLost` in the runner API. Check: a finish with it and with success keeps the hold.
 - [ ] 1.6 SECURITY. Add the schedule `change-hold.open`. Check: a job whose runner died, with no other runner, gets one event and one audit entry, and so does a damaged job.
-- [ ] 1.7 SECURITY. Keep the hold after a success in which a changing step has the exit code -1 or 137. Check: a phase with a step that may fail.
+- [x] 1.7 SECURITY. Keep the hold after a success in which a changing step has the exit code -1 or 137. Check: a phase with a step that may fail.
 - [ ] 1.8 A drift check never ends a hold. Check: a drift check that succeeds on a held unit.
-- [ ] 1.9 SECURITY. Restore. Check on both stores: a hold set after the backup stays, a released one stays released, a new installation gets the holds of the backup, and the result lists the units.
+- [x] 1.9 SECURITY. Restore. Check on both stores: a hold set after the backup stays, a released one stays released, a new installation gets the holds of the backup, and the result lists the units.
 - [ ] 1.10 Say "no state was stored after the apply" in the reason of a job whose changing step ended with an exit code of its own and that stored no state version. Check: one case with a state version and one without, for each tool, and no hold in both.
 
 ## 2. Release and report

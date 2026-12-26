@@ -13,6 +13,7 @@ import (
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -181,6 +182,11 @@ func (s *Store) StartUpdate(ctx context.Context, u stack.Update, fence namespace
 func startVersion(ctx context.Context, q *db.Queries, u stack.Update, stackID string) (int64, error) {
 	if u.Mutates() {
 		if err := refuseStartUnderManualLock(ctx, q, u.Ref); err != nil {
+			return 0, err
+		}
+
+		by := changehold.Write{Job: u.JobID, NewClaim: false}
+		if err := refuseUnderHold(ctx, q, by, holdUnitOfStack(u.Ref, stackID), stack.ErrUpdateConflict); err != nil {
 			return 0, err
 		}
 

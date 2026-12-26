@@ -526,6 +526,10 @@ func (f *fakeTx) InsertHold(context.Context, namespace.Name, string, *changehold
 	return nil
 }
 
+func (f *fakeTx) StandingHolds(context.Context, string, time.Time) ([]changehold.Row, error) {
+	return nil, nil
+}
+
 func (f *fakeTx) ConfirmHold(context.Context, changehold.Key, int64, time.Time) (bool, error) {
 	return true, nil
 }

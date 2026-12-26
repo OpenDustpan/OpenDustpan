@@ -163,6 +163,8 @@ type devLiveState struct {
 	remove   backup.DevStripReport
 	stripErr map[backup.DevStripMode]error
 	// expiredLeases is the count of update leases that each swap reports.
+	// heldUnits is the held units that a swap reports.
+	heldUnits     []string
 	expiredLeases int64
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
 	// "apply" in the order the service calls them.
@@ -269,7 +271,7 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 	expired := l.dev.expiredLeases
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, HeldUnits: nil}, l.ApplyStaging(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -2272,7 +2274,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		decisions:     nil,
 		dev: devLiveState{
 			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, order: nil, appendErr: nil,
+			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, heldUnits: nil, order: nil, appendErr: nil,
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),

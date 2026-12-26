@@ -1262,7 +1262,7 @@ func (s *service) checkFreezeGate(ctx context.Context, j *Job, ns namespace.Name
 }
 
 // waitOf returns the wait reason for a create with a dispatch that failed
-// with err: the unit is busy or a manual lock covers it. The job then queues
+// with err: the unit is busy, or a manual lock or a change hold covers it. The job then queues
 // with no dispatch. It returns WaitNone for any other result.
 func waitOf(dispatch *durable.StartRequest, err error) WaitReason {
 	switch {
@@ -1272,6 +1272,8 @@ func waitOf(dispatch *durable.StartRequest, err error) WaitReason {
 		return WaitUnitBusy
 	case errors.Is(err, ErrLocked):
 		return WaitLocked
+	case errors.Is(err, ErrChangeHold):
+		return WaitChangeHold
 	default:
 		return WaitNone
 	}

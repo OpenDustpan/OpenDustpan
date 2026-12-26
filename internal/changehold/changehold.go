@@ -218,6 +218,49 @@ func EndedByItself(exitCode int) bool {
 	return exitCode != exitNone && (exitCode < firstSignalExit || exitCode > lastSignalExit)
 }
 
+// Row is a hold that did not end, with what the store knows about its job.
+type Row struct {
+	Hold     Hold
+	Lease    Lease
+	HasClaim bool
+}
+
+// Unit names the stack or the workspace of a refused write.
+type Unit struct {
+	// Noun is the word of the tool for the unit, for example "Workspace".
+	Noun      string
+	Namespace string
+	Name      string
+	ID        string
+}
+
+// Refuse returns a *HeldError when one of rows, the holds of u, stops the write w
+// at now. A damaged row returns an error that wraps ErrInvalid, so the write
+// fails.
+func Refuse(rows []Row, w Write, u Unit, now time.Time) error {
+	for i := range rows {
+		h := &rows[i].Hold
+		if err := h.Validate(); err != nil {
+			return fmt.Errorf("read a change hold of unit %s: %w", u.ID, err)
+		}
+
+		// Defense in depth: the query reads the holds of one unit. This check
+		// does not rely on it.
+		if h.UnitID != u.ID {
+			return fmt.Errorf("%w: the hold is on another unit than %s", ErrInvalid, u.ID)
+		}
+
+		if h.Blocks(w, Standing{Lease: rows[i].Lease, HasClaim: rows[i].HasClaim, Now: now}) {
+			return &HeldError{
+				Noun: u.Noun, Name: u.Name, Namespace: u.Namespace, UnitID: u.ID, Job: h.Job,
+				Running: h.Live(rows[i].Lease, now),
+			}
+		}
+	}
+
+	return nil
+}
+
 // HeldError is the refusal of a write on a held unit.
 type HeldError struct {
 	// Noun is the word of the tool for the unit, for example "Workspace".

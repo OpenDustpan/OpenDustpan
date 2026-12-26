@@ -84,6 +84,11 @@ var (
 	// the lock (manuallock.LockedError), which names the holder and the
 	// reason. A phase that runs already is not affected.
 	ErrLocked = errors.New("a manual lock covers the unit")
+	// ErrChangeHold reports a dispatch or a claim of a phase that changes
+	// resources while a change hold stops the changes of the unit. The store
+	// wraps the error of the hold, which names the job and the command that
+	// releases it. Break-glass does not pass it.
+	ErrChangeHold = errors.New("a change hold stops the changes of the unit")
 	// ErrUnprovenSuccess reports a success of a phase that the step records of
 	// the phase do not support. An error that wraps it wraps ErrInvalid too.
 	ErrUnprovenSuccess = errors.New("the step records do not support the success of the phase")

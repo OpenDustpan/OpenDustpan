@@ -326,9 +326,12 @@ type LogRow struct {
 // HoldTx writes the change holds of one transaction. The Tx of every adapter
 // implements it.
 type HoldTx interface {
-	// InsertHold stores the hold h of a unit of the tool tool in the namespace
-	// ns. It changes nothing when a hold with the key of h exists.
+	// InsertHold stores the hold h in the namespace ns. The parameter tool names the
+	// tool of the unit. It changes nothing when a hold with the key of h exists.
 	InsertHold(ctx context.Context, ns namespace.Name, tool string, h *changehold.Hold) error
+	// StandingHolds returns the holds of the unit unitID that did not end, as
+	// they are at now.
+	StandingHolds(ctx context.Context, unitID string, now time.Time) ([]changehold.Row, error)
 	// ConfirmHold ends the hold of key that the claim token began, at the time
 	// at. It reports false, and changes nothing, for a hold that opened, that
 	// ended, that another claim began or that does not exist.

@@ -2,6 +2,8 @@ package backup_test
 
 import (
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -22,6 +24,10 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 		{name: "unknown field", result: `{"expiredUpdateLeases":1,"extra":1}`},
 		{name: "unknown field only", result: `{"expiredLeases":3}`},
 		{name: "text for a count", result: `{"expiredUpdateLeases":"1"}`},
+		{name: "held unit with a line break", result: heldResult(`"ws-1\nws-2"`)},
+		{name: "empty held unit", result: heldResult(`""`)},
+		{name: "long held unit", result: heldResult(`"` + strings.Repeat("a", 129) + `"`)},
+		{name: "too many held units", result: heldResult(strings.Repeat(`"ws-1",`, 501) + `"ws-1"`)},
 		{name: "not an object", result: `[1,2]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -32,7 +38,7 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 				t.Fatalf("decode %s: error = %v, want ErrCorrupt", tc.result, err)
 			}
 
-			if got != (backup.KeepAccessResult{ExpiredUpdateLeases: 0}) {
+			if got.ExpiredUpdateLeases != 0 || got.HeldUnits != nil {
 				t.Errorf("decode %s: result = %+v, want the zero result", tc.result, got)
 			}
 		})
@@ -44,14 +50,34 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 func TestRestoreSwapResultRoundTrips(t *testing.T) {
 	t.Parallel()
 
-	want := backup.KeepAccessResult{ExpiredUpdateLeases: 2}
+	want := backup.KeepAccessResult{ExpiredUpdateLeases: 2, HeldUnits: []string{"stk-1", "ws-2"}}
 
 	got, err := backup.DecodeRestoreSwap(backup.EncodeRestoreSwap(want, backup.PlainSwap(false)))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("decoded result = %+v, want %+v", got, want)
+	}
+}
+
+// heldResult returns a step result that is right in each field other than the
+// held units.
+func heldResult(units string) string {
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: []string{}}
+	result := string(backup.EncodeRestoreSwap(kept, backup.PlainSwap(false)))
+
+	return strings.Replace(result, `"heldUnits":[]`, `"heldUnits":[`+units+`]`, 1)
+}
+
+// TestRestoreSwapResultTakesTheMostHeldUnits checks the limit of the held units,
+// so that the refusals of the hostile cases come from the units alone.
+func TestRestoreSwapResultTakesTheMostHeldUnits(t *testing.T) {
+	t.Parallel()
+
+	got, err := backup.DecodeRestoreSwap([]byte(heldResult(strings.Repeat(`"ws-1",`, 500) + `"ws-1"`)))
+	if err != nil || len(got.HeldUnits) != backup.MaxHeldUnits+1 {
+		t.Fatalf("decode = %d held units, %v; want %d", len(got.HeldUnits), err, backup.MaxHeldUnits+1)
 	}
 }

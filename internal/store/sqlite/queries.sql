@@ -577,6 +577,10 @@ UPDATE change_holds SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'confirm
 WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
   AND claim_token = sqlc.arg(claim_token) AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
 
+-- name: DeleteChangeHoldsOfUnit :exec
+-- Deletes the change holds of a unit that is purged, with the ended ones.
+DELETE FROM change_holds WHERE unit_id = ?;
+
 -- name: InsertChangeHold :exec
 -- Stores the hold of one phase. The first row stays: a second step of the phase
 -- adds nothing, and a later claim cannot replace the claim that began it.

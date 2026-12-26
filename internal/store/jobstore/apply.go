@@ -286,6 +286,18 @@ func bindClaim(ctx context.Context, tx Tx, cur *job.Job, c *job.Change) error {
 			durable.ErrClaimLost, cur.ID, c.Claim.Operation)
 	}
 
+	// The dispatch can be older than the hold, so the claim checks it again.
+	if cur.Phases[cur.Current].Kind.Changes() {
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		if err := checkHold(ctx, tx, cur, now); err != nil {
+			return err
+		}
+	}
+
 	err := tx.CheckClaim(ctx, *c.Claim)
 	if errors.Is(err, durable.ErrClaimLost) {
 		return fmt.Errorf("claim of operation %s: %w: %w", c.Claim.Operation, job.ErrClaimLost, err)
@@ -615,7 +627,7 @@ func (s *Store) AppendStepRecord(ctx context.Context, pc job.PhaseClaim, r job.S
 			return err
 		}
 
-		if err := beginHold(ctx, tx, &j, &pc, r.Name, now); err != nil {
+		if err := beginHold(ctx, tx, begunStep{job: &j, pc: &pc, name: r.Name, at: now}); err != nil {
 			return err
 		}
 

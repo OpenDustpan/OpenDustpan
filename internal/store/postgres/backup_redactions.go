@@ -13,7 +13,7 @@ func pgCopyRedactionTables() []pgCopyTable {
 		{
 			table: "redactions",
 			columns: []string{
-				"id", pgColNamespaceID, pgColTool, pgColUnitID, pgColKind, pgColItemID, "cause", pgColReason,
+				"id", pgColNamespaceID, pgColTool, pgColUnitID, pgColKind, pgColItemID, pgColCause, pgColReason,
 				"actor_subject", "actor_token_id", "actor_job_id", "item_key_id", "audit_hash", "blob_keys",
 				"redacted_at_ms",
 			},

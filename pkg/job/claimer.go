@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -1085,10 +1086,31 @@ func (c *DurableClaimer) applyClaim(
 		return none, false, nil
 	case errors.Is(err, ErrConflict) || errors.Is(err, namespace.ErrFenced):
 		return none, false, fmt.Errorf("%w: %w", errRetryClaim, err)
+	case errors.Is(err, ErrChangeHold):
+		return none, false, c.endPhase(ctx, op.Claim, j, fence, c.holdRefusal(op, j, err))
 	case err != nil:
 		return none, false, hold(op.Claim, j.ID, GiveBackJobUnwritten, err)
 	default:
 		return assignmentOf(op, fence, &claimed), true, nil
+	}
+}
+
+// holdRefusal returns the end of the phase of j whose claim a change hold
+// refused with err. The dispatch of j is older than the hold. The phase changed
+// nothing, and the reason names the hold.
+func (c *DurableClaimer) holdRefusal(op *durable.Operation, j *Job, err error) phaseEnd {
+	reason := ErrChangeHold.Error()
+	if held, ok := errors.AsType[*changehold.HeldError](err); ok {
+		reason = held.Error()
+	}
+
+	return phaseEnd{
+		event: EventPhaseFailed, reason: reason, delivery: nil,
+		operation: OperationEnd{
+			Claim: op.Claim, Kind: EndFail, Refusal: false, Reported: false,
+			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
+		},
+		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
 	}
 }
 
