@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -581,7 +582,7 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		code, reason = errcode.StateVersionInvalid, cause.Error()
 	case errors.Is(cause, manuallock.ErrLocked):
 		// A manual lock that came after an unlocked declare stops its upload.
-		code, reason = errcode.LockLocked, tofuunit.ReasonManualLock
+		code, reason = errcode.StateVersionUploadLocked, tofuunit.ReasonManualLock
 		action = identity.ActionUnitWriteUnlocked
 	case errors.Is(cause, workspace.ErrUploadDenied):
 		// A verified capability refusal: code and reason keep their values.
@@ -596,7 +597,38 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		h.writeInternal(ctx, w)
 		return
 	}
+	if errors.Is(cause, manuallock.ErrLocked) {
+		h.writeUploadLocked(ctx, w, id, cause)
+		return
+	}
 	h.writeError(ctx, w, cause)
+}
+
+// uploadLockedText is the detail of an upload that a manual lock stopped. It is
+// a fixed text: who sends an upload shows only the URL of the version, and the
+// URL gives no permission to read the lock.
+const uploadLockedText = "a manual lock stopped the upload, and the server did not keep the state. " +
+	"A person with unit:read sees the lock in the field manualLock of the workspace in " +
+	"GET /api/dustpan/v1/namespaces/{namespace}/units"
+
+// writeUploadLocked answers 409 for an upload that a manual lock stopped. The
+// answer never holds the holder, the object or the reason of the lock. The log
+// line names the holder for the operator.
+func (h *Handler) writeUploadLocked(
+	ctx context.Context, w http.ResponseWriter, id workspace.StateVersionID, cause error,
+) {
+	holder := ""
+	if manual, ok := errors.AsType[*manuallock.LockedError](cause); ok && manual != nil {
+		holder = manuallock.SafeText(manual.Lock.Holder)
+	}
+
+	h.logger.InfoContext(ctx, "a manual lock stopped a state upload",
+		slog.String("version", id.String()), slog.String("holder", holder))
+
+	h.writeClassError(ctx, w, errorClass{
+		status: http.StatusConflict, title: titleConflict, detail: uploadLockedText,
+		code: errcode.StateVersionUploadLocked, args: nil,
+	})
 }
 
 // uploadDenial is what the audit entry of a refused upload says.

@@ -386,8 +386,9 @@ func (s *Sender) content(n notify.Notification) Content {
 
 	add("By", n.Subject)
 
-	for _, k := range slices.Sorted(maps.Keys(n.Attributes)) {
-		add(k, n.Attributes[k])
+	attrs := post.Attributes(n.Type, n.Attributes)
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
+		add(k, attrs[k])
 	}
 
 	for _, l := range n.Links {
