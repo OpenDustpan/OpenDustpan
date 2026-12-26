@@ -792,6 +792,26 @@ func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUn
 	return result.RowsAffected()
 }
 
+const checkUploadWorkspace = `-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = ?1 AND n.id = ?2
+  AND w.id = ?3 AND w.deleted_at_ms IS NULL
+`
+
+type CheckUploadWorkspaceParams struct {
+	Namespace   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) CheckUploadWorkspace(ctx context.Context, arg CheckUploadWorkspaceParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, checkUploadWorkspace, arg.Namespace, arg.NamespaceID, arg.WorkspaceID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const claimDurableScheduleTick = `-- name: ClaimDurableScheduleTick :execrows
 UPDATE durable_schedules
 SET next_run_at_ms = CAST(?1 AS INTEGER) + interval_ms,
@@ -13745,6 +13765,32 @@ func (q *Queries) GetUpdateLease(ctx context.Context, arg GetUpdateLeaseParams) 
 	return i, err
 }
 
+const getUploadAttempt = `-- name: GetUploadAttempt :one
+SELECT attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms FROM plan_upload_attempts
+WHERE attempt_id = ?1 AND namespace_id = ?2
+  AND workspace_id = ?3
+`
+
+type GetUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) GetUploadAttempt(ctx context.Context, arg GetUploadAttemptParams) (PlanUploadAttempt, error) {
+	row := q.db.QueryRowContext(ctx, getUploadAttempt, arg.AttemptID, arg.NamespaceID, arg.WorkspaceID)
+	var i PlanUploadAttempt
+	err := row.Scan(
+		&i.AttemptID,
+		&i.NamespaceID,
+		&i.WorkspaceID,
+		&i.DisplayKey,
+		&i.ApplyKey,
+		&i.CreatedAtMs,
+	)
+	return i, err
+}
+
 const getUploadVersion = `-- name: GetUploadVersion :one
 SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
 FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
@@ -17589,6 +17635,37 @@ func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanaged
 		arg.EveryMs,
 		arg.TimeoutMs,
 		arg.Enabled,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const insertUploadAttempt = `-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES (?1, ?2, ?3,
+        ?4, ?5, ?6)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
+func (q *Queries) InsertUploadAttempt(ctx context.Context, arg InsertUploadAttemptParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertUploadAttempt,
+		arg.AttemptID,
+		arg.NamespaceID,
+		arg.WorkspaceID,
+		arg.DisplayKey,
+		arg.ApplyKey,
+		arg.CreatedAtMs,
 	)
 	if err != nil {
 		return 0, err

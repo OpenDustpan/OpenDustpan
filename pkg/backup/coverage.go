@@ -118,6 +118,7 @@ var EmptiedTables = []string{
 	TableMFAPendingSignIns,
 	TableMFARecoveryCodes,
 	TablePasskeyChallenges,
+	"plan_upload_attempts", // A restore must not revive in-flight reservations.
 	TableProfileOpenSessions,
 	TableRegistryBlobHolds,
 	TableSessionKeys,

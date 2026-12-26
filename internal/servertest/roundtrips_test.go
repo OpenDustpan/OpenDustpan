@@ -2383,7 +2383,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
+			firstAdministratorTrips + claimTableTrips - planUploadAttemptsTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
@@ -2559,6 +2559,11 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// planUploadAttemptsTableTrips removes the extra round trip that perOther
+// counts for plan_upload_attempts. Restore leaves the table empty and checks
+// its columns once before the swap, even when the swap retries.
+const planUploadAttemptsTableTrips = 1
 
 // sourceSnapshotTableTrips is the change in the fixed part for
 // source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
