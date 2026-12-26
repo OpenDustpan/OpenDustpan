@@ -33,10 +33,6 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		}
 	}
 
-	// The answer of a create holds the signing key, so a replay of it answers
-	// 409 and never the stored body.
-	replayConflicts := func(_, again headertest.Answer) bool { return again.Status == http.StatusConflict }
-
 	scenarios := map[string]headertest.Scenario{
 		"listNotificationSinks": func(t *testing.T) headertest.Probe {
 			t.Helper()
@@ -46,10 +42,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"createNotificationSink": func(t *testing.T) headertest.Probe {
 			t.Helper()
 
-			p := probe(http.MethodPost, base, webhookBody(t, "Created"))
-			p.Replayed = replayConflicts
-
-			return p
+			return probe(http.MethodPost, base, webhookBody(t, "Created"))
 		},
 		"getNotificationSink": func(t *testing.T) headertest.Probe {
 			t.Helper()

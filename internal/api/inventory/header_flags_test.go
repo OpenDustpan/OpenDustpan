@@ -3,7 +3,6 @@ package inventory_test
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -51,14 +50,7 @@ func TestViewHeaderFlagsMatchTheHandler(t *testing.T) {
 		"createView": func(t *testing.T) headertest.Probe {
 			t.Helper()
 
-			p := probe(t, http.MethodPost, viewsPath, body())
-			p.Replayed = func(first, again headertest.Answer) bool {
-				return again.Status == http.StatusConflict &&
-					strings.Contains(again.Body, "request.idempotency-key-replayed-secret") &&
-					first.Status == http.StatusCreated
-			}
-
-			return p
+			return probe(t, http.MethodPost, viewsPath, body())
 		},
 		"getView": func(t *testing.T) headertest.Probe {
 			t.Helper()

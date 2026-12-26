@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/runnerpools"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -142,15 +143,19 @@ func checkControlHeaders(t *testing.T, rt runnerpools.Route, row headerBehavior)
 	if status, _ := rn.join(pool, e.joinToken(pool)); status != http.StatusOK {
 		t.Fatal("join failed")
 	}
+	op := rt.Path[strings.LastIndex(rt.Path, "/")+1:] + "Runner"
 	rt.Path = strings.ReplaceAll(rt.Path, "{runner}", rn.id)
 	const key = "header-test-key-1"
+	answers := make([]headertest.Answer, 0, 2)
 	for _, replay := range []string{"", "true"} {
 		ans := probeOn(t, e, rt, row, map[string]string{"Idempotency-Key": key, "If-Match": "stale"})
 		if ans.status != http.StatusNoContent || ans.header.Get("Idempotent-Replayed") != replay ||
 			ans.header.Get("ETag") != "" {
 			t.Fatal("unexpected control headers")
 		}
+		answers = append(answers, headertest.Answer{Status: ans.status, Header: ans.header, Body: ""})
 	}
+	headertest.CheckRecord(t, op, answers[0], answers[1])
 	refuse := func(status int, code, message string) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(

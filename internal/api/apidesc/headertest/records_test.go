@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -17,46 +18,65 @@ type describedParameter struct {
 	Name string `json:"name"`
 }
 
+// describedComponents holds the parameters that the operations share.
+type describedComponents struct {
+	Parameters map[string]describedParameter `json:"parameters"`
+}
+
+// description is the part of the API description that this test reads.
+type description struct {
+	Paths      map[string]map[string]map[string]json.RawMessage `json:"paths"`
+	Components describedComponents                              `json:"components"`
+}
+
+// keyOf returns the ID of the operation op of doc, and whether the operation
+// takes an Idempotency-Key.
+func keyOf(t *testing.T, doc *description, op map[string]json.RawMessage) (string, bool) {
+	t.Helper()
+
+	var (
+		id         string
+		parameters []describedParameter
+	)
+
+	if err := json.Unmarshal(op["operationId"], &id); err != nil {
+		t.Fatalf("read the ID of an operation: %v", err)
+	}
+
+	if raw, ok := op["parameters"]; ok {
+		if err := json.Unmarshal(raw, &parameters); err != nil {
+			t.Fatalf("read the parameters of %s: %v", id, err)
+		}
+	}
+
+	return id, slices.ContainsFunc(parameters, func(p describedParameter) bool {
+		shared := doc.Components.Parameters[strings.TrimPrefix(p.Ref, "#/components/parameters/")]
+
+		return p.Name == "Idempotency-Key" || shared.Name == "Idempotency-Key"
+	})
+}
+
 // keyedOperations returns the IDs of the operations of the API description that
 // take an Idempotency-Key, in order.
 func keyedOperations(t *testing.T) []string {
 	t.Helper()
 
-	var doc struct {
-		Paths      map[string]map[string]json.RawMessage `json:"paths"`
-		Components struct {
-			Parameters map[string]describedParameter `json:"parameters"`
-		} `json:"components"`
-	}
+	var doc description
 	if err := json.Unmarshal(apidesc.Document(), &doc); err != nil {
 		t.Fatalf("read the API description: %v", err)
-	}
-
-	refs := map[string]string{}
-	for name, p := range doc.Components.Parameters {
-		refs["#/components/parameters/"+name] = p.Name
 	}
 
 	var ids []string
 
 	for path, item := range doc.Paths {
-		for method, raw := range item {
-			if method == "parameters" {
-				t.Fatalf("%s has shared parameters, and this test does not read them", path)
+		for method, op := range item {
+			id, keyed := keyOf(t, &doc, op)
+			if id == "" {
+				t.Fatalf("%s %s has no ID", method, path)
 			}
 
-			var op struct {
-				ID         string               `json:"operationId"`
-				Parameters []describedParameter `json:"parameters"`
-			}
-			if err := json.Unmarshal(raw, &op); err != nil {
-				t.Fatalf("read %s %s: %v", method, path, err)
-			}
-
-			if slices.ContainsFunc(op.Parameters, func(p describedParameter) bool {
-				return p.Name == "Idempotency-Key" || refs[p.Ref] == "Idempotency-Key"
-			}) {
-				ids = append(ids, op.ID)
+			if keyed {
+				ids = append(ids, id)
 			}
 		}
 	}
@@ -81,7 +101,7 @@ func TestKeptRecordsNamesEachKeyedOperation(t *testing.T) {
 
 	for _, id := range described {
 		if _, ok := records[id]; !ok {
-			t.Errorf("%s takes an Idempotency-Key and is not in KeptRecords: read its answer for secrets, then add it", id)
+			t.Errorf("%s takes an Idempotency-Key: read its answer for secrets and add it to KeptRecords", id)
 		}
 	}
 

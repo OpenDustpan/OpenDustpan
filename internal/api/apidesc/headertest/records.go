@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 )
@@ -13,8 +14,9 @@ import (
 type Kept string
 
 const (
-	// KeptAnswer is a record that keeps the whole answer. The answer must hold
-	// no secret and no credential, because the server stores it as it is.
+	// KeptAnswer is a record that keeps what the replay answers again. The
+	// answer must hold no value that the server never shows on a read, for
+	// example a token or a signing key, because the server stores it as it is.
 	KeptAnswer Kept = "answer"
 	// KeptObjectID is a record that keeps only the ID of the object that the
 	// request made. An operation whose answer can hold a secret needs it.
@@ -49,10 +51,16 @@ func KeptRecords() map[string]Kept {
 		records[id] = KeptAnswer
 	}
 
-	// The answers of these hold no secret.
+	// Each value in the answers of these is one that a read shows to a caller
+	// with the permission. Such an answer can hold free text of a user, for
+	// example a label, a reason or the value of an environment variable of a
+	// step. startJob and fireTrigger store no answer: the job holds the key, and
+	// the replay reads the job.
 	for _, id := range []string{
 		"addRegistryKey",
+		"bulkLockUnits",
 		"bulkReplaceUnitSettings",
+		"bulkUnlockUnits",
 		"closeChangeOrder",
 		"createChangeOrder",
 		"createGitHostConnection",
@@ -86,7 +94,8 @@ func KeptRecords() map[string]Kept {
 	}
 
 	// The answers of these hold a signing key, a token or the values of a
-	// profile. A view can hold a label value that names something private.
+	// profile, except createView: a view belongs to one person, and it can hold
+	// a label value that names something private.
 	for _, id := range []string{
 		"createNotificationSink",
 		"createOwnToken",
@@ -98,6 +107,17 @@ func KeptRecords() map[string]Kept {
 	}
 
 	return records
+}
+
+// CheckRecord fails when the answers to two requests with one key do not match
+// what KeptRecords says for the operation id. Check calls it. A test of an
+// adapter that does not use Check calls it in its own test of a replay.
+func CheckRecord(t *testing.T, id string, first, again Answer) {
+	t.Helper()
+
+	if problem := recordProblem(id, first, again); problem != "" {
+		t.Errorf("%s with one Idempotency-Key twice: %s", id, problem)
+	}
 }
 
 // recordProblem compares the answers to two requests with one key with what
@@ -115,7 +135,9 @@ func recordProblem(id string, first, again Answer) string {
 		}
 	case KeptAnswer:
 		if refused || again.Status != first.Status {
-			return fmt.Sprintf("the replay answers %d, want the first answer with status %d", again.Status, first.Status)
+			return fmt.Sprintf(
+				"the replay answers %d, want the first answer with status %d", again.Status, first.Status,
+			)
 		}
 	default:
 		return "KeptRecords does not say what the replay record keeps: read the answer for secrets and add the operation"
