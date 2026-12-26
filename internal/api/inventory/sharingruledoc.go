@@ -202,8 +202,9 @@ var errRuleResult = errors.New("the store passed a result that is not a sharing 
 
 // replacedRuleAnswer answers a change with the Idempotency-Key header from the result
 // of its write. A repeat gets this answer, and its caller may have fewer rights than
-// the first one: a job has the subject of the person who started it. So the answer
-// has no state of an output, which needs a right of its own.
+// the first one: the person can lose the right to read the outputs, and a job has the
+// subject of the person who started it. So the answer has no state of an output, which
+// needs a right of its own.
 func replacedRuleAnswer(result any) (idempotency.Answer, error) {
 	rule, ok := result.(outputshare.Rule)
 	if !ok {
