@@ -260,10 +260,10 @@ func testConfig(t *testing.T, srv *fakeServer, ticks *fakeTicks) client.Config {
 		Concurrency: 0,
 		Lease:       runner.DefaultLease,
 		Wait:        time.Second,
-		Ticker:      ticks.ticker,
-		Now:         testNow,
-		Random:      nil,
-		Logger:      nil,
+		BeforePoll:  nil, Ticker: ticks.ticker,
+		Now:    testNow,
+		Random: nil,
+		Logger: nil,
 	}
 }
 

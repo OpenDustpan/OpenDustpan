@@ -288,6 +288,12 @@ lost or canceled, or its work fails, the other claims go on. A drain, from the
 server or from the program, stops the polls: the loop ends after the open
 poll and the running claims end. To stop them too, the program ends the context of the loop.
 
+The program can give the loop a check that runs before each poll, for example
+that the host can start its sandbox. After an error, the loop does not poll. It
+writes a log record, waits and runs the check again. The heartbeats and the
+running claims go on. A drain ends the check. The heartbeat does not tell the
+server why the runner does not poll: read the log of the runner.
+
 The loop renews each claim after a third of its lease, until the launcher opens
 its session and renews the claim itself. When no renewal succeeds for a full
 lease, the loop stops the work of the claim, because another runner can get it
