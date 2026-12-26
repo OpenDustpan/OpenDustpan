@@ -83,17 +83,19 @@ curl -X POST "$SERVER/api/dustpan/v1/sign-in/providers/corp-ldap/password" \
 | `204` | The server signed the person in. The answer sets the session cookie of the console. |
 | `401` `sign-in.failed` | The server refused the sign-in. The text is "The user name or the password is wrong.", the same as for a local user. |
 | `400` `request.body-invalid` | The body is not a JSON object of this route. |
+| `403` `sign-in.other-site` | The request comes from another site. Open the server at its public URL. |
+| `415` `request.content-type-unsupported` | The media type of the request is not `application/json`. |
 | `429` | The source address has too many failed sign-ins. Try again later. |
 | `503` `sign-in.unavailable` | The directory does not answer. Try again later. |
 
-Each refusal gets the same `401` answer: a wrong password, an unknown user,
-a locked name or person, a disabled person, an unknown provider, and a
-request that another site can send. So the
-answer does not tell that a user or a provider exists. The audit entry of
+Each of these refusals gets the same `401` answer: a wrong password, an
+unknown user, a locked name or person, a disabled person and an unknown
+provider. So the answer does not tell that a user or a provider exists. The audit entry of
 the sign-in holds the real reason.
 
 Each `401` and each `400` counts against the source address. A `503` does
-not count, because the person did not cause it.
+not count, because the person did not cause it. A `403` and a `415` do not
+count: the server gives them before it reads the body.
 
 At the first sign-in of a person, the server makes a principal with no
 grant and no group. With `--ldap-no-auto-create`, the server refuses the

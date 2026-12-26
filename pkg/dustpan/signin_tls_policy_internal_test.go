@@ -85,7 +85,7 @@ func checkStoredProviders(t *testing.T, issuer string, policy tlspolicy.Policy, 
 
 	openID, err := stored.openIDClient(storedRecord("stored", session.ModeOIDC, issuer, session.OAuthSettings{
 		AuthorizationURL: "", TokenURL: "", UserinfoURL: "",
-		SubjectClaim: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
+		NameClaim: "", UsernameClaim: "", EmailClaim: "",
 	}), "not-a-secret")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func checkStoredProviders(t *testing.T, issuer string, policy tlspolicy.Policy, 
 
 	plain, err := stored.plainClient(storedRecord("plain", session.ModeOAuth, "", session.OAuthSettings{
 		AuthorizationURL: issuer + "/authorize", TokenURL: issuer + "/token", UserinfoURL: issuer + "/userinfo",
-		SubjectClaim: "", NameClaim: "", UsernameClaim: "", EmailClaim: "",
+		NameClaim: "", UsernameClaim: "", EmailClaim: "",
 	}), "not-a-secret")
 	if err != nil {
 		t.Fatal(err)
