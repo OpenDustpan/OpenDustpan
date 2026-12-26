@@ -650,8 +650,8 @@ func TestPlanCommitIsChecked(t *testing.T) {
 		{"a size above the limit", protocol.PlanCommit{Parts: []protocol.PlanPart{
 			{Kind: "plan-apply", Size: job.MaxPlanPart + 1, SHA256: textHash("x")},
 		}}},
-		{"an unknown field", map[string]any{"parts": []any{}, "plan": "pln-other"}},
-		{"a plan ID of another plan", map[string]any{"parts": good, "id": "pln-other"}},
+		{"no part and a field that the server ignores", map[string]any{"parts": []any{}, "plan": "pln-other"}},
+		{"a field in another letter case", map[string]any{"Parts": good}},
 	}
 
 	for _, b := range wiringBackends() {

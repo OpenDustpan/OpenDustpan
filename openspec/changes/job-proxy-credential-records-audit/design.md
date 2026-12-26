@@ -45,7 +45,7 @@ The job proxy makes a record for each request and gives it to `proxy.Records`. I
 | --- | --- | --- |
 | job proxy | A request reserves two places in the buffer before any work. | Stop the sink and fill the buffer. The next request gets 503 and reaches no host. |
 | protocol | Only a proxy session can use the route. The claim comes from the session, never from the body. | A launcher session, a runner key and a proxy session of another claim. Each one is refused. |
-| handler | Strict decode, size limit, record limit. | Unknown field, duplicate key, 1001 records, a body over the limit, bytes that are not UTF-8. |
+| handler | Decode into the known fields only, size limit, record limit. | An unknown field that holds a secret (dropped, never stored or logged), a field name in another letter case, duplicate key, 1001 records, a body over the limit, bytes that are not UTF-8. |
 | `NewRecordBatch` | An allowlist for each field. | A line break in the host, a query in the path, an unknown reason, an unknown part, a negative count, the zero time, a year above 9999. |
 | recorder | Checks the session and the token of the proxy log. | A batch with the session of an earlier claim. |
 | store | The fence, the live claim and the chunk number, in one transaction. | A batch after the end of the claim, a batch in another namespace, a chunk number again with other content. |
