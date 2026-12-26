@@ -15,7 +15,9 @@ script does these steps:
    The full lint in CI keeps that check.
 4. `go test` on those packages and on each package whose tests import one
    of them. The flags are the defaults, so the test cache stays valid: no
-   -race and no -count.
+   -race and no -count. The packages under internal/store/ run in a second
+   command with a longer limit, because their suites can take more than 20
+   minutes on a busy machine.
 
 Each step runs also when an earlier step fails, so that one run shows all
 the failures.
@@ -31,7 +33,7 @@ packages, or a tool is not installed, it writes a note and skips that step.
 Only a failed check gives a non-zero exit status.
 
 Usage:
-    test-changed.py [--base REF] [--timeout DURATION]
+    test-changed.py [--base REF] [--timeout DURATION] [--store-timeout DURATION]
     test-changed.py --selftest
 
 Standard library only.
@@ -46,6 +48,7 @@ import tempfile
 
 STORE_PREFIXES = ("pkg/store/", "internal/store/")
 STORE_DIRS = ("internal/store/sqlite", "internal/store/postgres")
+SLOW_PREFIX = "internal/store/"
 
 
 def note(text):
@@ -215,10 +218,11 @@ def repo_checks(base):
     ]
 
 
-def package_checks(lint_dirs, test_dirs, timeout):
+def package_checks(lint_dirs, test_dirs, timeout, store_timeout):
     """Return (name, tool, argv) for each check of the selected packages."""
     lint = ["./" + d for d in lint_dirs]
-    test = ["./" + d for d in test_dirs]
+    slow = ["./" + d for d in test_dirs if d.startswith(SLOW_PREFIX)]
+    test = ["./" + d for d in test_dirs if not d.startswith(SLOW_PREFIX)]
     checks = []
     if lint:
         pkgs = " ".join(lint)
@@ -228,24 +232,21 @@ def package_checks(lint_dirs, test_dirs, timeout):
         ]
     if test:
         checks.append(("go test", "go", ["go", "test", "-timeout", timeout, *test]))
+    if slow:
+        checks.append(("go test of internal/store", "go", ["go", "test", "-timeout", store_timeout, *slow]))
     return checks
 
 
 def main(argv):
-    base = "origin/main"
-    timeout = "20m"
+    options = {"--base": "origin/main", "--timeout": "20m", "--store-timeout": "60m"}
     args = list(argv)
     while args:
         flag = args.pop(0)
-        if flag in ("--base", "--timeout") and args:
-            value = args.pop(0)
-            if flag == "--base":
-                base = value
-            else:
-                timeout = value
-        else:
+        if flag not in options or not args:
             print(__doc__, file=sys.stderr)
             return 2
+        options[flag] = args.pop(0)
+    base = options["--base"]
 
     top = git_lines(["rev-parse", "--show-toplevel"])
     if not top:
@@ -266,7 +267,7 @@ def main(argv):
         lint_dirs, test_dirs = select(files, *packages)
         if not test_dirs:
             note("no changed Go package; skipped the lint and the tests")
-        checks += package_checks(lint_dirs, test_dirs, timeout)
+        checks += package_checks(lint_dirs, test_dirs, options["--timeout"], options["--store-timeout"])
 
     # Run each check, also after a failure, so that one run shows all failures.
     failed = []
@@ -324,14 +325,22 @@ def selftest():
         assert got == (want_lint, want_test), (files, got)
 
     # No selected package gives no package check, so no tool gets an empty list.
-    assert package_checks([], [], "1m") == []
-    names = [name for name, _, _ in package_checks([], ["b"], "1m")]
+    assert package_checks([], [], "1m", "2m") == []
+    names = [name for name, _, _ in package_checks([], ["b"], "1m", "2m")]
     assert names == ["go test"], names
-    names = [name for name, _, _ in package_checks(["a"], ["a"], "1m")]
+    names = [name for name, _, _ in package_checks(["a"], ["a"], "1m", "2m")]
     assert names == ["golangci-lint", "nilaway", "go test"], names
 
+    # Only the packages under internal/store/ get the longer limit.
+    tests = [argv for _, _, argv in package_checks(
+        [], ["a", "internal/store/sqlite", "pkg/store/storetest"], "1m", "2m")]
+    assert tests == [
+        ["go", "test", "-timeout", "1m", "./a", "./pkg/store/storetest"],
+        ["go", "test", "-timeout", "2m", "./internal/store/sqlite"],
+    ], tests
+
     # The lint step gets both report flags.
-    lint_steps = [argv for _, tool, argv in package_checks(["a"], [], "1m") if tool == "golangci-lint"]
+    lint_steps = [argv for _, tool, argv in package_checks(["a"], [], "1m", "2m") if tool == "golangci-lint"]
     assert len(lint_steps) == 1, lint_steps
     direct = lint_argv(lint_steps[0], "/t/r.json")
     assert direct[-2:] == ["--output.text.path=stdout", "--output.json.path=/t/r.json"], direct
