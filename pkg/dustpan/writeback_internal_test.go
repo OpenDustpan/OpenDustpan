@@ -68,8 +68,8 @@ func newAbandonWorld(t *testing.T) *abandonWorld {
 }
 
 // newWriteBackWorld starts the server over a new SQLite database, after the
-// changes of set.
-func newWriteBackWorld(t *testing.T, set func(srv *Server)) *abandonWorld {
+// changes of set. The options opts come last.
+func newWriteBackWorld(t *testing.T, set func(srv *Server), opts ...Option) *abandonWorld {
 	t.Helper()
 
 	var w abandonWorld
@@ -109,13 +109,13 @@ func newWriteBackWorld(t *testing.T, set func(srv *Server)) *abandonWorld {
 		}
 	})
 
-	srv, err := NewServer(
+	srv, err := NewServer(append([]Option{
 		WithInstallation("test"), WithBuiltinStore(st), WithBlobStore(blobs),
 		WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		WithAuthenticator(authn), WithSecretWrapper(wrapper), WithGitHostLoopbackForTests(),
 		WithGitHostRootCAs(gh.CertPool()), WithLogger(slog.New(slog.DiscardHandler)),
 		func(o *settings) { w.cfg = o },
-	)
+	}, opts...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

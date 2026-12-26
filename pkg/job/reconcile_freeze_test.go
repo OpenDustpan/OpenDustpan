@@ -32,9 +32,11 @@ type queuedStore struct {
 	denied []audit.Entry
 	// denyErr fails DenyStart.
 	denyErr error
-	// held holds the entries of the calls of HoldDefaults.
+	// held holds the entries of the calls of Hold.
 	held []audit.Entry
-	// holdErr fails HoldDefaults.
+	// holds are the waits of the calls of Hold.
+	holds []job.WaitHold
+	// holdErr fails Hold.
 	holdErr error
 }
 
@@ -153,13 +155,13 @@ func laterFreezes(n int) []job.Freeze {
 	return out
 }
 
-// TestReconcileDispatchWritesDenialEachPass checks that the reconcile writes
-// one denial entry for each refused queued job in each pass. Every error of
+// TestReconcileDispatchWritesDenial checks that the reconcile writes one denial
+// entry for a queued job that does not show the refusal yet. Every error of
 // checkFreeze writes its entry with its reason: a missing freeze store, a
 // failed freeze read, and too many freezes each refuse and record their reason.
 // Layer: the reconcile. Remove the denyFrozen call of dispatch and this test
 // fails.
-func TestReconcileDispatchWritesDenialEachPass(t *testing.T) {
+func TestReconcileDispatchWritesDenial(t *testing.T) {
 	t.Parallel()
 
 	unit, err := identity.UnitObject("opentofu", "acme", "network")
@@ -234,6 +236,7 @@ func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
 		denied:  nil,
 		denyErr: nil,
 		held:    nil,
+		holds:   nil,
 		holdErr: nil,
 	}
 
@@ -274,10 +277,10 @@ func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
 	}
 }
 
-// TestReconcileDispatchNoDedupeTwoPasses checks that two reconcile passes over
-// one refused queued job write two denial entries: no dedupe, because each pass
-// is a separate refusal.
-func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
+// TestReconcileRepeatsTheDenialOfAJobThatShowsNoFreeze checks that two passes over
+// a refused job write two denial entries when the store cannot write the freeze
+// into the job. The audit log is then the only record of the refusal.
+func TestReconcileRepeatsTheDenialOfAJobThatShowsNoFreeze(t *testing.T) {
 	t.Parallel()
 
 	unit, err := identity.UnitObject("opentofu", "acme", "network")
@@ -294,7 +297,8 @@ func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
 		denied:  nil,
 		denyErr: nil,
 		held:    nil,
-		holdErr: nil,
+		holds:   nil,
+		holdErr: errHoldWrite,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
 		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
@@ -342,6 +346,7 @@ func TestReconcileFrozenDispatchWritesOneDenial(t *testing.T) {
 		denied:  nil,
 		denyErr: nil,
 		held:    nil,
+		holds:   nil,
 		holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
@@ -400,6 +405,7 @@ func TestReconcileReadFailureWithALineBreakWritesAValidDenial(t *testing.T) {
 		denied:  nil,
 		denyErr: nil,
 		held:    nil,
+		holds:   nil,
 		holdErr: nil,
 	}
 
@@ -463,6 +469,7 @@ func TestReconcileNeedsAStoreThatRecordsDenials(t *testing.T) {
 		denied:  nil,
 		denyErr: nil,
 		held:    nil,
+		holds:   nil,
 		holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
@@ -535,6 +542,7 @@ func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
 				denied:  nil,
 				denyErr: errDenyWrite,
 				held:    nil,
+				holds:   nil,
 				holdErr: nil,
 			}
 
@@ -604,6 +612,7 @@ func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
 		denied:  nil,
 		denyErr: nil,
 		held:    nil,
+		holds:   nil,
 		holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{

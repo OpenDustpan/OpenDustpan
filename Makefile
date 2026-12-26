@@ -228,7 +228,7 @@ licenses: ## Each module linked into the binary has a license file to ship, on e
 # Prose that ADR 14 holds to ASD-STE100. Accepted ADRs before ADR 14 are exempt:
 # ADR 1 forbids editing them.
 STE_LINT  := python3 -I .agents/skills/asd-ste100/scripts/ste-lint.py
-DOCS      := $(wildcard README.md CLAUDE.md .agents/skills/adr/SKILL.md internal/store/AGENTS.md internal/api/AGENTS.md GLOSSARY.md CONTRIBUTING.md SECURITY.md SUPPORT.md docs/guides/*.md docs/reference/*.md docs/explanation/*.md)
+DOCS      := $(wildcard README.md CLAUDE.md .agents/skills/adr/SKILL.md internal/store/AGENTS.md internal/api/AGENTS.md GLOSSARY.md CONTRIBUTING.md SECURITY.md SUPPORT.md docs/guides/*.md docs/reference/*.md docs/explanation/*.md docs/release-notes/README.md docs/release-notes/unreleased/*.md)
 DOCS_ADRS := $(shell ls docs/adr/*.md | awk -F/ 'substr($$3, 1, 4) + 0 >= 14')
 
 # Words that claim quality instead of showing it, and emoji. The list and its
@@ -241,7 +241,10 @@ ADR_DECISIONS := python3 -I scripts/adr-decisions.py
 # "Changed by:" items of their links.
 ADR_INDEX := python3 -I scripts/adr-index.py --changes-from 296
 
-docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisions file of the ADRs, for README, CLAUDE.md, GLOSSARY.md, the community files, the guides, the reference, the explanations and ADRs from 14 on.
+# The release notes: one page, and one file for each later entry.
+RELEASE_NOTES := python3 -I scripts/release-notes.py
+
+docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisions file of the ADRs, for README, CLAUDE.md, GLOSSARY.md, the community files, the guides, the reference, the explanations, the release note entries and ADRs from 14 on.
 	$(STE_LINT) $(DOCS) $(DOCS_ADRS)
 	$(BANNED) --selftest
 	$(BANNED) $(DOCS) $(DOCS_ADRS)
@@ -249,7 +252,13 @@ docs-lint: ## ASD-STE100 structural rules, banned words and the Repowise decisio
 	$(ADR_DECISIONS) --check
 	python3 -I scripts/adr-index.py --selftest
 	$(ADR_INDEX) --check
+	$(RELEASE_NOTES) --selftest
+	$(RELEASE_NOTES) --check
 	@if grep -rn '^TBD' openspec/specs; then echo 'openspec/specs: a Purpose is a placeholder. Write a real Purpose.'; exit 1; fi
+
+.PHONY: release-notes
+release-notes: ## Print the release notes since the last build: docs/release-notes/unreleased.md, then each entry of docs/release-notes/unreleased/.
+	@$(RELEASE_NOTES)
 
 adr-decisions: ## Write .repowise/decisions.yaml, the accepted decisions for Repowise, from docs/adr. docs-lint fails when the file is not current.
 	$(ADR_DECISIONS)

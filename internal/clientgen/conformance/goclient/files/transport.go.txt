@@ -59,6 +59,7 @@ type request struct {
 	public       bool
 	idempotent   bool
 	ifMatch      ifMatchMode
+	createOnly   bool
 	etag         bool
 	statuses     []int
 }
@@ -127,6 +128,7 @@ type CallOption func(*callConfig)
 type callConfig struct {
 	idempotencyKey string
 	ifMatch        string
+	createOnly     bool
 }
 
 // WithIdempotencyKey sets the Idempotency-Key of a call. Without it, a call
@@ -139,6 +141,12 @@ func WithIdempotencyKey(key string) CallOption {
 // answer gave.
 func WithIfMatch(etag string) CallOption {
 	return func(c *callConfig) { c.ifMatch = etag }
+}
+
+// WithCreateOnly sends If-None-Match: *, so that the call makes the object and
+// never replaces one. When the object exists, the answer is 412.
+func WithCreateOnly() CallOption {
+	return func(c *callConfig) { c.createOnly = true }
 }
 
 // Response is what the client knows of the HTTP answer.
@@ -222,6 +230,14 @@ func (c *Client) build(ctx context.Context, req *request, cfg *callConfig) (*htt
 		return nil, fmt.Errorf("%w: %s does not take If-Match", ErrOption, req.operation)
 	}
 
+	if cfg.createOnly && !req.createOnly {
+		return nil, fmt.Errorf("%w: %s does not take If-None-Match", ErrOption, req.operation)
+	}
+
+	if cfg.createOnly && cfg.ifMatch != "" {
+		return nil, fmt.Errorf("%w: %s takes If-Match or If-None-Match, not both", ErrOption, req.operation)
+	}
+
 	if cfg.idempotencyKey != "" && !req.idempotent {
 		return nil, fmt.Errorf("%w: %s does not take an Idempotency-Key", ErrOption, req.operation)
 	}
@@ -283,6 +299,10 @@ func (c *Client) setHeaders(httpReq *http.Request, req *request, cfg *callConfig
 
 	if cfg.ifMatch != "" {
 		httpReq.Header.Set("If-Match", cfg.ifMatch)
+	}
+
+	if cfg.createOnly {
+		httpReq.Header.Set("If-None-Match", "*")
 	}
 
 	return nil

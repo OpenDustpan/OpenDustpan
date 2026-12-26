@@ -211,6 +211,7 @@ func newReconcileRigOver(
 		denied:  nil,
 		denyErr: denyErr,
 		held:    nil,
+		holds:   nil,
 		holdErr: nil,
 	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
