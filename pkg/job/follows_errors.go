@@ -13,8 +13,20 @@ import (
 // decides.
 func followsClasses() []error {
 	return []error{
-		ErrKeyConflict, ErrUnsupported, ErrFrozen, ErrFreezeDamaged, ErrTooManyFreezes, ErrLocked, ErrPolicyDenied,
-		ErrGateEnforced, ErrAgentDenied, ErrLimit, ErrUnitBusy, ErrUnitGone, ErrInvalid,
+		ErrKeyConflict,
+		ErrPoolRequired,
+		ErrUnsupported,
+		ErrFrozen,
+		ErrFreezeDamaged,
+		ErrTooManyFreezes,
+		ErrLocked,
+		ErrPolicyDenied,
+		ErrGateEnforced,
+		ErrAgentDenied,
+		ErrLimit,
+		ErrUnitBusy,
+		ErrUnitGone,
+		ErrInvalid,
 	}
 }
 
@@ -44,8 +56,9 @@ func (s *service) followsError(ctx context.Context, f *followsAdmission, err err
 	return out
 }
 
-// followsClass returns the class of err with a fixed text, and logs err when the
-// result has less than err has. An error with no class is an outage.
+// followsClass returns the class of err with a fixed text, and logs err. An error with
+// no class is an outage, and so is a check that did not answer: a caller that retries
+// must not take one for a final refusal.
 func (s *service) followsClass(ctx context.Context, f *followsAdmission, err error) error {
 	switch {
 	case errors.Is(err, identity.ErrDenied), errors.Is(err, context.Canceled):
@@ -55,25 +68,36 @@ func (s *service) followsClass(ctx context.Context, f *followsAdmission, err err
 		return errFollowsUnavailable
 	}
 
+	attrs := []any{slog.String("trigger", f.Expected.Trigger.ID), slog.String("error", err.Error())}
+
+	if class := followsRefused(err); class != nil {
+		s.log.WarnContext(ctx, "refuse an automatic start", attrs...)
+
+		return class
+	}
+
+	s.log.ErrorContext(ctx, "start a job for a trigger", attrs...)
+
+	return errFollowsUnavailable
+}
+
+// followsRefused returns the refusal that err holds, and nil for an outage.
+func followsRefused(err error) error {
+	if errors.Is(err, ErrCheckUnavailable) {
+		return nil
+	}
+
 	if e := followsDetail(err); e != nil {
 		return e
 	}
 
-	if !errors.Is(err, ErrCheckUnavailable) {
-		for _, class := range followsClasses() {
-			if errors.Is(err, class) {
-				s.log.WarnContext(ctx, "refuse an automatic start", slog.String("trigger", f.Expected.Trigger.ID),
-					slog.String("error", err.Error()))
-
-				return class
-			}
+	for _, class := range followsClasses() {
+		if errors.Is(err, class) {
+			return class
 		}
 	}
 
-	s.log.ErrorContext(ctx, "start a job for a trigger", slog.String("trigger", f.Expected.Trigger.ID),
-		slog.String("error", err.Error()))
-
-	return errFollowsUnavailable
+	return nil
 }
 
 // followsDetail returns the part of err that has only fields of the server, for
@@ -100,10 +124,6 @@ func followsDetail(err error) error {
 	}
 
 	if e, ok := errors.AsType[*GateError](err); ok {
-		return e
-	}
-
-	if e, ok := errors.AsType[gateReadError](err); ok {
 		return e
 	}
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // TestFollowsErrorsHoldNoDriverText proves that each port that fails during an automatic
@@ -119,5 +120,80 @@ func TestFollowsUsesItsOwnCacheBypass(t *testing.T) {
 
 	if x.reads == 0 || marked != x.reads {
 		t.Errorf("%d of %d reads of the evidence used the function of the caller", marked, x.reads)
+	}
+}
+
+// TestFollowsErrorsKeepEachRefusal proves that the caller of an automatic start can tell
+// each refusal from an outage, also when the error has the text of a driver.
+func TestFollowsErrorsKeepEachRefusal(t *testing.T) {
+	t.Parallel()
+
+	unit := mustUnit("acme", "web")
+
+	for _, refusal := range []error{
+		job.ErrKeyConflict, runner.ErrPoolRequired, job.ErrUnsupported, job.ErrFrozen, job.ErrFreezeDamaged,
+		job.ErrTooManyFreezes, job.ErrLocked, job.ErrPolicyDenied, job.ErrGateEnforced, job.ErrAgentDenied, job.ErrLimit,
+		job.ErrUnitBusy, job.ErrUnitGone, job.ErrInvalid,
+		&job.BusyError{Holder: "job-1", Unit: unit},
+		&job.GateError{Gates: []job.EnforcedGate{{Scope: "ns:acme", ID: "gate-1", Point: "change.propose"}}},
+	} {
+		t.Run(fmt.Sprintf("%T %v", refusal, refusal), func(t *testing.T) {
+			t.Parallel()
+
+			x := newFollows(t)
+			x.planner.err = fmt.Errorf("%w: %w", refusal, errDriver)
+
+			_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+			if !errors.Is(err, refusal) || errors.Is(err, job.ErrFollowsUnavailable) || created {
+				t.Errorf("start = created %v, %v; want %v", created, err, refusal)
+			}
+
+			if errors.Is(err, errDriver) || strings.Contains(err.Error(), driverText) {
+				t.Errorf("the error has the text of the driver: %v", err)
+			}
+		})
+	}
+}
+
+// TestFollowsErrorsLogALostRecord proves that the log has the cause when the denial entry
+// of a freeze could not be written, and that the error then has no mark of an entry.
+func TestFollowsErrorsLogALostRecord(t *testing.T) {
+	t.Parallel()
+
+	var log bytes.Buffer
+
+	x := newFollows(t, func(c *job.ServiceConfig, _ *rig) { c.Log = slog.New(slog.NewTextHandler(&log, nil)) })
+	x.store.createErrs = []error{&job.FrozenError{Freeze: "frz-1"}}
+	x.store.denyErr = errDriver
+
+	_, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if _, marked := errors.AsType[*job.DenialRecordedError](err); marked || !errors.Is(err, job.ErrFrozen) {
+		t.Errorf("start = %#v, want ErrFrozen and no mark", err)
+	}
+
+	if !strings.Contains(log.String(), driverText) {
+		t.Error("the log does not have the failure of the entry")
+	}
+}
+
+// TestStartMarksTheRecordedRefusalOfTheStore proves that a refusal of the store as not
+// valid says that it has its denial entry, for a direct and for an automatic start.
+func TestStartMarksTheRecordedRefusalOfTheStore(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	x.store.createErrs = []error{job.ErrInvalid, job.ErrInvalid}
+
+	_, _, direct := x.svc.StartOnce(t.Context(), actorOf("ada"), x.plan(""))
+	_, _, follows := job.StartFollows(t.Context(), x.svc, x.admission)
+
+	for name, err := range map[string]error{"direct": direct, "follows": follows} {
+		if _, ok := errors.AsType[*job.DenialRecordedError](err); !ok || !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("the %s start = %v, want ErrInvalid with the mark", name, err)
+		}
+	}
+
+	if len(x.denials.entries) != 2 {
+		t.Errorf("%d denial entries, want 2", len(x.denials.entries))
 	}
 }

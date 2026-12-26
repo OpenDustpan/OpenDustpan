@@ -1055,6 +1055,8 @@ func (s *service) persist(
 		if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
 			return Job{}, false, unrecordedRefusal(err)
 		}
+
+		return Job{}, false, &DenialRecordedError{Err: fmt.Errorf("create job: %w", err)}
 	}
 
 	return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))

@@ -69,6 +69,9 @@ var (
 	// ErrUnsupported reports an operation that the executor of the job
 	// cannot do, for example a destroy through write-back.
 	ErrUnsupported = errors.New("executor does not support this operation")
+	// ErrPoolRequired reports a start without a usable runner pool. The planner
+	// and the runner executor return it.
+	ErrPoolRequired = errors.New("a runner pool is required")
 	// ErrUnitBusy reports a dispatch of a phase that changes resources while
 	// another job holds the unit for a change.
 	ErrUnitBusy = errors.New("another job holds the unit for a change")
