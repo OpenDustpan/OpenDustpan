@@ -5724,6 +5724,9 @@
       },
       "JobPlanValue": {
         "properties": {
+          "hiddenPart": {
+            "type": "boolean"
+          },
           "reason": {
             "type": "string"
           },
@@ -5884,6 +5887,9 @@
       },
       "JobUnit": {
         "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
