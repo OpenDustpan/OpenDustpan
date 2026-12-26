@@ -83,6 +83,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a row of the server scope takes the zero fence only", testServerScope},
 		{"enqueue skips a delivery that exists", testEnqueueOnce},
 		{"enqueue refuses a delivery that was routed before a change", testEnqueueAfterChange},
+		{"enqueue stores a delivery that was routed before a rotation", testEnqueueAfterRotation},
 		{"enqueue stores the delivery of a deleted subscription", testEnqueueDeletedSubscription},
 		{"enqueue and a new URL at the same time leave nothing pending", testEnqueueDuringSinkChange},
 		{"claim takes due deliveries once until the lease passes", testClaim},
@@ -337,6 +338,10 @@ func routedFor(t *testing.T, h Harness, scope notify.Scope) []notify.Subscriptio
 
 func enqueue(t *testing.T, h Harness, fence namespace.Fence, ds ...notify.Delivery) {
 	t.Helper()
+
+	if len(ds) == 0 {
+		t.Fatal("enqueue needs a delivery")
+	}
 
 	if err := h.Deliveries.Enqueue(t.Context(), fence, ds, routedFor(t, h, ds[0].Scope)); err != nil {
 		t.Fatalf("Enqueue: %v", err)

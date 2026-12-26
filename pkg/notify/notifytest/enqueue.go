@@ -55,6 +55,26 @@ func testEnqueueAfterChange(t *testing.T, h Harness) {
 	}
 }
 
+// testEnqueueAfterRotation checks that a change of only the signing keys between
+// the route and Enqueue refuses nothing: the place is the same.
+func testEnqueueAfterRotation(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+
+	routed := routedFor(t, h, scopeFor(shop))
+
+	if err := rotateKeys(t.Context(), h, fence); err != nil {
+		t.Fatal(err)
+	}
+
+	err := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{delivery("dlv-1", "ntf-1", now())}, routed)
+	if err != nil {
+		t.Fatalf("Enqueue after a rotation: %v", err)
+	}
+}
+
 // testEnqueueDeletedSubscription checks that the delivery of a subscription that
 // was deleted after the route is stored: the reference to it is history.
 func testEnqueueDeletedSubscription(t *testing.T, h Harness) {

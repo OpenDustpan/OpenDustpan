@@ -403,6 +403,9 @@ type Deliveries interface {
 	// after it. The dispatcher then routes the notification again. An adapter
 	// does this check in the transaction of the write, and a write of the
 	// subscription waits for that transaction.
+	// A delivery with no subscription is not checked, and neither is one whose
+	// subscription was deleted: no attempt sends a delivery without its
+	// subscription.
 	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery, routed []Subscription) error
 	// DueScopes returns the scopes that hold a delivery that Claim can
 	// take at now, ordered by ID.
