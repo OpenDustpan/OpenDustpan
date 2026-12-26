@@ -802,8 +802,10 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return err
 	}
 
-	if err := s.conn.Close(); err != nil {
-		return fmt.Errorf("close database for restore: %w", err)
+	if err := closeAndWait(s.conn, connCloseLimit); err != nil {
+		reopenErr := s.reopenDatabase(ctx)
+
+		return errors.Join(fmt.Errorf("close database for restore: %w", err), reopenErr)
 	}
 
 	for _, name := range []string{s.path + "-wal", s.path + "-shm"} {

@@ -1120,6 +1120,12 @@ func (s *Store) ApplyRestoreArea(
 func (s *Store) copyDurableFirstPass(
 	ctx context.Context, f durable.StepFence, a backup.StagingArea, path string,
 ) error {
+	// The pass reads the live database, also through its path, so Close waits
+	// for it. The caller takes the lock again for the swap after this pass, so
+	// the lock must not stay held.
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	err := s.runTx(ctx, func(q *db.Queries) error {
 		if _, _, fenceErr := fencedRestore(ctx, q, f, a.Restore); fenceErr != nil {
 			return fenceErr

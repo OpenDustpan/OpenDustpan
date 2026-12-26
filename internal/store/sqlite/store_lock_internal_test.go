@@ -13,9 +13,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // errLockProbe is what lockedConnector answers to each connect.
@@ -205,5 +207,32 @@ func TestCallsHoldTheStoreLock(t *testing.T) {
 				t.Errorf("%d connects without the lock of the store", n)
 			}
 		})
+	}
+}
+
+// TestFirstPassOfARestoreHoldsTheStoreLock proves that the first pass of a
+// swap, which opens the live database through its path, holds the lock of the
+// store, so Close waits for it.
+func TestFirstPassOfARestoreHoldsTheStoreLock(t *testing.T) {
+	t.Parallel()
+
+	s := openSwapStore(t)
+	staged := storetest.StageRestoreArea(t, s)
+
+	var ran, free bool
+
+	s.swapInFirstPassHook = func(context.Context) {
+		ran, free = true, s.mu.TryLock()
+		if free {
+			s.mu.Unlock()
+		}
+	}
+
+	if _, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
+		t.Fatalf("apply the staged area: %v", err)
+	}
+
+	if !ran || free {
+		t.Errorf("first pass ran = %t, lock free = %t, want true and false", ran, free)
 	}
 }

@@ -155,8 +155,8 @@ type Store struct {
 	// mu guards conn and queries across the online restore swap: readers
 	// hold it shared, and the swap holds it exclusive while it renames the
 	// database file. Close holds it exclusive too, so it waits for each call
-	// that runs. Each exported method that uses conn or queries of the live
-	// database takes it: without it, SQLite can make its files again after
+	// that runs. A method that uses conn or queries of the live database
+	// must take it: without it, SQLite can make its files again after
 	// Close or the swap removed them. Lock order: stagingMu, then mu, then enterGate. No path
 	// takes them in another order.
 	mu sync.RWMutex
@@ -660,7 +660,7 @@ func (s *Store) Close() error {
 		s.stagingPath = ""
 	}
 
-	if err := s.conn.Close(); err != nil {
+	if err := closeAndWait(s.conn, connCloseLimit); err != nil {
 		return errors.Join(fmt.Errorf("close sqlite database: %w", err), s.processGuard.release())
 	}
 
