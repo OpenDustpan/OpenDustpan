@@ -396,8 +396,8 @@ phases and its approvals stay.
 **The retention does not work in a namespace with an active IP allowlist.** The
 server has no client address for its own runs, so the allowlist refuses them. The
 plans and logs of that namespace stay readable after their period. The denied
-entries and the count `failed` show it. While the list is active, redact those
-items by hand.
+entries and the count `failed` show it. There is no manual way to redact a plan or
+a job proxy log. The server redacts the items after you turn the list off.
 
 The redaction does not delete the encrypted bytes yet. The points in
 [What stays](#what-stays) apply. After a restore of an old backup, the server

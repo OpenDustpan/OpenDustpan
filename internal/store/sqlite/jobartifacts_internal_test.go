@@ -159,6 +159,58 @@ func execWithoutKeys(t *testing.T, s *Store, stmts ...string) {
 	}
 }
 
+// TestCheckStagedJobArtifactsReadsAJobWithManyLogs proves that the check of a healthy job
+// with thousands of log versions passes, and that it still finds the one wrong row. A
+// query that repeats the job body for each log version runs out of memory here.
+func TestCheckStagedJobArtifactsReadsAJobWithManyLogs(t *testing.T) {
+	t.Parallel()
+
+	const versions = 4000
+
+	s := openInternalTemplated(t)
+	seedItemKey(t, s)
+
+	earlier := make([]string, 0, versions)
+	for i := range versions {
+		earlier = append(earlier, fmt.Sprintf(
+			`{"id":"jlv-%05d","sha256":%q,"replacedBy":%q,"expiresAt":"2027-01-01T00:00:00Z","redactedAt":"0001-01-01T00:00:00Z"}`,
+			i,
+			artifactHash,
+			artifactHash,
+		))
+	}
+
+	body := `{"phases":[{"steps":[{"name":"plan","earlier":[` + strings.Join(earlier, ",") + `]}]}]}`
+	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+
+	insertJob := `INSERT INTO jobs (id, namespace_id, unit_id, seq, state, wait, current_phase, current_changes,
+current_operation, idempotency_key, version, body, created_at_ms, updated_at_ms)
+SELECT 'job-1', n.id, 'unit-1', 1, 'failed', '', 0, 0, '', '', 1, ?, 1, 1 FROM namespaces AS n`
+	if _, err := s.conn.ExecContext(t.Context(), insertJob, body); err != nil {
+		t.Fatalf("insert the job: %v", err)
+	}
+
+	insertLogs := `INSERT INTO job_logs (id, namespace_id, job_id, phase, step, token, created_at_ms, expires_at_ms)
+WITH RECURSIVE g (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM g WHERE i + 1 < ?2)
+SELECT printf('jlv-%05d', g.i), n.id, 'job-1', 0, 'plan', 1, 1, ?1 FROM namespaces AS n, g`
+	if _, err := s.conn.ExecContext(t.Context(), insertLogs, end, versions); err != nil {
+		t.Fatalf("insert the log versions: %v", err)
+	}
+
+	if err := checkStagedJobArtifacts(t.Context(), s.conn); err != nil {
+		t.Fatalf("check of a healthy job = %v, want nil", err)
+	}
+
+	wrong := `UPDATE job_logs SET expires_at_ms = 0 WHERE id = ?`
+	if _, err := s.conn.ExecContext(t.Context(), wrong, fmt.Sprintf("jlv-%05d", versions-1)); err != nil {
+		t.Fatalf("change the last log version: %v", err)
+	}
+
+	if err := checkStagedJobArtifacts(t.Context(), s.conn); !errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("check with a wrong row = %v, want ErrCorrupt", err)
+	}
+}
+
 // TestCheckStagedJobArtifactsRefusesAMissingNamespace proves that a plan, a
 // log version or a chunk of a namespace that the backup does not hold is
 // corrupt. An inner join would skip such a row.

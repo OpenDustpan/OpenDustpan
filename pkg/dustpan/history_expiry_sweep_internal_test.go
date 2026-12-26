@@ -466,6 +466,11 @@ func TestHistoryExpirySweepAsksAUnitOnce(t *testing.T) {
 		t.Fatalf("tries = %v, %v, want %d", ports.tries, err, historyExpiryMaxDenied+1)
 	}
 
+	place := historyExpiryList{namespace: "acme", kind: secret.ItemKindPlan}
+	if got := sweeper.places[place].ID; got != many[historyExpiryMaxDenied] {
+		t.Fatalf("the next run starts after %q, want the last refusal %q", got, many[historyExpiryMaxDenied])
+	}
+
 	for range 2 {
 		if _, err := sweeper.sweepOnce(t.Context()); err != nil {
 			t.Fatalf("sweepOnce = %v", err)

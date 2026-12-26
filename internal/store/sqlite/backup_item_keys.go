@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -177,11 +178,51 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 // row with an end that is too early redacts nothing. This check stays because a row with
 // no end or a late one would keep the content with no trace.
 //
-// Only the first row of each job carries the body, so a job with many logs is read once.
+// It reads the body of each job one time and apart from the log rows. A join gives the
+// body again for each log version, which exhausts the memory for a job with many of them.
 func checkStagedLogExpiries(ctx context.Context, conn *sql.DB) error {
-	rows, err := statementOf(`SELECT l.id, l.expires_at_ms, j.id,
-CASE WHEN ROW_NUMBER() OVER (PARTITION BY j.id ORDER BY l.id) = 1 THEN j.body ELSE '' END FROM job_logs AS l
-JOIN jobs AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id ORDER BY j.id, l.id`).query(ctx, conn)
+	next := statementOf("SELECT COALESCE(MIN(job_id), '') FROM job_logs WHERE job_id > ?")
+
+	for jobID := ""; ; {
+		if err := next.queryRow(ctx, conn, jobID).Scan(&jobID); err != nil {
+			return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
+		}
+
+		if jobID == "" {
+			return nil
+		}
+
+		if err := checkStagedLogsOfJob(ctx, conn, jobID); err != nil {
+			return err
+		}
+	}
+}
+
+// checkStagedLogsOfJob does the check of checkStagedLogExpiries for the job jobID. The
+// sweep cannot redact a log version whose job is not there, so such a row passes.
+func checkStagedLogsOfJob(ctx context.Context, conn *sql.DB, jobID string) error {
+	var namespaceID, body string
+
+	err := statementOf(
+		"SELECT namespace_id, body FROM jobs WHERE id = ?",
+	).queryRow(ctx, conn, jobID).
+		Scan(&namespaceID, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read a staged job: %w", backup.ErrExportRead)
+	}
+
+	logs, err := jobstore.ParseLogExpiries(body)
+	if err != nil {
+		return fmt.Errorf("staged job %q is not valid: %w: %w", jobID, err, backup.ErrCorrupt)
+	}
+
+	rows, err := statementOf(
+		"SELECT id, expires_at_ms FROM job_logs WHERE job_id = ? AND namespace_id = ?",
+	).query(ctx, conn, jobID, namespaceID)
 	if err != nil {
 		return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
 	}
@@ -192,27 +233,14 @@ JOIN jobs AS j ON j.id = l.job_id AND j.namespace_id = l.namespace_id ORDER BY j
 		}
 	}()
 
-	var (
-		current string
-		logs    jobstore.LogExpiries
-	)
-
 	for rows.Next() {
 		var (
-			id, jobID, body string
-			expiresMs       int64
+			id        string
+			expiresMs int64
 		)
 
-		if scanErr := rows.Scan(&id, &expiresMs, &jobID, &body); scanErr != nil {
+		if scanErr := rows.Scan(&id, &expiresMs); scanErr != nil {
 			return fmt.Errorf("read staged log versions: %w", backup.ErrExportRead)
-		}
-
-		if jobID != current || logs == nil {
-			if logs, err = jobstore.ParseLogExpiries(body); err != nil {
-				return fmt.Errorf("staged job %q is not valid: %w: %w", jobID, err, backup.ErrCorrupt)
-			}
-
-			current = jobID
 		}
 
 		if rowErr := logs.CheckRow(id, expiresMs); rowErr != nil {
