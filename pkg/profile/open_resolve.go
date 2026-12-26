@@ -251,20 +251,20 @@ func (s *Service) accessRefusedEntry(
 	return e
 }
 
-// appendRefused writes the entry of a denied or refused open. A failed write
+// appendRefused writes the entry e of a denied or refused request. A failed write
 // is not the answer: the denial or the refusal is. The failure goes to the log
 // as a warning with no value and no error text, so that the missing entry is
 // not silent.
 func (s *Service) appendRefused(ctx context.Context, fence namespace.Fence, e audit.Entry) {
 	if _, err := s.audit.Append(ctx, fence, e); err != nil {
-		s.warnNoRefusalEntry(ctx, e.Outcome)
+		s.warnNoRefusalEntry(ctx, identity.Action(e.Action), e.Outcome)
 	}
 }
 
 // warnNoRefusalEntry logs that the entry of a refusal is missing.
-func (s *Service) warnNoRefusalEntry(ctx context.Context, outcome audit.Outcome) {
-	s.logger.WarnContext(ctx, "profile open: the audit entry of a refusal was not written",
-		slog.String("action", string(identity.ActionProfileOpen)), slog.String("outcome", string(outcome)))
+func (s *Service) warnNoRefusalEntry(ctx context.Context, action identity.Action, outcome audit.Outcome) {
+	s.logger.WarnContext(ctx, "profile: the audit entry of a refusal was not written",
+		slog.String("action", string(action)), slog.String("outcome", string(outcome)))
 }
 
 // refusalEntryTime is the longest time for the write of the entry of a refusal.
@@ -281,7 +281,7 @@ func (s *Service) recordAccessRefused(
 
 	fence, err := s.fence(ctx, ns)
 	if err != nil {
-		s.warnNoRefusalEntry(ctx, outcome)
+		s.warnNoRefusalEntry(ctx, identity.ActionProfileOpen, outcome)
 
 		return
 	}

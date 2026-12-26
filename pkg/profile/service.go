@@ -387,9 +387,10 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	// Nobody opens a retracted revision, so nobody reveals its secrets. The
 	// refusal writes an audit entry with the outcome failure.
 	if r.Retracted != nil {
-		return View{}, errors.Join(
-			fmt.Errorf("%w: revision %d of %s is retracted: its secrets are not shown", ErrInvalid, r.Number, p.Name),
-			s.recordRefused(ctx, a, t, audit.OutcomeFailure),
+		s.recordRefused(ctx, a, t, audit.OutcomeFailure)
+
+		return View{}, fmt.Errorf(
+			"%w: revision %d of %s is retracted: its secrets are not shown", ErrInvalid, r.Number, p.Name,
 		)
 	}
 
@@ -611,7 +612,7 @@ func (s *Service) checkSealed(ctx context.Context, sc secret.Scope, doc *Documen
 func (s *Service) authorizeReveal(ctx context.Context, a *Actor, t Target, id ID, o ReadOptions) error {
 	if err := s.requireProfile(ctx, a, t.Namespace, id, identity.ActionProfileOpen); err != nil {
 		if errors.Is(err, identity.ErrDenied) {
-			err = errors.Join(err, s.recordDenied(ctx, a, t))
+			s.recordRefused(ctx, a, t, audit.OutcomeDenied)
 		}
 
 		return err
@@ -642,26 +643,26 @@ func (s *Service) requireFresh(ctx context.Context, a *Actor, t Target, o ReadOp
 		}
 	}
 
-	return errors.Join(err, s.recordRefused(ctx, a, t, audit.OutcomeFailure))
-}
+	s.recordRefused(ctx, a, t, audit.OutcomeFailure)
 
-// recordDenied writes the audit entry of a reveal that profile:open refused.
-func (s *Service) recordDenied(ctx context.Context, a *Actor, t Target) error {
-	return s.recordRefused(ctx, a, t, audit.OutcomeDenied)
+	return err
 }
 
 // recordRefused writes the audit entry of a reveal that profile:open or the
 // fresh authentication refused, with outcome. A profile or a namespace that is
-// not found writes no entry: the caller then gets the refusal only.
-func (s *Service) recordRefused(ctx context.Context, a *Actor, t Target, outcome audit.Outcome) error {
-	fence, err := s.fence(ctx, t.Namespace)
-	if err != nil {
-		return nil //nolint:nilerr // The denial is the answer; a missing namespace has no audit log to write.
+// not found writes no entry: a missing namespace has no audit log, and a missing
+// profile has nothing to name. Any other fault goes to the log and never into the
+// answer, which is the refusal.
+func (s *Service) recordRefused(ctx context.Context, a *Actor, t Target, outcome audit.Outcome) {
+	fence, p, err := s.refusedTarget(ctx, t)
+	if errors.Is(err, namespace.ErrNotFound) || errors.Is(err, ErrNotFound) {
+		return
 	}
 
-	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
 	if err != nil {
-		return nil //nolint:nilerr // The denial is the answer; a missing profile has nothing to name.
+		s.warnNoRefusalEntry(ctx, identity.ActionProfileOpen, outcome)
+
+		return
 	}
 
 	e := s.entry(a, record{
@@ -670,11 +671,22 @@ func (s *Service) recordRefused(ctx context.Context, a *Actor, t Target, outcome
 	})
 	e.Outcome = outcome
 
-	if _, err = s.audit.Append(ctx, fence, e); err != nil {
-		return fmt.Errorf("record refused reveal of %s: %w", p.Name, err)
+	s.appendRefused(ctx, fence, e)
+}
+
+// refusedTarget returns the fence and the profile for the entry of a refusal.
+func (s *Service) refusedTarget(ctx context.Context, t Target) (namespace.Fence, Profile, error) {
+	fence, err := s.fence(ctx, t.Namespace)
+	if err != nil {
+		return namespace.Fence{}, Profile{}, err
 	}
 
-	return nil
+	p, err := s.store.Get(ctx, t.Namespace, t.Ref)
+	if err != nil {
+		return namespace.Fence{}, Profile{}, fmt.Errorf("read the profile of a refusal: %w", err)
+	}
+
+	return fence, p, nil
 }
 
 // reveal opens the secrets of v, writes the audit entry and answers them.

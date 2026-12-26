@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -212,12 +211,14 @@ func (s *Service) revisionDocument(ctx context.Context, p Profile, number int) (
 }
 
 // refuse writes the audit entry of a change of p that action refused, with
-// the outcome denied, and answers err. If the entry cannot be written, the
-// answer holds both errors.
+// the outcome denied, and answers err. A failed write goes to the log and never
+// into the answer, because the API shows the text of err.
 func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []identity.Action, err error) error {
 	fence, fenceErr := s.fence(ctx, p.Namespace)
 	if fenceErr != nil {
-		return errors.Join(err, fenceErr)
+		s.warnNoRefusalEntry(ctx, missing[0], audit.OutcomeDenied)
+
+		return err
 	}
 
 	e := s.entry(a, record{
@@ -230,9 +231,7 @@ func (s *Service) refuse(ctx context.Context, a *Actor, p Profile, missing []ide
 			audit.Change{Key: "also needs", Old: nil, New: string(action), Layer: "", TakesEffect: ""})
 	}
 
-	if _, appendErr := s.audit.Append(ctx, fence, e); appendErr != nil {
-		return errors.Join(err, fmt.Errorf("record refused change of %s: %w", p.Name, appendErr))
-	}
+	s.appendRefused(ctx, fence, e)
 
 	return err
 }
