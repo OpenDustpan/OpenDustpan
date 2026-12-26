@@ -82,6 +82,9 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a second put on an older version is ErrConflict", testSubscriptionConflict},
 		{"a row of the server scope takes the zero fence only", testServerScope},
 		{"enqueue skips a delivery that exists", testEnqueueOnce},
+		{"enqueue refuses a delivery that was routed before a change", testEnqueueAfterChange},
+		{"enqueue stores the delivery of a deleted subscription", testEnqueueDeletedSubscription},
+		{"enqueue and a new URL at the same time leave nothing pending", testEnqueueDuringSinkChange},
 		{"claim takes due deliveries once until the lease passes", testClaim},
 		{"record after a later claim is ErrConflict", testRecordConflict},
 		{"the holder of a claim reads its sink", testReadClaim},
@@ -320,10 +323,22 @@ func subscribe(t *testing.T, h Harness, fence namespace.Fence) {
 	}
 }
 
+// routedFor returns the stored subscriptions of scope, as a route reads them.
+func routedFor(t *testing.T, h Harness, scope notify.Scope) []notify.Subscription {
+	t.Helper()
+
+	subs, err := h.Subscriptions.Subscriptions(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("Subscriptions: %v", err)
+	}
+
+	return subs
+}
+
 func enqueue(t *testing.T, h Harness, fence namespace.Fence, ds ...notify.Delivery) {
 	t.Helper()
 
-	if err := h.Deliveries.Enqueue(t.Context(), fence, ds); err != nil {
+	if err := h.Deliveries.Enqueue(t.Context(), fence, ds, routedFor(t, h, ds[0].Scope)); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
 }
@@ -659,7 +674,7 @@ func testEnqueueOnce(t *testing.T, h Harness) {
 	stray.Scope = scopeOfOther()
 
 	mixed := []notify.Delivery{delivery("dlv-4", "ntf-3", now()), stray}
-	if err := h.Deliveries.Enqueue(t.Context(), fence, mixed); !errors.Is(err, notify.ErrInvalid) {
+	if err := h.Deliveries.Enqueue(t.Context(), fence, mixed, nil); !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("Enqueue of two scopes: err = %v, want ErrInvalid", err)
 	}
 }
@@ -1253,6 +1268,7 @@ func testEnqueueID(t *testing.T, h Harness) {
 		t.Context(),
 		otherFence,
 		[]notify.Delivery{theirs},
+		nil,
 	)
 	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("Enqueue of an ID of another scope: err = %v, want ErrNotFound", err)
@@ -1260,7 +1276,12 @@ func testEnqueueID(t *testing.T, h Harness) {
 
 	bad := invalidDeliveries()
 	for i := range bad {
-		err := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{bad[i].d, delivery("dlv-8", "ntf-8", now())})
+		err := h.Deliveries.Enqueue(
+			t.Context(),
+			fence,
+			[]notify.Delivery{bad[i].d, delivery("dlv-8", "ntf-8", now())},
+			nil,
+		)
 		if !errors.Is(err, notify.ErrInvalid) {
 			t.Fatalf("Enqueue of %s: err = %v, want ErrInvalid", bad[i].name, err)
 		}
@@ -1701,6 +1722,7 @@ func enqueueIn(t *testing.T, h Harness, fence namespace.Fence, scope namespace.N
 		t.Context(),
 		fence,
 		[]notify.Delivery{deliveryIn(scope, "dlv-1", "ntf-1", now())},
+		routedFor(t, h, scopeFor(scope)),
 	)
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
@@ -1815,7 +1837,7 @@ func writes() []write {
 			notify.ErrNotFound,
 		},
 		{"Enqueue", none, func(ctx context.Context, h Harness, f namespace.Fence, s namespace.Name) error {
-			return h.Deliveries.Enqueue(ctx, f, []notify.Delivery{deliveryIn(s, "dlv-1", "ntf-1", now())})
+			return h.Deliveries.Enqueue(ctx, f, []notify.Delivery{deliveryIn(s, "dlv-1", "ntf-1", now())}, nil)
 		}, checkNoDelivery, notify.ErrInvalid},
 		{"Claim", enqueueIn, func(ctx context.Context, h Harness, f namespace.Fence, s namespace.Name) error {
 			_, err := h.Deliveries.Claim(ctx, f, claimIn(s, now(), 1))
@@ -2193,10 +2215,7 @@ func testNamespaceMadeAgain(t *testing.T, h Harness) {
 
 	appendOne(t, h, fence, sample("ntf-1", shop))
 
-	enqueueErr := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{delivery("dlv-1", "ntf-1", now())})
-	if enqueueErr != nil {
-		t.Fatalf("Enqueue: %v", enqueueErr)
-	}
+	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 
 	remade, err := h.Domain.RemakeNamespace(t.Context(), shop)
 	if err != nil {

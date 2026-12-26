@@ -1004,7 +1004,9 @@ func (k NotificationStore) Subscriptions(ctx context.Context, scope notify.Scope
 }
 
 // Enqueue implements notify.Deliveries.
-func (k NotificationStore) Enqueue(ctx context.Context, fence namespace.Fence, ds []notify.Delivery) error {
+func (k NotificationStore) Enqueue(
+	ctx context.Context, fence namespace.Fence, ds []notify.Delivery, routed []notify.Subscription,
+) error {
 	if len(ds) == 0 {
 		return nil
 	}
@@ -1031,8 +1033,14 @@ func (k NotificationStore) Enqueue(ctx context.Context, fence namespace.Fence, d
 	return k.s.inScopedTx(
 		ctx,
 		fence,
-		scopedWrite{scope: known(scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
-		func(q *db.Queries, _ notify.Scope) error { return enqueueDeliveries(ctx, q, ds) },
+		scopedWrite{scope: lockedScope(scope, fence), mismatch: notify.ErrInvalid, label: "", entry: nil},
+		func(q *db.Queries, _ notify.Scope) error {
+			if err := checkRouted(ctx, q, scope, notifystore.NewRouted(ds, routed)); err != nil {
+				return err
+			}
+
+			return enqueueDeliveries(ctx, q, ds)
+		},
 	)
 }
 
@@ -1045,6 +1053,50 @@ func enqueueDeliveries(ctx context.Context, q *db.Queries, ds []notify.Delivery)
 
 	for i := range ds {
 		if err := enqueueDelivery(ctx, q, &ds[i], seen); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// lockedScope returns scope after it locks the namespace row of fence FOR UPDATE.
+// A write of a sink or of a subscription takes that lock too, for its audit
+// entry, but only at its end. Without the lock here, such a write would hold a
+// subscription and wait for the namespace, while Enqueue holds the namespace and
+// waits for the subscription. The scope @server has no namespace row.
+func lockedScope(scope notify.Scope, fence namespace.Fence) func(context.Context, *db.Queries) (notify.Scope, error) {
+	return func(ctx context.Context, q *db.Queries) (notify.Scope, error) {
+		if fence.Namespace == "" {
+			return scope, nil
+		}
+
+		// A missing row is the answer of the fence check that follows.
+		_, err := q.GetFailoverVersionForUpdate(ctx, fence.Namespace.String())
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return notify.Scope{}, fmt.Errorf("lock namespace: %w", err)
+		}
+
+		return scope, nil
+	}
+}
+
+// checkRouted returns notify.ErrConflict when a stored subscription of the
+// deliveries changed after the route read it. A subscription that the store does
+// not hold passes, and one of another scope is left to checkSubscriptionReference. It locks
+// the rows in the order of their IDs, as a write of a sink does.
+func checkRouted(ctx context.Context, q *db.Queries, scope notify.Scope, routed notifystore.Routed) error {
+	for _, id := range routed.Used() {
+		row, err := q.GetNotificationSubscriptionVersionForShare(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && row.Scope != scope.ID().String() {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("select subscription: %w", err)
+		}
+
+		if err := routed.Check(id, row.Version); err != nil {
 			return err
 		}
 	}

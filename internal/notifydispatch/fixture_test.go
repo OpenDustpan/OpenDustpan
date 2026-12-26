@@ -374,7 +374,13 @@ func (r *rig) delivery(id, sub, sink string) notify.Delivery {
 
 func (r *rig) enqueue(d notify.Delivery) {
 	r.t.Helper()
-	if err := r.st.Enqueue(r.t.Context(), r.fence, []notify.Delivery{d}); err != nil {
+
+	routed, err := r.st.Subscriptions(r.t.Context(), r.scope)
+	if err != nil {
+		r.t.Fatalf("Subscriptions: %v", err)
+	}
+
+	if err := r.st.Enqueue(r.t.Context(), r.fence, []notify.Delivery{d}, routed); err != nil {
 		r.t.Fatalf("Enqueue: %v", err)
 	}
 }

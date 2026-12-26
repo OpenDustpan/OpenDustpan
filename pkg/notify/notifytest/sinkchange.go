@@ -12,15 +12,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// changeTarget gives the sink snk-1 at version 1 a new target, with the
-// audit entry of subject.
-func changeTarget(t *testing.T, h Harness, fence namespace.Fence, subject string) {
+// changeTarget gives the sink snk-1 at version 1 a new target, with
+// an audit entry of alice.
+func changeTarget(t *testing.T, h Harness, fence namespace.Fence) {
 	t.Helper()
 
 	changed := sink("snk-1", shop)
 	changed.Version, changed.Target = 1, "hooks.example.net"
 
-	if err := h.Subscriptions.PutSink(t.Context(), changed, nil, fence, manageBy(subject)); err != nil {
+	if err := h.Subscriptions.PutSink(t.Context(), changed, nil, fence, manageBy("alice")); err != nil {
 		t.Fatalf("PutSink with a new target: %v", err)
 	}
 }
@@ -107,7 +107,7 @@ func testSinkChangeSkipsPending(t *testing.T, h Harness) {
 		t.Fatalf("Claim = %s (%v), want one", ids(held), err)
 	}
 
-	changeTarget(t, h, fence, "alice")
+	changeTarget(t, h, fence)
 
 	if got := states(history(t, h, shop)); got != "[dlv-1=skipped dlv-2=skipped dlv-3=delivered]" {
 		t.Fatalf("deliveries of sub-1 after the sink change = %s, want the pending ones skipped", got)
@@ -141,7 +141,7 @@ func testRedeliverAfterSinkChange(t *testing.T, h Harness) {
 	subscribe(t, h, fence)
 	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 	deliverOne(t, h, fence, now())
-	changeTarget(t, h, fence, "alice")
+	changeTarget(t, h, fence)
 
 	redeliver := func(when string, want error) {
 		t.Helper()

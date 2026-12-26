@@ -11459,6 +11459,27 @@ func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (G
 	return i, err
 }
 
+const getNotificationSubscriptionVersionForShare = `-- name: GetNotificationSubscriptionVersionForShare :one
+SELECT scope, version
+FROM notification_subscriptions
+WHERE id = $1
+FOR SHARE
+`
+
+type GetNotificationSubscriptionVersionForShareRow struct {
+	Scope   string
+	Version int64
+}
+
+// Locks the row, so a write of the subscription waits for the transaction that
+// stores a delivery of it.
+func (q *Queries) GetNotificationSubscriptionVersionForShare(ctx context.Context, id string) (GetNotificationSubscriptionVersionForShareRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationSubscriptionVersionForShare, id)
+	var i GetNotificationSubscriptionVersionForShareRow
+	err := row.Scan(&i.Scope, &i.Version)
+	return i, err
+}
+
 const getOIDCProviderIssuer = `-- name: GetOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = $1
 `

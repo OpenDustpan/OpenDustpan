@@ -395,7 +395,15 @@ type Deliveries interface {
 	// another scope fails. Only the dispatcher calls Enqueue, never a route
 	// that a caller outside the server can reach, so this difference tells a
 	// caller nothing. A refused call changes nothing.
-	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery) error
+	//
+	// routed holds the subscriptions that the route of ds read. It returns
+	// ErrConflict when a stored subscription that ds names is not in routed, or
+	// has another version there. PutSink and PutSubscription give a new version,
+	// so a delivery that was routed before a change of the place is never stored
+	// after it. The dispatcher then routes the notification again. An adapter
+	// does this check in the transaction of the write, and a write of the
+	// subscription waits for that transaction.
+	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery, routed []Subscription) error
 	// DueScopes returns the scopes that hold a delivery that Claim can
 	// take at now, ordered by ID.
 	DueScopes(ctx context.Context, now time.Time) ([]Scope, error)
@@ -418,8 +426,9 @@ type Deliveries interface {
 	// snapshot. A PutSink that changes the place skips each pending delivery to
 	// the sink in its transaction. So a delivery that was pending before the
 	// change has no live claim after it, and never gets the new place. A
-	// delivery that Enqueue or Redeliver makes pending after the change gets
-	// the new place, and only when the creator of its subscription approved it.
+	// delivery that was routed after the change, or that Redeliver makes pending
+	// after it, gets the new place, and only when the creator of its subscription
+	// approved it.
 	//
 	// It returns ErrInvalid for a claim with no owner or no time, ErrNotFound for
 	// an unknown delivery or a delivery of another scope, ErrConflict when the

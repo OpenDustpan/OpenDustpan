@@ -6879,6 +6879,14 @@ FROM notification_subscriptions AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 WHERE s.id = sqlc.arg(id);
 
+-- name: GetNotificationSubscriptionVersionForShare :one
+-- Locks the row, so a write of the subscription waits for the transaction that
+-- stores a delivery of it.
+SELECT scope, version
+FROM notification_subscriptions
+WHERE id = sqlc.arg(id)
+FOR SHARE;
+
 -- name: ListNotificationSubscriptions :many
 SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.tools, s.min_severity, s.state,
        s.reason, s.created_by, s.version

@@ -129,7 +129,13 @@ func (f fixture) seedDeliveryAt(
 	}
 
 	store := f.store.Notifications()
-	if err = store.Enqueue(t.Context(), n.Fence(), []notify.Delivery{d}); err != nil {
+
+	routed, err := store.Subscriptions(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err = store.Enqueue(t.Context(), n.Fence(), []notify.Delivery{d}, routed); err != nil {
 		t.Fatalf("enqueue delivery: %v", err)
 	}
 
@@ -221,7 +227,12 @@ func (f fixture) seedDeliveries(
 		})
 	}
 
-	if err = f.store.Notifications().Enqueue(t.Context(), n.Fence(), ds); err != nil {
+	routed, err := f.store.Notifications().Subscriptions(t.Context(), scope)
+	if err != nil {
+		t.Fatalf("read the subscriptions: %v", err)
+	}
+
+	if err = f.store.Notifications().Enqueue(t.Context(), n.Fence(), ds, routed); err != nil {
 		t.Fatalf("enqueue %d deliveries: %v", count, err)
 	}
 }
