@@ -58,8 +58,7 @@ type RunnerProgramConfig struct {
 	Program  string
 	Launcher string
 	Image    JobImage
-	// Join names the pool and the runner. The isolation is always process, and the
-	// program takes no labels yet.
+	// Join names the pool and the runner. The isolation is always process.
 	Join RunnerJoin
 }
 
@@ -106,6 +105,10 @@ func (e *Env) StartRunnerProgram(ctx context.Context, tb testing.TB, cfg RunnerP
 		"--token-stdin", "--isolation", string(runner.IsolationProcess), "--network", "host",
 		"--ca-file", filepath.Join(dir, "server.pem"), "--state-dir", stateDir)
 	join.Stdin = strings.NewReader(e.joinToken(ctx, tb, cfg.Join) + "\n")
+
+	for key, value := range cfg.Join.Labels {
+		join.Args = append(join.Args, "--label", key+"="+value)
+	}
 
 	err = errors.Join(copyFor(e.CABundle(), filepath.Join(dir, "server.pem"), plainMode), m.join(join))
 	if err != nil {
