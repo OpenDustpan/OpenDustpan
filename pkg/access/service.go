@@ -1950,7 +1950,7 @@ func (e *escalationError) MissingActions() []HeldAction {
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {
-	_, err := s.checkedPrincipalReach(ctx, granter, obj, role, ReachOf)
+	_, err := s.checkedPrincipalReach(ctx, granter, obj, role, TargetReachOf)
 
 	return err
 }
@@ -1992,7 +1992,10 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 	}
 
 	if len(check.missing) > 0 {
-		return principalReachRefusal(ctx, check.holder, principalID, check.missing, nil)
+		refusal := principalReachRefusal(ctx, check.holder, principalID, check.missing, nil)
+		refusal.text += check.target.DisabledText(ctx, check.holder, check.missing)
+
+		return refusal
 	}
 
 	// Defense in depth: the missing actions above are empty only when the
@@ -2009,6 +2012,7 @@ func refuseReach(ctx context.Context, principalID string, check reachCheck, err 
 // granter, the cover proof, and the actions that the granter lacks.
 type reachCheck struct {
 	holder  Reach
+	target  Reach
 	proof   *coverProof
 	missing []HeldAction
 }
@@ -2036,16 +2040,16 @@ func (s *Service) missingReachActions(
 
 	target, err := readTarget(ctx, s.reach, principalID)
 	if err != nil {
-		return reachCheck{holder: holder, proof: nil, missing: nil},
+		return reachCheck{holder: holder, target: target, proof: nil, missing: nil},
 			fmt.Errorf("read the reach of principal %q: %w", principalID, err)
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
 	if err != nil {
-		return reachCheck{holder: holder, proof: nil, missing: nil}, err
+		return reachCheck{holder: holder, target: target, proof: nil, missing: nil}, err
 	}
 
-	return reachCheck{holder: holder, proof: proof, missing: missing}, nil
+	return reachCheck{holder: holder, target: target, proof: proof, missing: missing}, nil
 }
 
 // reachReady returns an error when the reach config does not hold the ports
@@ -2070,7 +2074,7 @@ func (s *Service) reachReady() error {
 // the audit entry.
 func principalReachRefusal(
 	ctx context.Context, holder Reach, principalID string, missing []HeldAction, cause error,
-) error {
+) *principalReachError {
 	text := "the reach of an object that you cannot read is not inside the reach of the caller"
 
 	readable, err := holder.Has(ctx, identity.ActionServerReadPrincipals, identity.PrincipalObject(principalID))
@@ -2108,6 +2112,18 @@ func (r *principalReachError) Unwrap() []error {
 	}
 
 	return []error{ErrEscalation, r.cause}
+}
+
+// RefusalText returns the text of the refusal in err that explains which
+// reach the caller does not cover, or the text of ErrEscalation when err holds
+// no such refusal. The text never holds the cause of err or a text that wraps
+// the refusal, so an API can send it.
+func RefusalText(err error) string {
+	if refusal, ok := errors.AsType[*principalReachError](err); ok {
+		return refusal.Error()
+	}
+
+	return ErrEscalation.Error()
 }
 
 // checkSubject returns principal.ErrNotFound when the subject does not

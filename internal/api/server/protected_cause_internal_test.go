@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -14,7 +15,7 @@ var (
 )
 
 // causeAuthorizer allows each "action object" pair in allowed, denies every
-// other check, and answers fail for each check when fail is set.
+// other check except the read of prn-off, and answers fail for each check when fail is set.
 type causeAuthorizer struct {
 	allowed map[string]bool
 	fail    error
@@ -27,7 +28,8 @@ func (a causeAuthorizer) Authorize(
 		return a.fail
 	}
 
-	if a.allowed[string(action)+" "+obj.String()] {
+	off := action == identity.ActionServerReadPrincipals && obj == identity.PrincipalObject("prn-off")
+	if off || a.allowed[string(action)+" "+obj.String()] {
 		return nil
 	}
 
@@ -36,6 +38,20 @@ func (a causeAuthorizer) Authorize(
 
 func (causeAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
 	return identity.Scope{}, errCauseNotUsed
+}
+
+// failingSecretRead allows what its causeAuthorizer allows, and fails the read
+// of the disabled principal prn-secret.
+type failingSecretRead struct{ causeAuthorizer }
+
+func (a failingSecretRead) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if obj == identity.PrincipalObject("prn-secret") {
+		return errCauseStore
+	}
+
+	return a.causeAuthorizer.Authorize(ctx, p, action, obj)
 }
 
 // causeCase is one case of TestReadableProtectionHidesACauseTheCallerMayNotRead.
@@ -58,6 +74,7 @@ func serverCause(actAs ...string) protection {
 
 	return protection{protected: true, object: server, cause: &protectionCauseResponse{
 		GrantID: "grt-a", Action: string(identity.ActionServerManageAccess), Object: server.String(), ActAs: actAs,
+		DisabledPrincipals: []string{"prn-off", "prn-secret"},
 	}}
 }
 
@@ -94,6 +111,11 @@ func TestReadableProtectionHidesACauseTheCallerMayNotRead(t *testing.T) {
 		},
 		{"no authorizer", nil, serverCause(), false, false},
 		{"the check fails", causeAuthorizer{nil, errCauseStore}, serverCause(), false, true},
+		{
+			"the check of a disabled principal fails",
+			failingSecretRead{causeAuthorizer{map[string]bool{readAccess: true}, nil}},
+			serverCause(), false, true,
+		},
 		{
 			"an object of an unknown kind",
 			causeAuthorizer{map[string]bool{readAccess: true}, nil},
@@ -139,5 +161,14 @@ func checkCauseCase(t *testing.T, tc causeCase) {
 
 	if (got.cause != nil) != tc.wantCause {
 		t.Fatalf("cause = %+v, want shown %v", got.cause, tc.wantCause)
+	}
+
+	// Each authorizer that allows a read allows the read of prn-off only.
+	if tc.wantCause && !slices.Equal(got.cause.DisabledPrincipals, []string{"prn-off"}) {
+		t.Fatalf("disabled principals = %v, want [prn-off]", got.cause.DisabledPrincipals)
+	}
+
+	if len(tc.in.cause.DisabledPrincipals) != 2 {
+		t.Fatal("the filter changed the cause that the batch shares")
 	}
 }

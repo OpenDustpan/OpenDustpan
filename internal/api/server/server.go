@@ -747,8 +747,10 @@ func keepDenied(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, access.ErrEscalation):
 		// checkMoveGrant in pkg/access wraps this refusal in identity.ErrDenied
-		// when a grant of a move target gives more than the caller holds.
-		return keptForbidden(err, access.ErrEscalation.Error()), true
+		// when a grant of a move target gives more than the caller holds. The
+		// check of a member add wraps it too, and its text names the disabled
+		// principals that count.
+		return keptForbidden(err, access.RefusalText(err)), true
 	case errors.Is(err, accesstoken.ErrReachExceeded):
 		// The token service wraps this refusal in identity.ErrDenied. Its text
 		// names the principal and the actions of the principal that the caller

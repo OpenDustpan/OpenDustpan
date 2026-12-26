@@ -179,7 +179,7 @@ func (s *Service) checkReach(ctx context.Context, actor, target string) error {
 		return fmt.Errorf("%w: read the reach of the administrator: %w", localuser.ErrOutsideReach, err)
 	}
 
-	person, err := access.ReachOf(ctx, s.reach, target)
+	person, err := access.TargetReachOf(ctx, s.reach, target)
 	if err != nil {
 		return fmt.Errorf("%w: read the reach of the person: %w", localuser.ErrOutsideReach, err)
 	}

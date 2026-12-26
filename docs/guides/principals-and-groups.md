@@ -308,7 +308,8 @@ actions. A grant inside one
 namespace, and a grant that a member holds as a person, do not make the
 group protected. A disabled principal of the installation counts: the group
 holds a grant on a principal of the installation, and the server can enable
-the principal again. This classification is one of the
+the principal again. A disabled service principal in `actAs` counts too, at
+each place in the list. This classification is one of the
 [code rules](../reference/code-rules.md) that no grant, setting or
 administrator can change.
 
@@ -321,6 +322,7 @@ can see why the group is protected:
 | `action` | The action that the grant gives and that makes the group protected. |
 | `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
 | `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
+| `disabledPrincipals` | The IDs of the disabled service principals that the group acts as, on any path, and that you may read with `server:read-principals`. They give nothing now. The server can enable them again, so the flag and the check of a member add count them. |
 
 `protectedBy` is `null` when the group is not protected. It is also `null`
 when you may not read the cause: to see the cause, you need

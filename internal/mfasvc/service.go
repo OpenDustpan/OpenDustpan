@@ -987,7 +987,7 @@ func (s *Service) coverReach(ctx context.Context, holder, target string) error {
 		return fmt.Errorf("%w: read the reach of the caller: %w", mfa.ErrOutsideReach, err)
 	}
 
-	personReach, err := access.ReachOf(ctx, *s.reach, target)
+	personReach, err := access.TargetReachOf(ctx, *s.reach, target)
 	if err != nil {
 		return fmt.Errorf("%w: read the reach of the person: %w", mfa.ErrOutsideReach, err)
 	}

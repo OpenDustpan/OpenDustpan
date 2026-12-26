@@ -328,13 +328,23 @@ func (s *Service) requireReach(ctx context.Context, caller identity.Principal, p
 		return nil
 	}
 
-	holder, missing, err := s.missingActions(ctx, caller, principalID)
+	holder, err := s.reachOf(ctx, caller)
 	if err != nil {
 		return refuseReach(principalID, err)
 	}
 
+	target, err := access.TargetReachOf(ctx, s.reach, principalID)
+	if err != nil {
+		return refuseReach(principalID, fmt.Errorf("read the reach of the principal: %w", err))
+	}
+
+	missing, err := holder.Missing(ctx, target)
+	if err != nil {
+		return refuseReach(principalID, fmt.Errorf("compare the reaches: %w", err))
+	}
+
 	if len(missing) > 0 {
-		return refuseMissing(ctx, holder, principalID, missing)
+		return refuseMissing(ctx, holder, principalID, target, missing)
 	}
 
 	return nil
@@ -371,29 +381,6 @@ func (s *Service) CheckReach(ctx context.Context, caller identity.Principal, pri
 // action on the principal, the protected groups and the reach.
 func (s *Service) RuleIssueCheck(ctx context.Context, caller identity.Principal, principalID string) IssueCheck {
 	return s.issueCheckFor(ctx, caller, KindService, principalID)
-}
-
-// missingActions returns the reach of the caller and the actions of the
-// reach of the principal principalID that it does not hold.
-func (s *Service) missingActions(
-	ctx context.Context, caller identity.Principal, principalID string,
-) (access.Reach, []access.HeldAction, error) {
-	holder, err := s.reachOf(ctx, caller)
-	if err != nil {
-		return access.Reach{}, nil, err
-	}
-
-	target, err := access.ReachOf(ctx, s.reach, principalID)
-	if err != nil {
-		return holder, nil, fmt.Errorf("read the reach of the principal: %w", err)
-	}
-
-	missing, err := holder.Missing(ctx, target)
-	if err != nil {
-		return holder, nil, fmt.Errorf("compare the reaches: %w", err)
-	}
-
-	return holder, missing, nil
 }
 
 // reachOf returns the reach of the caller: the reach of the principal
@@ -562,10 +549,29 @@ type reachExceededError struct {
 	// readable tells, for each entry of missing, whether the reach of the
 	// caller holds the read action of its object.
 	readable []bool
+	// disabled is the end of the text: the disabled principals that the check
+	// counts and the caller can read, or "".
+	disabled string
 }
 
 // Error implements error.
 func (r *reachExceededError) Error() string {
+	return r.actionsText() + r.disabled
+}
+
+// Unwrap lets errors.Is match the two sentinels.
+func (r *reachExceededError) Unwrap() []error { return []error{identity.ErrDenied, ErrReachExceeded} }
+
+// MissingActions returns the actions of the reach of the principal that the
+// caller does not hold, with the object of each, sorted. The text of the
+// refusal hides an object that the caller cannot read; the audit entry of
+// the refusal names it.
+func (r *reachExceededError) MissingActions() []access.HeldAction {
+	return slices.Clone(r.missing)
+}
+
+// actionsText returns the actions of the refusal.
+func (r *reachExceededError) actionsText() string {
 	parts := make([]string, 0, len(r.missing))
 	hidden := false
 
@@ -594,17 +600,6 @@ func (r *reachExceededError) Error() string {
 	}
 }
 
-// Unwrap lets errors.Is match the two sentinels.
-func (r *reachExceededError) Unwrap() []error { return []error{identity.ErrDenied, ErrReachExceeded} }
-
-// MissingActions returns the actions of the reach of the principal that the
-// caller does not hold, with the object of each, sorted. The text of the
-// refusal hides an object that the caller cannot read; the audit entry of
-// the refusal names it.
-func (r *reachExceededError) MissingActions() []access.HeldAction {
-	return slices.Clone(r.missing)
-}
-
 // refuseReach returns the fail-closed refusal of the reach check: the
 // server cannot compare the reaches, so it refuses the request.
 func refuseReach(principalID string, err error) error {
@@ -616,14 +611,21 @@ func refuseReach(principalID string, err error) error {
 // read action of its object with the reach of the caller, so the text names
 // no object that the caller cannot read.
 func refuseMissing(
-	ctx context.Context, holder access.Reach, principalID string, missing []access.HeldAction,
+	ctx context.Context,
+	holder access.Reach,
+	principalID string,
+	target access.Reach,
+	missing []access.HeldAction,
 ) error {
 	readable := make([]bool, len(missing))
 	for i := range missing {
 		readable[i] = readsObject(ctx, holder, missing[i].Object)
 	}
 
-	return &reachExceededError{principalID: principalID, missing: missing, readable: readable}
+	return &reachExceededError{
+		principalID: principalID, missing: missing, readable: readable,
+		disabled: target.DisabledText(ctx, holder, missing),
+	}
 }
 
 // readsObject reports whether the reach of holder holds the read action of
@@ -725,7 +727,11 @@ func (s *Service) requireProtectedGroups(ctx context.Context, caller identity.Pr
 			return refuseReach(id, err)
 		}
 		if len(missing) > 0 {
-			return fmt.Errorf("protected group %q of %w", groupID, refuseMissing(ctx, holder, id, missing))
+			return fmt.Errorf(
+				"protected group %q of %w",
+				groupID,
+				refuseMissing(ctx, holder, id, groups[groupID], missing),
+			)
 		}
 	}
 	return nil

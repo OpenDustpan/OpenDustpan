@@ -28,6 +28,10 @@ func (r trustReach) GroupTrustCheck(context.Context, identity.Principal, string)
 	return func(context.Context, principal.GroupReads) error { return r.err }
 }
 
+func (r trustReach) GroupTrustEndCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return r.err }
+}
+
 // trustFresh returns a guard that asks for a step when required is true and
 // refuses each step.
 func trustFresh(t *testing.T, required bool) freshstep.Guard {
