@@ -126,12 +126,16 @@ type planValueChangeResponse struct {
 }
 
 // planValueResponse is one side of a value. Value is set only when State is
-// "value", Reason only when it is "masked", and Size only when it is "omitted".
+// "value", and Size only when it is "omitted". Reason is set when State is
+// "masked", and when it is "unknown" and the server masks the value too.
 type planValueResponse struct {
 	State  string          `json:"state"`
 	Value  json.RawMessage `json:"value,omitempty"`
 	Reason string          `json:"reason,omitempty"`
 	Size   int             `json:"size,omitempty"`
+	// HiddenPart is true when State is "unknown" and the plan holds a part of
+	// the value that this answer does not show.
+	HiddenPart bool `json:"hiddenPart,omitempty"`
 }
 
 // planPage is the part of a summary that a request asks for.
@@ -578,5 +582,6 @@ func planChangeOf(c *plansummary.ResourceChange) planChangeResponse {
 func planValueOf(v plansummary.PlanValue) planValueResponse {
 	return planValueResponse{
 		State: string(v.State()), Value: v.JSON(), Reason: string(v.Reason()), Size: v.Size(),
+		HiddenPart: v.HiddenPart(),
 	}
 }
