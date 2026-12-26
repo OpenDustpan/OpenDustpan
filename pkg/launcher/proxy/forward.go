@@ -204,18 +204,8 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 	out.req.Body = moves.reader(http.MaxBytesReader(w, r.Body, p.cfg.Limits.MaxRequestBody))
 
 	resp, err := tr.RoundTrip(out.req.WithContext(ctx))
-	if err != nil && moves.stalled() {
-		return newRefusal(http.StatusGatewayTimeout, ReasonTimeout)
-	}
-
 	if err != nil {
-		if errors.Is(err, tlspolicy.ErrVersionRefused) {
-			rec.Host = ruleAddress(adm.rule)
-			return newRefusal(http.StatusBadGateway, ReasonTLSVersion)
-		}
-		reason, status := upstreamReason(err)
-
-		return newRefusal(status, reason)
+		return sendRefusal(err, moves, adm.rule, rec)
 	}
 	defer p.shut(resp.Body)
 
@@ -233,6 +223,23 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 	relay(w, resp, out.scan, rec, moves)
 
 	return nil
+}
+
+// sendRefusal returns the refusal for a request that got no answer because of err.
+func sendRefusal(err error, moves *progress, rule jobproxy.RenderedRule, rec *Record) *refusal {
+	if moves.stalled() {
+		return newRefusal(http.StatusGatewayTimeout, ReasonTimeout)
+	}
+
+	if errors.Is(err, tlspolicy.ErrVersionRefused) {
+		rec.Host = ruleAddress(rule)
+
+		return newRefusal(http.StatusBadGateway, ReasonTLSVersion)
+	}
+
+	reason, status := upstreamReason(err)
+
+	return newRefusal(status, reason)
 }
 
 // validQuery reports whether q has only printable ASCII bytes without space.
