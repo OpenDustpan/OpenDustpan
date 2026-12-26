@@ -381,15 +381,22 @@ func checkClauseReads(body xast.Node) error {
 }
 
 // checkPathSetReads refuses a clause that uses touches or only as a whole
-// record. The clause would read each path set and name none, so the server could
-// not say which path sets the gate depends on.
+// record, or context.paths with no field after it, which gives them another name.
+// The clause would read each path set and name none, so the server could not say
+// which path sets the gate depends on.
 func checkPathSetReads(body xast.Node) error {
-	records, named := 0, 0
+	groups, fields, records, named := 0, 0, 0, 0
 
 	xast.Inspect(body, func(n xast.IsNode) bool {
 		acc, ok := n.(xast.NodeTypeAccess)
 		if !ok {
 			return true
+		}
+
+		if g, ok := contextGroup(acc); ok && g == gate.GroupPaths {
+			groups++
+		} else if g, ok := contextGroup(acc.Arg); ok && g == gate.GroupPaths {
+			fields++
 		}
 
 		if isPathSetRecord(acc) {
@@ -400,6 +407,10 @@ func checkPathSetReads(body xast.Node) error {
 
 		return true
 	})
+
+	if groups > fields {
+		return fmt.Errorf("%w: write the name of a field directly after context.paths", errPolicy)
+	}
 
 	if records > named {
 		return fmt.Errorf("%w: context.paths.touches and context.paths.only need the ID of a path set", errPolicy)

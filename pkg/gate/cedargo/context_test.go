@@ -93,6 +93,32 @@ func TestCheckNamesTheRuleOfTheWholeContext(t *testing.T) {
 	}
 }
 
+// TestCheckRefusesAnotherNameForThePaths proves that a gate cannot read all path sets and
+// name none. The store refuses the delete of a path set only when a gate names it.
+func TestCheckRefusesAnotherNameForThePaths(t *testing.T) {
+	t.Parallel()
+
+	for name, clause := range map[string]string{
+		"record": "{p: context.paths}.p.touches == {p: context.paths}.p.only",
+		"if": "(if true then context.paths else context.paths).touches == " +
+			"(if true then context.paths else context.paths).only",
+		"set":             "[context.paths].contains(context.paths)",
+		"record in a set": "[{p: context.paths}.p.touches].contains({p: context.paths}.p.only)",
+		"equal":           "context.paths == context.paths",
+		"index":           `{"p": context["paths"]}["p"]["only"] == {"p": context["paths"]}["p"]["touches"]`,
+	} {
+		for _, p := range []gate.Policy{
+			plannedGate("context.paths.available && "+clause, ""),
+			plannedGate("true", "context.paths.available && "+clause),
+		} {
+			diags, err := newEngine(t).Check(t.Context(), plannedWithPaths(), []gate.Policy{p})
+			if err != nil || len(diags) != 1 || !strings.Contains(diags[0].Message, "directly after context.paths") {
+				t.Errorf("Check(%s) = %v, %v, want the text of the rule", name, diags, err)
+			}
+		}
+	}
+}
+
 // TestCheckAcceptsEachNamedFact has forms that put a named fact where the whole
 // context may not be.
 func TestCheckAcceptsEachNamedFact(t *testing.T) {
@@ -103,6 +129,8 @@ func TestCheckAcceptsEachNamedFact(t *testing.T) {
 		`context["plan"]["available"] && context["plan"].destroy > 0`,
 		"context.plan.available && {p: context.plan}.p.destroy > 0",
 		"context.plan.available && (if true then context.plan else context.plan).destroy > 0",
+		`context.paths.available && context.paths.touches["network"]`,
+		`context["paths"].available && !context["paths"]["only"]["network"]`,
 		`["ci", "schedule"].contains(context.source.kind)`,
 		`context.source.kind == "context"`,
 		"true // context",

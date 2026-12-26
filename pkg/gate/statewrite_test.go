@@ -415,6 +415,13 @@ func (e swEnv) putGate(t *testing.T, g swGate) {
 
 func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 	t.Helper()
+	e.putGateOf(t, g, unless, "test/1")
+}
+
+// putGateOf stores g as a gate that passed the engine with the version engine. The
+// service checks a gate of the current engine at state.write only when it evaluates it.
+func (e swEnv) putGateOf(t *testing.T, g swGate, unless, engine string) {
+	t.Helper()
 
 	obj := gate.Gate{
 		Scope: scopeAt(
@@ -432,7 +439,7 @@ func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
 		OnError:       g.onError,
 		Final:         false,
 		CheckedWith: gate.CheckedWith{
-			Engine: "test/1", Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
+			Engine: engine, Schema: gate.SchemaVersion{Subject: string(gate.PointStateWrite), Major: 1, Minor: 0},
 		},
 		State: "",
 		Reads: nil,

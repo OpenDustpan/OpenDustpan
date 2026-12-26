@@ -6,15 +6,12 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/gate/cedargo"
 )
 
-// aliasOfContext reads the plan or the state and hides that from the check of the flag.
-// A store can hold it from before the server refused it.
-const aliasOfContext = "(if true then context else context).%s == 0"
-
-// TestStoredGateWithTheWholeContextFails proves that a gate that the server refuses
-// since a later version does not disappear: the evaluation gives an error that names the
-// gate, and the setting onError of the gate decides.
+// TestStoredGateWithTheWholeContextFails proves that a stored gate that the server
+// refuses now does not disappear: the evaluation gives an error that names the gate, and
+// the setting onError of the gate decides.
 func TestStoredGateWithTheWholeContextFails(t *testing.T) {
 	t.Parallel()
 
@@ -31,27 +28,52 @@ func TestStoredGateWithTheWholeContextFails(t *testing.T) {
 			t.Parallel()
 
 			e := newPlannedEnv(t, nil, changeProducer(), failingProducer(gate.GroupPlan))
-			e.putPlannedGate(t, tc.set(newSWGate(
-				atUnit, "old", strings.ReplaceAll(aliasOfContext, "%s", "plan.destroy"), gate.OutcomeDeny, "x",
-			)))
+			e.putPlannedGate(t, tc.set(aliasGate("plan.destroy")))
 
 			_, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
 			wantGateInError(t, err, tc.wantErr, e.onlyRecord(t), tc.skipped)
 		})
 
+		// The gate passed the check of the current engine at its save, as a gate from
+		// before the rule did.
 		t.Run("state.write "+name, func(t *testing.T) {
 			t.Parallel()
 
 			e := newSWEnv(t, swUnitsOfTests(), nil)
-			e.putGate(t, tc.set(newSWGate(
-				atUnit, "old", strings.ReplaceAll(aliasOfContext, "%s", "state.resources"), gate.OutcomeDeny, "x",
-			)))
+			e.putGateOf(t, tc.set(aliasGate("state.resources")), "", cedargo.New().Version())
 
-			sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+			sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: ""}
 			_, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc))
 			wantGateInError(t, err, tc.wantErr, e.newestRecord(t), tc.skipped)
 		})
 	}
+}
+
+// TestStoredGateWithTheWholeContextAndNoState has a state that the server cannot read.
+// The server cannot say that the gate does not read the state, so it refuses the write,
+// also for a gate that skips its own errors.
+func TestStoredGateWithTheWholeContextAndNoState(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGateOf(t, aliasGate("state.resources").skippingErrors(), "", cedargo.New().Version())
+
+	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("GuardStateWrite() = %v, want ErrRuleFailed", err)
+	}
+
+	if rec := e.newestRecord(t); !rec.Units[0].Gates[0].Error || rec.Units[0].Gates[0].Skipped {
+		t.Fatalf("gate = %+v, want an error that is not skipped", rec.Units[0].Gates[0])
+	}
+}
+
+// aliasGate reads the count under another name for context, which hides from the check of
+// the save that it does not read the flag. A store can hold it from before the rule.
+func aliasGate(count string) swGate {
+	return newSWGate(
+		atUnit, "old", "(if true then context else context)."+count+" == 0", gate.OutcomeDeny, "x",
+	)
 }
 
 // wantGateInError checks the error of an evaluation and the only gate of its record.
