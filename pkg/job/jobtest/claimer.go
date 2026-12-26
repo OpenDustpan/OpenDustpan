@@ -1297,10 +1297,9 @@ func testFinishCancel(t *testing.T, h Harness) {
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: tc.op, steps: tc.steps})
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
 
-		switch {
-		case tc.out.Succeeded:
+		if tc.out.Succeeded {
 			endSteps(t, h, &a)
-		case tc.begin != "":
+		} else if tc.begin != "" {
 			record(t, h, &a, begun(&a, tc.begin))
 		}
 
