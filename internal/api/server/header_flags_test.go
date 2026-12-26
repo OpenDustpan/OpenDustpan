@@ -147,7 +147,8 @@ func approvalScenarios() map[string]headertest.Scenario {
 			return headertest.Probe{
 				ETag: tags[etagOf],
 				Send: func(headers map[string]string) headertest.Answer {
-					rec := serveGate(t, h, gateCall{method, target, body, headers["If-Match"]})
+					rec := serveGate(t, keyedGate{h: h, key: headers["Idempotency-Key"]},
+						gateCall{method, target, body, headers["If-Match"]})
 
 					return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 				},
@@ -252,6 +253,7 @@ func gateScenarioResources() []gateScenarioResource {
 		{"ApprovalRules", "ApprovalRule", "approval-rules", ruleDoc, false},
 		{"", "ApprovalDefault", "approval-default", platformDefault, true},
 		{"PathSets", "PathSet", "path-sets", networkSetDoc, false},
+		{"OwnershipRules", "OwnershipRule", "ownership-rules", ownersDoc, false},
 	}
 }
 
@@ -280,16 +282,23 @@ func gateObjectScenarios() map[string]headertest.Scenario {
 			}
 
 			out["get"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodGet, item, "")
-			out["set"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodPut, item, res.doc)
+			out["set"+sc.infix+res.singular] = res.putScenario(item, list+"/new")
 			out["delete"+sc.infix+res.singular] = gateObjectScenario(item, res.doc, http.MethodDelete, item, "")
-
-			if res.segment == "path-sets" {
-				out["set"+sc.infix+res.singular] = createOrReplaceScenario(item, list+"/new", res.doc)
-			}
 		}
 	}
 
 	return out
+}
+
+// putScenario returns the scenario of the PUT of res. A path set and an ownership
+// rule need If-Match for a replace, so created makes a new one.
+func (res gateScenarioResource) putScenario(seed, created string) headertest.Scenario {
+	switch res.segment {
+	case "path-sets", "ownership-rules":
+		return createOrReplaceScenario(seed, created, res.doc)
+	default:
+		return gateObjectScenario(seed, res.doc, http.MethodPut, seed, res.doc)
+	}
 }
 
 // installPackScenario sends an install of a starter pack in a namespace with
@@ -324,7 +333,8 @@ func gateObjectScenario(seed, doc, method, target, body string) headertest.Scena
 		return headertest.Probe{
 			ETag: put.Header().Get("ETag"),
 			Send: func(headers map[string]string) headertest.Answer {
-				rec := serveGate(t, h, gateCall{method, target, body, headers["If-Match"]})
+				rec := serveGate(t, keyedGate{h: h, key: headers["Idempotency-Key"]},
+					gateCall{method, target, body, headers["If-Match"]})
 
 				return headertest.Answer{Status: rec.Code, Header: rec.Header(), Body: rec.Body.String()}
 			},

@@ -127,7 +127,7 @@ func (h *Handler) writePathSet(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 
-	want, sent, err := pathSetVersion(r)
+	want, sent, err := strictVersion(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -195,9 +195,10 @@ func (h *Handler) removePathSet(w http.ResponseWriter, r *http.Request, p identi
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// pathSetVersion returns what a put expects of the stored path set, and whether
-// the request said it. The version 0 means that the path set must be new.
-func pathSetVersion(r *http.Request) (putVersion, bool, error) {
+// strictVersion returns what a put expects of a stored object whose replace needs
+// its version, and whether the request said it. The version 0 means that the
+// object must be new.
+func strictVersion(r *http.Request) (putVersion, bool, error) {
 	create, err := createOnly(r)
 	if err != nil || create {
 		return putVersion{prev: 0, create: create}, create, err

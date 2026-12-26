@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/gatetest"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -41,10 +42,14 @@ type GateStore interface {
 // GateFactory returns a fresh, empty store for one subtest.
 type GateFactory func(t *testing.T) GateStore
 
+// GateRecords returns the replay records of keyed requests in the database of
+// a store that a GateFactory made.
+type GateRecords func(t *testing.T, s GateStore) idempotency.Store
+
 // RunGate executes the conformance cases of the gate store on stores from
 // newStore: the rules of one scope for each kind of object, then the rules
 // across scopes, the settings, the snapshot and the decision records.
-func RunGate(t *testing.T, newStore GateFactory) {
+func RunGate(t *testing.T, newStore GateFactory, records GateRecords) {
 	t.Helper()
 
 	newHarness := func(t *testing.T) gatetest.Harness {
@@ -52,7 +57,7 @@ func RunGate(t *testing.T, newStore GateFactory) {
 
 		s := newStore(t)
 
-		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}}
+		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}, Records: records(t, s)}
 	}
 
 	t.Run("objects", func(t *testing.T) {
@@ -87,8 +92,8 @@ func RunGate(t *testing.T, newStore GateFactory) {
 
 	t.Run("approvers", func(t *testing.T) {
 		t.Parallel()
-		gatetest.RunApprovers(t, kindHarness(newStore, installation.KindProduction),
-			kindHarness(newStore, installation.KindDev))
+		gatetest.RunApprovers(t, kindHarness(newStore, records, installation.KindProduction),
+			kindHarness(newStore, records, installation.KindDev))
 	})
 
 	// The store of each dialect keeps the break-glass passes too: the suite
@@ -339,7 +344,7 @@ func testGateDeleteCollection(t *testing.T, s GateStore) {
 // kind want. It claims the kind first, and skips the case when the store
 // cannot claim or read a kind, or holds another one: the check of the
 // approvers reads the kind of the database through ReadKind.
-func kindHarness(newStore GateFactory, want installation.Kind) gatetest.Factory {
+func kindHarness(newStore GateFactory, records GateRecords, want installation.Kind) gatetest.Factory {
 	return func(t *testing.T) gatetest.Harness {
 		t.Helper()
 
@@ -353,7 +358,7 @@ func kindHarness(newStore GateFactory, want installation.Kind) gatetest.Factory 
 		if want == installation.KindProduction && !ok || !readable {
 			// A store that reads no kind counts as production: the check
 			// fails closed.
-			return gatetest.Harness{Store: s, Domain: gateDomain{s: s}}
+			return gatetest.Harness{Store: s, Domain: gateDomain{s: s}, Records: records(t, s)}
 		}
 
 		if !ok || !readable {
@@ -368,7 +373,7 @@ func kindHarness(newStore GateFactory, want installation.Kind) gatetest.Factory 
 			t.Skipf("the store holds the kind %q (%v), the case needs %q", got, err, want)
 		}
 
-		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}}
+		return gatetest.Harness{Store: s, Domain: gateDomain{s: s}, Records: records(t, s)}
 	}
 }
 

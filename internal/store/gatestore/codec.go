@@ -79,6 +79,8 @@ type codec[T gate.Object] struct {
 	encode func(obj T) (string, []Ref, error)
 	// decode returns the object that a row holds in scope.
 	decode func(scope gate.Scope, row Row) (T, error)
+	// at returns obj with the version v.
+	at func(obj T, v int64) T
 }
 
 // codecOf returns the codec of the kind T.
@@ -91,25 +93,50 @@ func codecOf[T gate.Object]() codec[T] {
 	case gate.Gate:
 		c = codec[gate.Gate]{
 			kind: KindGate, limit: gate.MaxGatesPerScope, encode: encodeGate, decode: decodeGate,
+			at: func(obj gate.Gate, v int64) gate.Gate {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.AccessLimit:
 		c = codec[gate.AccessLimit]{
 			kind: KindAccessLimit, limit: gate.MaxAccessLimitsPerScope, encode: encodeAccessLimit,
 			decode: decodeAccessLimit,
+			at: func(obj gate.AccessLimit, v int64) gate.AccessLimit {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.ApprovalRule:
 		c = codec[gate.ApprovalRule]{
 			kind: KindApprovalRule, limit: gate.MaxApprovalRulesPerScope, encode: encodeApprovalRule,
 			decode: decodeApprovalRule,
+			at: func(obj gate.ApprovalRule, v int64) gate.ApprovalRule {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.OwnershipRule:
 		c = codec[gate.OwnershipRule]{
 			kind: KindOwnershipRule, limit: gate.MaxOwnershipRulesPerScope, encode: encodeOwnershipRule,
 			decode: decodeOwnershipRule,
+			at: func(obj gate.OwnershipRule, v int64) gate.OwnershipRule {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.PathSet:
 		c = codec[gate.PathSet]{
 			kind: KindPathSet, limit: gate.MaxPathSetsPerScope, encode: encodePathSet, decode: decodePathSet,
+			at: func(obj gate.PathSet, v int64) gate.PathSet {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	default:
 	}

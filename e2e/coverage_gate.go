@@ -12,7 +12,7 @@ import (
 )
 
 // coverageGateConfig holds no gate, no access limit, no approval default, no
-// approval rule and no path set: the route table needs a gate configuration
+// approval rule, no path set and no ownership rule: the route table needs a gate configuration
 // service, and the coverage gate never serves a request.
 type coverageGateConfig struct{}
 
@@ -137,13 +137,28 @@ const pathSetCoveringTest = "TestPathSetRoutes"
 // pathSetAllowEntries returns the routes of the path sets of the four scope
 // levels.
 func pathSetAllowEntries() []AllowEntry {
-	const (
-		namespacePath = "/api/dustpan/v1/namespaces/{namespace}"
-		list          = "/path-sets"
-		item          = "/path-sets/{id}"
-	)
+	return scopedObjectAllowEntries("path-sets", pathSetCoveringTest)
+}
 
-	reason := "Operator and console route: no CLI manages path sets. " +
+// ownershipRuleCoveringTest names the test that proves the ownership rule routes
+// instead of a CLI: no CLI sets an ownership rule.
+const ownershipRuleCoveringTest = "TestOwnershipRuleRoutes"
+
+// ownershipRuleAllowEntries returns the routes of the ownership rules of the four
+// scope levels.
+func ownershipRuleAllowEntries() []AllowEntry {
+	return scopedObjectAllowEntries("ownership-rules", ownershipRuleCoveringTest)
+}
+
+// scopedObjectAllowEntries returns the routes of the objects of segment of the
+// four scope levels, which test proves.
+func scopedObjectAllowEntries(segment, test string) []AllowEntry {
+	const namespacePath = "/api/dustpan/v1/namespaces/{namespace}"
+
+	list := "/" + segment
+	item := list + "/{id}"
+
+	reason := "Operator and console route: no CLI manages these objects. " +
 		"The harness step calls it through the real server and checks the answer."
 
 	scopes := []string{
@@ -160,7 +175,7 @@ func pathSetAllowEntries() []AllowEntry {
 	for _, scope := range scopes {
 		for _, r := range routes {
 			out = append(out, AllowEntry{
-				Method: r.method, Path: scope + r.path, CoveringTest: pathSetCoveringTest, Reason: reason,
+				Method: r.method, Path: scope + r.path, CoveringTest: test, Reason: reason,
 			})
 		}
 	}
@@ -241,5 +256,23 @@ func (coverageGateConfig) PutPathSet(
 }
 
 func (coverageGateConfig) DeletePathSet(context.Context, gate.ObjectRef, string, audit.Entry) error {
+	return gate.ErrNotFound
+}
+
+func (coverageGateConfig) OwnershipRules(context.Context, gate.Scope) ([]gate.OwnershipRule, error) {
+	return nil, nil
+}
+
+func (coverageGateConfig) OwnershipRule(context.Context, gate.Scope, gate.ID) (gate.OwnershipRule, error) {
+	return gate.OwnershipRule{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) PutOwnershipRule(
+	context.Context, gate.OwnershipRule, int64, audit.Entry,
+) (gate.OwnershipRule, error) {
+	return gate.OwnershipRule{}, gate.ErrNotFound
+}
+
+func (coverageGateConfig) DeleteOwnershipRule(context.Context, gate.ObjectRef, audit.Entry) error {
 	return gate.ErrNotFound
 }

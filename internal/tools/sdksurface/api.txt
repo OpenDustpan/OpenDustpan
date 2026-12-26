@@ -5771,7 +5771,7 @@ func pkg/store/storetest.RunDevStripUserIDsLockstep(t *testing.T, newStore pkg/s
 func pkg/store/storetest.RunDrift(t *testing.T, newBackend func(t *testing.T) pkg/store/storetest.DriftBackend)
 func pkg/store/storetest.RunEnterBusy(t *testing.T, newStore pkg/store/storetest.BusyFactory)
 func pkg/store/storetest.RunEventSealing(t *testing.T, newStore pkg/store/storetest.EventSealFactory)
-func pkg/store/storetest.RunGate(t *testing.T, newStore pkg/store/storetest.GateFactory)
+func pkg/store/storetest.RunGate(t *testing.T, newStore pkg/store/storetest.GateFactory, records pkg/store/storetest.GateRecords)
 func pkg/store/storetest.RunIPAllowlist(t *testing.T, newStore pkg/store/storetest.IPAllowlistFactory)
 func pkg/store/storetest.RunInstances(t *testing.T, newStore pkg/store/storetest.InstanceFactory)
 func pkg/store/storetest.RunItemKeyBackup(t *testing.T, newRig pkg/store/storetest.ItemKeyBackupFactory)
@@ -6619,7 +6619,7 @@ type pkg/gate/gatetest.Domain interface{BumpFence(ctx context.Context, fence pkg
 type pkg/gate/gatetest.EngineCase struct{Name string; Method any; Scopes []pkg/gate.Scope; Policies []pkg/gate.PolicyID; Want error; Checks string}
 type pkg/gate/gatetest.EngineFactory func(t *testing.T) pkg/gate.Engine
 type pkg/gate/gatetest.Factory func(t *testing.T) pkg/gate/gatetest.Harness
-type pkg/gate/gatetest.Harness struct{Store pkg/gate.Store; Domain pkg/gate/gatetest.Domain}
+type pkg/gate/gatetest.Harness struct{Store pkg/gate.Store; Domain pkg/gate/gatetest.Domain; Records pkg/idempotency.Store}
 type pkg/gate/gatetest.Kind string
 type pkg/gate/gatetest.Lifecycle interface{DeleteUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string) (string, error); MoveUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, to pkg/collection.Name) error; RenameUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, next string) error}
 type pkg/gate/gatetest.Placement interface{CreateCollection(ctx context.Context, ns pkg/namespace.Name, name pkg/collection.Name) error; CreateUnit(ctx context.Context, ns pkg/namespace.Name, tool string, name string, in pkg/collection.Name) error}
@@ -8039,6 +8039,7 @@ type pkg/store/storetest.EventSealStore interface{pkg/store/storetest.UpdatesSto
 type pkg/store/storetest.Factory func(t *testing.T) pkg/store/storetest.Store
 type pkg/store/storetest.FaultFactory func(t *testing.T, name string) (pkg/store/storetest.Store, pkg/store/storetest.StateFault)
 type pkg/store/storetest.GateFactory func(t *testing.T) pkg/store/storetest.GateStore
+type pkg/store/storetest.GateRecords func(t *testing.T, s pkg/store/storetest.GateStore) pkg/idempotency.Store
 type pkg/store/storetest.GateStore interface{BumpFailoverVersions(ctx context.Context) (int64, error); pkg/gate.Store; pkg/namespace.Store; pkg/collection.Store; pkg/stack.Store; pkg/workspace.Store; pkg/workspace.DeletedStore; pkg/audit.Store}
 type pkg/store/storetest.HistoryFactory func(t *testing.T) pkg/store/storetest.HistoryStore
 type pkg/store/storetest.HistoryStore interface{CreateStack(ctx context.Context, st pkg/stack.Stack, fence pkg/namespace.Fence) error; GetStack(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Stack, error); pkg/namespace.Store; pkg/stack.UpdateStore; pkg/stack.CheckpointStore}

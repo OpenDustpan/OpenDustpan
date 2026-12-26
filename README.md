@@ -432,7 +432,7 @@ Reference:
 - [Placement rules API](docs/reference/placement-rules-api.md): the rules that
   choose the collection of a new stack, their patterns and their routes.
 - [Gate configuration API](docs/reference/gate-config-api.md): the routes that store,
-  read and delete gates, access limits, approval rules and path sets.
+  read and delete gates, access limits, approval rules, path sets and ownership rules.
 - [Audit checkpoint layout](docs/reference/audit-checkpoint-layout.md): the
   keys and the bodies of the signed audit checkpoints in the blob store.
 - [Preferences API](docs/reference/preferences-api.md): the routes that read

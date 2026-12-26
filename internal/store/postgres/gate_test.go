@@ -4,6 +4,9 @@ import (
 	"os"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -19,5 +22,14 @@ func TestGateConformance(t *testing.T) {
 		t.Helper()
 
 		return open(t, base)
+	}, func(t *testing.T, s storetest.GateStore) idempotency.Store {
+		t.Helper()
+
+		st, ok := s.(*postgres.Store)
+		if !ok {
+			t.Fatalf("the store is a %T", s)
+		}
+
+		return st.Idempotency(idempotencytest.TestWrapper(t, 1))
 	})
 }

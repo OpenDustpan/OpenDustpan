@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -421,6 +422,11 @@ func SetProviderAdminForTest(h *Handler, admin *session.ProviderAdmin) {
 
 	cfg.Admin = admin
 	h.signIn.admin, h.signIn.methods = admin, cfg.StepMethod
+}
+
+// OwnershipEntriesForTest calls ownershipEntries, the read of the text of when.
+func OwnershipEntriesForTest(raw json.RawMessage) ([]gate.OwnershipEntry, error) {
+	return ownershipEntries(raw)
 }
 
 // RefusalReasonForTest calls refusalReason, the reason of the failure entry

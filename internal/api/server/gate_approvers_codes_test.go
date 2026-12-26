@@ -61,6 +61,7 @@ func TestApproverRefusalCodes(t *testing.T) {
 	targets := map[string]string{
 		"default": gateBase + "acme" + gateDefault,
 		"rule":    gateBase + "acme" + gateRulesURL + "/ops",
+		"owners":  gateBase + "acme/ownership-rules/ops",
 	}
 
 	for _, tt := range tests {
@@ -163,6 +164,7 @@ func TestApproverRefusalHidesGroups(t *testing.T) {
 	targets := map[string]string{
 		"default": gateBase + "acme" + gateDefault,
 		"rule":    gateBase + "acme" + gateRulesURL + "/ops",
+		"owners":  gateBase + "acme/ownership-rules/ops",
 	}
 
 	for _, tt := range tests {

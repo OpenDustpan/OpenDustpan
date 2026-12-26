@@ -21,14 +21,15 @@ import (
 )
 
 // GateConfig is the gate configuration that the installation API serves:
-// the gates, the access limits, the approval defaults, the approval rules and
-// the path sets of a scope. gate.ConfigService is the implementation. It is defined here,
+// the gates, the access limits, the approval defaults, the approval rules, the
+// path sets and the ownership rules of a scope. gate.ConfigService is the implementation. It is defined here,
 // in the package that consumes it.
 type GateConfig interface {
 	ApprovalConfig
 	GateObjects
 	AccessLimitObjects
 	PathSetObjects
+	OwnershipObjects
 }
 
 // ApprovalConfig is the part of GateConfig for the approval defaults and the
@@ -91,7 +92,7 @@ const maxGateConfigBodyBytes = 64 * 1024
 
 // The answers of the gate configuration routes.
 const (
-	gateConfigNotFoundMsg = "no such gate, access limit, approval rule, approval default or path set"
+	gateConfigNotFoundMsg = "no such gate, access limit, approval rule, approval default, path set or ownership rule"
 	// gateUnitNotFoundMsg is the answer to a write for a name that no live
 	// stack or workspace has in the namespace.
 	gateUnitNotFoundMsg = "no stack or workspace has this name in the namespace: create it first"

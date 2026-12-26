@@ -63,8 +63,8 @@ func (e providerEnv) getEnforced(t *testing.T, path string) enforcedDoc {
 	return readEnforced(t, rec.Body.String())
 }
 
-// TestStoredRulesShowNotEnforced checks that an approval rule with a
-// freshAuthSeconds window and the approval default of a namespace with a
+// TestStoredRulesShowNotEnforced checks that an approval rule and an ownership
+// rule with a freshAuthSeconds window and the approval default of a namespace with a
 // window show "enforced": false while the setting freshAuthEnabled is off, and
 // "enforced": true while it is on. The stored window stays the same in both
 // states.
@@ -75,9 +75,11 @@ func TestStoredRulesShowNotEnforced(t *testing.T) {
 
 	rule := gateBase + testNamespace + gateRulesURL + "/ops"
 	def := gateBase + testNamespace + gateDefault
+	owners := gateBase + testNamespace + "/ownership-rules/ops"
 
 	for _, put := range []struct{ path, body string }{
 		{rule, `{"count":1,"approvers":{"groups":["ops"]},"freshAuthSeconds":300}`},
+		{owners, `{"count":1,"approvers":{"groups":["ops"]},"freshAuthSeconds":300}`},
 		{def, `{"count":1,"approvers":{},"freshAuthSeconds":300}`},
 	} {
 		rec := e.sendWithSession(t, http.MethodPut, e.freshSignIn(t), put.path, put.body)
@@ -90,12 +92,13 @@ func TestStoredRulesShowNotEnforced(t *testing.T) {
 		e.freshOn.Store(on)
 
 		enforcedWant{what: "rule", enforced: on}.check(t, e.getEnforced(t, rule))
+		enforcedWant{what: "ownership rule", enforced: on}.check(t, e.getEnforced(t, owners))
 		enforcedWant{what: "approval default", enforced: on}.check(t, e.getEnforced(t, def))
 		enforcedWant{what: "rule in the list", enforced: on}.check(t, e.listedRule(t))
 	}
 }
 
-// TestNullWindowShowsNotEnforced checks that a rule and an approval default
+// TestNullWindowShowsNotEnforced checks that the rules and an approval default
 // with a null freshAuthSeconds show "enforced": false even while the setting
 // freshAuthEnabled is on, because the gate never enforces a null window.
 func TestNullWindowShowsNotEnforced(t *testing.T) {
@@ -105,9 +108,11 @@ func TestNullWindowShowsNotEnforced(t *testing.T) {
 
 	rule := gateBase + testNamespace + gateRulesURL + "/ops"
 	def := gateBase + testNamespace + gateDefault
+	owners := gateBase + testNamespace + "/ownership-rules/ops"
 
 	for _, put := range []struct{ path, body string }{
 		{rule, `{"count":1,"approvers":{"groups":["ops"]}}`},
+		{owners, `{"count":1,"approvers":{"groups":["ops"]}}`},
 		{def, `{"count":1,"approvers":{}}`},
 	} {
 		rec := e.sendWithSession(t, http.MethodPut, e.freshSignIn(t), put.path, put.body)
@@ -121,6 +126,11 @@ func TestNullWindowShowsNotEnforced(t *testing.T) {
 	doc := e.getEnforced(t, rule)
 	if doc.Enforced == nil || *doc.Enforced {
 		t.Errorf("rule with a null window: enforced = %v, want false", doc.Enforced)
+	}
+
+	doc = e.getEnforced(t, owners)
+	if doc.Enforced == nil || *doc.Enforced {
+		t.Errorf("ownership rule with a null window: enforced = %v, want false", doc.Enforced)
 	}
 
 	doc = e.getEnforced(t, def)

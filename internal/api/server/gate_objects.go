@@ -74,10 +74,14 @@ type gateObjectResource struct {
 	tag              string
 	// listBody and itemBody are the bodies of the description.
 	listBody, itemBody apidesc.Body
+	// listQuery holds the query parameters of the list route.
+	listQuery []apidesc.QueryParam
 	// reasonQuery is true when the delete takes the query parameter reason.
 	reasonQuery bool
 	// matchRequired is true when a replace and a delete need If-Match.
 	matchRequired bool
+	// keyed is true when a set and a delete take the Idempotency-Key header.
+	keyed bool
 	// single is true for an object that a scope holds once, with no ID in its
 	// path and no list route: the approval default.
 	single bool
@@ -111,12 +115,13 @@ func gateObjectScopes() []gateObjectScope {
 }
 
 // gateObjectResources returns the gates, the access limits, the approval rules,
-// the approval default and the path sets.
+// the approval default, the path sets and the ownership rules.
 func gateObjectResources() []gateObjectResource {
 	return []gateObjectResource{
 		{
 			segment: "gates", plural: "Gates", singular: "Gate", tag: tagGates,
-			listBody: gateListSchema, itemBody: gateSchema, reasonQuery: true, matchRequired: false, single: false,
+			listBody: gateListSchema, listQuery: nil, itemBody: gateSchema,
+			reasonQuery: true, matchRequired: false, keyed: false, single: false,
 		},
 		{
 			segment:       "access-limits",
@@ -124,9 +129,11 @@ func gateObjectResources() []gateObjectResource {
 			singular:      "AccessLimit",
 			tag:           tagAccessLimits,
 			listBody:      accessLimitListSchema,
+			listQuery:     nil,
 			itemBody:      accessLimitSchema,
 			reasonQuery:   false,
 			matchRequired: false,
+			keyed:         false,
 			single:        false,
 		},
 		{
@@ -135,9 +142,11 @@ func gateObjectResources() []gateObjectResource {
 			singular:      "ApprovalRule",
 			tag:           tagApprovals,
 			listBody:      approvalRuleListSchema,
+			listQuery:     nil,
 			itemBody:      approvalRuleSchema,
 			reasonQuery:   false,
 			matchRequired: false,
+			keyed:         false,
 			single:        false,
 		},
 		{
@@ -146,16 +155,42 @@ func gateObjectResources() []gateObjectResource {
 			singular:      "ApprovalDefault",
 			tag:           tagApprovals,
 			listBody:      apidesc.NoBody,
+			listQuery:     nil,
 			itemBody:      approvalDefaultSchema,
 			reasonQuery:   false,
 			matchRequired: false,
+			keyed:         false,
 			single:        true,
 		},
 		{
-			segment: "path-sets", plural: "PathSets", singular: "PathSet", tag: tagPathSets,
-			listBody: pathSetListSchema, itemBody: pathSetSchema, reasonQuery: true, matchRequired: true, single: false,
+			segment:       "path-sets",
+			plural:        "PathSets",
+			singular:      "PathSet",
+			tag:           tagPathSets,
+			listBody:      pathSetListSchema,
+			listQuery:     nil,
+			itemBody:      pathSetSchema,
+			reasonQuery:   true,
+			matchRequired: true,
+			keyed:         false,
+			single:        false,
+		},
+		{
+			segment: "ownership-rules", plural: "OwnershipRules", singular: "OwnershipRule", tag: tagOwnershipRules,
+			listBody: ownershipRuleListSchema, listQuery: ownershipPageParams(), itemBody: ownershipRuleSchema,
+			reasonQuery: false, matchRequired: true, keyed: true, single: false,
 		},
 	}
+}
+
+// write returns the label l of a set or a delete, with the Idempotency-Key
+// header when the resource takes it.
+func (res *gateObjectResource) write(l apidesc.Label) apidesc.Label {
+	if res.keyed {
+		return l.WithKey()
+	}
+
+	return l
 }
 
 // holds reports whether the scope level has the routes of the resource.
@@ -163,19 +198,14 @@ func (sc *gateObjectScope) holds(res *gateObjectResource) bool {
 	return !res.single || sc.approvalDefault
 }
 
-// gateObjectRoutes returns the rows of the gates, the access limits, the
-// approval rules, the approval defaults and the path sets of each scope level. A read needs
-// the read action of its level, and a write needs the manage action of its
-// level and a fresh sign-in.
-func (h *Handler) gateObjectRoutes() []Route {
-	scopes, resources := gateObjectScopes(), gateObjectResources()
-	routes := make([]Route, 0, len(scopes)*len(resources)*routesPerObject)
+// gateObjectHandlers holds the handlers of one kind of object.
+type gateObjectHandlers struct{ list, read, write, remove RouteHandler }
 
-	// The handlers are bound here and not in gateObjectResources: the labels
-	// read the resources, and the handlers read the labels through queryOf.
-	type handlers struct{ list, read, write, remove RouteHandler }
-
-	bound := map[string]handlers{
+// gateObjectHandlers returns the handlers of each kind by its path segment. The
+// handlers are bound here and not in gateObjectResources: the labels read the
+// resources, and the handlers read the labels through queryOf.
+func (h *Handler) gateObjectHandlers() map[string]gateObjectHandlers {
+	return map[string]gateObjectHandlers{
 		"gates": {h.listGates, h.readGate, h.writeGate, h.removeGate},
 		"access-limits": {
 			h.listAccessLimits, h.readAccessLimit, h.writeAccessLimit, h.removeAccessLimit,
@@ -185,7 +215,22 @@ func (h *Handler) gateObjectRoutes() []Route {
 		},
 		"approval-default": {nil, h.readApprovalDefault, h.writeApprovalDefault, h.removeApprovalDefault},
 		"path-sets":        {h.listPathSets, h.readPathSet, h.writePathSet, h.removePathSet},
+		"ownership-rules": {
+			h.listOwnershipRules, h.readOwnershipRule, h.writeOwnershipRule, h.removeOwnershipRule,
+		},
 	}
+}
+
+// gateObjectRoutes returns the rows of the gates, the access limits, the
+// approval rules, the approval defaults and the path sets of each scope level. A read needs
+// the read action of its level, and a write needs the manage action of its
+// level and a fresh sign-in. The handlers of the ownership rules ask for the
+// sign-in themselves, because only some of their writes need it.
+func (h *Handler) gateObjectRoutes() []Route {
+	scopes, resources := gateObjectScopes(), gateObjectResources()
+	routes := make([]Route, 0, len(scopes)*len(resources)*routesPerObject)
+
+	bound := h.gateObjectHandlers()
 
 	for i := range scopes {
 		sc := &scopes[i]
@@ -201,6 +246,14 @@ func (h *Handler) gateObjectRoutes() []Route {
 			return h.fresh(sc.manage, h.auditGateRefusal(sc.manage, serve))
 		}
 
+		stepInHandler := func(serve RouteHandler) RouteHandler {
+			return h.auditGateRefusal(sc.manage, func(
+				w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+			) {
+				serve(w, r.WithContext(h.withFreshness(r.Context())), p, obj)
+			})
+		}
+
 		for j := range resources {
 			res := &resources[j]
 			if !sc.holds(res) {
@@ -208,6 +261,12 @@ func (h *Handler) gateObjectRoutes() []Route {
 			}
 
 			serve := bound[res.segment]
+			guard := fresh
+
+			if res.segment == tagOwnershipRules {
+				guard = stepInHandler
+			}
+
 			path := sc.base + "/" + res.segment
 
 			if res.single {
@@ -225,8 +284,8 @@ func (h *Handler) gateObjectRoutes() []Route {
 			routes = append(routes,
 				row(http.MethodGet, path, sc.read, serve.list),
 				row(http.MethodGet, item, sc.read, serve.read),
-				row(http.MethodPut, item, sc.manage, fresh(serve.write)),
-				row(http.MethodDelete, item, sc.manage, fresh(serve.remove)),
+				row(http.MethodPut, item, sc.manage, guard(serve.write)),
+				row(http.MethodDelete, item, sc.manage, guard(serve.remove)),
 			)
 		}
 	}
@@ -260,7 +319,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 				match = apidesc.Label.WithIfMatchRequired
 			}
 
-			remove := match(apidesc.Name("delete"+name, res.tag)).On(sc.kind).
+			remove := res.write(match(apidesc.Name("delete"+name, res.tag))).On(sc.kind).
 				WithBodies(apidesc.NoBody, apidesc.NoBody)
 			if res.reasonQuery {
 				remove = remove.WithQuery(reason)
@@ -268,7 +327,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 
 			// A PUT takes no If-Match when it makes a new object, so the
 			// header is never required on it.
-			set := apidesc.Name("set"+name, res.tag).WithIfMatch().WithCreateOnly().WithETag().On(sc.kind).
+			set := res.write(apidesc.Name("set"+name, res.tag)).WithIfMatch().WithCreateOnly().WithETag().On(sc.kind).
 				WithBodies(res.itemBody, res.itemBody)
 			get := apidesc.Name("get"+name, res.tag).WithETag().On(sc.kind).WithBodies(apidesc.NoBody, res.itemBody)
 
@@ -283,7 +342,7 @@ func gateObjectLabels() map[string]apidesc.Label {
 			item := path + "/{id}"
 
 			labels[apidesc.Pattern(http.MethodGet, path)] = apidesc.Name("list"+sc.infix+res.plural, res.tag).
-				On(sc.kind).WithBodies(apidesc.NoBody, res.listBody)
+				On(sc.kind).WithQuery(res.listQuery...).WithBodies(apidesc.NoBody, res.listBody)
 			labels[apidesc.Pattern(http.MethodGet, item)] = get
 			labels[apidesc.Pattern(http.MethodPut, item)] = set
 			labels[apidesc.Pattern(http.MethodDelete, item)] = remove
@@ -304,6 +363,14 @@ var (
 	accessLimitSchema     = apidesc.Typed[accessLimitBody]("AccessLimit")
 	accessLimitListSchema = apidesc.Typed[accessLimitListBody](
 		"ListAccessLimitsResponse", apidesc.Named[accessLimitBody]("AccessLimit"),
+	)
+	ownershipRuleSchema = apidesc.Typed[ownershipRuleBody](
+		"OwnershipRule", apidesc.Named[ownershipEntryBody]("OwnershipEntry"),
+		apidesc.Named[approversBody]("Approvers"),
+	)
+	ownershipRuleListSchema = apidesc.Typed[ownershipRuleListBody](
+		"ListOwnershipRulesResponse", apidesc.Named[ownershipRuleBody]("OwnershipRule"),
+		apidesc.Named[ownershipEntryBody]("OwnershipEntry"), apidesc.Named[approversBody]("Approvers"),
 	)
 	pathSetSchema     = apidesc.Typed[pathSetBody]("PathSet")
 	pathSetListSchema = apidesc.Typed[pathSetListBody]("ListPathSetsResponse", apidesc.Named[pathSetBody]("PathSet"))

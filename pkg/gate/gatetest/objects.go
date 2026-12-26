@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -16,6 +17,9 @@ import (
 type Harness struct {
 	Store  gate.Store
 	Domain Domain
+	// Records are the replay records of keyed requests, in the database of
+	// Store.
+	Records idempotency.Store
 }
 
 // Domain makes the rows that the gate store needs and that other ports own.
@@ -52,6 +56,12 @@ func RunObjects[T gate.Object](t *testing.T, newHarness Factory) {
 		{"a fence of another scope is ErrInvalid", testWrongFence[T]},
 		{"a new object above the limit of the scope is ErrLimit", testLimit[T]},
 		{"an entry that fails validation is audit.ErrInvalidEntry", testBadEntry[T]},
+		{"a put with a completion stores the answer with the object", testCompletionPut[T]},
+		{"a delete with a completion stores the answer", testCompletionDelete[T]},
+		{"a put at the installation with a completion stores the answer", atInstallation(testCompletionPut[T])},
+		{"a delete at the installation with a completion stores the answer", atInstallation(testCompletionDelete[T])},
+		{"a refused put with a completion keeps the record pending", testCompletionRefused[T]},
+		{"a write with a lost record is ErrLost and changes nothing", testCompletionLost[T]},
 	}
 
 	for _, tc := range cases {
