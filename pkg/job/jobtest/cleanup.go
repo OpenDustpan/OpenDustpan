@@ -317,47 +317,59 @@ func testReconcileLostPush(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 
 	for _, tc := range []struct {
-		name      string
-		delivered bool
-		want      job.State
+		name string
+		// last is what the executor did last.
+		last func(a *job.Assignment) error
+		want job.State
 	}{
-		{"lost-review", false, job.StateFailed},
-		{"lost-delivery", true, job.StateAwaitingState},
+		{"lost-review", func(a *job.Assignment) error {
+			return h.Recorder.BeginStep(t.Context(), a.Claim, job.WriteBackStepReview)
+		}, job.StateFailed},
+		{"lost-delivery", func(a *job.Assignment) error {
+			return h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryReviewRequest))
+		}, job.StateAwaitingState},
 	} {
-		a := reviewClaim(t, h, f, tc.name)
-		intent := job.DeliveryIntent{Branch: strings.Repeat("a", longestBranch), Changes: "sha256:c0ffee"}
-
-		if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intent); err != nil {
-			t.Fatalf("%s: BeginCommit = %v", tc.name, err)
-		}
-
-		if tc.delivered {
-			err := h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryReviewRequest))
-			if err != nil {
-				t.Fatalf("%s: Delivered = %v", tc.name, err)
-			}
-		} else {
-			mustBegin(t, h, a, job.WriteBackStepReview)
-		}
-
-		cancelWithReason(t, h.Harness, f, a.Claim.Job)
-
-		if err := h.Durable.Release(t.Context(), a.Claim.Claim); err != nil {
-			t.Fatalf("%s: Release of the operation = %v", tc.name, err)
-		}
+		id := lostPush(t, h, f, reviewClaim(t, h, f, tc.name), tc.last)
 
 		if res := runReconcile(t, h.Harness, 0); res.Ended != 1 || res.Failed != 0 {
 			t.Fatalf("%s: reconcile = %+v, want one ended job", tc.name, res)
 		}
 
-		if got := jobOf(t, h.Harness, a.Claim.Job); got.State != tc.want || (got.Reason == "") != tc.delivered {
+		got := jobOf(t, h.Harness, id)
+		if got.State != tc.want || (got.Reason == "") != (tc.want == job.StateAwaitingState) {
 			t.Fatalf("%s: job = %s, %q, want %s", tc.name, got.State, got.Reason, tc.want)
 		}
 
-		if n := reconcileEntries(t, h.Harness, f, a.Claim.Job); n != 1 {
+		if n := reconcileEntries(t, h.Harness, f, id); n != 1 {
 			t.Fatalf("%s: %d audit entries of the reconcile, want 1", tc.name, n)
 		}
 	}
+}
+
+// lostPush begins the commit of the write-back job of a, and runs last. It then cancels the
+// job and ends its operation alone.
+func lostPush(
+	t *testing.T, h RecorderHarness, f fixture, a *job.Assignment, last func(a *job.Assignment) error,
+) job.ID {
+	t.Helper()
+
+	intent := job.DeliveryIntent{Branch: strings.Repeat("a", longestBranch), Changes: "sha256:c0ffee"}
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intent); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	if err := last(a); err != nil {
+		t.Fatalf("the last act of the executor = %v", err)
+	}
+
+	cancelWithReason(t, h.Harness, f, a.Claim.Job)
+
+	if err := h.Durable.Release(t.Context(), a.Claim.Claim); err != nil {
+		t.Fatalf("Release of the operation = %v", err)
+	}
+
+	return a.Claim.Job
 }
 
 // failedCommit returns a write-back job that failed after the begin of its
