@@ -219,12 +219,12 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 	// The switches are on in both namespaces, and on in one unit of each
 	// kind, so the round trip carries every switch column with a value that
 	// is not the default (ADR 44, decision 6).
-	if err := s.SetOverrides(ctx, "acme", namespace.Overrides{Forced: true, Unlocked: false}, f.fence); err != nil {
+	if err := setOverrides(t, s, "acme", namespace.Overrides{Forced: true, Unlocked: false}, f.fence); err != nil {
 		t.Fatalf("set acme switches: %v", err)
 	}
 
-	err := s.SetOverrides(
-		ctx,
+	err := setOverrides(
+		t, s,
 		other.Name,
 		namespace.Overrides{Forced: false, Unlocked: true},
 		other.Fence(),
@@ -1933,6 +1933,25 @@ func claimBackupWhenExpired(t *testing.T, s BackupStore, id backup.ID, owner str
 	}
 }
 
+// takeOverBackup releases claim and claims the operation of backup id for
+// owner. The new claim has another token, as after an expired lease. A case that
+// needs the first claim live before the takeover uses this, so that a slow store
+// cannot end the claim early.
+func takeOverBackup(t *testing.T, s BackupStore, id backup.ID, claim durable.Claim, owner string) durable.Claim {
+	t.Helper()
+
+	if err := s.DurableOperationsPort().Release(t.Context(), claim); err != nil {
+		t.Fatalf("release the claim of backup %s: %v", id, err)
+	}
+
+	next := claimBackupOperation(t, s, id, owner, backupLongLease)
+	if next.Token == claim.Token {
+		t.Fatalf("the claim of %s has the token %d of the released claim", owner, next.Token)
+	}
+
+	return next
+}
+
 // bareBackupClaim starts a bare operation under the start key of the backup
 // id and claims it for a long lease. It serves a row that CreateBackup
 // stored.
@@ -2458,10 +2477,7 @@ func recordFreshBackupAttempt(t *testing.T, s BackupStore, r backup.Record) (dur
 	t.Helper()
 
 	mustStartBackup(t, s, r)
-	// The lease outlasts the slowest store round trips of the case below: a
-	// claim that expires before the repeat of the record reports
-	// durable.ErrClaimLost instead of durable.ErrStepDone.
-	first := claimBackupOperation(t, s, r.ID, "first", 2*time.Second)
+	first := claimBackupOperation(t, s, r.ID, "first", backupLongLease)
 	attempt := backup.AttemptOf(first.Token)
 
 	if err := s.RecordBackupAttempt(t.Context(), first.Step(backup.StepWrite), r.ID, attempt); err != nil {
@@ -2525,7 +2541,7 @@ func refuseOtherBackupAttempt(
 	// fence names an unrecorded step, so the call reaches the compare of the
 	// row: with the recorded write step the call would stop at ErrStepDone
 	// before the row check, as the runner never runs a recorded step again.
-	live := claimBackupWhenExpired(t, s, id, "second")
+	live := takeOverBackup(t, s, id, first, "second")
 
 	if err := s.RecordBackupAttempt(t.Context(), live.Step("probe"), id, "9"); !errors.Is(
 		err, durable.ErrClaimLost,
