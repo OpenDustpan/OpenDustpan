@@ -232,17 +232,18 @@ type defaultStore interface {
 type planDecisionStore interface {
 	// DecidePlan stores d as the decision of the queued apply phase and appends
 	// e in one transaction. It sets d.At and clears the wait reason, and it does
-	// not change the state. The outcome of e is denied for a deny, else success.
+	// not change the state. The outcome of e is success for an allow, else denied.
 	// It returns ErrConflict for a stale job or a job that is not queued,
 	// ErrNotFound outside the fence, and ErrInvalid for the errors of
 	// QueuedPlanDecision and for an entry that does not describe d. It returns
 	// ErrUnitGone when the unit is not in the inventory, and ErrPlanStale when
 	// the plan read another state version than the current one or was redacted.
 	DecidePlan(ctx context.Context, expected *Job, d PlanDecision, fence namespace.Fence, e audit.Entry) error
-	// HoldPlan works as Hold, with the wait reason WaitPlanGates. It
-	// writes nothing for a job that has this wait. It returns ErrUnitGone and
-	// ErrPlanStale as DecidePlan does.
-	HoldPlan(ctx context.Context, expected *Job, fence namespace.Fence, e audit.Entry) error
+	// HoldPlan works as Hold, with the wait reason WaitPlanGates and the holder h.
+	// It writes nothing when that is no news for the job (Job.HoldPlan). It
+	// returns ErrInvalid for an unknown holder, and ErrUnitGone and ErrPlanStale as
+	// DecidePlan does.
+	HoldPlan(ctx context.Context, expected *Job, h PlanHolder, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements
@@ -351,7 +352,7 @@ type Store interface {
 	//     unit and c.PlanNotBefore. A plan phase that stored no plan is
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
 	//     caller applies EventReplan. Then the error of CheckPlanDecision:
-	//     ErrPlanUndecided or ErrPlanDenied.
+	//     ErrPlanUndecided, ErrPlanDenied or ErrPlanHeld.
 	//   - EventClaim of an apply phase after a plan phase: the error of
 	//     CheckPlanDecision, also for a job that is already dispatched.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the

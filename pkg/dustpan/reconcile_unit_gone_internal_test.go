@@ -18,6 +18,13 @@ import (
 func queuedApply(t *testing.T, env *artifactEnv) job.Job {
 	t.Helper()
 
+	return queuedApplyWith(t, env, nil)
+}
+
+// queuedApplyWith is queuedApply with the stored plan plan.
+func queuedApplyWith(t *testing.T, env *artifactEnv, plan *job.PlanRef) job.Job {
+	t.Helper()
+
 	env.cfg.authorizer = allowAllAuthorizer{}
 	env.cfg.durableStore = env.store.DurableOperations()
 
@@ -38,6 +45,8 @@ func queuedApply(t *testing.T, env *artifactEnv) job.Job {
 	j := artifactRouteJobValue(t, env.ns.Name, logRef)
 	j.Spec.Operation, j.Spec.Unit, j.Current = job.OperationApply, live, 1
 	j.Phases = append(j.Phases, phase)
+	j.Phases[0].Plan = plan
+	j.StartedWith = identity.CredentialAccessToken
 
 	created, _, err := env.cfg.jobStore.Create(t.Context(), j, nil, env.ns.Fence(), nil)
 	if err != nil {

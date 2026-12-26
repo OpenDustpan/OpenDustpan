@@ -87,6 +87,7 @@ func seedStagedJobRow(t *testing.T, s *Store) job.ID {
 		},
 		Phases:      make([]job.Phase, len(phases)),
 		StartedByID: "",
+		StartedWith: "",
 	}
 
 	for i, kind := range phases {

@@ -470,8 +470,9 @@ type Job struct {
 	Wait WaitReason
 	// WaitsFor names what holds a queued job: the ID of the other job or of the
 	// change freeze, or the kind of the object with the manual lock (unit,
-	// collection or namespace), because a lock has no ID. It is empty when Wait is
-	// empty, and when the server does not know the holder.
+	// collection or namespace), because a lock has no ID. For WaitPlanGates it is a
+	// PlanHolder. It is empty when Wait is empty, and when the server does not
+	// know the holder.
 	WaitsFor string
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
@@ -493,6 +494,11 @@ type Job struct {
 	// The service sets it at the start. It is empty when the starter has no
 	// principal record, and a job with no starter ID gets no job token.
 	StartedByID string
+	// StartedWith is the kind of the credential of the start, which the gates
+	// read as a fact of each later decision point. The service sets it.
+	// It is empty for a job that a version with no
+	// such record stored, and the gates then decide nothing.
+	StartedWith identity.Credential
 	// Source tells where the start came from. Service.Start always sets it.
 	Source SourceKind
 	// Agent names the agent that started the job for StartedBy, or is

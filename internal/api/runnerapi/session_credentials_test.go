@@ -411,6 +411,7 @@ func planFixture(in credentialsJob) job.Job {
 		Current:        0,
 		StartedBy:      "ada",
 		StartedByID:    starterID,
+		StartedWith:    "",
 		Source:         job.SourceAPI,
 		Agent:          "",
 		AgentMode:      "",

@@ -90,6 +90,7 @@ func recordJob() *job.Job {
 		},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		StartedWith:    "",
 	}
 }
 

@@ -54,7 +54,8 @@ type ReconcilerConfig struct {
 	// the phase before the current phase of a queued job, and writes the
 	// decision record. The fence is the one of the namespace of the job. A deny
 	// is a decision and not an error. The reconcile calls it one time for each
-	// stored plan, before the apply phase waits for approvals or dispatches.
+	// stored plan, before the apply phase waits for approvals or dispatches, and
+	// again some minutes after a decision that ended in an error.
 	// When the write of the decision into the job fails, the reconcile calls it
 	// again, and that call writes another record.
 	//

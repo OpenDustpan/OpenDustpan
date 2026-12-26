@@ -110,8 +110,39 @@ type phaseResponse struct {
 	Plan         *planResponse        `json:"plan,omitempty"`
 	Gates        []gateResponse       `json:"gates"`
 	Approvals    []approvalResponse   `json:"approvals"`
-	StartedAt    *time.Time           `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
+	// Decision is the decision of the gates for the plan of the phase before. It
+	// is there for an apply phase whose plan has one.
+	Decision   *decisionResponse `json:"decision,omitempty"`
+	StartedAt  *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt *time.Time        `json:"finishedAt,omitempty"`
+}
+
+// decisionResponse names the decision record of a stored plan and its result:
+// allow, warn, awaiting-approval, deny or error.
+type decisionResponse struct {
+	Record string    `json:"record"`
+	Result string    `json:"result"`
+	At     time.Time `json:"at"`
+	// NextEvaluationAt is the first time at which the server asks the gates
+	// again. Only the result error has it.
+	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
+}
+
+// decisionOf returns the answer for d, or nil for a phase with no valid decision.
+func decisionOf(d *job.PlanDecision) *decisionResponse {
+	// Defense in depth: the store validates a decision before it keeps it. This
+	// check stays so that a restored row cannot put text into the answer. Such a
+	// decision decides nothing. The check does not rely on the store.
+	if d.Validate() != nil {
+		return nil
+	}
+
+	out := &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil}
+	if next, again := d.NextEvaluation(); again {
+		out.NextEvaluationAt = &next
+	}
+
+	return out
 }
 
 type stepRecordResponse struct {
@@ -505,8 +536,8 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	out := phaseResponse{
 		Kind: string(p.Kind), Claims: p.Claims, Executor: p.Executor, StateVersion: p.StateVersion,
 		Steps: make([]stepRecordResponse, 0, len(p.Steps)), Plan: nil, Gates: make([]gateResponse, 0, len(p.Gates)),
-		Approvals: make([]approvalResponse, 0, len(p.Approvals)), StartedAt: timeOrNil(p.StartedAt),
-		FinishedAt: timeOrNil(p.FinishedAt),
+		Approvals: make([]approvalResponse, 0, len(p.Approvals)), Decision: decisionOf(p.Decision),
+		StartedAt: timeOrNil(p.StartedAt), FinishedAt: timeOrNil(p.FinishedAt),
 	}
 
 	for i := range p.Steps {

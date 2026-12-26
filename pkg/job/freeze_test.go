@@ -318,6 +318,7 @@ func newFreezeJobOf(unit identity.Object, key string, op job.Operation) *job.Job
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 		StartedByID:    "",
+		StartedWith:    "",
 	}
 
 	for i, k := range phases {

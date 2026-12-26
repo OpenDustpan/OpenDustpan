@@ -250,6 +250,7 @@ type jobBody struct {
 	Phases       []phaseBody       `json:"phases"`
 	StartedBy    string            `json:"startedBy"`
 	StartedByID  string            `json:"startedByID,omitempty"`
+	StartedWith  string            `json:"startedWith,omitempty"`
 	Source       string            `json:"source"`
 	Agent        string            `json:"agent"`
 	AgentMode    string            `json:"agentMode"`
@@ -657,6 +658,7 @@ func encodeBody(j *job.Job) (string, error) {
 		Phases:       nil,
 		StartedBy:    j.StartedBy,
 		StartedByID:  j.StartedByID,
+		StartedWith:  string(j.StartedWith),
 		Source:       string(j.Source),
 		Agent:        j.Agent,
 		AgentMode:    string(j.AgentMode),
@@ -753,6 +755,12 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("starter ID: %w", sentinel)
 	}
 
+	// The gates read this kind as a fact. A restore cannot give them a kind that
+	// no start writes.
+	if b.StartedWith != "" && !knownCredential(identity.Credential(b.StartedWith)) {
+		return fmt.Errorf("start credential: %w", sentinel)
+	}
+
 	// Defense in depth: Hold checks the holder too. This check stays so that a
 	// restore, or another writer, cannot put text into the answer.
 	if !job.ValidWaitsFor(b.WaitsFor) {
@@ -760,6 +768,14 @@ func checkEnums(b *jobBody, sentinel error) error {
 	}
 
 	return nil
+}
+
+// knownCredential reports whether c is a kind of credential that a start can have.
+func knownCredential(c identity.Credential) bool {
+	return slices.Contains([]identity.Credential{
+		identity.CredentialSession, identity.CredentialAccessToken, identity.CredentialJobToken,
+		identity.CredentialTrustToken, identity.CredentialServer,
+	}, c)
 }
 
 // The kinds of damage of a stored job row. DamageReason returns their text as
@@ -840,6 +856,7 @@ func decodeBody(body string, j *job.Job) error {
 	}
 
 	j.StartedByID = b.StartedByID
+	j.StartedWith = identity.Credential(b.StartedWith)
 	j.Source = job.SourceKind(b.Source)
 	j.Closed, j.Verification = closed, job.Verification(b.Verification)
 	j.RequestHash = b.RequestHash

@@ -20,7 +20,7 @@ import (
 // requires from each adapter.
 type planStore interface {
 	DecidePlan(ctx context.Context, expected *job.Job, d job.PlanDecision, fence namespace.Fence, e audit.Entry) error
-	HoldPlan(ctx context.Context, expected *job.Job, fence namespace.Fence, e audit.Entry) error
+	HoldPlan(ctx context.Context, expected *job.Job, h job.PlanHolder, fence namespace.Fence, e audit.Entry) error
 }
 
 // planDecisionCases returns the cases of the decision of a stored plan.
@@ -44,6 +44,8 @@ func planDecisionCases() []suiteCase {
 		{"the reconcile asks no gate and holds nothing without its action", testReconcileGatesDenied},
 		{"a claim ends an apply phase that no gate decided", testClaimEndsUndecided},
 		{"a new decision replaces one that decides nothing", testReplaceInvalidDecision},
+		{"the gates get a plan with a warn, open approvals or an error once", testReconcileHeldDecision},
+		{"a new cause of the wait gets one entry", testReconcileHoldNewCause},
 		{"the reconcile records the refusal when it cannot show the wait", testReconcileHoldFails},
 	}
 }
@@ -164,11 +166,11 @@ func testDispatchNeedsDecision(t *testing.T, h Harness) {
 		{"another plan", gate.ResultAllow, func(d *job.PlanDecision) { d.Plan.Plan = "pln-other" }, job.ErrPlanUndecided},
 		{"another hash", gate.ResultAllow, func(d *job.PlanDecision) { d.Plan.ApplySHA256 = "a2" }, job.ErrPlanUndecided},
 		{"no plan", gate.ResultAllow, func(d *job.PlanDecision) { d.Plan.Plan = "" }, job.ErrPlanUndecided},
-		{"open approvals", gate.ResultAwaitingApproval, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
-		{"error", gate.ResultError, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
+		{"open approvals", gate.ResultAwaitingApproval, func(*job.PlanDecision) {}, job.ErrPlanHeld},
+		{"error", gate.ResultError, func(*job.PlanDecision) {}, job.ErrPlanHeld},
 		{"unknown result", "ALLOW", func(*job.PlanDecision) {}, job.ErrPlanUndecided},
 		{"no record", gate.ResultAllow, func(d *job.PlanDecision) { d.Record = "" }, job.ErrPlanUndecided},
-		{"warn", gate.ResultWarn, func(*job.PlanDecision) {}, job.ErrPlanUndecided},
+		{"warn", gate.ResultWarn, func(*job.PlanDecision) {}, job.ErrPlanHeld},
 		{"allow", gate.ResultAllow, func(*job.PlanDecision) {}, nil},
 	} {
 		j := jobWithPlan(f, "", time.Now())
@@ -243,8 +245,7 @@ func testDecidePlanInvalid(t *testing.T, h Harness) {
 		{"another plan", func(d *job.PlanDecision, _ *audit.Entry) { d.Plan.DisplaySHA256 = "d2" }},
 		{"no record", func(d *job.PlanDecision, _ *audit.Entry) { d.Record = "" }},
 		{"hostile record", func(d *job.PlanDecision, _ *audit.Entry) { d.Record = "gdr-a\nb" }},
-		{"open approvals", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultAwaitingApproval }},
-		{"warn", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultWarn }},
+		{"unknown result", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = "maybe" }},
 		{"deny with a success entry", func(d *job.PlanDecision, _ *audit.Entry) { d.Result = gate.ResultDeny }},
 		{"allow with a denied entry", func(_ *job.PlanDecision, e *audit.Entry) { e.Outcome = audit.OutcomeDenied }},
 		{"entry of another job", func(_ *job.PlanDecision, e *audit.Entry) { e.JobID = recheckOther }},
@@ -354,13 +355,17 @@ func testHoldPlan(t *testing.T, h Harness) {
 
 	x := planFixture(t, h)
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+	if err := x.store.HoldPlan(t.Context(), &x.q, job.PlanHolderNone, x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("HoldPlan with a success entry = %v, want ErrInvalid", err)
 	}
 
 	x.e.Outcome = audit.OutcomeDenied
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, x.e); err != nil {
+	if err := x.store.HoldPlan(t.Context(), &x.q, "runner", x.f.fence, x.e); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("unknown holder = %v, want ErrInvalid", err)
+	}
+
+	if err := x.store.HoldPlan(t.Context(), &x.q, job.PlanHolderNone, x.f.fence, x.e); err != nil {
 		t.Fatalf("HoldPlan = %v", err)
 	}
 
@@ -396,8 +401,20 @@ func checkPlanWait(t *testing.T, h Harness, id job.ID, want job.WaitReason) {
 func reconcilePlans(t *testing.T, h Harness, gates planGates) job.ReconcileResult {
 	t.Helper()
 
+	return reconcilePlansAhead(t, h, gates, 0)
+}
+
+// planRetry is a time after which the reconcile asks the gates again for a plan
+// whose last evaluation ended in an error.
+const planRetry = 11 * time.Minute
+
+// reconcilePlansAhead runs one reconcile with a clock that is ahead of the store.
+func reconcilePlansAhead(t *testing.T, h Harness, gates planGates, ahead time.Duration) job.ReconcileResult {
+	t.Helper()
+
 	cfg := reconcilerConfig(t, h, h.Jobs)
 	cfg.DecidePlan = gates
+	cfg.Now = func() time.Time { return time.Now().Add(ahead) }
 
 	r, err := job.NewReconciler(cfg)
 	if err != nil {
@@ -491,8 +508,7 @@ func testReconcileUndecided(t *testing.T, h Harness) {
 	}
 
 	for i, gates := range []planGates{
-		nil, gatesFail(context.DeadlineExceeded), gatesWith(gate.ResultAwaitingApproval),
-		gatesWith(gate.ResultWarn), otherPlan,
+		nil, gatesFail(context.DeadlineExceeded), gatesWith("maybe"), otherPlan,
 	} {
 		if res := reconcilePlans(t, h, gates); res.Waiting != 1 || res.Dispatched != 0 {
 			t.Fatalf("reconcile %d = %+v, want one waiting job", i, res)
@@ -505,6 +521,105 @@ func testReconcileUndecided(t *testing.T, h Harness) {
 
 	if res := reconcilePlans(t, h, gatesWith(gate.ResultAllow)); res.Dispatched != 1 {
 		t.Fatalf("reconcile after a decision = %+v, want one dispatch", res)
+	}
+}
+
+// testReconcileHeldDecision proves that a warn, open approvals and an error keep
+// the job waiting, and that the gates get such a plan one time. After an error
+// they get it again, but not at the next run.
+func testReconcileHeldDecision(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for _, result := range []gate.Result{gate.ResultWarn, gate.ResultAwaitingApproval, gate.ResultError} {
+		q := undecided(t, h, f)
+		asked := 0
+		gates := func(_ context.Context, j *job.Job, _ namespace.Fence) (job.PlanDecision, error) {
+			asked++
+
+			return decisionFor(j, result), nil
+		}
+
+		for range 3 {
+			if res := reconcilePlans(t, h, gates); res.Waiting != 1 || res.Dispatched != 0 {
+				t.Fatalf("%s: reconcile = %+v, want one waiting job", result, res)
+			}
+		}
+
+		got, err := h.Jobs.Get(t.Context(), q.ID)
+		if err != nil || asked != 1 || got.Wait != job.WaitPlanGates || got.Phases[1].Decision == nil ||
+			got.Phases[1].Decision.Result != result {
+			t.Fatalf("%s: asked %d times, wait %q, decision %+v, %v; want one question and the stored result",
+				result, asked, got.Wait, got.Phases[1].Decision, err)
+		}
+
+		// The entry of the decision is the entry of the wait too.
+		checkHoldDenials(t, h, f, q.ID, 1)
+		checkAskedAgain(t, h, f, q.ID, result)
+
+		later := reconcilePlansAhead(t, h, gatesWith(gate.ResultAllow), planRetry)
+		if want := result == gate.ResultError; (later.Dispatched == 1) != want {
+			t.Fatalf("%s: a later reconcile = %+v, want a dispatch only after an error", result, later)
+		}
+
+		if result != gate.ResultError {
+			apply(t, h, f, change(&got, job.EventCancel))
+		}
+	}
+}
+
+// checkAskedAgain runs the reconcile at a time before and after the next
+// evaluation. Only an error is asked again, and each answer adds one entry.
+func checkAskedAgain(t *testing.T, h Harness, f fixture, id job.ID, result gate.Result) {
+	t.Helper()
+
+	gates := gatesWith(result)
+
+	want := 1
+
+	for _, at := range []struct {
+		ahead time.Duration
+		asks  bool
+	}{{planRetry - 2*time.Minute, false}, {-time.Hour, false}, {planRetry, true}, {planRetry, true}, {-48 * time.Hour, true}} {
+		if at.asks && result == gate.ResultError {
+			want++
+		}
+
+		if res := reconcilePlansAhead(t, h, gates, at.ahead); res.Waiting != 1 {
+			t.Fatalf("%s, %s ahead: reconcile = %+v, want one waiting job", result, at.ahead, res)
+		}
+
+		checkHoldDenials(t, h, f, id, want)
+	}
+}
+
+// testReconcileHoldNewCause proves that a job that already waits shows a cause that
+// a new evaluation cannot remove, one time, and keeps it over a short fault.
+func testReconcileHoldNewCause(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	q := undecided(t, h, f)
+
+	for i, step := range []struct {
+		gates   planGates
+		holder  job.PlanHolder
+		entries int
+	}{
+		{gatesWith(gate.ResultError), job.PlanHolderNone, 1},
+		{gatesFail(job.ErrPlanStarter), job.PlanHolderStarter, 2},
+		{gatesFail(job.ErrPlanStarter), job.PlanHolderStarter, 2},
+		{gatesFail(job.ErrConflict), job.PlanHolderStarter, 2},
+		{gatesFail(job.ErrPlanCredential), job.PlanHolderCredential, 3},
+	} {
+		reconcilePlansAhead(t, h, step.gates, planRetry)
+		checkHoldDenials(t, h, f, q.ID, step.entries)
+
+		got, err := h.Jobs.Get(t.Context(), q.ID)
+		if err != nil || got.Wait != job.WaitPlanGates || got.WaitsFor != string(step.holder) {
+			t.Fatalf("step %d: wait %q for %q, %v; want the holder %q", i, got.Wait, got.WaitsFor, err, step.holder)
+		}
 	}
 }
 
@@ -576,7 +691,7 @@ func checkPlanWrites(t *testing.T, h Harness, x *planRig, want error) {
 	hold := x.e
 	hold.Outcome = audit.OutcomeDenied
 
-	if err := x.store.HoldPlan(t.Context(), &x.q, x.f.fence, hold); !errors.Is(err, want) {
+	if err := x.store.HoldPlan(t.Context(), &x.q, job.PlanHolderNone, x.f.fence, hold); !errors.Is(err, want) {
 		t.Fatalf("HoldPlan = %v, want %v", err, want)
 	}
 
@@ -681,6 +796,11 @@ func testClaimEndsUndecided(t *testing.T, h Harness) {
 
 			return &d
 		}, job.ErrPlanUndecided},
+		"a warn": {func(j *job.Job) *job.PlanDecision {
+			d := decisionFor(j, gate.ResultWarn)
+
+			return &d
+		}, job.ErrPlanHeld},
 		"a deny": {func(j *job.Job) *job.PlanDecision {
 			d := decisionFor(j, gate.ResultDeny)
 
@@ -734,7 +854,7 @@ type noHold struct {
 }
 
 // HoldPlan implements the plan decision store.
-func (noHold) HoldPlan(context.Context, *job.Job, namespace.Fence, audit.Entry) error {
+func (noHold) HoldPlan(context.Context, *job.Job, job.PlanHolder, namespace.Fence, audit.Entry) error {
 	return job.ErrUnitOutsideFence
 }
 

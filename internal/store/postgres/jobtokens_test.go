@@ -316,6 +316,7 @@ func (w *jobTokenWorld) makeJob(
 		Current:        0,
 		StartedBy:      starter.Principal.Subject,
 		StartedByID:    starter.ID,
+		StartedWith:    "",
 		Source:         job.SourceAPI,
 		Agent:          "",
 		AgentMode:      "",

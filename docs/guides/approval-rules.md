@@ -64,6 +64,27 @@ An older development build can ignore these restrictions on a stored job and
 let any holder of the approve action sign a gate that names only users or owners.
 Do not start that build against the database while these jobs can run.
 
+## An apply that waits for the gates
+
+When a runner job has a plan phase and an apply phase, the server asks the gates
+of `change.planned` about the stored plan before the apply starts:
+
+| Result of the gates | What the job does |
+| --- | --- |
+| `allow` | The apply starts after its approvals. |
+| `warn` | The apply waits for a person who starts it. This version has no command and no route for that start, so the job stays queued until you cancel it or its queue time ends. |
+| `awaiting-approval` | The same as `warn`: this version cannot turn the approval of a gate into an approval of the job. |
+| `deny` | The job ends. |
+| `error` | A gate or a fact gave no answer. The apply waits, and the server asks the gates again at the time `nextEvaluationAt` of the job. |
+
+This version has no source for the facts `context.change`, so each evaluation of a
+job ends with `error`, and no apply after a plan phase starts yet.
+
+Until this version can start a job after a warn, use `deny` for a plan that must not run,
+and an approval default for a plan that a person must approve. The job shows the
+wait `plan-gates` and the ID of the decision record. See
+[the job document](../reference/jobs-api.md#phases).
+
 ## A plan whose state changed
 
 An apply refuses a plan whose state changed after the plan. This holds for an

@@ -1182,6 +1182,9 @@ const pkg/job.PhaseApply pkg/job.PhaseKind = "apply"
 const pkg/job.PhaseDeliver pkg/job.PhaseKind = "deliver"
 const pkg/job.PhasePlan pkg/job.PhaseKind = "plan"
 const pkg/job.PhaseVersion untyped int = 1
+const pkg/job.PlanHolderCredential pkg/job.PlanHolder = "credential"
+const pkg/job.PlanHolderNone pkg/job.PlanHolder = ""
+const pkg/job.PlanHolderStarter pkg/job.PlanHolder = "starter"
 const pkg/job.PlanIDPrefix untyped string = "pln-"
 const pkg/job.PurposeDriftCheck pkg/job.Purpose = "drift-check"
 const pkg/job.PurposeNone pkg/job.Purpose = ""
@@ -3005,13 +3008,16 @@ func (*pkg/job.GateError).Error() string
 func (*pkg/job.GateError).Unwrap() error
 func (*pkg/job.Job).ClosedBy(v pkg/job.StateVersion) bool
 func (*pkg/job.Job).Hold() pkg/job.WaitHold
+func (*pkg/job.Job).HoldPlan(h pkg/job.PlanHolder) bool
 func (*pkg/job.Job).NeedsAbandon() bool
 func (*pkg/job.Job).NewestPlanID() string
 func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
 func (*pkg/job.OperationEnd).Validate() error
+func (*pkg/job.PlanDecision).NextEvaluation() (time.Time, bool)
 func (*pkg/job.PlanDecision).Validate() error
+func (*pkg/job.PlanDecision).Wait() pkg/job.WaitReason
 func (*pkg/job.PlanRef).Binding() pkg/job.PlanBinding
 func (*pkg/job.PlanRef).Part(k pkg/job.OutputKind) *pkg/job.PlanPart
 func (*pkg/job.Reconciler).Reconcile(ctx context.Context) (pkg/job.ReconcileResult, error)
@@ -3964,6 +3970,7 @@ func (pkg/job.Operation).Valid() bool
 func (pkg/job.Operation).WritesState() bool
 func (pkg/job.PhaseClock).PhaseStartedAt(ctx context.Context, jobID string, unit pkg/manuallock.Unit) (time.Time, error)
 func (pkg/job.PhaseKind).Changes() bool
+func (pkg/job.PlanHolder).Valid() bool
 func (pkg/job.Purpose).Valid() bool
 func (pkg/job.ReleaseReason).Counts() bool
 func (pkg/job.ReleaseReason).Valid() bool
@@ -6836,7 +6843,7 @@ type pkg/job.GateType string
 type pkg/job.GroupNames interface{GroupIDOf(ctx context.Context, name string) (string, error)}
 type pkg/job.GroupReader interface{MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)}
 type pkg/job.ID string
-type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
+type pkg/job.Job struct{ID pkg/job.ID; NamespaceID pkg/namespace.ID; Spec pkg/job.Spec; State pkg/job.State; Wait pkg/job.WaitReason; WaitsFor string; Reason string; Phases []pkg/job.Phase; Current int; StartedBy string; StartedByID string; StartedWith pkg/identity.Credential; Source pkg/job.SourceKind; Agent string; AgentMode pkg/job.AgentMode; BreakGlass *pkg/job.BreakGlass; Trigger *pkg/job.TriggerRef; Intent *pkg/job.DeliveryIntent; Delivery *pkg/job.DeliveryResult; Cleanup *pkg/job.Cleanup; Closed *pkg/job.StateVersion; Verification pkg/job.Verification; IdempotencyKey string; RequestHash string; Version int64; CreatedAt time.Time; UpdatedAt time.Time; StateChangedAt time.Time}
 type pkg/job.Location struct{Connection string; Repository string; Ref string; Directory string; Revision string}
 type pkg/job.LocationSource string
 type pkg/job.LogCap string
@@ -6870,6 +6877,7 @@ type pkg/job.PhaseOperations interface{Get(ctx context.Context, id pkg/durable.I
 type pkg/job.PlanBinding struct{Plan string; DisplaySHA256 string; ApplySHA256 string; StateVersion string}
 type pkg/job.PlanCommitPart struct{Kind pkg/job.OutputKind; Size int64; SHA256 string}
 type pkg/job.PlanDecision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Plan pkg/job.PlanBinding; At time.Time}
+type pkg/job.PlanHolder string
 type pkg/job.PlanPart struct{Kind pkg/job.OutputKind; Size int64; SHA256 string; Secret bool; StoredSize int64; StoredMD5 string}
 type pkg/job.PlanPartRef struct{Namespace pkg/namespace.ID; Job pkg/job.ID; Plan string; Kind pkg/job.OutputKind}
 type pkg/job.PlanRecorder interface{BeginPlan(ctx context.Context, c pkg/job.PhaseClaim) (pkg/job.PlanRef, error); CommitPlan(ctx context.Context, c pkg/job.PhaseClaim, parts []pkg/job.PlanCommitPart) (pkg/job.PlanRef, error); PutPlanPart(ctx context.Context, c pkg/job.PhaseClaim, kind pkg/job.OutputKind, body io.Reader, plainSHA256 string) error}
@@ -8695,8 +8703,11 @@ var pkg/job.ErrNoRequirement error
 var pkg/job.ErrNotFound error
 var pkg/job.ErrNotRequester error
 var pkg/job.ErrPlanChanged error
+var pkg/job.ErrPlanCredential error
 var pkg/job.ErrPlanDenied error
+var pkg/job.ErrPlanHeld error
 var pkg/job.ErrPlanStale error
+var pkg/job.ErrPlanStarter error
 var pkg/job.ErrPlanUndecided error
 var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrSelfApproval error
