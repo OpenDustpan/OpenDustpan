@@ -165,9 +165,9 @@ func (f *sourceFixture) storeRevision(t *testing.T, doc string, units ...profile
 	return r.Number
 }
 
-// refusal is the expected end of a write: its error, and the outcome and the
+// sourceEnd is the expected end of a write: its error, and the outcome and the
 // source of its audit entry. No error means that the write succeeds.
-type refusal struct {
+type sourceEnd struct {
 	err     error
 	outcome audit.Outcome
 	source  string
@@ -175,7 +175,7 @@ type refusal struct {
 
 // check checks that the last write failed as want says and wrote one audit
 // entry after the first before entries.
-func (f *sourceFixture) check(t *testing.T, err error, before int, want refusal) {
+func (f *sourceFixture) check(t *testing.T, err error, before int, want sourceEnd) {
 	t.Helper()
 
 	if !errors.Is(err, want.err) {
@@ -208,34 +208,34 @@ func TestSaveUnitOutputs(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		setup func(t *testing.T, f *sourceFixture)
-		want  refusal
+		want  sourceEnd
 	}{
-		"each source": {setup: nil, want: refusal{err: nil, outcome: "", source: ""}},
+		"each source": {setup: nil, want: sourceEnd{err: nil, outcome: "", source: ""}},
 		"no unit:read-outputs on one source": {
 			setup: func(_ *testing.T, f *sourceFixture) { f.allow(networkRef, unitReads) },
-			want:  refusal{err: identity.ErrDenied, outcome: audit.OutcomeDenied, source: networkRef},
+			want:  sourceEnd{err: identity.ErrDenied, outcome: audit.OutcomeDenied, source: networkRef},
 		},
 		"a source that the author cannot see": {
 			setup: func(_ *testing.T, f *sourceFixture) { f.allow(networkRef) },
-			want:  refusal{err: profile.ErrUnknownObject, outcome: audit.OutcomeDenied, source: networkRef},
+			want:  sourceEnd{err: profile.ErrUnknownObject, outcome: audit.OutcomeDenied, source: networkRef},
 		},
 		"a source that does not exist": {
 			setup: func(t *testing.T, f *sourceFixture) { t.Helper(); f.m.purgeUnit(t, f.network) },
-			want:  refusal{err: profile.ErrUnknownObject, outcome: audit.OutcomeDenied, source: networkRef},
+			want:  sourceEnd{err: profile.ErrUnknownObject, outcome: audit.OutcomeDenied, source: networkRef},
 		},
 		"an inventory that fails": {
 			setup: func(t *testing.T, f *sourceFixture) {
 				t.Helper()
 				f.build(t, grantsFunc(f.grants), f.units(errUnitsDown))
 			},
-			want: refusal{err: errUnitsDown, outcome: audit.OutcomeFailure, source: appRef},
+			want: sourceEnd{err: errUnitsDown, outcome: audit.OutcomeFailure, source: appRef},
 		},
 		"a check of unit:read-outputs that fails": {
 			setup: func(t *testing.T, f *sourceFixture) {
 				t.Helper()
 				f.build(t, brokenActionAuthz{grantsFunc: f.grants, action: outputReads}, f.units(nil))
 			},
-			want: refusal{err: errAuthorizerDown, outcome: audit.OutcomeFailure, source: appRef},
+			want: sourceEnd{err: errAuthorizerDown, outcome: audit.OutcomeFailure, source: appRef},
 		},
 		"a check of unit:read-outputs that fails, on a source that the author cannot see": {
 			setup: func(t *testing.T, f *sourceFixture) {
@@ -243,7 +243,7 @@ func TestSaveUnitOutputs(t *testing.T) {
 				f.allow(appRef)
 				f.build(t, brokenActionAuthz{grantsFunc: f.grants, action: outputReads}, f.units(nil))
 			},
-			want: refusal{err: errAuthorizerDown, outcome: audit.OutcomeFailure, source: appRef},
+			want: sourceEnd{err: errAuthorizerDown, outcome: audit.OutcomeFailure, source: appRef},
 		},
 		"a check of unit:read that fails": {
 			setup: func(t *testing.T, f *sourceFixture) {
@@ -251,7 +251,7 @@ func TestSaveUnitOutputs(t *testing.T) {
 				f.allow(appRef)
 				f.build(t, brokenActionAuthz{grantsFunc: f.grants, action: unitReads}, f.units(nil))
 			},
-			want: refusal{err: errAuthorizerDown, outcome: audit.OutcomeFailure, source: appRef},
+			want: sourceEnd{err: errAuthorizerDown, outcome: audit.OutcomeFailure, source: appRef},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -272,7 +272,7 @@ func TestSaveUnitOutputs(t *testing.T) {
 }
 
 // checkCreate sends doc to a create of the author.
-func (f *sourceFixture) checkCreate(t *testing.T, doc string, want refusal) {
+func (f *sourceFixture) checkCreate(t *testing.T, doc string, want sourceEnd) {
 	t.Helper()
 
 	before := len(f.m.entries[f.ns])
@@ -292,7 +292,7 @@ func (f *sourceFixture) checkCreate(t *testing.T, doc string, want refusal) {
 }
 
 // checkSave sends doc to a save of the author.
-func (f *sourceFixture) checkSave(t *testing.T, doc string, want refusal) {
+func (f *sourceFixture) checkSave(t *testing.T, doc string, want sourceEnd) {
 	t.Helper()
 
 	before := len(f.m.entries[f.ns])
@@ -541,7 +541,7 @@ func TestRollbackUnitOutputs(t *testing.T) {
 				return
 			}
 
-			f.check(t, err, before, refusal{err: tc.want, outcome: tc.outcome, source: networkRef})
+			f.check(t, err, before, sourceEnd{err: tc.want, outcome: tc.outcome, source: networkRef})
 
 			if p := f.latest(t); p.Latest != newest {
 				t.Errorf("newest revision after a refused rollback = %d, want %d", p.Latest, newest)
@@ -628,6 +628,6 @@ func TestRollbackChecksEachSource(t *testing.T) {
 
 		before := len(f.m.entries[f.ns])
 		_, err := f.rollback(t, newest, old)
-		f.check(t, err, before, refusal{err: identity.ErrDenied, outcome: audit.OutcomeDenied, source: denied})
+		f.check(t, err, before, sourceEnd{err: identity.ErrDenied, outcome: audit.OutcomeDenied, source: denied})
 	}
 }

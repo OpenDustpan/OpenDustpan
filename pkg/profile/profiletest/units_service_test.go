@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"bytes"
 	"slices"
 	"testing"
 
@@ -50,5 +51,44 @@ func TestRollbackKeepsUnits(t *testing.T) {
 	stored, err := f.m.Revision(t.Context(), f.ns, p.ID, profile.At{Number: 4, Tag: ""})
 	if err != nil || !slices.Equal(stored.Units, []profile.UnitRead{old}) {
 		t.Errorf("stored sources = %+v, %v, want %+v", stored.Units, err, old)
+	}
+}
+
+// TestSaveUnitOutputsAgain saves the text of a revision with a block again, and then
+// goes back to it. The server wrote the ID of the block into the text, and the block
+// keeps it.
+func TestSaveUnitOutputsAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.m.newUnit(t, "acme", "opentofu", "network")
+	target := f.target(profile.RefByID(f.create(t).ID))
+
+	save := func(base int, text []byte) []byte {
+		t.Helper()
+
+		_, r, err := f.svc.Save(t.Context(), actor("admin"), target,
+			profile.Change{Base: base, Document: text, Reason: ""})
+		if err != nil {
+			t.Fatalf("save on revision %d: %v", base, err)
+		}
+
+		return r.Document
+	}
+
+	first := save(1, []byte(unitReadOf(goodUnit, "[vpc_id]")))
+	if !bytes.Contains(first, []byte("id: ent-")) {
+		t.Fatalf("the stored text has no ID:\n%s", first)
+	}
+
+	if again := save(2, first); !bytes.Equal(again, first) {
+		t.Fatalf("the second save stored\n%s\nwant\n%s", again, first)
+	}
+
+	save(3, []byte("schemaVersion: 1\n"))
+
+	_, r, err := f.svc.Rollback(t.Context(), actor("admin"), target, 4, 2)
+	if err != nil || !bytes.Equal(r.Document, first) {
+		t.Fatalf("rollback = %v and\n%s\nwant\n%s", err, r.Document, first)
 	}
 }

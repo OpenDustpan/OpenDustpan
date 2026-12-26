@@ -2,7 +2,6 @@ package profile
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -16,7 +15,7 @@ import (
 // profile:write, the reads of the document must still resolve, and a routing
 // change against the newest revision also needs profile:open. It also needs
 // unit:read-outputs on each source of the revision to that still exists. A
-// refusal of one of the two writes an audit entry with the outcome denied. The revision to
+// refusal of each of them writes an audit entry with the outcome denied. The revision to
 // must not be retracted and must not be the newest revision. The reason of the
 // new revision and of its audit entry is a.By.Reason.
 func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int) (Profile, Revision, error) {
@@ -51,18 +50,14 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		return Profile{}, Revision{}, unitsErr
 	}
 
-	updated, r, err := s.commit(ctx, a, p, pending{
+	return s.commit(ctx, a, p, pending{
 		prev: prev.doc, doc: old.doc, reason: a.By.Reason, reads: reads,
 		// The stored IDs, and not the names in the text: a new stack or workspace
 		// with an old name is not the source that this revision had.
-		units:   old.units,
-		changes: []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
+		units:    old.units,
+		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
+		rollback: true,
 	})
-	if routing, ok := errors.AsType[*RoutingError](err); ok {
-		return Profile{}, Revision{}, s.refuse(ctx, a, p, identity.ActionProfileOpen, routing)
-	}
-
-	return updated, r, err
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,
@@ -109,8 +104,10 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 	// Each tag of the revision moves to the replacement: a tag move that is
 	// a routing change needs profile:open. The replacement must not be
 	// retracted, also when no tag moves.
+	var flags []flagChange
+
 	if len(moving) > 0 {
-		err = s.checkMoveRouting(ctx, a, p, number, replacement)
+		flags, err = s.checkMove(ctx, a, p, number, replacement)
 	} else {
 		_, err = s.openable(ctx, p, replacement)
 	}
@@ -119,10 +116,10 @@ func (s *Service) Retract(ctx context.Context, a *Actor, t Target, number, repla
 		return Profile{}, Revision{}, err
 	}
 
-	return s.writeRetract(ctx, a, p, r, Retract{
+	return s.writeRetract(ctx, a, p, flaggedRetract{r: r, flags: flags, rt: Retract{
 		Namespace: p.Namespace, Profile: p.ID, Number: number, Latest: p.Latest, Tags: moving,
 		Record: Retraction{Replacement: replacement, Reason: reason, By: a.Principal.Subject, At: s.now().UTC()},
-	})
+	}})
 }
 
 // retractable reads revision number of p and refuses the newest revision with
@@ -164,15 +161,24 @@ func (s *Service) earlierReplacement(ctx context.Context, p Profile, number int)
 		ErrInvalid, number, p.Name)
 }
 
-// writeRetract stores the retract rt of revision r of p with its audit entry,
+// flaggedRetract is a retract rt of the revision r, with the flags that the move of
+// its tags sets or clears.
+type flaggedRetract struct {
+	r     Revision
+	flags []flagChange
+	rt    Retract
+}
+
+// writeRetract stores the retract in.rt of revision in.r of p with its audit entry,
 // and sends the notification.
 func (s *Service) writeRetract(
 	ctx context.Context,
 	a *Actor,
 	p Profile,
-	r Revision,
-	rt Retract,
+	in flaggedRetract,
 ) (Profile, Revision, error) {
+	r, rt := in.r, in.rt
+
 	fence, err := s.fence(ctx, p.Namespace)
 	if err != nil {
 		return Profile{}, Revision{}, err
@@ -190,7 +196,7 @@ func (s *Service) writeRetract(
 		e.Changes = append(e.Changes, tagAuditChange(name, rt.Number, rt.Record.Replacement))
 	}
 
-	if err = s.store.Retract(ctx, rt, fence, []audit.Entry{e}); err != nil {
+	if err = s.store.Retract(ctx, rt, fence, append([]audit.Entry{e}, flagEntries(&e, in.flags)...)); err != nil {
 		return Profile{}, Revision{}, fmt.Errorf("retract revision %d of %s: %w", rt.Number, p.Name, err)
 	}
 

@@ -131,8 +131,9 @@ func checkUnitBlock(ns namespace.Name, path string, block *yaml.Node) ([]UnitRea
 	}
 
 	// An allowlist, so a flag on the block fails the save: a run of an untrusted ref
-	// never gets an output.
-	keys, err := onlyKeys(path, block, blockUse, blockWith, blockTimeout)
+	// never gets an output. The server writes the ID into each block at a save, so a
+	// text that a person read and sends back has it.
+	keys, err := onlyKeys(path, block, blockUse, blockWith, blockTimeout, blockID)
 	if err != nil {
 		return nil, err
 	}
