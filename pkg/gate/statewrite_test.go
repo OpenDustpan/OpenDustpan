@@ -1829,8 +1829,8 @@ func (u swOtherUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, err
 func TestGuardRefusesAnotherUnitOfTheSource(t *testing.T) {
 	t.Parallel()
 
-	object := func(tool, ns string) identity.Object {
-		obj, err := identity.UnitObject(tool, namespace.Name(ns), "web")
+	object := func(tool, ns, name string) identity.Object {
+		obj, err := identity.UnitObject(tool, namespace.Name(ns), name)
 		if err != nil {
 			t.Fatalf("unit object: %v", err)
 		}
@@ -1838,19 +1838,29 @@ func TestGuardRefusesAnotherUnitOfTheSource(t *testing.T) {
 		return obj.WithUnitID("unt-a")
 	}
 
-	for name, current := range map[string]identity.Object{
-		"no reference":      {},
-		"no unit":           identity.NamespaceObject("acme"),
-		"another tool":      object("pulumi", "acme"),
-		"another namespace": object("opentofu", "other"),
-		"another ID":        object("opentofu", "acme").WithUnitID("unt-b"),
+	// byName is a write whose reference has no stable ID.
+	for name, tc := range map[string]struct {
+		current identity.Object
+		byName  bool
+	}{
+		"no reference":                    {identity.Object{}, false},
+		"no unit":                         {identity.NamespaceObject("acme"), false},
+		"another tool":                    {object("pulumi", "acme", "web"), false},
+		"another namespace":               {object("opentofu", "other", "web"), false},
+		"another ID":                      {object("opentofu", "acme", "web").WithUnitID("unt-b"), false},
+		"no ID":                           {object("opentofu", "acme", "web").WithUnitID(""), false},
+		"no ID for a unit by name":        {object("opentofu", "acme", "web").WithUnitID(""), true},
+		"another name for a unit by name": {object("opentofu", "acme", "db"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			e := newSWEnv(t, swOtherUnits{current: current}, nil)
+			e := newSWEnv(t, swOtherUnits{current: tc.current}, nil)
 			w := swWrite(t, "alice", "web", gate.OperationLock)
-			w.Unit = w.Unit.WithUnitID("unt-a")
+
+			if !tc.byName {
+				w.Unit = w.Unit.WithUnitID("unt-a")
+			}
 
 			_, err := e.svc.GuardStateWrite(t.Context(), w)
 			if !errors.Is(err, gate.ErrUnavailable) ||
