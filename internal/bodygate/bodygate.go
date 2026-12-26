@@ -6,11 +6,14 @@ package bodygate
 
 import (
 	"crypto/rand"
+	"errors"
 	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/share"
 )
 
 const (
@@ -45,60 +48,45 @@ const retryAfterJitterBase = 1
 // the decompressed form.
 const gzipExpansion = 8
 
+// ownerParts is the part of the gate that one owner gets: one half.
+const ownerParts = 2
+
+// Errors of a request that gets no reservation. The first two end when other requests
+// end.
+var (
+	// ErrFull reports that the free part of the gate is not enough.
+	ErrFull = errors.New("server is busy")
+	// ErrOwnerFull reports that the caller holds its part of the gate.
+	ErrOwnerFull = errors.New("you have too many large requests at the same time")
+	// ErrNeverFits reports a body that needs more than the whole gate. Another try
+	// cannot succeed.
+	ErrNeverFits = errors.New("the body needs more memory than --max-body-bytes-in-flight allows")
+)
+
 // Gate bounds concurrent large bodies by bytes in flight. A large body
 // reserves its share before it is read and releases it when served. A body
 // that does not fit answers 503, so a burst of large requests waits instead
-// of exhausting memory.
+// of exhausting memory. One caller gets at most one half of the gate, but its
+// only body may be larger.
 type Gate struct {
-	mu      sync.Mutex
-	current int64
-	max     int64
+	share *share.Gate
+	now   func() time.Time
 }
 
 // New returns a gate with capacity n. Zero or less means DefaultMaxInFlight.
-func New(n int64) *Gate {
+func New(n int64) *Gate { return NewWithClock(n, time.Now) }
+
+// NewWithClock is New with the clock that measures the time of each client.
+func NewWithClock(n int64, now func() time.Time) *Gate {
 	if n <= 0 {
 		n = DefaultMaxInFlight
 	}
 
-	return &Gate{mu: sync.Mutex{}, current: 0, max: n}
-}
-
-// Acquire reserves n bytes. It reports false when they do not fit and never
-// blocks.
-func (g *Gate) Acquire(n int64) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	// A negative reservation would lower the count and open the gate for the
-	// next callers. No caller asks for one, so refuse it.
-	if n < 0 || g.current+n > g.max {
-		return false
-	}
-
-	g.current += n
-
-	return true
-}
-
-// Release frees n bytes. The count never goes below zero.
-func (g *Gate) Release(n int64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	g.current -= n
-	if g.current < 0 {
-		g.current = 0
-	}
+	return &Gate{share: share.New(n, n/ownerParts), now: now}
 }
 
 // InFlight reports the bytes currently reserved, for tests and metrics.
-func (g *Gate) InFlight() int64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	return g.current
-}
+func (g *Gate) InFlight() int64 { return g.share.Used() }
 
 // Max reports the capacity of the gate in bytes. A nil gate reports zero.
 func (g *Gate) Max() int64 {
@@ -106,11 +94,11 @@ func (g *Gate) Max() int64 {
 		return 0
 	}
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	return g.max
+	return g.share.Total()
 }
+
+// OwnerMax reports the bytes that one caller gets for more than one body.
+func (g *Gate) OwnerMax() int64 { return g.share.Each() }
 
 // Reservation returns the bytes one body reserves: its declared length when
 // the request carries one (times gzipExpansion for a gzip body), capped by
@@ -144,110 +132,6 @@ func StreamReservation(r *http.Request) int64 {
 	}
 
 	return StreamCost
-}
-
-// Lease is a reservation that can grow. Release frees everything it holds, once.
-type Lease struct {
-	mu       sync.Mutex
-	gate     *Gate
-	held     int64
-	released bool
-}
-
-// NewLease acquires n bytes of g. It reports false when they do not fit.
-func NewLease(g *Gate, n int64) (*Lease, bool) {
-	if g == nil || !g.Acquire(n) {
-		return nil, false
-	}
-
-	return &Lease{mu: sync.Mutex{}, gate: g, held: n, released: false}, true
-}
-
-// Grow acquires n more bytes on the lease. It reports false, and changes
-// nothing, when n is negative, the lease is released, or n does not fit.
-func (l *Lease) Grow(n int64) bool {
-	if l == nil {
-		return false
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if n < 0 || l.released || l.gate == nil {
-		return false
-	}
-
-	if !l.gate.Acquire(n) {
-		return false
-	}
-
-	l.held += n
-
-	return true
-}
-
-// Release frees everything the lease holds, once. Later calls do nothing.
-func (l *Lease) Release() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	held := l.held
-	released := l.released
-	l.released = true
-	gate := l.gate
-	l.mu.Unlock()
-
-	if released || gate == nil {
-		return
-	}
-
-	gate.Release(held)
-}
-
-// Held reports the bytes the lease holds, for tests and metrics.
-func (l *Lease) Held() int64 {
-	if l == nil {
-		return 0
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return l.held
-}
-
-// Capacity reports the maximum bytes the lease can grow to: the maximum of
-// its gate. A nil lease reports zero.
-func (l *Lease) Capacity() int64 {
-	if l == nil {
-		return 0
-	}
-
-	l.mu.Lock()
-	gate := l.gate
-	l.mu.Unlock()
-
-	if gate == nil {
-		return 0
-	}
-
-	return gate.Max()
-}
-
-// Hold reserves n bytes of the gate. It reports false when they do not fit.
-// On success the caller runs the returned release once the body is served.
-// The release func frees once; a second call does nothing.
-//
-//nolint:nonamedreturns // The names document the release-once contract: release frees the hold, ok reports the fit.
-func Hold(g *Gate, n int64) (release func(), ok bool) {
-	lease, acquired := NewLease(g, n)
-	if !acquired {
-		return nil, false
-	}
-
-	return lease.Release, true
 }
 
 // SetRetryAfter sets the Retry-After header of the 503 that a body answers

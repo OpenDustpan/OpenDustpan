@@ -1,32 +1,22 @@
 package tfe
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// hold reserves the bytes of one large body. It answers 503 with Retry-After
-// when they do not fit. On success the caller runs the returned release once
-// the body is served.
-func (h *Handler) hold(w http.ResponseWriter, r *http.Request, n int64) (func(), bool) {
-	if release, ok := bodygate.Hold(h.gate, n); ok {
-		return release, true
-	}
-
-	h.writeBusy(w, r)
-
-	return nil, false
-}
-
-// holdLease reserves the bytes of one large body that can grow while it
-// streams. It answers 503 with Retry-After when they do not fit. On success
-// the caller releases the lease once the body is served.
-func (h *Handler) holdLease(w http.ResponseWriter, r *http.Request, n int64) (*bodygate.Lease, bool) {
-	lease, ok := bodygate.NewLease(h.gate, n)
-	if !ok {
-		h.writeBusy(w, r)
+// hold reserves the bytes of one large body for the caller owner. It answers 503
+// with Retry-After when they do not fit. On success the caller releases the lease
+// once the body is served.
+func (h *Handler) hold(w http.ResponseWriter, r *http.Request, owner string, n int64) (*bodygate.Lease, bool) {
+	lease, err := h.gate.Open(w, r, owner, n)
+	if err != nil {
+		h.writeBusy(w, r, err)
 
 		return nil, false
 	}
@@ -34,11 +24,36 @@ func (h *Handler) holdLease(w http.ResponseWriter, r *http.Request, n int64) (*b
 	return lease, true
 }
 
-// writeBusy answers a large body that arrived while the gate is full.
-func (h *Handler) writeBusy(w http.ResponseWriter, r *http.Request) {
+// refuseLate answers 503 for a body that arrived too slowly, or that found no memory
+// for its next bytes, and reports whether it answered. A body that can never fit gets 413,
+// because another try cannot succeed. A caller asks it before it answers with the error
+// of the service.
+func (h *Handler) refuseLate(w http.ResponseWriter, r *http.Request, lease *bodygate.Lease) bool {
+	err := lease.Refusal()
+	if err == nil {
+		return false
+	}
+
+	if discardErr := lease.Discard(h.maxState); discardErr != nil {
+		h.logger.DebugContext(r.Context(), "the rest of a refused body did not arrive")
+	}
+
+	if errors.Is(err, bodygate.ErrNeverFits) {
+		h.writeError(r.Context(), w, fmt.Errorf("%w: %w", workspace.ErrBudgetTooSmall, err))
+
+		return true
+	}
+
+	h.writeBusy(w, r, err)
+
+	return true
+}
+
+// writeBusy answers a large body that gets no reservation, or that loses it.
+func (h *Handler) writeBusy(w http.ResponseWriter, r *http.Request, err error) {
 	bodygate.SetRetryAfter(w)
 	h.writeClassError(r.Context(), w, errorClass{
 		status: http.StatusServiceUnavailable, title: titleServiceUnavailable,
-		detail: "server is busy: try again in one second", code: errcode.StateVersionBusy, args: nil,
+		detail: err.Error() + ": try again in one second", code: errcode.StateVersionBusy, args: nil,
 	})
 }

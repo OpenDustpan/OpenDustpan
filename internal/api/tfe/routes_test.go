@@ -516,16 +516,16 @@ func (stubWorkspaces) MergeStateUpload(
 // wrong one unless they override it.
 func (stubWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 // CheckJSONRenderingUpload allows every capability: route tests never reach
 // it with a wrong one unless they override it.
 func (stubWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 // DiscardJSONRendering denies every rendering upload: route tests never
@@ -1949,14 +1949,14 @@ func (errorWorkspaces) MergeStateUpload(
 
 func (errorWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (errorWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (errorWorkspaces) DiscardJSONRendering(

@@ -1,7 +1,9 @@
 package tofuhttp
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -23,15 +25,13 @@ type readResult struct {
 }
 
 // testLease returns a lease that holds more than the bodies of the tests.
-func testLease(t *testing.T) *bodygate.Lease {
-	t.Helper()
-
-	lease, ok := bodygate.NewLease(bodygate.New(1<<20), 1)
-	if !ok {
-		t.Error("no lease")
+func testLease(w http.ResponseWriter, r *http.Request) (*bodygate.Lease, error) {
+	lease, err := bodygate.New(1<<20).Open(w, r, "a person", 1)
+	if err != nil {
+		return nil, fmt.Errorf("open a lease: %w", err)
 	}
 
-	return lease
+	return lease, nil
 }
 
 // serveRead starts a server whose handler reads the body in timeout.
@@ -40,10 +40,16 @@ func serveRead(t *testing.T, timeout time.Duration) (string, <-chan readResult) 
 
 	results := make(chan readResult, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lease := testLease(t)
+		lease, err := testLease(w, r)
+		if err != nil {
+			results <- readResult{plain: nil, err: err}
+
+			return
+		}
+
 		defer lease.Release()
 
-		plain, err := readInTime(w, r, stateRead{limit: 8, timeout: timeout, lease: lease})
+		plain, err := readInTime(r, stateRead{limit: 8, timeout: timeout, lease: lease})
 		results <- readResult{plain: plain, err: err}
 	}))
 	t.Cleanup(srv.Close)
@@ -100,20 +106,23 @@ func TestReadInTimeReadsAWholeBody(t *testing.T) {
 	}
 }
 
-// TestReadInTimeNeedsADeadline gives a writer that cannot set a deadline. The
-// read fails, and it reads no byte.
+// TestReadInTimeNeedsADeadline gives a writer that cannot set a deadline on a real
+// server. The read fails, and it reads no byte.
 func TestReadInTimeNeedsADeadline(t *testing.T) {
 	t.Parallel()
 
 	body := strings.NewReader("0123")
-	lease := testLease(t)
+	ctx := context.WithValue(t.Context(), http.ServerContextKey, new(http.Server))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", body)
+
+	lease, err := testLease(httptest.NewRecorder(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	defer lease.Release()
 
-	plain, err := readInTime(
-		httptest.NewRecorder(),
-		httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body),
-		stateRead{limit: 8, timeout: time.Minute, lease: lease},
-	)
+	plain, err := readInTime(r, stateRead{limit: 8, timeout: time.Minute, lease: lease})
 	if !errors.Is(err, http.ErrNotSupported) || plain != nil || body.Len() != 4 {
 		t.Errorf("readInTime = %q, %v with %d bytes left, want ErrNotSupported and no read", plain, err, body.Len())
 	}
@@ -141,31 +150,45 @@ func (w *deadlineWriter) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-// TestReadInTimeSetsAndRemovesTheDeadline checks the two calls at the writer,
-// so that no removal by the HTTP server hides a missing one.
+// setAndRemoved reports whether each deadline of reads has a removal after it.
+func setAndRemoved(reads []time.Time) bool {
+	for i, at := range reads {
+		if at.IsZero() != (i%2 == 1) {
+			return false
+		}
+	}
+
+	return len(reads) > 0 && len(reads)%2 == 0
+}
+
+// TestReadInTimeSetsAndRemovesTheDeadline checks the calls at the writer, so that no
+// removal by the HTTP server hides a missing one.
 func TestReadInTimeSetsAndRemovesTheDeadline(t *testing.T) {
 	t.Parallel()
 
 	for failAt, want := range []error{nil, io.ErrClosedPipe, io.ErrClosedPipe} {
 		w := &deadlineWriter{ResponseWriter: nil, reads: nil, failAt: failAt}
-		lease := testLease(t)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("0123"))
+		lease, err := testLease(w, req)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-		plain, err := readInTime(w, req, stateRead{limit: 8, timeout: time.Minute, lease: lease})
+		plain, err := readInTime(req, stateRead{limit: 8, timeout: time.Minute, lease: lease})
 		if !errors.Is(err, want) || (want == nil) != (string(plain) == "0123") {
 			t.Errorf("failure at call %d: readInTime = %q, %v, want the error %v", failAt, plain, err, want)
 		}
 
-		if want == nil && (len(w.reads) != 2 || w.reads[0].IsZero() || !w.reads[1].IsZero()) {
-			t.Errorf("deadlines = %v, want one time and then the zero time", w.reads)
-		}
-
 		lease.Release()
+
+		if want == nil && !setAndRemoved(w.reads) {
+			t.Errorf("deadlines = %v, want a time and then the zero time for each read", w.reads)
+		}
 	}
 }
 
 // TestReadInTimeKeepsTheDeadlineAfterAFailedRead checks that a body that fails,
-// and a body over the size limit, leave the deadline at the connection. Without
+// and a body over the size limit, leave a deadline at the connection. Without
 // it the server waits for the rest of the body with no time limit.
 func TestReadInTimeKeepsTheDeadlineAfterAFailedRead(t *testing.T) {
 	t.Parallel()
@@ -175,17 +198,20 @@ func TestReadInTimeKeepsTheDeadlineAfterAFailedRead(t *testing.T) {
 		"a body over 8 bytes": strings.NewReader("0123456789"),
 	} {
 		w := &deadlineWriter{ResponseWriter: nil, reads: nil, failAt: 0}
-		lease := testLease(t)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body)
+		lease, err := testLease(w, req)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-		if _, err := readInTime(w, req, stateRead{limit: 8, timeout: time.Minute, lease: lease}); err == nil {
+		if _, err = readInTime(req, stateRead{limit: 8, timeout: time.Minute, lease: lease}); err == nil {
 			t.Errorf("%s: readInTime = nil, want an error", name)
 		}
 
-		if len(w.reads) != 1 || w.reads[0].IsZero() {
-			t.Errorf("%s: deadlines = %v, want the one of the read", name, w.reads)
-		}
-
 		lease.Release()
+
+		if len(w.reads) == 0 || w.reads[len(w.reads)-1].IsZero() {
+			t.Errorf("%s: deadlines = %v, want one at the end", name, w.reads)
+		}
 	}
 }

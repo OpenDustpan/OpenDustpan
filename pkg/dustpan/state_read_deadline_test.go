@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
@@ -92,13 +92,13 @@ func TestStateReadDeadlineReachesTheConnection(t *testing.T) {
 	set := -1
 
 	for i, left := range rec.reads {
-		if left > tofuhttp.StateReadTimeout-10*time.Second && left <= tofuhttp.StateReadTimeout {
+		if left > 0 && left <= bodygate.StallTime {
 			set = i
 		}
 	}
 
 	if set < 0 {
-		t.Fatalf("read deadlines = %v, want one of %s", rec.reads, tofuhttp.StateReadTimeout)
+		t.Fatalf("read deadlines = %v, want one of at most %s", rec.reads, bodygate.StallTime)
 	}
 
 	if set+1 >= len(rec.reads) || rec.reads[set+1] != 0 {

@@ -126,16 +126,24 @@ type deltaCheckpointRequest struct {
 // The sequence number makes retried saves idempotent. A sequence number below
 // 1 answers 409 and saves nothing, so the CLI falls back to a full save.
 func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(
+		h,
+		w,
+		r,
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *verbatimCheckpointRequest) {
+				h.storeCheckpointVerbatim(w, r, call, req)
+			},
+		),
+	)
+}
+
+func (h *Handler) storeCheckpointVerbatim(
+	w http.ResponseWriter, r *http.Request, call LeaseCall, req *verbatimCheckpointRequest,
+) {
 	ctx := r.Context()
-
-	var req verbatimCheckpointRequest
-
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
-		return
-	}
-
-	defer releaseHold()
 
 	if req.SequenceNumber < 1 {
 		h.writeError(ctx, w, fmt.Errorf("%w: checkpoint sequence %d", stack.ErrInvalidDelta, req.SequenceNumber))
@@ -167,16 +175,22 @@ func (h *Handler) saveCheckpointVerbatim(w http.ResponseWriter, r *http.Request,
 // result is over the checkpoint size limit answers 409 too: the verbatim
 // fallback then meets the normal limit.
 func (h *Handler) saveCheckpointDelta(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(
+		h,
+		w,
+		r,
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *deltaCheckpointRequest) { h.storeCheckpointDelta(w, r, call, req) },
+		),
+	)
+}
+
+func (h *Handler) storeCheckpointDelta(
+	w http.ResponseWriter, r *http.Request, call LeaseCall, req *deltaCheckpointRequest,
+) {
 	ctx := r.Context()
-
-	var req deltaCheckpointRequest
-
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
-		return
-	}
-
-	defer releaseHold()
 
 	in := stack.DeltaInput{
 		SchemaVersion: req.Version,
@@ -220,21 +234,27 @@ type updateResultEvent struct{}
 // the caller as the creator of the import update. The import meets the gates
 // of state.write with the operation kind state-import before the update starts.
 func (h *Handler) importStack(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-	ctx := r.Context()
-
 	ref, ok := h.updateRef(w, r)
 	if !ok {
 		return
 	}
 
-	var req importStackRequest
+	serveBody(h, w, r, checkpointRoute(h, p.Subject, func(w http.ResponseWriter, req *importStackRequest) {
+		h.storeImport(w, r, importCall{principal: p, object: obj, ref: ref, req: req})
+	}))
+}
 
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
-		return
-	}
+// importCall is one import with its decoded body.
+type importCall struct {
+	principal identity.Principal
+	object    identity.Object
+	ref       stack.Ref
+	req       *importStackRequest
+}
 
-	defer releaseHold()
+func (h *Handler) storeImport(w http.ResponseWriter, r *http.Request, call importCall) {
+	ctx := r.Context()
+	p, obj, req := call.principal, call.object, call.req
 
 	in := stack.CheckpointInput{
 		Features:      req.Features,
@@ -248,7 +268,7 @@ func (h *Handler) importStack(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	u, err := h.updates.Import(ctx, ref, p.Subject, in)
+	u, err := h.updates.Import(ctx, call.ref, p.Subject, in)
 	if err != nil {
 		h.writeStateError(w, r, p, obj, err)
 
@@ -570,8 +590,8 @@ func (h *Handler) renewLease(w http.ResponseWriter, r *http.Request, call LeaseC
 // events repeat their sequence and are stored once.
 func (h *Handler) recordEvents(w http.ResponseWriter, r *http.Request, call LeaseCall) {
 	serveBody(h, w, r, bodyRoute[[]stack.Event]{
-		limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
-		use: func(events []stack.Event) { h.storeEvents(w, r, call, events) },
+		owner: call.Starter, limit: maxEventBatchBytes, tooLarge: stack.ErrTooLarge, decode: decodeEvents,
+		use: func(w http.ResponseWriter, events []stack.Event) { h.storeEvents(w, r, call, events) },
 	})
 }
 
@@ -718,16 +738,22 @@ func (h *Handler) cancelUpdate(w http.ResponseWriter, r *http.Request, p identit
 // inside it, so a body just over the limit answers 413 here even when its
 // deployment alone would fit.
 func (h *Handler) saveCheckpoint(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(
+		h,
+		w,
+		r,
+		checkpointRoute(
+			h,
+			call.Starter,
+			func(w http.ResponseWriter, req *checkpointRequest) { h.storeCheckpoint(w, r, call, req) },
+		),
+	)
+}
+
+func (h *Handler) storeCheckpoint(
+	w http.ResponseWriter, r *http.Request, call LeaseCall, req *checkpointRequest,
+) {
 	ctx := r.Context()
-
-	var req checkpointRequest
-
-	releaseHold, ok := h.decodeCheckpoint(w, r, &req)
-	if !ok {
-		return
-	}
-
-	defer releaseHold()
 
 	in := stack.CheckpointInput{
 		Features:      req.Features,

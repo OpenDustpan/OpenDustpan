@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
 
 const (
@@ -20,17 +20,11 @@ const (
 	// maxEventsPerBatch bounds the values of one engine event batch. The CLI
 	// sends at most 50 events in one call.
 	maxEventsPerBatch = 10_000
-	// refusedBodyTime is how long the server reads the rest of a refused body.
-	refusedBodyTime = 10 * time.Second
 )
 
 var (
-	// errBodyBusy reports a body that does not fit in the free part of the gate.
-	errBodyBusy = errors.New("no body budget")
 	// errBodyBudget reports a body that never fits in the gate.
 	errBodyBudget = errors.New("the request needs more memory than --max-body-bytes-in-flight allows")
-	// errAnswered reports a body whose answer is already written.
-	errAnswered = errors.New("the answer is written")
 	// errBodyTooLong reports a body with more bytes than its limit.
 	errBodyTooLong = errors.New("the body is too large")
 	// errListTooLong reports a list with more values than its limit.
@@ -65,13 +59,13 @@ func (b *bodyBudget) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// spend charges n bytes. It returns errBodyBusy when they do not fit now, and
-// errBodyBudget when they can never fit.
+// spend charges n bytes. It returns the error of the lease when they do not
+// fit now, and errBodyBudget when they can never fit.
 func (b *bodyBudget) spend(n int64) error {
 	b.spent += n
 
-	short := b.spent - b.lease.Held()
-	if short <= 0 || b.lease.Grow(short) {
+	err := b.lease.Cover(b.spent)
+	if err == nil {
 		return nil
 	}
 
@@ -79,26 +73,33 @@ func (b *bodyBudget) spend(n int64) error {
 		return &bodyRefusalError{fmt.Errorf("%w: %w: %d bytes", b.tooLarge, errBodyBudget, b.lease.Capacity())}
 	}
 
-	return errBodyBusy
+	return fmt.Errorf("reserve memory for the body: %w", err)
 }
 
 // bodyDecoder reads one JSON object value by value, so that a list stops at
 // its limit and not after the whole list is in memory.
 type bodyDecoder struct {
-	json   *json.Decoder
+	json *json.Decoder
+	// raw is the body for a route that keeps its text. Such a route reads raw to
+	// its end and does not use json.
+	raw    io.Reader
 	budget *bodyBudget
 }
 
 // bodyRoute is what one route does with a large body.
 type bodyRoute[T any] struct {
+	// owner is the subject of the caller. The part of the gate that one caller
+	// gets depends on it.
+	owner string
 	// limit is the most bytes of the body, also after the decompression.
 	limit int64
 	// tooLarge is the error of the domain for a body that needs too much.
 	tooLarge error
 	decode   func(*bodyDecoder) (T, error)
-	// use gets the value of a body that decode accepts. The reservation of the
-	// memory ends after it.
-	use func(T)
+	// use gets the value of a body that decode accepts, and the writer for the
+	// answer. The reservation of the memory ends after it, so the writer limits the
+	// time of a client that does not read.
+	use func(http.ResponseWriter, T)
 }
 
 // serveBody decodes the body of r, which must be one JSON value, and gives the
@@ -108,44 +109,41 @@ type bodyRoute[T any] struct {
 // value of a refused body, so none stays in memory while a slow client sends the
 // rest.
 func serveBody[T any](h *Handler, w http.ResponseWriter, r *http.Request, route bodyRoute[T]) {
-	lease, ok := bodygate.NewLease(h.gate, bodygate.Reservation(r, route.limit))
-	if !ok {
-		h.writeBusy(w, r)
+	lease, err := h.gate.Open(w, r, route.owner, bodygate.Reservation(r, route.limit))
+	if err != nil {
+		h.writeBusy(w, r, err)
 
 		return
 	}
 
 	defer lease.Release()
 
-	value, err := decodeCharged(h, w, r, lease, route)
+	value, err := decodeCharged(w, r, lease, route)
+	if err != nil {
+		h.refuseBody(w, r, lease, route.limit, err)
 
-	switch {
-	case errors.Is(err, errAnswered):
-	case err != nil:
-		// The client decides how long the rest of its body takes, so the
-		// reservation ends first.
-		lease.Release()
-		h.refuseBody(w, r, route.limit, err)
-	default:
-		route.use(value)
+		return
 	}
+
+	route.use(lease.Paced(w), value)
 }
 
 // decodeCharged decodes the body under lease. With an error it returns no value.
 func decodeCharged[T any](
-	h *Handler, w http.ResponseWriter, r *http.Request, lease *bodygate.Lease, route bodyRoute[T],
+	w http.ResponseWriter, r *http.Request, lease *bodygate.Lease, route bodyRoute[T],
 ) (T, error) {
 	var none T
 
-	counted, release, ok := h.largeReader(w, r, route.limit)
-	if !ok {
-		return none, errAnswered
+	counted, release, err := largeReader(w, r, route.limit)
+	if err != nil {
+		return none, err
 	}
 
 	defer release()
 
 	budget := &bodyBudget{lease: lease, spent: 0, tooLarge: route.tooLarge}
-	d := &bodyDecoder{json: json.NewDecoder(io.TeeReader(counted, budget)), budget: budget}
+	charged := io.TeeReader(counted, budget)
+	d := &bodyDecoder{json: json.NewDecoder(charged), raw: charged, budget: budget}
 
 	value, err := route.decode(d)
 	if err == nil {
@@ -184,12 +182,18 @@ func isSyntax(err error) bool {
 }
 
 // refuseBody writes the answer for a body that decodeCharged does not accept.
-func (h *Handler) refuseBody(w http.ResponseWriter, r *http.Request, limit int64, err error) {
-	// A client that still sends when the answer comes can get a reset connection
-	// and not the answer. So read the rest of the body, at most limit bytes and
-	// for a short time, and keep none of it.
-	if !errors.Is(err, errBodyTooLong) {
-		h.discardBody(w, r, limit)
+func (h *Handler) refuseBody(
+	w http.ResponseWriter, r *http.Request, lease *bodygate.Lease, limit int64, err error,
+) {
+	// The rest of the body can be slow too. That is not the reason of the refusal.
+	busy := lease.Refusal()
+
+	// The client decides how long the rest of its body takes, so the reservation
+	// ends first.
+	if errors.Is(err, errBodyTooLong) {
+		lease.Release()
+	} else if discardErr := lease.Discard(limit); discardErr != nil {
+		h.logger.DebugContext(r.Context(), "the rest of a refused body did not arrive")
 	}
 
 	refusal, refused := errors.AsType[*bodyRefusalError](err)
@@ -197,26 +201,18 @@ func (h *Handler) refuseBody(w http.ResponseWriter, r *http.Request, limit int64
 	switch {
 	case errors.Is(err, errBodyTooLong):
 		h.writeTooLarge(w, r, limit)
-	case errors.Is(err, errBodyBusy):
-		h.writeBusy(w, r)
+	case errors.Is(err, bodygate.ErrNeverFits), errors.Is(busy, bodygate.ErrNeverFits):
+		h.writeError(r.Context(), w, fmt.Errorf("%w: %w", stack.ErrTooLarge, bodygate.ErrNeverFits))
+	case errors.Is(err, bodygate.ErrFull):
+		h.writeBusy(w, r, bodygate.ErrFull)
+	case errors.Is(err, bodygate.ErrOwnerFull):
+		h.writeBusy(w, r, bodygate.ErrOwnerFull)
+	case busy != nil:
+		h.writeBusy(w, r, busy)
 	case refused:
 		h.writeError(r.Context(), w, refusal)
 	default:
 		h.writeInvalidBody(r.Context(), w)
-	}
-}
-
-// discardBody reads at most limit bytes of the body for at most refusedBodyTime.
-// The answer is a refusal in each case, so a failure here changes nothing.
-func (h *Handler) discardBody(w http.ResponseWriter, r *http.Request, limit int64) {
-	// A writer with no deadline still has the limit in bytes.
-	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(refusedBodyTime))
-	if err == nil || errors.Is(err, http.ErrNotSupported) {
-		_, err = io.Copy(io.Discard, io.LimitReader(r.Body, limit))
-	}
-
-	if err != nil {
-		h.logger.DebugContext(r.Context(), "the rest of a refused body did not arrive")
 	}
 }
 

@@ -2,10 +2,8 @@ package pulumi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -69,14 +67,27 @@ func (h *Handler) revealRoute() Route {
 func (h *Handler) revealStateValue(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
-	ctx := r.Context()
-
 	w.Header().Set("Cache-Control", noStoreValue)
 
-	path, ok := h.revealPath(w, r)
-	if !ok {
-		return
-	}
+	serveBody(h, w, r, bodyRoute[string]{
+		owner: p.Subject, limit: revealBodyLimit, tooLarge: stack.ErrTooLarge, decode: decodeRevealPath,
+		use: func(w http.ResponseWriter, path string) {
+			h.revealAt(w, r, revealCall{principal: p, object: obj, path: path})
+		},
+	})
+}
+
+// revealCall is one reveal with its decoded body.
+type revealCall struct {
+	principal identity.Principal
+	object    identity.Object
+	path      string
+}
+
+// revealAt answers with the value at the path of call.
+func (h *Handler) revealAt(w http.ResponseWriter, r *http.Request, call revealCall) {
+	ctx := r.Context()
+	p, obj, path := call.principal, call.object, call.path
 
 	ref, sel, ok := h.stateTargetOf(w, r)
 	if !ok {
@@ -183,68 +194,22 @@ var errRevealPathTooLong = errors.New("reveal path over 1024 bytes")
 // carries no value and no path detail beyond the status.
 var errAuditFailed = errors.New("audit entry failed")
 
-// revealPath reads the value path of one reveal body. An empty path and an
-// unreadable body answer 400; an oversized body answers 413. Every answer
-// carries Cache-Control: no-store, so no reveal answer lands in a cache.
-func (h *Handler) revealPath(w http.ResponseWriter, r *http.Request) (string, bool) {
-	ctx := r.Context()
-
-	// Set no-store before the gate writes: hold, largeReader, writeTooLarge
-	// and writeInvalidBody answer without it, and the header must already be
-	// set when they write.
-	w.Header().Set("Cache-Control", noStoreValue)
-
-	releaseHold, ok := h.hold(w, r, revealBodyLimit)
-	if !ok {
-		return "", false
-	}
-
-	defer releaseHold()
-
-	counted, release, ok := h.largeReader(w, r, revealBodyLimit)
-	if !ok {
-		return "", false
-	}
-
-	defer release()
-
-	body, err := io.ReadAll(counted)
-	if err != nil {
-		if isMaxBytes(err) {
-			h.writeTooLarge(w, r, revealBodyLimit)
-		} else {
-			h.writeInvalidBody(ctx, w)
-		}
-
-		return "", false
-	}
-
-	if counted.n > revealBodyLimit {
-		h.writeTooLarge(w, r, revealBodyLimit)
-
-		return "", false
-	}
-
+// decodeRevealPath reads the value path of one reveal body.
+func decodeRevealPath(d *bodyDecoder) (string, error) {
 	var req revealRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		h.writeInvalidBody(ctx, w)
-
-		return "", false
+	if err := d.json.Decode(&req); err != nil {
+		return "", fmt.Errorf("decode the path: %w", err)
 	}
 
 	if req.Path == "" {
-		h.writeInvalidBody(ctx, w)
-
-		return "", false
+		return "", fmt.Errorf("%w: no path", errInvalidBody)
 	}
 
 	if len(req.Path) > maxRevealPathLen {
-		h.writeError(ctx, w, errRevealPathTooLong)
-
-		return "", false
+		return "", &bodyRefusalError{errRevealPathTooLong}
 	}
 
-	return req.Path, true
+	return req.Path, nil
 }
 
 // revealAudit holds what the audit entry of a reveal call records: the

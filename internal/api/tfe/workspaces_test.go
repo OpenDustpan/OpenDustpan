@@ -819,14 +819,14 @@ func (p pagingWorkspaces) MergeStateUpload(
 
 func (p pagingWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (p pagingWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "acme", nil
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{Namespace: "acme", Holder: "alice"}, nil
 }
 
 func (p pagingWorkspaces) DiscardJSONRendering(
