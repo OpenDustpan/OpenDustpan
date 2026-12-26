@@ -345,7 +345,7 @@ A restore that keeps the current access tables compares each namespace that they
 
 To continue, ask a site administrator, who holds server:restore-access, to restore the same backup. That restore replaces the access tables too.
 
-While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
+While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md). When no administrator can sign in after a restore, use [Nobody can sign in](nobody-can-sign-in.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
 
