@@ -37,8 +37,8 @@ func TestMemConformance(t *testing.T) {
 		db := newMemDB()
 
 		return jobtest.Harness{
-			Claims:     nil,
-			Outbox:     nil,
+			Claims: nil,
+			Outbox: nil, KeyRecords: nil,
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,

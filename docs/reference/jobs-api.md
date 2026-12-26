@@ -418,6 +418,12 @@ bootstrap administrator token cannot. The server cannot see which program uses a
 access token: a program with the access token of a person starts the apply as that
 person.
 
+The route takes the `Idempotency-Key` header. A repeat with the same key and the
+same body gets the first answer with the header `Idempotent-Replayed: true`, and
+starts nothing. The answer is the job as the start stored it, so read the job for
+its state now. The server keeps the answer for 24 hours. After a 403 or a 409, you
+can send the request again with the same key.
+
 The start does not replace an approval. A job with approvals waits for them after
 the start. The start holds for this plan only: when the job plans again, the gates
 decide the new plan, and the start is gone. As with an approval, the start
@@ -430,6 +436,8 @@ that is not valid, a job that does not wait, and a version conflict add none.
 
 | Status | Code | Reason |
 | --- | --- | --- |
+| 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header is not one valid key |
+| 400 | `request.idempotency-key-unavailable` | The server keeps no `Idempotency-Key` records: send the request without the header |
 | 403 | `access.denied` | The caller lacks the start action on the unit |
 | 403 | `job.person-needed` | The caller is not a person, or the server finds no active record of them. A user of the development sign-in gets this code on a production installation too |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
@@ -438,7 +446,10 @@ that is not valid, a job that does not wait, and a version conflict add none.
 | 409 | `job.plan-stale` | The state changed after the plan, or the server redacted the plan |
 | 409 | `job.conflict` | The job changed while the request ran: read the job again |
 | 409 | `job.damaged` | The stored job cannot be read. Only the cancel route serves it |
+| 409 | `request.idempotency-key-in-progress` | The first request with this `Idempotency-Key` has not ended: send it again later |
+| 409 | `request.idempotency-key-lost` | A newer request took the `Idempotency-Key`. The server stored nothing |
 | 422 | `job.invalid` | `decision` is not the ID of a decision record |
+| 422 | `request.idempotency-key-reused` | The `Idempotency-Key` was used with another request |
 
 ## List jobs
 

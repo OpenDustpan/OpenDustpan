@@ -72,7 +72,7 @@ func buildRecorderHarness(t *testing.T, db *memDB, keys *memKeyIndex, blobs blob
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
-			Outbox:     nil,
+			Outbox:     nil, KeyRecords: nil,
 		},
 		Records:  db,
 		ItemKeys: keys,

@@ -250,7 +250,8 @@ type planDecisionStore interface {
 	// one transaction. It returns the errors of QueuedPlanStart, ErrConflict for a
 	// stale job, ErrNotFound outside the fence, ErrInvalid for an incomplete start
 	// or an entry that does not describe it, and ErrUnitGone and ErrPlanStale as
-	// DecidePlan does.
+	// DecidePlan does. As the last step of the transaction it finishes the
+	// idempotency.Completion of ctx, with the stored Job as the result.
 	StartPlan(ctx context.Context, expected *Job, start PlanStart, fence namespace.Fence, e audit.Entry) error
 }
 

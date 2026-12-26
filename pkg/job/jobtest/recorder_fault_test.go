@@ -352,7 +352,7 @@ func TestRecorderPutPlanCommitError(t *testing.T) {
 			WriteState: nil,
 			FailAudit:  nil,
 			AgeJob:     nil,
-			Outbox:     nil,
+			Outbox:     nil, KeyRecords: nil,
 		},
 		Records:  commitThenFail{RecordStore: db},
 		ItemKeys: keys,

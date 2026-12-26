@@ -397,6 +397,7 @@ func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jo
 	}
 
 	return jobsapi.Config{
+		Idempotency:    nil,
 		AddressGate:    nil,
 		Edits:          nil,
 		Decisions:      nil,
@@ -994,6 +995,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		Idempotency: nil,
 		Edits:       nil,
 		Decisions:   nil,
 		AddressGate: nil,

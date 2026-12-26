@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -71,6 +72,10 @@ type Harness struct {
 	// no notifications leaves it nil, and the cases of the notifications of a
 	// job do not run.
 	Outbox notify.Outbox
+	// KeyRecords holds the replay records of the Idempotency-Key header of the same
+	// database. A harness whose database keeps none leaves it nil, and the cases of
+	// a start with a key do not run.
+	KeyRecords idempotency.Store
 }
 
 // StateWriter writes the state of a unit through the store of its tool. The

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,12 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -35,6 +39,10 @@ type fakeActions struct {
 	job      job.Job
 	log      job.LogRef
 	err      error
+	// records holds the answers of the requests with a key.
+	records *idempotencytest.Memory
+	// badResult makes the store finish a Completion with no job.
+	badResult bool
 }
 
 type confirmCall struct {
@@ -51,7 +59,7 @@ type startCall struct {
 }
 
 func (f *fakeActions) StartAfterWarn(
-	_ context.Context, a job.Actor, id job.ID, record gate.RecordID,
+	ctx context.Context, a job.Actor, id job.ID, record gate.RecordID,
 ) (job.Job, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -60,6 +68,21 @@ func (f *fakeActions) StartAfterWarn(
 
 	if f.err != nil {
 		return job.Job{}, f.err
+	}
+
+	// The store finishes the Completion with the stored job, as its last step.
+	if c, ok := idempotency.CompletionFrom(ctx); ok {
+		var result any = f.job
+		if f.badResult {
+			result = nil
+		}
+
+		err := c.Finish(result, func(token string, a idempotency.Answer) error {
+			return f.records.Complete(ctx, c.Ref, token, a)
+		})
+		if err != nil {
+			return job.Job{}, fmt.Errorf("start: %w", err)
+		}
 	}
 
 	return f.job, nil
@@ -136,6 +159,7 @@ func newActionsRigOf(t *testing.T, mod func(*job.Job), holds ...string) *actions
 	closed := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
 	svc := &fakeActions{
 		Starter: nil, mu: sync.Mutex{}, confirms: nil, redacts: nil, starts: nil, job: runningJob(t, testJob), err: nil,
+		records: idempotencytest.NewMemory(), badResult: false,
 		log: job.LogRef{
 			ID: "jlv-2", ItemKey: "", Version: 2, Chunks: 1, SHA256: "", Size: 42, CreatedAt: closed, ClosedAt: closed,
 			ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "ada", Matches: 3,
@@ -144,10 +168,20 @@ func newActionsRigOf(t *testing.T, mod func(*job.Job), holds ...string) *actions
 	}
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 
-	return &actionsRig{
-		h:   newStartHandler(t, newAuthorizer(holds...), newFakeJobs(stored), svc, entries),
-		svc: svc, entries: entries,
+	idem, err := idempotent.New(idempotent.Config{
+		Store: svc.records, Logger: slog.New(slog.DiscardHandler), Now: nil, MaxBodyBytes: 1 << 20,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	cfg := handlerConfig(t, newAuthorizer(holds...), handlerDeps{
+		jobs: newFakeJobs(stored), units: nil, starter: svc, entries: entries, artifacts: nil, planReaders: nil,
+		logs: nil, cursors: nil,
+	})
+	cfg.Idempotency = idem
+
+	return &actionsRig{h: serveConfig(t, cfg), svc: svc, entries: entries}
 }
 
 func holdsRedact() []string {
