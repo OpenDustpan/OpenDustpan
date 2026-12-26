@@ -112,6 +112,26 @@ When a person with `unit:manage` writes `agent-pool-id` of a workspace, the serv
 - **WHEN** a principal with no `unit:manage` writes `agent-pool-id`
 - **THEN** the server refuses the write, the settings do not change, and the audit log has an entry of the denial.
 
+### Requirement: Write the mode and the pool together
+
+When a request writes `execution-mode` or `agent-pool-id` of a workspace, the server SHALL apply all of the request or none of it. The server SHALL refuse a setting that it does not have with 422 and the name of the field.
+
+#### Scenario: One field refused
+- **WHEN** a person with `unit:manage` writes `execution-mode` `agent`, the ID of a pool for jobs and a setting that the server does not have
+- **THEN** the server answers 422 with the name of that setting, and the mode and the pool do not change.
+
+#### Scenario: Setting with its present value
+- **WHEN** a person writes `execution-mode` `agent` with a pool, and `auto-apply` with the value that a read answers
+- **THEN** the server sets the mode and the pool, and the audit log has one entry.
+
+#### Scenario: Back to local
+- **WHEN** a person writes `execution-mode` `local` with an empty `agent-pool-id`
+- **THEN** the workspace is `local`, and the settings of the workspace keep their pool for its other jobs.
+
+#### Scenario: Create that asks for agent
+- **WHEN** a person makes a workspace with `execution-mode` `agent`
+- **THEN** the server answers 422 and makes no workspace.
+
 ### Requirement: Gate refusal ends errored
 
 When the gates of change propose refuse the remote plan, the server SHALL end the run as errored and name the decision record in the log.

@@ -234,30 +234,40 @@ The fields that the CLI reads before it starts a run:
 
 ### The write of `execution-mode` and `agent-pool-id`
 
-The `tfe` provider for Terraform and OpenTofu sets both fields with `PATCH /api/v2/workspaces/{workspace_id}`. These facts come from `terraform-provider-tfe` v0.84.0 (`resource_tfe_workspace.go`, `resource_tfe_workspace_settings.go`) and `go-tfe` v1.112.0 (`workspace.go`):
+A team sets these fields with the API or with the resource `tfe_workspace_settings` of the `tfe` provider. These facts come from the source of `terraform-provider-tfe` v0.84.0 and `go-tfe` v1.112.0:
 
-- It writes the pool as the attribute `agent-pool-id`. It reads the pool from the relationship `agent-pool`, with the type `agent-pools`. So a read answers the ID in both places, with no name and no link of the pool.
-- The resource `tfe_workspace` sends only the field that changed. So a pool can arrive with no mode, and a mode with no pool.
-- The resource `tfe_workspace_settings` sends an empty text as `agent-pool-id` when its mode is not `agent`. It also always sends `global-remote-state`, `project-remote-state`, `assessments-enabled` and `auto-apply`, with `false` when the configuration has no value.
-- With no mode in its configuration, `tfe_workspace_settings` can send `execution-mode` `remote`, or `setting-overwrites` with `false`. Both ask for a default of an organization, which OpenDustpan does not have.
+- `tfe_workspace_settings` sends `PATCH /api/v2/workspaces/{workspace_id}`. It writes the pool as the attribute `agent-pool-id`. It reads the pool from the relationship `agent-pool`, with the type `agent-pools`. So a read answers the ID in both places, with no name and no link of the pool.
+- With a mode in its configuration, it sends the mode, the pool and `setting-overwrites` with `true`. The pool is an empty text when the mode is not `agent`.
+- It always sends `global-remote-state`, `project-remote-state`, `assessments-enabled` and `auto-apply`. The value is the one that it read, or `false`.
+- With `tags = {}`, it first sends a `PATCH` that has only the relationship `tag-bindings` with an empty list.
+- With no mode in its configuration, and when a person destroys the resource, it sends `execution-mode` `remote` and `setting-overwrites` with `false`. Both ask for a default of an organization, which OpenDustpan does not have.
 
-The server answers each request with this table:
+The server answers a `PATCH` with this table:
 
 | Request | Answer |
 | --- | --- |
-| `agent`, with or without a pool | The mode is `agent`, and a pool in the request goes to the unit settings. With no pool for jobs in the namespace, 409 `runner.pool-required` |
+| `agent`, with or without the ID of a pool | The mode is `agent`, and a pool in the request goes to the unit settings. With no pool for jobs in the namespace, 409 `runner.pool-required` |
 | `local`, with no pool or an empty pool | The mode is `local`. The pool of the unit settings stays, because the other jobs of the unit use it. This write is also possible with no pool in the namespace, so it is the way out |
-| A pool with no mode | The pool goes to the unit settings, and the mode stays |
+| The ID of a pool with no mode | The pool goes to the unit settings, and the mode stays |
 | `local` with the ID of a pool | 422. The two fields contradict each other |
 | An empty pool with no mode or with `agent` | 422. The tool-neutral settings route removes the choice of a pool |
-| `remote`, another mode, `null`, the old field `operations`, or `setting-overwrites` with `false` | 422 with the name of the field |
-| Another field that has the value that a read answers | The field changes nothing |
+| `remote`, another mode, `null`, or the old field `operations` | 422 with the name of the field. The text says to name `agent` or `local` |
+| `setting-overwrites` that has only `execution-mode` and `agent-pool`, each `true` | The field changes nothing. A read does not answer it |
+| `setting-overwrites` with `false`, with another key or with another type | 422 with the name of the field |
+| Another field that has the value of a read before the write | The field changes nothing. A field that no read answers counts as `false`, an empty text or an empty list, as `go-tfe` reads it |
 | Another field with another value | 422 with the name of the field. The server never ignores a setting that it does not have |
+| The relationship `tag-bindings` with an empty list | It changes nothing. A list with a tag and each other relationship get 422 with the name of the relationship |
 
-- **All or nothing.** The server checks the whole request first. The mode and the pool change in one transaction, with the version check of the unit settings and one audit entry. A refusal of one field changes no field. A change of the settings by another request at the same time gives 409.
-- **The order of the checks.** `unit:read`, then `unit:manage`, then the pool. So a caller without `unit:manage` gets the same answer for each pool ID.
+- **All or nothing.** The server checks the whole request first. One NEW store method then changes the mode and the pool in one fenced transaction, and the present method of the unit settings does not change. The method takes the lock of the namespace that the removal of a pool takes, and checks the pools again under that lock. The service reads the unit settings, changes only the pool, and gives the version that it read. Another version gives 409 and changes nothing. The write of the tool-neutral settings route takes the same lock when it changes the pool of an `agent` workspace.
+- **The way out reads no settings.** A request with no pool does not read, check or change the unit settings. So `local` also works when they name a pool or a connection that is gone.
+- **The record.** One audit entry names each of the two values that changed, with its old and its new value. A request that changes neither writes no entry.
+- **The order of the checks.** The sign-in, the refusal of a job token, `unit:read`, `unit:manage`, the body, a pool for jobs in the namespace, and then the ID of the pool. Each request needs `unit:manage`, also one that changes nothing. So a caller without it learns no value of a field and gets the same answer for each pool ID.
 - **The body.** The ID in the body can be absent. An ID of another workspace, a duplicate key and an unknown type are refused. An error names the field, and never the value.
-- **Queued jobs.** A write does not move a job that is in the queue. The start and the claim check the pool again.
+- **Queued jobs.** A job keeps the pool that its start chose. A write changes the pool of later jobs only, and a claim never reads the unit settings to choose a pool.
+- **The create.** `POST /api/v2/organizations/{organization}/workspaces` makes a `local` workspace. Main ignores each attribute except the name and the project. This change refuses an `execution-mode` other than `local` and an `agent-pool-id` that is not empty with 422, so that no person gets a `local` workspace after a request for `agent`. The CLI sends neither field.
+- **The version that the CLI sets.** After it makes a workspace, the CLI sends a `PATCH` with `terraform-version`. The table refuses another version than the one of a read, and the CLI continues with a note, as it does on main, which has no such route.
+
+The resource `tfe_workspace` is not in this change. It sends other settings with values that OpenDustpan does not have, and it reads parts of a workspace that main does not answer. The docs page says this. It also says that a person sets `local` before the destroy of `tfe_workspace_settings`: the server refuses the request of the destroy, the provider hides the error, and the workspace stays `agent`.
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
