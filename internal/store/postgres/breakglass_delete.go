@@ -77,6 +77,13 @@ func deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) 
 		return err
 	}
 
+	// The read of the account locks its row, so the locks of the namespaces come
+	// before it.
+	locks, err := lockGrantNamespaces(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: id}, *e)
+	if err != nil {
+		return err
+	}
+
 	row, err := disableTarget(ctx, q, id)
 	if err != nil {
 		return err
@@ -90,7 +97,7 @@ func deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) 
 		return scopeErr
 	}
 
-	end := endRecordTx(ctx, *e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
+	endErr := endLockedRecord(ctx, q, *e, locks, ending{
 		record: func(q *db.Queries, at int64) (int64, error) {
 			if ns == "" {
 				return endInstallationPrincipal(ctx, q, id, at)
@@ -100,7 +107,7 @@ func deleteBreakGlassTx(ctx context.Context, q *db.Queries, d breakGlassDelete) 
 		},
 		members: func(q *db.Queries, at int64) error { return endPrincipalMemberships(ctx, q, id, at) },
 	})
-	if endErr := end(q); endErr != nil {
+	if endErr != nil {
 		return endErr
 	}
 

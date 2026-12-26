@@ -183,6 +183,12 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 		return false, fmt.Errorf("read temporary administrator: %w", err)
 	}
 
+	// The locks of the namespaces come before the row of the principal.
+	locks, err := lockGrantNamespaces(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, *e)
+	if err != nil {
+		return false, err
+	}
+
 	at := codec.Millis(e.At)
 
 	ended, err := q.EndTempAdmin(ctx, db.EndTempAdminParams{EndedAtMs: nullMillis(at), PrincipalID: principalID})
@@ -217,7 +223,7 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 		}
 	}
 
-	if err := revokeGrantsOf(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, *e); err != nil {
+	if err := revokeGrantsOf(ctx, q, locks, *e); err != nil {
 		return false, err
 	}
 
