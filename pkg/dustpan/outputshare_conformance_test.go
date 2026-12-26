@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/internal/sqlitetest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -101,7 +101,7 @@ func outputShareOptions(t *testing.T, dialect string) ([]dustpan.Option, outputS
 
 	switch dialect {
 	case "sqlite":
-		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+		st, err := sqlite.Open(t.Context(), sqlitetest.Path(t))
 		if err != nil {
 			t.Fatalf("open store: %v", err)
 		}
