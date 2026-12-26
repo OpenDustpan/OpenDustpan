@@ -693,6 +693,7 @@ type Server struct {
 	secrets       *secret.Service
 	secretKeys    secret.KeyStore
 	secretWrapper secret.Wrapper
+	agentKeys     agentKeyStore
 	workspaces    *workspace.Service
 	manualLocks   *manuallock.Service // Only the tests read it.
 	backups       *backup.Service
@@ -1324,7 +1325,6 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 
 	observed, mount, handlers, workers := parts.observed, parts.mount, parts.handlers, parts.workers
 	started := newStartState()
-
 	srv := &Server{
 		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
@@ -1336,6 +1336,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		secrets:       svc.secrets,
 		secretKeys:    cfg.secretKeys,
 		secretWrapper: cfg.secretWrapper,
+		agentKeys:     nil,
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
@@ -1369,6 +1370,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		notifyDispatcher: workers.notifier, lockWatch: lockWatchOf(cfg), tokenWarnings: workers.warnings,
 	}
 
+	srv.bindAgentKeys(cfg)
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
