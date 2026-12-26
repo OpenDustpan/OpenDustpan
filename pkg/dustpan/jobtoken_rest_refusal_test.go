@@ -77,21 +77,22 @@ func newJobTokenServer(
 
 	var st *sqlite.Store
 
-	srv, err := dustpan.NewServer(
-		runnerOptionsOn(t, openSQLite(t), issuerServerURL+"/", append([]func(st *sqlite.Store) dustpan.Option{
-			func(s *sqlite.Store) dustpan.Option {
-				st = s
+	options := append([]func(st *sqlite.Store) dustpan.Option{
+		func(s *sqlite.Store) dustpan.Option {
+			st = s
 
-				return dustpan.WithRunners(s.Runners())
-			},
-			func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
-			func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobTokenStore(s.JobTokens()) },
-			func(s *sqlite.Store) dustpan.Option {
-				return dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
-					return job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)
-				})
-			},
-		}, extra...)...)...)
+			return dustpan.WithRunners(s.Runners())
+		},
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobTokenStore(s.JobTokens()) },
+		func(s *sqlite.Store) dustpan.Option {
+			return dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
+				return job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)
+			})
+		},
+	}, extra...)
+
+	srv, err := dustpan.NewServer(runnerOptionsOn(t, openSQLite(t), issuerServerURL+"/", options...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
