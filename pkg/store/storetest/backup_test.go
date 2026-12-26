@@ -2914,6 +2914,7 @@ func (s *fakeBackupStore) SchemaTables(_ context.Context) ([]string, error) {
 
 	out := append(backup.TablesCopy(), backup.ControlTables...)
 	out = append(out, backup.EmptiedTables...)
+	out = append(out, backup.DerivedTables()...)
 
 	if s.extraSchemaTable != "" {
 		out = append(out, s.extraSchemaTable)
@@ -3407,11 +3408,6 @@ func TestBackupDetectsDropOnClose(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (*fakeBackupStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ReleaseUnfenced is not used by this fake: it saves like SaveWorkspace.
 func (s *fakeBackupStore) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
@@ -3419,8 +3415,8 @@ func (s *fakeBackupStore) ReleaseUnfenced(
 	return s.SaveWorkspace(ctx, w, fence)
 }
 
-// SaveReleased is not used by this fake: it saves like SaveWorkspace.
-func (s *fakeBackupStore) SaveReleased(
+// SaveWorkspaceRecording is not used by this fake: it saves like SaveWorkspace.
+func (s *fakeBackupStore) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
 ) error {
 	return s.SaveWorkspace(ctx, w, fence)

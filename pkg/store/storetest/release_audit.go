@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 func releaseAuditCases() []workspaceCase {
 	return []workspaceCase{
 		{name: "a fenced release appends its entry in its transaction", test: testFenceAndUnlockAppendsEntry},
-		{name: "a release of a unit without state appends its entry", test: testSaveReleasedAppendsEntry},
+		{name: "a release of a unit without state appends its entry", test: testSaveWorkspaceRecordingAppendsEntry},
 		{name: "an unfenced release appends its entry in its transaction", test: testReleaseUnfencedAppendsEntry},
 		{name: "a release with a refused entry changes nothing", test: testReleaseRefusedEntryChangesNothing},
 		{name: "a release whose audit append fails changes nothing", test: testReleaseFailedAppendChangesNothing},
@@ -84,14 +85,18 @@ func listReleaseEntries(t *testing.T, s WorkspaceStore, ns namespace.Name) []aud
 func checkReleaseEntry(t *testing.T, s WorkspaceStore, ns namespace.Name, w workspace.Workspace, version string) {
 	t.Helper()
 
-	entries := listReleaseEntries(t, s, ns)
+	// The setup of a case may turn on the namespace switches, which writes an
+	// entry of its own.
+	entries := slices.DeleteFunc(listReleaseEntries(t, s, ns), func(e audit.Entry) bool {
+		return e.Action == switchAction
+	})
 	if len(entries) != 1 {
 		t.Fatalf("audit entries = %+v, want the one entry of the release", entries)
 	}
 
 	got := entries[0]
 	if got.Kind != audit.KindChange || got.Reason != releaseReason || got.ObjectID != w.ID.String() ||
-		got.Version != version || got.Sequence != 1 {
+		got.Version != version {
 		t.Fatalf("audit entry = %+v, want a change with the reason, object ID %s and version %q", got, w.ID, version)
 	}
 
@@ -128,16 +133,16 @@ func testFenceAndUnlockAppendsEntry(t *testing.T, s WorkspaceStore) {
 	checkReleaseEntry(t, s, ns.Name, locked, "2")
 }
 
-// testSaveReleasedAppendsEntry releases the lock of a unit with no state and
+// testSaveWorkspaceRecordingAppendsEntry releases the lock of a unit with no state and
 // expects the audit chain to hold the entry of the release.
-func testSaveReleasedAppendsEntry(t *testing.T, s WorkspaceStore) {
+func testSaveWorkspaceRecordingAppendsEntry(t *testing.T, s WorkspaceStore) {
 	t.Helper()
 
 	ns := newWorkspaceNamespace(t, s, "acme")
 	locked := lockTestWorkspace(t, s, ns, createTestWorkspace(t, s, ns, "network"), "alice")
 	released := releasedWorkspace(locked, now().Add(2*time.Hour))
 
-	if err := s.SaveReleased(t.Context(), released, ns.Fence(), releaseEntry(ns.Name)); err != nil {
+	if err := s.SaveWorkspaceRecording(t.Context(), released, ns.Fence(), releaseEntry(ns.Name)); err != nil {
 		t.Fatalf("save released: %v", err)
 	}
 
@@ -192,7 +197,7 @@ func testReleaseRefusedEntryChangesNothing(t *testing.T, s WorkspaceStore) {
 
 	refused := []audit.Entry{releaseEntry("other"), invalid}
 	for i := range refused {
-		err := s.SaveReleased(t.Context(), released, ns.Fence(), refused[i])
+		err := s.SaveWorkspaceRecording(t.Context(), released, ns.Fence(), refused[i])
 		if !errors.Is(err, audit.ErrInvalidEntry) {
 			t.Fatalf("save released with entry %+v: err = %v, want ErrInvalidEntry", refused[i], err)
 		}

@@ -264,14 +264,18 @@ type Files interface {
 	// commit ID. It returns ErrNotFound for a missing repository, commit or
 	// file, and ErrTooLarge for a file above limit bytes.
 	ReadFile(ctx context.Context, repo, commit, filePath string, limit int64) (File, error)
-	// Compare returns the files that changed from base to head, the patch
-	// up to limit bytes, and whether base is an ancestor of head. Base and
-	// head are full commit IDs. A patch above limit answers its first part
+	// Compare returns the files that head changed, the patch up to limit
+	// bytes, and whether base is an ancestor of head. Base and head are full
+	// commit IDs. The changes start at the merge base of the two commits, as
+	// in a review request. So with BaseIsAncestor false, Files does not hold
+	// what only base changed, and it is empty for a head that is older than
+	// base. A caller that asks what a push changed must not use Files then. A patch above limit answers its first part
 	// with Truncated set, and Files still lists every changed file. It
 	// returns ErrInvalid for a commit ID that fails ValidateCommitID or a
 	// limit that is not above zero, before any call, ErrNotFound for a
-	// missing repository or commit, and ErrTooLarge when the changes have
-	// more files than the adapter lists.
+	// missing repository or commit, and ErrTooLarge when the Git host
+	// may not have listed each changed file. The changed files are then not
+	// known, and Files is never a part of the list with no error.
 	Compare(ctx context.Context, repo, base, head string, limit int64) (Comparison, error)
 	// Tree lists the direct children of the directory dir at commit, which
 	// is a full commit ID, sorted by name. dir is empty for the root of the
@@ -909,9 +913,10 @@ const (
 	FileRenamed  FileStatus = "renamed"
 )
 
-// Comparison is the answer of Compare. Files lists every changed file,
-// also when Patch is truncated. BaseIsAncestor is true when base is an
-// ancestor of head, or equal to it.
+// Comparison is the answer of Compare. Files lists every file that changed
+// from the merge base to head, also when Patch is truncated. BaseIsAncestor is
+// true when base is an ancestor of head, or equal to it. When it is false, Files
+// may not be the full difference between base and head.
 type Comparison struct {
 	Files          []ChangedFile
 	Patch          []byte

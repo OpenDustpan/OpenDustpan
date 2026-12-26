@@ -145,6 +145,10 @@ func hostTokenService(st store) (*accesstoken.Service, error) {
 const hostReviewNote = "note: no break-glass review opens for this temporary administrator yet: " +
 	"review its audit entries by hand after the expiry"
 
+// hostGuideNote is the line that the host command writes to standard error
+// after hostReviewNote: it names the guide with the steps that come next.
+const hostGuideNote = "next: follow docs/guides/nobody-can-sign-in.md to bring an administrator back"
+
 // maxReasonBytes caps the reason that the host command reads from the
 // prompt, so the read never takes all memory.
 const maxReasonBytes = 4096
@@ -243,8 +247,7 @@ func (f *hostFlags) registerHost(fs *flag.FlagSet, lookup cli.LookupFunc) error 
 	fs.BoolVar(&f.resetLimit, "reset-session-limit", false,
 		"delete the stored temporary administrator session limit, so the default of 1 hour applies; needs --reason")
 
-	mode := cli.ByFlag("recovery-mode")
-	fs.StringVar(&f.mode, mode.Flag, cli.EnvWith(lookup, mode.Env, mode.Default), mode.Help)
+	cli.ByFlag("recovery-mode").StringWith(fs, &f.mode, lookup)
 	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
 	insecureErr := cli.ByFlag(cli.AllowInsecureDatabaseFlag).Bool(fs, &f.allowInsecureDatabase)
 
@@ -259,6 +262,7 @@ func parseHostFlags(args []string, in hostIO, stderr io.Writer) (*hostFlags, []s
 
 	fs := flag.NewFlagSet("host create-temp-admin", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHostUsage(fs)
 
 	if err := f.registerHost(fs, in.lookup); err != nil {
 		return nil, nil, fmt.Errorf("read settings: %w", err)
@@ -319,7 +323,7 @@ func hostCreateTempAdminWithIO(
 		return fmt.Errorf("write host output: %w", err)
 	}
 
-	if _, err := fmt.Fprintln(stderr, hostReviewNote); err != nil {
+	if _, err := fmt.Fprintf(stderr, "%s\n%s\n", hostReviewNote, hostGuideNote); err != nil {
 		return fmt.Errorf("write host note: %w", err)
 	}
 
@@ -371,7 +375,9 @@ func hostAllowed(lookup cli.LookupFunc, mode string) error {
 	case modeNone:
 		return errHostModeNone
 	default:
-		return fmt.Errorf("%w: %q", errHostBadMode, mode)
+		// The value can be a secret that was put in the wrong variable, so the
+		// error does not show it.
+		return errHostBadMode
 	}
 }
 

@@ -86,7 +86,7 @@ func TestWorkerOnlyStartBindsNoSignInProviders(t *testing.T) {
 			srv.signInProviders = providerBinding{
 				store: failingBindings{ProviderStore: nil},
 				providers: []session.Provider{
-					{ID: "corp", Issuer: "", UserinfoURL: "", SubjectClaim: "", DirectoryURL: ""},
+					{ID: "corp", Issuer: "", UserinfoURL: "", DirectoryURL: ""},
 				},
 			}
 

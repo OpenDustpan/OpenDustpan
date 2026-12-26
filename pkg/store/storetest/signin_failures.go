@@ -29,6 +29,10 @@ type SignInFailureFactory func(t *testing.T) SignInFailureHarness
 const (
 	// failureLongWindow does not end more than once inside one case.
 	failureLongWindow = time.Minute
+	// failureOpenWindow does not end inside a case at any time of the day. A
+	// window ends at a multiple of its length after 1970, so a window of 100
+	// years that is open now ends in 2069.
+	failureOpenWindow = 100 * 365 * 24 * time.Hour
 	// failureShortWindow ends many times inside the edge case.
 	failureShortWindow = 20 * time.Millisecond
 	// failureEdgeWait is the longest time the edge case waits for the clock
@@ -136,7 +140,8 @@ func testFailuresApart(t *testing.T, h SignInFailureHarness) {
 
 // testFailuresShared proves that two handles on one store count in one
 // budget: misses through one handle spend the budget, and the next miss
-// through the other handle answers the count of both.
+// through the other handle answers the count of both. The window stays open
+// for the whole case, because the count starts again in each window.
 func testFailuresShared(t *testing.T, h SignInFailureHarness) {
 	t.Helper()
 
@@ -144,9 +149,9 @@ func testFailuresShared(t *testing.T, h SignInFailureHarness) {
 	second := h.Open(t, 0)
 
 	got := []authgate.FailureCount{
-		addFailure(t, first, "192.0.2.1", failureLongWindow),
-		addFailure(t, first, "192.0.2.1", failureLongWindow),
-		addFailure(t, second, "192.0.2.1", failureLongWindow),
+		addFailure(t, first, "192.0.2.1", failureOpenWindow),
+		addFailure(t, first, "192.0.2.1", failureOpenWindow),
+		addFailure(t, second, "192.0.2.1", failureOpenWindow),
 	}
 
 	wantRuns(t, got)
@@ -155,7 +160,7 @@ func testFailuresShared(t *testing.T, h SignInFailureHarness) {
 		t.Fatalf("third miss through the second handle = %d, want 3", got[2].Count)
 	}
 
-	other := addFailure(t, second, "192.0.2.2", failureLongWindow)
+	other := addFailure(t, second, "192.0.2.2", failureOpenWindow)
 	if other.Count != 1 {
 		t.Fatalf("miss of another source through the second handle = %d, want 1", other.Count)
 	}
