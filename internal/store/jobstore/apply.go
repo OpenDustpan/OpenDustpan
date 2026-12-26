@@ -337,8 +337,9 @@ func settle(next *job.Job, to job.State, c *job.Change, prev int64, updated time
 	}
 
 	// A terminal state records why the job ended, and a replan records why the
-	// job plans again while it stays queued.
-	if to.Terminal() || c.Event == job.EventReplan {
+	// job plans again while it stays queued. A dispatch ends each wait, so the
+	// reason of the wait goes.
+	if to.Terminal() || c.Event == job.EventReplan || c.Event == job.EventDispatch {
 		next.Reason = c.Reason
 	}
 }
