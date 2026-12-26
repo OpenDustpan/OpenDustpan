@@ -44,7 +44,10 @@ type followsService struct {
 // for the event, verify the upstream edge and key, and get the principal by
 // the stored ID. Never derive the result from a start request. Read returns an
 // error that wraps identity.ErrDenied when the trigger or the principal does
-// not exist. An explicit ErrCheckUnavailable takes precedence over a denial.
+// not exist, and an error that wraps ErrInvalid when the stored evidence is not
+// valid. Both refuse the start. An error that wraps context.Canceled is a
+// canceled start. Any other error is an outage. An error that also wraps
+// ErrCheckUnavailable is never a refusal.
 type followsAdmission struct {
 	// Server composition must supply access.WithoutRequestCache. The job
 	// service also runs outside HTTP, where no handler clears the cache.
@@ -138,7 +141,9 @@ func (s *service) checkRefusal(ctx context.Context, f *followsAdmission, err err
 // followsRefusal returns the fixed error for a failed check. The text of err
 // can hold driver text or name an object, so only the log gets it. Evidence that
 // is not valid denies, and the log names it, because the server selected it. A
-// canceled start is no failure of a check, so the log does not get it.
+// canceled start is no failure of a check, so the log does not get it. When err
+// has more than one cause, ErrCheckUnavailable stops a refusal, a denial wins
+// over a cancellation, and a cancellation wins over the rest.
 func (s *service) followsRefusal(ctx context.Context, f *followsAdmission, err error) error {
 	unavailable := errors.Is(err, ErrCheckUnavailable)
 	switch {

@@ -228,10 +228,14 @@ func TestFollowsBeforeReads(t *testing.T) {
 
 func TestFollowsUnitFailure(t *testing.T) {
 	t.Parallel()
-	x := newFollows(t, func(c *job.ServiceConfig, _ *rig) {
-		c.Units = svcUnits{err: errFollowsRead, unit: identity.Object{}, other: nil, byID: nil}
-	})
-	x.unavailable(t, 0, 0)
+	for _, failure := range []error{
+		errFollowsRead, errors.Join(job.ErrNotFound, job.ErrCheckUnavailable, errFollowsRead),
+	} {
+		x := newFollows(t, func(c *job.ServiceConfig, _ *rig) {
+			c.Units = svcUnits{err: failure, unit: identity.Object{}, other: nil, byID: nil}
+		})
+		x.unavailable(t, 0, 0)
+	}
 }
 
 func TestFollowsWrite(t *testing.T) {

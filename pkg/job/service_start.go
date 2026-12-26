@@ -295,7 +295,8 @@ func (s *service) unitOf(ctx context.Context, a Actor, source SourceKind, req *S
 	unit, err := s.units.Unit(ctx, ref)
 
 	switch {
-	case errors.Is(err, ErrNotFound):
+	// A failed check does not prove that the unit is missing.
+	case errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCheckUnavailable):
 		return identity.Object{}, fmt.Errorf("%w: %s", identity.ErrDenied, errNoUnit)
 	case err != nil:
 		return identity.Object{}, fmt.Errorf("find unit: %w", err)

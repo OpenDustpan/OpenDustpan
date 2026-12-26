@@ -214,6 +214,28 @@ func TestFollowsRefusalKinds(t *testing.T) {
 	x.checkRefusalEffects(t, 0, 0)
 }
 
+// TestFollowsJoinedCancellation holds the class of a cancellation that comes with
+// another cause.
+func TestFollowsJoinedCancellation(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+	x.failure = errors.Join(context.Canceled, identity.ErrDenied)
+	x.refused(t, 0, 0)
+
+	for _, cause := range []error{job.ErrCheckUnavailable, job.ErrInvalid} {
+		x = newFollows(t)
+		x.failure = errors.Join(cause, context.Canceled)
+
+		_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, job.ErrFollowsUnavailable) ||
+			errors.Is(err, job.ErrCheckUnavailable) || errors.Is(err, identity.ErrDenied) || created {
+			t.Fatalf("canceled start with %v = %v, created %v", cause, err, created)
+		}
+		x.checkRefusalEffects(t, 0, 0)
+	}
+}
+
 func TestFollowsReadDenied(t *testing.T) {
 	t.Parallel()
 
