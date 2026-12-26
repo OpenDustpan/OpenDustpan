@@ -270,7 +270,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `gate.limited` | An access limit forbids the start |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
-| 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
+| 503 | `gate.unavailable` | An approval default lacks approver IDs, sets `freshAuthSeconds` to 0, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
 | 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
@@ -309,7 +309,10 @@ the request, and the server writes nothing to the job.
 2. The job must wait for approval. A job that ended answers 409 with the code `job.finished`.
    A job in another state answers 409 with the code `job.not-awaiting-approval`.
 3. The approval of a `destroy` job needs a fresh MFA step of the caller, at most 15
-   minutes old. A rejection needs none.
+   minutes old. A gate with `freshAuthSeconds` needs an MFA or SSO step in its window.
+   The person who started the job and a person who approved the phase already get the
+   answer of rule 5 or 6 instead. A rejection needs no step. These rules apply only
+   while `freshAuthEnabled` is on.
 4. An agent cannot approve. An agent can reject.
 5. The person who started the job cannot approve it, also when an agent started it for that
    person, unless the gate has `allowSelf`. That person can reject.
@@ -343,7 +346,9 @@ With the setting `freshAuthEnabled` on, the approval of a destroy needs a recent
 console session. Without one, the server answers 403 with the code `mfa.fresh-step-required` and changes
 nothing. For a console session, the field `reauthenticate` names `/api/dustpan/v1/sign-in/passkey/begin`, the
 sign-in with a passkey. A request with an access token gets no such field. The message names the ways to enroll
-the first factor. A rejection of a destroy needs no step.
+the first factor. A rejection of a destroy needs no step. The approval of a
+requirement with `freshAuthSeconds` needs a step that is not older than that window. Its refusal has the same
+code, and the field `reauthenticate` names the sign-in at the identity provider when that gives the step.
 See [Destroy approval and the fresh step](../guides/approval-rules.md#destroy-approval-and-the-fresh-step).
 
 Example:
@@ -373,7 +378,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
 | 403 | `job.self-approval` | The person who started the job tried to approve it |
-| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step |
+| 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step, or the step of the caller does not meet the `freshAuthSeconds` of any requirement |
 | 404 | `job.not-found` | The namespace or the job does not exist, or the caller cannot read it |
 | 409 | `job.already-approved` | The caller approved this phase already |
 | 409 | `job.not-awaiting-approval` | The job waits for no approval |
@@ -594,7 +599,11 @@ runs each tick. The schedule does these steps in this order:
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
    14 days for `awaiting-state`. The time starts when the job enters the state.
-3. It dispatches each `queued` job whose wait ended. A job whose gate needs
+3. It moves each `awaiting-approval` job whose recorded approvals meet every
+   requirement to `queued`. This happens when an administrator turns
+   `freshAuthEnabled` off, or when a default changes a requirement and the recorded
+   approvals still meet it. Examples: a shorter window, or a higher count.
+4. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
    the `reason` says so. A restore of the stack or workspace does not bring the
@@ -667,7 +676,7 @@ the item key of a plan or of a log.
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. Its `exitCode` is `null`: the step still runs, or its runner stopped before it reported the end. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
-| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
+| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `unitOwners`, `allowSelf`, `bindPlan`, `freshAuthSeconds` (`null` for none) and `freshAuthEnforced` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 

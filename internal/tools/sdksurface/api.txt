@@ -3947,6 +3947,7 @@ func (pkg/job.ExecutorKind).Valid() bool
 func (pkg/job.Freeze).ActiveAt(t time.Time) bool
 func (pkg/job.Freeze).Validate() error
 func (pkg/job.FreezePage).Validate() error
+func (pkg/job.Gate).AcceptsStep(auth pkg/job.ConfirmAuth, authAt time.Time, at time.Time) bool
 func (pkg/job.Gate).Status(approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus
 func (pkg/job.Location).IsZero() bool
 func (pkg/job.Location).Validate() error
@@ -6810,7 +6811,7 @@ type pkg/job.FreezeCursor struct{StartsAt time.Time; ID string}
 type pkg/job.FreezePage struct{After pkg/job.FreezeCursor; Limit int}
 type pkg/job.FreezeStore interface{CreateFreeze(ctx context.Context, f pkg/job.Freeze, fence pkg/namespace.Fence, e pkg/audit.Entry) error; EndFreeze(ctx context.Context, id string, by string, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ListFreezes(ctx context.Context, ns pkg/namespace.Name, since time.Time, page pkg/job.FreezePage) ([]pkg/job.Freeze, error)}
 type pkg/job.FrozenError struct{Freeze string}
-type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; Timeout time.Duration; BindPlan bool}
+type pkg/job.Gate struct{Type pkg/job.GateType; Name string; Approvals int; Groups []string; GroupIDs []string; Users []string; UserIDs []string; UnitOwners bool; Scope pkg/gate.Scope; AllowSelf bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration; BindPlan bool}
 type pkg/job.GateError struct{Gates []pkg/job.EnforcedGate}
 type pkg/job.GateGuard interface{Enforced(ctx context.Context, unit pkg/identity.Object) ([]pkg/job.EnforcedGate, error)}
 type pkg/job.GateStatus string
@@ -6859,7 +6860,7 @@ type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
 type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
 type pkg/job.Purpose string
-type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
+type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Opened int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
 type pkg/job.ReconcilerConfig struct{Recheck func(context.Context, *pkg/job.Job) (pkg/job.Decision, error); Store pkg/job.Store; Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Namespaces pkg/job.NamespaceReader; QueueTimeout time.Duration; DispatchTimeout time.Duration; StateTimeout time.Duration; MaxPlanAge time.Duration; Approvers pkg/gate.ApproverPolicy; FreshGuard pkg/freshstep.Guard; Batch int; Now func() time.Time; Log *log/slog.Logger}
 type pkg/job.RecordStore interface{BeginCommit(ctx context.Context, pc pkg/job.PhaseClaim, in pkg/job.DeliveryIntent) error; BeginStep(ctx context.Context, pc pkg/job.PhaseClaim, name string) error; ConfirmLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, c pkg/job.ChunkConfirm) (bool, error); Delivered(ctx context.Context, pc pkg/job.PhaseClaim, d pkg/job.DeliveryResult, e pkg/audit.Entry) error; EndStep(ctx context.Context, pc pkg/job.PhaseClaim, name string, end pkg/job.StepEndRecord) error; Log(ctx context.Context, ns pkg/namespace.Name, version string) (pkg/job.ArtifactRecord, error); Plan(ctx context.Context, ns pkg/namespace.Name, plan string) (pkg/job.ArtifactRecord, error); PutPlan(ctx context.Context, pc pkg/job.PhaseClaim, p pkg/job.PlanRef) (pkg/job.PlanRef, error); ReserveLogChunk(ctx context.Context, pc pkg/job.PhaseClaim, step string, c pkg/job.ChunkReserve, newLog *pkg/job.NewLog) (pkg/job.ChunkPlan, error); ReservePlan(ctx context.Context, pc pkg/job.PhaseClaim, np *pkg/job.NewPlan) (pkg/job.PlanRef, error)}
@@ -8678,6 +8679,7 @@ var pkg/job.ErrPlanStale error
 var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrSelfApproval error
 var pkg/job.ErrSourceFilterUnavailable error
+var pkg/job.ErrStepWindow error
 var pkg/job.ErrTooManyFreezes error
 var pkg/job.ErrTransition error
 var pkg/job.ErrUnitBusy error

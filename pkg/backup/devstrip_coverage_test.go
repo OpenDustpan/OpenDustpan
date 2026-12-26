@@ -441,6 +441,7 @@ var devJobFieldDecisions = map[string]devDecision{
 		reason: "IDs of the approver users; Gate.Status counts no signature that CountsAsSignature refuses",
 	},
 	"Gate.UnitOwners": {strip: false, reason: "a flag, not a subject"},
+	"Gate.FreshAuth":  {strip: false, reason: "a window in seconds, not a subject"},
 	"Phase.Approvals": {
 		strip:  false,
 		reason: "history of the verdicts; Gate.Status counts no signature that CountsAsSignature refuses",

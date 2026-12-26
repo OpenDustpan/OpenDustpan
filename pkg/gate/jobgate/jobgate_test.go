@@ -336,6 +336,31 @@ func TestDecideCopiesUsersAndIDs(t *testing.T) {
 	}
 }
 
+// TestDecideKeepsTheWindowOfEachRequirement proves that each gate gets the
+// window of its own requirement, and never the one of another requirement.
+func TestDecideKeepsTheWindowOfEachRequirement(t *testing.T) {
+	t.Parallel()
+
+	ns, col := def(nsScope(), 2, "platform"), def(colScope(), 1, "dba")
+	ns.FreshAuth = gate.FreshAuth{Set: true, Seconds: 300}
+
+	got, err := newDecider(t, withDefaults(ns, col), inCollection("prod")).
+		Decide(t.Context(), input(t, job.ExecutorRunner, job.OperationApply))
+	if err != nil || !got.Allow || len(got.Gates[job.PhaseApply]) != 2 {
+		t.Fatalf("Decide = %+v, %v, want two gates on the apply phase", got, err)
+	}
+
+	want := map[string]gate.FreshAuth{
+		string(gate.ScopedDefaultRequirement(nsScope())):  ns.FreshAuth,
+		string(gate.ScopedDefaultRequirement(colScope())): gate.NoFreshAuth(),
+	}
+	for _, g := range got.Gates[job.PhaseApply] {
+		if w, ok := want[g.Name]; !ok || g.FreshAuth != w {
+			t.Errorf("gate %s has the window %+v, want %+v", g.Name, g.FreshAuth, w)
+		}
+	}
+}
+
 func TestDecideRefusesIncompleteUserIDs(t *testing.T) {
 	t.Parallel()
 
@@ -518,7 +543,7 @@ func TestDecideFailsClosed(t *testing.T) {
 			gate.ErrUnavailable,
 		},
 		{
-			"fresh authentication in the second requirement",
+			"a new sign-in at each approval in the second requirement",
 			[]gate.ApprovalDefault{def(nsScope(), 2, "platform"), colFresh},
 			gate.ErrUnavailable,
 		},
@@ -528,7 +553,7 @@ func TestDecideFailsClosed(t *testing.T) {
 			gate.ErrUnavailable,
 		},
 		{"users without IDs", []gate.ApprovalDefault{users}, gate.ErrUnavailable},
-		{"fresh authentication", []gate.ApprovalDefault{fresh}, gate.ErrUnavailable},
+		{"a new sign-in at each approval", []gate.ApprovalDefault{fresh}, gate.ErrUnavailable},
 		{"unless body", []gate.ApprovalDefault{unless}, gate.ErrUnavailable},
 		{"count zero in a stored row", []gate.ApprovalDefault{def(nsScope(), 0)}, gate.ErrInvalid},
 	}

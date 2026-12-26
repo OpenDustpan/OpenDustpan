@@ -46,6 +46,8 @@ func reconcileCases() []suiteCase {
 		{"the reconcile moves a queued job with a closed gate to awaiting-approval", testReconcileGate},
 		{"the reconcile dispatches a queued job whose gate has its approval", testReconcileApprovedGate},
 		{"the reconcile dispatches after the approver left the group", testReconcileApproverLeftGroup},
+		{"the reconcile opens a waiting job whose step meets the shorter window", testReconcileWindowStillMet},
+		{"the reconcile opens a waiting job when the setting goes off", testReconcileWindowSettingOff},
 		{"the reconcile dispatches a job with a none confirmation, with the setting off", testReconcileConfirmationOff},
 		{"the reconcile keeps a job whose confirmation records none, with the setting on", testReconcileConfirmationOn},
 		{
@@ -385,6 +387,7 @@ func testReconcileGate(t *testing.T, h Harness) {
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan:   false,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -407,6 +410,7 @@ func testReconcileApprovedGate(t *testing.T, h Harness) {
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan:   false,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -473,6 +477,7 @@ func confirmationNoneRun(t *testing.T, h Harness, p freshstep.Policy) job.Reconc
 	j.Phases[0].Gates = []job.Gate{{
 		Type: job.GateConfirmation, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
 		BindPlan:   false,
+		FreshAuth:  gate.NoFreshAuth(),
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
@@ -556,6 +561,140 @@ func testReconcileSeveralGates(t *testing.T, h Harness, people ...string) {
 	}
 
 	assertState(t, h, queued.ID, job.StateAwaitingApproval)
+}
+
+// windowReconcile runs one reconcile of h with the setting freshAuthEnabled and
+// with d as the approval defaults of now.
+func windowReconcile(t *testing.T, h Harness, fresh bool, d ...job.Gate) job.ReconcileResult {
+	t.Helper()
+
+	policy := freshstep.PolicyFunc(func(context.Context) bool { return fresh })
+
+	guard, err := freshstep.NewGuard(policy, func(context.Context, string) error { return job.ErrAuthStale })
+	if err != nil {
+		t.Fatalf("NewGuard = %v", err)
+	}
+
+	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
+			return job.Decision{
+				Allow: true, Reason: "", PolicyVersion: "", Gates: map[job.PhaseKind][]job.Gate{job.PhaseApply: d},
+			}, nil
+		},
+		Store:           h.Jobs,
+		Principal:       HousekeepingPrincipal(t, "job-reconcile"),
+		Authorizer:      AllowAll{},
+		Namespaces:      h.Namespaces,
+		QueueTimeout:    0,
+		DispatchTimeout: 0,
+		StateTimeout:    0,
+		MaxPlanAge:      0,
+		Approvers:       approverPolicy(),
+		FreshGuard:      guard,
+		Batch:           0,
+		Now:             time.Now,
+		Log:             nil,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	res, err := r.Reconcile(t.Context())
+	if err != nil {
+		t.Fatalf("Reconcile = %v", err)
+	}
+
+	return res
+}
+
+// The windows of the default of the window tests, in seconds.
+const (
+	longWindow  = 900
+	shortWindow = 300
+)
+
+// windowDefault returns the approval default of one person with a window of
+// seconds.
+func windowDefault(seconds int) job.Gate {
+	g := standardApprovalGates()[0]
+	g.Name, g.Approvals, g.BindPlan = recheckName, 1, false
+	g.FreshAuth = gate.FreshAuth{Set: true, Seconds: seconds}
+
+	return g
+}
+
+// queuedWithStep creates a queued job behind the default with the long window.
+// Its one approval has an MFA step that was age old at the approval.
+func queuedWithStep(t *testing.T, h Harness, age time.Duration) job.ID {
+	t.Helper()
+
+	f := setUp(t, h)
+	now := time.Now().UTC()
+	j := newJob(f.unit, job.OperationRefresh, "")
+	j.Phases[0].Gates = []job.Gate{windowDefault(longWindow)}
+	j.Phases[0].Approvals = []job.Approval{{
+		Gate: job.GateApproval, For: []string{recheckName}, Subject: "bo", Agent: "", Verdict: job.VerdictApprove,
+		Comment: "", Plan: nil, At: now, Auth: job.ConfirmAuthMFA, AuthAt: now.Add(-age),
+	}}
+
+	return create(t, h, f, j, nil).ID
+}
+
+// windowRun is one reconcile with the short window: the setting
+// freshAuthEnabled, the wanted counts and the wanted state of the job after it.
+type windowRun struct {
+	fresh                     bool
+	gated, opened, dispatched int
+	state                     job.State
+}
+
+// checkWindowRun runs the reconcile of want and checks its result for the job
+// id.
+func checkWindowRun(t *testing.T, h Harness, id job.ID, want windowRun) {
+	t.Helper()
+
+	res := windowReconcile(t, h, want.fresh, windowDefault(shortWindow))
+	if res.Gated != want.gated || res.Opened != want.opened || res.Dispatched != want.dispatched {
+		t.Fatalf("reconcile = %+v, want %+v", res, want)
+	}
+
+	assertState(t, h, id, want.state)
+}
+
+// testReconcileWindowStillMet checks that a job goes on when its default got a
+// shorter window that the recorded step meets. No verdict could move it.
+func testReconcileWindowStillMet(t *testing.T, h Harness) {
+	t.Helper()
+
+	id := queuedWithStep(t, h, time.Minute)
+	checkWindowRun(
+		t,
+		h,
+		id,
+		windowRun{fresh: true, gated: 1, opened: 0, dispatched: 0, state: job.StateAwaitingApproval},
+	)
+	checkWindowRun(t, h, id, windowRun{fresh: true, gated: 0, opened: 1, dispatched: 1, state: job.StateDispatched})
+}
+
+// testReconcileWindowSettingOff checks that a job whose step is too old for the
+// shorter window waits while the setting is on, and goes on when it is off.
+func testReconcileWindowSettingOff(t *testing.T, h Harness) {
+	t.Helper()
+
+	id := queuedWithStep(t, h, shortWindow*time.Second+time.Minute)
+	checkWindowRun(
+		t,
+		h,
+		id,
+		windowRun{fresh: true, gated: 1, opened: 0, dispatched: 0, state: job.StateAwaitingApproval},
+	)
+	checkWindowRun(
+		t,
+		h,
+		id,
+		windowRun{fresh: true, gated: 0, opened: 0, dispatched: 0, state: job.StateAwaitingApproval},
+	)
+	checkWindowRun(t, h, id, windowRun{fresh: false, gated: 0, opened: 1, dispatched: 1, state: job.StateDispatched})
 }
 
 // Membership decides which gates the approval fills at approval time.

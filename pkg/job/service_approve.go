@@ -26,7 +26,8 @@ import (
 //  5. The fresh MFA step of the approval of a destroy.
 //  6. An approval by an agent, by a subject that may not fill a slot, and by
 //     the starter when no approval gate allows it.
-//  7. The binding to the plan of the phase before, when there is one.
+//  7. The fresh step against the window of each requirement of the approver.
+//  8. The binding to the plan of the phase before, when there is one.
 //
 // A rejection by the starter needs checks 1, 2 and 4 only. A rejection by an
 // agent is allowed, and a rejection never needs the plan or a fresh
@@ -114,6 +115,11 @@ func (s *service) checkApproval(ctx context.Context, j *Job, a Actor, w waiting,
 		return err
 	}
 
+	err = checkWindows(a, ap, w)
+	if err != nil {
+		return err
+	}
+
 	err = s.checkPlan(j, ap)
 	if err != nil {
 		return err
@@ -154,6 +160,59 @@ func checkDestroyAuth(a Actor, ap *Approval, w waiting) error {
 	ap.Auth, ap.AuthAt = fresh.auth, fresh.at
 
 	return nil
+}
+
+// checkWindows keeps in ap.For only the gates whose window the fresh step of
+// the approver meets, and refuses the approval when none is left. A gate with
+// no window needs no step. The approval records the step only when it fills a
+// gate that has a window, or when it approves a destroy. While the setting
+// freshAuthEnabled is off, no window applies.
+//
+// Defense in depth: the HTTP handler, the job store and Gate.AcceptsStep in the
+// count of the gates check the step too. This check stays so that another
+// caller cannot skip it. It does not rely on them.
+func checkWindows(a Actor, ap *Approval, w waiting) error {
+	if !w.freshRequired {
+		return nil
+	}
+
+	auth, authAt := sessionStep(a, ap.At)
+	windowed := false
+
+	ap.For = slices.DeleteFunc(ap.For, func(name string) bool {
+		i := slices.IndexFunc(w.gates, func(g Gate) bool { return g.Name == name })
+		if i < 0 || !w.gates[i].AcceptsStep(auth, authAt, ap.At) {
+			return true
+		}
+
+		windowed = windowed || w.gates[i].FreshAuth.Set
+
+		return false
+	})
+
+	if len(ap.For) == 0 {
+		return fmt.Errorf("%w: %w: authenticate again and approve again", ErrAuthStale, ErrStepWindow)
+	}
+
+	if windowed {
+		ap.Auth, ap.AuthAt = auth, authAt
+	}
+
+	return nil
+}
+
+// sessionStep returns the fresh step of a, or none. Only the console session
+// of a person gives a step. A token or an agent never gives one, even when its
+// caller supplies a step.
+func sessionStep(a Actor, now time.Time) (ConfirmAuth, time.Time) {
+	if a.Agent != "" || a.Principal.Kind != identity.KindPerson ||
+		a.Principal.Credential != identity.CredentialSession || a.Principal.TokenID != "" ||
+		!a.ConfirmAuth.Valid() || a.AuthAt.IsZero() || a.AuthAt.After(now) ||
+		now.Sub(a.AuthAt) > ConfirmFreshness {
+		return "", time.Time{}
+	}
+
+	return a.ConfirmAuth, a.AuthAt
 }
 
 // checkVerdict is the boundary check: an allowlist of the two verdicts and

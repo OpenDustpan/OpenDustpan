@@ -53,7 +53,8 @@ var (
 	_ job.FinalVersionReader = (*Store)(nil)
 )
 
-// FreshResolver says whether the approval of a destroy needs a fresh step.
+// FreshResolver says whether the installation requires a fresh step: for the
+// approval of a destroy and for a gate with a fresh authentication window.
 // It gets the database value of the setting freshAuthEnabled that the write
 // transaction read, and nil when no row holds it. It applies the effective
 // value of the setting: the static layer, then the database value, then the
@@ -67,21 +68,21 @@ const KeyExpiredAction = "job:key-expired"
 
 // New returns the job stores over run. keep is the retention of a job-start
 // key: a key names its job for keep from the creation of that job. Its
-// resolver is nil, so each approval of a destroy needs the step until
-// SetFreshResolver runs.
+// resolver is nil, so the store requires each fresh step until SetFreshResolver
+// runs.
 func New(run Runner, keep idempotency.Retention) *Store {
 	return &Store{run: run, fresh: nil, keep: keep}
 }
 
-// SetFreshResolver sets the resolver that says if the approval of a destroy
-// needs a fresh step. The server sets it once, before the store serves a
-// request. With no resolver, each approval of a destroy needs the step.
+// SetFreshResolver sets the resolver that says if the installation
+// requires a fresh step. The server sets it once, before the store serves a
+// request. With no resolver, the store requires each fresh step.
 func (s *Store) SetFreshResolver(r FreshResolver) {
 	s.fresh = r
 }
 
-// freshFunc reports whether the approval of a destroy in the transaction tx
-// needs a fresh step.
+// freshFunc reports whether the installation requires a fresh step, in the
+// transaction tx.
 type freshFunc func(ctx context.Context, tx Tx) (bool, error)
 
 // alwaysFresh is a freshFunc for a write that reads no setting: the step is
@@ -91,17 +92,40 @@ func alwaysFresh(context.Context, Tx) (bool, error) {
 }
 
 // approvesDestroy reports whether the approval ap approves the destroy job j.
-// Only such an approval uses the answer of the setting (checkDestroyProof),
-// so only such a change reads it.
+// checkDestroyProof uses the answer of the setting for such an approval.
 func approvesDestroy(j *job.Job, ap *job.Approval) bool {
 	return ap != nil && ap.Verdict == job.VerdictApprove && j.Spec.Operation == job.OperationDestroy
 }
 
+// fillsWindow reports whether ap approves for a gate of the current phase of j
+// that has a fresh authentication window.
+func fillsWindow(j *job.Job, ap *job.Approval) bool {
+	if ap == nil || ap.Verdict != job.VerdictApprove || j.Current < 0 || j.Current >= len(j.Phases) {
+		return false
+	}
+
+	return slices.ContainsFunc(j.Phases[j.Current].Gates, func(g job.Gate) bool { return namesWindow(&g, ap) })
+}
+
+// passesGates reports whether the event ev moves j past the gates of its
+// current phase.
+func passesGates(j *job.Job, ev job.Event) bool {
+	return (ev == job.EventApproved || ev == job.EventDispatch) && j.Current >= 0 && j.Current < len(j.Phases) &&
+		len(j.Phases[j.Current].Gates) > 0
+}
+
+// namesWindow reports whether g is an approval gate with a window that ap
+// names.
+func namesWindow(g *job.Gate, ap *job.Approval) bool {
+	return g.Type != job.GateConfirmation && g.FreshAuth.Set && slices.Contains(ap.For, g.Name)
+}
+
 // rulesFor reads the clock of tx and returns the rules of a write to the job
-// j. It calls readFresh only when the approval ap approves the destroy j. For
-// any other change, the rules require the fresh step without a read: no rule
-// uses the answer, and true fails closed.
-func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFresh freshFunc) (writeRules, error) {
+// j. It calls readFresh only when the approval of c approves the destroy j or
+// fills a gate with a fresh authentication window, and when c passes the gates
+// of the current phase. For any other change, the rules require the fresh step
+// without a read: no rule uses the answer, and true fails closed.
+func rulesFor(ctx context.Context, tx Tx, j *job.Job, c *job.Change, readFresh freshFunc) (writeRules, error) {
 	now, err := tx.Now(ctx)
 	if err != nil {
 		return writeRules{}, err
@@ -109,7 +133,7 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFres
 
 	fresh := true
 
-	if approvesDestroy(j, ap) {
+	if approvesDestroy(j, c.Approval) || fillsWindow(j, c.Approval) || passesGates(j, c.Event) {
 		fresh, err = readFresh(ctx, tx)
 		if err != nil {
 			return writeRules{}, err
@@ -119,8 +143,8 @@ func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFres
 	return writeRules{now: now, freshRequired: fresh, approverFound: false, approverKind: ""}, nil
 }
 
-// freshRequired reports whether the approval of a destroy in the transaction
-// tx needs a fresh step. The stored value is read in tx, so the rule uses the
+// freshRequired reports whether the installation requires a fresh step, in the
+// transaction tx. The stored value is read in tx, so the rule uses the
 // value that the write commits with. With no resolver, or when the resolver
 // fails, the step is required (fail closed). A failed read of the row fails
 // the write.
@@ -679,6 +703,12 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	return nil
 }
 
+// readFresh is the freshFunc that reads the setting in tx with the resolver of
+// the store.
+func (s *Store) readFresh(ctx context.Context, tx Tx) (bool, error) {
+	return freshRequired(ctx, s.fresh, tx)
+}
+
 // createIn stores the job of req in the transaction tx, or returns the job that
 // its idempotency key already names.
 func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Job, bool, error) {
@@ -719,11 +749,9 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	if d != nil {
-		if err := startDispatch(ctx, tx, &stored, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+		if err := s.dispatchNew(ctx, tx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		stored.State = job.StateDispatched
 	}
 
 	if err := insert(ctx, tx, &stored); err != nil {
@@ -736,6 +764,33 @@ func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Jo
 	}
 
 	return stored, true, tx.AppendAudit(ctx, e)
+}
+
+// dispatchNew dispatches the first phase of the new job j. It counts the gates
+// of the phase, as the event of a dispatch does.
+func (s *Store) dispatchNew(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	rules := writeRules{now: now, freshRequired: true, approverFound: false, approverKind: ""}
+
+	if passesGates(j, job.EventDispatch) {
+		fresh, err := s.readFresh(ctx, tx)
+		if err != nil {
+			return err
+		}
+
+		rules.freshRequired = fresh
+	}
+
+	if err := checkGates(j, job.EventDispatch, rules); err != nil {
+		return err
+	}
+
+	if err := startDispatch(ctx, tx, j, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+
+	return nil
 }
 
 // createOnce stores j in one transaction, or returns the job that its

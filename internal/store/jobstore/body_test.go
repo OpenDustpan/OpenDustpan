@@ -94,6 +94,7 @@ func fullJob(t *testing.T) job.Job {
 					AllowSelf:  true,
 					Timeout:    time.Hour,
 					BindPlan:   true,
+					FreshAuth:  gate.FreshAuth{Set: true, Seconds: 300},
 					Users:      []string{"bo", "cy"},
 					UserIDs:    []string{"prn-bo", "prn-cy"},
 					UnitOwners: true, Scope: gate.NamespaceScope("acme"),
@@ -425,6 +426,42 @@ func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
 	j.Phases[0].Gates[0].Name = string(gate.ScopedDefaultRequirement(scope))
 	if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("encode unit gate of another unit ID = %v, want ErrInvalid", err)
+	}
+}
+
+// TestBodyRefusesDamagedGateWindow checks that a stored window that no rule
+// allows fails the decode, so that a damaged row never loses its window.
+func TestBodyRefusesDamagedGateWindow(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range []string{
+		`"freshAuth":-1`, `"freshAuth":1`, `"freshAuth":59`, `"freshAuth":901`, `"otherKey":300`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
+			var got job.Job
+
+			err := jobstore.DecodeJobBody(damagedBody(t, `"freshAuth":300`, field), &got)
+			if !errors.Is(err, jobstore.ErrDamaged) {
+				t.Fatalf("decode = %v, want ErrDamaged", err)
+			}
+		})
+	}
+}
+
+// TestEncodeBodyRefusesDamagedGateWindow keeps a window that cannot decode out
+// of the store.
+func TestEncodeBodyRefusesDamagedGateWindow(t *testing.T) {
+	t.Parallel()
+
+	for _, seconds := range []int{-1, 59, 901} {
+		j := fullJob(t)
+		j.Phases[0].Gates[0].FreshAuth = gate.FreshAuth{Set: true, Seconds: seconds}
+
+		if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("encode a window of %d = %v, want ErrInvalid", seconds, err)
+		}
 	}
 }
 

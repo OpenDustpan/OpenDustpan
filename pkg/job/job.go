@@ -152,6 +152,10 @@ var (
 	// ErrAuthStale reports a confirmation with no fresh authentication
 	// (ConfirmAuth) inside ConfirmFreshness.
 	ErrAuthStale = errors.New("the confirmation needs a fresh authentication")
+	// ErrStepWindow reports an approval whose fresh step does not meet the
+	// window of any requirement that holds the approver. An error with
+	// ErrStepWindow also wraps ErrAuthStale.
+	ErrStepWindow = errors.New("the fresh step does not meet the window of a requirement")
 	// ErrLimit reports a start above a limit of open jobs.
 	ErrLimit = errors.New("too many open jobs")
 	// ErrClaimLost reports a write by an executor whose claim on the phase is

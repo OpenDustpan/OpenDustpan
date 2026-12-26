@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -35,10 +36,24 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		return err
 	}
 
+	if err := checkWindowProof(next, c.Approval, rules); err != nil {
+		return err
+	}
+
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
+	if err := checkGates(next, c.Event, rules); err != nil {
+		return err
+	}
+
+	return changeEvent(ctx, tx, next, c, now)
+}
+
+// changeEvent counts a refusal and makes the fields that the event of c writes
+// on next.
+func changeEvent(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	if err := countRefusal(next, c); err != nil {
 		return err
 	}
@@ -59,6 +74,30 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		// Every other event changes the state only.
 		return nil
 	}
+}
+
+// checkGates refuses an event that moves the job past gates that are not open.
+// It counts the stored approvals of the locked row, with the setting
+// freshAuthEnabled of the transaction. It has no approver policy, so it counts
+// each subject: the service and the reconcile also apply the policy.
+//
+// Defense in depth: the service and the reconcile count the gates before they
+// send the event. This check stays so that no caller of the store can queue or
+// dispatch a phase that nobody approved. It relies on neither.
+func checkGates(j *job.Job, ev job.Event, rules writeRules) error {
+	if !passesGates(j, ev) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+
+	status := job.GatesStatus(p.Gates, p.Approvals, j.StartedBy, policy, rules.freshRequired)
+	if status != job.GateOpen {
+		return fmt.Errorf("%w: %s on a phase whose gates are %s", job.ErrTransition, ev, status)
+	}
+
+	return nil
 }
 
 // countRefusal adds 1 to Phase.Refusals of the current phase when the end of
@@ -118,6 +157,37 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 	}
 
 	return checkSignature(j, ap, rules)
+}
+
+// checkWindowProof refuses an approval that names a gate with a fresh
+// authentication window when its step does not meet the window on the database
+// clock, or when the approver is not a person. While the installation requires
+// no fresh step, no window applies.
+//
+// Defense in depth: the HTTP handler and the service check the step against the
+// window too. This check stays so that a new caller of the store cannot name a
+// gate in For whose window the step does not meet. It relies on neither.
+func checkWindowProof(j *job.Job, ap *job.Approval, rules writeRules) error {
+	if !rules.freshRequired || !fillsWindow(j, ap) {
+		return nil
+	}
+
+	if ap.Agent != "" || !rules.approverFound || rules.approverKind != identity.KindPerson {
+		return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+	}
+
+	if err := checkProofAge(ap, rules.now); err != nil {
+		return fmt.Errorf("%w: %w", err, job.ErrStepWindow)
+	}
+
+	for i := range j.Phases[j.Current].Gates {
+		g := &j.Phases[j.Current].Gates[i]
+		if namesWindow(g, ap) && !g.AcceptsStep(ap.Auth, ap.AuthAt, rules.now) {
+			return fmt.Errorf("%w: %w", job.ErrAuthStale, job.ErrStepWindow)
+		}
+	}
+
+	return nil
 }
 
 func checkRejection(j *job.Job, ap *job.Approval, rules writeRules) error {

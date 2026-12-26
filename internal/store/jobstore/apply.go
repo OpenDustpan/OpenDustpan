@@ -32,11 +32,7 @@ func (s *Store) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		// The setting is read in the transaction of the write, so that the
 		// approval decides with the value that the write commits with.
-		readFresh := func(ctx context.Context, tx Tx) (bool, error) {
-			return freshRequired(ctx, s.fresh, tx)
-		}
-
-		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: readFresh}
+		req := applyRequest{change: &c, ns: fence.Namespace, by: actorOf(e), readFresh: s.readFresh}
 
 		next, err := applyIn(ctx, tx, req)
 		if err != nil {
@@ -67,8 +63,7 @@ type applyRequest struct {
 
 // applyIn makes the change of req in the transaction tx, and returns the job
 // after it. The job must belong to the namespace of req. applyIn calls
-// readFresh only for the approval of a destroy, because no other change uses
-// the answer.
+// readFresh only for a change whose rules use the answer (see rulesFor).
 func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 	c := req.change
 
@@ -86,7 +81,7 @@ func applyIn(ctx context.Context, tx Tx, req applyRequest) (job.Job, error) {
 		return job.Job{}, err
 	}
 
-	rules, err := rulesFor(ctx, tx, &cur, c.Approval, req.readFresh)
+	rules, err := rulesFor(ctx, tx, &cur, c, req.readFresh)
 	if err != nil {
 		return job.Job{}, err
 	}
@@ -146,11 +141,13 @@ func updateAndNotify(ctx context.Context, tx CloseTx, t transition, read int64) 
 
 // changeIn makes the change c on next in the transaction tx with the rules
 // of the write. The principal of an approval is read in tx, and only for an
-// approval of a destroy, a confirmation or a verdict that claims none.
+// approval of a destroy, an approval of a gate with a fresh authentication
+// window, a confirmation or a verdict that claims none.
 func changeIn(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writeRules) error {
 	ap := c.Approval
 	confirmation := ap != nil && ap.Gate == job.GateConfirmation
-	if confirmation || approvesDestroy(next, ap) || (ap != nil && ap.Auth == job.ConfirmAuthNone) {
+	if confirmation || approvesDestroy(next, ap) || fillsWindow(next, ap) ||
+		(ap != nil && ap.Auth == job.ConfirmAuthNone) {
 		expectedID := ""
 		if confirmation {
 			expectedID = next.StartedByID

@@ -560,6 +560,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						AllowSelf:  false,
 						Timeout:    0,
 						BindPlan:   true,
+						FreshAuth:  gate.NoFreshAuth(),
 						Users:      nil,
 						UserIDs:    nil,
 						UnitOwners: false,

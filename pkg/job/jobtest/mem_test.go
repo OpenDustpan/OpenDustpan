@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -438,17 +439,9 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	if d != nil {
-		if err := m.checkDispatch(&stored, time.Time{}, now); err != nil {
+		if err := m.dispatchNew(ctx, &stored, d, now); err != nil {
 			return job.Job{}, false, err
 		}
-
-		op, err := m.startPhaseOp(ctx, &stored, d)
-		if err != nil {
-			return job.Job{}, false, err
-		}
-
-		stored.State = job.StateDispatched
-		stored.Phases[stored.Current].Operation = op
 	}
 
 	m.jobs[stored.ID] = &stored
@@ -1387,6 +1380,45 @@ func countRefusal(next *job.Job, c *job.Change) error {
 	return nil
 }
 
+// dispatchNew dispatches the first phase of a new job, with the checks of the
+// event of a dispatch.
+func (m *memDB) dispatchNew(ctx context.Context, j *job.Job, d *durable.StartRequest, now time.Time) error {
+	if err := checkGates(j, job.EventDispatch); err != nil {
+		return err
+	}
+
+	if err := m.checkDispatch(j, time.Time{}, now); err != nil {
+		return err
+	}
+
+	op, err := m.startPhaseOp(ctx, j, d)
+	if err != nil {
+		return err
+	}
+
+	j.State = job.StateDispatched
+	j.Phases[j.Current].Operation = op
+
+	return nil
+}
+
+// checkGates refuses an event that passes gates that are not open, as the real
+// store does. The fake reads no setting, so it counts with freshAuthEnabled off.
+func checkGates(j *job.Job, ev job.Event) error {
+	if ev != job.EventApproved && ev != job.EventDispatch || j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	policy := gate.ApproverPolicy{Production: false, IsDev: nil}
+	s := job.GatesStatus(p.Gates, p.Approvals, j.StartedBy, policy, false)
+	if s != job.GateOpen {
+		return fmt.Errorf("%w: the gates are %s", job.ErrTransition, s)
+	}
+
+	return nil
+}
+
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.
@@ -1405,6 +1437,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 
 	if c.Approval != nil && next.Current < len(next.Phases) {
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
+	}
+
+	if err := checkGates(next, c.Event); err != nil {
+		return err
 	}
 
 	if c.Event == job.EventDispatch {

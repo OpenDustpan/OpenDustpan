@@ -258,6 +258,7 @@ func platformGate() job.Gate {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -269,6 +270,7 @@ func dbaGate() job.Gate {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 }
 
@@ -288,6 +290,7 @@ func groupAndOpenGates(j *job.Job) {
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
+		FreshAuth:  gate.NoFreshAuth(),
 	}
 
 	j.Phases[1].Gates = []job.Gate{platformGate(), open}

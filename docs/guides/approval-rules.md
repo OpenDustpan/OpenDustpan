@@ -53,16 +53,57 @@ first version of that gate:
   default can also read the unit itself. A `principal:<ID>` owner names a
   principal by ID. A `group:<name>` owner names the current group. Free
   text grants no rights. Changes leave earlier approvals in place.
-- A `freshAuthSeconds` setting prevents the job from starting. If an older default names
-  users without their IDs, check the names and save it again before starting.
+- Each gate keeps the `freshAuthSeconds` of its own requirement. See
+  [Fresh windows on a job](#fresh-windows-on-a-job).
+- A default with `freshAuthSeconds` 0 prevents the job from starting. The server
+  cannot prove that a person used a step for one approval only. Give 60 to 900.
+- If an older default names users without their IDs, check the names and save it
+  again before starting.
 
-In both cases, the start answers 503 with the code `gate.unavailable`. The
+In these cases, the start answers 503 with the code `gate.unavailable`. The
 message names the requirement to change, even if it is the second requirement.
 
 Before you use named users or unit owners, upgrade all servers that share the database.
 An older development build can ignore these restrictions on a stored job and
 let any holder of the approve action sign a gate that names only users or owners.
 Do not start that build against the database while these jobs can run.
+
+Before you use `freshAuthSeconds` on an approval default, upgrade all servers that
+share the database. An older build does not read the window of a stored job.
+
+## Fresh windows on a job
+
+While the setting `freshAuthEnabled` is on, an approval fills a place of a gate
+with `freshAuthSeconds` only when the last fresh step of the person is not older
+than the window. The rules are:
+
+- A step with a second factor, a passkey or an SSO sign-in meets a window. A
+  password alone does not. The approval of a `destroy` still needs a second factor or
+  a passkey.
+- An access token, a service principal or a workload gives no step. It fills
+  only gates with no window.
+- A person whose step is too old for one gate can still fill a gate with a
+  longer window, or with none. The approval then names only those gates in
+  `for`. The person cannot approve the phase again, so sign in again first if
+  the approval must count for the gate with the shorter window.
+- When the step meets no gate of the approver, the server answers 403 with the
+  code `mfa.fresh-step-required`. It stores no approval and writes a denial
+  to the audit log. Sign in at `/api/server/sign-in/{provider}?fresh=1`, then approve again.
+- The server compares the step with the time of the approval. A step that gets
+  older later does not remove the approval.
+
+The server checks the defaults again before it dispatches a queued job. If a
+default then has a shorter window, the gate takes the shorter window. It never takes a
+longer one, and it keeps its window when you remove the default. An approval that
+does not meet the shorter window stops counting, and another person must approve. A
+job whose approvals still meet the shorter window waits until the next run of the
+schedule, and then continues.
+
+While the setting is off, the server asks for no step and stores none. If you turn
+the setting on while a job waits, the earlier approvals of a gate with a window stop
+counting. Other people must approve, or cancel the job and start it again.
+
+The job document shows `freshAuthSeconds` and `freshAuthEnforced` for each gate.
 
 ## A plan whose state changed
 
@@ -378,7 +419,8 @@ works, with the refusals of a request with no fact.
 ### The setting freshAuthEnabled
 
 The installation setting `freshAuthEnabled` turns the fresh step on and off for
-the approval of a `destroy` and for the changes that make a setting weaker. Its
+the approval of a `destroy`, for the windows that `freshAuthSeconds` sets on
+approval requirements, and for the changes that make a setting weaker. Its
 default is `false`. A job confirmation still needs a fresh step. Read
 the value and its source with `GET /api/dustpan/v1/settings`. The entry
 `freshAuthEnabled` shows `value`, `default` and `source`. Change it with
@@ -404,6 +446,12 @@ curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
 
 The answer has the status 200, and the `GET` then shows `"source": "database"`.
 To turn the setting off, send `{"freshAuthEnabled": false}`.
+
+While the setting is off, no window applies. A job that waits only for a step in
+a window then counts the approvals that it already has. If they meet each
+requirement, the job goes to `queued` at the next check of the server, about one
+minute later, and its phase can start. Before you turn the setting off, read the
+jobs in the state `awaiting-approval`, and cancel each job that must not run.
 
 On a server with a console sign-in, turning the setting off needs a console
 session with a recent sign-in. An access token gets 403

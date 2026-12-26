@@ -157,6 +157,38 @@ type gateBody struct {
 	AllowSelf    bool     `json:"allowSelf"`
 	TimeoutNanos int64    `json:"timeoutNanos"`
 	BindPlan     bool     `json:"bindPlan"`
+	// FreshAuth is null for none and the count of seconds otherwise. A missing
+	// key and a count that no rule allows fail the decode.
+	FreshAuth storedWindow `json:"freshAuth"`
+}
+
+// storedWindow is the window of a gate in the body. It tells a null value from
+// a missing key, so that a damaged row never loses its window in silence.
+type storedWindow struct {
+	present bool
+	seconds *int
+}
+
+// MarshalJSON writes the seconds, or null for none.
+func (w storedWindow) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(w.seconds)
+	if err != nil {
+		return nil, fmt.Errorf("encode the window of a gate: %w", err)
+	}
+
+	return b, nil
+}
+
+// UnmarshalJSON reads the seconds or null. The decoder does not call it for a
+// missing key.
+func (w *storedWindow) UnmarshalJSON(data []byte) error {
+	w.present = true
+
+	if err := json.Unmarshal(data, &w.seconds); err != nil {
+		return fmt.Errorf("decode the window of a gate: %w", err)
+	}
+
+	return nil
 }
 
 type bindingBody struct {
@@ -494,6 +526,7 @@ func encodePhase(p *job.Phase) phaseBody {
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
+			FreshAuth: encodeWindow(g.FreshAuth),
 		})
 	}
 
@@ -506,6 +539,27 @@ func encodePhase(p *job.Phase) phaseBody {
 	}
 
 	return out
+}
+
+// encodeWindow returns the stored form of the window f.
+func encodeWindow(f gate.FreshAuth) storedWindow {
+	if !f.Set {
+		return storedWindow{present: true, seconds: nil}
+	}
+
+	return storedWindow{present: true, seconds: &f.Seconds}
+}
+
+// storedGateWindow returns the window of the stored form, and false for a
+// missing key and for a count that no rule allows.
+func storedGateWindow(w storedWindow) (gate.FreshAuth, bool) {
+	if !w.present || w.seconds == nil {
+		return gate.NoFreshAuth(), w.present
+	}
+
+	window, err := gate.ParseFreshAuth(*w.seconds)
+
+	return window, err == nil
 }
 
 // storedGateScope checks the scope against the requirement and the job.
@@ -571,6 +625,11 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 			return job.Phase{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
 		}
 
+		window, ok := storedGateWindow(g.FreshAuth)
+		if !ok {
+			return job.Phase{}, fmt.Errorf("%w: %w: gate window", errBodyValue, ErrDamaged)
+		}
+
 		out.Gates = append(out.Gates, job.Gate{
 			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
@@ -578,6 +637,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 			UserIDs:    g.UserIDs,
 			UnitOwners: g.UnitOwners,
 			Scope:      scope,
+			FreshAuth:  window,
 		})
 	}
 
@@ -643,14 +703,10 @@ func encodeBody(j *job.Job) (string, error) {
 
 	for i := range j.Phases {
 		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
+		if err := checkStoredGates(phase.Gates, &j.Phases[i], j.Spec.Unit); err != nil {
+			return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 		}
+
 		b.Phases = append(b.Phases, phase)
 	}
 
@@ -692,6 +748,28 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	return string(raw), nil
+}
+
+// checkStoredGates returns an error that wraps job.ErrInvalid for a gate of phase that a
+// stored job of unit cannot hold. stored holds the encoded gates of phase, in the
+// same order.
+func checkStoredGates(stored []gateBody, phase *job.Phase, unit identity.Object) error {
+	for k := range stored {
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		scope, ok := storedGateScope(&stored[k], unit)
+		if !ok || scope != phase.Gates[k].Scope {
+			return fmt.Errorf("%w: gate scope", job.ErrInvalid)
+		}
+
+		// Defense in depth: the decode refuses a window that no rule allows.
+		// Never write one, so that a stored job always decodes.
+		if _, ok := storedGateWindow(stored[k].FreshAuth); !ok {
+			return fmt.Errorf("%w: gate window", job.ErrInvalid)
+		}
+	}
+
+	return nil
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an

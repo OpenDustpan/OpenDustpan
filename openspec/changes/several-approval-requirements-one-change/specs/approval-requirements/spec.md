@@ -96,7 +96,7 @@ The server SHALL decide at the approval which gates the approver can fill, and S
 
 ### Requirement: Each requirement keeps its own fresh window
 
-When a requirement sets `freshAuthSeconds` and the installation setting `freshAuthEnabled` is on, the server SHALL let an approval fill a slot of that gate only when the fresh step of the approver meets the window of that gate. A gate with no window SHALL accept an approval with no fresh step.
+When a requirement sets `freshAuthSeconds` and the installation setting `freshAuthEnabled` is on, the server SHALL let an approval fill a slot of that gate only when the fresh step of the approver meets the window of that gate. A gate with no window SHALL accept an approval with no fresh step. The server SHALL refuse to start a job when a default that applies has a window of 0. The recheck at dispatch SHALL take the shorter window of the default and the gate, and SHALL never take a longer one.
 
 #### Scenario: Two windows
 - **GIVEN** gate A with `freshAuthSeconds` 300 and gate B with no window, and `freshAuthEnabled` on
@@ -111,6 +111,15 @@ When a requirement sets `freshAuthSeconds` and the installation setting `freshAu
 #### Scenario: The setting is off
 - **GIVEN** `freshAuthEnabled` is off
 - **THEN** the gates keep the stored `freshAuthSeconds` and the job response shows that it is not enforced
+
+#### Scenario: A window of 0
+- **WHEN** a person starts a job and a default that applies has `freshAuthSeconds` 0
+- **THEN** the start fails with 503 and the code `gate.unavailable`, and the message names the requirement
+
+#### Scenario: A shorter window before dispatch
+- **GIVEN** a queued job whose gate has `freshAuthSeconds` 900 and one approval with a step of 10 minutes
+- **WHEN** the default changes to `freshAuthSeconds` 300 before the dispatch
+- **THEN** the gate has the window 300, the approval fills no slot, and the job waits for approval
 
 ### Requirement: No unless on a job
 

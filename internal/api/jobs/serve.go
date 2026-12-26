@@ -175,6 +175,12 @@ type gateResponse struct {
 	UnitOwners bool     `json:"unitOwners"`
 	AllowSelf  bool     `json:"allowSelf"`
 	BindPlan   bool     `json:"bindPlan"`
+	// FreshAuthSeconds is the longest age of the fresh step of an approval of
+	// the gate. It is null for a gate that asks for none.
+	FreshAuthSeconds *int `json:"freshAuthSeconds"`
+	// FreshAuthEnforced is false for a gate with no window, and while the
+	// installation setting freshAuthEnabled is off.
+	FreshAuthEnforced bool `json:"freshAuthEnforced"`
 }
 
 type approvalResponse struct {
@@ -516,16 +522,9 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 			ExitCode:    exitCodeOf(s),
 			StartedAt:   timeOrNil(s.StartedAt),
 			FinishedAt:  timeOrNil(s.FinishedAt),
-			Log:         nil,
+			Log:         logOf(s.Log),
 			CleanupMode: cleanupModeOf(s.CleanupMode),
 			RunAs:       runAsOf(s.RunAs),
-		}
-
-		if l := s.Log; l != nil {
-			rec.Log = &logRef{
-				ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(),
-				Redacted: !l.RedactedAt.IsZero(),
-			}
 		}
 
 		out.Steps = append(out.Steps, rec)
@@ -560,6 +559,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		out.Gates = append(out.Gates, gateResponse{
 			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
 			UnitOwners: g.UnitOwners, AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
+			FreshAuthSeconds: windowOf(g.FreshAuth), FreshAuthEnforced: g.FreshAuth.Set && freshRequired,
 		})
 	}
 
@@ -572,6 +572,26 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 	}
 
 	return out
+}
+
+// logOf returns the metadata of the log l of a step, or nil for none.
+func logOf(l *job.LogRef) *logRef {
+	if l == nil {
+		return nil
+	}
+
+	return &logRef{
+		ID: l.ID, Version: l.Version, Size: l.Size, Closed: !l.ClosedAt.IsZero(), Redacted: !l.RedactedAt.IsZero(),
+	}
+}
+
+// windowOf returns the seconds of the window f, or nil for none.
+func windowOf(f gate.FreshAuth) *int {
+	if !f.Set {
+		return nil
+	}
+
+	return &f.Seconds
 }
 
 // timeOrNil returns nil for the zero time, so that a field that was never
