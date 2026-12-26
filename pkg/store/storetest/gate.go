@@ -838,8 +838,10 @@ func testGateDeletedUnitFacts(t *testing.T, s GateStore, tc gateUnitCase) {
 	id := softDeleteUnitID(t, s, tc, fence)
 
 	got, err := facts.GetDeletedUnitFacts(t.Context(), "acme", tc.tool, id)
-	if err != nil || got.Collection != "payments" || len(got.Labels) != wantLabels {
-		t.Fatalf("GetDeletedUnitFacts() = %+v, %v, want collection payments and %d labels", got, err, wantLabels)
+	if err != nil || got.Name != tc.unit || got.Collection != "payments" ||
+		len(got.Labels) != wantLabels {
+		t.Fatalf("GetDeletedUnitFacts() = %+v, %v, want the name %s, collection payments and %d labels",
+			got, err, tc.unit, wantLabels)
 	}
 
 	wantFactsNotFound(t, facts, tc.tool, "unknown-id")

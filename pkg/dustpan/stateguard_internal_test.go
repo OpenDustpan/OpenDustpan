@@ -784,7 +784,7 @@ func TestInventoryFactsOfADeletedUnitGiveItsRealCollectionAndLabels(t *testing.T
 	f, _ := gateFacts(nil, byStableID)
 	f.deleted = fakeDeleted{
 		facts: map[string]inventory.DeletedFacts{
-			"ws-1": {Collection: "prod", Labels: map[string]string{"team": "core", "env": "prod"}},
+			"ws-1": {Name: "web", Collection: "prod", Labels: map[string]string{"team": "core", "env": "prod"}},
 		},
 		err: nil,
 	}

@@ -304,7 +304,7 @@ func TestDeletedUnitFactsReadFailure(t *testing.T) {
 				t.Fatalf("GetDeletedUnitFacts() = %v, want %v", factsErr, tc.want)
 			}
 
-			if !reflect.DeepEqual(got, inventory.DeletedFacts{Collection: "", Labels: nil}) {
+			if !reflect.DeepEqual(got, inventory.DeletedFacts{Name: "", Collection: "", Labels: nil}) {
 				t.Fatalf("GetDeletedUnitFacts() = %+v, want zero facts on failure", got)
 			}
 		})
@@ -340,7 +340,7 @@ func TestDeletedUnitFactsSelectFailure(t *testing.T) {
 		t.Fatalf("GetDeletedUnitFacts() = %+v, %v, want the select error", got, factsErr)
 	}
 
-	if !reflect.DeepEqual(got, inventory.DeletedFacts{Collection: "", Labels: nil}) {
+	if !reflect.DeepEqual(got, inventory.DeletedFacts{Name: "", Collection: "", Labels: nil}) {
 		t.Fatalf("GetDeletedUnitFacts() = %+v, want zero facts on failure", got)
 	}
 
