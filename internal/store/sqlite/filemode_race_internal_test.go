@@ -372,8 +372,9 @@ func TestStagedOpenFollowsThePolicyOfTheLiveDatabase(t *testing.T) {
 			requireNoError(t, "open staged", err)
 			t.Cleanup(func() { requireNoError(t, "close", conn.Close()) })
 
-			if err = attachLiveDatabase(t.Context(), conn, live); (err != nil) != tc.refused {
-				t.Fatalf("attach = %v, want refused %t", err, tc.refused)
+			err = attachLiveDatabase(t.Context(), conn, live)
+			if (err != nil) != tc.refused || errors.Is(err, ErrFileMode) != tc.refused {
+				t.Fatalf("attach = %v, want ErrFileMode %t", err, tc.refused)
 			}
 		})
 	}
@@ -396,4 +397,77 @@ func TestRestoreIntoAnAllowedWideDatabase(t *testing.T) {
 
 	_, err = st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
 	requireNoError(t, "apply", err)
+}
+
+// A wide staged file is refused before the open, also when the operator allows
+// a wide live database.
+func TestStagedOpenRefusesAWideStagedFile(t *testing.T) {
+	t.Parallel()
+
+	for name, policy := range map[string]widePolicy{"refuse": refuseWide, "allow": listWide} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			staged := stagedAndLive(t).staged
+			requireNoError(t, "chmod staged", os.Chmod(staged, wideMode()))
+
+			conn, err := openFencedStaged(staged, policy)
+			if err == nil {
+				requireNoError(t, "close", conn.Close())
+			}
+
+			if !errors.Is(err, ErrFileMode) {
+				t.Fatalf("open a wide staged file = %v, want ErrFileMode", err)
+			}
+		})
+	}
+}
+
+// Without the option of the operator, each of the two steps that write the
+// staged file refuses a live database that became wide after the start. Each
+// step runs alone here, as if the other one did not check.
+func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		step func(ctx context.Context, st *Store, staged storetest.StagedArea, path string) error
+	}{
+		{name: "first pass", step: func(
+			ctx context.Context, st *Store, staged storetest.StagedArea, path string,
+		) error {
+			return st.copyDurableFirstPass(ctx, staged.Swap, staged.Area, path)
+		}},
+		{name: "fence", step: func(
+			ctx context.Context, st *Store, _ storetest.StagedArea, path string,
+		) error {
+			keep, err := st.liveBookkeeping(ctx)
+			if err != nil {
+				return err
+			}
+
+			_, err = st.fenceStagedFile(ctx, path, st.path, keep,
+				func(context.Context, *sql.Tx, int64) error { return nil })
+
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			st, err := Open(t.Context(), writeDatabaseStub(t))
+			requireNoError(t, "open", err)
+			t.Cleanup(func() { requireNoError(t, "close", st.Close()) })
+
+			staged := storetest.StageRestoreArea(t, st)
+
+			path, err := st.areaPath(staged.Area)
+			requireNoError(t, "area path", err)
+			requireNoError(t, "chmod live", os.Chmod(st.path, wideMode()))
+
+			if err = tc.step(t.Context(), st, staged, path); !errors.Is(err, ErrFileMode) {
+				t.Fatalf("step = %v, want ErrFileMode", err)
+			}
+		})
+	}
 }

@@ -501,12 +501,25 @@ func openStagedFirstPass(path string, live widePolicy) (*sql.DB, error) {
 // SQLite opens each file of the connection through the private VFS, so the
 // rollback journal of the staged file is private to the owner. The attached
 // live database uses the same VFS. Its policy is live, because the operator can
-// allow a wide mode for the live database. The staged file has no such option:
-// the checks of the restore refuse a wide staged file in each case.
+// allow a wide mode for the live database. The staged file has no such option,
+// so a wide staged file is refused here in each case.
+//
+// Both databases must not use a rollback journal at the same time: SQLite then
+// makes a super-journal for a commit, and the private VFS refuses that file. The
+// live database is always in WAL mode, because each connection of the store sets
+// this mode.
 func openStaged(path, txlock string, live widePolicy) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
+	}
+
+	// Defense in depth: the other steps of the restore check the staged file
+	// too, and the VFS checks it when the policy of the live database is
+	// strict. This check stays so that no write goes to a wide staged file when
+	// the operator allows a wide live database. It does not rely on them.
+	if fileErr := checkPrivateFiles(databaseFiles(abs)...); fileErr != nil {
+		return nil, fmt.Errorf("fence staged namespaces: %w", fileErr)
 	}
 
 	query := url.Values{}
