@@ -114,6 +114,10 @@ func runOwnershipRuleRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Stor
 		"installation": "/api/dustpan/v1",
 	} {
 		ownershipLifecycle(ctx, t, env, level, scope+"/ownership-rules")
+		strictCreateOnly(ctx, t, env, strictObject{
+			level: level, item: scope + "/ownership-rules/once", doc: ownersEvaluateDoc, other: ownersNeverDoc,
+			stored: `"mode":"evaluate"`,
+		})
 	}
 
 	ownershipRefusals(ctx, t, env, base)

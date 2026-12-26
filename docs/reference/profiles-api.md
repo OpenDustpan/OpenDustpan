@@ -572,13 +572,13 @@ does the write one time.
 - **The scope.** The server keeps the first answer for the caller, the method,
   the path and the key. The same key from another caller, or on another path,
   is a new key. A caller never sees the answer of another caller.
-- **A replay.** A request with a known key and the same body, query and
-  `If-Match` header gets the first answer again, with its status and its headers, and the server
+- **A replay.** A request with a known key and the same body, query,
+  `If-Match` header and `If-None-Match` header gets the first answer again, with its status and its headers, and the server
   does not write again. The answer has the header `Idempotent-Replayed: true`.
   The server checks the permissions of the caller again before it sends the
   answer. A caller that lost the permission gets 403.
-- **Another request.** The server compares the body, the query and `If-Match`.
-  The same key with another body, query or `If-Match` answers 422 with
+- **Another request.** The server compares the body, the query, `If-Match` and
+  `If-None-Match`. The same key with another one of them answers 422 with
   the error code `request.idempotency-key-reused` and changes nothing.
 - **A request that runs.** A request with a key whose first request has not
   ended answers 409 with the error code `request.idempotency-key-in-progress`.

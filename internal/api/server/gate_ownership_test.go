@@ -452,6 +452,11 @@ func TestOwnershipRuleRoutesStepOfTheHandler(t *testing.T) {
 		wantCode(t, rec, errcode.MFAFreshStepRequired)
 	}
 
+	// A request that only makes a rule needs the step too.
+	create := putPrecondition(t, g.env.handler, item, ownersWith("evaluate", autoEntry), onlyCreate())
+	wantStatus(t, create, http.StatusForbidden)
+	wantCode(t, create, errcode.MFAFreshStepRequired)
+
 	// The service of this test accepts the write that the request does not show.
 	wantStatus(t, serveGate(t, g.env.handler, gateCall{http.MethodPut, item, ownersDoc, ""}), http.StatusOK)
 }

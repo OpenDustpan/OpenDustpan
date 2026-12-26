@@ -70,10 +70,10 @@ If the server cannot decide whether a change of paths, of approvers or of an ent
 
 ### Requirement: Create rule
 
-When a caller puts an ownership rule with no If-Match, or with the version 0, the server SHALL store it only as a new rule.
+When a caller puts an ownership rule with no If-Match, with the version 0, or with `If-None-Match: *`, the server SHALL store it only as a new rule. The server SHALL check this in the transaction of the write. The server SHALL refuse each other value of If-None-Match, and the header together with If-Match.
 
 #### Scenario: Create saves
-- **WHEN** The caller puts an unknown rule ID with no If-Match, or with If-Match "0".
+- **WHEN** The caller puts an unknown rule ID with no If-Match, with If-Match "0", or with `If-None-Match: *`.
 - **THEN** The server saves the rule and answers the rule with its new ETag.
 
 #### Scenario: Create adds a requirement
@@ -81,8 +81,12 @@ When a caller puts an ownership rule with no If-Match, or with the version 0, th
 - **THEN** The server treats the write as non-weakening.
 
 #### Scenario: Duplicate create refused
-- **WHEN** A caller puts an ID that already exists in the scope with no If-Match, or with If-Match "0".
-- **THEN** The server answers 428 with no If-Match and 409 gate.version-conflict with the version 0, and the stored rule is unchanged.
+- **WHEN** A caller puts an ID that already exists in the scope with no If-Match, with If-Match "0", or with `If-None-Match: *`.
+- **THEN** The server answers 428 with neither header, 409 gate.version-conflict with the version 0 and 412 gate.object-exists with `If-None-Match: *`, and the stored rule is unchanged.
+
+#### Scenario: Unclear precondition refused
+- **WHEN** A put carries If-None-Match with a version, with more than one value, or together with If-Match.
+- **THEN** The server answers 400 request.if-none-match-invalid and stores nothing.
 
 ### Requirement: Put with precondition
 
@@ -97,7 +101,7 @@ When a caller updates an existing ownership rule, the server SHALL check If-Matc
 - **THEN** The server answers 409 gate.version-conflict and the stored rule is unchanged.
 
 #### Scenario: Missing match refused
-- **WHEN** The caller updates or deletes an ownership rule with no If-Match.
+- **WHEN** The caller updates or deletes an ownership rule with no If-Match and no If-None-Match.
 - **THEN** The server answers 428 and the stored rule is unchanged.
 
 #### Scenario: Hostile rule text refused
