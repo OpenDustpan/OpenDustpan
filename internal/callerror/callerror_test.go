@@ -352,7 +352,7 @@ func (d dialed) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestHandshakeIsTheFailureOfTheCall(t *testing.T) {
 	t.Parallel()
 
-	failed := &valueError{"tls: protocol version not supported"}
+	failed := valueError{"tls: protocol version not supported"}
 
 	for name, tc := range map[string]struct {
 		transport dialed
