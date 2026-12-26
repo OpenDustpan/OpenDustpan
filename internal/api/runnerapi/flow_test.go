@@ -62,6 +62,10 @@ func TestFakeRunnerLifecycle(t *testing.T) {
 		t.Fatalf("renew = %+v, want a later expiry", renewed)
 	}
 
+	if renewed.Lease.Std() != runner.DefaultLease {
+		t.Fatalf("the lease of the renewal = %v, want %v", renewed.Lease.Std(), runner.DefaultLease)
+	}
+
 	endAfterSession(t, e, r, work.Operation, handoff)
 }
 

@@ -344,6 +344,35 @@ CREATE TABLE first_administrator_codes (
     CONSTRAINT first_administrator_codes_reason_check CHECK ((reason <> ''::text))
 );
 
+-- A corrupt follower must not block publication. Check only fields the
+-- server supplies, never the IDs copied from the trigger.
+CREATE TABLE follows_deliveries (
+    namespace_id       TEXT NOT NULL,
+    trigger_id         TEXT NOT NULL,
+    source_unit_id     TEXT NOT NULL,
+    version_id         TEXT NOT NULL,
+    target_unit_id     TEXT NOT NULL,
+    run_as_id          TEXT NOT NULL,
+    outcome            TEXT NOT NULL,
+    reason             TEXT NOT NULL,
+    limit_name         TEXT NOT NULL,
+    limit_value        BIGINT NOT NULL,
+    job_id             TEXT NOT NULL,
+    started_by         TEXT NOT NULL,
+    newer_version_id   TEXT NOT NULL,
+    published_at_ms    BIGINT NOT NULL,
+    ended_at_ms        BIGINT NOT NULL,
+    attempt_count      BIGINT NOT NULL,
+    next_attempt_ms    BIGINT NOT NULL,
+    claim_id           TEXT NOT NULL,
+    outage_since_ms    BIGINT NOT NULL,
+    notified_at_ms     BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id, trigger_id, version_id),
+    CHECK (outcome IN ('pending', 'started', 'refused', 'canceled', 'superseded', 'expired')),
+    CHECK ((outcome = 'started') = (job_id <> '')),
+    CHECK ((outcome = 'superseded') = (newer_version_id <> ''))
+);
+
 CREATE TABLE forge_account_links (
     kind text NOT NULL,
     host text NOT NULL,
@@ -1800,6 +1829,34 @@ CREATE TABLE sign_in_requests (
     max_age_ms bigint
 );
 
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id text NOT NULL,
+    job_id text NOT NULL,
+    linked_at_ms bigint NOT NULL,
+    CONSTRAINT source_snapshot_jobs_job_id_check CHECK ((job_id <> ''::text))
+);
+
+CREATE TABLE source_snapshots (
+    id text NOT NULL,
+    namespace_id text NOT NULL,
+    snapshot_key text NOT NULL,
+    request text NOT NULL,
+    state text NOT NULL,
+    pack_blob text NOT NULL,
+    pack_sha256 text NOT NULL,
+    pack_size bigint NOT NULL,
+    reason text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    ended_at_ms bigint NOT NULL,
+    CONSTRAINT source_snapshots_empty_pack_check CHECK (((state = 'ready'::text) OR ((pack_blob = ''::text) AND (pack_sha256 = ''::text) AND (pack_size = 0)))),
+    CONSTRAINT source_snapshots_id_check CHECK ((id ~ '^src-.'::text)),
+    CONSTRAINT source_snapshots_pack_check CHECK (((state = 'ready'::text) = ((pack_blob <> ''::text) AND (length(pack_sha256) = 64) AND (pack_size > 0)))),
+    CONSTRAINT source_snapshots_reason_check CHECK ((((state = 'failed'::text) = (reason <> ''::text)) AND (octet_length(reason) <= 1024))),
+    CONSTRAINT source_snapshots_request_check CHECK (((request IS JSON) AND (octet_length(request) <= 2097152))),
+    CONSTRAINT source_snapshots_snapshot_key_check CHECK ((snapshot_key ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT source_snapshots_state_check CHECK ((state = ANY (ARRAY['fetching'::text, 'ready'::text, 'failed'::text, 'deleting'::text])))
+);
+
 CREATE TABLE stack_tags (
     stack_id text NOT NULL,
     name text NOT NULL,
@@ -2043,6 +2100,9 @@ CREATE TABLE updates (
     token_id text DEFAULT ''::text NOT NULL,
     journal_records_changed boolean DEFAULT false NOT NULL,
     job_id text DEFAULT ''::text NOT NULL,
+    job_operation text DEFAULT ''::text NOT NULL,
+    job_claim bigint DEFAULT 0 NOT NULL,
+    job_fence bigint DEFAULT 0 NOT NULL,
     git_head text DEFAULT ''::text NOT NULL,
     cli_version text DEFAULT ''::text NOT NULL
 );
@@ -2144,6 +2204,10 @@ CREATE TABLE workspaces (
     lock_job_id text DEFAULT ''::text NOT NULL,
     locked_at_ms bigint DEFAULT 0 NOT NULL,
     current_state_version_id text DEFAULT ''::text NOT NULL,
+    state_generation bigint NOT NULL DEFAULT 0 CHECK (
+        (current_state_version_id = '' AND state_generation = 0) OR
+        (current_state_version_id <> '' AND state_generation > 0)
+    ),
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
     allow_forced_writes boolean DEFAULT false NOT NULL,
@@ -2633,6 +2697,12 @@ ALTER TABLE ONLY sign_in_providers
 ALTER TABLE ONLY sign_in_requests
     ADD CONSTRAINT sign_in_requests_pkey PRIMARY KEY (digest);
 
+ALTER TABLE ONLY source_snapshot_jobs
+    ADD CONSTRAINT source_snapshot_jobs_pkey PRIMARY KEY (snapshot_id, job_id);
+
+ALTER TABLE ONLY source_snapshots
+    ADD CONSTRAINT source_snapshots_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY stack_tags
     ADD CONSTRAINT stack_tags_pkey PRIMARY KEY (stack_id, name);
 
@@ -2766,6 +2836,13 @@ CREATE INDEX durable_operations_created ON durable_operations USING btree (creat
 CREATE INDEX durable_operations_open ON durable_operations USING btree (created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
 
 CREATE INDEX durable_operations_open_kind ON durable_operations USING btree (kind, created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
+
+CREATE INDEX follows_deliveries_due ON follows_deliveries (namespace_id, next_attempt_ms) WHERE outcome = 'pending';
+
+CREATE INDEX follows_deliveries_ended ON follows_deliveries (namespace_id, ended_at_ms)
+    WHERE outcome IN ('refused', 'canceled', 'superseded', 'expired');
+
+CREATE INDEX follows_deliveries_source ON follows_deliveries (namespace_id, source_unit_id) WHERE outcome = 'pending';
 
 CREATE INDEX forge_account_links_principal ON forge_account_links USING btree (principal_id);
 
@@ -2940,6 +3017,10 @@ CREATE INDEX sessions_principal ON sessions USING btree (principal_id, created_a
 CREATE INDEX sign_in_failures_window_end ON sign_in_failures USING btree (window_end_ms);
 
 CREATE INDEX sign_in_requests_expiry ON sign_in_requests USING btree (expires_at_ms);
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs USING btree (job_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots USING btree (namespace_id, snapshot_key) WHERE (state = ANY (ARRAY['fetching'::text, 'ready'::text]));
 
 CREATE INDEX stack_tags_name_value ON stack_tags USING btree (name, value, stack_id);
 
@@ -3234,6 +3315,12 @@ ALTER TABLE ONLY self_service_blueprints
 
 ALTER TABLE ONLY sessions
     ADD CONSTRAINT sessions_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY source_snapshot_jobs
+    ADD CONSTRAINT source_snapshot_jobs_snapshot_id_fkey FOREIGN KEY (snapshot_id) REFERENCES source_snapshots(id);
+
+ALTER TABLE ONLY source_snapshots
+    ADD CONSTRAINT source_snapshots_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY stack_tags
     ADD CONSTRAINT stack_tags_stack_id_fkey FOREIGN KEY (stack_id) REFERENCES stacks(id) ON DELETE CASCADE;
