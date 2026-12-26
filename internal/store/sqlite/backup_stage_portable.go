@@ -65,7 +65,7 @@ func (s *Store) stageFile(
 		return backup.Summary{}, err
 	}
 
-	if err := s.keepStaged(temp); err != nil {
+	if err := s.keepStaged(ctx, temp); err != nil {
 		removeSnapshot(temp)
 
 		return backup.Summary{}, err

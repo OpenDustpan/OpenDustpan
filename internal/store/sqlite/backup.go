@@ -713,9 +713,17 @@ func (s *Store) SchemaTables(ctx context.Context) ([]string, error) {
 
 // keepStaged makes temp the staging area, discarding the previous one. A failed
 // discard returns the error and keeps the new file out of the staging area.
-func (s *Store) keepStaged(temp string) error {
+//
+// Defense in depth: the steps of a stage stop when its context ends. This
+// check stays so that a stage that outlives Close cannot keep a file that no
+// store removes. It does not rely on those steps.
+func (s *Store) keepStaged(ctx context.Context, temp string) error {
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("keep the staged file: %w", err)
+	}
 
 	if s.stagingPath != "" {
 		if err := removeSnapshotErr(s.stagingPath); err != nil {

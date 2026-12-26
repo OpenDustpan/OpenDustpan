@@ -213,6 +213,47 @@ func TestSwapStopsBeforeTheClose(t *testing.T) {
 	}
 }
 
+// TestEndedCallsKeepAndRemoveNoFile proves that a call whose context ended
+// keeps no staged file and removes no staging area.
+func TestEndedCallsKeepAndRemoveNoFile(t *testing.T) {
+	t.Parallel()
+
+	s := openSwapStore(t)
+	staged := storetest.StageRestoreArea(t, s)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := s.keepStaged(ctx, "a staged file"); !errors.Is(err, context.Canceled) {
+		t.Errorf("keep = %v, want %v", err, context.Canceled)
+	}
+
+	if s.stagingPath != "" {
+		t.Errorf("staged file = %q, want none", s.stagingPath)
+	}
+
+	path, err := s.areaPath(staged.Area)
+	if err != nil {
+		t.Fatalf("area path: %v", err)
+	}
+
+	// The list of the restores needs a live context, so the test gives the
+	// loop its own.
+	if _, err = s.removeAreasOf(
+		ctx,
+		map[backup.RestoreID]bool{staged.Area.Restore: true},
+	); !errors.Is(
+		err,
+		context.Canceled,
+	) {
+		t.Errorf("remove = %v, want %v", err, context.Canceled)
+	}
+
+	if _, err = os.Stat(path); err != nil {
+		t.Errorf("the staging area is gone: %v", err)
+	}
+}
+
 // TestCallsAfterCloseAreRefused proves that no call that changes files beside
 // the database starts on a closed store.
 func TestCallsAfterCloseAreRefused(t *testing.T) {

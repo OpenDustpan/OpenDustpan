@@ -1384,6 +1384,12 @@ func (s *Store) removeEndedAreas(ctx context.Context, id backup.RestoreID) ([]ba
 		}
 	}
 
+	return s.removeAreasOf(ctx, ended)
+}
+
+// removeAreasOf removes the file of each staging area of a restore in ended,
+// and returns the areas that it removed.
+func (s *Store) removeAreasOf(ctx context.Context, ended map[backup.RestoreID]bool) ([]backup.StagingArea, error) {
 	areas, err := s.listAreas()
 	if err != nil {
 		return nil, err
@@ -1394,6 +1400,11 @@ func (s *Store) removeEndedAreas(ctx context.Context, id backup.RestoreID) ([]ba
 	for _, a := range areas {
 		if !ended[a.Restore] {
 			continue
+		}
+
+		// After Close, another store can stage an area of the same restore.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return dropped, fmt.Errorf("remove the staging areas: %w", ctxErr)
 		}
 
 		path, pathErr := s.areaPath(a)

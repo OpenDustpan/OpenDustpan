@@ -16,6 +16,7 @@
 - When the copy of the staged file of a restore fails, the log names the cause,
   for example a full disk.
 - A stop now ends each running export of a backup and each running stage, swap
-  and cleanup of a restore. It waits for them at most 15 seconds, so that none
-  leaves or writes a file later.
+  and cleanup of a restore, and waits for them, so that none leaves or writes a
+  file later. When one still runs after 15 seconds, the stop goes on and
+  reports an error.
 - What to do: nothing.
