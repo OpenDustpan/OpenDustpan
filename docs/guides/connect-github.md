@@ -384,14 +384,16 @@ The server then reads one time more.
 You can rename a repository while a job waits. So the server also reads the pull
 request when an event names a different repository and the number is the same. It
 does at most 5 such reads in one minute for a namespace, because each person who can
-close a pull request in one of your repositories can cause them.
+close a pull request in one of your repositories can cause them. The server tries an
+event above this limit again later.
 
 An event can get lost, for example while the server is down or in maintenance mode.
 So each server also reads the pull requests of all waiting write-back jobs when it
 starts, after a maintenance, and after a time in which its store did not answer. It
 starts one read each 12 seconds, so that the other work keeps its share of the calls
 to GitHub. With 100 waiting jobs, this takes 20 minutes. The server looks at its state
-each 30 seconds, so it can miss a shorter maintenance.
+each 30 seconds, so it can miss a shorter maintenance. The server log has a warning when
+events can get lost.
 
 A connection with a token gets no events. A job of such a connection can show an old
 state until the server starts again, or until a person cancels the job.
