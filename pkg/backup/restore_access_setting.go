@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -117,9 +118,17 @@ func RestoreAccessSettingDeclarations() []setting.Declaration {
 // rows a restore keeps when its caller does not hold server:restore-access.
 // Each of these keys widens a later restore, so a backup must not set it
 // through the restore of the settings table. A key that needs an extra
-// action to change is in this list.
+// action to change is in this list or in AlwaysKeptSettingKeys.
 func KeptSettingKeys() []string {
 	return []string{SettingRestoreAccessTables}
+}
+
+// AlwaysKeptSettingKeys returns the keys of the installation settings whose
+// live rows each restore keeps, for each caller and each swap decision. Only a
+// site administrator changes full sync, through the settings API, so no backup
+// turns it on or off. The stores add these keys to each swap themselves.
+func AlwaysKeptSettingKeys() []string {
+	return []string{principal.SettingFullSync}
 }
 
 // IsKeptSettingKey reports whether key is one of KeptSettingKeys. The stores

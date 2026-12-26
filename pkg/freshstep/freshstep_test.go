@@ -89,6 +89,7 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/tokens.go", "rotateToken", "requireFresh"},
 		{"internal/api/server/tokens.go", "freshFirst", "requireFresh"},
 		{"internal/api/server/tokenpolicy.go", "changeTokenPolicy", "requireFresh"},
+		{"internal/api/server/principals.go", "Handler.changeGroup", "requireFresh"},
 		{"internal/api/server/sessionpolicy.go", "Handler.setSessionPolicy", "checkFreshAuth"},
 		{"internal/api/server/providers.go", "Handler.createProvider", "checkFreshAuth"},
 		{"internal/api/server/sessionkeys.go", "Handler.rotate", "checkFreshAuth"},

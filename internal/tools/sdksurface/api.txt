@@ -1850,6 +1850,7 @@ const pkg/principal.GroupChangeAddMember pkg/principal.GroupChange = 0
 const pkg/principal.GroupChangeDelete pkg/principal.GroupChange = 2
 const pkg/principal.GroupChangeRemoveMember pkg/principal.GroupChange = 1
 const pkg/principal.GroupChangeRename pkg/principal.GroupChange = 3
+const pkg/principal.GroupFullSyncChangeKey untyped string = "fullSync"
 const pkg/principal.GroupTrustChangeKey untyped string = "trustedFromIdentityProvider"
 const pkg/principal.IDPrefix untyped string = "prn-"
 const pkg/principal.KindAgent pkg/principal.Kind = "agent"
@@ -1896,6 +1897,7 @@ const pkg/principal.ReasonNoWorkingBreakGlass untyped string = "principal.no-wor
 const pkg/principal.RemovalSourceIdentityProvider pkg/principal.RemovalSourceKind = "identity-provider"
 const pkg/principal.RemovalSourceSCIMToken pkg/principal.RemovalSourceKind = "scim-token"
 const pkg/principal.SettingBreakGlassTestPeriod untyped string = "principal.breakGlassTestPeriod"
+const pkg/principal.SettingFullSync untyped string = "principal.fullSync"
 const pkg/principal.SettingRemovalAlertCount untyped string = "principal.removalAlertCount"
 const pkg/principal.SettingRemovalAlertPercent untyped string = "principal.removalAlertPercent"
 const pkg/principal.SettingRemovalAlertWindow untyped string = "principal.removalAlertWindow"
@@ -2621,6 +2623,7 @@ func (*pkg/access.Service).GetGrant(ctx context.Context, id string) (pkg/access.
 func (*pkg/access.Service).GetRole(ctx context.Context, id string) (pkg/access.Role, error)
 func (*pkg/access.Service).Grant(ctx context.Context, e pkg/audit.Entry, granter pkg/identity.Principal, in pkg/access.GrantInput) (pkg/access.Grant, error)
 func (*pkg/access.Service).GrantsOf(ctx context.Context, subject pkg/access.Subject) ([]pkg/access.Grant, error)
+func (*pkg/access.Service).GroupOpenCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
 func (*pkg/access.Service).GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
 func (*pkg/access.Service).GroupTrustCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck
 func (*pkg/access.Service).ListGrants(ctx context.Context, obj pkg/identity.Object, req pkg/access.PageRequest) (pkg/access.Page, error)
@@ -4312,6 +4315,7 @@ func pkg/access.InstallationGrantsReachNamespaces(ctx context.Context, settings 
 func pkg/access.IsHousekeepingRefusal(err error) bool
 func pkg/access.IsProtectedRole(role pkg/access.Role) bool
 func pkg/access.IsSensitive(action pkg/identity.Action) bool
+func pkg/access.IsSiteAdministrator(ctx context.Context, authz pkg/identity.Authorizer, caller pkg/identity.Principal) (bool, error)
 func pkg/access.KindOf(obj pkg/identity.Object) (pkg/access.ObjectKind, bool)
 func pkg/access.MissingActionsReason(missing []pkg/access.HeldAction) string
 func pkg/access.MissingActionsReasonWithin(missing []pkg/access.HeldAction, limit int) string
@@ -4409,6 +4413,7 @@ func pkg/audit/audittest.RunEntryReader(t *testing.T, newStore pkg/audit/auditte
 func pkg/audit/audittest.RunFeed(t *testing.T, newStore pkg/audit/audittest.FeedFactory)
 func pkg/audit/audittest.RunFeedInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/audit/audittest.FeedMaintenanceStore)
 func pkg/backup.AddRestoreEvent(stored string, object string) (string, bool, error)
+func pkg/backup.AlwaysKeptSettingKeys() []string
 func pkg/backup.AttemptOf(token int64) string
 func pkg/backup.Check(ctx context.Context, target pkg/blob.Store, id pkg/backup.ID) error
 func pkg/backup.CheckColumns(table string, listed []string, live []string) error
@@ -5290,6 +5295,8 @@ func pkg/principal.BreakGlassTestDue(created time.Time, last time.Time, now time
 func pkg/principal.BreakGlassTestSettingDeclarations() []pkg/setting.Declaration
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
+func pkg/principal.FullSyncOn(value string) bool
+func pkg/principal.FullSyncSettingDeclarations() []pkg/setting.Declaration
 func pkg/principal.GroupRef(id string) string
 func pkg/principal.GroupTrustChange(before pkg/principal.GroupTrust, after pkg/principal.GroupTrust) pkg/audit.Change
 func pkg/principal.Housekeeping(purpose pkg/principal.HousekeepingPurpose) pkg/identity.Principal
@@ -7330,9 +7337,9 @@ type pkg/principal.GroupMapper interface{MapGroups(ctx context.Context, principa
 type pkg/principal.GroupMapping struct{CreatedAt time.Time; Source pkg/principal.MembershipSource; SourceID string; ClaimValue string; GroupID string; CreatedBy string}
 type pkg/principal.GroupMappingKey struct{Source pkg/principal.MembershipSource; SourceID string; ClaimValue string; GroupID string}
 type pkg/principal.GroupMappingStore interface{DeleteGroupMapping(ctx context.Context, key pkg/principal.GroupMappingKey, e pkg/audit.Entry) error; ListGroupMappings(ctx context.Context, source pkg/principal.MembershipSource, sourceID string) ([]pkg/principal.GroupMapping, error); PutGroupMapping(ctx context.Context, m pkg/principal.GroupMapping, e pkg/audit.Entry) error}
-type pkg/principal.GroupReach interface{CheckGroupReach(ctx context.Context, caller pkg/identity.Principal, groupID string) error; GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck; GroupTrustCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck}
+type pkg/principal.GroupReach interface{CheckGroupReach(ctx context.Context, caller pkg/identity.Principal, groupID string) error; GroupOpenCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck; GroupReachCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck; GroupTrustCheck(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck}
 type pkg/principal.GroupReads interface{ActsAs(ctx context.Context, groupID string) ([]string, error)}
-type pkg/principal.GroupStore interface{CreateGroup(ctx context.Context, g pkg/principal.Group, e pkg/audit.Entry) error; DeleteGroup(ctx context.Context, id string, e pkg/audit.Entry) error; GetGroup(ctx context.Context, id string) (pkg/principal.Group, error); ListGroups(ctx context.Context, q pkg/principal.Query) ([]pkg/principal.Group, int64, error); UpdateGroup(ctx context.Context, g pkg/principal.Group, e pkg/audit.Entry) error}
+type pkg/principal.GroupStore interface{CreateGroup(ctx context.Context, g pkg/principal.Group, e pkg/audit.Entry) error; DeleteGroup(ctx context.Context, id string, e pkg/audit.Entry) error; GetGroup(ctx context.Context, id string) (pkg/principal.Group, error); ListGroups(ctx context.Context, q pkg/principal.Query) ([]pkg/principal.Group, int64, error); UpdateGroup(ctx context.Context, g pkg/principal.Group, e pkg/audit.Entry, check pkg/principal.MemberCheck) error}
 type pkg/principal.GroupTrust struct{}
 type pkg/principal.GroupTrustStore interface{GroupTrusts(ctx context.Context, ids []string) (map[string]pkg/principal.GroupTrust, error); SetGroupTrust(ctx context.Context, groupID string, t pkg/principal.GroupTrust, e pkg/audit.Entry, check pkg/principal.MemberCheck) error}
 type pkg/principal.GroupUpdate struct{Name *string; Description *string; ClosedToIdentityProvider *bool}
@@ -7374,7 +7381,7 @@ type pkg/principal.Tokens interface{TokenManagers(ctx context.Context, id string
 type pkg/principal.WorkingBreakGlassCounter interface{CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error); CountWorkingBreakGlassInNamespace(ctx context.Context, ns pkg/namespace.Name, at time.Time) (int64, error)}
 type pkg/principal/principaltest.DevSubjectCase struct{Name string; Subject string; Dev bool}
 type pkg/principal/principaltest.Factory func(t *testing.T) pkg/principal.Store
-type pkg/principal/principaltest.GroupClaimsFixture struct{Applier pkg/principal.GroupClaimApplier; Store pkg/principal.Store; Mapping pkg/principal/principaltest.GroupMapperFixture; WithMapper func(mapper pkg/principal.GroupMapper) pkg/principal.GroupClaimApplier; WithProtected func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) pkg/principal.GroupClaimApplier; WithCover func(cover func(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck) pkg/principal.GroupClaimApplier; MakeTempAdmin func(t *testing.T, principalID string); GrantSiteAdministrator func(t *testing.T, subject pkg/access.Subject); BreakMemberWrites func(t *testing.T); BreakAuditAppends func(t *testing.T)}
+type pkg/principal/principaltest.GroupClaimsFixture struct{Applier pkg/principal.GroupClaimApplier; Store pkg/principal.Store; Settings pkg/setting.Store; Mapping pkg/principal/principaltest.GroupMapperFixture; WithMapper func(mapper pkg/principal.GroupMapper) pkg/principal.GroupClaimApplier; WithProtected func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) pkg/principal.GroupClaimApplier; WithCover func(cover func(ctx context.Context, caller pkg/identity.Principal, groupID string) pkg/principal.MemberCheck) pkg/principal.GroupClaimApplier; MakeTempAdmin func(t *testing.T, principalID string); GrantSiteAdministrator func(t *testing.T, subject pkg/access.Subject); BreakMemberWrites func(t *testing.T); BreakAuditAppends func(t *testing.T)}
 type pkg/principal/principaltest.GroupMapperFixture struct{Mapper pkg/principal.GroupMapper; Store pkg/principal.Store; SetMapping func(t *testing.T, source pkg/principal.MembershipSource, sourceID string, value string, groupIDs ...string); NamespacePrincipal func(t *testing.T) string; BreakReads func(t *testing.T)}
 type pkg/principal/principaltest.GroupMappingStore interface{pkg/principal.Store; pkg/principal.GroupMappingStore}
 type pkg/principal/principaltest.NamespaceFactory func(t *testing.T) pkg/principal/principaltest.NamespaceStore

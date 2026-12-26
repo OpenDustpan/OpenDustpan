@@ -152,6 +152,13 @@ When it is `true`, each holder of `server:restore` replaces the access tables in
 a restore. A change needs `server:manage-settings`, `server:restore-access` and
 a fresh console sign-in. See [Restore access setting](restore-access-setting.md).
 
+## The full sync setting
+
+The key `principal.fullSync` is a boolean with the default `false`. When it is
+`true`, the identity provider is trusted for every group, and each of its
+removals is final. Only a site administrator can change it. See
+[Trust the identity provider for every group](group-trust-identity-provider.md#trust-the-identity-provider-for-every-group).
+
 ## The temporary administrator session limit
 
 The key `tempadmin.session-limit` sets how long a new temporary administrator

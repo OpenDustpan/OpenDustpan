@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 )
@@ -23,17 +24,16 @@ type liveSettingRow struct {
 // database holds no row for loses its staged row, so the restored value never
 // stays when the live value is the default. The caller holds the write lock.
 // A key that backup.IsKeptSettingKey does not name returns backup.ErrCorrupt
-// before any write. Each query uses placeholders.
+// before any write. It also keeps the rows of backup.AlwaysKeptSettingKeys,
+// which no plan names. Each query uses placeholders.
 func (s *Store) keepLiveSettings(ctx context.Context, path string, keys []string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-
 	for _, key := range keys {
 		if !backup.IsKeptSettingKey(key) {
 			return fmt.Errorf("keep setting row %q: %w", key, backup.ErrCorrupt)
 		}
 	}
+
+	keys = slices.Concat(backup.AlwaysKeptSettingKeys(), keys)
 
 	rows, err := s.readLiveSettingRows(ctx, keys)
 	if err != nil {

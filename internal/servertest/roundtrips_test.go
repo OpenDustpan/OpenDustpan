@@ -2319,8 +2319,8 @@ func restoreModel() costModel {
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
-			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips,
+			profileTagTrips - profileLabelTrips - profileRetractionTrips + keptFullSyncTrips +
+			endedBackupMinimumTrips + endedSessionsTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2347,6 +2347,11 @@ const endedBackupMinimumTrips = 3
 // the password sign-in at "false", so the rule does not count the providers.
 // The count does not grow with the units.
 const restoredSignInPathTrips = 1
+
+// keptFullSyncTrips is the change in the fixed part for the full sync setting:
+// each swap attempt deletes the staged row and inserts the live row, 2
+// statements. The count does not grow with the units.
+const keptFullSyncTrips = 2
 
 // maintenanceScanSavedTrips is the change in the fixed part for the scan of
 // the active work: each of the 2 scans of a restore read the stacks of the

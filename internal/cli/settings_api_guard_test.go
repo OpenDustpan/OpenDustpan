@@ -35,6 +35,7 @@ func TestOnlyKnownSettingsTakeDatabaseValues(t *testing.T) {
 		"principal.breakGlassTestPeriod",
 		"profileCACertificates",
 		"profileProviderNetworks",
+		"principal.fullSync",
 		"principal.removalAlertCount",
 		"principal.removalAlertPercent",
 		"principal.removalAlertWindow",

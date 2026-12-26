@@ -126,6 +126,31 @@ type claimMemberStore interface {
 	ListGroupsOf(ctx context.Context, id string, q principal.Query) ([]principal.Group, int64, error)
 }
 
+// PrincipalIDOfSubject returns the ID of the person with the sign-in subject.
+func (e *Env) PrincipalIDOfSubject(ctx context.Context, tb testing.TB, subject string) string {
+	tb.Helper()
+
+	var id string
+
+	e.withStore(ctx, tb, func(st namespace.Store) error {
+		store, ok := st.(claimMemberStore)
+		if !ok {
+			return fmt.Errorf("%w: %T", errNoClaimMemberStore, st)
+		}
+
+		person, err := store.GetPrincipalBySubject(ctx, subject)
+		if err != nil {
+			return fmt.Errorf("read the person %s: %w", subject, err)
+		}
+
+		id = person.ID
+
+		return nil
+	})
+
+	return id
+}
+
 // GroupNamesOfSubject returns the names of the groups that the person with
 // the sign-in subject belongs to, in the order of the store.
 func (e *Env) GroupNamesOfSubject(ctx context.Context, tb testing.TB, subject string) []string {

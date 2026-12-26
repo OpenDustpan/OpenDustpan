@@ -88,3 +88,30 @@ func TestGroupWithHalfATrustGivesNoTrust(t *testing.T) {
 		t.Fatalf("trusted by %q, want no trust", info.TrustedBy)
 	}
 }
+
+// TestFullSyncReadsOnlyTheExactText proves that the read of a claim sync takes
+// only the text "true" as on. A person or another version can store any text.
+func TestFullSyncReadsOnlyTheExactText(t *testing.T) {
+	t.Parallel()
+
+	s := openUnmanagedScansInternalStore(t)
+	tx := claimTx{q: s.queries, srv: serverAuditTx{q: s.queries}}
+
+	for _, value := range []string{"true", "false", "", "TRUE", "1", "true ", "on"} {
+		want := value == "true"
+
+		if _, err := s.pool.Exec(t.Context(), `DELETE FROM settings`); err != nil {
+			t.Fatalf("clear the row: %v", err)
+		}
+
+		_, err := s.pool.Exec(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
+			VALUES ($1, 'principal.fullSync', $2, 1)`, serverScopeID, value)
+		if err != nil {
+			t.Fatalf("store the row %q: %v", value, err)
+		}
+
+		if got, err := tx.FullSync(t.Context()); err != nil || got != want {
+			t.Fatalf("full sync of the row %q = %t, %v; want %t", value, got, err, want)
+		}
+	}
+}

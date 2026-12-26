@@ -1290,19 +1290,24 @@ func (s *Service) getRoleFromReads(ctx context.Context, id string) (Role, error)
 	return s.GetRole(ctx, id)
 }
 
-// isSiteAdministrator reports whether the access decision makes caller a
-// site administrator: the bootstrap administrator, or a caller whom the
+// isSiteAdministrator is IsSiteAdministrator with the authorizer of s.
+func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Principal) (bool, error) {
+	return IsSiteAdministrator(ctx, s.authz, caller)
+}
+
+// IsSiteAdministrator reports whether the access decision of authz makes caller
+// a site administrator: the bootstrap administrator, or a caller whom the
 // decision allows every action of the site-administrator role on the
 // installation. A caller that the decision refuses one action is not a site
 // administrator. It returns the error of a decision that fails for another
 // reason than a denial.
-func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Principal) (bool, error) {
+func IsSiteAdministrator(ctx context.Context, authz identity.Authorizer, caller identity.Principal) (bool, error) {
 	if caller.Admin {
 		return true, nil
 	}
 
 	for _, action := range builtInActions(RoleSiteAdministrator) {
-		err := s.authz.Authorize(ctx, caller, action, identity.ServerObject())
+		err := authz.Authorize(ctx, caller, action, identity.ServerObject())
 		if err == nil {
 			continue
 		}

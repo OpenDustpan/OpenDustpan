@@ -28,6 +28,10 @@ func (r trustReach) GroupTrustCheck(context.Context, identity.Principal, string)
 	return func(context.Context, principal.GroupReads) error { return r.err }
 }
 
+func (r trustReach) GroupOpenCheck(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return r.err }
+}
+
 // trustFresh returns a guard that asks for a step when required is true and
 // refuses each step.
 func trustFresh(t *testing.T, required bool) freshstep.Guard {
@@ -177,4 +181,61 @@ func isTrusted(t *testing.T, s *principal.Service, id string) bool {
 	}
 
 	return got[id].Trusted()
+}
+
+// TestOpenAClosedGroupNeedsEachGuard proves that a change that opens a closed
+// group stops at each guard alone, and that a rename and a close need none.
+func TestOpenAClosedGroupNeedsEachGuard(t *testing.T) {
+	t.Parallel()
+
+	base := newServiceOverStore(t)
+	e := testEntry()
+	caller := adminCaller()
+
+	g, err := base.CreateGroup(t.Context(), e, principal.GroupInput{Name: "ops", Description: ""})
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+
+	closed, open, text := true, false, "Runs the platform"
+
+	toClose := principal.GroupUpdate{Name: nil, Description: nil, ClosedToIdentityProvider: &closed}
+	if _, err = base.UpdateGroup(t.Context(), e, caller, g.ID, toClose); err != nil {
+		t.Fatalf("close the group: %v", err)
+	}
+
+	toOpen := principal.GroupUpdate{Name: nil, Description: nil, ClosedToIdentityProvider: &open}
+
+	for _, tc := range []struct {
+		svc  *principal.Service
+		want error
+		name string
+	}{
+		{name: "no ports", svc: base, want: principal.ErrNoGroupTrust},
+		{name: "a stale step", svc: base.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, true)), want: errTrustFresh},
+		{
+			name: "an uncovered reach",
+			svc:  base.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: errTrustReach}, trustFresh(t, false)), want: errTrustReach,
+		},
+	} {
+		if _, err = tc.svc.UpdateGroup(t.Context(), e, caller, g.ID, toOpen); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+
+		if got, getErr := base.GetGroup(t.Context(), g.ID); getErr != nil || !got.ClosedToIdentityProvider {
+			t.Errorf("%s: group = %+v, %v; want it closed", tc.name, got, getErr)
+		}
+	}
+
+	describe := principal.GroupUpdate{Name: nil, Description: &text, ClosedToIdentityProvider: nil}
+	if _, err = base.UpdateGroup(t.Context(), e, caller, g.ID, describe); err != nil {
+		t.Fatalf("change the description: %v", err)
+	}
+
+	allowed := base.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, false))
+
+	got, err := allowed.UpdateGroup(t.Context(), e, caller, g.ID, toOpen)
+	if err != nil || got.ClosedToIdentityProvider {
+		t.Fatalf("open the group: %+v, %v", got, err)
+	}
 }

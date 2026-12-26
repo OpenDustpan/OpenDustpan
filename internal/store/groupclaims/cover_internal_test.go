@@ -27,7 +27,7 @@ func TestCoverReasonRefusesAGroupWithNoCheck(t *testing.T) {
 			tx: nil, e: entry, c: principal.GroupClaims{
 				PrincipalID: "", Source: "", SourceID: "", Groups: nil, Present: false,
 			},
-			protected: nil, protectErr: nil, check: nil, member: "alice", checks: checks, res: nil,
+			protected: nil, protectErr: nil, check: nil, member: "alice", checks: checks, res: nil, fullSync: false,
 		}
 
 		if reason := r.coverReason(t.Context(), "g-local"); !strings.HasPrefix(reason, "the member does not cover") {

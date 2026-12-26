@@ -517,8 +517,11 @@ func countGroupRows(ctx context.Context, q *db.Queries, pq principal.Query) (int
 func groupFromList(r db.ListGroupsRow) principal.Group { return groupOf(groupRow(r)) }
 
 // UpdateGroup implements principal.Store. It refuses a name that another
-// group holds without regard to case, in the same transaction as the write.
-func (s *Store) UpdateGroup(ctx context.Context, g principal.Group, e audit.Entry) error {
+// group holds without regard to case, in the same transaction as the write. It
+// runs check there before it opens a closed group.
+func (s *Store) UpdateGroup(
+	ctx context.Context, g principal.Group, e audit.Entry, check principal.MemberCheck,
+) error {
 	key := groupNameKey(g.Name)
 
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
@@ -531,6 +534,10 @@ func (s *Store) UpdateGroup(ctx context.Context, g principal.Group, e audit.Entr
 		case holder != g.ID:
 			return principal.ErrAlreadyExists
 		default:
+		}
+
+		if openErr := checkGroupOpen(ctx, q, g, check); openErr != nil {
+			return openErr
 		}
 
 		n, err := q.UpdateGroup(ctx, db.UpdateGroupParams{
@@ -555,6 +562,34 @@ func (s *Store) UpdateGroup(ctx context.Context, g principal.Group, e audit.Entr
 
 		return nil
 	})
+}
+
+// checkGroupOpen runs check when the write of g opens a group that is closed to
+// the identity provider now. It refuses such a write that has no check.
+func checkGroupOpen(ctx context.Context, q *db.Queries, g principal.Group, check principal.MemberCheck) error {
+	if g.ClosedToIdentityProvider {
+		return nil
+	}
+
+	row, err := q.GetGroupClaimState(ctx, g.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return principal.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select the switch of the group: %w", err)
+	}
+
+	if !row.ClosedToIdentityProvider {
+		return nil
+	}
+
+	if check == nil {
+		return fmt.Errorf("%w: the group is closed to the identity provider, and the change does not open it",
+			principal.ErrInvalid)
+	}
+
+	return check(ctx, grantReads{q: q})
 }
 
 // DeleteGroup implements principal.Store. It ends the group, its

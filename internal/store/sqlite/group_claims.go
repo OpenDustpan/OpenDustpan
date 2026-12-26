@@ -244,6 +244,24 @@ type claimTx struct {
 	claimReads
 }
 
+// FullSync implements groupclaims.Tx. No stored value means off. A change of the
+// setting and this transaction take the same lock first, so the value is the
+// last committed one.
+func (t claimTx) FullSync(ctx context.Context) (bool, error) {
+	value, err := t.q.GetSettingValue(ctx, db.GetSettingValueParams{
+		ScopeID: serverScopeID, Key: principal.SettingFullSync,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("select the full sync setting: %w", err)
+	}
+
+	return principal.FullSyncOn(value), nil
+}
+
 // Memberships implements groupclaims.Tx.
 func (t claimTx) Memberships(ctx context.Context, principalID string) ([]groupclaims.Membership, error) {
 	rows, err := t.q.ListCurrentMembershipsOfPrincipal(ctx, principalID)

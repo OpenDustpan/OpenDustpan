@@ -343,3 +343,90 @@ func TestGroupTrustCheckReadsNoSettingInTheTransaction(t *testing.T) {
 		t.Fatalf("set the trust: %v", err)
 	}
 }
+
+// TestOpenAClosedGroupNeedsTheReachOfTheCaller proves that the holder of
+// server:manage-groups opens a closed group only inside its own reach, and a
+// protected group only with server:manage-sign-in too.
+func TestOpenAClosedGroupNeedsTheReachOfTheCaller(t *testing.T) {
+	t.Parallel()
+
+	operator := access.RoleInstallationOperator
+
+	for _, tc := range []struct {
+		name       string
+		groupRole  string
+		callerRole string
+		actions    []identity.Action
+		allow      bool
+	}{
+		{"a harmless group", "", "", []identity.Action{identity.ActionServerManageGroups}, true},
+		{"a harmless group without the action", "", "", []identity.Action{identity.ActionServerManageSignIn}, false},
+		{
+			"a protected group outside the reach", operator, "",
+			[]identity.Action{identity.ActionServerManageGroups, identity.ActionServerManageSignIn},
+			false,
+		},
+		{
+			"a protected group without server:manage-sign-in", operator, operator,
+			[]identity.Action{identity.ActionServerManageGroups},
+			false,
+		},
+		{
+			"a protected group inside the reach", operator, operator,
+			[]identity.Action{identity.ActionServerManageGroups, identity.ActionServerManageSignIn},
+			true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			group := f.group(t, "ops")
+			f.closeGroup(t, group.ID)
+			caller := f.person(t, "mia")
+			f.grant(t, prn("mia"), f.customRole(t, tc.actions...).ID, identity.ServerObject())
+
+			f.grantRole(t, group, tc.groupRole)
+			f.grantRole(t, prn("mia"), tc.callerRole)
+
+			open := false
+			_, err := trustService(t, f, f.svc, f.store).UpdateGroup(t.Context(), testEntry(), caller, group.ID,
+				principal.GroupUpdate{Name: nil, Description: nil, ClosedToIdentityProvider: &open})
+
+			if refused := isRefusal(err); refused == tc.allow || (err == nil) != tc.allow {
+				t.Fatalf("open the group: err = %v, want allowed = %v", err, tc.allow)
+			}
+
+			got, err := f.store.GetGroup(t.Context(), group.ID)
+			if err != nil || got.ClosedToIdentityProvider == tc.allow {
+				t.Fatalf("group = %+v, %v; want closed = %v", got, err, !tc.allow)
+			}
+		})
+	}
+}
+
+// grantRole stores a grant of role on the installation, unless role is empty.
+func (f *fixture) grantRole(t *testing.T, subject access.Subject, role string) {
+	t.Helper()
+
+	if role != "" {
+		f.grant(t, subject, role, identity.ServerObject())
+	}
+}
+
+// closeGroup closes the group with the ID id to the identity provider.
+func (f *fixture) closeGroup(t *testing.T, id string) {
+	t.Helper()
+
+	g, err := f.store.GetGroup(t.Context(), id)
+	if err != nil {
+		t.Fatalf("read the group: %v", err)
+	}
+
+	g.ClosedToIdentityProvider = true
+
+	err = f.store.UpdateGroup(t.Context(), g, storetest.ServerChange(time.Unix(1, 0), "group:"+id), nil)
+	if err != nil {
+		t.Fatalf("close the group: %v", err)
+	}
+}

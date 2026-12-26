@@ -20,6 +20,51 @@ import (
 func (s *Service) GroupTrustCheck(
 	ctx context.Context, caller identity.Principal, groupID string,
 ) principal.MemberCheck {
+	return s.inWriteReachCheck(ctx, caller, groupID, func(ctx context.Context, w *Service) error {
+		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
+	})
+}
+
+// GroupOpenCheck implements principal.GroupReach. The closed switch stops
+// the identity provider in each group, also in a trusted group and while full
+// sync is on. A caller that opens the group gives the identity provider the
+// right to hand out the reach of the group.
+func (s *Service) GroupOpenCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+) principal.MemberCheck {
+	return s.inWriteReachCheck(ctx, caller, groupID, func(ctx context.Context, w *Service) error {
+		err := w.authz.Authorize(ctx, caller, identity.ActionServerManageGroups, identity.ServerObject())
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: the cover check that runs after this function
+		// refuses with no reach ports and on a failed read too; these two
+		// refusals stay so that the group never counts as not protected, and
+		// they do not rely on the cover check.
+		if err = w.reachReady(); err != nil {
+			return groupReachRefusal(groupID, nil, err)
+		}
+
+		protected, err := Protected(ctx, w.reach, groupID)
+		if err != nil {
+			return groupReachRefusal(groupID, nil, fmt.Errorf("read the protection of the group: %w", err))
+		}
+
+		if !protected {
+			return nil
+		}
+
+		return w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, identity.ServerObject())
+	})
+}
+
+// inWriteReachCheck returns a check that runs authorize and the cover check of
+// the group groupID with the reads of the write transaction.
+func (s *Service) inWriteReachCheck(
+	ctx context.Context, caller identity.Principal, groupID string,
+	authorize func(ctx context.Context, w *Service) error,
+) principal.MemberCheck {
 	if !caller.Admin {
 		w := *s
 		w.snapshotReach(ctx)
@@ -41,7 +86,7 @@ func (s *Service) GroupTrustCheck(
 
 		// Defense in depth: the route authorized the action before the write.
 		// This check does not rely on it: a revoke that commits first counts.
-		if err := w.authz.Authorize(ctx, caller, identity.ActionServerManageSignIn, server); err != nil {
+		if err := authorize(ctx, w); err != nil {
 			return err
 		}
 

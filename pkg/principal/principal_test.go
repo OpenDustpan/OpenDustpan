@@ -367,6 +367,7 @@ func TestUpdateGroupSwitchEntries(t *testing.T) {
 		{name: "set the same value again", value: &open, reason: ""},
 	}
 
+	svc = svc.WithGroupTrust(trustReach{fakeReach: fakeReach{}, err: nil}, trustFresh(t, false))
 	fx := switchFixture{svc: svc, st: st, entry: entry, id: g.ID}
 	for _, step := range steps {
 		fx.check(t, step)
