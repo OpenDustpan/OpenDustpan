@@ -42,7 +42,9 @@ func TestCallerEntryChannelAndUserAgent(t *testing.T) {
 
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", http.NoBody)
 			if tt.session {
-				r = r.WithContext(sessionauth.WithSession(r.Context()))
+				r = r.WithContext(
+					sessionauth.WithSession(r.Context(), sessionauth.SignIn{At: time.Time{}, Provider: ""}),
+				)
 			}
 
 			if tt.header != "" {
