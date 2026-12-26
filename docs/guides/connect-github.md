@@ -157,7 +157,9 @@ Rules for the registration:
   `10.20.0.0/16`. A range opens private-network addresses only (RFC 1918 and
   unique local). It must have at least 8 bits for IPv4 and 32 bits for IPv6.
   The server refuses loopback, link-local, metadata, unspecified and multicast
-  addresses also inside a range.
+  addresses also inside a range. When you run the components in separate
+  processes, set the ranges on the `api` and on the `worker` processes: the
+  worker gets the code of a job from the Git host.
 - A replacement keeps the `hookID`. To change the key, the event secret, the
   app ID or the address, send all four fields again. Send `If-Match` with the
   version that you read to make sure that no one else changed it. To change the
