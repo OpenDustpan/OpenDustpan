@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
@@ -95,10 +96,6 @@ var errPrincipalExists = errors.New("the principal exists")
 // errNotInInventory is the error for a unit that the inventory does not hold.
 var errNotInInventory = errors.New("the unit is not in the inventory")
 
-// errUnitBusyIndex is the error of the partial unique index on the unit
-// of the jobs that hold it, as a SQL adapter gets it from its driver.
-var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hold it")
-
 // memDB is the reference adapter of job.Store, job.FreezeStore and the
 // domain of the suite, in memory. One mutex stands for the transaction of
 // each write. It checks every rule before it changes anything, so a write
@@ -107,7 +104,9 @@ var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hol
 type memDB struct {
 	mu      sync.Mutex
 	durable durable.Store
-	fences  map[namespace.Name]int64
+	// operations is the store that durable is a handle on.
+	operations *durabletest.Mem
+	fences     map[namespace.Name]int64
 	// nsIDs maps a namespace to its ID, which names its blob scope.
 	nsIDs map[namespace.Name]namespace.ID
 	// records holds the rows that the recorder adds to the jobs.
@@ -137,9 +136,12 @@ type memDB struct {
 }
 
 func newMemDB() *memDB {
+	operations := durabletest.NewMem()
+
 	return &memDB{
 		mu:         sync.Mutex{},
-		durable:    durabletest.NewMem().Store(),
+		durable:    operations.Store(),
+		operations: operations,
 		fences:     map[namespace.Name]int64{},
 		itemKeys:   nil,
 		nsIDs:      map[namespace.Name]namespace.ID{},
@@ -414,7 +416,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !sameStart(first, &j) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
@@ -436,7 +438,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	stored.StateChangedAt = now
 
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -461,6 +463,11 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	return m.appendAudit(&stored, e, key)
+}
+
+// sameStart reports whether b can be a retry of the start of a.
+func sameStart(a, b *job.Job) bool {
+	return job.SameEditStart(a, b) || reflect.DeepEqual(a.Spec, b.Spec) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
@@ -551,6 +558,26 @@ func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	return copyJob(j), nil
 }
 
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	var none job.Job
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id, ok := m.keys[string(ns)+"/"+key]
+	if key == "" || !ok {
+		return none, false, nil
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
+		return none, false, nil
+	}
+
+	return copyJob(j), true, nil
+}
+
 // List implements job.Store.
 func (m *memDB) List(_ context.Context, f job.Filter) (job.Page, error) {
 	m.mu.Lock()
@@ -634,7 +661,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, fmt.Errorf("%w: job %s", job.ErrDamaged, c.Job)
 	}
 
-	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+	if err := m.checkEntries(fence, e); err != nil {
 		return job.Job{}, err
 	}
 
@@ -723,7 +750,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 
 	next := copyJob(cur)
 	now := time.Now().UTC()
-	next.State, next.Wait, next.Version = job.StateCanceled, job.WaitNone, cur.Version+1
+	next.State, next.Wait, next.WaitsFor, next.Version = job.StateCanceled, job.WaitNone, "", cur.Version+1
 	next.UpdatedAt, next.StateChangedAt = now, now
 
 	m.jobs[id] = &next
@@ -737,7 +764,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
-	next.Wait = job.WaitNone
+	next.Wait, next.WaitsFor = job.WaitNone, ""
 	if to == job.StateQueued {
 		next.Wait = c.Wait
 	}
@@ -1008,7 +1035,7 @@ func (m *memDB) RequireDefaults(
 	cur.Phases[cur.Current].Gates = gates
 	cur.State = job.StateAwaitingApproval
 	cur.Reason = job.ReasonApprovalDefault
-	cur.Wait = job.WaitNone
+	cur.Wait, cur.WaitsFor = job.WaitNone, ""
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	cur.StateChangedAt = cur.UpdatedAt
@@ -1016,8 +1043,10 @@ func (m *memDB) RequireDefaults(
 	return nil
 }
 
-func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
-	if !holdEntryOf(q, &e) {
+func (m *memDB) Hold(
+	_ context.Context, q *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
+) error {
+	if !holdEntryOf(q, &e) || h.Validate() != nil {
 		return job.ErrInvalid
 	}
 	if err := checkNamespace(f.Namespace, f, []audit.Entry{e}); err != nil {
@@ -1038,7 +1067,7 @@ func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e
 	if m.failAudit {
 		return errAuditAppend
 	}
-	cur.Wait = job.WaitApprovalDefaults
+	cur.Wait, cur.WaitsFor = h.Reason, h.For
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
@@ -1253,7 +1282,7 @@ func (m *memDB) checkManualLock(j *job.Job) error {
 func (m *memDB) checkUnit(j *job.Job) error {
 	for _, other := range m.jobs {
 		if other.ID != j.ID && other.Spec.Unit.UnitID() == j.Spec.Unit.UnitID() && holds(other) {
-			return fmt.Errorf("%w: %w", job.ErrUnitBusy, errUnitBusyIndex)
+			return &job.BusyError{Holder: other.ID, Unit: j.Spec.Unit}
 		}
 	}
 
@@ -1320,7 +1349,16 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.StartRequest) (string, error) {
 	start := req.WithLabels(j.Spec.RequiredLabels())
 
-	return m.startOp(ctx, &start)
+	op, err := m.startOp(ctx, &start)
+	if err != nil || j.Phases[j.Current].Claims == 0 {
+		return op, err
+	}
+
+	if kind := j.Phases[j.Current].Kind; kind != job.PhasePlan {
+		return "", fmt.Errorf("%w: the phase %s had a claim, and only a plan phase runs again", job.ErrInvalid, kind)
+	}
+
+	return op, m.operations.Restart(durable.ID(op))
 }
 
 // followUp starts the follow-up operation of kind k of the job j.
@@ -1569,6 +1607,9 @@ func replanChange(next *job.Job, _ *job.Change, _ time.Time) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }
@@ -1768,6 +1809,16 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,
