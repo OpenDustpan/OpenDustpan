@@ -69,8 +69,7 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
-		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil, marks: nil, proxyClaims: nil,
-		proxyChunks: 0, proxyBytes: 0,
+		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil, marks: nil, proxyClaims: nil, proxyChunks: 0, proxyBytes: 0,
 		recordToken: 1,
 	}
 }
@@ -385,8 +384,8 @@ func (f *sessionJobs) reserveLog(c job.PhaseClaim, ch *fakeChunk) error {
 	reserve := job.ChunkReserve{
 		Seq:    seq,
 		SHA256: hex.EncodeToString(sum[:]),
-		Size:   int64(len(data)),
-		Caps:   ch.caps,
+	Size:   int64(len(data)),
+	Caps:   ch.caps,
 		Newest: time.Time{},
 	}
 	newLog := testLogRef("jlv-test", 0, 0)

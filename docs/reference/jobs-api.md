@@ -411,13 +411,35 @@ The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "ne
 The list `damagedJobs.rows` holds the stored rows that the page read and that the server
 cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
 `state` and `unit`. The field `damaged` is the number of these entries. See
-[damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
+[damaged jobs](../guides/jobs.md#damaged-jobs). For a damaged job whose stack or
+workspace is deleted, `unit` has `"deleted": true`, and `tool` and `name` are
+empty. The answer of a cancel has the same `unit`. The field `nextPageToken`
 is not in the answer of the last page. The token is opaque: the server seals its cursor, so a token never names a job. A token works for the query that made it. A
 token that was changed, or that another query made, gets 400 with the code
 `request.page-token-invalid`. A value that is not valid gets 400 with the code
 `request.invalid-query`. One request reads at most 2,000 jobs from the store. When it
 reaches that limit, the page can hold fewer jobs than `pageSize`, and it still has a
 `nextPageToken`. Continue with the token.
+
+## Read the proxy records of a job
+
+`GET /namespaces/{namespace}/jobs/{job_id}/proxy-records` reads the requests that
+the steps of one phase sent through the job proxy. See
+[Read the requests of a job through the job proxy](../guides/job-proxy-records.md)
+for an example and the fields of the answer.
+
+| Query value | Content |
+| --- | --- |
+| `phase` | `plan`, `apply` or `deliver`. Required. |
+| `after` | The `seq` of the last record that the client has. The default is `0`. |
+| `limit` | The largest number of records on the page, from 1 to 1000. The default is 100. |
+
+A value that is not valid gets 400 with the code `request.invalid-query`. A phase
+that the job does not have gets 404 with the code `job.log-not-available`. Records
+whose retention period ended get 410 with the code `job.log-gone`. A read counts
+as an open stream while it runs, so it has the two limits of open log streams. It also
+has the time limit of a log stream, 10 minutes. At this limit, or when the server
+stops, the answer is 503 with the code `job.records-read-stopped` and no record.
 
 ## Read the proxy records of a job
 
@@ -546,7 +568,7 @@ path of an input starts with `/inputs`, and an option has a path such as
 |---|---|
 | `value` | `value` holds the value |
 | `masked` | The server does not show the value. `reason` is `sensitive` when the tool marks the value as sensitive, or when the value holds a copy of a sensitive value. It is `unclassified` when the server cannot tell if the value is sensitive. It is `not-stored` when the tool left the value out of the plan. A value that is `not-stored` can also be unknown: Pulumi writes the same text for both |
-| `unknown` | The tool knows the value only after the apply |
+| `unknown` | The tool knows the value, or a part of it, only after the apply. When the server also masks this side, `reason` says why. `hiddenPart` is `true` when the plan holds a part of that value. The reveal lists only the values that differ, so it shows that part only when the change changes it. It does not show the part when the two sides have different types, for example a text and an object |
 | `absent` | This side has no value |
 | `omitted` | The value is larger than 16 KiB, so no answer shows it. `size` is its size in bytes |
 
@@ -685,7 +707,7 @@ launcher gets an error and can send the end of the phase again.
 | --- | --- |
 | `id` | The job ID, which starts with `job-` |
 | `namespace` | The name of the namespace |
-| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start) |
+| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start). `deleted` is `true` only for a damaged job whose stack or workspace is deleted |
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
