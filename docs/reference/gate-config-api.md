@@ -277,7 +277,12 @@ same value in quotes. A new object has version 1.
   version is another one, the answer is 409 with `gate.version-conflict`. A read
   of the object answers the current version in the `ETag` header. Read it, then
   repeat the change with that version.
-- A `PUT` without `If-Match` replaces the stored object, or makes it.
+- A `PUT` with the header `If-None-Match: *` only makes a new object. If the
+  object exists, the answer is 412 with `gate.object-exists`, and nothing changes.
+  The server checks this in the transaction of the write, so of two such requests
+  at the same time only one makes the object.
+- A `PUT` with neither header replaces the stored object, or makes it. A `PUT` with
+  both headers, or with another value of `If-None-Match`, answers 400.
 - A `DELETE` with `If-Match` deletes that version only. Without it, the
   `DELETE` deletes the stored version. For an object that does not exist, the
   answer is 404.
@@ -365,8 +370,9 @@ the stacks and workspaces in its scope. When a lock is held, the save answers
 409 with the code `gate.held-locks` and stores nothing. The field `heldLocks` of
 the answer lists each lock: the unit (`unitID`, `tool`, `namespace`, `name`),
 the `holder` and the time `since`. Repeat the save with `"acceptHeldLocks": true`
-to save the gate. The audit entry of the save names each held lock. A manual
-lock does not count: it does not pass the gates.
+to save the gate. The audit entry of the save names each held lock. One
+save accepts at most 1000 held locks. With more, the save answers 422 with the
+code `gate.limit` and stores nothing. A manual lock does not count: it does not pass the gates.
 
 ```json
 {
@@ -391,6 +397,12 @@ no lock.
 An answer also holds `id` and `version`. The policy must have the effect
 `forbid`. A policy with the effect `permit` fails with 422. A policy that names
 an action that the server does not know also fails with 422.
+
+A policy can name one stack or workspace as the resource, for example
+`OpenDustpan::Object::"pulumi:acme/web/prod"`. The server compares the current
+name, also for a job that started before a rename. After a rename, the policy does
+not follow the stack to its new name. To keep a limit on a stack after a rename,
+save it at the scope of the stack.
 
 ## Audit entries
 
@@ -428,6 +440,7 @@ Each answer holds the field `errorCode`.
 | 400 | `request.body-invalid` | The body is not one JSON object, has a field that is not in the list, or names an `id` or a scope | Send the body of [the gate document](#the-gate-document) or of [the access limit document](#the-access-limit-document), with no `id` and no `scope` |
 | 400 | `request.invalid-object` | The collection name, the tool or the unit name in the path is not valid | Check the name with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/collections"` |
 | 400 | `request.if-match-invalid` | The `If-Match` header is not one version in quotes | Send `-H 'If-Match: "1"'` |
+| 400 | `request.if-none-match-invalid` | The `If-None-Match` header is not `*`, or the request has an `If-Match` header too | Send `-H 'If-None-Match: *'` to only make an object, or `-H 'If-Match: "1"'` to replace one |
 | 403 | `access.denied` | The caller lacks the action. A holder of a namespace action only gets this answer on a route of the installation. | List the grants of the caller with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/me/grants"` |
 | 403 | `mfa.fresh-step-required` | The setting `freshAuthEnabled` is on, and the change has no recent sign-in or uses an access token | Sign in again, then repeat the call with the session (see [Sign in for a change](#sign-in-for-a-change)) |
 | 404 | `gate.not-found` | The object does not exist at the scope, or another scope holds it | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"` |
@@ -435,6 +448,7 @@ Each answer holds the field `errorCode`.
 | 409 | `gate.version-conflict` | The stored version is not the version of `If-Match` | Read the version with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-default"`, then repeat the change with `If-Match` |
 | 409 | `gate.held-locks` | A gate at `state.write`, and tools hold locks on stacks or workspaces in its scope. The answer lists each lock. The server stores nothing. | Repeat the call with `"acceptHeldLocks": true` in the body (see [Held locks](#held-locks)) |
 | 409 | `gate.final` | A final gate forbids the change, or the change needs a reason. For an approval rule: a wider scope holds a rule with the same ID. | List the rules of the wider scope with `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/acme/approval-rules"`, then choose another ID |
+| 412 | `gate.object-exists` | The `PUT` has `If-None-Match: *` and the object exists | Read the object with `curl -i -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then choose another ID or replace it with `If-Match` |
 | 422 | `gate.invalid` | A field is not valid, an ID is not valid, or the engine refuses the policy. The message names the first problem. | Fix the field that the message names, then repeat the call |
 | 422 | `gate.limit` | A condition, an `unless` clause or a policy is over 4 KiB, or the scope holds the most objects of the kind. For approval rules the most is 64. | List the scope with `curl -H "Authorization: Bearer $TOKEN" "$SCOPE/approval-rules"`, then delete an object that you do not need |
 | 403 | `gate.limit-group-reach` | An access limit names a group, and the caller may not manage groups with `server:manage-groups`. The server stores nothing. | Ask a holder of `server:manage-groups` to save the limit |

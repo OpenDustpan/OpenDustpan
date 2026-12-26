@@ -262,6 +262,9 @@ type HeaderedSessionRequest struct {
 
 	// IfMatch is the If-Match header of the request. Empty sends none.
 	IfMatch string
+	// IfNoneMatch is the If-None-Match header of the request. Empty sends
+	// none.
+	IfNoneMatch string
 	// UserAgent is the User-Agent header of the request. Empty keeps the
 	// client default.
 	UserAgent string
@@ -284,6 +287,10 @@ func (e *Env) FreshAdminHeaderedStatus(ctx context.Context, tb testing.TB, req H
 	header := sessionHeader(csrf)
 	if req.IfMatch != "" {
 		header.Set("If-Match", req.IfMatch)
+	}
+
+	if req.IfNoneMatch != "" {
+		header.Set("If-None-Match", req.IfNoneMatch)
 	}
 
 	if req.UserAgent != "" {

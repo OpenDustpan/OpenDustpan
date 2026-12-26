@@ -1409,11 +1409,17 @@ func declareForcedMerge(t *testing.T, baseContent string) forcedMerge {
 func enableForcedWrite(fctx context.Context, t *testing.T, ff fixture) {
 	t.Helper()
 
-	_, err := ff.namespaces.SetOverrides(fctx, ff.ws.Ref.Namespace, namespace.Overrides{Forced: true, Unlocked: false})
+	err := ff.setNamespaceOverrides(fctx, namespace.Overrides{Forced: true, Unlocked: false})
 	if err != nil {
 		t.Fatalf("force namespace switch: %v", err)
 	}
-	if _, err = ff.svc.SetOverrides(fctx, ff.ws.ID, namespace.Overrides{Forced: true, Unlocked: false}); err != nil {
+	_, err = ff.svc.SetOverrides(
+		fctx,
+		ff.ws.ID,
+		namespace.Overrides{Forced: true, Unlocked: false},
+		switchEntry(),
+	)
+	if err != nil {
 		t.Fatalf("force unit switch: %v", err)
 	}
 }
@@ -1883,11 +1889,17 @@ func checkFindClaimUnlocked(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	claimedFixture(t, f)
 	ctx := t.Context()
-	_, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, namespace.Overrides{Forced: false, Unlocked: true})
+	err := f.setNamespaceOverrides(ctx, namespace.Overrides{Forced: false, Unlocked: true})
 	if err != nil {
 		t.Fatalf("namespace switch: %v", err)
 	}
-	if _, err = f.svc.SetOverrides(ctx, f.ws.ID, namespace.Overrides{Forced: false, Unlocked: true}); err != nil {
+	_, err = f.svc.SetOverrides(
+		ctx,
+		f.ws.ID,
+		namespace.Overrides{Forced: false, Unlocked: true},
+		switchEntry(),
+	)
+	if err != nil {
 		t.Fatalf("unit switch: %v", err)
 	}
 	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {

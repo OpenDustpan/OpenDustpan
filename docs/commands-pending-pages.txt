@@ -30,6 +30,7 @@ docs/guides/ip-allowlists.md
 docs/guides/job-cancel.md
 docs/guides/jobs.md
 docs/guides/kubernetes.md
+docs/guides/launcher-credentials.md
 docs/guides/launcher-steps.md
 docs/guides/ldap-sign-in.md
 docs/guides/load.md
@@ -60,6 +61,7 @@ docs/guides/runner-step-user.md
 docs/guides/runners.md
 docs/guides/s3-blobs.md
 docs/guides/saved-views.md
+docs/guides/schedule-triggers.md
 docs/guides/session-keys.md
 docs/guides/settings.md
 docs/guides/several-instances.md
@@ -70,6 +72,7 @@ docs/guides/state-write-gates.md
 docs/guides/step-process-cleanup.md
 docs/guides/superseded-checkpoint-grace.md
 docs/guides/terragrunt.md
+docs/guides/unit-settings-pool.md
 docs/guides/unit-states.md
 docs/guides/unmanaged-sweep-store.md
 docs/reference/api-description.md

@@ -445,10 +445,20 @@ func do(
 	}
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(deadlineRecorder{ResponseRecorder: rec}, req)
 
 	return rec
 }
+
+// deadlineRecorder is a recorder that accepts a read deadline, as the
+// connection of a real server does. The write path refuses a writer that
+// cannot set one.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+}
+
+// SetReadDeadline accepts each deadline.
+func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
 
 // bearer returns the header of a Bearer token.
 func bearer(token string) map[string]string {

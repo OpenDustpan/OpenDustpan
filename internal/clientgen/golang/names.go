@@ -71,7 +71,7 @@ func packageNames() []string {
 func reservedTypes() []string {
 	return []string{
 		"Client", "Response", "Error", "Option", "CallOption", "New", "WithToken", "WithHTTPClient",
-		"WithIdempotencyKey", "WithIfMatch", "ErrInvalidResponse", "ErrOption", "ErrBody",
+		"WithIdempotencyKey", "WithIfMatch", "WithCreateOnly", "ErrInvalidResponse", "ErrOption", "ErrBody",
 		"Version", "DescriptionVersion", "ServerRelease", "GeneratorVersion",
 	}
 }

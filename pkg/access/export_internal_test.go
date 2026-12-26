@@ -128,3 +128,12 @@ func (r *grantReference) ProofReachForTest() ([]HeldAction, bool) {
 
 	return r.proof.ApprovedReach(), true
 }
+
+// ReachForTest returns the actions of the ordinary reach walk.
+func (s *Service) ReachForTest(ctx context.Context, id string) ([]HeldAction, error) {
+	reach, err := ReachOf(ctx, s.reach, id)
+	if err != nil {
+		return nil, err
+	}
+	return reach.heldActions(), nil
+}
