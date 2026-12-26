@@ -113,7 +113,8 @@ func TestFailedSwapKeepsTheStagedFile(t *testing.T) {
 
 			s := openSwapStore(t)
 			staged := storetest.StageRestoreArea(t, s)
-			path, work := stagedPaths(t, s, staged)
+			path := stagedPath(t, s, staged)
+			work := mustWorkCopyPath(t, path)
 			before := mustReadFile(t, path)
 
 			s.swapBeforeRenameHook = func(context.Context) error { return errRenameFault }
@@ -134,9 +135,8 @@ func TestFailedSwapKeepsTheStagedFile(t *testing.T) {
 	}
 }
 
-// stagedPaths returns the paths of the staged file of staged and of its work
-// copy.
-func stagedPaths(t *testing.T, s *Store, staged storetest.StagedArea) (string, string) {
+// stagedPath returns the path of the staged file of staged.
+func stagedPath(t *testing.T, s *Store, staged storetest.StagedArea) string {
 	t.Helper()
 
 	path, err := s.areaPath(staged.Area)
@@ -144,12 +144,19 @@ func stagedPaths(t *testing.T, s *Store, staged storetest.StagedArea) (string, s
 		t.Fatalf("area path: %v", err)
 	}
 
+	return path
+}
+
+// mustWorkCopyPath returns the path of the work copy of the staged file path.
+func mustWorkCopyPath(t *testing.T, path string) string {
+	t.Helper()
+
 	work, err := workCopyPath(path)
 	if err != nil {
 		t.Fatalf("work copy path: %v", err)
 	}
 
-	return path, work
+	return work
 }
 
 // TestStaleHolderMakesNoWorkCopy proves the two checks of the fence before the
@@ -161,7 +168,8 @@ func TestStaleHolderMakesNoWorkCopy(t *testing.T) {
 
 	s := openSwapStore(t)
 	staged := storetest.StageRestoreArea(t, s)
-	path, work := stagedPaths(t, s, staged)
+	path := stagedPath(t, s, staged)
+	work := mustWorkCopyPath(t, path)
 	ops := s.DurableOperationsPort()
 
 	if err := ops.Release(t.Context(), getOperation(t, ops, staged.Swap.Operation).Claim); err != nil {
