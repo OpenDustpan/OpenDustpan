@@ -65,7 +65,7 @@ func requireRefusedLookup(t *testing.T, warm int) {
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 			UsernameClaim: "", EmailClaim: "",
-		},
+		}, CASServerURL: "", CASSubjectAttribute: "",
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)

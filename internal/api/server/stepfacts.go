@@ -105,7 +105,7 @@ func (s *SignIn) StepMethod(ctx context.Context, id string) (sessionauth.StepMet
 		return sessionauth.StepMethodUnknown, fmt.Errorf("read the sign-in provider of the session: %w", err)
 	}
 
-	if p.Mode == session.ModeOIDC {
+	if p.Mode == session.ModeOIDC || p.Mode == session.ModeCAS {
 		return sessionauth.StepMethodSSO, nil
 	}
 

@@ -35,7 +35,7 @@ func (s phantomProviderList) ListProviderConfigs(ctx context.Context) ([]session
 		Scopes: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: 1, AutoCreate: false, Enabled: true,
+		}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: true,
 	}
 
 	return append(list, phantom), nil

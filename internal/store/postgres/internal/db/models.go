@@ -1593,24 +1593,26 @@ type SignInFailure struct {
 }
 
 type SignInProvider struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       bool
-	Enabled          bool
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
+	ProviderID          string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          bool
+	Enabled             bool
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	Mode                string
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
 }
 
 type SignInRequest struct {

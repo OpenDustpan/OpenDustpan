@@ -78,7 +78,7 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 		OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: 1, AutoCreate: false, Enabled: enabled,
+		}, CASServerURL: "", CASSubjectAttribute: "", Version: 1, AutoCreate: false, Enabled: enabled,
 	}
 
 	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
@@ -95,7 +95,7 @@ func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
 		SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
 			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
-		}, Version: version + 1, AutoCreate: false, Enabled: false,
+		}, CASServerURL: "", CASSubjectAttribute: "", Version: version + 1, AutoCreate: false, Enabled: false,
 	}
 }
 

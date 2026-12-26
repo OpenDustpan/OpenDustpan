@@ -247,6 +247,25 @@ func TestWrapHandshake(t *testing.T) {
 			want: "refused",
 		},
 		{
+			name: "the alert in the text of a client library",
+			err: fakeError(
+				`LDAP Result Code 200: TLS handshake failed (remote error: tls: protocol version not supported)`,
+			),
+			want: "refused",
+		},
+		{
+			name: "a name of a certificate with the text of the alert",
+			err: fakeError(
+				"tls: failed to verify certificate: valid for tls: protocol version not supported, not cas.example",
+			),
+			want: "kept",
+		},
+		{
+			name: "a name with the text of a selected version",
+			err:  fakeError(`x509: cannot parse URI ":server selected unsupported protocol version 301"`),
+			want: "kept",
+		},
+		{
 			name: "dial timeout",
 			err:  fakeError("dial tcp 10.0.0.5:636: i/o timeout"),
 			want: "kept",

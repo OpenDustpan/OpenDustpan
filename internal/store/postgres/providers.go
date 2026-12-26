@@ -144,24 +144,26 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 		}
 
 		n, err := tx.q.CreateSignInProvider(ctx, db.CreateSignInProviderParams{
-			ProviderID:       row.ProviderID,
-			Issuer:           row.Issuer,
-			DisplayName:      row.DisplayName,
-			ClientID:         row.ClientID,
-			ClientSecret:     row.ClientSecret,
-			Scopes:           row.Scopes,
-			AutoCreate:       row.AutoCreate,
-			Enabled:          row.Enabled,
-			CreatedAtMs:      row.CreatedAtMs,
-			UpdatedAtMs:      row.UpdatedAtMs,
-			Version:          row.Version,
-			Mode:             row.Mode,
-			AuthorizationUrl: row.OAuth.AuthorizationURL,
-			TokenUrl:         row.OAuth.TokenURL,
-			UserinfoUrl:      row.OAuth.UserinfoURL,
-			NameClaim:        row.OAuth.NameClaim,
-			UsernameClaim:    row.OAuth.UsernameClaim,
-			EmailClaim:       row.OAuth.EmailClaim,
+			ProviderID:          row.ProviderID,
+			Issuer:              row.Issuer,
+			DisplayName:         row.DisplayName,
+			ClientID:            row.ClientID,
+			ClientSecret:        row.ClientSecret,
+			Scopes:              row.Scopes,
+			AutoCreate:          row.AutoCreate,
+			Enabled:             row.Enabled,
+			CreatedAtMs:         row.CreatedAtMs,
+			UpdatedAtMs:         row.UpdatedAtMs,
+			Version:             row.Version,
+			Mode:                row.Mode,
+			AuthorizationUrl:    row.OAuth.AuthorizationURL,
+			TokenUrl:            row.OAuth.TokenURL,
+			UserinfoUrl:         row.OAuth.UserinfoURL,
+			NameClaim:           row.OAuth.NameClaim,
+			UsernameClaim:       row.OAuth.UsernameClaim,
+			EmailClaim:          row.OAuth.EmailClaim,
+			CasServerUrl:        row.CASServerURL,
+			CasSubjectAttribute: row.CASSubjectAttribute,
 		})
 		if err != nil {
 			return fmt.Errorf("insert sign-in provider: %w", err)
@@ -225,22 +227,24 @@ func (s *Store) UpdateProviderConfig(
 		}
 
 		n, err := tx.q.UpdateSignInProvider(ctx, db.UpdateSignInProviderParams{
-			Issuer:           row.Issuer,
-			DisplayName:      row.DisplayName,
-			ClientID:         row.ClientID,
-			ClientSecret:     row.ClientSecret,
-			Scopes:           row.Scopes,
-			AutoCreate:       row.AutoCreate,
-			Enabled:          row.Enabled,
-			UpdatedAtMs:      row.UpdatedAtMs,
-			Version:          row.Version,
-			ProviderID:       row.ProviderID,
-			AuthorizationUrl: row.OAuth.AuthorizationURL,
-			TokenUrl:         row.OAuth.TokenURL,
-			UserinfoUrl:      row.OAuth.UserinfoURL,
-			NameClaim:        row.OAuth.NameClaim,
-			UsernameClaim:    row.OAuth.UsernameClaim,
-			EmailClaim:       row.OAuth.EmailClaim,
+			Issuer:              row.Issuer,
+			DisplayName:         row.DisplayName,
+			ClientID:            row.ClientID,
+			ClientSecret:        row.ClientSecret,
+			Scopes:              row.Scopes,
+			AutoCreate:          row.AutoCreate,
+			Enabled:             row.Enabled,
+			UpdatedAtMs:         row.UpdatedAtMs,
+			Version:             row.Version,
+			ProviderID:          row.ProviderID,
+			AuthorizationUrl:    row.OAuth.AuthorizationURL,
+			TokenUrl:            row.OAuth.TokenURL,
+			UserinfoUrl:         row.OAuth.UserinfoURL,
+			NameClaim:           row.OAuth.NameClaim,
+			UsernameClaim:       row.OAuth.UsernameClaim,
+			EmailClaim:          row.OAuth.EmailClaim,
+			CasServerUrl:        row.CASServerURL,
+			CasSubjectAttribute: row.CASSubjectAttribute,
 		})
 		if err != nil {
 			return fmt.Errorf("update sign-in provider: %w", err)
@@ -421,6 +425,7 @@ func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
 			NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
 			EmailClaim: row.EmailClaim,
 		},
+		CASServerURL: row.CasServerUrl, CASSubjectAttribute: row.CasSubjectAttribute,
 	})
 	if err != nil {
 		return session.ProviderConfig{}, fmt.Errorf("decode sign-in provider: %w", err)

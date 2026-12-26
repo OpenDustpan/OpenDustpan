@@ -67,7 +67,7 @@ func refused(t *testing.T, a session.Assertion, err, want error) {
 func TestNewRefusesAConfigThatIsNotValid(t *testing.T) {
 	t.Parallel()
 
-	s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 
 	cases := []struct {
 		change func(c *casauth.Config)
@@ -114,6 +114,51 @@ func TestNewRefusesAConfigThatIsNotValid(t *testing.T) {
 	}
 }
 
+// TestNewRefusesACASConfigWithoutASubjectAttribute sends a configuration with
+// no subject attribute to New, and an answer with a CAS user but without the
+// named attribute to Finish. The CAS user is never the subject: another person
+// can get the user name later.
+func TestNewRefusesACASConfigWithoutASubjectAttribute(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a configuration with no subject attribute", func(t *testing.T) {
+		t.Parallel()
+
+		s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+
+		cfg := baseConfig(s.srv, s.tickets, s.off, s.now)
+		cfg.SubjectAttribute = ""
+
+		if _, err := casauth.New(cfg); !errors.Is(err, casauth.ErrConfig) {
+			t.Fatalf("New() = %v, want ErrConfig", err)
+		}
+	})
+
+	for name, values := range map[string][]string{
+		"no attribute": nil, "an empty attribute": {""}, "two values": {"alice-0001", "mallory-0002"},
+	} {
+		t.Run("an answer with "+name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+			r := s.begin(t, false)
+			q := loginQuery(t, r)
+
+			p := s.person(alice())
+			delete(p.Attributes, subjectAttr)
+
+			if values != nil {
+				p.Attributes[subjectAttr] = values
+			}
+
+			ticket := s.srv.Issue(q.Get("service"), false, p, castest.AnswerSuccess)
+
+			a, err := s.method.Finish(t.Context(), s.callback(t, r, q.Get("service"), ticket))
+			refused(t, a, err, session.ErrMethodAnswer)
+		})
+	}
+}
+
 // TestFinishRefusesAHostileTicket is layer 1 of the callback: a ticket
 // outside the allowlist never reaches the store or the CAS server.
 func TestFinishRefusesAHostileTicket(t *testing.T) {
@@ -135,7 +180,7 @@ func TestFinishRefusesAHostileTicket(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 			cb := s.issue(t, s.begin(t, false), alice(), castest.AnswerSuccess)
 			cb.Ticket = tc.ticket
 
@@ -198,7 +243,7 @@ func TestFinishRefusesAHostileAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 
 			a, err := s.method.Finish(t.Context(), s.issue(t, s.begin(t, tc.fresh), alice(), tc.answer))
 			refused(t, a, err, tc.want)
@@ -224,7 +269,7 @@ func TestFinishRefusesAServiceMismatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 			r := s.begin(t, false)
 			ticket := s.srv.Issue(tc.service(s), false, s.person(alice()), castest.AnswerSuccess)
 
@@ -239,12 +284,105 @@ func TestFinishRefusesAServiceMismatch(t *testing.T) {
 	}
 }
 
+// TestFinishErrorHoldsNoTicket proves that the error of a validation request that
+// fails holds neither the ticket nor the state: for a server that is down and for
+// one that is slow.
+func TestFinishErrorHoldsNoTicket(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]castest.Answer{
+		"the server is down": castest.AnswerSuccess, "the server is slow": castest.AnswerSlow,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+			cb := s.issue(t, s.begin(t, false), alice(), answer)
+
+			if answer != castest.AnswerSlow {
+				s.srv.Close()
+			}
+
+			a, err := s.method.Finish(t.Context(), cb)
+			refused(t, a, err, session.ErrMethodUnavailable)
+
+			for _, secret := range []string{cb.Ticket, cb.State, "ticket=", "serviceValidate"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("the error %q holds %q", err, secret)
+				}
+			}
+		})
+	}
+}
+
+// TestFinishErrorHoldsNoUnknownCode proves that a failure code that the CAS
+// protocol does not define never goes to the error, because a hostile CAS server
+// can put the ticket in it.
+func TestFinishErrorHoldsNoUnknownCode(t *testing.T) {
+	t.Parallel()
+
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+	cb := s.issue(t, s.begin(t, false), alice(), castest.AnswerUnknownCode)
+
+	a, err := s.method.Finish(t.Context(), cb)
+	refused(t, a, err, session.ErrMethodRejected)
+
+	if !strings.Contains(err.Error(), "a code that the CAS protocol does not define") ||
+		strings.Contains(err.Error(), castest.UnknownCode) {
+		t.Errorf("Finish() = %v, want the fixed text and no code of the server", err)
+	}
+}
+
+// TestParseErrorQuotesNoAnswer proves that the error of an answer that is not
+// valid XML, or not a CAS response, quotes no text of the answer. A hostile CAS
+// server can put the ticket there.
+func TestParseErrorQuotesNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	const ticket = "ST-the-ticket"
+
+	for name, body := range map[string]string{
+		"an entity":        "<a>&" + ticket + ";</a>",
+		"the root element": "<" + ticket + "></" + ticket + ">",
+		"the end tag":      "<a></" + ticket + ">",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := casauth.ParseResponse([]byte(body))
+			if !errors.Is(err, casauth.ErrAnswer) || strings.Contains(err.Error(), ticket) {
+				t.Fatalf("ParseResponse() = %v, want ErrAnswer with no text of the answer", err)
+			}
+		})
+	}
+}
+
+// TestFinishRefusesASubjectWithOuterSpaces proves that the method refuses a
+// subject that starts or ends with a space, and does not make it another
+// subject.
+func TestFinishRefusesASubjectWithOuterSpaces(t *testing.T) {
+	t.Parallel()
+
+	for _, subject := range []string{" alice-0001", "alice-0001 ", "\u00a0alice-0001", " "} {
+		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
+			p := alice()
+			p.Subject = subject
+
+			a, err := s.method.Finish(t.Context(), s.issue(t, s.begin(t, false), p, castest.AnswerSuccess))
+			refused(t, a, err, session.ErrMethodAnswer)
+		})
+	}
+}
+
 // TestFinishSendsNoPGTURL is layer 3 of the request: the method never asks
 // for a proxy-granting ticket.
 func TestFinishSendsNoPGTURL(t *testing.T) {
 	t.Parallel()
 
-	s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 	r := s.begin(t, true)
 
 	if _, err := s.method.Finish(t.Context(), s.browse(t, r, alice())); err != nil {
@@ -262,7 +400,7 @@ func TestFinishSendsNoPGTURL(t *testing.T) {
 func TestFinishRefusesAReplay(t *testing.T) {
 	t.Parallel()
 
-	s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 	r := s.begin(t, false)
 	ticket := s.srv.Issue(loginQuery(t, r).Get("service"), false, s.person(alice()), castest.AnswerSuccess)
 
@@ -302,7 +440,7 @@ func TestFinishRefusesARedirectToAPrivateAddress(t *testing.T) {
 		srv := castest.New(t, castest.Config{Now: now, RedirectTo: location, SlowFor: 0})
 		s := setup{
 			srv: srv, method: nil, tickets: sessiontest.NewMemoryTickets(now), off: &atomic.Bool{}, now: now,
-			opts: options{resolve: netip.Addr{}, groups: false, subjectAttr: false},
+			opts: options{resolve: netip.Addr{}, groups: false},
 		}
 
 		m, err := casauth.New(baseConfig(srv, s.tickets, s.off, now))
@@ -328,7 +466,7 @@ func TestFinishRefusesARedirectToAPrivateAddress(t *testing.T) {
 func TestFinishRefusesAPlainHTTPValidationURL(t *testing.T) {
 	t.Parallel()
 
-	s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 	r := s.begin(t, false)
 	cb := s.issue(t, r, alice(), castest.AnswerSuccess)
 
@@ -352,7 +490,7 @@ func TestFinishRefusesAPlainHTTPValidationURL(t *testing.T) {
 func TestFinishFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 	cfg := baseConfig(s.srv, s.tickets, s.off, s.now)
 	cfg.Enabled = func(context.Context) (bool, error) { return false, errSettingsBad }
 
@@ -381,7 +519,7 @@ func TestFinishFailsClosed(t *testing.T) {
 func TestServiceURL(t *testing.T) {
 	t.Parallel()
 
-	s := newSetup(t, options{resolve: netip.Addr{}, groups: false, subjectAttr: false})
+	s := newSetup(t, options{resolve: netip.Addr{}, groups: false})
 
 	cases := []struct {
 		state string

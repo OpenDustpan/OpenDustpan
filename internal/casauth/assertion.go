@@ -15,9 +15,17 @@ import (
 func (m *Method) assertion(resp Response, pending session.PendingRedirect) (session.Assertion, error) {
 	var none session.Assertion
 
-	subject, err := attrOrUser(resp, m.subjectAttr)
+	// The subject comes from the named attribute only. An answer without it has
+	// an empty subject, which the check below refuses.
+	subject, err := rawValue(resp, m.subjectAttr)
 	if err != nil {
 		return none, err
+	}
+
+	// A trim would make one subject of two values that the CAS server keeps
+	// apart, so a value with an outer space is refused.
+	if strings.TrimSpace(subject) != subject {
+		return none, fmt.Errorf("%w: the subject starts or ends with a space", session.ErrMethodAnswer)
 	}
 
 	if !validText(subject, 1, session.MaxAssertionSubject) {
@@ -94,7 +102,8 @@ func (m *Method) person(resp Response) (personNames, error) {
 }
 
 // attrOrUser returns the one value of the attribute attr of resp, or the
-// CAS user when attr is empty.
+// CAS user when attr is empty. It is for the user name only, which is a
+// display value. The subject never comes from the CAS user.
 func attrOrUser(resp Response, attr string) (string, error) {
 	if attr == "" {
 		return resp.User, nil
@@ -103,10 +112,31 @@ func attrOrUser(resp Response, attr string) (string, error) {
 	return attrValue(resp, attr)
 }
 
-// attrValue returns the one value of the attribute attr of resp. An empty
-// attr and an attribute with no value give the empty value. An attribute
-// with more than one value is refused.
+// attrValue returns the one value of the attribute attr of resp, with no outer
+// spaces. See rawValue.
 func attrValue(resp Response, attr string) (string, error) {
+	v, err := rawValue(resp, attr)
+
+	return strings.TrimSpace(v), err
+}
+
+// trimmed returns the values of the attribute attr of resp with no outer spaces,
+// and reports whether resp has the attribute.
+func trimmed(resp Response, attr string) ([]string, bool) {
+	values, ok := resp.Attributes[attr]
+	out := make([]string, 0, len(values))
+
+	for _, v := range values {
+		out = append(out, strings.TrimSpace(v))
+	}
+
+	return out, ok
+}
+
+// rawValue returns the one value of the attribute attr of resp, as the CAS
+// server sent it. An empty attr and an attribute with no value give the empty
+// value. An attribute with more than one value is refused.
+func rawValue(resp Response, attr string) (string, error) {
 	values := resp.Attributes[attr]
 
 	switch {
@@ -128,7 +158,7 @@ func (m *Method) groups(resp Response) ([]string, bool, error) {
 		return nil, false, nil
 	}
 
-	values, ok := resp.Attributes[m.groupsAttr]
+	values, ok := trimmed(resp, m.groupsAttr)
 
 	switch {
 	case !ok:
@@ -181,7 +211,7 @@ func (m *Method) authTime(resp Response, pending session.PendingRedirect) (time.
 // checkNewLogin refuses the answer of a fresh sign-in that says that the
 // ticket is not from a new login.
 func checkNewLogin(resp Response, pending session.PendingRedirect) error {
-	v := resp.Attributes[newLoginAttribute]
+	v, _ := trimmed(resp, newLoginAttribute)
 	if !pending.Fresh || len(v) == 0 || (len(v) == 1 && v[0] == "true") {
 		return nil
 	}
@@ -189,7 +219,7 @@ func checkNewLogin(resp Response, pending session.PendingRedirect) error {
 	// Defense in depth: the CAS server refuses a ticket of an old login for
 	// a validation with renew=true, and the time check of authTime refuses
 	// an old authentication. This check stays so that a server that skips
-	// renew cannot pass an old login as fresh.
+	// renew and reports the old login cannot pass it as fresh.
 	return fmt.Errorf("%w: the ticket of a fresh sign-in is not from a new login", session.ErrMethodAnswer)
 }
 

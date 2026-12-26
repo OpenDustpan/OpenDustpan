@@ -998,6 +998,8 @@ func sqliteSessionBackupTables() []sqliteBackupTable {
 				"name_claim",
 				"username_claim",
 				"email_claim",
+				"cas_server_url",
+				"cas_subject_attribute",
 			},
 		},
 	}

@@ -595,6 +595,16 @@ var Settings = []*Setting{
 		"(none: port 443 only). For example `8443,9443`",
 	).WithFile("destination-ports"),
 	stringSetting(
+		"cas-allowed-ranges", "DUSTPAN_CAS_ALLOWED_RANGES", "",
+		"comma-separated CIDRs that a connection to a CAS server of the sign-in may reach, in addition to public "+
+			"addresses (DUSTPAN_CAS_ALLOWED_RANGES)",
+		"(none: a connection reaches public addresses only). Set the range of a CAS server on a private network, "+
+			"for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and "+
+			"unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. "+
+			"The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, "+
+			"also inside a range. It checks this when a person sets the server address and at each connection.",
+	).WithFile("cas.allowedRanges"),
+	stringSetting(
 		"oidc-issuer", "DUSTPAN_OIDC_ISSUER", "",
 		"issuer URL of the OpenID Connect provider of the console sign-in, with https; the sign-in also needs "+
 			"--oidc-provider, --oidc-client-id, the client secret and --public-url. To use another issuer, "+

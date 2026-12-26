@@ -34,6 +34,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -320,6 +321,14 @@ type settings struct {
 	// claimTiming is the lease and the sweep period of the apply claims. See
 	// WithClaimTimingForTests.
 	claimTiming claimTiming
+	// casAllowed are the private-network ranges that a CAS server can be in. See
+	// WithCASAllowedRanges.
+	casAllowed []netip.Prefix
+	// signInLoopback and signInRoots let the requests of a stored provider
+	// that the egress rules guard reach a test server. See
+	// WithSignInLoopbackForTests.
+	signInLoopback bool
+	signInRoots    *x509.CertPool
 	// signInHTTPClient makes the requests to the sign-in providers of the
 	// API. Nil uses the default client of the sign-in.
 	signInHTTPClient *http.Client
@@ -720,7 +729,10 @@ type Server struct {
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
-	signInRequests   *session.Sessions
+	signInRequests *session.Sessions
+	// usedTickets holds the used CAS tickets, which the same schedule prunes,
+	// or is nil when the store keeps none.
+	usedTickets      *usedTicketStore
 	signInPruneEvery time.Duration
 	// idempotency deletes the expired replay records on a schedule, or is nil
 	// without a store of them. idempotencyEvery is the period of that
@@ -941,6 +953,9 @@ func defaultSettings() *settings {
 		ldapProviders:               nil,
 		ldapLoopback:                false,
 		claimTiming:                 claimTiming{lease: 0, every: 0},
+		casAllowed:                  nil,
+		signInLoopback:              false,
+		signInRoots:                 nil,
 		signInHTTPClient:            nil,
 		sessionCookies:              nil,
 		consoleSignIn:               "",
@@ -1350,10 +1365,12 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
-		signInRequests:   mount.signInSessions(),
-		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
-		signInProviders: bindingOf(cfg, mount.signIn),
-		kind:            newKindState(cfg), instances: newInstanceState(cfg),
+		signInRequests:    mount.signInSessions(),
+		usedTickets:       ticketStoreOf(cfg),
+		signInPruneEvery:  signInRequestPruneEvery,
+		lastAdminWarnings: workers.adminWarnings,
+		signInProviders:   bindingOf(cfg, mount.signIn),
+		kind:              newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,

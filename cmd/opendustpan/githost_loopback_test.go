@@ -11,11 +11,12 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 )
 
-// isLoopbackSeam reports whether name is one of the names of the seam that
-// opens the loopback interface to a connection to a Git host. Only tests may
-// use them.
+// isLoopbackSeam reports whether name is one of the names of a seam that opens
+// the loopback interface to a connection of the server, for example to a Git
+// host, a CAS server or an LDAP directory. Only tests may use them. The match is
+// on the end of the name, so that a new seam is in the scan too.
 func isLoopbackSeam(name string) bool {
-	return name == "LoopbackForTests" || name == "WithGitHostLoopbackForTests"
+	return strings.HasSuffix(name, "LoopbackForTests")
 }
 
 // TestNoSettingReachesTheGitHostLoopbackSeam proves that no flag, environment
@@ -84,11 +85,23 @@ func TestProductionCodeNeverNamesTheGitHostLoopbackSeam(t *testing.T) {
 }
 
 // TestTheLoopbackSeamScanSeesTheSeam is the positive control of the scan: a
-// source that names the seam must fail the same walk.
+// source that names a seam must fail the same walk.
 func TestTheLoopbackSeamScanSeesTheSeam(t *testing.T) {
 	t.Parallel()
 
-	src := "package x\nvar _ = dustpan.WithGitHostLoopbackForTests()\n"
+	for _, name := range []string{
+		"WithGitHostLoopbackForTests", "WithSignInLoopbackForTests", "WithLDAPLoopbackForTests",
+		"WithTrustRuleKeysLoopbackForTests",
+	} {
+		if !scanFindsSeam(t, "package x\nvar _ = dustpan."+name+"()\n") {
+			t.Errorf("the scan did not find the seam %s in a source that names it", name)
+		}
+	}
+}
+
+// scanFindsSeam reports whether the source src names a seam.
+func scanFindsSeam(t *testing.T, src string) bool {
+	t.Helper()
 
 	file, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.SkipObjectResolution)
 	if err != nil {
@@ -105,7 +118,5 @@ func TestTheLoopbackSeamScanSeesTheSeam(t *testing.T) {
 		return true
 	})
 
-	if !found {
-		t.Fatal("the scan did not find the seam in a source that names it")
-	}
+	return found
 }

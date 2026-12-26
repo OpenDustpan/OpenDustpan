@@ -1,9 +1,11 @@
 package signinsvc_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +110,7 @@ func TestCompleteStartsTheSession(t *testing.T) {
 	}{
 		{"openid connect", session.MethodOIDC, principal.SourceOIDC},
 		{"plain oauth", session.MethodOAuth, principal.SourceOAuth},
+		{"cas", session.MethodCAS, principal.SourceCAS},
 		{"ldap", session.MethodLDAP, principal.SourceLDAP},
 	}
 
@@ -148,7 +151,7 @@ func TestSourceOfFailsClosed(t *testing.T) {
 
 	for _, kind := range []session.MethodKind{
 		"", "unknown", "OIDC", "oidc ", session.MethodLocalPassword, session.MethodPasskey,
-		session.MethodSAML, session.MethodCAS, session.MethodHeader,
+		session.MethodSAML, session.MethodHeader,
 	} {
 		if src, ok := signinsvc.SourceOf(kind); ok || src != "" {
 			t.Errorf("SourceOf(%q) = %q, %v, want no source", kind, src, ok)
@@ -398,6 +401,40 @@ func TestCompleteMethodErrorReasons(t *testing.T) {
 				t.Fatalf("a method error reached the principal service: %+v", w.signInInputs)
 			}
 		})
+	}
+}
+
+// TestMethodErrorLogHoldsNoRequestURL proves that the log line of a refused
+// sign-in keeps the cause of a failed request and drops its URL, which can hold a
+// ticket and a state. The method of the test keeps the URL in its error, as if
+// the guard of each method had failed.
+func TestMethodErrorLogHoldsNoRequestURL(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+
+	cause := &url.Error{
+		Op: "Get", URL: "https://cas.example/p3/serviceValidate?service=x%3Fstate%3Dthe-state&ticket=ST-the-ticket",
+		Err: errDriver,
+	}
+
+	var none session.Assertion
+
+	_, err := w.service(t).Complete(t.Context(),
+		requestOf(oidcProvider(), none, fmt.Errorf("%w: call: %w", session.ErrMethodUnavailable, cause)))
+	if !errors.Is(refusalOf(t, err), errDriver) {
+		t.Fatalf("refusal = %v, want the cause", err)
+	}
+
+	got := w.logs.text()
+	if !strings.Contains(got, "sign-in refused") || !strings.Contains(got, errDriver.Error()) {
+		t.Fatalf("log = %q, want the refusal with its cause", got)
+	}
+
+	for _, secret := range []string{"ST-the-ticket", "the-state", "cas.example"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("log = %q holds %q", got, secret)
+		}
 	}
 }
 
@@ -1292,5 +1329,23 @@ func TestCompleteSubjectMissingReason(t *testing.T) {
 
 	if len(w.signInInputs) != 0 {
 		t.Fatalf("an answer with no subject reached the principal service: %+v", w.signInInputs)
+	}
+}
+
+// TestCompleteRefusalOfAClientThatLeft refuses a sign-in for a client that
+// closed its connection. The entry of the refusal is written.
+func TestCompleteRefusalOfAClientThatLeft(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var none session.Assertion
+
+	_, err := w.service(t).Complete(gone, requestOf(oidcProvider(), none, session.ErrReplay))
+	if !signinsvc.IsRefusal(err) || len(w.entries) != 1 || w.auditFailed != 0 {
+		t.Fatalf("err = %v, entries = %d, failed appends = %d, want a refusal with its entry",
+			err, len(w.entries), w.auditFailed)
 	}
 }

@@ -126,9 +126,18 @@ func (e refusedError) Unwrap() []error {
 
 // isVersionFailure reports whether err is a handshake failure on the TLS version.
 // It matches the alert that the peer sends, and the error that a client returns
-// when the server selects a version that the client did not offer.
+// when the server selects a version that the client did not offer. It matches
+// text, because some client libraries keep only the text of the error.
+//
+// An error about a certificate is never a version failure. Its text can quote a
+// name that the peer chooses, and that name must not give the advice to allow
+// TLS 1.2.
 func isVersionFailure(err error) bool {
 	text := err.Error()
+
+	if strings.Contains(text, "certificate") || strings.Contains(text, "x509:") {
+		return false
+	}
 
 	return strings.Contains(text, "protocol version not supported") ||
 		strings.Contains(text, "server selected unsupported protocol version")

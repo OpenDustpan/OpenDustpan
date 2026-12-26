@@ -3523,30 +3523,32 @@ const createSignInProvider = `-- name: CreateSignInProvider :execrows
 INSERT INTO sign_in_providers (
     provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
 type CreateSignInProviderParams struct {
-	ProviderID       string
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       int64
-	Enabled          int64
-	CreatedAtMs      int64
-	UpdatedAtMs      int64
-	Version          int64
-	Mode             string
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
+	ProviderID          string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          int64
+	Enabled             int64
+	CreatedAtMs         int64
+	UpdatedAtMs         int64
+	Version             int64
+	Mode                string
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
 }
 
 func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProviderParams) (int64, error) {
@@ -3569,6 +3571,8 @@ func (q *Queries) CreateSignInProvider(ctx context.Context, arg CreateSignInProv
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
+		arg.CasServerUrl,
+		arg.CasSubjectAttribute,
 	)
 	if err != nil {
 		return 0, err
@@ -12478,7 +12482,7 @@ func (q *Queries) GetSettingsState(ctx context.Context, scopeID string) (GetSett
 const getSignInProvider = `-- name: GetSignInProvider :one
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 WHERE provider_id = ?
 `
@@ -12505,6 +12509,8 @@ func (q *Queries) GetSignInProvider(ctx context.Context, providerID string) (Sig
 		&i.NameClaim,
 		&i.UsernameClaim,
 		&i.EmailClaim,
+		&i.CasServerUrl,
+		&i.CasSubjectAttribute,
 	)
 	return i, err
 }
@@ -24778,7 +24784,7 @@ func (q *Queries) ListSettings(ctx context.Context, scopeID string) ([]ListSetti
 const listSignInProviders = `-- name: ListSignInProviders :many
 SELECT provider_id, issuer, display_name, client_id, client_secret, scopes, auto_create, enabled,
     created_at_ms, updated_at_ms, version, mode, authorization_url, token_url, userinfo_url, name_claim,
-    username_claim, email_claim
+    username_claim, email_claim, cas_server_url, cas_subject_attribute
 FROM sign_in_providers
 ORDER BY provider_id
 `
@@ -24811,6 +24817,8 @@ func (q *Queries) ListSignInProviders(ctx context.Context) ([]SignInProvider, er
 			&i.NameClaim,
 			&i.UsernameClaim,
 			&i.EmailClaim,
+			&i.CasServerUrl,
+			&i.CasSubjectAttribute,
 		); err != nil {
 			return nil, err
 		}
@@ -32627,27 +32635,30 @@ SET issuer = ?1, display_name = ?2, client_id = ?3,
     authorization_url = ?8, token_url = ?9,
     userinfo_url = ?10, name_claim = ?11,
     username_claim = ?12, email_claim = ?13,
-    updated_at_ms = ?14, version = ?15
-WHERE provider_id = ?16 AND version = ?15 - 1
+    cas_server_url = ?14, cas_subject_attribute = ?15,
+    updated_at_ms = ?16, version = ?17
+WHERE provider_id = ?18 AND version = ?17 - 1
 `
 
 type UpdateSignInProviderParams struct {
-	Issuer           string
-	DisplayName      string
-	ClientID         string
-	ClientSecret     []byte
-	Scopes           string
-	AutoCreate       int64
-	Enabled          int64
-	AuthorizationUrl string
-	TokenUrl         string
-	UserinfoUrl      string
-	NameClaim        string
-	UsernameClaim    string
-	EmailClaim       string
-	UpdatedAtMs      int64
-	Version          int64
-	ProviderID       string
+	Issuer              string
+	DisplayName         string
+	ClientID            string
+	ClientSecret        []byte
+	Scopes              string
+	AutoCreate          int64
+	Enabled             int64
+	AuthorizationUrl    string
+	TokenUrl            string
+	UserinfoUrl         string
+	NameClaim           string
+	UsernameClaim       string
+	EmailClaim          string
+	CasServerUrl        string
+	CasSubjectAttribute string
+	UpdatedAtMs         int64
+	Version             int64
+	ProviderID          string
 }
 
 // The update applies only to the version that the change read. The mode
@@ -32667,6 +32678,8 @@ func (q *Queries) UpdateSignInProvider(ctx context.Context, arg UpdateSignInProv
 		arg.NameClaim,
 		arg.UsernameClaim,
 		arg.EmailClaim,
+		arg.CasServerUrl,
+		arg.CasSubjectAttribute,
 		arg.UpdatedAtMs,
 		arg.Version,
 		arg.ProviderID,

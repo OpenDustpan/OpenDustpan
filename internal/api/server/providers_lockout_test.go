@@ -128,7 +128,7 @@ func newLockoutEnvWith(
 			ClientSecret: betaSecret, Scopes: []string{"profile", "email"}, OAuth: session.OAuthSettings{
 				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
-			},
+			}, CASServerURL: "", CASSubjectAttribute: "",
 			AutoCreate: true, Enabled: true,
 		})
 		if err != nil {
@@ -365,7 +365,7 @@ func TestSettingsPatchPasswordSignInOffCountsEnabledProvidersOnly(t *testing.T) 
 					OAuth: session.OAuthChange{
 						AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 						UsernameClaim: nil, EmailClaim: nil,
-					}, AutoCreate: nil, Enabled: &disabled, Version: 1,
+					}, CASServerURL: nil, CASSubjectAttribute: nil, AutoCreate: nil, Enabled: &disabled, Version: 1,
 				})
 				if err != nil {
 					t.Fatalf("disable beta: %v", err)

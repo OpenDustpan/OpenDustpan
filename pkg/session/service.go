@@ -247,9 +247,12 @@ func (s *Sessions) SignOut(ctx context.Context, e audit.Entry, principalID, id s
 // authorization request and the binding cookie carry (NewSecret makes
 // one), the provider, the nonce and the PKCE verifier of the authorization
 // request, the return path, and the max_age of the authorization request
-// when HasMaxAge is true.
+// when HasMaxAge is true. Method is the kind of the sign-in method: a request of
+// MethodOIDC and of MethodOAuth has a nonce and a verifier, and one of MethodCAS
+// has neither. No other method starts a request.
 type Begin struct {
 	State      Secret
+	Method     MethodKind
 	Provider   string
 	Nonce      string
 	Verifier   string
@@ -258,10 +261,28 @@ type Begin struct {
 	HasMaxAge  bool
 }
 
+// proofFits reports whether in has exactly the nonce and the PKCE verifier that
+// its method needs. A plain OAuth 2.0 request sends no nonce, but it keeps a
+// random one, because the store refuses a verifier with no nonce.
+func (in Begin) proofFits() bool {
+	if in.Method == MethodCAS {
+		return in.Nonce == "" && in.Verifier == ""
+	}
+
+	hasClient := in.Method == MethodOIDC || in.Method == MethodOAuth
+
+	return hasClient && in.Nonce != "" && in.Verifier != ""
+}
+
 // BeginRequest stores a new sign-in request, keyed by the digest of its
 // state. The request expires after RequestLifetime. It returns ErrInvalid
 // when in fails validation, and ErrAlreadyExists when the state is taken.
 func (s *Sessions) BeginRequest(ctx context.Context, in Begin) error {
+	if !in.proofFits() {
+		return fmt.Errorf("begin sign-in: %w: the nonce and the PKCE verifier do not fit the method %q", ErrInvalid,
+			in.Method)
+	}
+
 	at := s.Now()
 	r := Request{
 		CreatedAt:  at,

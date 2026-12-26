@@ -609,8 +609,78 @@ func begin(t *testing.T, returnPath string) (session.Secret, session.Begin) {
 	}
 
 	return state, session.Begin{
-		State: state, Provider: "corp", Nonce: strings.Repeat("n", 43), Verifier: strings.Repeat("v", 43),
-		ReturnPath: returnPath, MaxAge: 0, HasMaxAge: false,
+		State:      state,
+		Method:     session.MethodOIDC,
+		Provider:   "corp",
+		Nonce:      strings.Repeat("n", 43),
+		Verifier:   strings.Repeat("v", 43),
+		ReturnPath: returnPath,
+		MaxAge:     0,
+		HasMaxAge:  false,
+	}
+}
+
+// proof tells which of the nonce and the PKCE verifier a sign-in request has.
+type proof struct{ nonce, verifier bool }
+
+// beginWith returns a sign-in request of the method with the proof p.
+func beginWith(t *testing.T, method session.MethodKind, p proof) (session.Secret, session.Begin) {
+	t.Helper()
+
+	state, in := begin(t, "/")
+	in.Method = method
+
+	if !p.nonce {
+		in.Nonce = ""
+	}
+
+	if !p.verifier {
+		in.Verifier = ""
+	}
+
+	return state, in
+}
+
+// TestBeginRequestProofFitsTheMethod proves that a sign-in request has exactly
+// the nonce and the PKCE verifier of its method: both for OpenID Connect and for
+// plain OAuth 2.0, none for CAS. Each other method starts no request. The check
+// of the stored request does not know the method and answers another error.
+func TestBeginRequestProofFitsTheMethod(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+
+	for _, method := range []session.MethodKind{
+		session.MethodOIDC, session.MethodOAuth, session.MethodCAS, session.MethodSAML, session.MethodLDAP,
+		session.MethodHeader, session.MethodLocalPassword, session.MethodPasskey, "", "CAS",
+	} {
+		for _, p := range []proof{{true, true}, {true, false}, {false, true}, {false, false}} {
+			checkBegin(t, f, method, p)
+		}
+	}
+}
+
+// checkBegin fails unless a request of the method starts with the exact proof of
+// the method, and is refused for its proof and stores nothing with another.
+func checkBegin(t *testing.T, f sessionsFixture, method session.MethodKind, p proof) {
+	t.Helper()
+
+	needed, known := map[session.MethodKind]proof{
+		session.MethodOIDC: {true, true}, session.MethodOAuth: {true, true}, session.MethodCAS: {false, false},
+	}[method]
+	ok := known && needed == p
+
+	state, in := beginWith(t, method, p)
+	err := f.svc.BeginRequest(t.Context(), in)
+	refusedProof := err != nil && errors.Is(err, session.ErrInvalid) &&
+		strings.Contains(err.Error(), "do not fit the method")
+
+	if ok != (err == nil) || ok == refusedProof {
+		t.Errorf("begin with the method %q and %+v = %v, want ok %t", method, p, err, ok)
+	}
+
+	if _, takeErr := f.svc.TakeRequest(t.Context(), state); ok != (takeErr == nil) {
+		t.Errorf("take with the method %q and %+v = %v, want ok %t", method, p, takeErr, ok)
 	}
 }
 
