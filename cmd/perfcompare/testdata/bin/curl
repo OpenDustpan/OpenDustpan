@@ -1,0 +1,3 @@
+#!/bin/sh
+# A fake curl for the tests of perf/run-toxiproxy.sh. It answers with FAKE_STATUS.
+exit "$FAKE_STATUS"

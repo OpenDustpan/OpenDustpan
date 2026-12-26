@@ -66,6 +66,7 @@ Do not report work as finished if any of these fail. Say what fails instead.
 cmd/opendustpan/       the binary: flags, env, built-in adapters. Only place that may exit.
 cmd/clientgen/         the client generator: reads openapi.json and writes a client (make clients-generate)
 cmd/subtestcheck/      the check for a parallel subtest (make subtestcheck); its logic is in internal/subtestcheck
+cmd/perfcompare/       the budget check of the nightly performance run: report adapters, comparison and regression issues
 cmd/s3bench/           the S3 latency benchmark: blob writes behind Toxiproxy on MinIO and Garage (make bench-s3)
 pkg/                   the public SDK: dustpan, the port packages and the conformance suites (ADR 35, ADR 272)
   <domain>/            one package for each domain or port. `go doc ./pkg/<domain>` gives its purpose
@@ -100,6 +101,7 @@ internal/              code that is not part of the SDK
                        metrics, the PostgreSQL test database and the test server
 clients/typescript/    the generated TypeScript client package; not in Git: run make clients-generate (make clients-check runs the generator)
 load/                  load harness that replays recorded CLI traffic (make load); not part of make check
+perf/                  the nightly performance run: a wrapper for each suite, budgets.json and the library of cmd/perfcompare (compare/)
 e2e/                   end-to-end suite driving real CLI binaries of every supported tool (make e2e)
   githubfake/          the fake GitHub host of the tests: REST, GraphQL and signed webhook events. The binary never links it
 openspec/              OpenSpec: project.md (rules for specs), config.yaml, specs/ and changes/ (one directory for each change)

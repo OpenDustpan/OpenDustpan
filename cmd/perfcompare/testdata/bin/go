@@ -1,0 +1,38 @@
+#!/bin/sh
+# A fake go for the tests of the wrappers in perf/. It runs the built perfcompare
+# and gives a recorded report in place of the load harness and the fault tests.
+# FAKE_REPORT selects another report, and FAKE_LOG is a line of test output.
+fixtures=perf/compare/testdata
+case "$1 $2" in
+"run ./cmd/perfcompare")
+	shift 2
+	exec "$FAKE_BINARY" "$@"
+	;;
+"run ./load")
+	while [ "$1" != -out ]; do shift; done
+	case "$FAKE_REPORT" in
+	exit) exit 1 ;;
+	none) ;;
+	bad) echo '{}' >"$2" ;;
+	*) cp "$fixtures/load.json" "$2" ;;
+	esac
+	;;
+"test -json")
+	# The time limit and the flags of make faults. The fake gives no events for
+	# other arguments, so the adapter refuses the run.
+	[ "$*" = "test -json -tags faults -race -count=1 -timeout 20m ./e2e/faults/..." ] || exit 9
+	[ -z "$FAKE_LOG" ] || printf '{"Action":"output","Output":"%s"}\n' "$FAKE_LOG"
+	if [ "$FAKE_REPORT" = fail ]; then
+		echo '{"Action":"fail","Test":"TestA","Elapsed":1}{"Action":"fail"}'
+		exit 1
+	fi
+	cat "$fixtures/faults.jsonl"
+	;;
+"test -tags")
+	printf '%s' "$SOAK_REPORT_DIR" >"$FAKE_DIR/log"
+	;;
+*)
+	echo "fake go: unexpected arguments: $*" >&2
+	exit 9
+	;;
+esac

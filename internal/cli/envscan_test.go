@@ -58,6 +58,8 @@ func readsAnyEnvAllowed() map[string]string {
 		"SSL_CERT_FILE":                  "the path of a root certificate file; it holds no secret",
 		"SSL_CERT_DIR":                   "the paths of root certificate directories; they hold no secret",
 		"LocalAppData":                   "the base of the user data directory; it holds no secret",
+		"GITHUB_REPOSITORY":              "the name of the repository of a workflow run; it holds no secret",
+		"GITHUB_RUN_ATTEMPT":             "the attempt number of a workflow run; it holds no secret",
 		"XDG_DATA_HOME":                  "the base of the user data directory; it holds no secret",
 	}
 }
