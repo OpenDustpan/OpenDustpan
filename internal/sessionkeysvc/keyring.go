@@ -166,6 +166,9 @@ type Ring struct {
 	lastOnDemand time.Time
 	lastStaleOK  time.Time
 	lastStaleLog time.Time
+	// staleRead closes at the end of the read of a stale ring that runs now. It is
+	// nil when none runs.
+	staleRead chan struct{}
 }
 
 // NewRing builds the ring with BuildRing and loads it with Load.
@@ -203,7 +206,8 @@ func BuildRing(c RingConfig) (*Ring, error) {
 
 	r := &Ring{
 		store: c.Store, wrapper: c.Wrapper, clock: c.Clock, setting: c.Setting, logger: c.Logger,
-		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, mu: sync.Mutex{}, keys: nil,
+		kick: make(chan struct{}, 1), reloadMu: sync.Mutex{}, staleRead: nil,
+		mu: sync.Mutex{}, keys: nil,
 		sealCounts: map[string]uint64{}, sealLimit: limit, lastReload: time.Time{},
 		lastOnDemand: time.Time{}, lastStaleOK: time.Time{}, lastStaleLog: time.Time{},
 	}
@@ -857,26 +861,83 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 	return session.ErrRingStale
 }
 
+// staleReadLimit bounds the read of a stale ring and the wait for it. It is
+// shorter than KeyOnDemandReloadEvery, so a slow store never has two of these
+// reads, and no request waits for a second one.
+const staleReadLimit = session.KeyOnDemandReloadEvery / 2
+
 // reloadIfStale reads the ring again when its last reload is older than
 // RingStaleAfter, at most once each KeyOnDemandReloadEvery on the clock of
 // the ring. Run reloads on the system clock; this read covers a ring whose
-// clock moved further than Run saw. A reload that fails changes nothing: the
-// stale check after it still refuses.
+// clock moved further than Run saw. A caller that finds the ring stale while
+// another caller reads it waits for the end of that read, and starts no read
+// of its own. Without the wait, the ring refuses a request that the read would
+// let pass. A reload that fails changes nothing: the stale check after it still
+// refuses.
 func (r *Ring) reloadIfStale(ctx context.Context) {
+	// A caller that is gone must not use the one read of the interval.
+	if ctx.Err() != nil {
+		return
+	}
+
+	read, mine := r.joinStaleRead()
+
+	switch {
+	case read == nil:
+		return
+	case mine:
+		r.readStale(ctx, read)
+	default:
+		t := time.NewTimer(staleReadLimit)
+		defer t.Stop()
+
+		select {
+		case <-read:
+		case <-ctx.Done():
+		case <-t.C:
+		}
+	}
+}
+
+// joinStaleRead returns the read of the stale ring that the caller waits for,
+// and true when the caller must do that read. It returns nil when the ring is
+// not stale, or when the last read is too recent.
+func (r *Ring) joinStaleRead() (chan struct{}, bool) {
 	now := r.clock()
 
 	r.mu.Lock()
-	stale := now.Sub(r.lastReload) > session.RingStaleAfter
-	due := stale && (now.Before(r.lastStaleOK) || now.Sub(r.lastStaleOK) >= session.KeyOnDemandReloadEvery)
+	defer r.mu.Unlock()
 
-	if due {
-		r.lastStaleOK = now
+	if now.Sub(r.lastReload) <= session.RingStaleAfter {
+		return nil, false
 	}
-	r.mu.Unlock()
 
-	if !due {
-		return
+	if r.staleRead != nil {
+		return r.staleRead, false
 	}
+
+	if !now.Before(r.lastStaleOK) && now.Sub(r.lastStaleOK) < session.KeyOnDemandReloadEvery {
+		return nil, false
+	}
+
+	r.lastStaleOK = now
+	r.staleRead = make(chan struct{})
+
+	return r.staleRead, true
+}
+
+// readStale reads the ring for each caller that waits for read. The end of the
+// request of ctx does not end the read, because the others need it.
+func (r *Ring) readStale(ctx context.Context, read chan struct{}) {
+	defer func() {
+		r.mu.Lock()
+		r.staleRead = nil
+		r.mu.Unlock()
+		close(read)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), staleReadLimit)
+	defer cancel()
 
 	if err := r.Reload(ctx); err != nil {
 		r.logger.ErrorContext(ctx, "reload a stale session key ring", slog.String("error", err.Error()))
