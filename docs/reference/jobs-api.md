@@ -137,7 +137,8 @@ no profile, so a runner gives it no secrets of a profile.
 ### Edit config values
 
 A start with `edits` changes values in the config files of a stack or
-workspace. The server writes them to git. No runner takes the job, but the
+workspace. The guide [Edit config values through the API](../guides/unit-config-edits.md)
+shows each step. The server writes them to git. No runner takes the job, but the
 namespace must have a runner pool for jobs.
 
 ```json

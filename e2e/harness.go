@@ -915,10 +915,16 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 
 // featureStoreOptions returns the options that give the in-process server the
 // stores of the features that the store of the test keeps.
-func featureStoreOptions(tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Option {
+func featureStoreOptions(
+	ctx context.Context, tb testing.TB, builtin *dustpan.BuiltinStore, args serverArgs,
+) []dustpan.Option {
 	tb.Helper()
 
 	opts := append(storeOptions(builtin, args), gitHostOptions(tb)...)
+
+	if loops := loopsListener(ctx, tb); loops != nil {
+		return append(opts, dustpan.WithListener(loops), dustpan.WithComponents(dustpan.AllComponents()))
+	}
 
 	return append(opts, dustpan.WithComponents(apiOnly(tb)))
 }
@@ -989,7 +995,7 @@ func newServer(ctx context.Context, tb testing.TB, args serverArgs) serverBuild 
 		st,
 		args,
 		append(
-			featureStoreOptions(tb, builtin, args),
+			featureStoreOptions(ctx, tb, builtin, args),
 			[]dustpan.Option{
 				dustpan.WithInstallation(installationName),
 				dustpan.WithNamespaceStore(st),
@@ -1040,6 +1046,12 @@ func startServing(ctx context.Context, tb testing.TB, srv *dustpan.Server) {
 
 	if err := srv.Start(ctx); err != nil {
 		tb.Fatalf("start the server: %v", err)
+	}
+
+	if runsLoops(tb) {
+		runServer(ctx, tb, srv)
+
+		return
 	}
 
 	startBackupWorker(ctx, tb, srv)

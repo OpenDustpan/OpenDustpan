@@ -497,6 +497,29 @@ func (f *Fake) Head(fullName, ref string) (Commit, error) {
 	return c.meta, nil
 }
 
+// File returns the content of the file path at a branch, a tag or a commit.
+func (f *Fake) File(fullName, ref, path string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	r, found := f.repos[fullName]
+	if !found || r == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoRepo, fullName)
+	}
+
+	c, found := r.resolve(ref)
+	if !found || c == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoRef, ref)
+	}
+
+	content, found := r.blobs[c.tree[path]]
+	if !found {
+		return nil, fmt.Errorf("%w: %s at %s", ErrNoRef, path, ref)
+	}
+
+	return slices.Clone(content), nil
+}
+
 // minAbbrev is the shortest commit ID prefix that resolve accepts.
 const minAbbrev = 7
 

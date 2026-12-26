@@ -1,6 +1,7 @@
 package githubfake_test
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -211,5 +212,54 @@ func TestDeterministic(t *testing.T) {
 
 	if want := githubfake.Epoch().Add(2 * time.Second).String(); a[2] != want {
 		t.Errorf("the second commit has the time %s, want %s", a[2], want)
+	}
+}
+
+// TestLoseAnswersMakesTheCommit proves that the commit is there after a lost answer, that
+// the reads go on, and that the mutations answer again after n calls.
+func TestLoseAnswersMakesTheCommit(t *testing.T) {
+	t.Parallel()
+
+	f, first := newFake(t)
+	c := newClient(t, f)
+	call := mutation(t, "main", first.ID, "new.txt", "new")
+
+	f.LoseAnswers(1)
+	wantStatus(t, c.do(http.MethodGet, "/user", f.UserToken(), ""), http.StatusOK)
+
+	a := c.do(http.MethodPost, "/graphql", f.UserToken(), call)
+	wantStatus(t, a, http.StatusServiceUnavailable)
+
+	head, err := f.Head("acme/infra", "main")
+	if err != nil || head.Parent != first.ID {
+		t.Fatalf("head = %+v, %v; want a new commit on %s", head, err, first.ID)
+	}
+
+	if strings.Contains(string(a.body), head.ID) {
+		t.Errorf("the lost answer = %s, want no commit in it", a.body)
+	}
+
+	wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), call), http.StatusOK)
+}
+
+func TestFileReadsARef(t *testing.T) {
+	t.Parallel()
+
+	f, first := newFake(t)
+	next := mustPush(t, f, "main", map[string][]byte{"a.txt": []byte("new")})
+
+	for name, tc := range map[string]struct {
+		repo, ref, path, want string
+		err                   error
+	}{
+		"a branch":           {"acme/infra", "main", "a.txt", "new", nil},
+		"a commit":           {"acme/infra", next.ID, "a.txt", "new", nil},
+		"before the file":    {"acme/infra", first.ID, "a.txt", "", githubfake.ErrNoRef},
+		"no such ref":        {"acme/infra", "gone", "a.txt", "", githubfake.ErrNoRef},
+		"no such repository": {"acme/gone", "main", "a.txt", "", githubfake.ErrNoRepo},
+	} {
+		if got, err := f.File(tc.repo, tc.ref, tc.path); string(got) != tc.want || !errors.Is(err, tc.err) {
+			t.Errorf("%s: File = %q, %v; want %q, %v", name, got, err, tc.want, tc.err)
+		}
 	}
 }
