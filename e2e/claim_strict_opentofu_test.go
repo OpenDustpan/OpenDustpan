@@ -93,6 +93,7 @@ func strictClaimOpenTofu(t *testing.T, env *e2e.Env, cli e2e.Install) {
 	refuseStrictClaim(t, run, b.job, credB.Token)
 
 	// The claim of job A ends with its job. A new job takes the turn.
+	a.endsTheSteps(ctx, t, a.launcher.Assignment.Steps)
 	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
 		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
 			protocol.Finish{Succeeded: true, Message: "job A changed nothing"})
