@@ -50,8 +50,12 @@ and sets the serial. It refuses these uploads and stores no state version:
 
 While the strict claim is live, the server answers 423 to every state write of
 another caller: an upload with no claim, a write through the HTTP backend, and a
-restore. The message names the claim, its job and its case. Wait until the job
-ends.
+restore. Wait until the job ends.
+
+The answer to a restore and to a write through the HTTP backend names the claim,
+its job and its case. The answer to an upload does not: the upload URL gives no
+permission to read the claims. List the claims of the workspace to see which job
+holds it. The log of the server names the claim, its job and its case.
 
 The job of the claim can also write its state through the HTTP backend. The
 server then stores the state as the job sent it, and does not compare it with the

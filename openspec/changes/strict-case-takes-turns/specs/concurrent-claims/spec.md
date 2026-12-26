@@ -101,8 +101,12 @@ While a strict claim is accepted, the server SHALL answer 423 to a state write o
 - **THEN** the server stores the state, and answers 409 when another version became current after the base
 
 #### Scenario: Direct write
-- **WHEN** a direct write arrives while a strict claim is accepted
+- **WHEN** a restore or a write through the HTTP backend arrives while a strict claim is accepted
 - **THEN** the answer is 423 with the holder and the case
+
+#### Scenario: Upload with only the upload URL
+- **WHEN** an upload of another caller arrives while a strict claim is accepted
+- **THEN** the answer is 423 with a fixed text that holds no claim, no job and no case, and the log of the server names them
 
 ## MODIFIED Requirements
 
