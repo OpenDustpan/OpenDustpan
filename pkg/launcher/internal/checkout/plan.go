@@ -403,6 +403,41 @@ func (p *plan) path(i int) string {
 	return p.join(&p.entries[i])
 }
 
+// maxNamed is the largest number of submodules that missing names.
+const maxNamed = 5
+
+// missing returns one line that names the submodules of the commit, or an empty text. The
+// pack has no file of a submodule.
+func (p *plan) missing() string {
+	var names []string
+
+	count := 0
+
+	for i := range p.entries {
+		if p.entries[i].kind != kindModule {
+			continue
+		}
+
+		if len(names) < maxNamed {
+			names = append(names, quote(p.path(i)))
+		}
+
+		count++
+	}
+
+	if count == 0 {
+		return ""
+	}
+
+	text := fmt.Sprintf("the job has no files of %d submodule(s): each has an empty directory: %s", count,
+		strings.Join(names, ", "))
+	if count > maxNamed {
+		text += fmt.Sprintf(" and %d more", count-maxNamed)
+	}
+
+	return text
+}
+
 // join returns the path of e.
 func (p *plan) join(e *entry) string {
 	b := make([]byte, e.length)

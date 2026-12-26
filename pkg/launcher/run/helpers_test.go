@@ -405,7 +405,18 @@ func (f *fakeServer) log(step string) string {
 
 	// The first line is the note of the cleanup mode. TestRunWritesTheCleanupMode
 	// checks it; the other tests compare the output of the step.
-	return strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+	log := strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
+
+	// TestNoSource and TestCodeDirectory check the line on missing code.
+	return strings.TrimPrefix(strings.TrimPrefix(log, run.NoCodeLine), noSubmodule)
+}
+
+// stepLog returns the stored log of the step with the notes of the launcher.
+func (f *fakeServer) stepLog(step string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return string(bytes.Join(f.logs[step], nil))
 }
 
 // lockedBuffer is a buffer that the logger of a run writes to.

@@ -117,7 +117,7 @@ once, closes the pipe, and never writes the token to its output or to a log.
 
 When the assignment names a commit, the launcher gets the code before the first
 step. When it names none, the steps run in an empty checkout directory, and
-the log of the launcher says so. A phase
+the log of the launcher and the log of the first step say so. A phase
 that changes resources never runs with no code: the launcher ends it with the
 exit code 68.
 
@@ -367,7 +367,8 @@ launcher ends with the exit code 69. Start the job again.
   submodule or a Git LFS object. An assignment with one fails with the exit
   code 68. A submodule that is not in the assignment, for example because the
   source filter of the namespace leaves it out, is an empty directory. The
-  launcher does not report it.
+  log of the first step that starts names it, for example
+  `the job has no files of 1 submodule(s): each has an empty directory: "modules/net"`.
 - **Credentials.** Before each step of the role `tool`, the launcher asks
   the server for the job token of the step and serves the helper socket in the
   directory of the step. The variable `DUSTPAN_HELPER_SOCKET` names the

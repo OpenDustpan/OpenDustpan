@@ -94,9 +94,11 @@ func DefaultLimits() Limits {
 // An error of the file system during the write leaves a part of the files, and
 // the caller must not use them. ctx needs a deadline: the limits do not bound
 // the time that a hostile stream takes.
-func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
+//
+// The text that Write returns is empty, or one line that says which submodules have no files.
+func Write(ctx context.Context, in Input, dir *os.Root, l Limits) (string, error) {
 	if err := checkEmpty(dir); err != nil {
-		return err
+		return "", err
 	}
 
 	s := in.Source
@@ -104,7 +106,7 @@ func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
 	spool := &stopSpool{Writer: in.Spool, stop: ctx.Err, r: in.Spool}
 
 	if err := checkPack(s, data, l); err != nil {
-		return err
+		return "", err
 	}
 
 	pack, err := gitpack.Read(
@@ -114,15 +116,15 @@ func Write(ctx context.Context, in Input, dir *os.Root, l Limits) error {
 		gitpack.Limits{Objects: l.Objects, Inflated: l.Bytes, Delta: l.Delta},
 	)
 	if err != nil {
-		return packError(err)
+		return "", packError(err)
 	}
 
 	files, err := newPlan(pack, s, l)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	return files.write(ctx, dir)
+	return files.missing(), files.write(ctx, dir)
 }
 
 // checkEmpty returns an error when dir has an entry. A file that is already

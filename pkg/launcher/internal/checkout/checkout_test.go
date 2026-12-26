@@ -153,8 +153,12 @@ func TestWriteFromGit(t *testing.T) {
 
 			to := newTarget(t)
 
-			err := checkout.Write(t.Context(), input(t, sourceOf(commit, format, pack), bytes.NewReader(pack)), to.root,
-				checkout.DefaultLimits())
+			_, err := checkout.Write(
+				t.Context(),
+				input(t, sourceOf(commit, format, pack), bytes.NewReader(pack)),
+				to.root,
+				checkout.DefaultLimits(),
+			)
 			if err != nil {
 				t.Fatalf("Write: %v", err)
 			}
@@ -204,7 +208,7 @@ func TestHostilePackHash(t *testing.T) {
 
 		to := newTarget(t)
 
-		err := checkout.Write(t.Context(), input(t, s, bytes.NewReader(tc.data)), to.root, low)
+		_, err := checkout.Write(t.Context(), input(t, s, bytes.NewReader(tc.data)), to.root, low)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: Write = %v, want %v", name, err, tc.want)
 		}
@@ -497,7 +501,7 @@ func TestLengthLimits(t *testing.T) {
 	long := commit(p, name[:240], 16, name[:240])
 	pack := p.pack()
 
-	err := checkout.Write(t.Context(), input(t, sourceOf(long, gitpack.SHA256, pack), bytes.NewReader(pack)),
+	_, err := checkout.Write(t.Context(), input(t, sourceOf(long, gitpack.SHA256, pack), bytes.NewReader(pack)),
 		newTarget(t).root, checkout.DefaultLimits())
 	if err != nil {
 		t.Errorf("Write of a path of 4096 bytes = %v", err)
@@ -621,7 +625,7 @@ func TestSpoolErrors(t *testing.T) {
 		for after := 1; ; after++ {
 			ctx, cancel := context.WithCancel(t.Context())
 			broken := &brokenSpool{File: spool(t), after: after, do: breakRead(want, cancel)}
-			err := checkout.Write(ctx, checkout.Input{Source: src, Pack: bytes.NewReader(pack), Spool: broken},
+			_, err := checkout.Write(ctx, checkout.Input{Source: src, Pack: bytes.NewReader(pack), Spool: broken},
 				newTarget(t).root, checkout.DefaultLimits())
 
 			cancel()
@@ -688,7 +692,12 @@ func TestShortSize(t *testing.T) {
 	s := sourceOf(commit, gitpack.SHA256, pack)
 	s.PackSize--
 
-	err := checkout.Write(t.Context(), input(t, s, bytes.NewReader(pack)), newTarget(t).root, checkout.DefaultLimits())
+	_, err := checkout.Write(
+		t.Context(),
+		input(t, s, bytes.NewReader(pack)),
+		newTarget(t).root,
+		checkout.DefaultLimits(),
+	)
 	if !errors.Is(err, checkout.ErrCorrupt) || !strings.Contains(fmt.Sprint(err), "that the server recorded") {
 		t.Errorf("Write = %v, want ErrCorrupt for the size", err)
 	}
@@ -706,8 +715,12 @@ func TestDirectoryNotEmpty(t *testing.T) {
 		t.Fatalf("make a link: %v", err)
 	}
 
-	err := checkout.Write(t.Context(), input(t, sourceOf(commit, gitpack.SHA256, pack), bytes.NewReader(pack)), to.root,
-		checkout.DefaultLimits())
+	_, err := checkout.Write(
+		t.Context(),
+		input(t, sourceOf(commit, gitpack.SHA256, pack), bytes.NewReader(pack)),
+		to.root,
+		checkout.DefaultLimits(),
+	)
 	if !errors.Is(err, checkout.ErrNotEmpty) {
 		t.Errorf("Write to a directory with an entry = %v, want ErrNotEmpty", err)
 	}
@@ -763,7 +776,7 @@ func TestCancelStops(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		data := &changed{Reader: bytes.NewReader(pack), after: after, do: cancel}
 
-		err := checkout.Write(ctx, input(t, sourceOf(commit, gitpack.SHA256, pack), data), newTarget(t).root,
+		_, err := checkout.Write(ctx, input(t, sourceOf(commit, gitpack.SHA256, pack), data), newTarget(t).root,
 			checkout.DefaultLimits())
 
 		cancel()
@@ -852,7 +865,7 @@ func TestPlanMemory(t *testing.T) {
 	debug.FreeOSMemory()
 	runtime.ReadMemStats(&before)
 
-	err := checkout.Write(t.Context(), input(t, sourceOf(commit, gitpack.SHA256, pack), data), newTarget(t).root,
+	_, err := checkout.Write(t.Context(), input(t, sourceOf(commit, gitpack.SHA256, pack), data), newTarget(t).root,
 		checkout.DefaultLimits())
 	if !errors.Is(err, checkout.ErrCorrupt) || during.HeapAlloc == 0 {
 		t.Fatalf("Write = %v, want ErrCorrupt after the measurement", err)
@@ -918,7 +931,7 @@ func TestCommitChangesAfterRead(t *testing.T) {
 	pack := p.pack()
 	to := newTarget(t)
 
-	err := checkout.Write(t.Context(), checkout.Input{
+	_, err := checkout.Write(t.Context(), checkout.Input{
 		Source: sourceOf(commit, gitpack.SHA256, pack), Pack: bytes.NewReader(pack),
 		Spool: &otherTree{File: spool(t), from: good, to: other},
 	}, to.root, checkout.DefaultLimits())
@@ -928,5 +941,39 @@ func TestCommitChangesAfterRead(t *testing.T) {
 
 	if got := files(t, to.path); len(got) != 0 {
 		t.Errorf("Write made %v", got)
+	}
+}
+
+// TestMissingSubmodules proves that the checkout names the submodules whose files the
+// pack does not have, with a limit and with no control character.
+func TestMissingSubmodules(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		names []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"a\nb"}, `the job has no files of 1 submodule(s): each has an empty directory: "a\nb"`},
+		{
+			[]string{"1", "2", "3", "4", "5", "6", "7"},
+			`the job has no files of 7 submodule(s): each has an empty directory: "1", "2", "3", "4", "5" and 2 more`,
+		},
+	} {
+		p := newPacker(t)
+		items := make([]item, 0, len(tc.names))
+
+		for _, name := range tc.names {
+			items = append(items, item{"160000", name, strings.Repeat("ab", 32)})
+		}
+
+		commit := p.commit(p.tree(items...))
+		pack := p.pack()
+		in := input(t, sourceOf(commit, gitpack.SHA256, pack), bytes.NewReader(pack))
+
+		got, err := checkout.Write(t.Context(), in, newTarget(t).root, checkout.DefaultLimits())
+		if err != nil || got != tc.want {
+			t.Errorf("Write(%q) = %q, %v; want %q", tc.names, got, err, tc.want)
+		}
 	}
 }

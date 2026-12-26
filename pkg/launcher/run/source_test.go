@@ -349,6 +349,9 @@ func TestSourcePhase(t *testing.T) {
 	}
 }
 
+// noSubmodule is the line in the job log for the submodule of codePack.
+const noSubmodule = "dustpan-launcher: the job has no files of 1 submodule(s): each has an empty directory: \"mod\"\n"
+
 // TestCodeDirectory proves that a step starts in the directory of the code location, and
 // that the directory of a step is relative to it. The top has other code.
 func TestCodeDirectory(t *testing.T) {
@@ -375,6 +378,11 @@ func TestCodeDirectory(t *testing.T) {
 
 				if got := c.log("show"); !strings.Contains(got, tc.want) {
 					t.Errorf("the step printed %q, want %q", got, tc.want)
+				}
+
+				// The commit has the submodule mod, and the source has no file of it.
+				if got := c.stepLog("show"); strings.Count(got, noSubmodule) != 1 {
+					t.Errorf("the log is %q, want one line %q", got, noSubmodule)
 				}
 			})
 		}
@@ -954,13 +962,18 @@ func TestNoSource(t *testing.T) {
 
 	var log bytes.Buffer
 
-	c := newFake(step("show", "true"))
+	c := newFake(step("show", "true"), step("next", "true"))
 	rc := config(t, c)
 	rc.Logger = slog.New(slog.NewTextHandler(&log, nil))
 	wantExit(t, rc, launcher.ExitOK)
 
 	if !strings.Contains(log.String(), "the assignment has no source: the steps run in an empty checkout") {
 		t.Errorf("the log is %q, want a line on the empty checkout", log.String())
+	}
+
+	if first, second := c.stepLog("show"), c.stepLog("next"); strings.Count(first, run.NoCodeLine) != 1 ||
+		strings.Contains(second, run.NoCodeLine) {
+		t.Errorf("the step logs are %q and %q, want one line on the missing code in the first", first, second)
 	}
 }
 
