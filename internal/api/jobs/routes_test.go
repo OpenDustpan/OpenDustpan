@@ -68,10 +68,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 	}, nil
 }
 
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
 
 func (fakeNamespaces) Ping(context.Context) error { return nil }
@@ -120,6 +116,15 @@ func (f *fakeJobs) Create(context.Context, job.Job, *durable.StartRequest, names
 	f.note("Create")
 
 	return job.Job{}, false, errUnexpected
+}
+
+// JobOfKey finds no job: the routes never call it.
+func (f *fakeJobs) JobOfKey(context.Context, namespace.Name, string) (job.Job, bool, error) {
+	f.note("JobOfKey")
+
+	var none job.Job
+
+	return none, false, nil
 }
 
 func (f *fakeJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
@@ -368,6 +373,16 @@ func newLoggedWorkerHandler(
 ) testHandler {
 	t.Helper()
 
+	cfg := handlerConfig(t, authz, deps)
+	cfg.Workers, cfg.Logger = workers, logger
+
+	return serveConfig(t, cfg)
+}
+
+// handlerConfig returns the configuration of a handler over deps. It logs nothing.
+func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jobsapi.Config {
+	t.Helper()
+
 	// The handler needs an audit store; a test that reads the entries passes its own.
 	entries := deps.entries
 	if entries == nil {
@@ -381,8 +396,9 @@ func newLoggedWorkerHandler(
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	handler, err := jobsapi.NewHandler(jobsapi.Config{
+	return jobsapi.Config{
 		AddressGate:    nil,
+		Edits:          nil,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
@@ -394,7 +410,7 @@ func newLoggedWorkerHandler(
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
 		Freezes:        nil,
-		Workers:        workers,
+		Workers:        nil,
 		Pools:          nil,
 		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
@@ -403,10 +419,17 @@ func newLoggedWorkerHandler(
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
 		Sessions:       nil,
-		Logger:         logger,
+		Logger:         slog.New(slog.DiscardHandler),
 		Now:            nil,
 		FreshPolicy:    nil,
-	})
+		PlanRevealers:  nil,
+	}
+}
+
+func serveConfig(t *testing.T, cfg jobsapi.Config) testHandler {
+	t.Helper()
+
+	handler, err := jobsapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
@@ -473,8 +496,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			Defaulted:    nil,
 			RefProtected: false,
 		},
-		State:          job.StateRunning,
-		Wait:           job.WaitNone,
+		State: job.StateRunning,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Current:        1,
 		StartedBy:      "ada",
@@ -854,6 +877,26 @@ func TestJobDocument(t *testing.T) {
 	}
 }
 
+// TestJobDocumentShowsTheHolder proves that the document of a waiting job names
+// what holds it, and that the member is absent for a job that waits for nothing.
+func TestJobDocumentShowsTheHolder(t *testing.T) {
+	t.Parallel()
+
+	waiting := runningJob(t, testJob)
+	waiting.State, waiting.Wait, waiting.WaitsFor = job.StateQueued, job.WaitUnitBusy, "job-9"
+
+	for want, j := range map[string]job.Job{`"waitsFor":"job-9"`: waiting, "": runningJob(t, testJob)} {
+		handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+		rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) ||
+			want == "" && strings.Contains(body, "waitsFor") {
+			t.Errorf("answer = %d %s, want %q", rec.Code, body, want)
+		}
+	}
+}
+
 // TestJobDocumentShowsTheDefaultedValues proves that a job document names the
 // values that the request did not give, and leaves the member out when the
 // request gave all of them.
@@ -945,12 +988,13 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		Edits:       nil,
 		AddressGate: nil,
 		Principals:  requesterIDs{},
 		Namespaces:  nil,
 		Jobs:        nil,
 		Units:       nil,
-		Artifacts:   nil, PlanReaders: nil,
+		Artifacts:   nil, PlanReaders: nil, PlanRevealers: nil,
 		Logs:           nil,
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
