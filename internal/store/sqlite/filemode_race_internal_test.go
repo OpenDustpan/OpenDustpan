@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -463,5 +464,67 @@ func TestRestoreStepsRefuseAWideLiveDatabase(t *testing.T) {
 				t.Fatalf("step = %v, want ErrFileMode", err)
 			}
 		})
+	}
+}
+
+// Layer: the check of the live files before the restore changes a file. The
+// operator changes the mode, or a backup tool makes a hard link. The error
+// names the file and wraps the error that the restore stores. After the repair
+// the same restore works.
+func TestRestoreNamesTheRepairOfALiveFile(t *testing.T) {
+	t.Parallel()
+
+	widen := func(path string) error { return os.Chmod(path, wideMode()) }
+	link := func(path string) error { return os.Link(path, path+".copy") }
+
+	for _, tc := range []struct {
+		name          string
+		opts          []Option
+		spoil, repair func(path string) error
+		command       string
+		want          error
+	}{
+		{
+			name: "chmod", opts: nil, spoil: widen,
+			repair:  func(path string) error { return os.Chmod(path, databaseFileMode) },
+			command: "run chmod 600", want: backup.ErrLiveDatabaseWide,
+		},
+		{
+			name: "hard link", opts: nil, spoil: link,
+			repair:  func(path string) error { return os.Remove(path + ".copy") },
+			command: "run find / -samefile", want: backup.ErrLiveDatabaseLinked,
+		},
+		{
+			name: "hard link with the opt-out", opts: []Option{WithAllowWideFileMode()}, spoil: link,
+			repair:  func(path string) error { return os.Remove(path + ".copy") },
+			command: "run find / -samefile", want: backup.ErrLiveDatabaseLinked,
+		},
+	} {
+		for _, suffix := range []string{"", walSuffix, shmSuffix} {
+			t.Run(tc.name+suffix, func(t *testing.T) {
+				t.Parallel()
+
+				st := openTestStore(t, writeDatabaseStub(t), tc.opts...)
+				staged := storetest.StageRestoreArea(t, st)
+				file := st.path + suffix
+
+				requireNoError(t, "spoil", tc.spoil(file))
+
+				_, err := st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+				if !errors.Is(err, tc.want) || !errors.Is(err, ErrFileMode) {
+					t.Fatalf("restore = %v, want %v and ErrFileMode", err, tc.want)
+				}
+
+				if text := err.Error(); !strings.Contains(text, strconv.Quote(file)) ||
+					!strings.Contains(text, tc.command) {
+					t.Fatalf("error %q does not name %q and %q", text, file, tc.command)
+				}
+
+				requireNoError(t, "repair", tc.repair(file))
+
+				_, err = st.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+				requireNoError(t, "restore after the repair", err)
+			})
+		}
 	}
 }
