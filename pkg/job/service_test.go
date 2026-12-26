@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -158,7 +159,8 @@ var errSvcUnitRead = errors.New("unit read failed")
 // f, as a store does.
 func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
 	if readErr != nil {
-		return fmt.Errorf("read the unit: %w: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
+		return fmt.Errorf("read the unit: %w: %w: %w: %w",
+			job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, readErr)
 	}
 
 	if liveUnits == nil {
@@ -1138,15 +1140,18 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		readErr     error
-		createErr   error
-		wantOutside bool
+		name      string
+		readErr   error
+		createErr error
+		wantAlso  []error
 	}{
-		{name: "a failed read of the unit", readErr: errSvcUnitRead, createErr: nil, wantOutside: true},
+		{
+			name: "a failed read of the unit", readErr: errSvcUnitRead, createErr: nil,
+			wantAlso: []error{job.ErrUnitOutsideFence, job.ErrCheckUnavailable},
+		},
 		{
 			name: "a refusal of the job request", readErr: nil,
-			createErr: fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid), wantOutside: false,
+			createErr: fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid), wantAlso: nil,
 		},
 	}
 
@@ -1162,13 +1167,7 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 			r.denials.appendErr = errSvcDenialAppend
 
 			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
-			if !errors.Is(err, job.ErrInvalid) {
-				t.Fatalf("Start = %v, want job.ErrInvalid", err)
-			}
-
-			if errors.Is(err, job.ErrUnitOutsideFence) != tc.wantOutside {
-				t.Fatalf("Start = %v, want job.ErrUnitOutsideFence %t", err, tc.wantOutside)
-			}
+			checkUnrecordedMatches(t, err, tc.wantAlso)
 
 			if len(r.store.jobs) != 0 {
 				t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
@@ -1176,6 +1175,22 @@ func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
 
 			checkUnrecordedRefusalText(t, err.Error())
 		})
+	}
+}
+
+// checkUnrecordedMatches fails t unless err matches job.ErrInvalid, and of
+// job.ErrUnitOutsideFence and job.ErrCheckUnavailable only those in also.
+func checkUnrecordedMatches(t *testing.T, err error, also []error) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("Start = %v, want job.ErrInvalid", err)
+	}
+
+	for _, sentinel := range []error{job.ErrUnitOutsideFence, job.ErrCheckUnavailable} {
+		if want := slices.Contains(also, sentinel); errors.Is(err, sentinel) != want {
+			t.Fatalf("Start = %v, want a match of %q %t", err, sentinel, want)
+		}
 	}
 }
 
