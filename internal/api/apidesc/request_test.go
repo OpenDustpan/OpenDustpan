@@ -25,6 +25,7 @@ func TestRequestHeadersAreTheListed(t *testing.T) {
 		"Content-Type":    "the media type of the request body",
 		"Idempotency-Key": "the shared parameter IdempotencyKey",
 		"If-Match":        "the shared parameters IfMatch and IfMatchRequired",
+		"If-None-Match":   "the shared parameter IfNoneMatch",
 		"X-Dustpan-Csrf":  "the security scheme csrfHeader",
 		"Dustpan-Channel": "not described: the audit record only",
 		"User-Agent":      "not described: the audit record only",

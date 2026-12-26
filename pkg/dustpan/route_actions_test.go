@@ -714,7 +714,7 @@ func TestRouteActionsCheckFailsOnAMutation(t *testing.T) {
 func addRoute(f *routeFacts, adapter, pattern string, scope dustpan.RouteScope) {
 	f.sources = append(f.sources, dustpan.RouteSource{Name: adapter, Patterns: []string{pattern}})
 	f.declarations = append(f.declarations, dustpan.RouteDeclaration{
-		Adapter: adapter, Pattern: pattern, Scope: scope, EnforcedFields: nil,
+		Adapter: adapter, Pattern: pattern, Scope: scope, EnforcedFields: nil, Actions: nil,
 	})
 }
 

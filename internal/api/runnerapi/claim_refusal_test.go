@@ -228,6 +228,13 @@ func TestReleaseClaimAuditsARefusal(t *testing.T) {
 		{"launcher exit 65", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(65), Refusal: ""}, "65"},
 		{"launcher exit 66", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(66), Refusal: ""}, "66"},
 		{"launcher exit 67", protocol.ReleaseRequest{Reason: "launcher-exit", ExitCode: new(67), Refusal: ""}, "67"},
+		{"image pull failed", protocol.ReleaseRequest{Reason: "image-pull-failed", ExitCode: nil, Refusal: ""}, ""},
+		{
+			"sandbox start failed",
+			protocol.ReleaseRequest{Reason: "sandbox-start-failed", ExitCode: nil, Refusal: ""},
+			"",
+		},
+		{"work refused", protocol.ReleaseRequest{Reason: "work-refused", ExitCode: nil, Refusal: ""}, ""},
 	}
 
 	for _, tc := range recorded {
@@ -246,6 +253,10 @@ func TestReleaseClaimAuditsARefusal(t *testing.T) {
 			}
 
 			checkRefusalEntry(t, re, &entries[0], tc.req.Reason, tc.exit)
+
+			if got := re.rc.releaseReasons(); len(got) != 1 || string(got[0]) != tc.req.Reason {
+				t.Fatalf("release reasons = %v, want [%s]", got, tc.req.Reason)
+			}
 		})
 	}
 }
@@ -303,6 +314,18 @@ func TestReleaseClaimRefusesHostileRequests(t *testing.T) {
 		{
 			"refusal with an exit code",
 			protocol.ReleaseRequest{Reason: "step-user-refused", ExitCode: new(67), Refusal: ""},
+		},
+		{
+			"failed image pull with an exit code",
+			protocol.ReleaseRequest{Reason: "image-pull-failed", ExitCode: new(67), Refusal: ""},
+		},
+		{
+			"failed sandbox with a refusal code",
+			protocol.ReleaseRequest{Reason: "sandbox-start-failed", ExitCode: nil, Refusal: "volume"},
+		},
+		{
+			"refused work with a refusal code",
+			protocol.ReleaseRequest{Reason: "work-refused", ExitCode: nil, Refusal: "volume"},
 		},
 	}
 

@@ -176,7 +176,7 @@ func passwordProvidersOf(cfg *SignIn) (map[string]PasswordProvider, error) {
 		switch {
 		case p.Method == nil:
 			return nil, fmt.Errorf("%w: method of sign-in provider %q", ErrMissingDependency, p.ID)
-		case !session.ValidProviderID(p.ID) || p.ID == session.LocalProviderID || p.ID == session.DevProviderID:
+		case !session.ValidProviderID(p.ID) || session.ReservedProviderID(p.ID):
 			return nil, fmt.Errorf("%w: the provider ID %q is not valid", errPasswordProvider, p.ID)
 		case p.Method.Kind() != session.MethodLDAP:
 			return nil, fmt.Errorf("%w: the method of %q is not a password method", errPasswordProvider, p.ID)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -14,8 +15,8 @@ import (
 // admin tokens that loadAdminTokens reads. lookup reads
 // DUSTPAN_ADMIN_TOKEN_FILE from the environment, then from the
 // configuration file.
-func adminAuthenticator(lookup cli.LookupFunc) (*identity.StaticTokens, error) {
-	tokens, err := loadAdminTokens(lookup)
+func adminAuthenticator(ctx context.Context, lookup cli.LookupFunc) (*identity.StaticTokens, error) {
+	tokens, err := loadAdminTokens(ctx, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +35,7 @@ func adminAuthenticator(lookup cli.LookupFunc) (*identity.StaticTokens, error) {
 // for the key-encryption key. It clears DUSTPAN_ADMIN_TOKEN from the process
 // environment after the read, so child processes do not inherit the tokens.
 // lookup reads the token file name.
-func loadAdminTokens(lookup cli.LookupFunc) ([]string, error) {
+func loadAdminTokens(ctx context.Context, lookup cli.LookupFunc) ([]string, error) {
 	if raw, ok := os.LookupEnv(adminTokenEnvVar); ok && strings.TrimSpace(raw) != "" {
 		if err := os.Unsetenv(adminTokenEnvVar); err != nil {
 			return nil, fmt.Errorf("%s: clear variable: %w", adminTokenEnvVar, err)
@@ -43,5 +44,5 @@ func loadAdminTokens(lookup cli.LookupFunc) ([]string, error) {
 		return strings.Split(raw, ","), nil
 	}
 
-	return client.LoadAdminTokensFrom(lookup)
+	return client.LoadAdminTokensFrom(ctx, lookup)
 }
