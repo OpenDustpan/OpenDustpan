@@ -47,7 +47,8 @@ const (
 	vsockMinPort = 1024
 	vsockMaxPort = 1<<32 - 2
 	// vsockReservedMin and vsockReservedMax limit the ports that Firecracker keeps for
-	// the connections that the host opens. It refuses each connection of a guest to one.
+	// the connections that the host opens. Firecracker 1.19 refuses a connection of a
+	// guest to one. An earlier release can mix it up with a connection of the host.
 	vsockReservedMin = 1 << 30
 	vsockReservedMax = 1<<31 - 1
 )
@@ -96,7 +97,8 @@ func newForwarder(listen, socket string, log *slog.Logger) (*forwarder, error) {
 
 // newVsockForwarder checks the address and the port of a forwarder that reaches the
 // job proxy over a vsock port of the host. The port is a decimal number from
-// vsockMinPort to vsockMaxPort. No input selects another machine than the host.
+// vsockMinPort to vsockMaxPort that is not in the reserved range. No input selects
+// another machine than the host.
 func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error) {
 	ap, err := loopbackAddr(listen)
 	if err != nil {
