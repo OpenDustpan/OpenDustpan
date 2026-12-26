@@ -22,14 +22,14 @@ func TestCountDeclaredFollowersScope(t *testing.T) {
 				('other', 'opentofu', 'c', 'ws-c', 'c', 0), ('other', 'opentofu', 'd', 'ws-d', 'd', 0)`,
 		// Only trg-1 and trg-2 count, and they name one follower.
 		`INSERT INTO triggers (namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace,
-				source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms)
+				source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, paths)
 			VALUES
-				('ns-acme', 'trg-1', 'opentofu', 'ws-a', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0),
-				('ns-acme', 'trg-2', 'opentofu', 'ws-a', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 0, 'u', 'u', 0, 0),
-				('ns-acme', 'trg-3', 'opentofu', 'ws-b', 'follows', '', '', 'other', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0),
-				('ns-acme', 'trg-4', 'opentofu', 'ws-c', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0),
-				('ns-other', 'trg-5', 'opentofu', 'ws-c', 'follows', '', '', 'other', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0),
-				('ns-other', 'trg-6', 'opentofu', 'ws-d', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0)`,
+				('ns-acme', 'trg-1', 'opentofu', 'ws-a', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0, ''),
+				('ns-acme', 'trg-2', 'opentofu', 'ws-a', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 0, 'u', 'u', 0, 0, ''),
+				('ns-acme', 'trg-3', 'opentofu', 'ws-b', 'follows', '', '', 'other', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0, ''),
+				('ns-acme', 'trg-4', 'opentofu', 'ws-c', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0, ''),
+				('ns-other', 'trg-5', 'opentofu', 'ws-c', 'follows', '', '', 'other', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0, ''),
+				('ns-other', 'trg-6', 'opentofu', 'ws-d', 'follows', '', '', 'acme', 'pulumi', 'stk-1', 1, 'u', 'u', 0, 0, '')`,
 	} {
 		if _, err := s.pool.Exec(t.Context(), stmt); err != nil {
 			t.Fatalf("seed: %v", err)

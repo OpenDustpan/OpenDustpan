@@ -233,6 +233,7 @@ func cases() []testCase {
 			caseReadBadPath,
 		},
 		{"compare lists each changed file and the ancestry", forge.CapCompare, caseCompareFiles},
+		{"compare lists each file of a large change or fails", forge.CapCompare, caseCompareLarge},
 		{"compare of a rename has the old path", forge.CapCompare, caseCompareRename},
 		{"compare of a base that is not an ancestor says so", forge.CapCompare, caseCompareNotAncestor},
 		{"compare above the limit truncates the patch only", forge.CapCompare, caseCompareTruncates},

@@ -267,7 +267,10 @@ type Store interface {
 	// a later create with the same key stores a new job. It returns
 	// ErrKeyConflict when the key names a live job with another spec, and
 	// ErrLimit when the unit has MaxOpenPerUnit jobs that
-	// are not terminal, or the namespace MaxOpenPerNamespace.
+	// are not terminal, or the namespace MaxOpenPerNamespace. It returns
+	// ErrInvalid with ErrUnitOutsideFence when the unit ID names no live unit
+	// of the namespace of fence. When the store cannot read the unit, the error
+	// also matches ErrCheckUnavailable and holds no text of the driver.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)
 	// List returns the jobs that f selects, newest first, in a Page. A row
@@ -335,7 +338,9 @@ type Store interface {
 	//     ErrPlanStale too. ErrPlanStale leaves the job queued, and the
 	//     caller applies EventReplan.
 	//   - EventClaim of a plan phase: it sets Phase.StateVersion to the
-	//     current state version of the unit, at each claim.
+	//     current state version of the unit, at each claim. It also clears
+	//     the plan of an earlier claim of the phase, which a takeover or a
+	//     release left. That plan stays as after EventReplan.
 	//   - EventReplan: Current moves back to the plan phase before it, and
 	//     the plan of that phase and the approvals of the next phase are
 	//     cleared. The old plan stays as a history item until its
@@ -460,9 +465,8 @@ type StartRequest struct {
 	BreakGlass *BreakGlass
 	// Trigger names the run trigger that starts the job. Only a feature of the
 	// server sets it: the REST API of jobs never does. The job keeps it.
-	// Source tells how the trigger started the job: a manual fire keeps the
-	// source of the caller, and any other start by a trigger is the start of
-	// the namespace service principal.
+	// The generic start methods accept only a manual fire. The reference
+	// alone cannot authorize an automatic start or select its service.
 	Trigger *TriggerRef
 	// Channel is where the request came from, for the audit entry.
 	Channel audit.Channel

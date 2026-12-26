@@ -4,6 +4,7 @@ Status: accepted · 2026-10-17. An open question superseded by ADR 125. Decision
 
 Changed by:
 
+- ADR 462 changes decision 20: a fixed list for the phase of the job limits the actions of a job token.
 - ADR 386 changes decision 20: the server makes the job token when the launcher asks for step credentials, not at the claim.
 - ADR 304 changes decision 2: a discovery job is a namespace-scoped job
   kind with no unit.

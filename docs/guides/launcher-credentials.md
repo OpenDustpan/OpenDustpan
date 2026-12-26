@@ -157,6 +157,7 @@ curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}\n' \
 | --- | --- | --- |
 | 400 on a profile save, message names `exports.files` | A file name, a variable or a content is not valid. | Fix the named key. Save again. |
 | `credential file is not valid` | The launcher refused a file name, a limit or a path. | Read the launcher log of the step. Fix the profile. |
+| `the token has fewer than 16 characters, so the log cannot mask it` | The launcher refused the handoff token, the job token or the Git token. The text before it names the token. | Check that no proxy between the launcher and the server changes the answer. |
 | `credential variable is not valid` | The variable is not on the list. | Use a name from the table. |
 | `another OpenTofu credentials helper with the name dustpan is in the home of the steps` | An earlier step left the named file, and OpenTofu could start it in place of the launcher. | Remove the command that makes the file from the earlier step. |
 | `the step user cannot run the launcher binary as the credentials helper` | The step user cannot reach the launcher binary at its path. | Give each directory of the path the search permission. |
