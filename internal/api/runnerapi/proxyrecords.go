@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -152,7 +153,7 @@ func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusal
 			fmt.Sprintf("a batch of proxy records has at most %d bytes", protocol.MaxProxyRecordsBody))
 	}
 
-	req := protocol.ProxyRecordsRequest{Records: nil}
+	req := recordsBody{Records: nil}
 	// A field that the server does not know is not in req, so no record and no log gets it.
 	ignored, err := decodeBody(body, &req)
 	if err != nil {
@@ -167,7 +168,12 @@ func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusal
 			fmt.Sprintf("a batch has 1 to %d proxy records", protocol.MaxProxyRecords))
 	}
 
-	batch, err := proxyrecord.NewRecordBatch(recordsOf(req.Records))
+	records, ok := recordsOf(req.Records)
+	if !ok {
+		return none, invalidRecords(recordsRefusedContent, "a proxy record needs each of its fields")
+	}
+
+	batch, err := proxyrecord.NewRecordBatch(records)
 	if err != nil {
 		// The text names the record and the field, and never the value.
 		return none, invalidRecords(recordsRefusedContent, err.Error())
@@ -176,21 +182,57 @@ func readProxyRecords(number string, body []byte) (recordsInput, *recordsRefusal
 	return recordsInput{batch: batch, seq: seq, ignored: ignored}, nil
 }
 
-// recordsOf returns the domain form of the records of a request. It checks
-// nothing: NewRecordBatch does.
-func recordsOf(in []protocol.ProxyRecord) []proxyrecord.Record {
+// recordsBody is protocol.ProxyRecordsRequest as the server reads it.
+type recordsBody struct {
+	Records []recordBody `json:"records"`
+}
+
+// recordBody is protocol.ProxyRecord as the server reads it. The server ignores a field that
+// it does not know, so a misspelled field must not read as empty or as 0: a record with no
+// reason says that the request had no failure. A nil field is an absent one.
+type recordBody struct {
+	ID        *int64     `json:"id"`
+	Part      *string    `json:"part"`
+	Time      *time.Time `json:"time"`
+	Operation *string    `json:"operation"`
+	Mode      *string    `json:"mode"`
+	Method    *string    `json:"method"`
+	Host      *string    `json:"host"`
+	Path      *string    `json:"path"`
+	Rule      *string    `json:"rule"`
+	Reason    *string    `json:"reason"`
+	Status    *int       `json:"status"`
+	Bytes     *int64     `json:"bytes"`
+}
+
+// complete reports whether r has each field.
+func (r *recordBody) complete() bool {
+	return !slices.Contains([]bool{
+		r.ID != nil, r.Part != nil, r.Time != nil, r.Operation != nil, r.Mode != nil, r.Method != nil,
+		r.Host != nil, r.Path != nil, r.Rule != nil, r.Reason != nil, r.Status != nil, r.Bytes != nil,
+	}, false)
+}
+
+// recordsOf returns the domain form of the records of a request, or false when a record
+// does not have each field. It does not check the values: NewRecordBatch does.
+func recordsOf(in []recordBody) ([]proxyrecord.Record, bool) {
 	out := make([]proxyrecord.Record, len(in))
 
 	for i := range in {
 		r := &in[i]
+		if !r.complete() {
+			return nil, false
+		}
+
 		out[i] = proxyrecord.Record{
-			ID: r.ID, Part: proxyrecord.RecordPart(r.Part), Time: r.Time, Operation: proxyrecord.Operation(r.Operation),
-			Mode: proxyrecord.Mode(r.Mode), Method: r.Method, Host: r.Host, Path: r.Path, Rule: r.Rule,
-			Reason: proxyrecord.RecordReason(r.Reason), Status: r.Status, Bytes: r.Bytes,
+			ID: *r.ID, Part: proxyrecord.RecordPart(*r.Part), Time: *r.Time,
+			Operation: proxyrecord.Operation(*r.Operation), Mode: proxyrecord.Mode(*r.Mode),
+			Method: *r.Method, Host: *r.Host, Path: *r.Path, Rule: *r.Rule,
+			Reason: proxyrecord.RecordReason(*r.Reason), Status: *r.Status, Bytes: *r.Bytes,
 		}
 	}
 
-	return out
+	return out, true
 }
 
 // recordsRefusalOf returns the refusal of the batch seq by the recorder, or nil
