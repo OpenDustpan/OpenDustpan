@@ -237,6 +237,7 @@ Before each send, the server SHALL check that the creator of the subscription ca
 #### Scenario: The creator cannot read jobs
 - **WHEN** a job of a workspace ends, and the creator of the subscription has `unit:read` and no `job:read` on the workspace
 - **THEN** the server sends nothing, and the audit log has a denied entry with the action `job:read`
+
 ### Requirement: A person rotates the signing key of a webhook destination
 
 The server SHALL let a caller with `namespace:manage-notifications` add a second signing key to a webhook destination and delete one of two keys. The server SHALL make the key, answer its value once, in the answer of the add, and write one audit entry that names the key by its ID for each change. A read SHALL list the IDs of the keys and no value.

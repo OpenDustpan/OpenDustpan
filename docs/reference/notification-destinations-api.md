@@ -234,7 +234,8 @@ The server suspends a subscription, and `reason` says why, in these cases:
   namespace. The server sees this when the next notification of the namespace
   arrives, or before an attempt of a pending delivery.
 - Its deliveries failed for 24 hours with no success.
-- Somebody changed the kind, the target or the secrets of its destination.
+- Somebody changed the URL or the address of its destination, or the access token
+  of a `chat` destination. A change of only the signing keys suspends nothing.
 - The namespace has an IP allowlist, and a delivery was pending. See
   [IP allowlists](../guides/ip-allowlists.md).
 
