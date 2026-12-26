@@ -6,15 +6,19 @@ The server SHALL answer list and read requests for the ownership rules of a scop
 
 #### Scenario: List pages rules of one scope
 - **WHEN** The caller lists the ownership rules of a scope it can read.
-- **THEN** The server answers the items of the scope with paging and the ETag of each rule.
+- **THEN** The server answers the rules of the scope, ordered by ID, each with its version, and `nextPageToken`. The default and the largest `pageSize` are 256, which is the most rules that a scope holds.
+
+#### Scenario: A page goes on after the page before
+- **WHEN** The caller sends `pageSize` and the `nextPageToken` of the page before as `pageToken`.
+- **THEN** The server answers the next rules by ID. `nextPageToken` is empty on the last page.
+
+#### Scenario: A page query that is not valid fails
+- **WHEN** The caller sends a `pageSize` outside 1 to 256, a `pageToken` of another scope or one that the server did not make, a parameter two times or another parameter.
+- **THEN** The server answers 400 request.invalid-query and lists nothing.
 
 #### Scenario: List without object read fails
 - **WHEN** The caller holds namespace read but not namespace:read-gates on the scope.
 - **THEN** The server answers 403 and lists nothing.
-
-#### Scenario: Bad page token fails
-- **WHEN** The caller lists with an invalid page token.
-- **THEN** The server answers 400 and changes nothing.
 
 #### Scenario: Read names one rule
 - **WHEN** The caller reads one ownership rule by ID.
@@ -22,31 +26,31 @@ The server SHALL answer list and read requests for the ownership rules of a scop
 
 ### Requirement: Weakens definition
 
-Where a caller writes an ownership rule, an approval rule or an approval default, the server SHALL treat the write as weakening when it lowers the approval burden.
+Where a caller changes an ownership rule, the server SHALL treat the write as weakening when it lowers the approval burden or when the server cannot prove that it keeps the burden. The existing routes of the approval rules and the approval defaults need a fresh authentication for each write, so they refuse each weakening write too.
 
 #### Scenario: Mode relax weakens
 - **WHEN** A write moves mode from enforce to evaluate.
 - **THEN** The server treats the write as weakening.
 
 #### Scenario: Count reduction weakens
-- **WHEN** A write lowers count or removes a group or user.
+- **WHEN** A write lowers count.
 - **THEN** The server treats the write as weakening.
 
-#### Scenario: Added user tightens
-- **WHEN** A write adds a group or a user with no other relax.
-- **THEN** The server treats the write as non-weakening.
+#### Scenario: Other approvers weaken
+- **WHEN** A write adds, removes or replaces a group or a user.
+- **THEN** The server treats the write as weakening: a new approver lets one more person approve, and a removed approver no longer has a say.
 
-#### Scenario: Path widening weakens
-- **WHEN** A write widens paths or lengthens freshAuthSeconds.
+#### Scenario: Other paths or a longer window weaken
+- **WHEN** A write changes paths, lengthens freshAuthSeconds or removes it.
 - **THEN** The server treats the write as weakening.
 
 #### Scenario: Tighten does not weaken
-- **WHEN** A write narrows paths, raises count or shortens freshAuthSeconds.
+- **WHEN** A write raises count or shortens freshAuthSeconds, and changes nothing else.
 - **THEN** The server treats the write as non-weakening.
 
-#### Scenario: Widened when weakens
-- **WHEN** A write changes the `when` entries so the rule gives `auto` to more changes or covers fewer changes.
-- **THEN** The server treats the write as weakening.
+#### Scenario: Widened when needs a fresh authentication
+- **WHEN** A write changes the `when` entries so that the rule can give `auto` to more changes.
+- **THEN** The write adds or changes an `auto` entry, so the server needs a fresh authentication.
 
 #### Scenario: Narrowed when tightens
 - **WHEN** A write changes the `when` entries so the rule gives `never` to more changes and adds or changes no `auto` entry.
@@ -58,18 +62,18 @@ Where a caller writes an ownership rule, an approval rule or an approval default
 
 ### Requirement: Undecidable comparison fails closed
 
-If the server cannot decide whether a `when` or paths change widens coverage, then the server SHALL treat the write as weakening.
+If the server cannot decide whether a change of paths, of approvers or of an entry before an `auto` entry lowers the approval burden, then the server SHALL require a fresh authentication.
 
 #### Scenario: Undecidable expression weakens
-- **WHEN** The server cannot decide whether a `when` or glob change widens coverage.
-- **THEN** The server treats the write as weakening.
+- **WHEN** A write replaces a glob with another glob.
+- **THEN** The server does not compare the globs, and treats the write as weakening.
 
 ### Requirement: Create rule
 
-When a caller creates an ownership rule, the server SHALL require If-None-Match star.
+When a caller puts an ownership rule with no If-Match, with the version 0, or with `If-None-Match: *`, the server SHALL store it only as a new rule. The server SHALL check this in the transaction of the write. The server SHALL refuse each other value of If-None-Match, and the header together with If-Match.
 
-#### Scenario: Create with star saves
-- **WHEN** The caller creates an ownership rule with If-None-Match star.
+#### Scenario: Create saves
+- **WHEN** The caller puts an unknown rule ID with no If-Match, with If-Match "0", or with `If-None-Match: *`.
 - **THEN** The server saves the rule and answers the rule with its new ETag.
 
 #### Scenario: Create adds a requirement
@@ -77,8 +81,12 @@ When a caller creates an ownership rule, the server SHALL require If-None-Match 
 - **THEN** The server treats the write as non-weakening.
 
 #### Scenario: Duplicate create refused
-- **WHEN** A caller creates an ID that already exists in the scope.
-- **THEN** The server answers 409 and the stored rule is unchanged.
+- **WHEN** A caller puts an ID that already exists in the scope with no If-Match, with If-Match "0", or with `If-None-Match: *`.
+- **THEN** The server answers 428 with neither header, 409 gate.version-conflict with the version 0 and 412 gate.object-exists with `If-None-Match: *`, and the stored rule is unchanged.
+
+#### Scenario: Unclear precondition refused
+- **WHEN** A put carries If-None-Match with a version, with more than one value, or together with If-Match.
+- **THEN** The server answers 400 request.if-none-match-invalid and stores nothing.
 
 ### Requirement: Put with precondition
 
@@ -90,22 +98,22 @@ When a caller updates an existing ownership rule, the server SHALL check If-Matc
 
 #### Scenario: Stale match fails closed
 - **WHEN** The caller puts an ownership rule with a stale If-Match.
-- **THEN** The server answers 412 and the stored rule is unchanged.
+- **THEN** The server answers 409 gate.version-conflict and the stored rule is unchanged.
 
 #### Scenario: Missing match refused
-- **WHEN** The caller updates or deletes an ownership rule with no If-Match.
+- **WHEN** The caller updates an ownership rule with no If-Match and no If-None-Match, or deletes one with no If-Match.
 - **THEN** The server answers 428 and the stored rule is unchanged.
 
 #### Scenario: Hostile rule text refused
-- **WHEN** A put carries a path traversal, an oversize glob set or a when expression above the evaluator limit.
-- **THEN** The server answers 400 and the stored rule is unchanged.
+- **WHEN** A put carries a path traversal, an oversize glob set or a condition above 4 KiB.
+- **THEN** The server answers 422 gate.invalid or gate.limit and the stored rule is unchanged.
 
 #### Scenario: Malformed body refused
 - **WHEN** A put carries an unknown field or a body over the size limit.
 - **THEN** The server answers 400 and the stored rule is unchanged.
 
-#### Scenario: ID mismatch refused
-- **WHEN** A put carries a body ID different from the path ID.
+#### Scenario: ID in the body refused
+- **WHEN** A put carries an ID in the body.
 - **THEN** The server answers 400 and the stored rule is unchanged.
 
 #### Scenario: Narrower reuse refused
@@ -174,7 +182,7 @@ When a save adds or changes an `auto` entry, the server SHALL require the manage
 
 ### Requirement: Delete with precondition
 
-When a caller deletes an ownership rule, the server SHALL check If-Match against the stored ETag and answer 412 on a stale match.
+When a caller deletes an ownership rule, the server SHALL check If-Match against the stored ETag and answer 409 gate.version-conflict on a stale match.
 
 #### Scenario: Delete removes one rule
 - **WHEN** The caller deletes an ownership rule with a fresh If-Match.
@@ -182,7 +190,7 @@ When a caller deletes an ownership rule, the server SHALL check If-Match against
 
 #### Scenario: Stale delete fails closed
 - **WHEN** The caller deletes an ownership rule with a stale If-Match.
-- **THEN** The server answers 412 and the stored rule is unchanged.
+- **THEN** The server answers 409 gate.version-conflict and the stored rule is unchanged.
 
 #### Scenario: Unknown delete fails
 - **WHEN** The caller deletes an unknown rule ID.
@@ -190,7 +198,7 @@ When a caller deletes an ownership rule, the server SHALL check If-Match against
 
 #### Scenario: Delete racing put loses one side
 - **WHEN** A delete and a put on one rule ID race.
-- **THEN** The version compare lets one call win and the other answers 412 or 404 with no partial write.
+- **THEN** The version compare lets one call win and the other answers 409 or 404 with no partial write.
 
 ### Requirement: Idempotent write
 
@@ -199,6 +207,14 @@ When a caller sends a mutating ownership-rule request with an Idempotency-Key, t
 #### Scenario: Same key replays same answer
 - **WHEN** The caller retries a put with the same Idempotency-Key and the same body.
 - **THEN** The server answers the stored answer and writes once.
+
+#### Scenario: Replay after the caller lost the action
+- **WHEN** The caller loses the manage action, then retries a put or a delete with the same Idempotency-Key and the same body.
+- **THEN** The server answers 403 and does not send the stored answer.
+
+#### Scenario: Refused write keeps the key free
+- **WHEN** The server refuses a delete with 404, and the caller sends the same request again after the rule exists.
+- **THEN** The server runs the delete.
 
 #### Scenario: Same key with new body refused
 - **WHEN** The caller sends the same Idempotency-Key with a different body.

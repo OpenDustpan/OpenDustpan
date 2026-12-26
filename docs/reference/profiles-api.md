@@ -96,6 +96,12 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
+A block of `providers` or `rotators` cannot have the key `neverStore` yet. A
+create or a save of a document with this key answers 400, also when its value is
+`false`. The key would mark each output of the block, and no open reads it. A
+rollback to a revision with this key answers 400 too. A save that takes the key
+from a stored block is a routing change, so it needs `profile:open`.
+
 A key under `values` is never empty. A map in a list or in
 a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
@@ -489,7 +495,7 @@ audit entry holds the change `rollback to` with the revision.
 
 | Answer | When |
 | --- | --- |
-| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, or a retracted revision |
+| 400 `profile.invalid` | A revision below 1, the newest revision, a revision that does not exist, a retracted revision, or a document that a save refuses |
 | 403 `profile.routing-change-needs-open` or `access.denied` | A routing change or a new read, and the caller lacks `profile:open`. The audit entry has the outcome `denied` |
 | 412 | `If-Match` does not name the newest revision |
 | 428 | No `If-Match` |
@@ -678,13 +684,13 @@ does the write one time.
 - **The scope.** The server keeps the first answer for the caller, the method,
   the path and the key. The same key from another caller, or on another path,
   is a new key. A caller never sees the answer of another caller.
-- **A replay.** A request with a known key and the same body, query and
-  `If-Match` header gets the first answer again, with its status and its headers, and the server
+- **A replay.** A request with a known key and the same body, query,
+  `If-Match` header and `If-None-Match` header gets the first answer again, with its status and its headers, and the server
   does not write again. The answer has the header `Idempotent-Replayed: true`.
   The server checks the permissions of the caller again before it sends the
   answer. A caller that lost the permission gets 403.
-- **Another request.** The server compares the body, the query and `If-Match`.
-  The same key with another body, query or `If-Match` answers 422 with
+- **Another request.** The server compares the body, the query, `If-Match` and
+  `If-None-Match`. The same key with another one of them answers 422 with
   the error code `request.idempotency-key-reused` and changes nothing.
 - **A request that runs.** A request with a key whose first request has not
   ended answers 409 with the error code `request.idempotency-key-in-progress`.

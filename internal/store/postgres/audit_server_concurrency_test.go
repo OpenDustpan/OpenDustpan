@@ -168,7 +168,7 @@ func writeServerProviderConfig(ctx context.Context, s *postgres.Store, i int) er
 		SealedSecret: []byte("sealed secret"),
 		Scopes:       []string{"profile"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 		Version:    1,

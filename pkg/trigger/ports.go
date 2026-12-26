@@ -11,9 +11,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// Writer saves triggers. A store must enforce both write paths so that a
+// Writer saves triggers. A store must enforce all write paths so that a
 // caller cannot save a service binding through an unchecked write.
 type Writer interface {
+	// PutSchedule is the manager's unbound schedule write. Like PutBound
+	// for schedules, it requires a jobs pool in the same namespace in the
+	// fenced transaction. Without one it returns runner.ErrPoolRequired
+	// and writes nothing. Put remains available for storage-only writes.
+	PutSchedule(ctx context.Context, row Trigger, fence namespace.Fence, entry audit.Entry) error
+
 	// PutBound calls binding.Check with the reads of the write transaction
 	// under the grant lock. A missing or stale binding returns ErrRunAs and
 	// writes nothing. All other checks and errors are the same as for Put.
@@ -24,7 +30,7 @@ type Writer interface {
 	// replace cannot change the unit or the kind. In one transaction it checks
 	// the fence, reads both live installation limits in one snapshot,
 	// checks any new trigger or follower against all saved rows (including
-	// disabled ones), reads the follows triggers of the namespace, applies
+	// disabled ones), reads follows triggers for non-schedules, applies
 	// CheckCycle, writes the trigger, and appends the audit entry e. The
 	// caller stamps the time and the actor on e.
 	//
@@ -132,7 +138,8 @@ type Store interface {
 	//   - ErrDisabled for a trigger that is off,
 	//   - ErrNotFound for an unknown trigger,
 	//   - ErrInvalid when c fails Validate, when the trigger is not a valid
-	//     schedule trigger, and when c.Slot is not a time that its schedule gives,
+	//     schedule trigger, or when the stored next slot or c.Slot is not
+	//     a slot of that schedule,
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than c.Namespace,
 	//   - audit.ErrInvalidEntry for an entry that fails Validate or names
@@ -247,6 +254,8 @@ type Dispatcher interface {
 	// So check for ErrVersionMismatch before ErrRunAs. The text holds trigger
 	// IDs and can hold driver text: write it to the server log only, never to
 	// an answer. A replay of the event audits each denial again.
+	// When a check could not run, the outcome matches both ErrRunAs and
+	// job.ErrCheckUnavailable. So check for job.ErrCheckUnavailable first.
 	// Automatic starts return ErrRunAs even with a valid service until the
 	// job and output readers can enforce the binding.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)
