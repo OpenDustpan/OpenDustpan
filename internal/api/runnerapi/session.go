@@ -262,13 +262,17 @@ func (h *Handler) lookupSession(
 	ctx context.Context, rt Route, id string,
 ) (runner.Session, *runner.LateSession, error) {
 	sess, err := h.handoffs.Session(ctx, id)
-	if err == nil || rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
-		return sess, nil, err //nolint:wrapcheck // The caller wraps the error and reads its kind.
+	if err == nil {
+		return sess, nil, nil
+	}
+
+	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
+		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
 	}
 
 	late, err := h.handoffs.LateProxySession(ctx, id)
 	if err != nil {
-		return runner.Session{}, nil, err //nolint:wrapcheck // The caller wraps the error and reads its kind.
+		return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", err)
 	}
 
 	return late.Session, &late, nil
