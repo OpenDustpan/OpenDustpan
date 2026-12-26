@@ -316,7 +316,7 @@ func TestBreakGlassUsesTheStableIDOfTheSource(t *testing.T) {
 		{"the same ID in both", "ws-test-web", "ws-test-web", nil, 0},
 		{"a new unit with the name of the old one", "ws-new-web", "", gate.ErrRuleFailed, 1},
 		{"a source that gives another unit", "ws-other", "ws-test-web", gate.ErrUnavailable, 1},
-		{"no ID at all", "", "", gate.ErrInvalid, 1},
+		{"no ID at all", "", "", gate.ErrUnavailable, 1},
 	}
 
 	for _, tc := range cases {
