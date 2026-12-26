@@ -367,3 +367,32 @@ func TestLockForJobStoresTheJob(t *testing.T) {
 		t.Fatalf("lock = %+v, want the job job-a and no token", locked.Lock)
 	}
 }
+
+// TestForceUnlockByAJobNeverReadsTheLock checks that even the job holding
+// the lock is refused before a concurrent change of holder can matter.
+func TestForceUnlockByAJobNeverReadsTheLock(t *testing.T) {
+	t.Parallel()
+
+	f := lockWithIDFor(t, bindRow("job-a", [2]string{"", "job-a"}, [2]string{"", "job-a"}, "alice", nil))
+
+	f.store.mu.Lock()
+	f.store.getByIDCalls = 0
+	f.store.mu.Unlock()
+
+	_, _, err := f.svc.ForceUnlock(
+		workspace.WithJob(t.Context(), "job-a"), f.ws.ID, "alice", noOverrides(), nil, forceEntry())
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		t.Fatalf("force-unlock = %v, want ErrJobWrite", err)
+	}
+
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+
+	if calls := f.store.getByIDCalls; calls != 0 {
+		t.Fatalf("workspace reads = %d, want zero", calls)
+	}
+
+	if lock := f.store.workspaces[f.ws.ID].Lock; lock.JobID != "job-a" {
+		t.Fatalf("lock = %+v, want the lock of job-a", lock)
+	}
+}
