@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 
@@ -105,38 +107,51 @@ func TestRegistryRestoreGoesOnAfterABrokenRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-
-			u, manifest, keys := registryRollbackSetup(t)
-
-			live := putCounter{Store: open(t), puts: map[string]int{}}
-			if err := live.Store.Put(t.Context(), blob.Key(keys.kept), strings.NewReader("existing")); err != nil {
-				t.Fatalf("write the file from before: %v", err)
-			}
-
-			u.svc.blobs = live
-			u.svc.target = &brokenReads{mapStore: u.target, key: "blobs/" + keys.last, failAt: 2, reads: 0}
-
-			err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
-			if !errors.Is(err, errConnectionLost) || errors.Is(err, ErrCorrupt) {
-				t.Fatalf("first attempt = %v, want the lost connection", err)
-			}
-
-			if storedText(t, live, keys.first) != "first" || storedText(t, live, keys.last) != "" {
-				t.Fatal("the first attempt did not keep exactly the complete file")
-			}
-
-			if err := u.svc.restoreRegistryFiles(t.Context(), registryTry(2), keyInput(), manifest); err != nil {
-				t.Fatalf("second attempt = %v", err)
-			}
-
-			if storedText(t, live, keys.last) != "second" || storedText(t, live, keys.kept) != "existing" {
-				t.Fatal("the second attempt did not complete the files")
-			}
-
-			if live.puts[keys.first] != 1 || live.puts[keys.last] != 1 || live.puts[keys.kept] != 0 {
-				t.Fatalf("writes = %v, want one of each absent file", live.puts)
-			}
+			testGoesOnAfterABrokenRead(t, open(t))
 		})
+	}
+}
+
+func testGoesOnAfterABrokenRead(t *testing.T, store blob.Store) {
+	t.Helper()
+
+	u, manifest, keys := registryRollbackSetup(t)
+
+	if err := store.Put(t.Context(), blob.Key(keys.kept), strings.NewReader("existing")); err != nil {
+		t.Fatalf("write the file from before: %v", err)
+	}
+
+	live := putCounter{Store: store, puts: map[string]int{}}
+	u.svc.blobs = live
+	u.svc.target = &brokenReads{mapStore: u.target, key: "blobs/" + keys.last, failAt: 2, reads: 0}
+
+	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
+	if !errors.Is(err, errConnectionLost) || errors.Is(err, ErrCorrupt) {
+		t.Fatalf("first attempt = %v, want the lost connection", err)
+	}
+
+	mustHoldRegistryFiles(t, live, map[string]string{keys.kept: "existing", keys.first: "first", keys.last: ""})
+
+	if err := u.svc.restoreRegistryFiles(t.Context(), registryTry(2), keyInput(), manifest); err != nil {
+		t.Fatalf("second attempt = %v", err)
+	}
+
+	mustHoldRegistryFiles(t, live, map[string]string{keys.kept: "existing", keys.first: "first", keys.last: "second"})
+
+	if want := map[string]int{keys.first: 1, keys.last: 1}; !maps.Equal(live.puts, want) {
+		t.Fatalf("writes = %v, want one of each absent file", live.puts)
+	}
+}
+
+// mustHoldRegistryFiles fails t unless store holds each text of want under its
+// key. An empty text is a key that store does not hold.
+func mustHoldRegistryFiles(t *testing.T, store blob.Store, want map[string]string) {
+	t.Helper()
+
+	for key, text := range want {
+		if got := storedText(t, store, key); got != text {
+			t.Fatalf("file %s = %q, want %q", key, got, text)
+		}
 	}
 }
 
@@ -153,7 +168,8 @@ func TestRegistryRestoreStopKeepsFiles(t *testing.T) {
 
 	checks := 0
 	u.live.onFence = func() {
-		if checks++; checks == 2 {
+		checks++
+		if checks == 2 {
 			cancel()
 		}
 	}
@@ -179,7 +195,8 @@ func TestRegistryRestoreDoneStepKeepsFiles(t *testing.T) {
 	u.live.onFence = func() {
 		// Only the second check fails, so that a wrong delete could go on.
 		u.live.fenceErr = nil
-		if checks++; checks == 2 {
+		checks++
+		if checks == 2 {
 			u.live.fenceErr = durable.ErrStepDone
 		}
 	}
@@ -203,7 +220,7 @@ type swallowBlobs struct {
 func (s swallowBlobs) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 	var data bytes.Buffer
 	if _, err := io.Copy(&data, r); err != nil && !errors.Is(err, errConnectionLost) {
-		return err
+		return fmt.Errorf("read the object: %w", err)
 	}
 
 	return s.mapStore.Put(ctx, key, &data)
@@ -264,7 +281,8 @@ func TestRegistryRestoreLogsTheFilesThatStay(t *testing.T) {
 				delete(u.target.objects, "blobs/"+keys.last)
 			}
 
-			if err := u.svc.restoreRegistryFiles(t.Context(), registryTry(tc.attempt), keyInput(), manifest); err == nil {
+			err := u.svc.restoreRegistryFiles(t.Context(), registryTry(tc.attempt), keyInput(), manifest)
+			if err == nil {
 				t.Fatal("restore = nil, want an error")
 			}
 
@@ -289,6 +307,9 @@ func TestRegistryRestoreNamesTheLiveFile(t *testing.T) {
 	u.blobs.objects[keys.last] = []byte("SECOND")
 
 	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
+	if err == nil {
+		t.Fatal("restore = nil, want the live file as the cause")
+	}
 
 	text := sanitizeRestoreError(err)
 	if !strings.Contains(text, keys.last) || !strings.Contains(text, "Move the live file away") ||

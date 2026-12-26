@@ -144,7 +144,7 @@ func TestRegistryRestoreFileChangedBetweenReads(t *testing.T) {
 	}
 
 	err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), m)
-	if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "does not match its SHA-256") {
+	if err == nil || !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "does not match its SHA-256") {
 		t.Fatalf("restore = %v, want ErrCorrupt that names the content key", err)
 	}
 
@@ -210,7 +210,7 @@ func TestRegistryRestoreFirstPassWritesNothing(t *testing.T) {
 			tc.change(u, manifest, keys)
 
 			err := u.svc.restoreRegistryFiles(t.Context(), registryTry(1), keyInput(), manifest)
-			if !matchesRegistryError(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
+			if err == nil || !matchesRegistryError(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
 				t.Fatalf("restore = %v, want %v with the text %q", err, tc.want, tc.text)
 			}
 
