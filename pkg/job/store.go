@@ -90,6 +90,11 @@ type OperationEnd struct {
 	// transaction of the end. Only EventRelease and EventPhaseFailed accept
 	// it.
 	Refusal bool
+	// Reported is true for the end that the holder of the claim reported as
+	// the result of the phase. Only such an end can confirm a change. Each
+	// other end of a phase that began a change leaves the change hold of the
+	// unit in place.
+	Reported bool
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or

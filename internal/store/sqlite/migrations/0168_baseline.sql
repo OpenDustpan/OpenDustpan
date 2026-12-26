@@ -462,6 +462,35 @@ CREATE TABLE blob_purges (
     PRIMARY KEY (tool, unit_id)
 ) STRICT;
 
+-- change_holds has one row for each phase in which a step that changes resources
+-- began. It has no foreign key: the row survives the job, its claims and a
+-- restore that does not hold the unit.
+CREATE TABLE change_holds (
+    unit_id       TEXT    NOT NULL CHECK (unit_id <> ''),
+    cause         TEXT    NOT NULL CHECK (cause IN ('end-not-confirmed')),
+    job_id        TEXT    NOT NULL CHECK (job_id <> ''),
+    phase         INTEGER NOT NULL CHECK (phase >= 0),
+    namespace_id  TEXT    NOT NULL,
+    tool          TEXT    NOT NULL,
+    operation_id  TEXT    NOT NULL CHECK (operation_id <> ''),
+    claim_token   INTEGER NOT NULL CHECK (claim_token >= 1),
+    started_at_ms INTEGER NOT NULL,
+    opened_at_ms  INTEGER,
+    open_code     TEXT    NOT NULL DEFAULT '',
+    ended_at_ms   INTEGER,
+    end_kind      TEXT    NOT NULL DEFAULT '' CHECK (end_kind IN ('', 'confirmed', 'released')),
+    ended_by      TEXT    NOT NULL DEFAULT '',
+    end_reason    TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (unit_id, cause, job_id, phase),
+    CHECK ((opened_at_ms IS NULL) = (open_code = '')),
+    CHECK ((ended_at_ms IS NULL) = (end_kind = '')),
+    CHECK (end_kind <> 'confirmed' OR (opened_at_ms IS NULL AND ended_by = '' AND end_reason = '')),
+    CHECK (end_kind <> 'released' OR (opened_at_ms IS NOT NULL AND ended_by <> '' AND end_reason <> ''))
+) STRICT;
+
+CREATE INDEX change_holds_job ON change_holds (job_id);
+CREATE INDEX change_holds_not_ended ON change_holds (unit_id) WHERE ended_at_ms IS NULL;
+
 CREATE TABLE change_orders (
     id                TEXT    NOT NULL PRIMARY KEY,
     namespace_id      TEXT    NOT NULL REFERENCES namespaces (id),

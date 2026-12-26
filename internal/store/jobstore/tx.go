@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -252,6 +253,7 @@ type Tx interface {
 	AppendAudit(ctx context.Context, e []audit.Entry) error
 
 	ArtifactTx
+	HoldTx
 	RedactionTx
 
 	// ItemKeys returns the item key part of this transaction, under fence, so
@@ -319,6 +321,22 @@ type LogRow struct {
 	Step      string
 	Token     int64
 	CreatedMs int64
+}
+
+// HoldTx writes the change holds of one transaction. The Tx of every adapter
+// implements it.
+type HoldTx interface {
+	// InsertHold stores the hold h of a unit of the tool tool in the namespace
+	// ns. It changes nothing when a hold with the key of h exists.
+	InsertHold(ctx context.Context, ns namespace.Name, tool string, h *changehold.Hold) error
+	// ConfirmHold ends the hold of key that the claim token began, at the time
+	// at. It reports false, and changes nothing, for a hold that opened, that
+	// ended, that another claim began or that does not exist.
+	ConfirmHold(ctx context.Context, key changehold.Key, token int64, at time.Time) (bool, error)
+	// OpenHold opens the hold of key with code at the time at. It reports
+	// false, and changes nothing, for a hold that opened, that ended or that
+	// does not exist.
+	OpenHold(ctx context.Context, key changehold.Key, code changehold.OpenCode, at time.Time) (bool, error)
 }
 
 // ArtifactTx reads and writes the rows of plans, log versions and log chunks

@@ -637,6 +637,51 @@ FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE;
 
+-- name: ConfirmChangeHold :execrows
+-- Ends the hold of one phase with the signed result of the claim that began
+-- it. A hold that opened or ended stays as it is.
+UPDATE change_holds SET ended_at_ms = sqlc.arg(ended_at_ms), end_kind = 'confirmed'
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND claim_token = sqlc.arg(claim_token) AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+
+-- name: InsertChangeHold :exec
+-- Stores the hold of one phase. The first row stays: a second step of the phase
+-- adds nothing, and a later claim cannot replace the claim that began it.
+INSERT INTO change_holds (
+    unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms
+)
+VALUES (
+    sqlc.arg(unit_id), sqlc.arg(cause), sqlc.arg(job_id), sqlc.arg(phase),
+    (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)),
+    sqlc.arg(tool), sqlc.arg(operation_id), sqlc.arg(claim_token), sqlc.arg(started_at_ms)
+)
+ON CONFLICT (unit_id, cause, job_id, phase) DO NOTHING;
+
+-- name: ListStandingChangeHolds :many
+-- The holds of one unit that did not end, with the live claim that the
+-- operation of each hold has now, and whether the job of the hold has a live
+-- apply claim of the unit. An operation that does not exist or does not run
+-- gives the token 0.
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code,
+       h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
+       CAST(COALESCE(o.claim_token, 0) AS BIGINT) AS lease_token,
+       CAST(COALESCE(o.claim_expires_at_ms, 0) AS BIGINT) AS lease_until_ms,
+       EXISTS (
+           SELECT 1 FROM workspace_claims AS c
+           WHERE c.workspace_id = h.unit_id AND c.job_id = h.job_id AND c.state = 'accepted'
+             AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
+       ) AS has_claim
+FROM change_holds AS h
+LEFT JOIN durable_operations AS o ON o.id = h.operation_id AND o.state = 'running'
+WHERE h.unit_id = sqlc.arg(unit_id) AND h.ended_at_ms IS NULL
+ORDER BY h.started_at_ms, h.job_id, h.phase;
+
+-- name: OpenChangeHold :execrows
+-- Opens the hold of one phase. A hold that opened or ended stays as it is.
+UPDATE change_holds SET opened_at_ms = sqlc.arg(opened_at_ms), open_code = sqlc.arg(open_code)
+WHERE unit_id = sqlc.arg(unit_id) AND cause = sqlc.arg(cause) AND job_id = sqlc.arg(job_id) AND phase = sqlc.arg(phase)
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL;
+
 -- name: GetLatestCheckpoint :one
 -- The namespace ID comes from the join, so a caller reads the scope of the
 -- blob of the row in the same call.

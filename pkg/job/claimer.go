@@ -346,7 +346,7 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 			pe.event = EventPhaseFailed
 			pe.reason = RefusedReason(reason)
 			pe.operation = OperationEnd{
-				Claim: pc.Claim, Kind: EndFail, Refusal: true,
+				Claim: pc.Claim, Kind: EndFail, Refusal: true, Reported: false,
 				Failure: durable.Failure{Message: pe.reason, Final: true, RetryAfter: 0},
 			}
 		}
@@ -369,7 +369,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 			operation: OperationEnd{
 				Claim:   claim,
 				Kind:    EndFail,
-				Refusal: false,
+				Refusal: false, Reported: false,
 				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
@@ -381,7 +381,7 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 
 	return phaseEnd{
 		event: ev, reason: why, delivery: nil, entries: nil,
-		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Failure: noFailure()},
+		operation: OperationEnd{Claim: claim, Kind: EndRelease, Refusal: false, Reported: false, Failure: noFailure()},
 	}
 }
 
@@ -439,8 +439,17 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 
 		if proven.Succeeded {
 			return phaseEnd{
-				event: ev, reason: "", delivery: delivery, entries: nil,
-				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
+				event:    ev,
+				reason:   "",
+				delivery: delivery,
+				entries:  nil,
+				operation: OperationEnd{
+					Claim:    pc.Claim,
+					Kind:     EndComplete,
+					Refusal:  false,
+					Reported: true,
+					Failure:  noFailure(),
+				},
 			}, nil
 		}
 
@@ -454,7 +463,7 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			operation: OperationEnd{
 				Claim:   pc.Claim,
 				Kind:    EndFail,
-				Refusal: false,
+				Refusal: false, Reported: true,
 				Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 			},
 		}, nil
@@ -898,7 +907,7 @@ func (c *DurableClaimer) claimOnce(
 			operation: OperationEnd{
 				Claim:   op.Claim,
 				Kind:    EndFail,
-				Refusal: false,
+				Refusal: false, Reported: false,
 				Failure: durable.Failure{Message: why, Final: true, RetryAfter: 0},
 			},
 		}
@@ -957,7 +966,7 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 	if !refused {
 		return phaseEnd{
 			event: "", reason: "", delivery: nil, entries: nil,
-			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Failure: noFailure()},
+			operation: OperationEnd{Claim: op.Claim, Kind: "", Refusal: false, Reported: false, Failure: noFailure()},
 		}, false, nil
 	}
 
@@ -966,7 +975,7 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 		operation: OperationEnd{
 			Claim:   op.Claim,
 			Kind:    EndFail,
-			Refusal: false,
+			Refusal: false, Reported: false,
 			Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 		},
 		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},

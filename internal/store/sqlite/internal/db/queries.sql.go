@@ -1066,6 +1066,38 @@ func (q *Queries) CompleteIdempotencyRecord(ctx context.Context, arg CompleteIde
 	return result.RowsAffected()
 }
 
+const confirmChangeHold = `-- name: ConfirmChangeHold :execrows
+UPDATE change_holds SET ended_at_ms = ?1, end_kind = 'confirmed'
+WHERE unit_id = ?2 AND cause = ?3 AND job_id = ?4 AND phase = ?5
+  AND claim_token = ?6 AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+`
+
+type ConfirmChangeHoldParams struct {
+	EndedAtMs  sql.NullInt64
+	UnitID     string
+	Cause      string
+	JobID      string
+	Phase      int64
+	ClaimToken int64
+}
+
+// Ends the hold of one phase with the signed result of the claim that began
+// it. A hold that opened or ended stays as it is.
+func (q *Queries) ConfirmChangeHold(ctx context.Context, arg ConfirmChangeHoldParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, confirmChangeHold,
+		arg.EndedAtMs,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const confirmGitHostRotation = `-- name: ConfirmGitHostRotation :execrows
 UPDATE git_host_app_registrations
 SET old_event_secret_ends_at_ms = NULL, old_event_secret_set_id = NULL, old_sealed_event_secret = NULL,
@@ -14709,6 +14741,47 @@ func (q *Queries) InsertBreakGlassReview(ctx context.Context, arg InsertBreakGla
 	return result.RowsAffected()
 }
 
+const insertChangeHold = `-- name: InsertChangeHold :exec
+INSERT INTO change_holds (
+    unit_id, cause, job_id, phase, namespace_id, tool, operation_id, claim_token, started_at_ms
+)
+VALUES (
+    ?1, ?2, ?3, ?4,
+    (SELECT n.id FROM namespaces AS n WHERE n.name = ?5),
+    ?6, ?7, ?8, ?9
+)
+ON CONFLICT (unit_id, cause, job_id, phase) DO NOTHING
+`
+
+type InsertChangeHoldParams struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	Namespace   string
+	Tool        string
+	OperationID string
+	ClaimToken  int64
+	StartedAtMs int64
+}
+
+// Stores the hold of one phase. The first row stays: a second step of the phase
+// adds nothing, and a later claim cannot replace the claim that began it.
+func (q *Queries) InsertChangeHold(ctx context.Context, arg InsertChangeHoldParams) error {
+	_, err := q.db.ExecContext(ctx, insertChangeHold,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
+		arg.Namespace,
+		arg.Tool,
+		arg.OperationID,
+		arg.ClaimToken,
+		arg.StartedAtMs,
+	)
+	return err
+}
+
 const insertChangeOrder = `-- name: InsertChangeOrder :exec
 INSERT INTO change_orders (
     id, namespace_id, title, description, creator_id, creator_subject, creator_kind, state, version, revision,
@@ -25642,6 +25715,90 @@ func (q *Queries) ListStacksInProject(ctx context.Context, arg ListStacksInProje
 	return items, nil
 }
 
+const listStandingChangeHolds = `-- name: ListStandingChangeHolds :many
+SELECT h.unit_id, h.cause, h.job_id, h.phase, h.operation_id, h.claim_token, h.started_at_ms, h.opened_at_ms, h.open_code,
+       h.ended_at_ms, h.end_kind, h.ended_by, h.end_reason,
+       CAST(COALESCE(o.claim_token, 0) AS INTEGER) AS lease_token,
+       CAST(COALESCE(o.claim_expires_at_ms, 0) AS INTEGER) AS lease_until_ms,
+       EXISTS (
+           SELECT 1 FROM workspace_claims AS c
+           WHERE c.workspace_id = h.unit_id AND c.job_id = h.job_id AND c.state = 'accepted'
+             AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > ?1)
+       ) AS has_claim
+FROM change_holds AS h
+LEFT JOIN durable_operations AS o ON o.id = h.operation_id AND o.state = 'running'
+WHERE h.unit_id = ?2 AND h.ended_at_ms IS NULL
+ORDER BY h.started_at_ms, h.job_id, h.phase
+`
+
+type ListStandingChangeHoldsParams struct {
+	NowMs  int64
+	UnitID string
+}
+
+type ListStandingChangeHoldsRow struct {
+	UnitID       string
+	Cause        string
+	JobID        string
+	Phase        int64
+	OperationID  string
+	ClaimToken   int64
+	StartedAtMs  int64
+	OpenedAtMs   sql.NullInt64
+	OpenCode     string
+	EndedAtMs    sql.NullInt64
+	EndKind      string
+	EndedBy      string
+	EndReason    string
+	LeaseToken   int64
+	LeaseUntilMs int64
+	HasClaim     bool
+}
+
+// The holds of one unit that did not end, with the live claim that the
+// operation of each hold has now, and whether the job of the hold has a live
+// apply claim of the unit. An operation that does not exist or does not run
+// gives the token 0.
+func (q *Queries) ListStandingChangeHolds(ctx context.Context, arg ListStandingChangeHoldsParams) ([]ListStandingChangeHoldsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStandingChangeHolds, arg.NowMs, arg.UnitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStandingChangeHoldsRow
+	for rows.Next() {
+		var i ListStandingChangeHoldsRow
+		if err := rows.Scan(
+			&i.UnitID,
+			&i.Cause,
+			&i.JobID,
+			&i.Phase,
+			&i.OperationID,
+			&i.ClaimToken,
+			&i.StartedAtMs,
+			&i.OpenedAtMs,
+			&i.OpenCode,
+			&i.EndedAtMs,
+			&i.EndKind,
+			&i.EndedBy,
+			&i.EndReason,
+			&i.LeaseToken,
+			&i.LeaseUntilMs,
+			&i.HasClaim,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStateContentKeys = `-- name: ListStateContentKeys :many
 SELECT CAST(COALESCE(k.content_key, '') AS TEXT) AS content_key
 FROM workspaces AS w
@@ -27769,6 +27926,37 @@ func (q *Queries) NoteRedactionTargetFailure(ctx context.Context, arg NoteRedact
 		arg.LastTryAtMs,
 		arg.RedactionID,
 		arg.Ref,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const openChangeHold = `-- name: OpenChangeHold :execrows
+UPDATE change_holds SET opened_at_ms = ?1, open_code = ?2
+WHERE unit_id = ?3 AND cause = ?4 AND job_id = ?5 AND phase = ?6
+  AND opened_at_ms IS NULL AND ended_at_ms IS NULL
+`
+
+type OpenChangeHoldParams struct {
+	OpenedAtMs sql.NullInt64
+	OpenCode   string
+	UnitID     string
+	Cause      string
+	JobID      string
+	Phase      int64
+}
+
+// Opens the hold of one phase. A hold that opened or ended stays as it is.
+func (q *Queries) OpenChangeHold(ctx context.Context, arg OpenChangeHoldParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, openChangeHold,
+		arg.OpenedAtMs,
+		arg.OpenCode,
+		arg.UnitID,
+		arg.Cause,
+		arg.JobID,
+		arg.Phase,
 	)
 	if err != nil {
 		return 0, err

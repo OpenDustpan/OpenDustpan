@@ -244,6 +244,24 @@ type BreakGlassReview struct {
 	Version               int64
 }
 
+type ChangeHold struct {
+	UnitID      string
+	Cause       string
+	JobID       string
+	Phase       int64
+	NamespaceID string
+	Tool        string
+	OperationID string
+	ClaimToken  int64
+	StartedAtMs int64
+	OpenedAtMs  sql.NullInt64
+	OpenCode    string
+	EndedAtMs   sql.NullInt64
+	EndKind     string
+	EndedBy     string
+	EndReason   string
+}
+
 type ChangeOrder struct {
 	ID              string
 	NamespaceID     string

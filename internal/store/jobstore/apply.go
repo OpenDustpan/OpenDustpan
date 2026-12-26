@@ -144,6 +144,10 @@ func effects(ctx context.Context, tx Tx, a *applied, now time.Time) error {
 		return err
 	}
 
+	if err := settleHold(ctx, tx, a, now); err != nil {
+		return err
+	}
+
 	// closeLate can end the job, so the time comes after it. The key of the
 	// cleanup holds this time, so it comes before afterChange.
 	if next.State != cur.State {
@@ -608,6 +612,10 @@ func (s *Store) AppendStepRecord(ctx context.Context, pc job.PhaseClaim, r job.S
 
 		now, err := tx.Now(ctx)
 		if err != nil {
+			return err
+		}
+
+		if err := beginHold(ctx, tx, &j, &pc, r.Name, now); err != nil {
 			return err
 		}
 

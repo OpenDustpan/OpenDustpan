@@ -80,6 +80,10 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 			return err
 		}
 
+		if err := beginHold(ctx, tx, &j, &pc, name, now); err != nil {
+			return err
+		}
+
 		return save(ctx, tx, &j)
 	})
 }
@@ -650,7 +654,7 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 		End: &job.OperationEnd{
 			Claim:   pc.Claim,
 			Kind:    job.EndFail,
-			Refusal: false,
+			Refusal: false, Reported: false,
 			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 		},
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/changehold"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -520,6 +521,18 @@ func (f *fakeTx) RestartOperation(_ context.Context, id durable.ID) error {
 
 // CheckClaim implements jobstore.Tx.
 func (f *fakeTx) CheckClaim(context.Context, durable.Claim) error { return nil }
+
+func (f *fakeTx) InsertHold(context.Context, namespace.Name, string, *changehold.Hold) error {
+	return nil
+}
+
+func (f *fakeTx) ConfirmHold(context.Context, changehold.Key, int64, time.Time) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeTx) OpenHold(context.Context, changehold.Key, changehold.OpenCode, time.Time) (bool, error) {
+	return true, nil
+}
 
 // AppendAudit implements jobstore.Tx.
 func (f *fakeTx) AppendAudit(_ context.Context, e []audit.Entry) error {
