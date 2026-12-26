@@ -124,6 +124,10 @@ When a job stores its plan, the server SHALL evaluate change.planned before the 
 - **WHEN** the decision for the stored plan is a warn, an open approval or an error
 - **THEN** the job stays queued with the wait `plan-gates`, the job document names the decision record and its result, and no apply phase starts
 
+#### Scenario: Reader of a job without the right to read gates
+- **WHEN** a caller who may read a job and may not read the gates of its namespace reads the job
+- **THEN** the answer has the result and the ID of the decision record, and names no gate and no cause
+
 #### Scenario: Gates get a plan once
 - **WHEN** the stored plan has the decision warn or awaiting-approval
 - **THEN** the server does not ask the gates again for this plan. After an error it asks them again when 10 minutes passed

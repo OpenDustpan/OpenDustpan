@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/pulumiplan"
 	"opendustpan.org/opendustpan/internal/tofuplan"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -36,10 +37,14 @@ func WithJobTokenStore(st jobtoken.Store) Option {
 	return func(o *settings) { o.jobTokenStore = st }
 }
 
-// addOptionalPorts sets the viewer of the edits, the store of the freezes and the
+// addOptionalPorts sets the reader of the decision records, the viewer of the edits, the store of the freezes and the
 // reader of the logs. A port that the server does not have stays a nil interface: a
 // typed nil would pass the nil check of the handler and panic at the first call.
 func addOptionalPorts(config *jobsapi.Config, svc services, cfg *settings) error {
+	if store, ok := cfg.namespaceStore.(gate.Store); ok {
+		config.Decisions = store.Records()
+	}
+
 	viewer, canView, err := newEditViewer(svc, cfg)
 	if err != nil {
 		return err
@@ -96,6 +101,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 
 	config := jobsapi.Config{
 		Edits:         nil,
+		Decisions:     nil,
 		AddressGate:   routeAddressGate(cfg),
 		Namespaces:    svc.namespaces,
 		Jobs:          cfg.jobStore,

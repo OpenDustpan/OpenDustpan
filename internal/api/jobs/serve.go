@@ -117,34 +117,6 @@ type phaseResponse struct {
 	FinishedAt *time.Time        `json:"finishedAt,omitempty"`
 }
 
-// decisionResponse names the decision record of a stored plan and its result:
-// allow, warn, awaiting-approval, deny or error.
-type decisionResponse struct {
-	Record string    `json:"record"`
-	Result string    `json:"result"`
-	At     time.Time `json:"at"`
-	// NextEvaluationAt is the first time at which the server asks the gates
-	// again. Only the result error has it.
-	NextEvaluationAt *time.Time `json:"nextEvaluationAt,omitempty"`
-}
-
-// decisionOf returns the answer for d, or nil for a phase with no valid decision.
-func decisionOf(d *job.PlanDecision) *decisionResponse {
-	// Defense in depth: the store validates a decision before it keeps it. This
-	// check stays so that a restored row cannot put text into the answer. Such a
-	// decision decides nothing. The check does not rely on the store.
-	if d.Validate() != nil {
-		return nil
-	}
-
-	out := &decisionResponse{Record: string(d.Record), Result: string(d.Result), At: d.At, NextEvaluationAt: nil}
-	if next, again := d.NextEvaluation(); again {
-		out.NextEvaluationAt = &next
-	}
-
-	return out
-}
-
 type stepRecordResponse struct {
 	Name string `json:"name"`
 	// ExitCode is the exit code of the step. It is null while the step has no
@@ -259,19 +231,20 @@ type closedResponse struct {
 // getJob answers GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}
 // with the job. The route wrapper already allowed namespace:read on the
 // namespace and job:read on the unit of the job.
-func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, _ identity.Principal, t *target) {
+func (h *Handler) getJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	if h.refuseDamaged(r.Context(), w, t) {
 		return
 	}
 
 	setETag(w, &t.job)
-	h.answerJob(r.Context(), w, http.StatusOK, &t.job)
+	h.answerJob(r.Context(), w, p, &t.job)
 }
 
-// answerJob writes the document of j with the status. It names the pool of
-// the job. A failed read of the pool answers 500, and never a document with a
-// silent blank in place of the name.
-func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status int, j *job.Job) {
+// answerJob writes the document of j for p. It names the pool of the job, and
+// the gates of each plan decision when p may read them. A failed read of the
+// pool answers 500, and never a document with a silent blank in place of the
+// name.
+func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, p identity.Principal, j *job.Job) {
 	out := toJobResponse(j, h.approvers, h.freshGuard.Required(ctx))
 
 	name, err := h.poolName(ctx, j)
@@ -291,7 +264,8 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 		return
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	h.fillDecisions(ctx, p, j, &out)
+	h.writeJSON(ctx, w, http.StatusOK, out)
 }
 
 // answerStartedJob writes the document of a job that the start stored. A

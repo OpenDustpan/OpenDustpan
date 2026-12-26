@@ -399,6 +399,7 @@ func handlerConfig(t *testing.T, authz identity.Authorizer, deps handlerDeps) jo
 	return jobsapi.Config{
 		AddressGate:    nil,
 		Edits:          nil,
+		Decisions:      nil,
 		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
@@ -992,6 +993,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
 		Edits:       nil,
+		Decisions:   nil,
 		AddressGate: nil,
 		Principals:  requesterIDs{},
 		Namespaces:  nil,
