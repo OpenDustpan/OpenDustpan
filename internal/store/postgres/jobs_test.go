@@ -1,9 +1,11 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -639,10 +641,12 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
 	}
 
+	var logs bytes.Buffer
+
 	jobtest.RunUnitReadFailure(t, func(t *testing.T) jobtest.UnitReadFailure {
 		t.Helper()
 
-		s := open(t, base)
+		s, _ := openUnitStateStoreWithLogger(t, slog.New(slog.NewTextHandler(&logs, nil)))
 		j := s.Jobs()
 		setFreshSettingOff(t, j)
 
@@ -675,6 +679,23 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 			},
 		}
 	})
+
+	checkUnitReadLog(t, logs.String())
+}
+
+// checkUnitReadLog fails t unless logs holds the cause of the failed read of
+// the unit one time, at error level, with the text of the driver.
+func checkUnitReadLog(t *testing.T, logs string) {
+	t.Helper()
+
+	const line = `level=ERROR msg="read the namespace of the unit of a job"`
+	if n := strings.Count(logs, line); n != 1 {
+		t.Fatalf("log lines of the failed read = %d, want 1: %s", n, logs)
+	}
+
+	if !strings.Contains(logs, "SQLSTATE 42703") {
+		t.Fatalf("log = %s, want the text of the driver", logs)
+	}
 }
 
 // TestUnitNamespaceReturnsTheReadError proves that UnitNamespace returns an

@@ -576,6 +576,25 @@ func fireCases() []fireCase {
 			"",
 		},
 		{
+			"a failed read of the unit with driver text",
+			``,
+			func(r *rig) {
+				r.disp.err = fmt.Errorf("read the unit: %w: %w: %w: password=hunter2 owned by namespace beta",
+					job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable)
+			},
+			http.StatusServiceUnavailable,
+			"job.check-unavailable",
+			"",
+		},
+		{
+			"a failed read of the gates",
+			``,
+			func(r *rig) { r.disp.err = fmt.Errorf("%w: %w", job.ErrGateEnforced, job.ErrCheckUnavailable) },
+			http.StatusForbidden,
+			"job.gate-enforced",
+			"",
+		},
+		{
 			"a policy",
 			``,
 			func(r *rig) { r.disp.err = job.ErrPolicyDenied },
