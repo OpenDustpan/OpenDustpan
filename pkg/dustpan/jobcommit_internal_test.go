@@ -228,6 +228,16 @@ func TestJobCommitsErrors(t *testing.T) {
 			t.Errorf("Open = %v: Resolve = %v, want ErrDenied and no call", refused, err)
 		}
 	}
+
+	// A registration that is not valid is a fault of the server. The error does not
+	// wrap an error of the Git host port, so each route gives the same answer.
+	h = newCommitHost()
+	h.openErr = fmt.Errorf("read the registration: %w", forge.ErrInvalid)
+
+	if _, err = resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, errOpenConnection) ||
+		errors.Is(err, forge.ErrInvalid) || errors.Is(err, job.ErrRefNotFound) {
+		t.Errorf("Open = %v: resolve = %v, want errOpenConnection alone", h.openErr, err)
+	}
 }
 
 // TestJobCommitsLookForATagOnlyWithNoBranch proves that only the answer "no such

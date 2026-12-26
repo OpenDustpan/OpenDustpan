@@ -23,6 +23,10 @@ type jobCommits struct {
 // names no text of the Git host.
 var errGitHostAnswer = errors.New("the Git host gave an answer that the server cannot use")
 
+// errOpenConnection is the error of a connection that the server cannot open, for
+// example one whose stored registration is not valid.
+var errOpenConnection = errors.New("open the connection of the code location")
+
 // resolve is job.ServiceConfig.ResolveCommit. It looks for a branch with the exact
 // name of the ref, and then for a tag with that name. It never uses the general
 // lookup of a Git host for a ref: that one also finds the head of a pull request, a
@@ -40,7 +44,9 @@ func (c jobCommits) resolve(
 	case errors.Is(err, forge.ErrConnectionNotFound), errors.Is(err, forge.ErrAuth):
 		return "", false, identity.ErrDenied
 	case err != nil:
-		return "", false, fmt.Errorf("open the connection of the code location: %w", err)
+		// The error keeps the text and not the chain: each route that starts a job
+		// then gives the same answer, and none takes it for an answer of a Git host.
+		return "", false, fmt.Errorf("%w: %s", errOpenConnection, err.Error())
 	}
 
 	repo, ok := gitfetch.RepositoryName(conn, loc.Repository)

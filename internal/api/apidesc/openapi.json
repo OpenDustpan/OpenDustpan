@@ -3615,8 +3615,11 @@
           "job.plan-too-large",
           "job.plan-unreadable",
           "job.policy-denied",
+          "job.ref-not-found",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.source-limit",
+          "job.source-unavailable",
           "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
@@ -5297,6 +5300,9 @@
             "type": "string"
           },
           "revision": {
+            "type": "string"
+          },
+          "revisionSource": {
             "type": "string"
           },
           "source": {

@@ -43,11 +43,15 @@ func JobCode(err error) (Problem, bool) {
 
 	if host, ok := errors.AsType[*job.SourceUnavailableError](err); ok {
 		p.Message = host.Error()
-		p.RetryAfter = max(host.After, StoreRetryAfter)
+		p.RetryAfter = min(max(host.After, StoreRetryAfter), maxHostWait)
 	}
 
 	return p, true
 }
+
+// maxHostWait is the longest wait that an answer gives for a Git host. A Git host
+// can ask for an hour, and a client must come back sooner.
+const maxHostWait = time.Minute
 
 // sourceFilterText returns the text of a start whose source filter the service
 // could not read. It names the namespace and never the port error.

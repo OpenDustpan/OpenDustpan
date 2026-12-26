@@ -40,6 +40,10 @@ func TestJobCode(t *testing.T) {
 			http.StatusServiceUnavailable, time.Minute,
 		},
 		{
+			"a long wait of the Git host", &job.SourceUnavailableError{After: time.Hour}, "job.source-unavailable",
+			http.StatusServiceUnavailable, time.Minute,
+		},
+		{
 			"lost snapshots", job.ErrSourceUnavailable, "job.source-unavailable", http.StatusServiceUnavailable,
 			problem.StoreRetryAfter,
 		},

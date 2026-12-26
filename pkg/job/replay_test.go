@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 var errGitHostDown = errors.New("the Git host does not answer")
@@ -18,20 +20,59 @@ const baseCommit = "1111111111111111111111111111111111111111"
 func newEditRig(t *testing.T) *rig {
 	t.Helper()
 
-	return newRig(t, func(c *job.ServiceConfig, r *rig) {
-		c.Executors = append(c.Executors, svcExecutor{kind: job.ExecutorWriteBack, err: nil})
-		r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
+	return newRig(t, planEdits)
+}
 
-		plan := r.planner.spec
-		r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
-			spec := plan(u, req)
-			spec.Executor, spec.Steps, spec.Pool = job.ExecutorWriteBack, nil, ""
-			spec.Edits, spec.Delivery = req.Edits, job.DeliveryReviewRequest
-			spec.Location.Revision = baseCommit
+// planEdits makes the planner of a rig plan a write-back.
+func planEdits(c *job.ServiceConfig, r *rig) {
+	c.Executors = append(c.Executors, svcExecutor{kind: job.ExecutorWriteBack, err: nil})
+	r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
 
-			return spec
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		spec := plan(u, req)
+		spec.Executor, spec.Steps, spec.Pool = job.ExecutorWriteBack, nil, ""
+		spec.Edits, spec.Delivery = req.Edits, job.DeliveryReviewRequest
+		spec.Location.Revision = baseCommit
+
+		return spec
+	}
+}
+
+// TestStartOfEditsKeepsTheCommitOfThePlanner proves that a start with edits asks
+// the Git host for no commit, gets no source snapshot and does not count toward the
+// limit of the starts that make no job. The commit is the one of the server.
+func TestStartOfEditsKeepsTheCommitOfThePlanner(t *testing.T) {
+	t.Parallel()
+
+	r, p := codeRig(t, branchHead(), nil, planEdits, func(c *job.ServiceConfig, _ *rig) {
+		c.RefProtected = protectMain{}
+		c.SourceLimit = func(string, namespace.Name, time.Time) (func(), error) {
+			return nil, &job.SourceLimitError{After: time.Minute}
 		}
 	})
+
+	req := r.edit("", "3")
+	req.Location = job.Location{
+		Connection: "gh-1", Repository: "acme/infra", Ref: "main", Directory: "", Revision: "",
+	}
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+	if err != nil {
+		t.Fatalf("StartOnce = %v", err)
+	}
+
+	if j.Spec.Location.Revision != baseCommit || j.Spec.RevisionSource() != job.RevisionServer ||
+		j.Spec.RefProtected || len(p.asked) != 0 || len(p.fetched) != 0 {
+		t.Errorf(
+			"commit %q from %q, protected %v, %d calls to the Git host, %d snapshots; want the commit of the planner",
+			j.Spec.Location.Revision,
+			j.Spec.RevisionSource(),
+			j.Spec.RefProtected,
+			len(p.asked),
+			len(p.fetched),
+		)
+	}
 }
 
 func (r *rig) edit(key, value string) job.StartRequest {

@@ -122,8 +122,8 @@ entry of a refused location has the action `unit:run-plan`, the stack or
 workspace and the reason "the repository of the code location is not valid".
 It does not hold the repository. Another request that is not valid writes no
 entry of a refusal.
-A start that fails because the Git host does not answer (503) writes no entry
-of a refusal.
+A start with `edits` that fails because the Git host does not answer (503) writes
+no entry of a refusal.
 For one caller, one action and one namespace, the server writes the first
 entry of each window and counts the others. A ref that does not exist, a Git host
 that does not give the commit and the limit of the starts that make no job have an
@@ -148,7 +148,8 @@ makes the job, and keeps the commit in `location.revision` of the job. The plan
 and the apply of the job then use one commit.
 
 The server asks the Git host only after each other check of the start passed. It
-waits at most 10 seconds.
+waits at most 10 seconds. A start with `edits` is different: the server reads the
+branch when it plans the job, and that commit is the commit of the job.
 
 The field `location.revisionSource` of the job says how the server got the
 commit:
@@ -193,7 +194,8 @@ so one caller can have at most 10 starts at the same time that ask the Git host.
 start with no `connection` never counts. A start that the server refuses after the
 question to the Git host stays in the count, for example a start that the limit
 `job.limit` refuses. A retry that gets the job of its `Idempotency-Key` after the
-question stays in the count too, because it made no job.
+question stays in the count too, because it made no job. A start with `edits`
+never counts here: it has the limit of the code `job.too-many-edits`.
 
 The jobs API, the drift checks and the triggers share the two counts:
 
@@ -351,7 +353,7 @@ The `errorCode` is a stable code for a program.
 | 503 | `job.source-unavailable` | The Git host did not give the commit. The server makes no job. Start the job again after the time in the header `Retry-After` |
 | 429 | `job.source-limit` | Too many starts of the caller or of the namespace asked the Git host and [made no job](#limit-of-the-starts-that-make-no-job). Start the job again after the time in the header `Retry-After` |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
-| 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
+| 503 | `git-host.app-budget-spent` | Only for a start with `edits`: the GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
 | 404 | | The namespace does not exist, or the caller cannot read it |
