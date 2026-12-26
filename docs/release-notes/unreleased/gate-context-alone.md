@@ -8,10 +8,11 @@
   ownership rule has the same rules.
 - A stored gate of this form stays, and each evaluation of it gives an error. In
   `enforce` mode with `onError` `fail`, the server refuses the change. With
-  `onError` `skip`, the gate counts as no match. At `state.write`, the
-  server refuses the write when it also cannot read the state.
+  `onError` `skip`, the gate counts as no match. At `state.write`, the server
+  refuses the write when the read of the state also fails.
 - What to do: write each fact with its name, for example
-  `context.plan.available && context.plan.destroy > 0`, and save the gate
-  again. A `final` gate
-  needs a `reason` for that. A `GET` does not show the gates that now fail, so
-  search the clauses of your gates for `context` with no `.` or `[` after it.
+  `context.plan.available && context.plan.destroy > 0`, and save the gate again.
+  A `final` gate needs a `reason` for that.
+- A `GET` does not show the gates that now fail. Search the clauses of your gates
+  for `context`, `context.paths` and `context["paths"]` with no `.` or `[`
+  directly after it.

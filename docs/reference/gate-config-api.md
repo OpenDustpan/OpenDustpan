@@ -403,7 +403,8 @@ the decision record names the gate and the reason:
 
 - With `mode` `enforce` and `onError` `fail`, the server refuses the change.
 - With `onError` `skip`, the gate counts as no match, and the change can go on. At
-  `state.write`, the server refuses the write when it also cannot read the state.
+  `state.write`, the server refuses the write when the read of the state also
+  fails.
 - With `mode` `evaluate`, the error has no effect on the change.
 
 To fix the gate, save it again with a clause that the server accepts. A `final` gate
