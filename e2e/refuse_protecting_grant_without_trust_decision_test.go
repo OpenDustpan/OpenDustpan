@@ -12,7 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 )
 
-// checkProtectingGrant grants the operator role to the open group, which has a
+// checkProtectingGrant grants the operator role to the group that reads, which has a
 // member from the directory, with the access token of a site administrator. The
 // server refuses the grant with no decision on the trust of the group and stores
 // nothing. The same grant with a decision is stored, and the group shows the
@@ -25,7 +25,7 @@ func checkProtectingGrant(ctx context.Context, t *testing.T, env *e2e.Env, g dir
 		Protected bool        `json:"protected"`
 	}
 
-	id := g.ids[claimOpen]
+	id := g.ids[claimReaders]
 	read := principalStep{http.MethodGet, "/api/server/groups/" + id, "", http.StatusOK}
 	body := `{"subject":"group:` + id + `#member","role":"` + access.RoleInstallationOperator + `"`
 
