@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -58,26 +59,34 @@ func TestOpenReadsTheRevisionOfAnImport(t *testing.T) {
 				t.Errorf("region = %v, want %s", data.Values["region"], want.region)
 			}
 
-			entries := accessEntries(fx, fx.ns)
-			if len(entries) != 1 {
-				t.Fatalf("access entries = %d, want 1", len(entries))
-			}
-
-			got := map[string]any{}
-			for _, c := range entries[0].Changes {
-				got[c.Key] = c.New
-			}
-
-			read, ok := got["profiles"].(string)
-			if !ok || !slices.Contains(strings.Split(read, ","), want.read) ||
-				!slices.Contains(strings.Split(read, ","), "root@1") {
-				t.Errorf("profiles of the entry = %v, want root@1 and %s", got["profiles"], want.read)
-			}
-
-			if got["consumer"] != "api" || got["paths"] != "all" {
-				t.Errorf("entry = %v, want the consumer api and all paths", got)
-			}
+			wantOpenEntry(t, fx, want.read)
 		})
+	}
+}
+
+// wantOpenEntry checks the one access entry of an open of root with no paths: the
+// consumer, the paths, and the revisions root@1 and read.
+func wantOpenEntry(t *testing.T, fx openFixture, read string) {
+	t.Helper()
+
+	entries := accessEntries(fx, fx.ns)
+	if len(entries) != 1 {
+		t.Fatalf("access entries = %d, want 1", len(entries))
+	}
+
+	got := map[string]any{}
+	for _, c := range entries[0].Changes {
+		got[c.Key] = c.New
+	}
+
+	names, ok := got["profiles"].(string)
+	if !ok || !slices.Contains(strings.Split(names, ","), read) ||
+		!slices.Contains(strings.Split(names, ","), "root@1") {
+		t.Errorf("profiles of the entry = %v, want root@1 and %s", got["profiles"], read)
+	}
+
+	if got["consumer"] != "api" || got["paths"] != "all" {
+		t.Errorf("entry = %v, want the consumer api and all paths", got)
 	}
 }
 
@@ -144,7 +153,7 @@ func TestOpenStoresOnlySealedText(t *testing.T) {
 		t.Fatalf("no session %s in the store", opened.SessionID)
 	}
 
-	if len(given) == 0 || string(sess.Sealed()) != string(given) {
+	if len(given) == 0 || !bytes.Equal(sess.Sealed(), given) {
 		t.Errorf("stored text = %q, want the output of the sealer %q", sess.Sealed(), given)
 	}
 }
