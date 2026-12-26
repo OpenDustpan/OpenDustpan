@@ -153,7 +153,12 @@ func trustBundleScenario(t *testing.T, env *e2e.Env) {
 		trustSessionStep(ctx, t, env, &trustStep{
 			name: name, want: want, check: check,
 			req: e2e.HeaderedSessionRequest{
-				Method: method, Path: path, Body: body, IfMatch: headers["If-Match"], UserAgent: trustRuleAgent,
+				Method:      method,
+				Path:        path,
+				Body:        body,
+				IfMatch:     headers["If-Match"],
+				IfNoneMatch: "",
+				UserAgent:   trustRuleAgent,
 			},
 		})
 	}

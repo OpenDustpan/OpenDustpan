@@ -213,8 +213,8 @@ type Outcome struct {
 // no plan. The Store checks the same value at save and does not replace this
 // check.
 //
-// A manual fire uses the caller. A schedule has no principal and starts
-// nothing. A follows trigger uses its run-as principal.
+// A manual fire uses the caller. A schedule trigger can name a run-as
+// principal, but it starts nothing. A follows trigger uses its run-as principal.
 // A resolver can identify the selected service for a refusal audit. Even
 // with a resolver, automatic follows plans stay closed until the job and
 // output paths can enforce the binding.

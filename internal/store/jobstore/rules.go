@@ -171,7 +171,7 @@ func checkUnit(ctx context.Context, tx Tx, j *job.Job) error {
 	}
 
 	if busy {
-		return fmt.Errorf("%w: job %s holds unit %s", job.ErrUnitBusy, other, j.Spec.Unit)
+		return &job.BusyError{Holder: other, Unit: j.Spec.Unit}
 	}
 
 	return nil

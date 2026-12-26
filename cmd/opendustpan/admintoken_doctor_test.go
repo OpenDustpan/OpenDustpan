@@ -80,7 +80,7 @@ func checkAgreement(t *testing.T, tc adminTokenCase) {
 
 	// Doctor runs first: serve clears the token variable after it reads it.
 	line := doctorAdminTokenLine(t)
-	_, serveErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, nil))
+	_, serveErr := adminAuthenticator(t.Context(), cli.LayeredLookup(os.LookupEnv, nil))
 
 	if serveFails := serveErr != nil; serveFails != tc.fails {
 		t.Fatalf("serve admin token error = %v, want failure %v", serveErr, tc.fails)
@@ -137,7 +137,8 @@ func TestServeAndDoctorAgreeOnAdminToken(t *testing.T) {
 	t.Setenv(adminTokenEnvVar, "")
 	t.Setenv(adminTokenFileEnvVar, "")
 
-	if _, err := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, nil)); !errors.Is(err, errAdminTokenMissing) {
+	_, err := adminAuthenticator(t.Context(), cli.LayeredLookup(os.LookupEnv, nil))
+	if !errors.Is(err, errAdminTokenMissing) {
 		t.Fatalf("serve error = %v, want %v", err, errAdminTokenMissing)
 	}
 }

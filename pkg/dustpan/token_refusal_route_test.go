@@ -1,6 +1,7 @@
 package dustpan_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,8 +43,10 @@ func (c *refusalClock) Advance(d time.Duration) {
 // refusalRoutes is a server with one token for each ended state.
 type refusalRoutes struct {
 	handler http.Handler
-	store   *sqlite.Store
-	path    string
+	// flush waits for the entries of the refusals that the server answered.
+	flush func(context.Context)
+	store *sqlite.Store
+	path  string
 	// secrets maps the name of a case to the raw token.
 	secrets map[string]string
 	// ids maps the name of a case to the ID of its token.
@@ -100,7 +103,7 @@ func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
 	}
 
 	r := refusalRoutes{
-		handler: nil, store: st, path: path, secrets: map[string]string{
+		handler: nil, flush: nil, store: st, path: path, secrets: map[string]string{
 			"unknown": accesstoken.SecretPrefix + strings.Repeat("A", 43),
 		}, ids: map[string]string{"unknown": ""},
 	}
@@ -167,6 +170,7 @@ func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
 	}
 
 	r.handler = startedHandler(t, srv)
+	r.flush = srv.FlushDenials
 
 	return r
 }
@@ -263,6 +267,9 @@ func TestEndedTokenWritesAuditEntry(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s = %d, want 401", tc.name, rec.Code)
 		}
+
+		// The server writes the entry after the answer.
+		r.flush(t.Context())
 
 		after := r.refusalEntries(t)
 		if len(after) != len(before)+1 {

@@ -52,6 +52,14 @@ func (r testReader) CanRead(_ context.Context, id string, _ notify.Notification)
 	return r.allow[id], nil
 }
 
+func (r testReader) ScopeRefusal(_ context.Context, id string, _ notify.Scope) (string, error) {
+	if r.err != nil || r.allow[id] {
+		return "", r.err
+	}
+
+	return notify.ReasonCreatorAccess, nil
+}
+
 func allowAlice() testReader {
 	return testReader{allow: map[string]bool{aliceID: true}, err: nil}
 }
