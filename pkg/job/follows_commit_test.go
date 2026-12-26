@@ -21,18 +21,33 @@ func newCodeFollows(t *testing.T) (*followsFixture, *codePorts) {
 }
 
 // TestFollowsStartFixesTheCommit proves that an automatic start stores the commit of
-// the branch, that a retry gives the same job with no call to the Git host, and that a
-// new service with the same subject gets a conflict and not that job.
+// the branch and links one source snapshot.
 func TestFollowsStartFixesTheCommit(t *testing.T) {
 	t.Parallel()
 
 	x, p := newCodeFollows(t)
 
-	first, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
-	if err != nil || !created || first.Spec.Location.Revision != headCommit ||
-		first.Spec.RevisionSource() != job.RevisionBranch || len(p.fetched) != 1 {
-		t.Fatalf("start = commit %q from %q, created %v, %d snapshots, %v", first.Spec.Location.Revision,
-			first.Spec.RevisionSource(), created, len(p.fetched), err)
+	j, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil || !created || len(p.fetched) != 1 {
+		t.Fatalf("start = created %v, %d snapshots, %v", created, len(p.fetched), err)
+	}
+
+	if j.Spec.Location.Revision != headCommit || j.Spec.RevisionSource() != job.RevisionBranch {
+		t.Errorf("the job has the commit %q from %q", j.Spec.Location.Revision, j.Spec.RevisionSource())
+	}
+}
+
+// TestFollowsRetryKeepsTheCommit proves that a retry of an automatic start gives the
+// same job with no call to the Git host, and that a new service with the same subject
+// gets a conflict and not that job.
+func TestFollowsRetryKeepsTheCommit(t *testing.T) {
+	t.Parallel()
+
+	x, p := newCodeFollows(t)
+
+	first, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil {
+		t.Fatalf("start = %v", err)
 	}
 
 	p.resolve = func(context.Context) (commit, error) { return commit{ID: nextCommit, Branch: true}, nil }

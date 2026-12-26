@@ -565,7 +565,7 @@ func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f
 		return Job{}, false, fmt.Errorf("start job: %w", err)
 	}
 
-	source, err := checkRequest(a, &req, f)
+	kind, err := checkRequest(a, &req, f)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -574,7 +574,7 @@ func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f
 		// Keep every decision uncached through creation and its retry.
 		ctx = f.WithoutRequestCache(ctx)
 	}
-	j, created, err := s.startPlan(ctx, a, &req, source, f)
+	j, created, err := s.startPlan(ctx, a, &req, kind, f)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -588,10 +588,10 @@ func (s *service) startPlan(
 	ctx context.Context,
 	a Actor,
 	req *StartRequest,
-	source SourceKind,
+	kind SourceKind,
 	f *followsAdmission,
 ) (Job, bool, error) {
-	unit, err := s.startUnit(ctx, a, source, req, f)
+	unit, err := s.startUnit(ctx, a, kind, req, f)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -605,7 +605,7 @@ func (s *service) startPlan(
 		return Job{}, false, s.checkRefusal(ctx, f, err)
 	}
 
-	origin := startOrigin{source: source, starterID: "", bound: directStart(source, req), follows: f}
+	origin := startOrigin{source: kind, starterID: "", bound: directStart(kind, req), follows: f}
 	err = s.bindStarter(ctx, a, unit, req, &origin)
 	if err != nil {
 		return Job{}, false, err
