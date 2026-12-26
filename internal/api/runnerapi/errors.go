@@ -3,9 +3,7 @@ package runnerapi
 import (
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -410,19 +408,4 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
-}
-
-// decodeBody decodes the JSON object in body into v, strictly. It refuses an
-// unknown member, a member name that differs from its json tag only in
-// letter case, a member that occurs two times (also when one name uses an
-// escape), invalid UTF-8 and data after the object. So a second member can
-// never change a value that the first member set, and a misspelled setting
-// never passes quietly. The error wraps errBadBody; the answer to the client
-// holds only the text of errBadBody, never the text of the body.
-func decodeBody(body []byte, v any) error {
-	if err := jsonv2.Unmarshal(body, v, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: %w", errBadBody, err)
-	}
-
-	return nil
 }

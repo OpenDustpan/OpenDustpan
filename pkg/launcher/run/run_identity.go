@@ -136,7 +136,12 @@ func (r *phaseRun) beginStepDir(i int) error {
 		return err
 	}
 
-	err = r.identity.mkdir(r.stepRootDir, name)
+	return r.makeStepDir(name)
+}
+
+// makeStepDir makes the directory name in the step root for the step that runs.
+func (r *phaseRun) makeStepDir(name string) error {
+	err := r.identity.mkdir(r.stepRootDir, name)
 	if err != nil {
 		return err
 	}
@@ -157,15 +162,22 @@ func (r *phaseRun) beginStepDir(i int) error {
 // when the directory at the name is not the one that the launcher made, and when
 // the step root holds an entry after it.
 func (r *phaseRun) endStepDir(i int) error {
-	made := r.stepDirInfo
-	r.stepDirPath, r.stepDirInfo = "", nil
-
 	name, err := stepDirName(i)
 	if err != nil {
 		return err
 	}
 
-	if err = checkSameDir(r.stepRootDir, name, made); err != nil {
+	return r.removeStepDir(name)
+}
+
+// removeStepDir removes the directory name of the step that ran, with the checks
+// of endStepDir.
+func (r *phaseRun) removeStepDir(name string) error {
+	made := r.stepDirInfo
+	r.stepDirPath, r.stepDirInfo = "", nil
+
+	err := checkSameDir(r.stepRootDir, name, made)
+	if err != nil {
 		// What is at the name now goes all the same.
 		return errors.Join(err, r.identity.remove(r.stepRootDir, name))
 	}

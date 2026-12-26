@@ -225,6 +225,7 @@ func checkStoredFollows(t *testing.T, st *BuiltinStore) {
 		Kind:      trigger.KindFollows,
 		RunAsID:   "prn-ci",
 		Enabled:   true,
+		Paths:     trigger.StoredPaths(""),
 		Frequency: trigger.Frequency{Preset: "", Cron: ""},
 	})
 	if err != nil {

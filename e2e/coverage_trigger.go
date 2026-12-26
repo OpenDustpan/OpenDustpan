@@ -38,6 +38,7 @@ func coverageTriggerRoutes(tb testing.TB, namespaces *namespace.Service) []Route
 		Store:          struct{ trigger.Store }{nil},
 		Manager:        manager,
 		Limits:         struct{ trigger.LimitReader }{nil},
+		Settings:       nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},

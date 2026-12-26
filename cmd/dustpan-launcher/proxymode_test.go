@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -90,7 +91,7 @@ func TestProxyMode(t *testing.T) {
 	}
 
 	errBuf := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
-	log := newLogger(errBuf)
+	log := newLogger(errBuf, run.NewLogMask())
 
 	stop := make(chan struct{})
 

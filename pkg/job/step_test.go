@@ -14,7 +14,7 @@ func planStep(name string) job.Step {
 	return job.Step{
 		Name: name, Role: job.RoleTool, Phase: job.PhasePlan, Args: []string{"tofu", "plan", "-out", "plan.bin"},
 		Env: map[string]string{"TF_IN_AUTOMATION": "1"}, Dir: "", Timeout: 0, AllowFailure: false,
-		ChangesResources: false, Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin"}},
+		ChangesResources: false, Outputs: []job.Output{{Kind: job.OutputPlanApply, Path: "plan.bin", Args: nil}},
 	}
 }
 
@@ -124,6 +124,38 @@ func TestValidateSteps(t *testing.T) {
 			func(s []job.Step) []job.Step { s[0].Outputs[0].Path = "../plan.bin"; return s },
 			false,
 		},
+		{
+			"output of a program",
+			func(s []job.Step) []job.Step { s[0].Outputs[0] = program("tofu", "show"); return s },
+			true,
+		},
+		{"output of a program with a path", func(s []job.Step) []job.Step {
+			s[0].Outputs[0] = program("tofu")
+			s[0].Outputs[0].Path = "plan.json"
+
+			return s
+		}, false},
+		{"plan to apply from a program", func(s []job.Step) []job.Step {
+			s[0].Outputs[0] = program("tofu")
+			s[0].Outputs[0].Kind = job.OutputPlanApply
+
+			return s
+		}, false},
+		{
+			"output of a relative program",
+			func(s []job.Step) []job.Step { s[0].Outputs[0] = program("./tofu"); return s },
+			false,
+		},
+		{
+			"output of a program with a NUL byte",
+			func(s []job.Step) []job.Step { s[0].Outputs[0] = program("tofu", "a\x00b"); return s },
+			false,
+		},
+		{"output of a program above the bound of all arguments", func(s []job.Step) []job.Step {
+			s[0].Outputs[0] = program("tofu", strings.Repeat("a", job.MaxArgsBytes-10))
+
+			return s
+		}, false},
 		{"empty output path", func(s []job.Step) []job.Step { s[0].Outputs[0].Path = ""; return s }, false},
 	}
 
@@ -358,10 +390,11 @@ func TestLogVersionOf(t *testing.T) {
 
 	// The literals name no field on purpose: exhaustruct requires every field
 	// of a struct literal, and these tests need only the ID and the version.
-	var old, cur, other job.LogRef
+	var old, cur, other, proxyLog job.LogRef
 	old.ID, old.Version = "jlv-old", 1
 	cur.ID, cur.Version = "jlv-cur", 2
 	other.ID, other.Version = "jlv-other", 1
+	proxyLog.ID, proxyLog.Version = "jlv-proxy", 1
 
 	var planStep, applyStep job.StepRecord
 	planStep.Name, planStep.Log, planStep.Earlier = "plan", &cur, []job.LogRef{old}
@@ -369,6 +402,10 @@ func TestLogVersionOf(t *testing.T) {
 
 	var planPhase, applyPhase job.Phase
 	planPhase.Steps = []job.StepRecord{planStep}
+
+	var noChunk, proxied job.ProxyLog
+	proxied.Log = &proxyLog
+	planPhase.ProxyLogs = []job.ProxyLog{noChunk, proxied}
 	applyPhase.Steps = []job.StepRecord{applyStep}
 
 	var j job.Job
@@ -382,6 +419,7 @@ func TestLogVersionOf(t *testing.T) {
 		{"current version", "jlv-cur", "jlv-cur"},
 		{"earlier version", "jlv-old", "jlv-old"},
 		{"version of another step", "jlv-other", "jlv-other"},
+		{"proxy log", "jlv-proxy", "jlv-proxy"},
 		{"no such version", "jlv-missing", ""},
 	}
 
@@ -476,4 +514,9 @@ func TestParseSweepFailure(t *testing.T) {
 			t.Fatalf("ParseSweepFailure(%.20q) = %q, %v; want %q, ok %t", tt.in, got, err, tt.want, tt.ok)
 		}
 	}
+}
+
+// program returns an output that the program args writes.
+func program(args ...string) job.Output {
+	return job.Output{Kind: job.OutputPlanDisplay, Path: "", Args: args}
 }

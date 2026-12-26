@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -20,17 +21,7 @@ type RedactionStoreFixture interface {
 	job.RedactionStore
 	namespace.Store
 	secret.ItemKeyIndex
-	// SeedJob stores the job id of the namespace ns with one step. Its log
-	// versions are versions, oldest first, and the last one is the current
-	// version. Each version gets an item key record, not shredded, with the ID
-	// that the version names.
-	SeedJob(t *testing.T, ns namespace.Name, id job.ID, versions []job.LogRef)
-	// SeedPlan stores the job id of the namespace ns in the state state, with one
-	// plan phase that holds the plan, the plan row, and an item key record of the
-	// plan, not shredded, with the ID that plan.ItemKey names. The suite uses
-	// job.StateSucceeded for a job that has ended and job.StateRunning for a job
-	// that has not. The unit of the job is the unit of redactionStoreUnit.
-	SeedPlan(t *testing.T, ns namespace.Name, id job.ID, state job.State, plan job.PlanRef)
+	redactionStoreSeeder
 	// PlanRecord returns the plan id as its row holds it. It fails the test when
 	// the row is missing.
 	PlanRecord(t *testing.T, ns namespace.Name, id string) job.PlanRef
@@ -38,6 +29,25 @@ type RedactionStoreFixture interface {
 	Job(t *testing.T, id job.ID) job.Job
 	// AuditEntries returns the stored audit entries of ns, oldest first.
 	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
+}
+
+// redactionStoreSeeder stores the jobs of the cases.
+type redactionStoreSeeder interface {
+	// SeedJob stores the job id of the namespace ns with one step. Its log
+	// versions are versions, oldest first, and the last one is the current
+	// version. Each version gets an item key record, not shredded, with the ID
+	// that the version names.
+	SeedJob(t *testing.T, ns namespace.Name, id job.ID, versions []job.LogRef)
+	// SeedProxyLog stores the job id of the namespace ns with no step and with
+	// SeededProxyLog of version as its one proxy log. The version gets an item
+	// key record, as in SeedJob.
+	SeedProxyLog(t *testing.T, ns namespace.Name, id job.ID, version job.LogRef)
+	// SeedPlan stores the job id of the namespace ns in the state state, with one
+	// plan phase that holds the plan, the plan row, and an item key record of the
+	// plan, not shredded, with the ID that plan.ItemKey names. The suite uses
+	// job.StateSucceeded for a job that has ended and job.StateRunning for a job
+	// that has not. The unit of the job is the unit of redactionStoreUnit.
+	SeedPlan(t *testing.T, ns namespace.Name, id job.ID, state job.State, plan job.PlanRef)
 }
 
 // RedactionStoreFactory returns a fresh, empty fixture for one subtest.
@@ -94,6 +104,7 @@ func RunRedactionStore(t *testing.T, newFixture RedactionStoreFactory) {
 		{name: "reserving after a version of another job is ErrNotFound", test: testReserveOtherJobVersion},
 		{name: "a next ID without the prefix of a log version is ErrInvalid", test: testReserveBadID},
 		{name: "reserving after an open version is ErrInProgress", test: testReserveOpen},
+		{name: "a proxy log takes no later version", test: testReplaceProxyLog},
 		{name: "reserving after a version that the current one replaces writes nothing", test: testReserveRetry},
 		{name: "reserving after a version that is not current is ErrConflict", test: testReserveConflict},
 		{name: "reserving the same ID twice is ErrConflict", test: testReserveTwice},
@@ -461,6 +472,44 @@ func testReserveOpen(t *testing.T, f RedactionStoreFixture) {
 	}
 
 	assertNoItemKey(t, f, versionTwo)
+}
+
+// SeededProxyLog returns the proxy log of the cases, with the log version
+// version.
+func SeededProxyLog(version job.LogRef) job.ProxyLog {
+	return job.ProxyLog{
+		Token: 1, Owner: "runner-1", Session: sessionOne, RulesDigest: proxyDigest, OpenedAt: version.CreatedAt,
+		EndedAt: version.ClosedAt, Counts: proxyrecord.RecordCounts{Allowed: 1, Refused: 0}, Log: &version,
+	}
+}
+
+// testReplaceProxyLog checks that the reserve and the commit of a version after
+// a proxy log are ErrInvalid. The server writes a proxy log from checked
+// fields, so nobody replaces its text.
+func testReplaceProxyLog(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedProxyLog(t, redactionStoreNamespace, redactionStoreJob, closedVersion(versionOne, ""))
+
+	next, ref := nextVersion(t, versionTwo, versionOne)
+
+	_, err := f.ReserveLogVersion(t.Context(), reserveRequest(fence, redactionStoreJob, versionOne, next, ref))
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("ReserveLogVersion after a proxy log = %v, want job.ErrInvalid", err)
+	}
+
+	_, err = f.CommitLogVersion(t.Context(), commitRequest(fence, redactionStoreJob, versionOne, next))
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("CommitLogVersion after a proxy log = %v, want job.ErrInvalid", err)
+	}
+
+	assertNoItemKey(t, f, versionTwo)
+
+	if l := f.Job(t, redactionStoreJob).Phases[0].ProxyLogs; len(l) != 1 || l[0].Log == nil ||
+		l[0].Log.ID != versionOne {
+		t.Errorf("proxy logs = %+v, want the version %s alone", l, versionOne)
+	}
 }
 
 // testReserveRetry checks that a reserve after a version that its current

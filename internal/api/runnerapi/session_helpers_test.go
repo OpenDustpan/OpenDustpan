@@ -42,6 +42,9 @@ type sessionJobs struct {
 	// seed holds log counters above the bytes that the case sent, so a case of
 	// a cap does not write 256 MiB. The reserve adds them to the stored chunks.
 	seed map[string]logSeed
+	// proxyOpen is the open of the proxy log, and batches its records.
+	proxyOpen job.ProxyLogOpen
+	batches   [][]byte
 
 	// recordToken is the claim token of each step record.
 	recordToken int64
@@ -60,8 +63,50 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
+		proxyOpen: job.ProxyLogOpen{Session: "", RulesDigest: ""}, batches: nil,
 		recordToken: 1,
 	}
+}
+
+// OpenProxyLog keeps the open. The fake holds the log of one claim.
+func (f *sessionJobs) OpenProxyLog(_ context.Context, _ job.PhaseClaim, o job.ProxyLogOpen) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-open"]; err != nil {
+		return err
+	}
+
+	f.proxyOpen = o
+
+	return nil
+}
+
+// AppendProxyRecords keeps a batch by the rules of the port: the next number
+// adds it, a stored number with the same bytes changes nothing.
+func (f *sessionJobs) AppendProxyRecords(_ context.Context, _ job.PhaseClaim, a job.ProxyAppend) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.failure["proxy-append"]; err != nil {
+		return err
+	}
+
+	lines := a.Batch.Lines()
+
+	switch {
+	case a.Session != f.proxyOpen.Session:
+		return fmt.Errorf("%w: another session", job.ErrInvalid)
+	case a.Seq < len(f.batches) && !bytes.Equal(f.batches[a.Seq], lines):
+		return fmt.Errorf("%w: other records", job.ErrConflict)
+	case a.Seq > len(f.batches):
+		return fmt.Errorf("%w: not the next batch", job.ErrInvalid)
+	case a.Seq == len(f.batches):
+		f.batches = append(f.batches, lines)
+	default:
+	}
+
+	return nil
 }
 
 func (f *sessionJobs) BeginStep(_ context.Context, _ job.PhaseClaim, name string) error {
@@ -226,7 +271,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
 		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		ProxyLogs: nil, Refusals: 0,
 	}
 
 	return job.Job{
@@ -337,7 +382,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		phases[i] = job.Phase{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "",
 			Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: 0,
 		}
 	}
 

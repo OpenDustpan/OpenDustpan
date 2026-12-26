@@ -935,3 +935,88 @@ func TestOpenerReleasesAClaim(t *testing.T) {
 		})
 	}
 }
+
+// quoteTransport is a transport that quotes a secret in the error of the call to
+// path, as a transport that cannot read an answer does.
+type quoteTransport struct {
+	next         session.Transport
+	path, secret string
+}
+
+func (q quoteTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	if req.Path == q.path {
+		return nil, fmt.Errorf("%w: malformed answer %s to %s", errTransportDown, q.secret, req.Body)
+	}
+
+	resp, err := q.next.Do(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("send to the next transport: %w", err)
+	}
+
+	return resp, nil
+}
+
+// TestOpenErrorHoldsNoProxyToken checks an error of the transport that quotes the
+// request or an answer with a token that the client never read.
+func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
+	t.Parallel()
+
+	for name, path := range map[string]string{
+		"handoff": strings.Replace(protocol.PathClaimProxyHandoff, "{operation}", "op-1", 1),
+		"session": protocol.PathProxySession,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			token, unknown := openerScriptedHandoff, "dph_"+rand.Text()
+			steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
+			c := openerClientWith(t, quoteTransport{
+				next: &openerScripted{t: t, steps: steps, i: 0}, path: path, secret: unknown,
+			})
+
+			_, err := c.Open(t.Context(), "op-1")
+			if err == nil || !errors.Is(err, session.ErrUnavailable) || !errors.Is(err, errTransportDown) {
+				t.Fatalf("Open = %v, want ErrUnavailable with its cause", err)
+			}
+
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), unknown) {
+				t.Fatalf("Open = %v, want no token", err)
+			}
+		})
+	}
+}
+
+// unsafeTextError is an error of a transport that breaks the rule of
+// session.SafeError: its safe text quotes the request.
+type unsafeTextError struct{ error }
+
+func (e unsafeTextError) SafeText() string { return e.Error() }
+
+// unsafeTransport is quoteTransport with errors of the type unsafeTextError.
+type unsafeTransport struct{ next quoteTransport }
+
+func (u unsafeTransport) Do(ctx context.Context, req *session.Request) (*session.Response, error) {
+	resp, err := u.next.Do(ctx, req)
+	if err != nil {
+		return nil, unsafeTextError{err}
+	}
+
+	return resp, nil
+}
+
+// TestOpenChecksTheSafeTextForTheToken checks the opener alone: the safe text of
+// the transport holds the token that the opener sent.
+func TestOpenChecksTheSafeTextForTheToken(t *testing.T) {
+	t.Parallel()
+
+	token := openerScriptedHandoff
+	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
+	c := openerClientWith(t, unsafeTransport{quoteTransport{
+		next: &openerScripted{t: t, steps: steps, i: 0}, path: protocol.PathProxySession, secret: "",
+	}})
+
+	_, err := c.Open(t.Context(), "op-1")
+	if err == nil || strings.Contains(err.Error(), token) || !errors.Is(err, session.ErrUnavailable) {
+		t.Fatalf("Open = %v, want ErrUnavailable and no token", err)
+	}
+}
