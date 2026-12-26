@@ -60,11 +60,13 @@ type LeaseCall struct {
 	Token token.Token
 	Ref   stack.Ref
 	ID    stack.UpdateID
+	// Starter is the subject that started the update, or empty.
+	Starter string
 }
 
 // LeaseHandler serves a lease route after the registration wrapper has
-// parsed its lease token and update, and checked the address gate when one is
-// configured. The update service checks the lease itself.
+// checked its lease token, and the address gate when one is configured. The
+// update service checks the lease again.
 type LeaseHandler func(w http.ResponseWriter, r *http.Request, call LeaseCall)
 
 // Route declares one endpoint: its ServeMux pattern, how it is protected,
@@ -735,7 +737,8 @@ func (h *Handler) enforceLease(route Route) http.HandlerFunc {
 			return
 		}
 
-		if !h.checkLeaseAddress(w, r, obj, call) {
+		call, ok = h.checkLease(w, r, obj, call)
+		if !ok {
 			return
 		}
 
@@ -763,33 +766,41 @@ func (h *Handler) leaseCall(w http.ResponseWriter, r *http.Request) (LeaseCall, 
 		return none, false
 	}
 
-	return LeaseCall{Token: tok, Ref: ref, ID: id}, true
+	return LeaseCall{Token: tok, Ref: ref, ID: id, Starter: ""}, true
 }
 
-// checkLeaseAddress verifies the lease of call, then checks the client
-// address against the allowlist of the namespace of obj. It writes the error
-// answer and returns false on failure. Without a gate it returns true and
-// reads no store.
-func (h *Handler) checkLeaseAddress(w http.ResponseWriter, r *http.Request, obj identity.Object, call LeaseCall) bool {
-	if h.addressGate == nil {
-		return true
-	}
-
+// checkLease verifies the lease of call and gives call its starter. Then it
+// checks the client address against the allowlist of the namespace of obj, when a
+// gate is configured. It writes the error answer and returns false on failure.
+//
+// Defense in depth: the update service checks the lease again at the write. This
+// check stays, because the body is read before that: a caller with a wrong token
+// must not hold a part of the body budget.
+func (h *Handler) checkLease(
+	w http.ResponseWriter, r *http.Request, obj identity.Object, call LeaseCall,
+) (LeaseCall, bool) {
 	ctx := r.Context()
 
-	if err := h.updates.CheckLease(ctx, call.Ref, call.ID, call.Token); err != nil {
+	starter, err := h.updates.CheckLease(ctx, call.Ref, call.ID, call.Token)
+	if err != nil {
 		h.writeError(ctx, w, err)
 
-		return false
+		return call, false
+	}
+
+	call.Starter = starter
+
+	if h.addressGate == nil {
+		return call, true
 	}
 
 	if err := h.addressGate.CheckAddress(ctx, obj.Namespace()); err != nil {
 		h.writeError(ctx, w, err)
 
-		return false
+		return call, false
 	}
 
-	return true
+	return call, true
 }
 
 // checkAddress refuses a client address that is outside the IP allowlist of

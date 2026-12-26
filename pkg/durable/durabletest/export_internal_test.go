@@ -21,6 +21,7 @@ const (
 	BreakAvoid         = breakAvoid
 	BreakTickBacklog   = breakTickBacklog
 	BreakNoSchedule    = breakNoScheduleOnNoWork
+	BreakSilent        = breakSilentInterval
 )
 
 // BrokenHarness returns a harness on a store in memory that breaks rule.

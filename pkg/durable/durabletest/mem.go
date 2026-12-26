@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -184,6 +185,8 @@ const (
 	// breakNoScheduleOnNoWork answers a tick that is not due with no
 	// schedule, so a caller sees a wait of 0.
 	breakNoScheduleOnNoWork = "noschedule-on-nowork"
+	// breakSilentInterval changes the interval of a schedule with no entry.
+	breakSilentInterval = "silent-interval"
 )
 
 // memAvoid is the avoidance of one operation, with the time of its end.
@@ -207,6 +210,8 @@ type memDB struct {
 	avoided   map[*durable.Operation]memAvoid
 	schedules map[string]*memSchedule
 	beats     map[string]memBeat
+	// entries holds the audit entries of the installation scope, oldest first.
+	entries   []audit.Entry
 	fences    map[namespace.Name]int64
 	values    []string
 	broken    string
@@ -225,6 +230,7 @@ func newMemDB(broken string) *memDB {
 		avoided:   map[*durable.Operation]memAvoid{},
 		schedules: map[string]*memSchedule{},
 		beats:     map[string]memBeat{},
+		entries:   nil,
 		fences:    map[namespace.Name]int64{},
 		values:    nil,
 		broken:    broken,
@@ -871,12 +877,20 @@ func (m *Mem) ScheduleHarness() ScheduleHarness {
 func (m *memDB) scheduleHarness() ScheduleHarness {
 	return ScheduleHarness{
 		Open: func(_ *testing.T, skew time.Duration) ScheduledStore { return memStore{db: m, skew: skew} },
+		ServerEntries: func(*testing.T) []audit.Entry {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+
+			return slices.Clone(m.entries)
+		},
 	}
 }
 
-func (s memStore) EnsureSchedule(_ context.Context, spec durable.ScheduleSpec) (durable.Schedule, error) {
-	if err := spec.Validate(); err != nil {
-		return durable.Schedule{}, err
+func (s memStore) EnsureSchedule(
+	_ context.Context, spec durable.ScheduleSpec, by string,
+) (durable.EnsuredSchedule, error) {
+	if err := spec.ValidateEnsure(by); err != nil {
+		return durable.EnsuredSchedule{}, err
 	}
 
 	s.db.mu.Lock()
@@ -884,18 +898,31 @@ func (s memStore) EnsureSchedule(_ context.Context, spec durable.ScheduleSpec) (
 
 	now := s.db.clock(s.skew)
 
+	// The port compares and keeps whole milliseconds, rounded up.
+	interval := (spec.Interval + time.Millisecond - 1).Truncate(time.Millisecond)
+
 	sc := s.db.schedules[spec.Name]
 	if sc == nil {
-		sc = &memSchedule{interval: spec.Interval, next: now, last: time.Time{}}
+		sc = &memSchedule{interval: interval, next: now, last: time.Time{}}
 		s.db.schedules[spec.Name] = sc
 	}
 
-	sc.interval = spec.Interval
-	if soonest := now.Add(spec.Interval); soonest.Before(sc.next) {
+	var replaced time.Duration
+	if sc.interval != interval {
+		replaced = sc.interval
+	}
+
+	sc.interval = interval
+	if soonest := now.Add(interval); soonest.Before(sc.next) {
 		sc.next = soonest
 	}
 
-	return s.db.schedule(spec.Name, sc, now), nil
+	ensured := durable.EnsuredSchedule{Schedule: s.db.schedule(spec.Name, sc, now), Replaced: replaced}
+	if replaced != 0 && s.db.broken != breakSilentInterval {
+		s.db.entries = append(s.db.entries, audit.ScheduleIntervalEntry(ensured, by))
+	}
+
+	return ensured, nil
 }
 
 func (s memStore) GetSchedule(_ context.Context, name string) (durable.Schedule, error) {

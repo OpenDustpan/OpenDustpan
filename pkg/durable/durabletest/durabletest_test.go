@@ -161,6 +161,7 @@ func TestScheduleSuiteSensitivity(t *testing.T) {
 		{durabletest.BreakTickBacklog, "missed_ticks_collapse_into_one_run"},
 		{durabletest.BreakClock, "an_instance_clock_ahead_cannot_claim_a_tick_early"},
 		{durabletest.BreakNoSchedule, "an_instance_clock_ahead_cannot_claim_a_tick_early"},
+		{durabletest.BreakSilent, "a_changed_interval_gives_one_entry_with_both_intervals"},
 		{durabletest.BreakNoSchedule, "a_new_schedule_is_due_at_once_and_ensure_keeps_its_next_run"},
 	}
 
