@@ -237,7 +237,7 @@ func TestReconcileAsksTheGateService(t *testing.T) {
 	var plan job.PlanRef
 
 	plan.ID, plan.CreatedAt = "pln-1", env.ns.CreatedAt
-	made := queuedApplyWith(t, &env, &plan)
+	made := queuedApplyWith(t, &env, func(j *job.Job) { j.Phases[0].Plan = &plan })
 	wireGateService(t, &env)
 
 	r, err := newJobReconciler(env.svc, env.cfg)

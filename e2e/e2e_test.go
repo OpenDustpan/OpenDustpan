@@ -290,7 +290,7 @@ func checkDeltaCheckpoints(t *testing.T, cli e2e.Install, store e2e.Store) {
 		)
 	}
 
-	inRange, err := cliSavesThroughJournal(cli)
+	inRange, err := cliSavesThroughJournal(cli.Version)
 	if err != nil {
 		t.Fatalf("compare the CLI version: %v", err)
 	}
@@ -3584,7 +3584,7 @@ func checkForeignDecrypt(ctx context.Context, env *e2e.Env) func(e2e.Result) err
 // through PATCH .../update/{id}/checkpoint.
 func checkStateSaved(env *e2e.Env, cli e2e.Install, stepName string) func(e2e.Result) error {
 	return func(e2e.Result) error {
-		inRange, err := cliSavesThroughJournal(cli)
+		inRange, err := cliSavesThroughJournal(cli.Version)
 		if err != nil {
 			return err
 		}
@@ -3606,20 +3606,20 @@ func checkStateSaved(env *e2e.Env, cli e2e.Install, stepName string) func(e2e.Re
 	}
 }
 
-// cliSavesThroughJournal reports whether the version of cli is inside the
-// verified journal range, so its CLI saves state through journal batches
-// instead of checkpoints.
-func cliSavesThroughJournal(cli e2e.Install) (bool, error) {
+// cliSavesThroughJournal reports whether version is inside the verified journal
+// range, so a CLI of this version saves state through journal batches instead
+// of checkpoints.
+func cliSavesThroughJournal(version string) (bool, error) {
 	verified := pulumiapi.VerifiedJournalCLIRange()
 
-	belowNewest, err := e2e.VersionAtLeast(verified.Newest, cli.Version)
+	belowNewest, err := e2e.VersionAtLeast(verified.Newest, version)
 	if err != nil {
-		return false, fmt.Errorf("compare the CLI version %q: %w", cli.Version, err)
+		return false, fmt.Errorf("compare the CLI version %q: %w", version, err)
 	}
 
-	aboveOldest, err := e2e.VersionAtLeast(cli.Version, verified.Oldest)
+	aboveOldest, err := e2e.VersionAtLeast(version, verified.Oldest)
 	if err != nil {
-		return false, fmt.Errorf("compare the CLI version %q: %w", cli.Version, err)
+		return false, fmt.Errorf("compare the CLI version %q: %w", version, err)
 	}
 
 	return belowNewest && aboveOldest, nil
