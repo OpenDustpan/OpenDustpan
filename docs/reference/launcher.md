@@ -94,6 +94,11 @@ once, closes the pipe, and never writes the token to its output or to a log.
    15 minutes. For each call that the server refuses, the launcher logs the
    status and the code of the answer. It does not log the message of the
    answer, because a message can quote the token.
+   When the launcher is too old for the server, the log also has the releases
+   that the server accepts, for example `the server answered 426
+   version-unsupported, and accepts the releases 1.6.x to 1.8.x`. Install a
+   launcher of a release in the range. The launcher shows the range only when it
+   has exactly this form and at most 32 bytes.
    The log can hold the line `a library wrote a line to the default log, and
    this record leaves out its text`. Its `library_line` is a line of Go source, for
    example `transport.go:2668` when the server sends more bytes than its

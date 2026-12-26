@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,38 @@ func TestCheckSkewAcceptsTwoOlderReleases(t *testing.T) {
 
 		if errors.Is(err, runner.ErrVersionAhead) && errors.Is(err, runner.ErrVersionUnsupported) {
 			t.Errorf("%s: a newer client wraps ErrVersionUnsupported", tc.name)
+		}
+	}
+}
+
+// TestUnsupportedReleaseHasTheRange proves that the refusal of a client that is
+// too old has the range of the server as a value, and that a pre-release tag
+// never gets into the range.
+func TestUnsupportedReleaseHasTheRange(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ server, client, want string }{
+		{"1.8.3", "1.5.0", "1.6.x to 1.8.x"},
+		{"1.8.3-rc.1", "1.5.0-hostile", "1.6.x to 1.8.x"},
+		{"1.0.0", "0.14.0", "1.0.x to 1.0.x"},
+		{"2.1.0", "1.9.0", "2.0.x to 2.1.x"},
+	} {
+		server, serverErr := runner.ParseRelease(tc.server)
+		client, clientErr := runner.ParseRelease(tc.client)
+
+		if serverErr != nil || clientErr != nil {
+			t.Fatalf("parse: %v, %v", serverErr, clientErr)
+		}
+
+		err := fmt.Errorf("check release: %w", runner.CheckSkew(server, client))
+
+		refused, ok := errors.AsType[*runner.VersionUnsupportedError](err)
+		if !ok || !errors.Is(err, runner.ErrVersionUnsupported) {
+			t.Fatalf("CheckSkew(%s, %s) = %v, want a VersionUnsupportedError", server, client, err)
+		}
+
+		if got := refused.Supported(); got != tc.want || !strings.HasSuffix(err.Error(), "accepts "+tc.want) {
+			t.Errorf("CheckSkew(%s, %s): range %q, error %q; want %q", server, client, got, err, tc.want)
 		}
 	}
 }

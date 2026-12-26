@@ -157,12 +157,26 @@ func classifyProtocol(err error) (int, protocol.Error) {
 	case errors.Is(err, runner.ErrTokenExpired):
 		return mk(http.StatusUnauthorized, protocol.ErrorTokenExpired, runner.ErrTokenExpired)
 	case errors.Is(err, runner.ErrVersionUnsupported):
-		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionUnsupported, runner.ErrVersionUnsupported)
+		return versionUnsupported(err, mk)
 	case errors.Is(err, runner.ErrVersionAhead):
 		return mk(http.StatusUpgradeRequired, protocol.ErrorVersionAhead, runner.ErrVersionAhead)
 	default:
 		return classifyProxy(err, mk)
 	}
+}
+
+// versionUnsupported returns the answer to a sender that is too old, with the
+// range of releases that this server accepts.
+func versionUnsupported(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (int, protocol.Error) {
+	status, body := mk(http.StatusUpgradeRequired, protocol.ErrorVersionUnsupported, runner.ErrVersionUnsupported)
+
+	if refused, ok := errors.AsType[*runner.VersionUnsupportedError](err); ok {
+		body.Supported = refused.Supported()
+	}
+
+	return status, body
 }
 
 // classifyProxy maps the errors of the paths of the job proxy, and passes any

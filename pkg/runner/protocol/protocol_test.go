@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,51 @@ func TestDurationIsMilliseconds(t *testing.T) {
 
 	if got := protocol.FromStd(90 * time.Second).Std(); got != 90*time.Second {
 		t.Errorf("Std = %v, want 90s", got)
+	}
+}
+
+// TestSupportedRange proves that a client gets the range of version-unsupported
+// in its exact form only, and "" for any other value or code.
+func TestSupportedRange(t *testing.T) {
+	t.Parallel()
+
+	const (
+		valid = "1.6.x to 1.8.x"
+		old   = protocol.ErrorVersionUnsupported
+	)
+
+	// The longest range has 32 bytes.
+	longest := "1.6.x to 1." + strings.Repeat("8", 19) + ".x"
+
+	for _, tc := range []struct{ name, code, supported, want string }{
+		{"valid range", old, valid, valid},
+		{"longest range", old, longest, longest},
+		{"one byte too long", old, "1.6.x to 1." + strings.Repeat("8", 20) + ".x", ""},
+		{"no range", old, "", ""},
+		{"text before the range", old, "x" + valid, ""},
+		{"text after the range", old, valid + "x", ""},
+		{"a line feed at the end", old, valid + "\n", ""},
+		{"an escape sequence", old, "\x1b[2J" + valid, ""},
+		{"a NUL byte", old, "1.6.x\x00to 1.8.x", ""},
+		{"any byte for the dot", old, "1-6-x to 1-8-x", ""},
+		{"a leading zero", old, "1.06.x to 1.8.x", ""},
+		{"an escape byte for the first dot before x", old, "1.6\x1bx to 1.8.x", ""},
+		{"a leading zero in the first number", old, "01.6.x to 1.8.x", ""},
+		{"a first digit that is not ASCII", old, "\u0666.6.x to 1.8.x", ""},
+		{"an upper-case X", old, "1.6.X to 1.8.x", ""},
+		{"one release", old, "1.0.x to 1.0.x", "1.0.x to 1.0.x"},
+		{"more digits in the last release", old, "1.9.x to 1.10.x", "1.9.x to 1.10.x"},
+		{"an older major release first", old, "1.6.x to 2.8.x", ""},
+		{"a newer major release first", old, "2.6.x to 1.8.x", ""},
+		{"the first release after the last", old, "1.8.x to 1.6.x", ""},
+		{"the first release after the last, with more digits", old, "1.10.x to 1.9.x", ""},
+		{"another code", protocol.ErrorVersionAhead, valid, ""},
+		{"no code", "", valid, ""},
+	} {
+		e := &protocol.Error{Code: tc.code, Message: "", Supported: tc.supported}
+		if got := e.SupportedRange(); got != tc.want {
+			t.Errorf("%s: SupportedRange() = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

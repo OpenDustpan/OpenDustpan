@@ -77,15 +77,23 @@ type Error struct {
 	Message    string
 	RetryAfter time.Duration
 	codeLength int
+	// supported is the checked range of releases that the server accepts, with
+	// the code version-unsupported, or "".
+	supported string
 }
 
 // Error returns the status, the code and the message of the answer. A code
 // that is not a code of the runner protocol is printed as "unknown", never the
-// code from the server.
+// code from the server. With the code version-unsupported, the text has the
+// range of releases that the server accepts, before the message.
 func (e *Error) Error() string {
 	code := e.Code
 	if !isProtocolCode(code) {
 		code = unknownCode
+	}
+
+	if e.supported != "" {
+		code += ", and accepts the releases " + e.supported
 	}
 
 	return fmt.Sprintf("the server answered %d %s: %s", e.Status, code, e.Message)
@@ -948,7 +956,7 @@ func answerError(resp session.Response) error {
 
 	e := &Error{
 		Status: resp.Status, Code: "", Message: "the answer has the status " + strconv.Itoa(resp.Status),
-		RetryAfter: resp.RetryAfter, codeLength: 0,
+		RetryAfter: resp.RetryAfter, codeLength: 0, supported: "",
 	}
 
 	// The code stays as the server sent it: Is and isProtocolCode match it
@@ -956,6 +964,7 @@ func answerError(resp session.Response) error {
 	if json.Unmarshal(resp.Body, &body) == nil && body.Code != "" {
 		e.codeLength = len(body.Code)
 		e.Code, e.Message = body.Code, logText(body.Message)
+		e.supported = body.SupportedRange()
 	}
 
 	switch {
@@ -1411,7 +1420,8 @@ func isProtocolCode(code string) bool {
 // loop puts an error in a log record, because the code, the message and the
 // text of an error can come from the server or the network. For an answer of
 // the server, the group holds the status, the code when it is a code of the
-// protocol (else "unknown" and the length of the code) and the message. For
+// protocol (else "unknown" and the length of the code), the message, and the
+// checked range of releases that the server accepts when it has one. For
 // any other error, it holds the text. Each text has no control character and
 // is at most maxLogText long, so that it cannot forge or flood a record.
 func errorAttr(key string, err error) slog.Attr {
@@ -1431,7 +1441,12 @@ func errorAttr(key string, err error) slog.Attr {
 			slog.Int("code_length", e.codeLength), message)
 	}
 
-	return slog.GroupAttrs(key, slog.Int("status", e.Status), slog.String("code", e.Code), message)
+	attrs := []slog.Attr{slog.Int("status", e.Status), slog.String("code", e.Code), message}
+	if e.supported != "" {
+		attrs = append(attrs, slog.String("supported", e.supported))
+	}
+
+	return slog.GroupAttrs(key, attrs...)
 }
 
 // logText returns s with no hidden rune (a control character such as CR or

@@ -213,6 +213,9 @@ func (p *proxyEnv) proxyExchange(x exchange) (int, []byte) {
 			runner.SessionChallenge(serverURL, x.token, runner.Key{Public: x.pub, CreatedAt: time.Time{}})),
 	}
 	raw := encodeBody(p.t, req)
+	if x.mutate != nil {
+		raw = x.mutate(raw)
+	}
 
 	return p.sendSigned(http.MethodPost, protocol.PathProxySession, raw, sum(raw), signing{
 		subject: sha256Hex(x.token), key: x.signer, at: x.at, nonce: x.nonce, release: x.release,
