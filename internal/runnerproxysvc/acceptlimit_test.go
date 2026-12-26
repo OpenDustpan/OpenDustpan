@@ -171,6 +171,26 @@ func TestSessionListenerCloseEndsTheWait(t *testing.T) {
 	}
 }
 
+// TestSessionListenerTakesNoneAfterTheClose checks that a closed listener gives no
+// connection, also when one still comes and a slot is free.
+//
+// Guard under test: the first check of closing in slot.
+func TestSessionListenerTakesNoneAfterTheClose(t *testing.T) {
+	t.Parallel()
+
+	inner := newPipeListener(1, nil)
+	l := runnerproxysvc.NewSessionListenerForTest(inner, 1)
+	closeQuiet(l)
+
+	if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Accept after the close = %v, want net.ErrClosed", err)
+	}
+
+	if got := inner.open.Load(); got != 0 {
+		t.Errorf("%d connections are open after the close, want 0", got)
+	}
+}
+
 // TestServeGoesOnAfterATemporaryAcceptError checks that a job proxy goes on
 // when one accept fails because no file descriptor is free. The end of the job
 // proxy ends the job.

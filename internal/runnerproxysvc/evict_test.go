@@ -210,14 +210,34 @@ func (l chanListener) request(t *testing.T, head string) (net.Conn, int) {
 	return client, resp.StatusCode
 }
 
-// TestRefusedBodiesDoNotHoldTheProxy checks that a step that sends many requests that no
-// rule allows, and never sends their bodies, does not stop the next connection. The server
-// waits for each of these bodies.
+// TestRefusedBodiesDoNotHoldTheProxy checks that a step that sends many requests that get a
+// refusal, and never sends their bodies, does not stop the next connection. The server waits
+// for each of these bodies.
 //
-// Guards under test: tellAnswered in the core of the job proxy, and the order in Accept: with
-// the close before the connection, the job proxy closes the newest connection.
+// Guards under test: tellRequest and serverState in the core of the job proxy, and the order
+// in Accept: with the close before the connection, the job proxy closes the newest connection.
 func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		header string
+		want   int
+	}{
+		"no rule allows them": {"", http.StatusForbidden},
+		// The HTTP server refuses these itself, and the job proxy never sees them.
+		"an unknown Expect header": {"Expect: x\r\n", http.StatusExpectationFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			holdsRefusedBodies(t, tt.header, tt.want)
+		})
+	}
+}
+
+// holdsRefusedBodies fills the job proxy with requests that have header and that get the
+// status want, and then sends a call that a rule allows.
+func holdsRefusedBodies(t *testing.T, header string, want int) {
+	t.Helper()
 
 	synctest.Test(t, func(t *testing.T) {
 		srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
@@ -239,14 +259,14 @@ func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 		defer cancel()
 
 		body := "POST http://denied.example/x HTTP/1.1\r\nHost: denied.example\r\n" + basicOf(testCredential) +
-			"Content-Length: 200000\r\n\r\n"
+			header + "Content-Length: 200000\r\n\r\n"
 
 		for i := range runnerproxysvc.MaxSessionConnsForTest + 2 {
 			c, status := l.request(t, body)
 			defer closeQuiet(c)
 
-			if status != http.StatusForbidden {
-				t.Fatalf("connection %d = %d, want 403", i, status)
+			if status != want {
+				t.Fatalf("connection %d = %d, want %d", i, status, want)
 			}
 		}
 

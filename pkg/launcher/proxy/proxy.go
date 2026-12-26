@@ -436,12 +436,22 @@ func (p *Proxy) shut(c io.Closer) {
 
 // StateConn is a connection that wants to know its state in the server, for example to
 // close a connection with no request before one with a request. A tunnel has the state
-// http.StateHijacked until its end. A connection gets http.StateIdle as soon as its
-// request has an answer, also when the server still waits for the rest of the body.
+// http.StateHijacked until its end. A connection has the state http.StateActive only while
+// the job proxy works on its request. It gets http.StateIdle as soon as the request has an
+// answer, also when the server still waits for the rest of the body.
 type StateConn interface {
 	net.Conn
 	// ServerState runs at each change of the state, and must not wait.
 	ServerState(s http.ConnState)
+}
+
+// serverState tells c a state of the server. The server refuses some requests itself, for
+// example one with an unknown Expect header, and then waits for the body in the state
+// active. So that state comes from tellRequest and not from the server.
+func serverState(c net.Conn, s http.ConnState) {
+	if s != http.StateActive {
+		tellState(c, s)
+	}
 }
 
 // tellState tells the connection under c its state.
@@ -462,7 +472,7 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 		ReadHeaderTimeout: p.cfg.Limits.HeaderTimeout,
 		IdleTimeout:       p.cfg.Limits.IdleTimeout,
 		MaxHeaderBytes:    p.cfg.Limits.MaxHeaderBytes,
-		ConnState:         tellState,
+		ConnState:         serverState,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connKey{}, c)
 		},
@@ -473,12 +483,13 @@ func (p *Proxy) newServer(h http.Handler) *http.Server {
 // connKey is the key of the connection in the context of a request.
 type connKey struct{}
 
-// tellAnswered tells the connection of the request with the context ctx that the request
-// has its answer. The server reads up to 256 KiB of a body that nobody read, and a client
-// that never sends it would else look busy.
-func tellAnswered(ctx context.Context) {
+// tellRequest tells the connection of the request with the context ctx its state: active
+// when the job proxy starts the request, and idle when the request has its answer. The
+// server reads up to 256 KiB of a body that nobody read, and a client that never sends it
+// would else look busy.
+func tellRequest(ctx context.Context, s http.ConnState) {
 	if c, ok := ctx.Value(connKey{}).(net.Conn); ok {
-		tellState(c, http.StateIdle)
+		tellState(c, s)
 	}
 }
 
@@ -487,7 +498,8 @@ func tellAnswered(ctx context.Context) {
 // request.
 func (p *Proxy) untilClose(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer tellAnswered(r.Context())
+		tellRequest(r.Context(), http.StateActive)
+		defer tellRequest(r.Context(), http.StateIdle)
 
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()

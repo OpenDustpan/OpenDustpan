@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -630,6 +631,45 @@ func TestForwardModeClosesAnEndedConnection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestForwardModeFreesTheSlotAtOnce checks that the slot of a connection that the forwarder
+// closes at the limit is free for the new one, also when the copies of the closed one did not
+// end yet.
+//
+// Guard under test: free in slot. Without it the new connection waits.
+func TestForwardModeFreesTheSlotAtOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f, err := newForwarder("127.0.0.1:0", "/proxy.sock", slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		step, stepEnd := net.Pipe()
+		defer closeForTest(t, stepEnd)
+
+		up, upEnd := net.Pipe()
+		defer closeForTest(t, upEnd)
+
+		slots := make(chan struct{}, 1)
+		slots <- struct{}{}
+
+		// No goroutine carries the connection, so only slot can free its slot.
+		c := newCarried(step, func() { <-slots })
+		c.up = up
+
+		stalled := newStalledConns()
+		stalled.add(c)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		if !f.slot(ctx, slots, stalled) {
+			t.Error("the new connection got no slot, want the slot of the closed one")
+		}
+	})
 }
 
 // TestForwardModeKeepsAnUpload checks which ended connection closes at the limit: the one
