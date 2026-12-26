@@ -404,6 +404,15 @@ func serveForwarder(t *testing.T, f *forwarder) string {
 		t.Fatal(err)
 	}
 
+	serveOn(t, f, ln)
+
+	return ln.Addr().String()
+}
+
+// serveOn serves f on ln. It stops f at the end of the test and wants no error.
+func serveOn(t *testing.T, f *forwarder, ln net.Listener) {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 
@@ -416,8 +425,53 @@ func serveForwarder(t *testing.T, f *forwarder) string {
 			t.Errorf("serve = %v, want nil", serr)
 		}
 	})
+}
 
-	return ln.Addr().String()
+// pipeStep is the side of the forwarder of a step. The connection has no buffer, so a write
+// waits for as long as the step does not read.
+type pipeStep struct{ net.Conn }
+
+// CloseWrite does nothing: the step sees no end, and it keeps its side open.
+func (pipeStep) CloseWrite() error { return nil }
+
+// pipeSteps is a listener for connections with no buffer.
+type pipeSteps struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func newPipeSteps() pipeSteps {
+	return pipeSteps{conns: make(chan net.Conn), closed: make(chan struct{}), once: new(sync.Once)}
+}
+
+func (l pipeSteps) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l pipeSteps) Close() error {
+	l.once.Do(func() { close(l.closed) })
+
+	return nil
+}
+
+func (pipeSteps) Addr() net.Addr { return &net.UnixAddr{Name: "steps", Net: "unix"} }
+
+// dial opens a connection of a step.
+func (l pipeSteps) dial(t *testing.T) net.Conn {
+	t.Helper()
+
+	step, end := net.Pipe()
+	t.Cleanup(func() { closeForTest(t, step) })
+
+	l.conns <- pipeStep{end}
+
+	return step
 }
 
 // readEcho reads one byte of c.
@@ -537,7 +591,7 @@ func TestForwardModeDrainsTheAnswer(t *testing.T) {
 	step, inner := net.Pipe()
 	defer closeForTest(t, step)
 
-	go f.carry(t.Context(), brokenRead{inner})
+	go f.carry(t.Context(), newCarried(brokenRead{inner}, func() {}), newStalledConns())
 
 	if got, rerr := io.ReadAll(step); rerr != nil || string(got) != answer {
 		t.Errorf("the step reads %q, %v; want the answer", got, rerr)
@@ -575,7 +629,7 @@ func TestForwardModeBoundsABrokenConnection(t *testing.T) {
 	ended := make(chan struct{})
 
 	go func() {
-		f.carry(t.Context(), brokenWrite{inner})
+		f.carry(t.Context(), newCarried(brokenWrite{inner}, func() {}), newStalledConns())
 		close(ended)
 	}()
 
@@ -656,6 +710,197 @@ func readToEnd(t *testing.T, c net.Conn) {
 
 	if _, err := io.Copy(io.Discard, c); err != nil {
 		t.Logf("the read of the socket ended: %v", err)
+	}
+}
+
+// TestForwardModeClosesAnEndedConnection checks that a step cannot fill the forwarder with
+// connections that the job proxy closed already, also when the step does not read their
+// answers: the next connection comes through before the idle limit.
+//
+// Guards under test: the close in slot, and the add in queuedConn.Write.
+func TestForwardModeClosesAnEndedConnection(t *testing.T) {
+	t.Parallel()
+
+	// The step reads one byte, so a longer answer holds the write of the forwarder.
+	for name, answer := range map[string]string{"an answer that the step reads": "x", "one that it does not read": "xx"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			socket := serveSocket(t, func(c net.Conn) {
+				if _, err := io.WriteString(c, answer); err != nil {
+					t.Errorf("answer: %v", err)
+				}
+			})
+
+			f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			f.maxConns, f.idle = 2, time.Hour
+
+			steps := newPipeSteps()
+			serveOn(t, f, steps)
+
+			// The step never closes its side, so only the forwarder can free a slot.
+			for i := range 3 * f.maxConns {
+				if _, err = io.ReadFull(steps.dial(t), make([]byte, 1)); err != nil {
+					t.Fatalf("connection %d gets no answer: %v", i, err)
+				}
+			}
+		})
+	}
+}
+
+// TestForwardModeFreesTheSlotAtOnce checks that the slot of a connection that the forwarder
+// closes at the limit is free for the new one, also when the copies of the closed one did not
+// end yet.
+//
+// Guards under test: free and the two closes in slot. Without free the new connection waits.
+func TestForwardModeFreesTheSlotAtOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f, err := newForwarder("127.0.0.1:0", "/proxy.sock", slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		step, stepEnd := net.Pipe()
+		defer closeForTest(t, stepEnd)
+
+		up, upEnd := net.Pipe()
+		defer closeForTest(t, upEnd)
+
+		slots := make(chan struct{}, 1)
+		slots <- struct{}{}
+
+		// No goroutine carries the connection, so only slot can free its slot.
+		c := newCarried(step, func() { <-slots })
+		c.up = up
+
+		stalled := newStalledConns()
+		stalled.add(c)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		if !f.slot(ctx, slots, stalled) {
+			t.Error("the new connection got no slot, want the slot of the closed one")
+		}
+
+		for name, side := range map[string]net.Conn{"step": step, "job proxy": up} {
+			if err := side.SetDeadline(time.Time{}); !errors.Is(err, io.ErrClosedPipe) {
+				t.Errorf("the side of the %s is open, want it closed", name)
+			}
+		}
+	})
+}
+
+// endAnswers is a job proxy that ends its side of c. When the step sent "u" it still reads
+// the upload, and sends a value to got for each byte.
+func endAnswers(t *testing.T, c net.Conn, got chan<- struct{}) {
+	t.Helper()
+
+	kind := make([]byte, 1)
+	if _, err := io.ReadFull(c, kind); err != nil {
+		t.Errorf("read of the step: %v", err)
+
+		return
+	}
+
+	if uc, ok := c.(*net.UnixConn); kind[0] == 'u' && ok && uc.CloseWrite() == nil {
+		for readEcho(c) == nil {
+			got <- struct{}{}
+		}
+	}
+}
+
+// TestForwardModeKeepsAnUpload checks which ended connection closes at the limit: the one
+// whose step is silent, and not an older one that still sends.
+//
+// Guards under test: moved in queuedConn.Read, and the add in carry.
+func TestForwardModeKeepsAnUpload(t *testing.T) {
+	t.Parallel()
+
+	got := make(chan struct{}, 2)
+	socket := serveSocket(t, func(c net.Conn) { endAnswers(t, c, got) })
+
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.maxConns, f.idle = 2, time.Hour
+
+	addr := serveForwarder(t, f)
+	begin := func(kind string) net.Conn {
+		c := dialForwarder(t, addr)
+		if _, werr := io.WriteString(c, kind); werr != nil {
+			t.Fatal(werr)
+		}
+
+		readToEnd(t, c)
+
+		return c
+	}
+	upload := begin("u")
+	silent := begin("s")
+
+	for range 2 {
+		if _, err = io.WriteString(upload, "x"); err != nil {
+			t.Fatalf("the upload ended: %v", err)
+		}
+
+		<-got
+
+		closeForTest(t, begin("s"))
+	}
+
+	if _, err = io.WriteString(silent, "x"); err == nil {
+		_, err = silent.Read(make([]byte, 1))
+	}
+
+	if err == nil {
+		t.Error("the silent connection is open, want it closed")
+	}
+}
+
+// TestForwardModeWaitsForAnEnd checks that a connection that waits for a slot comes through
+// when the job proxy ends another one, which the step keeps open.
+//
+// Guard under test: the wait for added in slot.
+func TestForwardModeWaitsForAnEnd(t *testing.T) {
+	t.Parallel()
+
+	socket := serveSocket(t, func(c net.Conn) {
+		if err := readEcho(c); err != nil {
+			t.Errorf("read of the step: %v", err)
+		}
+
+		if _, err := io.WriteString(c, "x"); err != nil {
+			t.Errorf("answer: %v", err)
+		}
+	})
+
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.maxConns, f.idle = 1, time.Hour
+
+	addr := serveForwarder(t, f)
+	first, second := dialForwarder(t, addr), dialForwarder(t, addr)
+
+	for _, c := range []net.Conn{first, second} {
+		if _, err = io.WriteString(c, "x"); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = readEcho(c); err != nil {
+			t.Fatalf("a connection gets no answer: %v", err)
+		}
 	}
 }
 
@@ -823,13 +1068,19 @@ func carryToItsEnd(t *testing.T, f *forwarder, wrap func(net.Conn) net.Conn) {
 
 	ended := make(chan struct{})
 
+	stalled := newStalledConns()
+
 	go func() {
-		f.carry(t.Context(), wrap(inner))
+		f.carry(t.Context(), newCarried(wrap(inner), func() {}), stalled)
 		close(ended)
 	}()
 
 	// A connection that never ends holds the test until its time limit.
 	<-ended
+
+	if n := len(stalled.at); n != 0 {
+		t.Errorf("%d ended connections stay in the queue, want 0", n)
+	}
 }
 
 // TestForwardModeLimits checks the limits that the forward mode runs with.
@@ -841,8 +1092,8 @@ func TestForwardModeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if f.maxConns != 256 || f.drain != 5*time.Second || f.idle != 2*time.Minute {
-		t.Errorf("limits = %d, %v, %v; want 256, 5s, 2m", f.maxConns, f.drain, f.idle)
+	if f.maxConns != 1000 || f.drain != 5*time.Second || f.idle != 2*time.Minute {
+		t.Errorf("limits = %d, %v, %v; want 1000, 5s, 2m", f.maxConns, f.drain, f.idle)
 	}
 }
 
@@ -1057,7 +1308,7 @@ func TestTheForwardModeLogIsMasked(t *testing.T) {
 		"socket that does not answer": {func() { forward(missing).run(t.Context()) }, "does not answer"},
 		"refused connection": {func() {
 			step, peer := net.Pipe()
-			forward(missing).carry(t.Context(), step)
+			forward(missing).carry(t.Context(), newCarried(step, func() {}), newStalledConns())
 			closeForTest(t, peer)
 		}, "refuse a connection"},
 		"close": {func() {
