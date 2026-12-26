@@ -14,7 +14,8 @@
 - [ ] 1.6 SECURITY. Build the secrets directory guard in the NEW file pkg/launcher/secretsdir.go: it checks tmpfs or ramfs backing, mode 0700 for the directory and mode 0600 for files. Check: TestSecretsDirGuard
 - [ ] 1.7 SECURITY. Write a hostile test in the NEW file pkg/launcher/secretsdir_test.go that points the secrets directory at a disk path and at a path with a wrong mode, and checks that the launcher refuses before any step starts. Check: TestSecretsDirRefusesHostilePath
 - [ ] 1.8 SECURITY. Build the masker in pkg/launcher/mask.go (StreamMasker, Add at line 68): it replaces each secret of 4 or more bytes with [masked], also when the secret crosses a chunk end. Check: TestStreamMaskerChunkEnds
-- [ ] 1.9 SECURITY. Write a hostile test in the NEW file pkg/launcher/mask_split_test.go that sends a secret split over two and over three chunks straight to StreamMasker and checks that the output holds [masked] only. Check: TestStreamMaskerSplitSecretHostile
+- [x] 1.9 SECURITY. Write a hostile test in the NEW file pkg/launcher/mask_split_test.go that sends a secret split over two and over three chunks straight to StreamMasker and checks that the output holds [masked] only. Check: TestStreamMaskerSplitSecretHostile
+  Commit `fe323bcac` added the test. It passed at `39dae46cb` for all 18 two-chunk splits and 108 three-chunk splits. It checks for no output before the last chunk and only `[masked]` after close.
 
 ## 2. Side effects (computed from main)
 
@@ -23,6 +24,9 @@
 ## 3. Definition of done
 
 - [ ] 3.1 Add the launcher docs page in the NEW file docs/guides/launcher.md. Check: make docs-lint
-- [ ] 3.2 Run mode tests on amd64 and arm64 builds and the license check. Check: make licenses
+- [x] 3.2 Run mode tests on amd64 and arm64 builds and the license check. Check: make licenses
+  At `39dae46cb0df6dd25bf7f9688e9c38aa8d4ed301`, `make licenses` passed.
+  The local Linux amd64 run and the coordinator's native Linux arm64 Docker run used Go 1.27.5 and UID 1000.
+  Both ran the same mode and build tests in `./cmd/dustpan-launcher`. Each passed 34 top-level tests (67 including subtests) with zero skips or failures.
 - [ ] 3.3 Usability check: BLOCKED by the sibling part 3 change, which adds the real runner e2e step and the route and credential kind for it. Check: BLOCKED by add-e2e-step-runs-real-runner.
 - [ ] 3.4 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
