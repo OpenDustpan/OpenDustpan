@@ -6,7 +6,7 @@
 
 - [x] 1.1 Check the manual start route with `TestStartResolvesFromSettings` in `pkg/dustpan/jobservice_internal_test.go` (#5681). A start uses the stored location and pool. Unauthorized overrides return 403 and a missing location returns 422. Neither creates a job. A manual lock returns 201 and queues the job with wait reason `locked` and no dispatch (ADR 213, decision 10).
   - [ ] Test how the planner resolves and snapshots the stable profile ID and stored steps. Check that a removed profile stops the start and that a scheduled start uses the stored inputs.
-- [ ] 1.2 Write failing read-check tests for run-as principal loss and manual-fire intersection in the existing file pkg/trigger/readcheck_test.go: extend it in place and add new tests for the new behavior only. Check: TestTriggerOutputReadDeniesAfterGrantLoss fails on main (main lacks NEW `TestTriggerOutputReadDeniesAfterGrantLoss`; the nearest test on main is pkg/trigger/readcheck_test.go:32)
+- [x] 1.2 Extend `pkg/trigger/readcheck_test.go` to check the next read after grant or run-as principal loss. `TestTriggerOutputReadDeniesAfterGrantLoss` removes each manual caller and saver grant separately. `TestFollowsReadLosesRunAs` checks the bound service with `CheckFollowsGrants` only. Neither test starts a job. Both pass with the existing guards and fail when the corresponding guards are removed. Check: `go test -p 2 ./pkg/trigger -run '^(TestTriggerOutputReadDeniesAfterGrantLoss|TestFollowsReadLosesRunAs)$'`.
 - [x] 1.3 Write a failing role test for the role mapping in pkg/access/planner_role_test.go. Check: TestJobActionsInBuiltInRoles fails on main (main lacks NEW `TestJobActionsInBuiltInRoles`; the nearest test on main is pkg/access/planner_role_test.go:13)
 
 ## 2. Build

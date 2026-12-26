@@ -341,7 +341,7 @@ type protection struct {
 }
 
 // protectionCause is one grant that makes a reach protected: the grant, the
-// sensitive action that it gives on its object, and the act-as path to the
+// action that it gives on its object, and the act-as path to the
 // principal that holds the grant.
 type protectionCause struct {
 	grantID string
@@ -350,7 +350,8 @@ type protectionCause struct {
 }
 
 // compareCauses orders causes by the length of the act-as path, then by
-// grant ID, object and action.
+// grant ID and object, then a sensitive action before a data action, then by
+// action.
 func compareCauses(a, b protectionCause) int {
 	if c := len(a.actAs) - len(b.actAs); c != 0 {
 		return c
@@ -364,14 +365,25 @@ func compareCauses(a, b protectionCause) int {
 		return c
 	}
 
+	// A role can give sensitive actions and data actions. The sensitive action
+	// says more about the grant.
+	if sa, sb := IsSensitive(a.held.Action), IsSensitive(b.held.Action); sa != sb {
+		if sa {
+			return -1
+		}
+
+		return 1
+	}
+
 	return strings.Compare(string(a.held.Action), string(b.held.Action))
 }
 
-// ProtectedBy reports whether r holds a sensitive action on an object that
+// ProtectedBy reports whether r holds a protecting action on an object that
 // is not confined to one namespace, as Protected computes it for a group:
 // the same rules and the same errors. When r is protected, it calls cause
 // one time with one grant that makes r protected: the grant ID, the
-// sensitive action that the grant gives on its object, and the act-as path.
+// action that the grant gives on its object, and the act-as path. When the
+// grant gives a sensitive action and a data action, it names the sensitive one.
 // The act-as path holds the IDs of the service principals that r acts as to
 // reach the holder of the grant, in order. It is empty when r holds the
 // grant itself. Of several grants, it names the one with the shortest
@@ -392,7 +404,7 @@ func (r Reach) ProtectedBy(
 	return p.protected, nil
 }
 
-// protected reports whether r holds a sensitive action on an object that
+// protected reports whether r holds an action that protects a group on an object that
 // is not confined to one namespace. An action that no family classifies
 // returns ErrUnknownAction, so that a new action fails closed.
 func (r Reach) protected(ctx context.Context) (protection, error) {
@@ -416,7 +428,7 @@ func (r Reach) protected(ctx context.Context) (protection, error) {
 				return protection{}, fmt.Errorf("%w: %q", ErrUnknownAction, action)
 			}
 
-			if installWide && IsSensitive(action) {
+			if installWide && protectsGroup(action) {
 				c := e.causes[action]
 				held := HeldAction{Action: action, Object: e.object}
 				causes = append(causes, protectionCause{grantID: c.grantID, held: held, actAs: slices.Clone(c.actAs)})
@@ -435,7 +447,7 @@ func (r Reach) protected(ctx context.Context) (protection, error) {
 	return protection{protected: true, cause: slices.MinFunc(causes, compareCauses)}, nil
 }
 
-// protectedObject reports whether a sensitive action on obj makes a group
+// protectedObject reports whether a protecting action on obj makes a group
 // protected: the installation, or a principal of the installation. A
 // namespace, a collection, a unit, and a principal of a namespace are
 // confined to one namespace. A disabled principal of the installation
@@ -453,7 +465,7 @@ func (r Reach) protectedObject(ctx context.Context, obj identity.Object) (bool, 
 	return r.protectedKind(ctx, obj, kind)
 }
 
-// protectedKind reports whether a sensitive action on obj of the given kind
+// protectedKind reports whether a protecting action on obj of the given kind
 // makes a group protected. KindOf is the source of the kind. A principal
 // that does not exist gives no protection: an unknown principal holds
 // nothing.
@@ -636,12 +648,11 @@ func checkReachConfig(cfg ReachConfig) error {
 }
 
 // Protected reports whether the group with the ID groupID is a protected
-// group: the reach of the group alone holds a sensitive action on the
-// installation or on a principal of the installation. A sensitive action
-// is each action of the operator, the administration and the delegation
-// families, except the read-only server actions: each server:read-*
-// action. A namespace, a collection, a unit and a principal of a namespace
-// are confined to one namespace, so a sensitive action on them does not
+// group: the reach of the group alone holds a protecting action on the
+// installation or on a principal of the installation. These are each
+// sensitive action (IsSensitive) and each data action that the roles viewer
+// and auditor do not hold. A namespace, a collection, a unit and a principal
+// of a namespace are confined to one namespace, so an action on them does not
 // make the group protected.
 //
 // A grant whose action no family classifies makes the check return an

@@ -459,9 +459,11 @@ var Settings = []*Setting{
 		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",
 	).WithFile("max-checkpoint-bytes"),
 	intSetting(
-		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "33554432",
+		"max-secret-batch-bytes",
+		"DUSTPAN_MAX_SECRET_BATCH_BYTES",
+		"33554432",
 		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`.",
+		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this.",
 	).WithFile("max-secret-batch-bytes"),
 	intSetting(
 		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "33554432",
@@ -473,6 +475,7 @@ var Settings = []*Setting{
 		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
 			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
 		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
+			"The server can use several times this memory, because it also holds the decoded values and the answers. "+
 			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
@@ -611,8 +614,9 @@ var Settings = []*Setting{
 			"the first sign-in, and never use it for another issuer (DUSTPAN_OIDC_PROVIDER)",
 		"(none). The ID is part of the identity of each person who signs in: the subject "+
 			"`<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that "+
-			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev` and "+
-			"`local` are reserved: the server refuses them at start.",
+			"person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, "+
+			"`housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are "+
+			"reserved: the server refuses them at start.",
 	).WithFile("oidc-provider"),
 	stringSetting(
 		"oidc-display-name", "DUSTPAN_OIDC_DISPLAY_NAME", "",
@@ -647,7 +651,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LDAP_PROVIDER",
 		"",
 		"ID of the LDAP provider: 1 to 32 lower-case letters, digits and hyphens. It is part of the identity of each person who signs in: the subject <provider ID>:<subject>. Never change the ID after the first sign-in (DUSTPAN_LDAP_PROVIDER)",
-		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev` and `local` are reserved: the server refuses them at start.",
+		"(none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start.",
 	).WithFile("ldap.provider"),
 	stringSetting(
 		"ldap-display-name", "DUSTPAN_LDAP_DISPLAY_NAME", "",
@@ -805,7 +809,7 @@ var Settings = []*Setting{
 	),
 	stringSetting(
 		"output", "", "",
-		"print the server answer as json, unchanged",
+		"the value json prints the result as json",
 		referenceNone,
 	),
 	stringSetting(

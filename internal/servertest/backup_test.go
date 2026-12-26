@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/servertest"
+	"opendustpan.org/opendustpan/internal/stucktest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
@@ -20,20 +21,15 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
 
-// backupLease is the lease period of the backup tests. It is short, so a
-// takeover test finishes fast, and long enough for a loaded test machine to
-// renew a claim.
-const backupLease = 2 * time.Second
-
-// restartLease is the lease period of the test that restarts instances during
-// a backup. The test expects no expiry, so the lease must outlast a stall of
-// the test machine of several seconds: a stall of the process or of the
+// backupLease is the lease period of the backup tests. It must outlast a stall
+// of the test machine of several seconds. A stall of the process or of the
 // database longer than the lease margin makes the runner stop the work, as it
-// must.
-const restartLease = 10 * time.Second
+// must, and a few such stalls end the backup as failed. A test that kills the
+// holder waits for this period, so it is not longer.
+const backupLease = 10 * time.Second
 
 // takeoverDeadline is how long a takeover test waits for the survivor to
-// claim the operation and to end the backup. It only stops a test that hangs:
+// claim the operation. It only stops a test that hangs:
 // the time of a takeover on a loaded test machine says nothing about the
 // takeover path, so no test checks it against the lease.
 const takeoverDeadline = 60 * time.Second
@@ -159,11 +155,9 @@ func readBackup(t *testing.T, c *servertest.Cluster, i int, id string) backupSta
 }
 
 // waitBackup polls server i until backup id leaves the running state, and
-// returns its final status. It fails the test after limit.
-func waitBackup(t *testing.T, c *servertest.Cluster, i int, id string, limit time.Duration) backupStatus {
+// returns its final status. limit only ends a stuck wait.
+func waitBackup(t *testing.T, c *servertest.Cluster, i int, id string, limit stucktest.Deadline) backupStatus {
 	t.Helper()
-
-	deadline := time.Now().Add(limit)
 
 	for {
 		got := readBackup(t, c, i, id)
@@ -171,8 +165,8 @@ func waitBackup(t *testing.T, c *servertest.Cluster, i int, id string, limit tim
 			return got
 		}
 
-		if time.Now().After(deadline) {
-			t.Fatalf("backup %s still %s on server %d after %v", id, got.State, i, limit)
+		if limit.Passed() {
+			t.Fatalf("backup %s still %s on server %d at the deadline of the test", id, got.State, i)
 		}
 
 		select {
@@ -266,7 +260,7 @@ func TestBackupSurvivesStartOfAnotherInstance(t *testing.T) {
 
 	target := newGatedTarget(t)
 	c := servertest.StartSplit(t, splitSets(t),
-		dustpan.WithBackupTarget(target, "test"), dustpan.WithOperationLease(restartLease))
+		dustpan.WithBackupTarget(target, "test"), dustpan.WithOperationLease(backupLease))
 
 	id := startBackup(t, c, 1)
 	target.waitEntered(t, c)
@@ -304,7 +298,7 @@ func TestBackupSurvivesStartOfAnotherInstance(t *testing.T) {
 	target.release()
 
 	for i := range 3 {
-		if got := waitBackup(t, c, i, id, 30*time.Second); got.State != string(backup.StateSucceeded) {
+		if got := waitBackup(t, c, i, id, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 			t.Fatalf("server %d: backup ended %q (%s), want succeeded", i, got.State, got.Error)
 		}
 	}
@@ -356,7 +350,7 @@ func TestBackupTakeoverAfterKill(t *testing.T) {
 
 	checkClaimedAfterExpiry(t, dead, servertest.InstanceID(victim), holder.Claim.ExpiresAt)
 
-	got := waitBackup(t, c, survivor, id, takeoverDeadline)
+	got := waitBackup(t, c, survivor, id, stucktest.Start(t))
 	if got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s) after the takeover, want succeeded", got.State, got.Error)
 	}
@@ -415,7 +409,7 @@ func TestBackupTakeoverAfterGracefulStop(t *testing.T) {
 	wait()
 	target.release()
 
-	if got := waitBackup(t, c, survivor, id, 30*time.Second); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, survivor, id, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("backup ended %q (%s) after the takeover, want succeeded", got.State, got.Error)
 	}
 
@@ -504,7 +498,7 @@ func TestBackupSecondTakeover(t *testing.T) {
 		c.Kill(t, live[victim])
 		live = slices.Delete(live, victim, victim+1)
 	}
-	if got := waitBackup(t, c, live[0], id, takeoverDeadline); got.State != string(backup.StateSucceeded) {
+	if got := waitBackup(t, c, live[0], id, stucktest.Start(t)); got.State != string(backup.StateSucceeded) {
 		t.Fatalf("after two takeovers: %s (%s)", got.State, got.Error)
 	}
 	checkBackupExpiryCount(t, c, live[0], id, 2)

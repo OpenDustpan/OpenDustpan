@@ -56,9 +56,9 @@ the same list.
 | `--max-checkpoint-bytes` | `DUSTPAN_MAX_CHECKPOINT_BYTES` | `max-checkpoint-bytes` | `33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`. |
 | `--checkpoint-delta-cutoff` | `DUSTPAN_CHECKPOINT_DELTA_CUTOFF` | `checkpoint-delta-cutoff` | `1048576` (1 MiB). `0` turns delta checkpoint uploads off |
 | `--disable-pulumi-journaling` | `DUSTPAN_DISABLE_PULUMI_JOURNALING` | `disable-pulumi-journaling` | (none: journaling on). Set `true` to make the Pulumi CLI save checkpoints |
-| `--max-secret-batch-bytes` | `DUSTPAN_MAX_SECRET_BATCH_BYTES` | `max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. |
+| `--max-secret-batch-bytes` | `DUSTPAN_MAX_SECRET_BATCH_BYTES` | `max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this. |
 | `--max-state-bytes` | `DUSTPAN_MAX_STATE_BYTES` | `max-state-bytes` | `33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`. |
-| `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
+| `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The server can use several times this memory, because it also holds the decoded values and the answers. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
 | `--max-plugin-spools` | `DUSTPAN_MAX_PLUGIN_SPOOLS` | `max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`. |
 | `--max-plugin-spools-per-principal` | `DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL` | `max-plugin-spools-per-principal` | `2` plugin downloads at the same time for each principal. `0` means the same as `2`. A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots gets 503 with `Retry-After`, and the other principals keep the free slots. A download with a signed URL has no principal and counts against `--max-plugin-spools` only. |
 | `--audit-chain` | `DUSTPAN_AUDIT_CHAIN` | `audit-chain` | `on`. `off` turns the chain off. A change starts the server in maintenance mode until a person approves it in the console |
@@ -72,13 +72,13 @@ the same list.
 | `--audit-sink-allowed-ranges` | `DUSTPAN_AUDIT_SINK_ALLOWED_RANGES` | `audit-sink-allowed-ranges` | (none: a sink reaches public addresses only). Set the range of a receiver on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this at the start and at each connection. The setting applies to `--audit-sink` and `--log-sink`. |
 | `--destination-ports` | `DUSTPAN_DESTINATION_PORTS` | `destination-ports` | (none: port 443 only). For example `8443,9443` |
 | `--oidc-issuer` | `DUSTPAN_OIDC_ISSUER` | `oidc-issuer` | (none: no console sign-in). The identity of a person does not hold the issuer. To use another issuer, also set a new `--oidc-provider`. Else a person of the new issuer gets the principal of a person of the old issuer with the same `sub`. The issuer has no user name or password, no query and no fragment. |
-| `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev` and `local` are reserved: the server refuses them at start. |
+| `--oidc-provider` | `DUSTPAN_OIDC_PROVIDER` | `oidc-provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<sub>`. A principal with that subject, a local one too, is the principal of that person. Never change the ID after the first sign-in. A new issuer needs a new ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--oidc-display-name` | `DUSTPAN_OIDC_DISPLAY_NAME` | `oidc-display-name` | (the provider ID) |
 | `--oidc-client-id` | `DUSTPAN_OIDC_CLIENT_ID` | `oidc-client-id` | (none) |
 | `--oidc-scopes` | `DUSTPAN_OIDC_SCOPES` | `oidc-scopes` | `profile,email` |
 | `--oidc-no-auto-create` | `DUSTPAN_OIDC_NO_AUTO_CREATE` | `oidc-no-auto-create` | false |
 | `--ldap-url` | `DUSTPAN_LDAP_URL` | `ldap.url` | (none: no LDAP sign-in). The server binds to this host as the service account and as each person who signs in. A connection with no TLS is refused, also to a loopback IP address: use ldaps:// or StartTLS. With `egress.allowPlainConnections` on, a connection with no TLS to a host that the egress rules allow is accepted. |
-| `--ldap-provider` | `DUSTPAN_LDAP_PROVIDER` | `ldap.provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev` and `local` are reserved: the server refuses them at start. |
+| `--ldap-provider` | `DUSTPAN_LDAP_PROVIDER` | `ldap.provider` | (none). The ID is part of the identity of each person who signs in: the subject `<provider ID>:<subject>`. Never change the ID after the first sign-in. Another directory needs another ID. The IDs `dev`, `housekeeping`, `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses them at start. |
 | `--ldap-display-name` | `DUSTPAN_LDAP_DISPLAY_NAME` | `ldap.displayName` | (the provider ID) |
 | `--ldap-start-tls` | `DUSTPAN_LDAP_START_TLS` | `ldap.startTLS` | false |
 | `--ldap-ca-file` | `DUSTPAN_LDAP_CA_FILE` | `ldap.caFile` | (none: the system roots) |
@@ -282,7 +282,8 @@ set a variable with the prefix `DUSTPAN_`: the launcher refuses it.
 `opendustpan namespace create`, the `opendustpan collection` and
 `opendustpan placement` commands, `opendustpan backup`, `opendustpan backup
 check`, `opendustpan upgrade check`, `opendustpan restore`, the
-`opendustpan audit-chain` commands and `opendustpan runner pools list` call
+`opendustpan audit-chain` commands, `opendustpan runner pools list` and
+`opendustpan job plan` call
 a running server. They read the
 server URL from `--server` or
 `DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or
@@ -302,6 +303,7 @@ Each client command takes only the flags in its row:
 | `opendustpan placement list <namespace>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
+| `opendustpan job plan --namespace <namespace> <job-id>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
 | `opendustpan backup` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup` |
 | `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup`, `--check-only`, `--force` |
@@ -331,6 +333,11 @@ The [quickstart](../guides/quickstart.md) shows the create and add commands.
 with the columns name, id, purpose, concurrency and isolation separated by one tab,
 sorted by name. `--output json` prints the server answer unchanged. The
 [runner pools guide](../guides/runner-pools.md) shows the command.
+
+`opendustpan job plan` prints what the stored plan of a job will change, with the
+changes that need attention first and with the sensitive values masked. `--output json`
+prints the summary of the jobs API with all of its changes. The
+[jobs guide](../guides/jobs.md#read-what-a-job-will-change) shows the command.
 
 `opendustpan key generate` calls no server and opens no database. It writes a
 new key-encryption key file to the path in `--out` and refuses a file that
@@ -367,9 +374,9 @@ The [dev server guide](../guides/dev-server.md) shows the steps.
 | `--log-format` | `json` (or `text`) |
 | `--disable-pulumi-journaling` | (none: journaling on). Set `true` to make the Pulumi CLI save checkpoints |
 | `--max-checkpoint-bytes` | `33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`. |
-| `--max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. |
+| `--max-secret-batch-bytes` | `33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`. A batch also has at most 100,000 values, and no setting changes this. |
 | `--max-state-bytes` | `33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`. |
-| `--max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
+| `--max-body-bytes-in-flight` | `134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. The server can use several times this memory, because it also holds the decoded values and the answers. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
 | `--max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`. |
 | `--max-plugin-spools-per-principal` | `2` plugin downloads at the same time for each principal. `0` means the same as `2`. A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots gets 503 with `Retry-After`, and the other principals keep the free slots. A download with a signed URL has no principal and counts against `--max-plugin-spools` only. |
 | `--blob-cache-bytes` | `0`: no cache. The cache keeps only blobs that are written once: OpenTofu state versions. One blob takes at most one eighth of the cache |
