@@ -7,10 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
@@ -82,13 +81,15 @@ func recordedRestoreFailure(op durable.Operation) (*restoreFailureError, bool) {
 // validFailureText reports whether text can be the error of a restore row.
 func validFailureText(text string) bool {
 	return text != "" && len(text) <= maxRestoreFailureText && utf8.ValidString(text) &&
-		!strings.ContainsFunc(text, unicode.IsControl)
+		!ident.HasHidden(text)
 }
 
 // recordFailure records that the restore of sc failed with failure, under the
 // fence of the claim. The caller does it before any other write of the
 // failure. A record that exists stays.
-func (s *RestoreService) recordFailure(ctx context.Context, sc durable.StepContext, failure *restoreFailureError) error {
+func (s *RestoreService) recordFailure(
+	ctx context.Context, sc durable.StepContext, failure *restoreFailureError,
+) error {
 	result, err := json.Marshal(failure)
 	if err != nil {
 		return fmt.Errorf("encode the failure of a restore: %w", err)

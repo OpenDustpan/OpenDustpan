@@ -338,7 +338,9 @@ func (h *Handler) leaveOf(ctx context.Context, restore backup.RestoreID, entry a
 // auditRefusedLeave writes the denied entry of a leave that names no restore
 // or the wrong one. Each other error writes none, as before.
 func (h *Handler) auditRefusedLeave(r *http.Request, p identity.Principal, err error) {
-	object, reason := "leave maintenance mode", ""
+	object := "leave maintenance mode"
+
+	var reason string
 
 	switch unchecked, ok := errors.AsType[*maintenance.UncheckedRestoreError](err); {
 	case ok:

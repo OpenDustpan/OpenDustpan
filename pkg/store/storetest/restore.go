@@ -192,6 +192,7 @@ func newRestoreRecord(id backup.RestoreID, backupID backup.ID, startedAt time.Ti
 
 		CleanupWait:      "",
 		CleanupDeferrals: 0,
+		DataUnchecked:    false,
 	}
 }
 

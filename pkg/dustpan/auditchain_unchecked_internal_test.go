@@ -18,15 +18,15 @@ type keptState struct {
 	maintenance.Store
 }
 
-// SetStateIf implements maintenance.Store.
-func (keptState) SetStateIf(context.Context, maintenance.State, maintenance.State) error {
+// LeaveMaintenance implements maintenance.Store.
+func (keptState) LeaveMaintenance(context.Context) error {
 	return &maintenance.UncheckedRestoreError{Restore: "rst-aaaaaaaaaaaaaaaaaaaa"}
 }
 
 // TestAuditChainKeepsTheModeOfAnUncheckedRestore proves that the two automatic
 // leaves of the audit chain do not open an installation whose restored data is
-// unchecked. The chain ends its own part and does not fail, so the mode then
-// belongs to the restore.
+// unchecked. The chain ends its own part and does not fail. The note of the chain
+// stays with the mode.
 func TestAuditChainKeepsTheModeOfAnUncheckedRestore(t *testing.T) {
 	t.Parallel()
 
@@ -43,47 +43,68 @@ func TestAuditChainKeepsTheModeOfAnUncheckedRestore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			chain := newTestAuditChain(t, audit.ChainOn)
-
-			state, ok := chain.store.(maintenance.Store)
-			if !ok {
-				t.Fatal("chain store holds no installation state")
-			}
-
-			maint, err := maintenance.NewService(maintenance.Config{
-				Store: keptState{Store: state}, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
-				Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: nil,
-			})
-			if err != nil {
-				t.Fatalf("maintenance service: %v", err)
-			}
-
-			chain.maint = maint
-
-			if err := state.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
-				t.Fatalf("enter maintenance mode: %v", err)
-			}
-
-			rec := audit.ChainRecord{
-				ChangedAt: time.Now(), ChangedBy: "", State: audit.ChainStateOn, Pending: false,
-				EnteredMaintenance: true, MigratingAt: time.Time{}, LogReplaced: false,
-			}
-			if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
-				t.Fatalf("save chain record: %v", err)
-			}
+			chain, state, rec := keptChain(t)
 
 			if err := leave(chain, t.Context(), rec); err != nil {
 				t.Fatalf("leave of the chain: %v", err)
 			}
 
-			if got, err := state.GetState(t.Context()); err != nil || got != maintenance.StateMaintenance {
-				t.Fatalf("state after the chain = %q, %v, want maintenance", got, err)
-			}
-
-			got, err := chain.store.ChainRecord(t.Context())
-			if err != nil || got.EnteredMaintenance {
-				t.Fatalf("chain record = %+v, %v, want no maintenance mode of the chain", got, err)
-			}
+			mustKeepMode(t, chain, state)
 		})
+	}
+}
+
+// keptChain returns a chain that entered the maintenance mode that a restore
+// keeps, its store and its record.
+func keptChain(t *testing.T) (*auditChain, keptState, audit.ChainRecord) {
+	t.Helper()
+
+	chain := newTestAuditChain(t, audit.ChainOn)
+
+	state, ok := chain.store.(maintenance.Store)
+	if !ok {
+		t.Fatal("chain store holds no installation state")
+	}
+
+	maint, err := maintenance.NewService(maintenance.Config{
+		Store: keptState{Store: state}, Namespaces: new(namespace.Service), Stacks: new(stack.Service),
+		Updates: new(stack.Updates), Workspaces: new(workspace.Service), Hold: nil,
+	})
+	if err != nil {
+		t.Fatalf("maintenance service: %v", err)
+	}
+
+	chain.maint = maint
+
+	if err = state.SetState(t.Context(), maintenance.StateMaintenance); err != nil {
+		t.Fatalf("enter maintenance mode: %v", err)
+	}
+
+	rec := audit.ChainRecord{
+		ChangedAt: time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC),
+		ChangedBy: "", State: audit.ChainStateOn, Pending: false,
+		EnteredMaintenance: true, MigratingAt: time.Time{}, LogReplaced: false,
+	}
+
+	if err = chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+		t.Fatalf("save chain record: %v", err)
+	}
+
+	return chain, keptState{Store: state}, rec
+}
+
+// mustKeepMode fails the test unless the installation is in maintenance mode and
+// the chain keeps its note.
+func mustKeepMode(t *testing.T, chain *auditChain, state keptState) {
+	t.Helper()
+
+	got, err := state.GetState(t.Context())
+	if err != nil || got != maintenance.StateMaintenance {
+		t.Fatalf("state after the chain = %q, %v, want maintenance", got, err)
+	}
+
+	rec, err := chain.store.ChainRecord(t.Context())
+	if err != nil || !rec.EnteredMaintenance {
+		t.Fatalf("chain record = %+v, %v, want the maintenance note of the chain", rec, err)
 	}
 }

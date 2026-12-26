@@ -902,6 +902,7 @@ func waitRestoreEnd(t *testing.T, regs *restoreServiceRegistry, id backup.Restor
 
 		CleanupWait:      "",
 		CleanupDeferrals: 0,
+		DataUnchecked:    false,
 	}
 }
 
@@ -1308,6 +1309,7 @@ func pollRestoreSucceeded(
 
 		CleanupWait:      "",
 		CleanupDeferrals: 0,
+		DataUnchecked:    false,
 	}
 }
 

@@ -37,11 +37,12 @@ var errHookCorrupt = fmt.Errorf("after-apply hook: %w", backup.ErrCorrupt)
 // restoreEndCases stop the holder of a restore after each commit that follows
 // its swap. Another worker must end the restore as the holder would have.
 func restoreEndCases() []restoreCase {
-	var cases []restoreCase
+	good := []endCommit{commitSwap, commitAudit, commitLeave, commitLeaveRecord, commitCleanup, commitEnd}
+	failed := []endCommit{commitFailure, commitAudit, commitCleanup, commitEnd}
+	limit := []endCommit{commitFailure, commitCleanup, commitEnd}
+	cases := make([]restoreCase, 0, len(good)+len(failed)+len(limit))
 
-	for _, at := range []endCommit{
-		commitSwap, commitAudit, commitLeave, commitLeaveRecord, commitCleanup, commitEnd,
-	} {
+	for _, at := range good {
 		cases = append(cases, restoreCase{
 			name: "a takeover after the " + string(at) + " ends the restore succeeded",
 			test: func(t *testing.T, newStore RestoreFactory) {
@@ -51,7 +52,7 @@ func restoreEndCases() []restoreCase {
 		})
 	}
 
-	for _, at := range []endCommit{commitFailure, commitAudit, commitCleanup, commitEnd} {
+	for _, at := range failed {
 		cases = append(cases, restoreCase{
 			name: "a takeover after the " + string(at) + " of a failure after the swap ends the restore failed",
 			test: func(t *testing.T, newStore RestoreFactory) {
@@ -61,7 +62,7 @@ func restoreEndCases() []restoreCase {
 		})
 	}
 
-	for _, at := range []endCommit{commitFailure, commitCleanup, commitEnd} {
+	for _, at := range limit {
 		cases = append(cases, restoreCase{
 			name: "a takeover after the " + string(at) + " of a cleanup at its limit ends the restore failed",
 			test: func(t *testing.T, newStore RestoreFactory) {
@@ -84,22 +85,6 @@ type endingLive struct {
 	at    endCommit
 	busy  *atomic.Int32
 	fired *atomic.Bool
-}
-
-// after stops the holder when commit is the one of the case, and err says that
-// it landed.
-func (l endingLive) after(ctx context.Context, commit endCommit, err error) error {
-	if err != nil {
-		return fmt.Errorf("%s: %w", commit, err)
-	}
-
-	if commit == l.at && l.fired.CompareAndSwap(false, true) {
-		l.gate.crash(ctx)
-
-		return durable.ErrClaimLost
-	}
-
-	return nil
 }
 
 // ApplyRestoreArea implements backup.RestoreStaging.
@@ -164,6 +149,22 @@ func (l endingLive) FinishRestore(
 	row, err := l.RestoreLive.FinishRestore(ctx, f, end)
 
 	return row, l.after(ctx, commitEnd, err)
+}
+
+// after stops the holder when commit is the one of the case, and err says that
+// it landed.
+func (l endingLive) after(ctx context.Context, commit endCommit, err error) error {
+	if err != nil {
+		return fmt.Errorf("%s: %w", commit, err)
+	}
+
+	if commit == l.at && l.fired.CompareAndSwap(false, true) {
+		l.gate.crash(ctx)
+
+		return durable.ErrClaimLost
+	}
+
+	return nil
 }
 
 // endingOps is the durable store of the instance of an endingLive. It stops
@@ -291,7 +292,8 @@ func (r *workerRig) mustFailedAfterSwap(t *testing.T, id backup.RestoreID, text 
 	}
 
 	if row.State != backup.RestoreFailed || row.Error != want || row.DataUnchecked != unchecked {
-		t.Fatalf("restore %s = %q (%s), want failed with %q; operation: %+v", id, row.State, row.Error, want, r.opOf(t, id))
+		t.Fatalf("restore %s = %q (%s), want failed with %q; operation: %+v",
+			id, row.State, row.Error, want, r.opOf(t, id))
 	}
 
 	if op := r.opOf(t, id); op.State != durable.StateFailed {

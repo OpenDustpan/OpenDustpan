@@ -577,16 +577,25 @@ func testRestoreOpFinishLeaves(t *testing.T, newStore RestoreFactory) {
 		data     backup.RestoreData
 		want     maintenance.State
 	}{
-		{name: "entered by the restore, leave", operator: false, leave: true, want: maintenance.StateNormal},
-		{name: "entered by the restore, stay", operator: false, leave: false, want: maintenance.StateMaintenance},
-		{name: "entered by an operator, leave", operator: true, leave: true, want: maintenance.StateMaintenance},
 		{
-			name: "entered by the restore, live data not checked", leave: true, data: backup.RestoreDataUnchecked,
+			name: "entered by the restore, leave", operator: false, leave: true, data: backup.RestoreDataUnchanged,
+			want: maintenance.StateNormal,
+		},
+		{
+			name: "entered by the restore, stay", operator: false, leave: false, data: backup.RestoreDataUnchanged,
 			want: maintenance.StateMaintenance,
 		},
 		{
-			name: "entered by the restore, live data checked", leave: true, data: backup.RestoreDataChecked,
-			want: maintenance.StateNormal,
+			name: "entered by an operator, leave", operator: true, leave: true, data: backup.RestoreDataUnchanged,
+			want: maintenance.StateMaintenance,
+		},
+		{
+			name: "entered by the restore, live data not checked", operator: false, leave: true,
+			data: backup.RestoreDataUnchecked, want: maintenance.StateMaintenance,
+		},
+		{
+			name: "entered by the restore, live data checked", operator: false, leave: true,
+			data: backup.RestoreDataChecked, want: maintenance.StateNormal,
 		},
 	}
 
@@ -626,23 +635,25 @@ func testRestoreOpFailEnded(t *testing.T, newStore RestoreFactory) {
 	cases := []failEndedCase{
 		{
 			name: "canceled before maintenance mode", end: cancelAndRelease, enter: enterNone, leave: true,
-			text: backup.RestoreCanceledText, state: maintenance.StateNormal,
+			data: backup.RestoreDataUnchanged, text: backup.RestoreCanceledText, state: maintenance.StateNormal,
 		},
 		{
 			name: "canceled in its maintenance mode", end: cancelAndRelease, enter: enterRestore, leave: true,
-			text: backup.RestoreCanceledText, state: maintenance.StateNormal,
+			data: backup.RestoreDataUnchanged, text: backup.RestoreCanceledText, state: maintenance.StateNormal,
 		},
 		{
 			name: "canceled in its maintenance mode with the hold", end: cancelAndRelease, enter: enterRestore,
-			leave: false, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
+			leave: false, data: backup.RestoreDataUnchanged, text: backup.RestoreCanceledText,
+			state: maintenance.StateMaintenance,
 		},
 		{
 			name: "canceled in the maintenance mode of an operator", end: cancelAndRelease, enter: enterOperator,
-			leave: true, text: backup.RestoreCanceledText, state: maintenance.StateMaintenance,
+			leave: true, data: backup.RestoreDataUnchanged, text: backup.RestoreCanceledText,
+			state: maintenance.StateMaintenance,
 		},
 		{
 			name: "failed with no end write", end: failFinal, enter: enterRestore, leave: true,
-			text: backup.RestoreStoppedText, state: maintenance.StateNormal,
+			data: backup.RestoreDataUnchanged, text: backup.RestoreStoppedText, state: maintenance.StateNormal,
 		},
 		{
 			name: "failed with no end write and live data that was not checked", end: failFinal, enter: enterRestore,
@@ -998,7 +1009,8 @@ func testRestoreOpHeldLeave(t *testing.T, newStore RestoreFactory) {
 	}
 
 	_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
-		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil, LeaveMaintenance: true,
+		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil,
+		LeaveMaintenance: true, Data: backup.RestoreDataUnchanged,
 	})
 	if err != nil {
 		t.Fatalf("finish: %v", err)

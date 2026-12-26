@@ -276,7 +276,7 @@ func setStateIn(
 		)
 	}
 
-	if n > 0 && expected == maintenance.StateMaintenance && next == maintenance.StateNormal {
+	if expected == maintenance.StateMaintenance && next == maintenance.StateNormal {
 		if err := refuseUnchecked(ctx, q); err != nil {
 			return 0, withinError{err: err}
 		}

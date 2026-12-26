@@ -336,26 +336,9 @@ func (s *Store) ConfirmRestoreMaintenance(
 			return ownErr
 		}
 
-		restore, err := runningRestore(ctx, q, id)
+		entered, err = confirmedMaintenance(ctx, q, id, want)
 		if err != nil {
 			return err
-		}
-
-		state, err := q.GetInstallationState(ctx)
-		if err != nil {
-			return fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
-		}
-
-		if maintenance.State(state) != want {
-			return fmt.Errorf("installation state is not %q: %w", want, maintenance.ErrStateChanged)
-		}
-
-		entered = restore.MaintenanceEntered
-
-		if !entered && want == maintenance.StateMaintenance {
-			if entered, err = inheritMaintenance(ctx, q, id); err != nil {
-				return err
-			}
 		}
 
 		result, err := backup.EncodeRestoreMaintenance(backup.RestoreMaintenanceResult{
@@ -374,13 +357,40 @@ func (s *Store) ConfirmRestoreMaintenance(
 	return entered, nil
 }
 
+// confirmedMaintenance checks that the restore id runs and that the installation
+// is in the state want. It reports whether the restore entered maintenance mode,
+// or took the mode over from an earlier restore.
+func confirmedMaintenance(
+	ctx context.Context, q *db.Queries, id backup.RestoreID, want maintenance.State,
+) (bool, error) {
+	restore, err := runningRestore(ctx, q, id)
+	if err != nil {
+		return false, err
+	}
+
+	state, err := q.GetInstallationState(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read installation state postgres database: %w", maintenance.ErrUnavailable)
+	}
+
+	if maintenance.State(state) != want {
+		return false, fmt.Errorf("installation state is not %q: %w", want, maintenance.ErrStateChanged)
+	}
+
+	if entered := restore.MaintenanceEntered; entered || want != maintenance.StateMaintenance {
+		return entered, nil
+	}
+
+	return inheritMaintenance(ctx, q, id)
+}
+
 // inheritMaintenance gives the restore id the maintenance mode that an earlier
 // restore entered and kept, because its live data did not pass its checks. It
 // reports whether there is one. The restore id then leaves that mode when its
 // own data passes the checks. The maintenance mode of an operator stays.
 func inheritMaintenance(ctx context.Context, q *db.Queries, id backup.RestoreID) (bool, error) {
-	_, kept, found, err := uncheckedRow(ctx, q)
-	if err != nil || !found || !kept {
+	kept, found, err := uncheckedRow(ctx, q)
+	if err != nil || !found || !kept.entered {
 		return false, err
 	}
 
@@ -738,16 +748,16 @@ func (s *Store) LeaveUncheckedRestore(ctx context.Context, id backup.RestoreID, 
 	return runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
 		// The same lock as for each other change of the installation state, and
 		// before any row, so that this leave and a restore cannot deadlock.
-		err := lockWritesExclusive(ctx, tx.q, s.stateLockWait, lockTimeoutError(maintenance.StateNormal))
-		if err != nil {
-			return err
+		lockErr := lockWritesExclusive(ctx, tx.q, s.stateLockWait, lockTimeoutError(maintenance.StateNormal))
+		if lockErr != nil {
+			return lockErr
 		}
 
 		if err := leaveUnchecked(ctx, tx.q, id); err != nil {
 			return err
 		}
 
-		_, err = appendServerEntry(ctx, tx, entry)
+		_, err := appendServerEntry(ctx, tx, entry)
 
 		return err
 	})
@@ -972,31 +982,40 @@ func keepsMaintenance(ctx context.Context, q *db.Queries, data backup.RestoreDat
 // uncheckedRestore reads the newest restore whose live data did not pass its
 // checks, and reports false when there is none.
 func uncheckedRestore(ctx context.Context, q *db.Queries) (backup.RestoreID, bool, error) {
-	id, _, found, err := uncheckedRow(ctx, q)
+	row, found, err := uncheckedRow(ctx, q)
 
-	return id, found, err
+	return row.id, found, err
 }
 
-// uncheckedRow is uncheckedRestore, and reports also whether that restore
-// entered the maintenance mode that it keeps.
-func uncheckedRow(ctx context.Context, q *db.Queries) (id backup.RestoreID, entered, found bool, err error) {
+// uncheckedKeeper is a restore whose live data did not pass its checks, and
+// whether that restore entered the maintenance mode that it keeps.
+type uncheckedKeeper struct {
+	id      backup.RestoreID
+	entered bool
+}
+
+// uncheckedRow is uncheckedRestore, and returns also whether that restore
+// entered the maintenance mode.
+func uncheckedRow(ctx context.Context, q *db.Queries) (uncheckedKeeper, bool, error) {
+	none := uncheckedKeeper{id: "", entered: false}
+
 	stored, err := q.GetUncheckedRestore(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, false, nil
+		return none, false, nil
 	}
 
 	if err != nil {
-		return "", false, false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
+		return none, false, fmt.Errorf("select the restore with unchecked data: %w", maintenance.ErrUnavailable)
 	}
 
 	// The ID is data of the database, and it reaches answers and the audit log.
 	// A row with another shape is not one that this server wrote.
-	id, err = backup.ParseRestoreID(stored.ID)
+	id, err := backup.ParseRestoreID(stored.ID)
 	if err != nil {
-		return "", false, false, fmt.Errorf("select the restore with unchecked data: %w", backup.ErrCorrupt)
+		return none, false, fmt.Errorf("select the restore with unchecked data: %w", backup.ErrCorrupt)
 	}
 
-	return id, stored.MaintenanceEntered, true, nil
+	return uncheckedKeeper{id: id, entered: stored.MaintenanceEntered}, true, nil
 }
 
 // leaveAtRestoreEnd moves the installation from maintenance to normal

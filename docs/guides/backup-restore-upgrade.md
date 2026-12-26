@@ -326,7 +326,9 @@ working. The bootstrap administrator token is a setting of the server and still
 works. If the restored access tables hold no administrator that you can use, make
 a temporary administrator on the host with `opendustpan host create-temp-admin`.
 See [Host recovery](host-recovery.md). The command works in maintenance mode.
-Then use the token of that person for one of the 2 ways out.
+With SQLite, stop the server first and start it again after the command. Then
+use the token of that person for one of the 2 ways out. The audit entry of the
+leave names that person.
 
 The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop

@@ -942,13 +942,6 @@ func classifyMaintenance(err error) (failure, bool) {
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.MaintenanceInvalidState), true
 	case errors.Is(err, maintenance.ErrActiveWork):
 		return failCoded(http.StatusConflict, err.Error(), errcode.MaintenanceActiveWork, activeWorkArgs(err)...), true
-	case errors.Is(err, maintenance.ErrRestoreUnchecked):
-		return failCoded(http.StatusConflict, maintenance.ErrRestoreUnchecked.Error()+
-			": check the data, then name the restore to leave maintenance mode",
-			errcode.MaintenanceRestoreUnchecked, uncheckedArgs(err)...), true
-	case errors.Is(err, maintenance.ErrNoUncheckedRestore):
-		return failCoded(http.StatusConflict, maintenance.ErrNoUncheckedRestore.Error()+
-			": leave maintenance mode with no restore", errcode.MaintenanceNoUncheckedRestore), true
 	case errors.Is(err, maintenance.ErrHeld):
 		return failCoded(http.StatusConflict, maintenance.ErrHeld.Error(), errcode.MaintenanceHeld), true
 	case errors.Is(err, audit.ErrNoChainChange), errors.Is(err, audit.ErrChainMigrating),
@@ -969,6 +962,22 @@ func classifyMaintenance(err error) (failure, bool) {
 	case errors.Is(err, maintenance.ErrUnavailable):
 		return failCoded(http.StatusInternalServerError, maintenance.ErrUnavailable.Error(),
 			errcode.MaintenanceUnavailable), true
+	default:
+		return classifyUncheckedRestore(err)
+	}
+}
+
+// classifyUncheckedRestore maps a leave that does not name the restore that
+// keeps maintenance mode, or that names one while none keeps it, to 409.
+func classifyUncheckedRestore(err error) (failure, bool) {
+	switch {
+	case errors.Is(err, maintenance.ErrRestoreUnchecked):
+		return failCoded(http.StatusConflict, maintenance.ErrRestoreUnchecked.Error()+
+			": check the data, then name the restore to leave maintenance mode",
+			errcode.MaintenanceRestoreUnchecked, uncheckedArgs(err)...), true
+	case errors.Is(err, maintenance.ErrNoUncheckedRestore):
+		return failCoded(http.StatusConflict, maintenance.ErrNoUncheckedRestore.Error()+
+			": leave maintenance mode with no restore", errcode.MaintenanceNoUncheckedRestore), true
 	default:
 		return fail(0, ""), false
 	}

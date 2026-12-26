@@ -323,24 +323,32 @@ func TestLeaveMaintenanceNeedsTheUncheckedRestore(t *testing.T) {
 			mustNotLeak(t, body)
 			mustLeaveAnswer(t, body, tc)
 
-			want := maintenance.StateNormal
-			if tc.status != http.StatusOK {
-				want = maintenance.StateMaintenance
-			}
-
-			if state, err := stores.registry.GetState(t.Context()); err != nil || state != want {
-				t.Fatalf("state after the leave = %q, %v, want %q", state, err, want)
-			}
-
-			if got := deniedLeaves(t, fix.audit, tc); got != tc.denied {
-				t.Fatalf("the audit log holds %d denied leaves, want %d", got, tc.denied)
-			}
-
-			object := leaveObject(t, stores.path, tc.left)
-			if tc.left == 1 && object != "leave maintenance mode; restore "+tc.planted+": restore.data-unchecked" {
-				t.Fatalf("the leave entry names %q, want the restore %s and its code", object, tc.planted)
-			}
+			mustLeaveEffect(t, stores, fix, tc)
 		})
+	}
+}
+
+// mustLeaveEffect fails the test unless the state and the audit log are those
+// that the leave of tc gives.
+func mustLeaveEffect(t *testing.T, stores backupStores, fix restoreFixture, tc leaveCase) {
+	t.Helper()
+
+	want := maintenance.StateNormal
+	if tc.status != http.StatusOK {
+		want = maintenance.StateMaintenance
+	}
+
+	if state, err := stores.registry.GetState(t.Context()); err != nil || state != want {
+		t.Fatalf("state after the leave = %q, %v, want %q", state, err, want)
+	}
+
+	if got := deniedLeaves(t, fix.audit, tc); got != tc.denied {
+		t.Fatalf("the audit log holds %d denied leaves, want %d", got, tc.denied)
+	}
+
+	object := leaveObject(t, stores.path, tc.left)
+	if tc.left == 1 && object != "leave maintenance mode; restore "+tc.planted+": restore.data-unchecked" {
+		t.Fatalf("the leave entry names %q, want the restore %s and its code", object, tc.planted)
 	}
 }
 

@@ -888,11 +888,15 @@ func (c *auditChain) leaveForCancel(ctx context.Context, rec audit.ChainRecord) 
 			return rec, nil
 		}
 
-		if !errors.Is(err, maintenance.ErrRestoreUnchecked) {
-			return rec, fmt.Errorf("leave maintenance mode: %w", err)
+		// The mode stays, so its note stays too. The write that ends the mode
+		// clears the note.
+		if errors.Is(err, maintenance.ErrRestoreUnchecked) {
+			c.logKeptByRestore(ctx, err)
+
+			return rec, nil
 		}
 
-		c.logKeptByRestore(ctx, err)
+		return rec, fmt.Errorf("leave maintenance mode: %w", err)
 	}
 
 	// The leave cleared the stored note in its transaction. A write here could

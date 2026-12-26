@@ -3,6 +3,7 @@ package backup
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
 )
@@ -11,7 +12,7 @@ import (
 func failedOperation(result string) durable.Operation {
 	var op durable.Operation
 
-	op.Steps = []durable.StepRecord{{Name: restoreRecordFailure, Result: []byte(result)}}
+	op.Steps = []durable.StepRecord{{Name: restoreRecordFailure, Result: []byte(result), DoneAt: time.Time{}}}
 
 	return op
 }
@@ -27,11 +28,15 @@ func TestRecordedRestoreFailureOfABadRecord(t *testing.T) {
 		{"no text", `{"error":""}`, unknownRestoreFailureText, ""},
 		{"another field", `{"error":"x","state":"succeeded"}`, unknownRestoreFailureText, ""},
 		{"line break in the text", `{"error":"x\nforged"}`, unknownRestoreFailureText, ""},
-		{"text over the limit", `{"error":"` + strings.Repeat("x", maxRestoreFailureText+1) + `"}`,
-			unknownRestoreFailureText, ""},
+		{
+			"text over the limit", `{"error":"` + strings.Repeat("x", maxRestoreFailureText+1) + `"}`,
+			unknownRestoreFailureText, "",
+		},
 		{"unknown code", `{"error":"backup data is corrupt","code":"restore.forged"}`, "backup data is corrupt", ""},
-		{"valid", `{"error":"backup data is corrupt","code":"restore.blobs-missing"}`, "backup data is corrupt",
-			string(CodeBlobsNotBacked)},
+		{
+			"valid", `{"error":"backup data is corrupt","code":"restore.blobs-missing"}`, "backup data is corrupt",
+			string(CodeBlobsNotBacked),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

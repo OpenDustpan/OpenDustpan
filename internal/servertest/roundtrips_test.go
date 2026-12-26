@@ -2320,13 +2320,19 @@ func restoreModel() costModel {
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + leaveChainTrips,
+			endedSessionsTrips + leaveChainTrips + uncheckedRestoreTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      0,
 	}
 }
+
+// uncheckedRestoreTrips is the change in the fixed part for the mark of a restore
+// whose live data did not pass its checks: the leave clears the marks and reads
+// that none is left, and the end of the restore locks the installation state
+// and clears the marks. The count does not grow with the units.
+const uncheckedRestoreTrips = 4
 
 // leaveChainTrips is the change in the fixed part for the record of the audit
 // chain at the maintenance mode of a restore: the enter and the leave each clear

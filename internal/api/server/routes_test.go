@@ -1074,6 +1074,7 @@ func seedRouteTestRows(t *testing.T, st *sqlite.Store, seeds []backup.Record) {
 
 		CleanupWait:      "",
 		CleanupDeferrals: 0,
+		DataUnchecked:    false,
 	}
 
 	start := durable.StartRequest{

@@ -53,8 +53,15 @@ func restoreUncheckedCases() []restoreCase {
 
 // uncheckedRig returns a rig with a restore whose check of the live data
 // failed, and an instance whose check passes.
-func uncheckedRig(
-	t *testing.T, newStore RestoreFactory, operator bool,
+func uncheckedRig(t *testing.T, newStore RestoreFactory) (*workerRig, backup.RestoreID, *backup.RestoreService) {
+	t.Helper()
+
+	return uncheckedRigAfter(t, newStore, func(*workerRig) {})
+}
+
+// uncheckedRigAfter is uncheckedRig, and calls before ahead of the start of the restore.
+func uncheckedRigAfter(
+	t *testing.T, newStore RestoreFactory, before func(r *workerRig),
 ) (*workerRig, backup.RestoreID, *backup.RestoreService) {
 	t.Helper()
 
@@ -67,9 +74,7 @@ func uncheckedRig(
 		owner: "instance-b", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0, afterApply: nil,
 	})
 
-	if operator {
-		enterByOperator(t, r.st)
-	}
+	before(r)
 
 	id := r.start(t, a, false, false)
 	r.driveToEnd(t, a, id)
@@ -93,7 +98,7 @@ func (r *workerRig) mustUnchecked(t *testing.T, id backup.RestoreID) {
 func testRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, _, b := uncheckedRig(t, newStore, false)
+	r, _, b := uncheckedRig(t, newStore)
 
 	next := r.start(t, b, false, false)
 	r.driveToEnd(t, b, next)
@@ -105,7 +110,7 @@ func testRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 func testFailedRestoreAfterUnchecked(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, _ := uncheckedRig(t, newStore, false)
+	r, id, _ := uncheckedRig(t, newStore)
 
 	// The later restore takes the maintenance mode over and then fails, so its
 	// end must decide about the mode.
@@ -139,7 +144,7 @@ func (refusingSwap) ApplyRestoreArea(
 func testRestoreAfterUncheckedOperator(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, _, b := uncheckedRig(t, newStore, true)
+	r, _, b := uncheckedRigAfter(t, newStore, func(r *workerRig) { enterByOperator(t, r.st) })
 
 	next := r.start(t, b, false, false)
 
@@ -162,7 +167,7 @@ func leaveEntry() audit.Entry {
 func testLeaveUnchecked(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, b := uncheckedRig(t, newStore, false)
+	r, id, b := uncheckedRig(t, newStore)
 
 	restore, found, err := b.Unchecked(t.Context())
 	if err != nil || !found {
@@ -185,7 +190,7 @@ func testLeaveUnchecked(t *testing.T, newStore RestoreFactory) {
 func testLeaveUncheckedHeld(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, _ := uncheckedRig(t, newStore, false)
+	r, id, _ := uncheckedRig(t, newStore)
 	held := r.service(t, workerService{
 		owner: "instance-c", ops: nil, live: nil, maint: StateMaintenance{State: r.st, Hold: true}, blobs: nil,
 		lockWait: 0, afterApply: nil,
@@ -205,7 +210,7 @@ func testLeaveUncheckedHeld(t *testing.T, newStore RestoreFactory) {
 func testLeaveUncheckedChainWait(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, b := uncheckedRig(t, newStore, false)
+	r, id, b := uncheckedRig(t, newStore)
 	entry := leaveEntry()
 
 	changeChainRecord(t, r.st, func(rec *audit.ChainRecord) { rec.Pending = true })
@@ -225,7 +230,7 @@ func testLeaveUncheckedChainWait(t *testing.T, newStore RestoreFactory) {
 func testLeaveUncheckedRefused(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, _ := uncheckedRig(t, newStore, false)
+	r, id, _ := uncheckedRig(t, newStore)
 	entry := leaveEntry()
 
 	err := r.st.LeaveUncheckedRestore(t.Context(), backup.MintRestoreID(), entry)
@@ -261,7 +266,7 @@ func mustKeptBy(t *testing.T, err error, id backup.RestoreID) {
 func testLeaveUnnamed(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, id, _ := uncheckedRig(t, newStore, false)
+	r, id, _ := uncheckedRig(t, newStore)
 
 	mustKeptBy(t, r.st.SetStateIf(t.Context(), maintenance.StateMaintenance, maintenance.StateNormal), id)
 	mustKeptBy(t, r.st.LeaveMaintenance(t.Context()), id)
@@ -306,7 +311,7 @@ func testLeaveWithNoUnchecked(t *testing.T, newStore RestoreFactory) {
 func testLeaveAfterAnotherEnd(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
-	r, _, _ := uncheckedRig(t, newStore, false)
+	r, _, _ := uncheckedRig(t, newStore)
 	failing := r.service(t, workerService{
 		owner: "instance-c", ops: nil, live: nil, maint: nil, blobs: nil, lockWait: 0,
 		afterApply: func(context.Context) error { return errHookCorrupt },

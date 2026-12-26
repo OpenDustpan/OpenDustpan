@@ -561,11 +561,19 @@ func stopOutcome(err error) outcome {
 	}
 }
 
+// runs reports whether the runner runs st for op: no step of the name is
+// recorded, and the step is not only a record.
+func runs(st Step, op *Operation) bool {
+	_, done := op.Step(st.Name)
+
+	return !done && !st.recordOnly
+}
+
 // runSteps runs the steps of op that are not recorded, in order. It adds
 // each recorded step to op.
 func (r *Runner) runSteps(ctx context.Context, op *Operation, log *slog.Logger) (outcome, error) {
 	for _, st := range r.kinds[op.Kind].Steps {
-		if _, done := op.Step(st.Name); done || st.recordOnly {
+		if !runs(st, op) {
 			continue
 		}
 

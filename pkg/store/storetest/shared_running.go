@@ -53,9 +53,18 @@ func testSharedOneRunning(t *testing.T, a, b Store) {
 		wg.Go(func() {
 			id := backup.RestoreID(ident.NewID("rst-"))
 			restoreErrs[i] = h.StartRestore(t.Context(), backup.RestoreRecord{
-				StartedAt: start, EndedAt: time.Time{}, ID: id,
-				BackupID: backup.ID(ident.NewID("bkp-")), PreBackupID: "", RequestedBy: "admin", Error: "",
-				State: backup.RestoreChecking, DevReport: nil, CleanupWait: "", CleanupDeferrals: 0,
+				StartedAt:        start,
+				EndedAt:          time.Time{},
+				ID:               id,
+				BackupID:         backup.ID(ident.NewID("bkp-")),
+				PreBackupID:      "",
+				RequestedBy:      "admin",
+				Error:            "",
+				State:            backup.RestoreChecking,
+				DevReport:        nil,
+				CleanupWait:      "",
+				CleanupDeferrals: 0,
+				DataUnchecked:    false,
 			}, restoreOpStart(id))
 		})
 	}

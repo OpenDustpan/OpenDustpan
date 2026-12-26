@@ -303,7 +303,7 @@ func (s *RestoreService) Start(ctx context.Context, id RestoreID, req RestoreReq
 	record := RestoreRecord{
 		StartedAt: s.now().UTC(), EndedAt: time.Time{}, ID: id, BackupID: req.BackupID, PreBackupID: "",
 		RequestedBy: req.RequestedBy, Error: "", State: RestoreChecking, DevReport: nil,
-		CleanupWait: "", CleanupDeferrals: 0,
+		CleanupWait: "", CleanupDeferrals: 0, DataUnchecked: false,
 	}
 
 	if len(warnings) > 0 {
@@ -447,6 +447,47 @@ func (s *RestoreService) RunOnce(ctx context.Context) error {
 
 	if err != nil {
 		return fmt.Errorf("run a restore operation: %w", err)
+	}
+
+	return nil
+}
+
+// Unchecked returns the newest restore whose live data did not pass its
+// checks, and false when there is none.
+func (s *RestoreService) Unchecked(ctx context.Context) (RestoreID, bool, error) {
+	id, found, err := s.live.UncheckedRestore(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the restore with unchecked data: %w", err)
+	}
+
+	return id, found, nil
+}
+
+// LeaveUnchecked leaves the maintenance mode that the restore id keeps, for an
+// operator who checked the data. The entry in the audit log names the restore
+// and its code. In normal operation it changes nothing, as another leave does.
+// The hold of the server refuses it with maintenance.ErrHeld. It returns
+// maintenance.ErrNoUncheckedRestore and maintenance.ErrRestoreUnchecked when id
+// is not the restore that keeps the mode.
+func (s *RestoreService) LeaveUnchecked(ctx context.Context, id RestoreID, entry audit.Entry) error {
+	held, err := s.maintenance.Held(ctx)
+	if err != nil {
+		return fmt.Errorf("read the maintenance hold: %w", err)
+	}
+
+	if held {
+		return maintenance.ErrHeld
+	}
+
+	entry.At = s.now().UTC()
+	entry.Namespace = audit.ServerScope
+	entry.Kind = audit.KindChange
+	entry.Outcome = audit.OutcomeSuccess
+	entry.Object = "leave maintenance mode; restore " + id.String() + ": " + string(CodeDataUnchecked)
+
+	err = s.live.LeaveUncheckedRestore(ctx, id, entry)
+	if err != nil && !errors.Is(err, maintenance.ErrStateChanged) {
+		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, err)
 	}
 
 	return nil
@@ -693,47 +734,6 @@ func endedData(ops map[string]durable.Operation) map[RestoreID]RestoreData {
 	}
 
 	return out
-}
-
-// Unchecked returns the newest restore whose live data did not pass its
-// checks, and false when there is none.
-func (s *RestoreService) Unchecked(ctx context.Context) (RestoreID, bool, error) {
-	id, found, err := s.live.UncheckedRestore(ctx)
-	if err != nil {
-		return "", false, fmt.Errorf("read the restore with unchecked data: %w", err)
-	}
-
-	return id, found, nil
-}
-
-// LeaveUnchecked leaves the maintenance mode that the restore id keeps, for an
-// operator who checked the data. The entry in the audit log names the restore
-// and its code. In normal operation it changes nothing, as another leave does.
-// The hold of the server refuses it with maintenance.ErrHeld. It returns
-// maintenance.ErrNoUncheckedRestore and maintenance.ErrRestoreUnchecked when id
-// is not the restore that keeps the mode.
-func (s *RestoreService) LeaveUnchecked(ctx context.Context, id RestoreID, entry audit.Entry) error {
-	held, err := s.maintenance.Held(ctx)
-	if err != nil {
-		return fmt.Errorf("read the maintenance hold: %w", err)
-	}
-
-	if held {
-		return maintenance.ErrHeld
-	}
-
-	entry.At = s.now().UTC()
-	entry.Namespace = audit.ServerScope
-	entry.Kind = audit.KindChange
-	entry.Outcome = audit.OutcomeSuccess
-	entry.Object = "leave maintenance mode; restore " + id.String() + ": " + string(CodeDataUnchecked)
-
-	err = s.live.LeaveUncheckedRestore(ctx, id, entry)
-	if err != nil && !errors.Is(err, maintenance.ErrStateChanged) {
-		return fmt.Errorf("leave the maintenance mode of restore %s: %w", id, err)
-	}
-
-	return nil
 }
 
 // endedOperations returns the operations of the checking or applying restore

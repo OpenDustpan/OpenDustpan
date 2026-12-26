@@ -91,7 +91,9 @@ func newRestoreFixtureHooked(
 ) restoreFixture {
 	t.Helper()
 
-	return newRestoreFixtureWorkers(t, stores, target, afterApply, restoreFixtureOptions{workers: nil, authz: nil, maint: nil})
+	return newRestoreFixtureWorkers(t, stores, target, afterApply, restoreFixtureOptions{
+		workers: nil, authz: nil, maint: nil,
+	})
 }
 
 // restoreFixtureOptions holds the optional parts of a restore fixture: the
