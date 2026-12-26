@@ -267,11 +267,15 @@ func TestSaveWithAFailedSourceCheck(t *testing.T) {
 	auth := newAuthorizer(holdsAll()...)
 	r := newRigGuarded(t, sourceChecks{recordingAuthorizer: auth, fail: true}, slog.New(slog.DiscardHandler), nil,
 		guardOptions{records: &records, limiter: writingLimiter()})
+	r.limits.set(sourceFull(), nil)
 	code, body, _ := do(t, r, http.MethodPost, basePath, `{"kind":"follows","source":{"id":"ws-2"}}`)
 	if code != http.StatusInternalServerError || strings.Contains(body, errDatabaseDown.Error()) {
 		t.Errorf("POST = %d %s, want 500 with no cause", code, body)
 	}
 	if len(records.denied()) != 0 || r.store.written() != 0 {
 		t.Error("a failed check wrote a denied entry or a trigger")
+	}
+	if r.limits.count() != 0 {
+		t.Error("the server counted the followers of a source with a failed check")
 	}
 }
