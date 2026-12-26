@@ -80,12 +80,18 @@ func startAgreement(
 
 // requireRefusedStart fails the test when err is not a refusal that holds each
 // text of want, when the server answers a request, or when the audit log has no
-// denied entry of a start.
-func requireRefusedStart(t *testing.T, st *sqlite.Store, srv *dustpan.Server, err error, want ...string) {
+// denied entry of a start. It returns the text of the error.
+func requireRefusedStart(
+	t *testing.T, st *sqlite.Store, srv *dustpan.Server, err error, want ...string,
+) string {
 	t.Helper()
 
 	if err == nil {
 		t.Fatal("the start passed, want a refusal")
+	}
+
+	if srv == nil {
+		t.Fatal("the helper returned no server")
 	}
 
 	for _, text := range want {
@@ -109,6 +115,8 @@ func requireRefusedStart(t *testing.T, st *sqlite.Store, srv *dustpan.Server, er
 			t.Error("the refusal holds a token or a verifier")
 		}
 	}
+
+	return err.Error()
 }
 
 // requireDeniedStart fails the test when the newest entry of the installation is
@@ -256,11 +264,11 @@ func TestStartRefusesUnknownSigningKey(t *testing.T) {
 
 	srv, err := startAgreement(t, st, blobs, signingOptions(st, signerOf(t, 2))...)
 	recorded := base64.StdEncoding.EncodeToString(signerOf(t, 1).PublicKey())
-	requireRefusedStart(t, st, srv, err, "--audit-verify-keys-file", "DUSTPAN_AUDIT_VERIFY_KEYS_FILE", recorded,
+	text := requireRefusedStart(t, st, srv, err, "--audit-verify-keys-file", "DUSTPAN_AUDIT_VERIFY_KEYS_FILE", recorded,
 		"(recorded by ", "\"audit checkpoints are on\" in the start log of the named instance")
 	requireRecordedSeeds(t, st, 1)
 
-	fields := strings.Fields(err.Error())
+	fields := strings.Fields(text)
 
 	line, parseErr := audit.ParseVerifyKey(fields[len(fields)-1])
 	if parseErr != nil {

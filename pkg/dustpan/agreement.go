@@ -152,7 +152,8 @@ func (s *Server) tryAgreement(ctx context.Context, compare func(use installation
 		return nil
 	}
 
-	var err error
+	// A start that no try accepts is refused.
+	err := installation.ErrTokenHashingStale
 
 	for range tokenHashingTries {
 		var use installation.StartUse

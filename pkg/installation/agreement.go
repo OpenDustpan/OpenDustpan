@@ -444,9 +444,7 @@ func oldest(rows []RecordedToken) []RecordedToken {
 		return nil
 	}
 
-	slices.SortFunc(rows, byAge)
-
-	return rows[:extra]
+	return slices.SortedFunc(slices.Values(rows), byAge)[:extra]
 }
 
 // newest returns the row of one position that a start recorded last. rows has

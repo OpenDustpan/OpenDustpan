@@ -380,9 +380,9 @@ func failureSchema(variants []ErrorVariant) string {
 	return errorSchema
 }
 
-// operationObject returns the operation object of one operation. failure is
-// the name of the schema of its default answer.
-func operationObject(op Operation, failure string) object {
+// operationParameters returns the parameters of one operation: the path, the
+// query and the headers.
+func operationParameters(op Operation) []any {
 	params := pathParameters(op.Path)
 
 	for _, p := range sortedQuery(op.Query) {
@@ -404,6 +404,14 @@ func operationObject(op Operation, failure string) object {
 	if op.CreateOnly {
 		params = append(params, object{keyRef: refParameters + ifNoneMatchName})
 	}
+
+	return params
+}
+
+// operationObject returns the operation object of one operation. failure is
+// the name of the schema of its default answer.
+func operationObject(op Operation, failure string) object {
+	params := operationParameters(op)
 
 	success := object{keyDescription: "The request succeeded."}
 	if response := op.bodies().Response; response.kind == bodyTyped {
