@@ -20,6 +20,14 @@ When the changes of a review request touch no path of the filter of a trigger, t
 - **WHEN** a review request changes a file under the paths of the trigger, and its last push changes only another file
 - **THEN** a plan starts for the new head
 
+#### Scenario: Unknown changed files
+- **WHEN** the server does not have the full list of the changed files, the list has a name that no pattern can name, or the compare with the paths needs more work than its limit
+- **THEN** a plan starts, and its reason is `paths-unknown`
+
+#### Scenario: Submodule or symbolic link above the paths
+- **WHEN** a review request changes one name that is a directory above the working directory, or above the first wildcard of a path of the trigger
+- **THEN** a plan starts
+
 ### Requirement: Fork refusal
 
 When a push comes from a fork, the server SHALL refuse the push and write an audit entry.

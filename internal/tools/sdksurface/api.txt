@@ -2552,6 +2552,9 @@ const pkg/trigger.MaxVersionBytes untyped int = 128
 const pkg/trigger.OriginTrigger pkg/unitsettings.Origin = "trigger"
 const pkg/trigger.SettingsAction pkg/identity.Action = "unit:manage"
 const pkg/trigger.StartAction pkg/identity.Action = "unit:run-plan"
+const pkg/trigger.WatchedNo pkg/trigger.Watched = "no"
+const pkg/trigger.WatchedUnknown pkg/trigger.Watched = "unknown"
+const pkg/trigger.WatchedYes pkg/trigger.Watched = "yes"
 const pkg/trustrule.ClockSkew time.Duration = 60000000000
 const pkg/trustrule.KeySourceDiscovery pkg/trustrule.KeySource = "discovery"
 const pkg/trustrule.KeySourceStatic pkg/trustrule.KeySource = "static"
@@ -4330,7 +4333,7 @@ func (pkg/trigger.Paths).Text() string
 func (pkg/trigger.Paths).Validate() error
 func (pkg/trigger.Trigger).DeclaredEdge(updated time.Time) (pkg/graph.Edge, bool)
 func (pkg/trigger.Trigger).Validate() error
-func (pkg/trigger.Trigger).Watches(file string, directory string) bool
+func (pkg/trigger.Trigger).Watches(files []string, directory string) pkg/trigger.Watched
 func (pkg/trustrule.BundleID).Validate() error
 func (pkg/trustrule.ID).Validate() error
 func (pkg/trustrule.KeySet).Has(kid string) bool
@@ -8256,6 +8259,7 @@ type pkg/trigger.Store interface{ClaimDue(ctx context.Context, c pkg/trigger.Cla
 type pkg/trigger.Trigger struct{ID pkg/trigger.ID; Unit pkg/graph.Unit; Kind pkg/trigger.Kind; Frequency pkg/trigger.Frequency; Source pkg/graph.Unit; Paths pkg/trigger.Paths; Enabled bool; LastSaver string; LastSaverID string; RunAsID string}
 type pkg/trigger.Units interface{Find(ctx context.Context, ns pkg/namespace.Name, unitID string) (pkg/graph.Unit, error); Object(ctx context.Context, u pkg/graph.Unit) (pkg/identity.Object, error)}
 type pkg/trigger.Versions interface{LastFinal(ctx context.Context, unit pkg/graph.Unit) (string, bool, error)}
+type pkg/trigger.Watched string
 type pkg/trigger.Writer interface{Put(ctx context.Context, t pkg/trigger.Trigger, fence pkg/namespace.Fence, e pkg/audit.Entry) error; PutBound(ctx context.Context, row pkg/trigger.Trigger, fence pkg/namespace.Fence, entry pkg/audit.Entry, binding pkg/trigger.Binding) error}
 type pkg/trigger/jobstarter.Jobs interface{Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
 type pkg/trigger/jobstarter.Starter struct{}

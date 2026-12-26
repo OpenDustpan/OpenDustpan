@@ -10,7 +10,7 @@ The Forge port calls a new method Dispatcher.ReviewRequest on the existing trigg
 
 `trigger.Paths` is comparable, so that the check of a run-as binding still compares whole triggers. A filter that nobody set matches no file by itself: the caller must take the directory of the unit, so no code path has an open filter by mistake.
 
-`triggersvc.MatchPush` is a function with no store and no Git host. The caller reads the facts of the push through the Git host API and gives them to it. The field `Push.SameRepository` is false by default, so a caller that does not know the origin of the head gets `triggersvc.ErrFork`. The dispatcher and the audit entry use the reason that the function returns.
+`triggersvc.MatchPush` is a function with no store and no Git host. The caller reads the facts of the push through the Git host API and gives them to it. The field `Push.SameRepository` is false by default, so a caller that does not know the origin of the head gets `triggersvc.ErrFork`. The dispatcher and the audit entry use the reason that the function returns. The reason `paths-unknown` starts a plan too: the server could not compare the changed files with the paths. The compare has a limit of steps, because a person who can push chooses the names of the files. The settings of a unit hold the name of a repository and not its ID, so a renamed repository gives `other-repository` until a person changes the settings.
 
 ## Risks
 

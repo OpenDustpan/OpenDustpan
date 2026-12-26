@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/triggersvc"
+	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	pushConnection = "conn-1"
+	pushConnection = "gitconn-0123456789abcdef0123456789abcdef"
 	pushTarget     = "main"
 )
 
@@ -44,7 +45,7 @@ func newPushCase(t *testing.T) *pushCase {
 			Repository:     "acme/infra",
 			Target:         pushTarget,
 			SameRepository: true,
-			Files:          []string{"README.md", "net/main.tf"},
+			Files:          changed("README.md", "net/main.tf"),
 			FilesComplete:  true,
 		},
 		trigger: trigger.Trigger{
@@ -61,6 +62,16 @@ func newPushCase(t *testing.T) *pushCase {
 		},
 		settings: &s, fallback: "",
 	}
+}
+
+// changed returns the changes of files with paths.
+func changed(paths ...string) []forge.ChangedFile {
+	out := make([]forge.ChangedFile, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, forge.ChangedFile{Path: p, OldPath: "", Status: forge.FileModified})
+	}
+
+	return out
 }
 
 func pushUnit(t *testing.T, ns namespace.Name, id string) identity.Object {
@@ -98,17 +109,17 @@ func TestMatchPush(t *testing.T) {
 		want   triggersvc.PushMatch
 	}{
 		{"the working directory", func(*testing.T, *pushCase) {}, triggersvc.PushMatches},
-		{"another directory", func(_ *testing.T, c *pushCase) { c.push.Files = []string{"network/a.tf", "net.tf"} }, triggersvc.PushOtherPaths},
+		{"another directory", func(_ *testing.T, c *pushCase) { c.push.Files = changed("network/a.tf", "net.tf") }, triggersvc.PushOtherPaths},
 		{"no file", func(_ *testing.T, c *pushCase) { c.push.Files = nil }, triggersvc.PushOtherPaths},
-		{"a submodule at the directory", func(_ *testing.T, c *pushCase) { c.push.Files = []string{"net"} }, triggersvc.PushMatches},
+		{"a submodule at the directory", func(_ *testing.T, c *pushCase) { c.push.Files = changed("net") }, triggersvc.PushMatches},
 		{"the root directory", func(_ *testing.T, c *pushCase) {
-			c.settings.CodeLocation.Directory, c.push.Files = "", []string{"x"}
+			c.settings.CodeLocation.Directory, c.push.Files = "", changed("x")
 		}, triggersvc.PushMatches},
 		{"a directory with the text of a pattern", func(_ *testing.T, c *pushCase) {
-			c.settings.CodeLocation.Directory, c.push.Files = "n*t", []string{"net/a.tf"}
+			c.settings.CodeLocation.Directory, c.push.Files = "n*t", changed("net/a.tf")
 		}, triggersvc.PushOtherPaths},
 		{"a directory that is a literal star", func(_ *testing.T, c *pushCase) {
-			c.settings.CodeLocation.Directory, c.push.Files = "n*t", []string{"n*t/a.tf"}
+			c.settings.CodeLocation.Directory, c.push.Files = "n*t", changed("n*t/a.tf")
 		}, triggersvc.PushMatches},
 		{"own paths replace the directory", func(t *testing.T, c *pushCase) {
 			t.Helper()
@@ -117,14 +128,25 @@ func TestMatchPush(t *testing.T) {
 		{"own paths", func(t *testing.T, c *pushCase) {
 			t.Helper()
 			c.setPaths(t, "modules/**")
-			c.push.Files = []string{"modules/a/b.tf"}
+			c.push.Files = changed("modules/a/b.tf")
 		}, triggersvc.PushMatches},
-		{"a list that is not complete", func(_ *testing.T, c *pushCase) { c.push.Files, c.push.FilesComplete = nil, false }, triggersvc.PushMatches},
+		{"a list that is not complete", func(_ *testing.T, c *pushCase) { c.push.Files, c.push.FilesComplete = nil, false }, triggersvc.PushPathsUnknown},
+		{"a list that is not complete, with own paths", func(t *testing.T, c *pushCase) {
+			t.Helper()
+			c.setPaths(t, "modules/**")
+			c.push.FilesComplete = false
+		}, triggersvc.PushPathsUnknown},
+		{"a file that left the directory", func(_ *testing.T, c *pushCase) {
+			c.push.Files = []forge.ChangedFile{{Path: "a.tf", OldPath: "net/a.tf", Status: forge.FileRenamed}}
+		}, triggersvc.PushMatches},
+		{"a submodule above the directory", func(_ *testing.T, c *pushCase) {
+			c.settings.CodeLocation.Directory, c.push.Files = "modules/net", changed("modules")
+		}, triggersvc.PushMatches},
 		{"a file name that no pattern can name", func(t *testing.T, c *pushCase) {
 			t.Helper()
 			c.setPaths(t, "modules")
-			c.push.Files = []string{"modules/a\nb.tf"}
-		}, triggersvc.PushMatches},
+			c.push.Files = changed("modules/a\nb.tf")
+		}, triggersvc.PushPathsUnknown},
 		{"a disabled trigger", func(_ *testing.T, c *pushCase) { c.trigger.Enabled = false }, triggersvc.PushDisabled},
 		{"no settings", func(_ *testing.T, c *pushCase) { c.settings, c.fallback = nil, pushConnection }, triggersvc.PushNoLocation},
 		{"no repository", func(_ *testing.T, c *pushCase) { c.settings.CodeLocation.Repository = "" }, triggersvc.PushNoLocation},
@@ -133,7 +155,7 @@ func TestMatchPush(t *testing.T) {
 		{"the default connection", func(_ *testing.T, c *pushCase) {
 			c.settings.CodeLocation.Connection, c.fallback = "", pushConnection
 		}, triggersvc.PushMatches},
-		{"another connection", func(_ *testing.T, c *pushCase) { c.push.Connection = "conn-2" }, triggersvc.PushOtherRepository},
+		{"another connection", func(_ *testing.T, c *pushCase) { c.push.Connection = "conn-2" }, triggersvc.PushOtherConnection},
 		{"another repository", func(_ *testing.T, c *pushCase) { c.push.Repository = "acme/infra2" }, triggersvc.PushOtherRepository},
 		{"another branch", func(_ *testing.T, c *pushCase) { c.push.Target = "Main" }, triggersvc.PushOtherBranch},
 		{"a full branch name", func(_ *testing.T, c *pushCase) { c.settings.CodeLocation.Ref = "refs/heads/main" }, triggersvc.PushMatches},
@@ -170,10 +192,10 @@ func TestMatchPushRepository(t *testing.T) {
 		"https://git.example.com/acme/infra":     triggersvc.PushOtherRepository,
 		"https://github.com:8443/acme/infra":     triggersvc.PushOtherRepository,
 		"https://github.com:443/acme/infra":      triggersvc.PushMatches,
+		"https://github.com:/acme/infra":         triggersvc.PushMatches,
+		"https://github.com/acme%2Finfra":        triggersvc.PushOtherRepository,
 		"https://github.com.evil.com/acme/infra": triggersvc.PushOtherRepository,
-		"http://github.com/acme/infra":           triggersvc.PushOtherRepository,
 		"https://github.com/x/acme/infra":        triggersvc.PushOtherRepository,
-		"https://github.com/%zz":                 triggersvc.PushOtherRepository,
 		"infra":                                  triggersvc.PushOtherRepository,
 		"acme/\u0130nfra":                        triggersvc.PushOtherRepository,
 	} {
@@ -210,6 +232,26 @@ func TestMatchPushRefuses(t *testing.T) {
 		{"no host", func(_ *testing.T, c *pushCase) { c.push.Host = "" }, trigger.ErrInvalid},
 		{"no repository", func(_ *testing.T, c *pushCase) { c.push.Repository = "" }, trigger.ErrInvalid},
 		{"no target", func(_ *testing.T, c *pushCase) { c.push.Target = "" }, trigger.ErrInvalid},
+		{"a repository with no name", func(_ *testing.T, c *pushCase) { c.push.Repository = "/" }, trigger.ErrInvalid},
+		{"a repository with one part", func(_ *testing.T, c *pushCase) { c.push.Repository = "acme/.git" }, trigger.ErrInvalid},
+		{"a full ref as the target", func(_ *testing.T, c *pushCase) { c.push.Target = "refs/heads/main" }, trigger.ErrInvalid},
+		{"an http URL in the settings", func(_ *testing.T, c *pushCase) {
+			c.settings.CodeLocation.Repository = "http://github.com/acme/infra"
+		}, unitsettings.ErrInvalid},
+		{"a damaged URL in the settings", func(_ *testing.T, c *pushCase) {
+			c.settings.CodeLocation.Repository = "https://github.com/%zz"
+		}, unitsettings.ErrInvalid},
+		{"a damaged directory", func(_ *testing.T, c *pushCase) { c.settings.CodeLocation.Directory = "../net" }, unitsettings.ErrInvalid},
+		{"settings of another tool", func(t *testing.T, c *pushCase) {
+			t.Helper()
+
+			obj, err := identity.UnitObject("opentofu", "acme", "web")
+			if err != nil {
+				t.Fatalf("UnitObject: %v", err)
+			}
+
+			c.settings.Unit = obj.WithUnitID("a")
+		}, trigger.ErrInvalid},
 		{"another namespace", func(_ *testing.T, c *pushCase) { c.push.Namespace = "evil" }, trigger.ErrInvalid},
 		{"another kind", func(_ *testing.T, c *pushCase) {
 			c.trigger.Kind, c.trigger.Source = trigger.KindFollows, graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "b"}
@@ -253,6 +295,22 @@ func TestMatchPushHostWithAPort(t *testing.T) {
 
 		if got, err := c.match(); err != nil || got != want {
 			t.Errorf("MatchPush with the repository %q = %q, %v, want %q", location, got, err, want)
+		}
+	}
+}
+
+// TestPushMatchStarts lists the results that start a plan. A new result starts none.
+func TestPushMatchStarts(t *testing.T) {
+	t.Parallel()
+
+	for m, want := range map[triggersvc.PushMatch]bool{
+		triggersvc.PushMatches: true, triggersvc.PushPathsUnknown: true, triggersvc.PushDisabled: false,
+		triggersvc.PushNoLocation: false, triggersvc.PushOtherConnection: false,
+		triggersvc.PushOtherRepository: false, triggersvc.PushOtherBranch: false, triggersvc.PushOtherPaths: false,
+		"": false, "new": false,
+	} {
+		if got := m.Starts(); got != want {
+			t.Errorf("%q starts a plan: %v, want %v", m, got, want)
 		}
 	}
 }
