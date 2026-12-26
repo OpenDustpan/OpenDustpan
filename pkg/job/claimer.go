@@ -132,8 +132,8 @@ type DurableClaimer struct {
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
 	// remaining counts the resources that a destroy left.
-	remaining   remainingResources
-	giveBacks   *giveBackAudit
+	remaining remainingResources
+	giveBacks *giveBackAudit
 	// others finds another runner for a refused phase, or is nil: then every
 	// runner can take the phase at once.
 	others      otherRunners
