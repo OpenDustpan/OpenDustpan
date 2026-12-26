@@ -72,9 +72,19 @@ func approveRigWithReaders(
 // approvePhase returns a phase of kind with the plan and the gates.
 func approvePhase(kind job.PhaseKind, plan *job.PlanRef, gates []job.Gate) job.Phase {
 	return job.Phase{
-		Kind: kind, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: plan, Gates: gates,
-		Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Refusals: 0,
+		Kind:         kind,
+		Operation:    "",
+		Claims:       0,
+		Executor:     "",
+		Steps:        nil,
+		ProxyLogs:    nil,
+		StateVersion: "",
+		Plan:         plan,
+		Gates:        gates,
+		Approvals:    nil,
+		StartedAt:    time.Time{},
+		FinishedAt:   time.Time{},
+		Refusals:     0,
 	}
 }
 

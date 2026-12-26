@@ -1,14 +1,17 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agentsvc"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -84,4 +87,56 @@ func buildAgentService(
 	}
 
 	return svc, nil
+}
+
+type agentKeyStore interface {
+	agent.HMACKeyStore
+	secret.InstallationKeyStore
+}
+
+// ensureAgentKey checks the agent HMAC key, and makes it in production. It
+// writes a log line for each start that ends without a usable key.
+func (s *Server) ensureAgentKey(ctx context.Context) error {
+	if s.agentKeys == nil {
+		s.logger.InfoContext(ctx, "the store keeps no agent HMAC key, so operations that need the key are unavailable")
+		return nil
+	}
+	secrets, err := secret.NewInstallationSecrets(
+		secret.InstallationConfig{Keys: s.agentKeys, Wrapper: s.secretWrapper, Now: s.now},
+	)
+	if err != nil {
+		return agent.ErrHMACKey
+	}
+	// A dev wrapper would prevent production from opening a fresh dev backup.
+	if s.kind.kind == installation.KindProduction {
+		err = agentsvc.EnsureHMACKey(ctx, s.agentKeys, secrets, s.now())
+	} else {
+		err = agentsvc.CheckHMACKey(ctx, s.agentKeys, secrets)
+	}
+	// Keep recovery endpoints available. Only startup can accept deferral.
+	switch {
+	case errors.Is(err, agent.ErrHMACKeyMissing):
+		s.logger.InfoContext(
+			ctx,
+			"the dev server makes no agent HMAC key, so operations that need the key are unavailable",
+		)
+	case errors.Is(err, agent.ErrHMACKeyDeferred) && errors.Is(err, agent.ErrHMACKey):
+		s.logger.ErrorContext(
+			ctx,
+			"the agent HMAC key is not usable, and a start after maintenance mode ends will stop",
+			slog.Any("error", err),
+		)
+	case errors.Is(err, agent.ErrHMACKeyDeferred):
+		s.logger.WarnContext(ctx, "agent HMAC key creation waits for a restart after maintenance mode ends")
+	default:
+		return err
+	}
+	return nil
+}
+
+// Custom stores may omit the agent ports.
+func (s *Server) bindAgentKeys(cfg *settings) {
+	if keys, ok := cfg.namespaceStore.(agentKeyStore); ok {
+		s.agentKeys = keys
+	}
 }

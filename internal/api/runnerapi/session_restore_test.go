@@ -2,6 +2,7 @@ package runnerapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -401,6 +402,40 @@ func TestForgedLateReportKeepsNoResult(t *testing.T) {
 				t.Fatalf("entries = %+v, want none", entries)
 			}
 		})
+	}
+}
+
+// TestLateStepEndWithNoExitCode proves that a late step end with no exit code
+// writes no entry of a late report: the entry would name the exit code 0.
+func TestLateStepEndWithNoExitCode(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range lateCases() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, l, log := restoredSession(t, b, tc)
+
+				var body map[string]any
+				if err := json.Unmarshal(encodeBody(s.t, lateStepEnd()), &body); err != nil {
+					t.Fatalf("decode the step end: %v", err)
+				}
+
+				delete(body, "exitCode")
+
+				status, answer := l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), body))
+				if status < http.StatusBadRequest {
+					t.Fatalf("answer = %d %s, want a refusal", status, answer)
+				}
+
+				for _, e := range log.endRefusals() {
+					if strings.Contains(e.Reason, "exit code") {
+						t.Fatalf("entry = %q, want none with an exit code", e.Reason)
+					}
+				}
+			})
+		}
 	}
 }
 

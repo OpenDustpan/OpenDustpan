@@ -194,15 +194,17 @@ func readLateReport(r *http.Request, rt Route, body []byte) (lateReport, bool) {
 
 	if rt.Path == protocol.PathSessionFinish {
 		var req protocol.Finish
-		if decodeBody(body, &req) != nil || checkFinishMessage(req.Message) != nil {
+		if _, err := decodeBody(body, &req); err != nil || checkFinishMessage(req.Message) != nil {
 			return none, false
 		}
 
 		return finishReport(req.Succeeded), true
 	}
 
+	// A body with no exit code is no report: the entry would name the exit code 0,
+	// which is a success.
 	var req protocol.StepEnd
-	if decodeBody(body, &req) != nil || checkStepEnd(&req) != nil {
+	if _, err := decodeStepEnd(body, &req); err != nil || checkStepEnd(&req) != nil {
 		return none, false
 	}
 
