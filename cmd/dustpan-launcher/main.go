@@ -160,7 +160,7 @@ func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 
 	// The child ends itself: the launcher has no CAP_KILL for a process of the
 	// step user, so it only waits a little longer and then fails closed.
-	timer := time.NewTimer(stepchild.MaxRun)
+	timer := time.NewTimer(stepchild.RunLimit(args.HelperArgs))
 	defer timer.Stop()
 
 	select {

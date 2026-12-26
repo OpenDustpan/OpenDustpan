@@ -60,7 +60,7 @@ func TestStepUserPlanPhaseWithoutAFile(t *testing.T) {
 func TestStepUserApplyPhaseGetsTheStoredPlan(t *testing.T) {
 	t.Parallel()
 
-	f := applyFake(step("apply-init", "true"), step("apply", "sh", "-c", "stat -c '%a %u %g' tfplan; cat tfplan"))
+	f := applyFake(t, step("apply-init", "true"), step("apply", "sh", "-c", "stat -c '%a %u %g' tfplan; cat tfplan"))
 	cfg := config(t, f)
 	asStepUser(t, cfg)
 	wantExit(t, cfg, launcher.ExitOK)
@@ -75,7 +75,7 @@ func TestStepUserApplyPhaseGetsTheStoredPlan(t *testing.T) {
 func TestStepUserApplyPhaseRefusesAChangedPlan(t *testing.T) {
 	t.Parallel()
 
-	f := applyFake(step("apply-init", "sh", "-c", "echo other > tfplan"), step("apply", "cat", planPath))
+	f := applyFake(t, step("apply-init", "sh", "-c", "echo other > tfplan"), step("apply", "cat", planPath))
 	cfg := config(t, f)
 	asStepUser(t, cfg)
 	wantExit(t, cfg, launcher.ExitOK)

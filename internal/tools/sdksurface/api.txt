@@ -1426,9 +1426,17 @@ const pkg/launcher/run.HandoffReadTimeout time.Duration = 5000000000
 const pkg/launcher/run.HandoffSandbox untyped string = "sandbox"
 const pkg/launcher/run.MaxHandoffLine untyped int = 128
 const pkg/launcher/run.SocketHandoff untyped string = "handoff.sock"
+const pkg/launcher/stepchild.CheckoutCorrupt untyped string = "corrupt"
+const pkg/launcher/stepchild.CheckoutFailed untyped string = "failed"
+const pkg/launcher/stepchild.CheckoutNotEmpty untyped string = "not-empty"
+const pkg/launcher/stepchild.CheckoutOK untyped string = "ok"
+const pkg/launcher/stepchild.CheckoutTooLarge untyped string = "too-large"
 const pkg/launcher/stepchild.FilePayload untyped rune = 70
 const pkg/launcher/stepchild.HelperLink untyped string = "terraform-credentials-dustpan"
 const pkg/launcher/stepchild.HelperSocket untyped string = "helper.sock"
+const pkg/launcher/stepchild.MaxCheckout time.Duration = 600000000000
+const pkg/launcher/stepchild.MaxCheckoutAnswer untyped int = 65536
+const pkg/launcher/stepchild.MaxCheckoutReason untyped int = 1024
 const pkg/launcher/stepchild.MaxFileName untyped int = 63
 const pkg/launcher/stepchild.MaxRun time.Duration = 5000000000
 const pkg/launcher/stepchild.MaxSocketPath untyped int = 107
@@ -3054,6 +3062,7 @@ func (*pkg/launcher/session.Session).EndStep(ctx context.Context, step string, e
 func (*pkg/launcher/session.Session).Finish(ctx context.Context, f pkg/runner/protocol.Finish) error
 func (*pkg/launcher/session.Session).Get(ctx context.Context, path string) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).GetPlanPart(ctx context.Context, kind string, maxSize int64, w io.Writer) error
+func (*pkg/launcher/session.Session).GetSource(ctx context.Context, w io.Writer, limit int64) (pkg/launcher/session.Source, error)
 func (*pkg/launcher/session.Session).Post(ctx context.Context, path string, body any) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).PutLog(ctx context.Context, step string, seq int, chunk []byte) error
 func (*pkg/launcher/session.Session).PutLogChunk(ctx context.Context, path string, chunk []byte) (*pkg/launcher/session.Response, error)
@@ -5080,12 +5089,19 @@ func pkg/launcher/run.Run(ctx context.Context, cfg *pkg/launcher/run.Config) pkg
 func pkg/launcher/session.Open(ctx context.Context, c *pkg/launcher/session.Client, handoff string) (*pkg/launcher/session.Session, error)
 func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, signed pkg/runner.Signed, now time.Time) (string, error)
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
+func pkg/launcher/stepchild.CheckoutResult(err error) pkg/launcher/stepchild.CheckoutAnswer
+func pkg/launcher/stepchild.DefaultCheckoutLimits() pkg/launcher/stepchild.CheckoutLimits
+func pkg/launcher/stepchild.EncodeCheckout(in *pkg/launcher/stepchild.CheckoutInput) ([]byte, error)
 func pkg/launcher/stepchild.LinkHelper(home string, exe string) error
 func pkg/launcher/stepchild.LinkPluginCache(sDir string, home string) error
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
+func pkg/launcher/stepchild.OneReason(text string) string
 func pkg/launcher/stepchild.OpenCheckout(dir string, uid int) (*os.Root, error)
+func pkg/launcher/stepchild.ReadCheckoutAnswer(raw []byte) (pkg/launcher/stepchild.CheckoutAnswer, error)
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
 func pkg/launcher/stepchild.RemoveAll(root *os.Root, name string) error
+func pkg/launcher/stepchild.RunLimit(args []string) time.Duration
+func pkg/launcher/stepchild.WriteCheckout(ctx context.Context, input *pkg/launcher/stepchild.CheckoutInput, pack *os.File, spool *os.File) error
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -7005,15 +7021,21 @@ type pkg/launcher/run.StepState struct{Name string "json:\"name\""; State string
 type pkg/launcher/run.StepStore struct{}
 type pkg/launcher/run.SweepKill struct{PID int; Comm string}
 type pkg/launcher/session.Client struct{Server string; Transport pkg/launcher/session.Transport; Release string; Now func() time.Time; StepUser *pkg/runner.StepUser}
+type pkg/launcher/session.Download struct{Response pkg/launcher/session.Response; Header func(name string) string; Written int64}
+type pkg/launcher/session.Downloader interface{Download(ctx context.Context, req *pkg/launcher/session.Request, w io.Writer, limit int64) (*pkg/launcher/session.Download, error)}
 type pkg/launcher/session.Error struct{Status int; Body pkg/runner/protocol.Error; RetryAfter time.Duration}
 type pkg/launcher/session.Request struct{Method string; Path string; Body []byte; Header map[string]string}
 type pkg/launcher/session.Response struct{Status int; Body []byte; RetryAfter time.Duration}
 type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease time.Duration; AssignmentVersion int; Assignment pkg/runner/protocol.Assignment}
+type pkg/launcher/session.Source struct{Commit string; PackSHA256 string; Size int64}
 type pkg/launcher/session.StreamRequest struct{Request pkg/launcher/session.Request; Body io.Reader; Size int64; Sink io.Writer; SinkMax int64}
 type pkg/launcher/session.StreamTransport interface{Stream(ctx context.Context, req *pkg/launcher/session.StreamRequest) (*pkg/launcher/session.Response, error); pkg/launcher/session.Transport}
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
+type pkg/launcher/stepchild.CheckoutAnswer struct{Result string "json:\"result\""; Reason string "json:\"reason,omitempty\""}
+type pkg/launcher/stepchild.CheckoutInput struct{Commit string "json:\"commit\""; Format string "json:\"format\""; PackSHA256 string "json:\"packSha256\""; PackSize int64 "json:\"packSize\""; Limits pkg/launcher/stepchild.CheckoutLimits "json:\"limits\""; Millis int64 "json:\"millis\""; Directory string "json:\"directory\""; Code string "json:\"code\""; Outputs []string "json:\"outputs,omitempty\""}
+type pkg/launcher/stepchild.CheckoutLimits struct{Pack int64 "json:\"pack\""; Bytes int64 "json:\"bytes\""; Entries int "json:\"entries\""; Objects int "json:\"objects\""; Delta int64 "json:\"delta\""; Tree int64 "json:\"tree\""}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
-type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int}
+type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int; File func(fd uintptr, name string) *os.File}
 type pkg/localuser.Algorithm string
 type pkg/localuser.Blocklist interface{Blocked(ctx context.Context, candidate string) (bool, error)}
 type pkg/localuser.Credential struct{User pkg/localuser.User; Hash pkg/localuser.PasswordHash; SessionGeneration uint64}
@@ -8759,10 +8781,13 @@ var pkg/launcher/session.ErrClaimLost error
 var pkg/launcher/session.ErrInvalid error
 var pkg/launcher/session.ErrPlanStale error
 var pkg/launcher/session.ErrRefused error
+var pkg/launcher/session.ErrSourceNotReady error
 var pkg/launcher/session.ErrUnavailable error
 var pkg/launcher/session.ErrVersionAhead error
 var pkg/launcher/session.ErrVersionUnsupported error
+var pkg/launcher/session.ErrWrite error
 var pkg/launcher/stepchild.ErrArgs error
+var pkg/launcher/stepchild.ErrCheckout error
 var pkg/launcher/stepchild.ErrEntry error
 var pkg/launcher/stepchild.ErrEnvironment error
 var pkg/launcher/stepchild.ErrFile error
@@ -8770,9 +8795,11 @@ var pkg/launcher/stepchild.ErrFileNode error
 var pkg/launcher/stepchild.ErrHarden error
 var pkg/launcher/stepchild.ErrHelperProgram error
 var pkg/launcher/stepchild.ErrNoChannel error
+var pkg/launcher/stepchild.ErrNoCode error
 var pkg/launcher/stepchild.ErrNoFile error
 var pkg/launcher/stepchild.ErrNotDirectory error
 var pkg/launcher/stepchild.ErrOpenProgram error
+var pkg/launcher/stepchild.ErrOutputTaken error
 var pkg/launcher/stepchild.ErrOwner error
 var pkg/launcher/stepchild.ErrPlanted error
 var pkg/launcher/stepchild.ErrPluginDir error

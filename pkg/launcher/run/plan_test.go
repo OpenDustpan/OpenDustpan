@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -106,9 +106,20 @@ func output(kind, path string) protocol.Output {
 	return protocol.Output{Kind: kind, Path: path, Needed: true}
 }
 
-// applyFake returns the server side of an apply phase that applies planText.
-func applyFake(steps ...protocol.Step) *fakeServer {
+// applyFake returns the server side of an apply phase that applies planText to the
+// code of giveCode.
+func applyFake(tb testing.TB, steps ...protocol.Step) *fakeServer {
+	tb.Helper()
+
 	f := newFake(steps...)
+	giveCode(tb, f)
+	givePlan(f)
+
+	return f
+}
+
+// givePlan makes the phase of f an apply phase that applies planText.
+func givePlan(f *fakeServer) {
 	f.assignment.Phase = "apply"
 	f.assignment.Plan = &protocol.Plan{
 		ID:        "pln-1",
@@ -116,20 +127,6 @@ func applyFake(steps ...protocol.Step) *fakeServer {
 		ApplyPath: planPath,
 	}
 	f.planParts[planKind] = planText
-
-	return f
-}
-
-// checkout makes the checkout of cfg and returns its path.
-func checkout(t *testing.T, cfg runConfig) string {
-	t.Helper()
-
-	dir := filepath.Join(cfg.WorkDir, "checkout")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	return dir
 }
 
 // wantFailed checks that the phase failed with a message that holds text.
@@ -416,7 +413,7 @@ func TestNoApplyAfterTheClaimEnds(t *testing.T) {
 			t.Parallel()
 
 			marker := filepath.Join(t.TempDir(), "applied")
-			f := applyFake(step("apply", "touch", marker))
+			f := applyFake(t, step("apply", "touch", marker))
 			cfg := config(t, f)
 			started := make(chan struct{})
 			cfg.Client.Transport = &lateStream{fakeServer: f, started: started}
@@ -444,7 +441,11 @@ func TestALostClaimEndsARunningApply(t *testing.T) {
 	t.Parallel()
 
 	marker := filepath.Join(t.TempDir(), "applied")
-	f := applyFake(step("apply", "sh", "-c", "echo applying; sleep 60; touch "+marker), step("after", "touch", marker))
+	f := applyFake(
+		t,
+		step("apply", "sh", "-c", "echo applying; sleep 60; touch "+marker),
+		step("after", "touch", marker),
+	)
 	f.renew = func(int) *session.Response {
 		// The fake holds its lock in the call of this hook.
 		if !strings.Contains(string(bytes.Join(f.logs["apply"], nil)), "applying") {
@@ -471,7 +472,7 @@ func TestALostClaimEndsARunningApply(t *testing.T) {
 func TestApplyPhaseGetsTheStoredPlan(t *testing.T) {
 	t.Parallel()
 
-	f := applyFake(step("apply-init", "true"), step("apply", "sh", "-c", "stat -c %a tfplan; cat tfplan"))
+	f := applyFake(t, step("apply-init", "true"), step("apply", "sh", "-c", "stat -c %a tfplan; cat tfplan"))
 	wantExit(t, config(t, f), launcher.ExitOK)
 
 	if f.finish == nil || !f.finish.Succeeded || f.streams != 1 {
@@ -498,76 +499,74 @@ func TestApplyPhaseRefusesAnotherPlan(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		change func(t *testing.T, f *fakeServer, cfg runConfig)
+		change func(t *testing.T, f *fakeServer)
 		want   string
 	}{
-		{"another content of the same size", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"another content of the same size", func(_ *testing.T, f *fakeServer) {
 			f.planParts[planKind] = sameSize
 		}, "another SHA-256"},
-		{"a shorter content", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a shorter content", func(_ *testing.T, f *fakeServer) {
 			f.planParts[planKind] = planText[:5]
 		}, "another SHA-256"},
-		{"no part on the server", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"no part on the server", func(_ *testing.T, f *fakeServer) {
 			delete(f.planParts, planKind)
 		}, "the server did not accept the call"},
-		{"another file in the checkout", func(t *testing.T, _ *fakeServer, cfg runConfig) {
-			t.Helper()
-
-			if err := os.WriteFile(filepath.Join(checkout(t, cfg), planPath), []byte(sameSize), 0o600); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-		}, `the file "tfplan" is not the plan of the plan phase`},
-		{"a link to nowhere at the path", func(t *testing.T, _ *fakeServer, cfg runConfig) {
-			t.Helper()
-
-			if err := os.Symlink("nowhere", filepath.Join(checkout(t, cfg), planPath)); err != nil {
-				t.Fatalf("symlink: %v", err)
-			}
+		{"a file of the code at the path", func(_ *testing.T, f *fakeServer) {
+			f.assignment.Plan.ApplyPath = "main.tf"
+		}, `the file "main.tf" is not the plan of the plan phase`},
+		{"a file of the code behind a link of the code", func(_ *testing.T, f *fakeServer) {
+			f.assignment.Source.Directory = ""
+			f.assignment.Plan.ApplyPath = "live/main.tf"
+		}, `the file "live/main.tf" is not the plan of the plan phase`},
+		{"a link of the code to nowhere at the path", func(_ *testing.T, f *fakeServer) {
+			f.assignment.Source.Directory = ""
+			f.assignment.Plan.ApplyPath = "nowhere"
 		}, "the plan file is not usable"},
-		{"a pipe at the path", func(t *testing.T, _ *fakeServer, cfg runConfig) {
-			t.Helper()
-
-			if err := syscall.Mkfifo(filepath.Join(checkout(t, cfg), planPath), 0o600); err != nil {
-				t.Fatalf("mkfifo: %v", err)
-			}
+		{"a directory of the code at the path", func(_ *testing.T, f *fakeServer) {
+			f.assignment.Plan.ApplyPath = "net"
 		}, "the plan file is not usable"},
-		{"a directory link out of the checkout", func(t *testing.T, f *fakeServer, cfg runConfig) {
-			t.Helper()
-
-			if err := os.Symlink(t.TempDir(), filepath.Join(checkout(t, cfg), "out")); err != nil {
-				t.Fatalf("symlink: %v", err)
-			}
-
+		{"a directory that the code does not have", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.ApplyPath = "out/tfplan"
 		}, "the plan file is not usable"},
-		{"no path", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a pipe of a step at the path", func(_ *testing.T, f *fakeServer) {
+			before(f, "rm tfplan && mkfifo tfplan")
+		}, "the plan file is not usable"},
+		{"a link of a step out of the checkout", func(t *testing.T, f *fakeServer) {
+			t.Helper()
+
+			// The directory outside has the right plan, so only the place is wrong.
+			outside := t.TempDir()
+			before(f, "cp net/tfplan "+outside+" && mv net old && ln -s "+outside+" net")
+			f.assignment.Plan.ApplyPath = "net/tfplan"
+		}, "the plan file is not usable"},
+		{"no path", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.ApplyPath = ""
 		}, "no valid path"},
-		{"a path out of the checkout", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a path out of the checkout", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.ApplyPath = "../tfplan"
 		}, "no valid path"},
-		{"an absolute path", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"an absolute path", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.ApplyPath = "/etc/passwd"
 		}, "no valid path"},
-		{"no part plan-apply", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"no part plan-apply", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.Parts[0].Kind = "plan-display"
 		}, "0 parts plan-apply"},
-		{"two parts plan-apply", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"two parts plan-apply", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.Parts = append(f.assignment.Plan.Parts, f.assignment.Plan.Parts[0])
 		}, "2 parts plan-apply"},
-		{"a hash that is not valid", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a hash that is not valid", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.Parts[0].SHA256 = "abc"
 		}, "the size or the SHA-256"},
-		{"a size above the limit", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a size above the limit", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.Parts[0].Size = job.MaxPlanPart + 1
 		}, "the size or the SHA-256"},
-		{"a negative size", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a negative size", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.Parts[0].Size = -1
 		}, "the size or the SHA-256"},
-		{"an ID with a line feed", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"an ID with a line feed", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Plan.ID = "pln-1\nforged"
 		}, "the ID of the plan"},
-		{"a plan for a plan phase", func(_ *testing.T, f *fakeServer, _ runConfig) {
+		{"a plan for a plan phase", func(_ *testing.T, f *fakeServer) {
 			f.assignment.Phase = "plan"
 		}, "not an apply phase"},
 	}
@@ -577,10 +576,10 @@ func TestApplyPhaseRefusesAnotherPlan(t *testing.T) {
 			t.Parallel()
 
 			marker := filepath.Join(t.TempDir(), "started")
-			f := applyFake(step("apply", "touch", marker))
-			cfg := config(t, f)
-			tc.change(t, f, cfg)
+			f := applyFake(t, step("apply", "touch", marker))
+			tc.change(t, f)
 
+			cfg := config(t, f)
 			wantExit(t, cfg, launcher.ExitOK)
 			wantFailed(t, f, tc.want)
 
@@ -591,6 +590,11 @@ func TestApplyPhaseRefusesAnotherPlan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// before adds a step with script before the steps of f.
+func before(f *fakeServer, script string) {
+	f.assignment.Steps = slices.Insert(f.assignment.Steps, 0, step("before", "sh", "-c", script))
 }
 
 // wantRefusedPlan checks that the step that writes marker did not start, and that
@@ -607,13 +611,59 @@ func wantRefusedPlan(t *testing.T, cfg runConfig, marker, reason string) {
 	}
 }
 
+// TestPlanInTheCodeDirectory checks that the path of an output is relative to the
+// directory of the code location, where the steps start: in the plan phase and in the
+// apply phase, for both users of the steps.
+func TestPlanInTheCodeDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, dir := range []string{"", "infra", "infra/net", "live"} {
+		for name, user := range eachUser() {
+			t.Run(dir+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				planAndApplyIn(t, dir, user)
+			})
+		}
+	}
+}
+
+// planAndApplyIn runs a plan phase and an apply phase with the code location dir.
+func planAndApplyIn(t *testing.T, dir string, user stepUserOf) {
+	t.Helper()
+
+	plan := newFake(planStep("plan", "printf %s '"+planText+"' > tfplan", output(planKind, planPath)))
+	giveCode(t, plan)
+
+	apply := applyFake(t, step("apply", "cat", "main.tf", planPath))
+
+	for _, f := range []*fakeServer{plan, apply} {
+		f.assignment.Source.Directory = dir
+
+		cfg := config(t, f)
+		user(t, cfg)
+		wantExit(t, cfg, launcher.ExitOK)
+
+		if f.finish == nil || !f.finish.Succeeded {
+			t.Fatalf("finish of the %s phase = %+v, want success", f.assignment.Phase, f.finish)
+		}
+	}
+
+	if plan.planParts[planKind] != planText || len(plan.commits) != 1 {
+		t.Errorf("the stored parts are %q, want the plan", plan.planParts)
+	}
+
+	if got := apply.log("apply"); !strings.Contains(got, "the code") || !strings.HasSuffix(got, planText) {
+		t.Errorf("log of apply = %q, want the code and the plan", got)
+	}
+}
+
 // TestAChangedPlanStopsTheNextStep checks that a step that changes the plan file
 // stops the phase: the launcher compares the file before each step.
 func TestAChangedPlanStopsTheNextStep(t *testing.T) {
 	t.Parallel()
 
 	marker := filepath.Join(t.TempDir(), "started")
-	f := applyFake(step("apply-init", "sh", "-c", "echo other > tfplan"), step("apply", "touch", marker))
+	f := applyFake(t, step("apply-init", "sh", "-c", "echo other > tfplan"), step("apply", "touch", marker))
 	wantExit(t, config(t, f), launcher.ExitOK)
 	wantFailed(t, f, `step apply: the file "tfplan" is not the plan of the plan phase`)
 
@@ -627,7 +677,7 @@ func TestAChangedPlanStopsTheNextStep(t *testing.T) {
 func TestThePlanDownloadIsTriedAgain(t *testing.T) {
 	t.Parallel()
 
-	f := applyFake(step("apply", "cat", planPath))
+	f := applyFake(t, step("apply", "cat", planPath))
 	f.streamAnswer = func(n int, req *session.StreamRequest) (*session.Response, error) {
 		if n > 1 {
 			return f.servePart(req)

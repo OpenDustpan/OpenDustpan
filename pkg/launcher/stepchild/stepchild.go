@@ -44,17 +44,18 @@ const (
 
 // The operations of the child.
 const (
-	opMkdir  = "mkdir"
-	opWrite  = "write"
-	opRemove = "remove"
-	opRead   = "read"
-	opGroup  = "group"
-	opBind   = "bind"
-	opOpen   = "open"
-	opCreate = "create"
-	opLink   = "link"
-	opCheck  = "check"
-	opCache  = "plugins"
+	opMkdir    = "mkdir"
+	opWrite    = "write"
+	opRemove   = "remove"
+	opRead     = "read"
+	opGroup    = "group"
+	opBind     = "bind"
+	opOpen     = "open"
+	opCreate   = "create"
+	opLink     = "link"
+	opCheckout = "checkout"
+	opCheck    = "check"
+	opCache    = "plugins"
 )
 
 // The names that a directory operation accepts.
@@ -106,6 +107,8 @@ type System struct {
 	Kill func(pid int, sig syscall.Signal) error
 	// Euid returns the effective user ID.
 	Euid func() int
+	// File returns the open file of an inherited descriptor.
+	File func(fd uintptr, name string) *os.File
 }
 
 // IO holds the standard streams and the environment of the child.
@@ -200,17 +203,18 @@ type operation struct {
 // so no accepted kind is without an action.
 func operations() map[string]operation {
 	return map[string]operation{
-		opMkdir:  {parse: parseMkdir, do: doMkdir},
-		opWrite:  {parse: parseWrite, do: doWrite},
-		opRemove: {parse: parseRemove, do: func(o *op, _ *IO) error { return doRemove(o) }},
-		opRead:   {parse: parseRead, do: doRead},
-		opGroup:  {parse: parseGroup, do: doGroup},
-		opBind:   {parse: parseBind, do: doBind},
-		opOpen:   {parse: parseFile, do: doFile},
-		opCreate: {parse: parseFile, do: doFile},
-		opLink:   {parse: parseLink, do: doLink},
-		opCheck:  {parse: parseCheck, do: doCheck},
-		opCache:  {parse: parsePluginCache, do: doPluginCache},
+		opMkdir:    {parse: parseMkdir, do: doMkdir},
+		opWrite:    {parse: parseWrite, do: doWrite},
+		opRemove:   {parse: parseRemove, do: func(o *op, _ *IO) error { return doRemove(o) }},
+		opRead:     {parse: parseRead, do: doRead},
+		opGroup:    {parse: parseGroup, do: doGroup},
+		opBind:     {parse: parseBind, do: doBind},
+		opOpen:     {parse: parseFile, do: doFile},
+		opCreate:   {parse: parseFile, do: doFile},
+		opLink:     {parse: parseLink, do: doLink},
+		opCheck:    {parse: parseCheck, do: doCheck},
+		opCache:    {parse: parsePluginCache, do: doPluginCache},
+		opCheckout: {parse: parseCheckout, do: func(_ *op, in *IO) error { return doCheckout(in) }},
 	}
 }
 

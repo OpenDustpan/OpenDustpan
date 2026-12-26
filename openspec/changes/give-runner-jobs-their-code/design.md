@@ -60,7 +60,7 @@ The code follows the format documents of git: `gitformat-pack` (header, object e
 | Path | 4,096 bytes, and 255 bytes for each name | the limits of Linux. Most file systems refuse more |
 | Depth | 128 directories above a file | each file costs one step for each directory above it, and a small pack can have 500,000 files at the largest depth |
 | Link target | 4,095 bytes | the limit of Linux |
-| Time of the check and the checkout | 30 minutes | a stream of empty blocks makes no output, so only a time limit ends it. `run` sets it on the context, with and without a step user. The pack and the spool file fail each read after the end of the context, so also a read of one object ends |
+| Time of the download, the check and the checkout, together | 10 minutes (`runner.SourceWait`) | a stream of empty blocks makes no output, so only a time limit ends it. `run` sets it on the context, with and without a step user. The pack and the spool file fail each read after the end of the context, so also a read of one object ends |
 
 ADR 135 names the first two, and its limit counts files only. This change counts the links and the directories too, because each of them uses the disk. The other limits are stricter than ADR 135 for some rare repositories: the error names the limit and its value.
 
@@ -293,10 +293,10 @@ The step child has six operations today: `mkdir`, `write`, `remove`, `read`, `gr
 | Part | Contract |
 | --- | --- |
 | Arguments | `checkout`, a new name in the allowlist of the operations, and nothing else |
-| Input | one JSON document on the standard input: the commit, the object format, the SHA-256 and the size of the pack, the limits, the time that is left in milliseconds, and the path of the empty directory. The child refuses a time that is missing, not above 0 or above 30 minutes |
-| Descriptors | 3: the pack, opened for reading. 4: the spool file, empty, for reading and writing. The child opens no file of the launcher by a path. Both files are in the work directory of the launcher and not on the memory volume, with the mode 0600. The launcher removes them before the first step |
+| Input | one JSON document on the standard input: the commit, the object format, the SHA-256 and the size of the pack, the limits, the time that is left in milliseconds, and the path of the empty directory. The child refuses a time that is missing, not above 0 or above 10 minutes |
+| Descriptors | 3: the pack, opened for reading. 4: the spool file, empty, for reading and writing. The child opens no file of the launcher by a path. Both files are in the work directory of the launcher and not on the memory volume, with the mode 0600. The launcher removes the name of each one when it makes it, so nothing stays after the end of the launcher |
 | Directory | the child opens it as the step user with `os.OpenRoot` and refuses a directory that is not empty |
-| Result | one JSON document of at most 64 KiB on the standard output: `{"result":"ok"}`, or `corrupt`, `too-large` or `failed` with the reason. The launcher refuses another document. The reason can hold names from the repository: the launcher replaces its control characters and cuts it to 1,024 bytes, also when the child did it |
+| Result | one JSON document of at most 64 KiB on the standard output: `{"result":"ok"}`, or `corrupt`, `too-large`, `not-empty` or `failed` with the reason. The launcher refuses another document. The reason can hold names from the repository: the launcher replaces its control characters and cuts it to 1,024 bytes, also when the child did it |
 | Exit code | 0 only with the result `ok`. The launcher needs both |
 | Time | the child ends itself after the time that its input gives. The timer `stepchild.MaxRun` of 5 seconds does not apply to it |
 | Stop | the launcher has no right to signal the child (no `CAP_KILL`). The child runs in its own session. When the context of the claim ends, the launcher starts a second child with the operation `group` and the signal `KILL`, and waits for the end of the first one. If the launcher cannot prove the end, it fails the phase, starts no step and does not use the directory again |

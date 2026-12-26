@@ -198,12 +198,12 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 		{
 			"a path out of the checkout", "plan",
 			[]protocol.Output{{Kind: "plan-apply", Path: "../steps/x", Needed: true}},
-			`the path of output "plan-apply" is not inside the checkout`,
+			`the path of output "plan-apply" is not inside the directory of the code location`,
 		},
 		{
 			"an absolute path", "plan",
 			[]protocol.Output{{Kind: "plan-apply", Path: "/etc/passwd", Needed: true}},
-			`the path of output "plan-apply" is not inside the checkout`,
+			`the path of output "plan-apply" is not inside the directory of the code location`,
 		},
 		{
 			"one kind twice", "plan",
@@ -229,6 +229,7 @@ func TestHostileOutputsFailClosed(t *testing.T) {
 			s.Outputs = tc.outputs
 
 			f := newFake(s)
+			giveCode(t, f)
 			f.assignment.Phase = tc.phase
 			wantExit(t, config(t, f), launcher.ExitOK)
 
@@ -422,8 +423,30 @@ func TestUnsupportedAssignments(t *testing.T) {
 		message string
 	}{
 		{
-			"source", func(f *fakeServer) { f.assignment.Source = source() }, launcher.ExitSource,
-			"cannot download a source snapshot",
+			"submodule",
+			func(f *fakeServer) {
+				f.assignment.Source = source()
+				f.assignment.Source.Submodules = []protocol.Submodule{
+					{Path: "mod", Commit: "abc", PackSHA256: "", PackSize: 0},
+				}
+			},
+			launcher.ExitSource, "cannot download a submodule",
+		},
+		{
+			"large file",
+			func(f *fakeServer) {
+				f.assignment.Source = source()
+				f.assignment.Source.LargeFiles = []protocol.LargeFile{{OID: "abc", Size: 1}}
+			},
+			launcher.ExitSource, "cannot download a submodule or a large file",
+		},
+		{
+			"a phase of another release", func(f *fakeServer) { f.assignment.Phase = "destroy" }, launcher.ExitOK,
+			"this launcher release does not know the kind of the phase",
+		},
+		{
+			"a change with no source", func(f *fakeServer) { f.assignment.Phase = "apply" }, launcher.ExitSource,
+			"the phase changes resources, and the assignment has no source",
 		},
 		{"newer assignment", func(f *fakeServer) { f.version = 2 }, launcher.ExitOK, "the version 2"},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},

@@ -137,6 +137,39 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 	return readAnswer(resp)
 }
 
+// Download implements session.Downloader. The limit of a call is too short for
+// a large body, so only ctx ends this one.
+func (t *httpTransport) Download(
+	ctx context.Context, req *session.Request, w io.Writer, limit int64,
+) (*session.Download, error) {
+	client := *t.client
+	client.Timeout = 0
+
+	resp, err := t.send(ctx, &client, req, bytes.NewReader(req.Body), int64(len(req.Body)))
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		answer, readErr := readAnswer(resp)
+		if readErr != nil {
+			return nil, readErr
+		}
+
+		return &session.Download{Response: *answer, Header: resp.Header.Get, Written: 0}, nil
+	}
+
+	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	if err = errors.Join(err, resp.Body.Close()); err != nil {
+		return nil, fmt.Errorf("read the body: %w", err)
+	}
+
+	return &session.Download{
+		Response: session.Response{Status: resp.StatusCode, Body: nil, RetryAfter: 0},
+		Header:   resp.Header.Get, Written: n,
+	}, nil
+}
+
 // Stream implements session.StreamTransport.
 func (t *httpTransport) Stream(ctx context.Context, req *session.StreamRequest) (*session.Response, error) {
 	resp, err := t.send(ctx, t.stream, &req.Request, req.Body, req.Size)

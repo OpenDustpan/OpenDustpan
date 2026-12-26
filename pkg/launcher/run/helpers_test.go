@@ -181,6 +181,8 @@ type fakeServer struct {
 	finishes        int
 	// planParts holds the uploaded parts, and the parts that a launcher reads.
 	planParts map[string]string
+	// code is the pack that the launcher downloads.
+	code []byte
 	// commits holds each commit of a plan.
 	commits []protocol.PlanCommit
 	// commitAnswer replaces the answer to a commit when it is not nil.
@@ -202,7 +204,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
 		begun: nil, credentials: nil, credentialCalls: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
-		planParts: map[string]string{}, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
+		planParts: map[string]string{}, code: nil, commits: nil, commitAnswer: nil, streamAnswer: nil, streams: 0,
 	}
 }
 

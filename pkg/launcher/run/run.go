@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -86,6 +87,9 @@ type Config struct {
 	// childExe is the program that starts as the step child. A test replaces it.
 	// Empty takes the launcher itself.
 	childExe string
+	// sourceLimit is the longest time for the download and the checkout together. A test sets it.
+	// Zero takes runner.SourceWait.
+	sourceLimit time.Duration
 	// stepRootRandom is the source of the name of the step root. A test
 	// replaces it. Nil takes crypto/rand.Reader.
 	stepRootRandom io.Reader
@@ -164,6 +168,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		checkout:        "",
 		home:            "",
 		tmp:             "",
+		codeDir:         "",
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
@@ -402,6 +407,9 @@ type phaseRun struct {
 	checkout string
 	home     string
 	tmp      string
+	// codeDir is the directory of the code location, relative to the checkout.
+	// Empty is the top. enterCode sets it before the first step.
+	codeDir string
 	// identity is the checked user of the steps. It is the one field of the
 	// run that holds a user of a step.
 	identity stepIdentity
@@ -505,6 +513,12 @@ func (r *phaseRun) prepareDirs() error {
 	for _, dir := range []string{r.checkout, r.home, r.tmp} {
 		if err := os.MkdirAll(dir, launcher.ModeDir); err != nil {
 			return fmt.Errorf("create %s: %w", filepath.Base(dir), err)
+		}
+
+		// A step of an earlier launcher on this work directory can leave a link, and
+		// the files would then go to its target.
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory: delete it", errWorkDir, filepath.Base(dir))
 		}
 
 		if err := os.Chmod(dir, launcher.ModeDir); err != nil {
@@ -638,13 +652,13 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	loops.Go(func() { r.renewLoop(renewCtx) })
 	loops.Go(func() { r.watchLease(renewCtx) })
 
-	outcome := r.runSteps(work)
+	outcome, failed := r.runWork(work)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
 	code := launcher.ExitClaimLost
 	if !r.isLost() {
-		code = r.finish(work, outcome, launcher.ExitOK)
+		code = r.finish(work, outcome, failed)
 	}
 
 	stopRenew()
@@ -670,12 +684,31 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 	case v > runner.AssignmentVersion:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
 			v, runner.AssignmentVersion), launcher.ExitOK
-	case a.Source != nil:
-		return "this launcher release cannot download a source snapshot", launcher.ExitSource
+	case !knownPhase(job.PhaseKind(a.Phase)):
+		// Defense in depth: the server knows the kind of each phase; this check stays so
+		// that a phase of another release, which could change resources, passes none of
+		// the checks below.
+		return "this launcher release does not know the kind of the phase", launcher.ExitOK
+	case a.Source == nil && job.PhaseKind(a.Phase).Changes():
+		// Defense in depth: the server refuses such a job before a runner claims it; this
+		// check stays so that a server with a fault cannot start a change with no code.
+		return "the phase changes resources, and the assignment has no source", launcher.ExitSource
+	case a.Source != nil && (len(a.Source.Submodules) != 0 || len(a.Source.LargeFiles) != 0):
+		return "this launcher release cannot download a submodule or a large file", launcher.ExitSource
 	case len(a.Steps) == 0:
 		return "the assignment has no step", launcher.ExitOK
 	default:
 		return "", launcher.ExitOK
+	}
+}
+
+// knownPhase reports whether this release knows the kind k.
+func knownPhase(k job.PhaseKind) bool {
+	switch k {
+	case job.PhasePlan, job.PhaseApply, job.PhaseDeliver:
+		return true
+	default:
+		return false
 	}
 }
 

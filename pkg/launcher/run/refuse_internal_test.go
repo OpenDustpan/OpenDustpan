@@ -43,9 +43,6 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
 			r := &phaseRun{
-				clock:           stillClock,
-				leaseEnds:       time.Hour,
-				lease:           time.Hour,
 				cfg:             &cfg,
 				log:             slog.New(slog.DiscardHandler),
 				sess:            nil,
@@ -71,12 +68,11 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				canceled:        false,
 				logStateStopped: false,
 				signalErr:       nil,
-				renewSent:       time.Time{},
-				endWork:         nil,
 				events:          make(chan struct{}, 1),
 				checkout:        "",
 				home:            "",
 				tmp:             "",
+				codeDir:         "",
 				identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 				stepRoot:        "",
 				stepDirPath:     "",
@@ -85,6 +81,11 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				stepDirInfo:     nil,
 				procFS:          nil,
 				sandboxErr:      nil,
+				clock:           stillClock,
+				leaseEnds:       time.Hour,
+				lease:           time.Hour,
+				renewSent:       time.Time{},
+				endWork:         nil,
 			}
 
 			if tt.lost {
@@ -250,6 +251,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		checkout:        "",
 		home:            "",
 		tmp:             "",
+		codeDir:         "",
 		identity:        id,
 		stepRoot:        "",
 		stepDirPath:     "",

@@ -20,6 +20,7 @@ type fake struct {
 	umasks   []int
 	kills    []string
 	killErr  error
+	files    map[uintptr]*os.File
 }
 
 func (f *fake) system() stepchild.System {
@@ -32,8 +33,12 @@ func (f *fake) system() stepchild.System {
 			return f.killErr
 		},
 		Euid: os.Geteuid,
+		File: f.file,
 	}
 }
+
+// file returns the file that a test gives for a descriptor, or nil.
+func (f *fake) file(fd uintptr, _ string) *os.File { return f.files[fd] }
 
 // call runs the child with args, the standard input stdin and the environment
 // env. It returns the exit code, the standard output and the standard error.
@@ -463,12 +468,12 @@ func TestStepChildRemoveReadGroup(t *testing.T) {
 	}
 
 	// ESRCH is success: no process of the group is left.
-	g := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.ESRCH}
+	g := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.ESRCH, files: nil}
 	if code := exitCode(g, "", "group", "4242", "KILL"); code != 0 {
 		t.Fatalf("group KILL with ESRCH exit %d, want 0", code)
 	}
 
-	h := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.EPERM}
+	h := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.EPERM, files: nil}
 	if code := exitCode(h, "", "group", "4242", "KILL"); code != 1 {
 		t.Fatalf("group KILL with EPERM exit %d, want 1", code)
 	}
@@ -486,6 +491,7 @@ func TestStepChildHardensFirst(t *testing.T) {
 		Umask:  func(int) int { order = append(order, "umask"); return 0 },
 		Kill:   func(int, syscall.Signal) error { order = append(order, "kill"); return nil },
 		Euid:   os.Geteuid,
+		File:   nil,
 	}
 
 	var errOut bytes.Buffer
@@ -535,7 +541,7 @@ var errControl = errors.New("x\r\ny\x01z\x7fw")
 func TestMainAnswersOneLine(t *testing.T) {
 	t.Parallel()
 
-	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: errControl}
+	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: errControl, files: nil}
 
 	r := call(f, nil, "", "group", "1234", "KILL")
 	if r.code != 1 {

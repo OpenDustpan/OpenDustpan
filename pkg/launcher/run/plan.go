@@ -65,7 +65,7 @@ func (r *phaseRun) checkOutputs(step *protocol.Step) error {
 		case o.Kind != string(job.OutputPlanDisplay) && o.Kind != string(job.OutputPlanApply):
 			return refusePlanf("this launcher release cannot upload output %q", kind)
 		case !job.ValidOutputPath(o.Path):
-			return refusePlanf("the path of output %q is not inside the checkout", kind)
+			return refusePlanf("the path of output %q is not inside the directory of the code location", kind)
 		case r.countOutputs(o.Kind) != 1:
 			return refusePlanf("the phase declares output %q more than once", kind)
 		default:
@@ -161,7 +161,7 @@ func (r *phaseRun) uploadOutputs(ctx context.Context, log launcher.Masker) ([]pr
 func (r *phaseRun) uploadOutput(ctx context.Context, o protocol.Output) (protocol.PlanPart, error) {
 	var part protocol.PlanPart
 
-	f, size, err := r.identity.openPlanFile(r.checkout, o.Path)
+	f, size, err := r.identity.openPlanFile(r.checkout, r.codePath(o.Path))
 
 	switch {
 	case errors.Is(err, errPlanFileMissing):
@@ -297,9 +297,21 @@ func planToApply(a *protocol.Assignment) (protocol.PlanPart, string, error) {
 	}
 }
 
-// checkPlanAt compares the file at path in the checkout with part.
+// codePath returns the path of an output from the checkout. path is relative to the
+// directory of the code location, where the steps start. A path that is not valid
+// stays as it is, so that the join cannot make it valid: planFile refuses it.
+func (r *phaseRun) codePath(path string) string {
+	if !job.ValidOutputPath(path) {
+		return path
+	}
+
+	return filepath.Join(r.codeDir, path)
+}
+
+// checkPlanAt compares the file at path in the directory of the code location with
+// part.
 func (r *phaseRun) checkPlanAt(path string, part protocol.PlanPart) error {
-	f, size, err := r.identity.openPlanFile(r.checkout, path)
+	f, size, err := r.identity.openPlanFile(r.checkout, r.codePath(path))
 	if errors.Is(err, errPlanTooLarge) {
 		return errOtherPlan(path)
 	}
@@ -331,7 +343,7 @@ func errOtherPlan(path string) error {
 // path. It compares the size and the hash of the bytes that it received, and
 // empties the file when they differ, so that no step finds another plan.
 func (r *phaseRun) downloadPlan(ctx context.Context, path string, part protocol.PlanPart) error {
-	f, err := r.identity.createPlanFile(r.checkout, path)
+	f, err := r.identity.createPlanFile(r.checkout, r.codePath(path))
 	if err != nil {
 		return fmt.Errorf("create the file of the plan in %q: %w", filepath.Dir(path), err)
 	}
