@@ -15,7 +15,7 @@ func TestCheckWritten(t *testing.T) {
 		t.Fatalf("decodeHead: %v", err)
 	}
 
-	want := nodeDigests{}.of(head.Content[0])
+	want := newDigests(false).of(head.Content[0])
 
 	if err = checkWritten([]byte("# c\n'a': \"x\"\nb: null\n"), want); err != nil {
 		t.Errorf("the same document in another form: %v", err)

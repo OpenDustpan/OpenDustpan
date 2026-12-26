@@ -91,7 +91,17 @@ once, closes the pipe, and never writes the token to its output or to a log.
    memory, and signs each later call with it. The launcher sends its release
    in the header `Dustpan-Release`. When the server answers
    `version-ahead`, the launcher tries again every 10 seconds for at most
-   15 minutes.
+   15 minutes. For each call that the server refuses, the launcher logs the
+   status and the code of the answer. It does not log the message of the
+   answer, because a message can quote the token.
+   The log can hold the line `a library wrote a line to the default log, and
+   this record leaves out its text`. Its `library_line` is a line of Go source, for
+   example `transport.go:2668` when the server sends more bytes than its
+   answer names. The launcher does not log these bytes, because they can hold
+   a token.
+   For a call that gets no valid answer, the log holds the call and the class of
+   the failure, for example `the answer is cut off`. When the class is
+   not known, the log says that the text of the error is left out.
 4. It renews the claim before the first step, and then at each third of the lease,
    at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
@@ -226,6 +236,12 @@ value shorter than 4 bytes is not masked. In this release, the launcher masks
 the handoff token, the job token of a tool step, the git token and the content
 of each credential file.
 
+The launcher also replaces each token that it holds in its own log: the handoff
+token, and the job token and the Git token of each step. It refuses a token of
+fewer than 16 characters, because it cannot mask it. For a short handoff token
+the exit code is 65. For a short job token or Git token the step fails before it
+starts. The tokens of the server and of GitHub are longer.
+
 ### Timeouts, cancels and signals
 
 At the timeout of a step, at a cancel of the job, and when the launcher gets
@@ -235,7 +251,8 @@ step. After the grace period it sends `SIGKILL`. The grace period is
 step. A step with no timeout has a timeout of 1 hour.
 
 When the claim ends under the launcher, the launcher sends `SIGKILL` to the process group at
-once, reports nothing more, and stops with the exit code 69.
+once, and stops with the exit code 69. It reports nothing more, except the result of a phase that
+changes resources (see "The result after the lease").
 
 ### The lease of the claim
 
@@ -258,6 +275,24 @@ On Linux, the time that the machine was suspended counts too.
 If your server is not available for longer, for example during an upgrade, set a
 longer `lease` on the runner pool. The longest lease is 10 minutes.
 
+#### The result after the lease
+
+When a step that changes resources began, the launcher still reports the result of the phase after
+the claim is lost. Without the result, nobody knows if the change was complete. The launcher sends
+only `POST /runner/v1/session/finish`, with `leaseLost: true`. It tries for 15 minutes, with at most
+30 seconds between two calls. An answer of the server ends the tries, except 429 and each 5xx. The log of
+the launcher says `the server took the result of the phase` or `the server did not take the result of
+the phase`. The exit code is 69 in both cases.
+
+The result is a success only when each step ended with success. A step that the
+launcher killed makes the result a failure, also with `allowFailure`.
+
+After a destroy, a success also has the count of the resources when the count ended before the
+claim was lost. No count starts after that.
+
+While the claim is live, the launcher sends the normal finish of such a phase again until the server
+answers, for at most 15 minutes. For a phase that changes nothing, it stops after 4 retries.
+
 ## Exit codes
 
 The runner reads the exit code to decide what to do with the claim.
@@ -270,7 +305,7 @@ The runner reads the exit code to decide what to do with the claim.
 | 66 | The server refused the release of the launcher. No step started. | Releases the claim. |
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
-| 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
+| 69 | The claim ended under the launcher. The server can still have the result of a change. | Deletes the Job or the sandbox. |
 | 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
 

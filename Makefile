@@ -341,6 +341,7 @@ adr-index: ## Write docs/adr/INDEX.md from the change links of the ADRs.
 	$(ADR_INDEX)
 
 chart-lint: ## Lint and render the Helm chart (helm lint, helm template, kubeconform). Needs helm and kubeconform; not part of check.
+	./scripts/chart-lint.sh --selftest
 	./scripts/chart-lint.sh
 
 # The store packages run for more than 10 minutes, the default limit of go test,
