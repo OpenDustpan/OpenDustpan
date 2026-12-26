@@ -285,3 +285,53 @@ func TestSaveFindsACycleBehindAnOlderRevision(t *testing.T) {
 		})
 	}
 }
+
+// TestSaveStopsAtAStoredCycleOfOthers saves a profile that reads two profiles whose
+// newest revisions read each other. Only a stored revision can hold such a cycle,
+// and the saved profile is not on it, so the save must not follow it for ever, or
+// answer with the limit of the depth.
+func TestSaveStopsAtAStoredCycleOfOthers(t *testing.T) {
+	t.Parallel()
+
+	fx := newOpenFixture(t)
+	createOpenProfile(t, fx, "one", importDoc())
+	createOpenProfile(t, fx, "two", importDoc("one"))
+	storeOpenRevision(t, fx, "one", importDoc("two"), "two")
+	createOpenProfile(t, fx, "root", importDoc())
+
+	if _, err := saveAs(t, fx, "admin", "root", importDoc("one")); err != nil {
+		t.Errorf("save error = %v, want success: the open refuses the cycle", err)
+	}
+}
+
+// TestSaveFollowsSharedImportsOnce saves a profile above layers of profiles, where
+// each profile reads each one of the next layer. There are more than 4 to the
+// power of 14 paths, so the test does not end when the save follows each path.
+func TestSaveFollowsSharedImportsOnce(t *testing.T) {
+	t.Parallel()
+
+	const (
+		layers = profile.MaxOpenDepth - 1
+		width  = 4
+	)
+
+	fx := newOpenFixture(t)
+
+	var below []string
+
+	for layer := range layers {
+		names := numbered(fmt.Sprintf("layer-%d", layer), width)
+		for _, name := range names {
+			createOpenProfile(t, fx, name, importDoc())
+			storeOpenRevision(t, fx, name, importDoc(below...), below...)
+		}
+
+		below = names
+	}
+
+	createOpenProfile(t, fx, "root", importDoc())
+
+	if _, err := saveAs(t, fx, "admin", "root", importDoc(below...)); err != nil {
+		t.Errorf("save error = %v, want success", err)
+	}
+}
