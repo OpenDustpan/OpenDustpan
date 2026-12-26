@@ -426,7 +426,16 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	h.releaseForced(w, r, c, &writeTarget{obj: obj, ws: ws}, expect)
+	h.releaseForced(w, r, c, &forcedRelease{obj: obj, ws: ws, expect: expect})
+}
+
+// forcedRelease is one force-unlock: the object of the unit, its workspace and
+// the lock that the release must end. The request has no state, so it reserves
+// no body.
+type forcedRelease struct {
+	obj    identity.Object
+	ws     workspace.Workspace
+	expect workspace.Lock
 }
 
 // releaseForced does the force-unlock of target for a caller that may do it. It still
@@ -435,11 +444,9 @@ func (h *Handler) forceUnlockWorkspace(
 //
 // Defense in depth: the guard refuses each force-unlock by a job before this step.
 // These two parts do not rely on it.
-func (h *Handler) releaseForced(
-	w http.ResponseWriter, r *http.Request, c call, target *writeTarget, expect workspace.Lock,
-) {
+func (h *Handler) releaseForced(w http.ResponseWriter, r *http.Request, c call, target *forcedRelease) {
 	ctx := r.Context()
-	obj, ws := target.obj, target.ws
+	obj, ws, expect := target.obj, target.ws, target.expect
 
 	allow, err := h.rules().Allowance(ctx, c.principal, ws, obj)
 	if err != nil {
