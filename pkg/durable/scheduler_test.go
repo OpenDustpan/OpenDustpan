@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -136,8 +137,16 @@ func TestNewSchedulerValidates(t *testing.T) {
 	noOwner := schedulerConfig(store, 0, ok)
 	noOwner.Owner = ""
 
+	longOwner := schedulerConfig(store, 0, ok)
+	longOwner.Owner = strings.Repeat("a", 129)
+
+	lineFeed := schedulerConfig(store, 0, ok)
+	lineFeed.Owner = "ins-test\nlevel=ERROR"
+
 	cases := map[string]durable.SchedulerConfig{
 		"no owner":       noOwner,
+		"a long owner":   longOwner,
+		"a line feed":    lineFeed,
 		"no store":       schedulerConfig(nil, 0, ok),
 		"no schedule":    schedulerConfig(store, 0),
 		"bad schedule":   schedulerConfig(store, 0, bad),

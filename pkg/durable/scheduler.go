@@ -51,8 +51,8 @@ type Scheduler struct {
 
 // NewScheduler checks cfg, fills its defaults and returns a Scheduler. It
 // returns ErrInvalid, wrapped with the reason, for a config without a store,
-// a schedule or an owner, for a schedule that fails Validate, and for two schedules
-// with one name.
+// a schedule or an owner, for a schedule or an owner that fails ValidateEnsure,
+// and for two schedules with one name.
 func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 	if cfg.Store == nil || len(cfg.Schedules) == 0 {
 		return nil, fmt.Errorf("%w: a scheduler needs a store and at least one schedule", ErrInvalid)
@@ -65,7 +65,10 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 	seen := make(map[string]bool, len(cfg.Schedules))
 
 	for _, spec := range cfg.Schedules {
-		if err := spec.Validate(); err != nil {
+		// Defense in depth: EnsureSchedule of each store checks the owner too.
+		// This check stays, because Run would only try again without end, and
+		// no job would run.
+		if err := spec.ValidateEnsure(cfg.Owner); err != nil {
 			return nil, err
 		}
 
