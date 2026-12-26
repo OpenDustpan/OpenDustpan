@@ -359,13 +359,8 @@ func checkBreakGlassRequestEntries(t *testing.T, entries []audit.Entry, sessionI
 		found[route]++
 	}
 
-	if want := map[string]int{
-		"GET /api/server/session":        1,
-		"POST /api/dustpan/v1/me/tokens": 1,
-	}; !maps.Equal(
-		found,
-		want,
-	) {
+	want := map[string]int{"GET /api/server/session": 1, "POST /api/dustpan/v1/me/tokens": 1}
+	if !maps.Equal(found, want) {
 		t.Fatalf("entries of the requests of the session = %v, want %v", found, want)
 	}
 }
