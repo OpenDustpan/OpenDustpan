@@ -274,11 +274,12 @@ It has the same `If-Match` rules as the settings. An example of its body:
 | --- | --- |
 | `pool` | The ID of a pool that runs jobs in the same namespace, or an empty text for none |
 | `applyTiming.value` | `post-merge`, or an empty text for none. The server refuses `pre-merge` for now. |
-| `applyTiming.allowOverride` | `false` to forbid another apply timing in a unit. It is `true` when the body does not have it. |
+| `applyTiming.allowOverride` | `false` to forbid another apply timing in a unit, `true` to allow it |
 
-The body must have `pool` and `applyTiming.value`. A body without one of them fails
-with 400 and the code `unit-settings.invalid`, and changes nothing. Read the defaults
-first, and send each value that must stay, also `allowOverride`.
+The body must have each of these fields. A body without one of them, or with `null`
+for one, fails with 400 and the code `unit-settings.invalid`, and changes nothing. So
+no write clears a default without notice. Read the defaults first, and send each value
+that must stay.
 
 A `false` for `allowOverride` with an empty `value` fails with 400. A change of the pool
 applies to the jobs that start later. No change of the defaults changes a record of a

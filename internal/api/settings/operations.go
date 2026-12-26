@@ -58,7 +58,8 @@ func suggestionsSchema() apidesc.Body {
 
 func defaultsRequestSchema() apidesc.Body {
 	return apidesc.Typed[defaultsBody]("UnitDefaultsRequest",
-		apidesc.Named[timingRequest]("UnitDefaultsApplyTimingRequest"))
+		apidesc.Named[timingRequest]("UnitDefaultsApplyTimingRequest"),
+		apidesc.Declare[sentBool](map[string]any{"type": "boolean"}))
 }
 
 func defaultsResponseSchema() apidesc.Body {

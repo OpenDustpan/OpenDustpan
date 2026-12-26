@@ -13006,6 +13006,7 @@
           }
         },
         "required": [
+          "allowOverride",
           "value"
         ],
         "type": "object"

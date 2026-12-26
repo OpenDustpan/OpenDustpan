@@ -384,7 +384,7 @@ func (fx *unitSettingsFixture) setsNamespaceDefaults(ctx context.Context, t *tes
 			unitDefaultsPath,
 			http.StatusOK,
 			inDoc(fx.pool, `"version":1`),
-		).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":""}}`, `"0"`),
+		).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"","allowOverride":true}}`, `"0"`),
 	)
 	fx.run(
 		ctx,
@@ -395,7 +395,7 @@ func (fx *unitSettingsFixture) setsNamespaceDefaults(ctx context.Context, t *tes
 			unitDefaultsPath,
 			http.StatusForbidden,
 			nil,
-		).sending(http.MethodPut, `{"pool":"","applyTiming":{"value":""}}`, `"1"`),
+		).sending(http.MethodPut, `{"pool":"","applyTiming":{"value":"","allowOverride":true}}`, `"1"`),
 	)
 	fx.run(ctx, t, fx.admin, readStep("show the default pool as the origin of the pool of a unit",
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"pool": "namespace-default"})))
@@ -416,15 +416,15 @@ func (fx *unitSettingsFixture) forbidsAnApplyTiming(ctx context.Context, t *test
 	).sending(http.MethodPut, `{"applyTiming":"pre-merge"}`, `"0"`))
 	fx.run(ctx, t, fx.admin, readStep("refuse an apply before the merge in the defaults", unitDefaultsPath,
 		http.StatusUnprocessableEntity, inDoc("unit-settings.apply-timing-unavailable"),
-	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"pre-merge"}}`, `"2"`))
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"pre-merge","allowOverride":true}}`, `"2"`))
 	fx.run(ctx, t, fx.admin, readStep("show the namespace as the origin of the apply timing",
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"applyTiming": "namespace-default"})))
-	fx.run(ctx, t, fx.admin, readStep("refuse defaults with no apply timing", unitDefaultsPath,
+	fx.run(ctx, t, fx.admin, readStep("refuse defaults that do not say if a unit can override", unitDefaultsPath,
 		http.StatusBadRequest, inDoc("unit-settings.invalid"),
-	).sending(http.MethodPut, `{"pool":"`+fx.pool+`"}`, `"2"`))
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"post-merge"}}`, `"2"`))
 	fx.run(ctx, t, fx.admin, readStep("allow another apply timing again", unitDefaultsPath, http.StatusOK,
 		inDoc(`"applyTiming":{"value":"","allowOverride":true}`, `"version":3`),
-	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":""}}`, `"2"`))
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"","allowOverride":true}}`, `"2"`))
 }
 
 // bulkResultOf is one result of a bulk answer.

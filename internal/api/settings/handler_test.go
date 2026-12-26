@@ -451,7 +451,7 @@ func TestSuggestionsNeverSetAField(t *testing.T) {
 
 // poolDefaults is a body of the unit defaults with a pool and no apply timing.
 func poolDefaults(pool string) string {
-	return `{"pool":"` + pool + `","applyTiming":{"value":""}}`
+	return `{"pool":"` + pool + `","applyTiming":{"value":"","allowOverride":true}}`
 }
 
 // TestUnitDefaultsNeedEachDefault sends bodies that would clear a default without notice.
@@ -466,20 +466,26 @@ func TestUnitDefaultsNeedEachDefault(t *testing.T) {
 	for _, body := range []string{
 		`{}`,
 		`{"pool":""}`,
-		`{"applyTiming":{"value":""}}`,
+		`{"applyTiming":{"value":"","allowOverride":true}}`,
 		`{"pool":"","applyTiming":{}}`,
 		`{"pool":"","applyTiming":null}`,
-		`{"pool":"","applyTiming":{"value":null}}`,
+		`{"pool":"","applyTiming":{"value":null,"allowOverride":true}}`,
+		`{"pool":"","applyTiming":{"value":""}}`,
+		`{"pool":"","applyTiming":{"value":"","allowOverride":null}}`,
 		`{"pool":"","applyTiming":{"allowOverride":true}}`,
-		`{"pool":null,"applyTiming":{"value":""}}`,
+		`{"pool":null,"applyTiming":{"value":"","allowOverride":true}}`,
 	} {
 		rec := r.call(t, http.MethodPut, defaultsPath, body, ifMatch(`"1"`))
 		wantStatus(t, rec, http.StatusBadRequest, errcode.UnitSettingsInvalid)
 
-		if !strings.Contains(rec.Body.String(), "send pool and applyTiming.value") {
+		if !strings.Contains(rec.Body.String(), "send pool, applyTiming.value and applyTiming.allowOverride") {
 			t.Fatalf("refusal of %s = %s, want the names of the fields", body, rec.Body.String())
 		}
 	}
+
+	wrongType := `{"pool":"","applyTiming":{"value":"","allowOverride":"no"}}`
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, wrongType, ifMatch(`"1"`)), http.StatusBadRequest,
+		errcode.RequestBodyInvalid)
 
 	kept := r.call(t, http.MethodGet, defaultsPath, "", nil).Body.String()
 	if !strings.Contains(kept, `"applyTiming":{"value":"post-merge","allowOverride":false}`) ||
@@ -529,7 +535,7 @@ func TestApplyTiming(t *testing.T) {
 	t.Parallel()
 
 	const (
-		open      = `{"pool":"","applyTiming":{"value":"post-merge"}}`
+		open      = `{"pool":"","applyTiming":{"value":"post-merge","allowOverride":true}}`
 		forbidden = `{"pool":"","applyTiming":{"value":"post-merge","allowOverride":false}}`
 		early     = `{"applyTiming":"pre-merge"}`
 	)
@@ -549,7 +555,7 @@ func TestApplyTiming(t *testing.T) {
 	timing("post-merge", "built-in-default")
 
 	for _, bad := range []string{
-		`{"pool":"","applyTiming":{"value":"later"}}`,
+		`{"pool":"","applyTiming":{"value":"later","allowOverride":true}}`,
 		`{"pool":"","applyTiming":{"value":"","allowOverride":false}}`,
 	} {
 		wantStatus(t, r.call(t, http.MethodPut, defaultsPath, bad, ifMatch(`"0"`)), http.StatusBadRequest,
@@ -562,7 +568,6 @@ func TestApplyTiming(t *testing.T) {
 	rec := r.call(t, http.MethodPut, defaultsPath, open, ifMatch(`"0"`))
 	wantStatus(t, rec, http.StatusOK, "")
 
-	// An override that the request does not name is allowed, and the answer says so.
 	if body := rec.Body.String(); !strings.Contains(body, `"applyTiming":{"value":"post-merge","allowOverride":true}`) {
 		t.Fatalf("answer = %s, want the effective flag", body)
 	}
@@ -608,8 +613,13 @@ func TestApplyTimingThatHasNoEffectIsRefused(t *testing.T) {
 
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"pre-merge"}`, ifMatch(`"0"`)),
 		http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable)
-	wantStatus(t, r.call(t, http.MethodPut, defaultsPath,
-		`{"pool":"","applyTiming":{"value":"pre-merge"}}`, ifMatch(`"0"`)), http.StatusUnprocessableEntity,
+	wantStatus(t, r.call(
+		t,
+		http.MethodPut,
+		defaultsPath,
+		`{"pool":"","applyTiming":{"value":"pre-merge","allowOverride":true}}`,
+		ifMatch(`"0"`),
+	), http.StatusUnprocessableEntity,
 		errcode.UnitSettingsApplyTimingUnavailable)
 
 	read := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil))
@@ -619,7 +629,7 @@ func TestApplyTimingThatHasNoEffectIsRefused(t *testing.T) {
 
 	// The write of the default value passes at version 0, so no refused write was stored.
 	wantStatus(t, r.call(t, http.MethodPut, defaultsPath,
-		`{"pool":"","applyTiming":{"value":"post-merge"}}`, ifMatch(`"0"`)), http.StatusOK, "")
+		`{"pool":"","applyTiming":{"value":"post-merge","allowOverride":true}}`, ifMatch(`"0"`)), http.StatusOK, "")
 	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"post-merge"}`, ifMatch(`"0"`)),
 		http.StatusOK, "")
 }
