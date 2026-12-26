@@ -26,6 +26,10 @@ identity OpenDustpan checked. The next list says how:
 - The Pulumi `decrypt` and `batch-decrypt` routes write one entry each with
   the action `unit:decrypt`, the count of values in `valueCount` and an empty
   `version` and value path.
+- The Pulumi `encrypt` and `batch-encrypt` routes answer no secret value, so a
+  request that the server allows writes no entry. A request that the server
+  refuses for a missing permission writes an entry of the kind `change` with the
+  action `unit:encrypt`.
 - The OpenTofu state download writes one entry with the action
   `unit:read-secrets`, the state version in `version` and an empty value
   path. The TFE-compatible API (`GET /api/v2/state-versions/{id}/download`)
@@ -122,11 +126,13 @@ An entry holds these fields:
   this header: with an access token, their channel is `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
-  its own: `startup` and `config-file` (see "Settings entries").
+  its own: `startup` (see "Settings entries" and "Schedule interval entries")
+  and `config-file` (see "Settings entries").
 - `changes`: the keys of the entry with their values, else omitted. Each
   change holds `key`, `new`, and when they apply, `old`, `layer` and
   `takesEffect`. A `startup` or `config-file` entry holds its settings
-  here.
+  here. A `startup` entry of a changed schedule holds the interval (see
+  "Schedule interval entries").
 - `reason`: the text that a person gave for the action, or a text of the
   server, for example the starter pack that made a gate. Else omitted. It has
   at most 500 Unicode code points. A reason that is too long, or that holds
@@ -390,7 +396,8 @@ A request with no valid credential answers 401 and writes no denial entry, becau
 - `channel`: `console` for a request that the console session signed in, whatever its `Dustpan-Channel` header says. For a request with an access token, the channel that the header declares, and `api` for an unknown value or no header.
 
 The check of the action can fail with an error that is not a refusal. The request then gets that error, and the server writes an entry too.
-The `reason` is then `authorization failed on` and the route. It never holds the text of the error.
+If the database did not answer, the `reason` is `the store did not answer on` and the route. The server does not know then whether a rule refuses the request. For any other error, the `reason` is `authorization failed on` and the route. It never holds the text of the error.
+A gate can refuse a state write and the database can then fail to store the decision record. If the database did not answer, the client gets 503, because it may send the write again. For any other error, the client gets 403 with the code `gate.unavailable`. In both cases, the `reason` names the refusal, for example `state.write refused with gate.denied; the decision record was not stored`.
 
 An entry holds no request body, no header value and no secret.
 In the subject, the object and the reason, the server writes each control character, format character, line separator and paragraph separator as `\uXXXX`.
@@ -428,6 +435,7 @@ The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opent
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
 The API is part of the key too.
 A refusal on the TFE-compatible API and a refusal on the OpenTofu HTTP backend write one entry each.
+An entry with the reason `the store did not answer` has its own key, so an outage does not hide a refusal, and a refusal does not hide an outage.
 Each namespace that does not exist counts as the same namespace, so a principal cannot make keys with names that it invents.
 
 The server tracks at most 4096 keys, and at most 64 keys for each principal.
@@ -568,6 +576,18 @@ A sensitive setting (the database URL and each secret) shows only `set` or
 `not set`, never the value. When the server cannot write the start entry,
 the start stops. When it cannot write the entry of a reload, it keeps the
 old configuration and the reload fails.
+
+## Schedule interval entries
+
+Each background job has a schedule, and the database holds one interval for it.
+When the start of a server changes this interval, the server writes one entry to the installation log (`@server`). The entry and the change are one transaction.
+
+- The action is `server:change-schedule-interval`, the kind is `change` and the channel is `startup`.
+- The subject is the ID of the server process that started. The object is the name of the schedule.
+- `changes` holds the key `interval` with the `old` and the `new` interval, for example `7h0m0s` and `1h0m0s`.
+- `reason` says why the server made the change.
+
+A start with the interval that the database holds writes no entry.
 
 ## Read the entries
 
@@ -742,6 +762,11 @@ A session with an old sign-in answers 401 with the same error code.
 The CLI cannot give a fresh authentication.
 `opendustpan audit-chain approve` sends no request.
 It prints where to approve and ends with an error.
+
+The approval answers 409 with the error code `audit-chain.changed` when another server process changed the state of the chain first.
+The approval then does not change the state of the chain, and it writes no entry.
+The server can stay in maintenance mode while a change waits.
+Read the state again before you repeat the approval.
 
 `opendustpan audit-chain status --server https://dustpan.example` shows the state of the chain and whether a change waits.
 The command reads the admin token from `DUSTPAN_ADMIN_TOKEN` or `DUSTPAN_ADMIN_TOKEN_FILE`.

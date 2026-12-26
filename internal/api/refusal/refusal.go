@@ -74,7 +74,14 @@ const (
 	// ReasonFailed is the reason when the Authorizer returned an error that is
 	// not a refusal. The entry never holds the text of that error.
 	ReasonFailed = "authorization failed"
+	// ReasonStoreLost is the reason when the server could not decide because
+	// the store did not answer. No rule refused the principal.
+	ReasonStoreLost = "the store did not answer"
 )
+
+// storeLostCode is the code of an outage in the key of the limiter. A refusal
+// and an outage in the same window then each write an entry.
+const storeLostCode = "store-lost"
 
 // MaxCodeBytes bounds the code of a KeyHint in the key of the limiter. Record cuts
 // a longer code to this length, so two codes that share their first MaxCodeBytes
@@ -246,7 +253,7 @@ func New(
 // Authorize returns, unless the limiter holds it back. The entry records the
 // principal, the action, the object, the route and the reason, never the
 // request body or a header value. An error of the Authorizer that is not a
-// refusal gets an entry too, with the reason "authorization failed". A failed
+// refusal gets an entry too, with the reason of FailureReason. A failed
 // append logs and counts the failure. It does not change the answer: the
 // error is still returned, and a refusal never turns into a success.
 func (r *Recorder) Authorize(
@@ -282,6 +289,17 @@ func ReasonFor(err error) string {
 		return ReasonPolicy
 	}
 
+	return FailureReason(err)
+}
+
+// FailureReason returns the reason of the entry for a request that the
+// Authorizer could not decide: ReasonStoreLost for a store that did not
+// answer, and ReasonFailed for any other error.
+func FailureReason(err error) string {
+	if errors.Is(err, namespace.ErrUnavailable) {
+		return ReasonStoreLost
+	}
+
 	return ReasonFailed
 }
 
@@ -290,8 +308,15 @@ func ReasonFor(err error) string {
 // holder. Reason says why, in a short sentence. The limiter, the cleaning of
 // the text and the handling of a failed append are the same as for Authorize.
 // Record never returns an error: the caller returns its own refusal.
+// A denial with the reason ReasonStoreLost has its own key in the limiter, so
+// an outage never hides a refusal, and a refusal never hides an outage.
 func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Principal, d Denial) {
-	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: "", ByClient: false})
+	code := ""
+	if d.Reason == ReasonStoreLost {
+		code = storeLostCode
+	}
+
+	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: code, ByClient: false})
 }
 
 // RecordKeyed is Record with a hint for the key of the limiter. The limit is

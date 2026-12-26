@@ -2,7 +2,7 @@ package pulumi
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -16,22 +16,16 @@ import (
 // CLI splits it. A batch with one entry may hold up to the checkpoint bound,
 // because the CLI cannot split one entry.
 func (h *Handler) journalEntries(w http.ResponseWriter, r *http.Request, call LeaseCall) {
+	serveBody(h, w, r, bodyRoute[[]byte]{
+		owner: call.Starter, limit: int64(h.updates.MaxCheckpointBytes()), tooLarge: stack.ErrTooLarge,
+		decode: decodeJSONText,
+		use:    func(w http.ResponseWriter, body []byte) { h.storeJournal(w, r, call, body) },
+	})
+}
+
+func (h *Handler) storeJournal(w http.ResponseWriter, r *http.Request, call LeaseCall, body []byte) {
 	ctx := r.Context()
-
 	limit := int64(h.updates.MaxJournalBatchBytes())
-	readLimit := int64(h.updates.MaxCheckpointBytes())
-
-	releaseHold, ok := h.hold(w, r, readLimit)
-	if !ok {
-		return
-	}
-
-	defer releaseHold()
-
-	body, ok := h.readJournalBody(w, r, readLimit)
-	if !ok {
-		return
-	}
 
 	// Defense in depth: the journal writer of the update service refuses a
 	// large batch with more than one entry too; this check stays so that the
@@ -67,39 +61,17 @@ func (h *Handler) singleEntry(w http.ResponseWriter, r *http.Request, body []byt
 	return true
 }
 
-// readJournalBody reads one journal batch as the decompressed JSON the CLI
-// sent. It bounds the decompressed size by limit, so a gzip bomb cannot exhaust
-// memory, and maps an oversized body to 413.
-func (h *Handler) readJournalBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
-	counted, release, ok := h.largeReader(w, r, limit)
-	if !ok {
-		return nil, false
-	}
-
-	defer release()
-
-	body, err := io.ReadAll(counted)
-	if counted.n > limit {
-		h.writeTooLarge(w, r, limit)
-
-		return nil, false
-	}
-
+// decodeJSONText reads the body as the JSON text that the client sent, after the
+// decompression.
+func decodeJSONText(d *bodyDecoder) ([]byte, error) {
+	body, err := io.ReadAll(d.raw)
 	if err != nil {
-		if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok && tooLarge != nil {
-			h.writeTooLarge(w, r, limit)
-		} else {
-			h.writeInvalidBody(r.Context(), w)
-		}
-
-		return nil, false
+		return nil, fmt.Errorf("read the body: %w", err)
 	}
 
 	if !json.Valid(body) {
-		h.writeInvalidBody(r.Context(), w)
-
-		return nil, false
+		return nil, fmt.Errorf("%w: not JSON", errInvalidBody)
 	}
 
-	return body, true
+	return body, nil
 }
