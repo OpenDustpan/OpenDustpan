@@ -219,6 +219,22 @@ func sealLater(ctx context.Context, ring *sessionkeysvc.Ring, now time.Time) <-c
 	return done
 }
 
+// errStillWaits is the result of a seal that did not end.
+var errStillWaits = errors.New("the seal still waits")
+
+// endedNow returns the result of a seal that needs no more time to end, or
+// errStillWaits.
+func endedNow(done <-chan error) error {
+	synctest.Wait()
+
+	select {
+	case err := <-done:
+		return err
+	default:
+		return errStillWaits
+	}
+}
+
 // TestStaleRingWaitsForTheReload proves that a caller that comes while another
 // caller reads a stale ring waits and gets its key, also when the other caller
 // is gone. A waiting caller whose context ends is refused at once.
@@ -232,7 +248,6 @@ func TestStaleRingWaitsForTheReload(t *testing.T) {
 		h := sessionkeytest.NewRingHarness(t)
 		ring, hold := slowRing(t, h, false)
 		before := h.Store.Lists()
-		start := time.Now()
 
 		first, leaveFirst := context.WithCancel(t.Context())
 		third, leaveThird := context.WithCancel(t.Context())
@@ -244,22 +259,18 @@ func TestStaleRingWaitsForTheReload(t *testing.T) {
 		leaveFirst()
 		leaveThird()
 
-		if err := <-gone; !errors.Is(err, session.ErrRingStale) || time.Since(start) != 0 {
-			t.Errorf("seal whose context ended = %v after %v, want ErrRingStale at once", err, time.Since(start))
+		if err := endedNow(gone); !errors.Is(err, session.ErrRingStale) {
+			t.Errorf("seal whose context ended = %v, want ErrRingStale at once", err)
 		}
 
 		close(hold)
 
-		if err := <-reader; err != nil {
+		if err := endedNow(reader); err != nil {
 			t.Errorf("seal of the caller that read = %v, want a seal", err)
 		}
 
-		if err := <-waiter; err != nil {
-			t.Errorf("seal during the read = %v, want a wait and a seal", err)
-		}
-
-		if took := time.Since(start); took != 0 {
-			t.Errorf("the callers waited %v after the end of the read, want 0", took)
+		if err := endedNow(waiter); err != nil {
+			t.Errorf("seal during the read = %v, want a seal at the end of the read", err)
 		}
 
 		if got := h.Store.Lists() - before; got != 1 {
@@ -279,21 +290,18 @@ func TestStaleRingSharesASlowRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := sessionkeytest.NewRingHarness(t)
 		ring, _ := slowRing(t, h, false)
-		start := time.Now()
 
 		calls := make([]<-chan error, 0, 10)
 		for range cap(calls) {
 			calls = append(calls, sealLater(t.Context(), ring, h.Clock.Now()))
 		}
 
+		<-time.NewTimer(session.KeyOnDemandReloadEvery - time.Nanosecond).C
+
 		for _, done := range calls {
-			if err := <-done; !errors.Is(err, session.ErrRingStale) {
+			if err := endedNow(done); !errors.Is(err, session.ErrRingStale) {
 				t.Errorf("seal with no answer of the store = %v, want ErrRingStale", err)
 			}
-		}
-
-		if took := time.Since(start); took >= session.KeyOnDemandReloadEvery {
-			t.Errorf("the callers waited %v, want less than %v", took, session.KeyOnDemandReloadEvery)
 		}
 	})
 }
@@ -308,7 +316,6 @@ func TestStaleRingReadThatPanics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := sessionkeytest.NewRingHarness(t)
 		ring, hold := slowRing(t, h, true)
-		start := time.Now()
 		ended := make(chan any, 1)
 
 		go func() {
@@ -328,8 +335,8 @@ func TestStaleRingReadThatPanics(t *testing.T) {
 			t.Error("the read did not panic")
 		}
 
-		if err := <-waiter; !errors.Is(err, session.ErrRingStale) || time.Since(start) != 0 {
-			t.Errorf("seal after the panic = %v after %v, want ErrRingStale at once", err, time.Since(start))
+		if err := endedNow(waiter); !errors.Is(err, session.ErrRingStale) {
+			t.Errorf("seal after the panic = %v, want ErrRingStale at once", err)
 		}
 
 		h.Clock.Advance(session.KeyOnDemandReloadEvery)
@@ -353,16 +360,10 @@ func TestStaleRingWaitHasALimit(t *testing.T) {
 		reader := sealLater(t.Context(), ring, h.Clock.Now())
 		waiter := sealLater(t.Context(), ring, h.Clock.Now())
 
-		<-time.After(session.KeyOnDemandReloadEvery)
-		synctest.Wait()
+		<-time.NewTimer(session.KeyOnDemandReloadEvery).C
 
-		select {
-		case err := <-waiter:
-			if !errors.Is(err, session.ErrRingStale) {
-				t.Errorf("seal during a read with no end = %v, want ErrRingStale", err)
-			}
-		default:
-			t.Errorf("the seal still waits after %v", session.KeyOnDemandReloadEvery)
+		if err := endedNow(waiter); !errors.Is(err, session.ErrRingStale) {
+			t.Errorf("seal during a read with no end = %v, want ErrRingStale", err)
 		}
 
 		close(hold)
