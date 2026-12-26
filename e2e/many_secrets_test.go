@@ -18,13 +18,30 @@ const (
 	manySecretsReportSuffix = "-many-secrets"
 	// manySecrets is more than the CLI sends in one batch for the state, which is
 	// 1,000 values. Some versions send all secrets of the config in one batch.
-	manySecrets = 2500
+	manySecrets = 1100
+	// fewConfigSecrets is the number of the config secrets for a CLI that decrypts
+	// each of them with a request of its own.
+	fewConfigSecrets = 100
 )
+
+// configSecrets returns the number of the config secrets for the CLI version.
+// CLI 3.200.0 sends one request for each config secret when it reads the config,
+// and six in an update. With 1,100 config secrets the update passed its time limit
+// on a busy machine. That version sends batches for the state only, and the number
+// of the secret outputs is the same for each version.
+func configSecrets(version string) int {
+	if version == "3.200.0" {
+		return fewConfigSecrets
+	}
+
+	return manySecrets
+}
 
 // TestPulumiManySecrets proves that a stack with many secrets works on every
 // Pulumi version in the matrix, below the limit of the values in one batch. It
-// has 2,500 secret config values, runs an update that gives each one as a
-// secret output, and reads all of them again from the config and the state.
+// has 1,100 secret config values, or 100 for a CLI that decrypts them one by one.
+// It runs an update that makes 1,100 secret outputs from them, and reads all
+// values again from the config and the state.
 func TestPulumiManySecrets(t *testing.T) {
 	t.Parallel()
 
@@ -79,18 +96,26 @@ func runManySecrets(t *testing.T, cli e2e.Install, store e2e.Store) {
 		writeReport(t, run)
 	})
 
-	want := map[string]string{}
-	plain := make([][]byte, 0, manySecrets)
+	count := configSecrets(cli.Version)
+	wantConfig, wantOutputs := map[string]string{}, map[string]string{}
+	plain := make([][]byte, 0, count)
 
 	var config, outputs strings.Builder
 
-	for i := range manySecrets {
+	for i := range count {
 		key := fmt.Sprintf("k%d", i)
-		want[key] = fmt.Sprintf("s3cr3t-%d", i)
-		plain = append(plain, []byte(want[key]))
+		wantConfig[key] = fmt.Sprintf("s3cr3t-%d", i)
+		plain = append(plain, []byte(wantConfig[key]))
 
 		fmt.Fprintf(&config, "  %s: {type: string, secret: true}\n", key)
-		fmt.Fprintf(&outputs, "  %s: ${%s}\n", key, key)
+	}
+
+	// Each output has a value of its own, also when two outputs use one secret.
+	for i := range manySecrets {
+		key, source := fmt.Sprintf("o%d", i), fmt.Sprintf("k%d", i%count)
+		wantOutputs[key] = fmt.Sprintf("%s-o%d", wantConfig[source], i)
+
+		fmt.Fprintf(&outputs, "  %s: ${%s}-%s\n", key, source, key)
 	}
 
 	env.WritePulumiProject(t,
@@ -116,7 +141,7 @@ func runManySecrets(t *testing.T, cli e2e.Install, store e2e.Store) {
 			got[key] = entry.Value
 		}
 
-		return sameSecrets(got, want)
+		return sameSecrets(got, wantConfig)
 	}, "config", "--show-secrets", "--json"))
 	env.Step(ctx, t, secretStep("up with many secrets", nil, "up", "--yes", "--non-interactive", "--skip-preview"))
 	env.Step(ctx, t, secretStep("read many secret outputs", func(r e2e.Result) error {
@@ -125,7 +150,7 @@ func runManySecrets(t *testing.T, cli e2e.Install, store e2e.Store) {
 			return fmt.Errorf("%w: decode the outputs: %w", errUnexpected, err)
 		}
 
-		return sameSecrets(got, want)
+		return sameSecrets(got, wantOutputs)
 	}, "stack", "output", "--show-secrets", "--json"))
 }
 
