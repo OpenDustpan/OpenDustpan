@@ -137,9 +137,9 @@ func FuzzLargeFileKey(f *testing.F) {
 			t.Fatalf("LargeFileKey(%q, %q) = %q, want the IDs as given", id, oid, key.String())
 		}
 
-		pack, err := source.PackKey(id)
-		if err == nil && pack.String() != "source/"+id+"/pack" {
-			t.Fatalf("PackKey(%q) = %q, want the ID as given", id, pack.String())
+		pack, err := source.PackKey(id, oid)
+		if err == nil && pack.String() != "source/"+id+"/"+oid {
+			t.Fatalf("PackKey(%q, %q) = %q, want the names as given", id, oid, pack.String())
 		}
 
 		sub, err := source.SubmodulePackKey(id, len(oid))
