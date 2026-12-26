@@ -8,5 +8,5 @@
 - Each of these calls now holds the lock, so a stop and a restore wait for it.
 - A stop and a restore also wait, for at most 15 seconds, until each database
   connection closed. When one stays open, the stop reports an error, and the
-  restore does not replace the database file.
+  restore does not replace the database file until that connection closed.
 - What to do: nothing.

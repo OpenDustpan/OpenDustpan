@@ -802,7 +802,7 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return err
 	}
 
-	if err := closeAndWait(s.conn, connCloseLimit); err != nil {
+	if err := s.closer.close(s.conn); err != nil {
 		reopenErr := s.reopenDatabase(ctx)
 
 		return errors.Join(fmt.Errorf("close database for restore: %w", err), reopenErr)

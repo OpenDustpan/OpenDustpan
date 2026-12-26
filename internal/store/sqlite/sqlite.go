@@ -160,6 +160,8 @@ type Store struct {
 	// Close or the swap removed them. Lock order: stagingMu, then mu, then enterGate. No path
 	// takes them in another order.
 	mu sync.RWMutex
+	// closer closes conn and each other pool that has the live database open.
+	closer poolCloser
 	// sweepMu is the sweep lock. One server process uses a SQLite file
 	// (processGuard), so a lock in this store is a lock for every sweep.
 	sweepMu sync.Mutex
@@ -401,11 +403,11 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	s.warnWideFiles(ctx, wide)
 
 	if err := s.migrate(ctx); err != nil {
-		return nil, errors.Join(err, conn.Close(), guard.release())
+		return nil, errors.Join(err, s.closer.close(conn), guard.release())
 	}
 
 	if err := s.installHousekeepingGrants(ctx); err != nil {
-		return nil, errors.Join(err, conn.Close(), guard.release())
+		return nil, errors.Join(err, s.closer.close(conn), guard.release())
 	}
 
 	guardCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -453,6 +455,7 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 		path:                     path,
 		allowWideFileMode:        false,
 		mu:                       sync.RWMutex{},
+		closer:                   poolCloser{mu: sync.Mutex{}, limit: 0, closing: nil},
 		sweepMu:                  sync.Mutex{},
 		enterGate:                newWriteGate(),
 		enterWait:                maxEnterWait,
@@ -640,7 +643,8 @@ func openDatabase(
 // for it first, so no checkpoint runs on a closed handle. It removes a
 // staged restore file first, so no scratch file survives the handle. It
 // releases the lock on the database file last, so another store can open
-// the file only after this one closed it.
+// the file only after this one closed it. When a connection stays open for
+// connCloseLimit, it returns an error and releases the lock on the file too.
 func (s *Store) Close() error {
 	if s.guardCancel != nil {
 		s.guardCancel()
@@ -660,7 +664,7 @@ func (s *Store) Close() error {
 		s.stagingPath = ""
 	}
 
-	if err := closeAndWait(s.conn, connCloseLimit); err != nil {
+	if err := s.closer.close(s.conn); err != nil {
 		return errors.Join(fmt.Errorf("close sqlite database: %w", err), s.processGuard.release())
 	}
 

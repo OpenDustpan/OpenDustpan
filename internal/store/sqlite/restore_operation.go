@@ -1119,14 +1119,14 @@ func (s *Store) ApplyRestoreArea(
 // staged file, and it does not rely on the check of the swap.
 func (s *Store) copyDurableFirstPass(
 	ctx context.Context, f durable.StepFence, a backup.StagingArea, path string,
-) error {
+) (err error) {
 	// The pass reads the live database, also through its path, so Close waits
 	// for it. The caller takes the lock again for the swap after this pass, so
 	// the lock must not stay held.
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	err := s.runTx(ctx, func(q *db.Queries) error {
+	err = s.runTx(ctx, func(q *db.Queries) error {
 		if _, _, fenceErr := fencedRestore(ctx, q, f, a.Restore); fenceErr != nil {
 			return fenceErr
 		}
@@ -1142,11 +1142,8 @@ func (s *Store) copyDurableFirstPass(
 		return err
 	}
 
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
+	// The connection has the live database attached.
+	defer func() { err = errors.Join(err, s.closer.close(conn)) }()
 
 	if attachErr := attachLiveDatabase(ctx, conn, s.path); attachErr != nil {
 		return attachErr

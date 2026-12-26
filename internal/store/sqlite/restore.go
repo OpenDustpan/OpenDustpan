@@ -464,17 +464,18 @@ func (s *Store) fenceStagedFile(
 		return 0, err
 	}
 
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
-
+	// The connection has the live database attached, so its close goes through
+	// the closer of the store.
 	if attachErr := attachLiveDatabase(ctx, conn, live); attachErr != nil {
-		return 0, attachErr
+		return 0, errors.Join(attachErr, s.closer.close(conn))
 	}
 
-	return applyStagedFence(ctx, conn, s.logger, keep, after)
+	expired, err := applyStagedFence(ctx, conn, s.logger, keep, after)
+	if closeErr := s.closer.close(conn); err != nil || closeErr != nil {
+		return 0, errors.Join(err, closeErr)
+	}
+
+	return expired, nil
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode

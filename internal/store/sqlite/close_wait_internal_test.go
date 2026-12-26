@@ -11,6 +11,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // slowConn is a connection whose rollback waits for release.
@@ -39,50 +42,25 @@ func (t slowTx) Rollback() error {
 	return nil
 }
 
-// TestCloseAndWaitWaitsForACanceledTransaction proves that closeAndWait
-// returns after the rollback of a canceled transaction ended, and that it
-// gives an error at its limit.
-func TestCloseAndWaitWaitsForACanceledTransaction(t *testing.T) {
+// TestPoolCloserWaitsForACanceledTransaction proves that a close returns
+// after the rollback of a canceled transaction ended.
+func TestPoolCloserWaitsForACanceledTransaction(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range []struct {
-		name    string
-		release time.Duration
-		want    error
-	}{
-		{"the rollback ends before the limit", time.Second, nil},
-		{"the rollback does not end before the limit", time.Hour, errConnectionsOpen},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		s := busyStore(t, "", release)
 
-			synctest.Test(t, func(t *testing.T) {
-				c := slowConn{release: make(chan struct{}), closed: &atomic.Bool{}}
-				conn := sql.OpenDB(fakeReadConnector{conn: c})
-				ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, func() { close(release) })
 
-				if _, err := conn.BeginTx(ctx, nil); err != nil {
-					t.Fatalf("begin: %v", err)
-				}
+		if err := s.Close(); err != nil {
+			t.Errorf("Close = %v, want nil", err)
+		}
 
-				cancel()
-				synctest.Wait()
-				time.AfterFunc(tt.release, func() { close(c.release) })
-
-				err := closeAndWait(conn, time.Minute)
-				if !errors.Is(err, tt.want) {
-					t.Errorf("closeAndWait = %v, want %v", err, tt.want)
-				}
-
-				if got, want := c.closed.Load(), tt.want == nil; got != want {
-					t.Errorf("connection closed = %t, want %t", got, want)
-				}
-
-				<-c.release
-				synctest.Wait()
-			})
-		})
-	}
+		if n := s.conn.Stats().OpenConnections; n != 0 {
+			t.Errorf("%d connections open after Close", n)
+		}
+	})
 }
 
 // busyStore returns a store at path with one connection that rolls back a
@@ -148,6 +126,15 @@ func TestSwapKeepsTheDatabaseWhileAConnectionIsOpen(t *testing.T) {
 			t.Errorf("the staged file moved: %v", err)
 		}
 
+		// The retry waits for the pool that the first swap closed.
+		if err := s.swapDatabaseLocked(t.Context(), temp); !errors.Is(err, errConnectionsOpen) {
+			t.Errorf("second swap = %v, want %v", err, errConnectionsOpen)
+		}
+
+		if _, err := os.Stat(temp); err != nil {
+			t.Errorf("the staged file moved: %v", err)
+		}
+
 		if err := s.Ping(t.Context()); err != nil {
 			t.Errorf("ping after the refused swap: %v", err)
 		}
@@ -158,4 +145,76 @@ func TestSwapKeepsTheDatabaseWhileAConnectionIsOpen(t *testing.T) {
 			t.Errorf("close: %v", err)
 		}
 	})
+}
+
+// stuckPool returns a closed pool with one connection that stays open until
+// the end of the test.
+func stuckPool(t *testing.T) *sql.DB {
+	t.Helper()
+
+	pool := sql.OpenDB(fakeReadConnector{conn: slowConn{release: nil, closed: &atomic.Bool{}}})
+
+	held, err := pool.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("hold a connection: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := held.Close(); closeErr != nil {
+			t.Errorf("release the connection: %v", closeErr)
+		}
+	})
+
+	if err = pool.Close(); err != nil {
+		t.Fatalf("close the pool of the held connection: %v", err)
+	}
+
+	return pool
+}
+
+// TestRestoreClosesItsConnectionsThroughTheCloser proves that the first pass
+// and the fence of a swap, which attach the live database to a connection of
+// their own, close it through the closer of the store: each reports a pool
+// that stays open.
+func TestRestoreClosesItsConnectionsThroughTheCloser(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		// arm calls block before the step that the case tests.
+		arm func(t *testing.T, s *Store, block func())
+	}{
+		{"the first pass", func(t *testing.T, s *Store, block func()) {
+			t.Helper()
+			block()
+
+			s.swapBeforeLockHook = func(context.Context) { t.Error("the swap went on after the first pass") }
+		}},
+		{"the fence", func(_ *testing.T, s *Store, block func()) { s.swapBeforeLockHook = func(context.Context) { block() } }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openSwapStore(t)
+			staged := storetest.StageRestoreArea(t, s)
+			live := s.conn
+
+			stuck := stuckPool(t)
+
+			tt.arm(t, s, func() { s.closer.limit, s.closer.closing = time.Millisecond, []*sql.DB{stuck} })
+
+			_, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+			if !errors.Is(err, errConnectionsOpen) {
+				t.Errorf("swap = %v, want %v", err, errConnectionsOpen)
+			}
+
+			// The close of the live database reopens it, so the same pool shows
+			// that the step failed and not that close.
+			if s.conn != live {
+				t.Error("the swap closed the live database")
+			}
+
+			s.closer.closing = nil
+		})
+	}
 }
