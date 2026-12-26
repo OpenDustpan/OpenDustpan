@@ -569,14 +569,16 @@ func TestServerConnectionHurriesTheRecords(t *testing.T) {
 }
 
 // TestFinalErrorStopsEachRequest checks that after a final error of the sink the job
-// proxy refuses each new request, also one to the server: no request passes without a
-// record.
+// proxy refuses each new request to a host. Only a tunnel to the server goes on, and not
+// after the end of the phase.
 //
-// Guard under test: stopped in reserve.
+// Guards under test: stopped in reserve, and passesWithNoRecord.
 func TestFinalErrorStopsEachRequest(t *testing.T) {
 	t.Parallel()
 
-	for _, final := range []error{proxy.ErrRecordsRefused, proxy.ErrRecordsEnded} {
+	for final, toServer := range map[error]int{
+		proxy.ErrRecordsRefused: http.StatusOK, proxy.ErrRecordsEnded: http.StatusServiceUnavailable,
+	} {
 		e := newEnv(t, withRules(tunnelRules), serverHost)
 		proxy.EndRecordsForTest(e.p, final)
 
@@ -584,8 +586,8 @@ func TestFinalErrorStopsEachRequest(t *testing.T) {
 			t.Errorf("%v: a request to a host = %d, want 503", final, status)
 		}
 
-		if status := connectStatus(t, e); status != http.StatusServiceUnavailable {
-			t.Errorf("%v: CONNECT to the server = %d, want 503", final, status)
+		if status := connectStatus(t, e); status != toServer {
+			t.Errorf("%v: CONNECT to the server = %d, want %d", final, status, toServer)
 		}
 	}
 }

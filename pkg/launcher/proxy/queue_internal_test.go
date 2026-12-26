@@ -647,6 +647,105 @@ func TestNoteKeepsTheLimit(t *testing.T) {
 	})
 }
 
+// begins reports whether a request to the peer to begins.
+func begins(p *Proxy, to peer) bool {
+	_, ok := p.begin(httptest.NewRecorder(), to)
+
+	return ok
+}
+
+// TestOnlyTheServerPassesWithNoRecord checks each end of the records: a tunnel to the server
+// goes on when the buffer is full or a sink refused the records, and no other request and
+// no other error does. Such a tunnel counts as one missing request.
+//
+// Guards under test: passesWithNoRecord, and toServerNoRecord in start and in finish.
+func TestOnlyTheServerPassesWithNoRecord(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		slots  int
+		final  error
+		closed bool
+		to     peer
+		want   bool
+	}{
+		"a full buffer, the server":      {0, nil, false, toServer, true},
+		"a full buffer, a host":          {0, nil, false, toHost, false},
+		"refused records, the server":    {10, ErrRecordsRefused, false, toServer, true},
+		"refused records, a host":        {10, ErrRecordsRefused, false, toHost, false},
+		"the end of the phase, a server": {10, ErrRecordsEnded, false, toServer, false},
+		"the end of the proxy, a server": {10, nil, true, toServer, false},
+	} {
+		// The records stop before the request begins, or after it.
+		for _, late := range []bool{false, true} {
+			if late && (tt.slots == 0 || tt.closed) {
+				continue
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				checkNoRecord(t, name, noRecordCase{
+					slots: tt.slots, final: tt.final, closed: tt.closed, to: tt.to, late: late, want: tt.want,
+				})
+			})
+		}
+	}
+}
+
+// noRecordCase is one case of TestOnlyTheServerPassesWithNoRecord.
+type noRecordCase struct {
+	slots  int
+	final  error
+	closed bool
+	to     peer
+	late   bool
+	want   bool
+}
+
+func checkNoRecord(t *testing.T, name string, c noRecordCase) {
+	t.Helper()
+
+	e := newQueueEnv(t, c.slots, nil)
+	p := recordProxy(e.q)
+	p.closed = c.closed
+
+	stop := func() {
+		if c.final != nil {
+			e.q.mu.Lock()
+			e.q.end(c.final)
+			e.q.mu.Unlock()
+		}
+	}
+
+	if !c.late {
+		stop()
+	}
+
+	rec := new(Record)
+
+	to, ok := p.begin(httptest.NewRecorder(), c.to)
+	if ok {
+		if c.late {
+			stop()
+		}
+
+		ok = p.start(rec, &to)
+		p.finish(rec, to)
+	}
+
+	if ok != c.want {
+		t.Errorf("%s, late %v: the request goes on: %v, want %v", name, c.late, ok, c.want)
+	}
+
+	if ok && (e.q.missed != 1 || e.q.lost != 0 || e.q.used != 0) {
+		t.Errorf("%s, late %v: %d missed, %d lost and %d slots in use, want 1, 0 and 0", name, c.late,
+			e.q.missed, e.q.lost, e.q.used)
+	}
+
+	if err := e.q.close(); err != nil && !errors.Is(err, ErrRecordsLost) {
+		t.Errorf("%s: close = %v", name, err)
+	}
+}
+
 // TestARequestWithNoRecordIsMissed checks that a request that the job proxy refuses for a
 // full buffer counts as missing, and that nothing counts after the end of the phase.
 //
@@ -655,11 +754,11 @@ func TestARequestWithNoRecordIsMissed(t *testing.T) {
 	t.Parallel()
 
 	for name, call := range map[string]func(p *Proxy) bool{
-		"begin": func(p *Proxy) bool { return p.begin(httptest.NewRecorder()) },
+		"begin": func(p *Proxy) bool { return begins(p, toHost) },
 		"begin after Close began": func(p *Proxy) bool {
 			p.closed = true
 
-			return p.begin(httptest.NewRecorder())
+			return begins(p, toHost)
 		},
 		"note": func(p *Proxy) bool {
 			p.note(new(Record))
@@ -704,7 +803,7 @@ func TestStartAndNoteCleanTheRecord(t *testing.T) {
 	t.Parallel()
 
 	for name, add := range map[string]func(p *Proxy, r *Record){
-		"start": func(p *Proxy, r *Record) { p.start(r, toHost) },
+		"start": func(p *Proxy, r *Record) { p.start(r, new(peer)) },
 		"note":  (*Proxy).note,
 	} {
 		synctest.Test(t, func(t *testing.T) {

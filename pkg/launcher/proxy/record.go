@@ -133,6 +133,9 @@ const (
 	toHost peer = iota
 	// toServer is the host of the server.
 	toServer
+	// toServerNoRecord is the host of the server, for a request that has no record: the
+	// buffer was full, or a sink refused the records.
+	toServerNoRecord
 )
 
 // queued is a record in a queue. The record itself does not show the peer.
