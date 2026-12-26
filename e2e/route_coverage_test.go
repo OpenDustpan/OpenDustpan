@@ -4,12 +4,15 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	pulumiapi "opendustpan.org/opendustpan/internal/api/pulumi"
 )
 
 // checkRouteCoverage fails for every served route that no e2e step reached.
@@ -37,6 +40,18 @@ func checkRouteCoverage(t *testing.T, dir string) {
 
 	served := e2e.ServedRoutes(t)
 	scope := coverageScope(served, runs)
+
+	if inJournal, err := journalRouteInScope(pulumiVersions(runs)); err != nil {
+		t.Errorf("route coverage: %v", err)
+	} else if !inJournal {
+		scope = slices.DeleteFunc(scope, func(route e2e.RouteRef) bool { return route == journalRoute() })
+
+		t.Logf(
+			"route coverage: %q is not checked: no Pulumi CLI of this run is in the verified journal range",
+			journalRoute(),
+		)
+	}
+
 	allowed := e2e.CoverageAllowlist()
 	uncovered := e2e.UncoveredRoutes(scope, allowed, entries)
 
@@ -110,6 +125,48 @@ func coverageScope(served []e2e.RouteRef, runs []e2e.Run) []e2e.RouteRef {
 	return out
 }
 
+// journalRoute is the route of the journal batches of the Pulumi CLI.
+func journalRoute() e2e.RouteRef {
+	return e2e.RouteRef{
+		Method: http.MethodPatch,
+		Path:   "/api/stacks/{namespace}/{project}/{stack}/update/{update}/journalentries",
+	}
+}
+
+// pulumiVersions returns the versions of the Pulumi CLI in runs.
+func pulumiVersions(runs []e2e.Run) []string {
+	var out []string
+
+	for i := range runs {
+		if runs[i].Tool == e2e.ToolPulumi {
+			out = append(out, runs[i].Version)
+		}
+	}
+
+	return out
+}
+
+// journalRouteInScope reports whether a Pulumi CLI of one of versions can reach
+// the journal route. The server offers journaling only to a CLI inside the
+// verified range, so a run with only the newest CLI, as in the nightly "latest"
+// job, cannot reach the route. The run of the pinned versions checks it. A
+// version that it cannot compare is an error, so that a broken report does not
+// hide the route.
+func journalRouteInScope(versions []string) (bool, error) {
+	for _, version := range versions {
+		inRange, err := cliSavesThroughJournal(version)
+		if err != nil {
+			return true, err
+		}
+
+		if inRange {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // inCoverageScope reports whether route's adapter ran: the Pulumi CLI table
 // needs a Pulumi run, the TFE-compatible and http backend tables need an
 // OpenTofu run, and every other table is always in scope.
@@ -141,5 +198,41 @@ func adapterOf(route e2e.RouteRef) string {
 		return e2e.ToolPulumi
 	default:
 		return ""
+	}
+}
+
+// TestJournalRouteCoverageScope proves that only a run with no CLI in the
+// verified journal range leaves the journal route out, and that the route is
+// one that the server serves.
+func TestJournalRouteCoverageScope(t *testing.T) {
+	t.Parallel()
+
+	if !slices.Contains(e2e.ServedRoutes(t), journalRoute()) {
+		t.Fatalf("the server does not serve %q", journalRoute())
+	}
+
+	verified := pulumiapi.VerifiedJournalCLIRange()
+
+	for _, tc := range []struct {
+		name     string
+		versions []string
+		want     bool
+		wantErr  bool
+	}{
+		{name: "newest in the range", versions: []string{verified.Newest}, want: true, wantErr: false},
+		{name: "oldest in the range", versions: []string{verified.Oldest}, want: true, wantErr: false},
+		{name: "above the range", versions: []string{"999.0.0"}, want: false, wantErr: false},
+		{name: "below the range", versions: []string{"3.200.0"}, want: false, wantErr: false},
+		{name: "one of two in the range", versions: []string{"999.0.0", verified.Newest}, want: true, wantErr: false},
+		{name: "no version", versions: []string{""}, want: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := journalRouteInScope(tc.versions)
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("journalRouteInScope = %t, %v, want %t and an error %t", got, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }
