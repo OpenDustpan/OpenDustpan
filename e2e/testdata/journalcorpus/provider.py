@@ -4,9 +4,10 @@ The inputs of a Thing say what each call does, so that a program can drive each
 kind of journal entry of the Pulumi CLI without a cloud. The provider keeps no
 state. The tests give it two paths in the environment:
 
-- CORPUS_GONE: a file with one resource name on each line. A read of such a
-  resource finds nothing.
-- CORPUS_MARKER: a file that a create with slow: true makes before it waits.
+- CORPUS_CLOUD: a file with what changed outside the program. A line "a" says
+  that the resource a is gone. A line "a=text" says that its value is now text.
+- CORPUS_MARKER: a file that a create or an update with slow: true makes before
+  it waits.
 """
 
 import json
@@ -34,8 +35,8 @@ INPUTS = {
     "deleteFirst": {"type": "boolean", "description": "A replacement deletes the old resource first."},
     "fail": {"type": "boolean", "description": "The create or the update fails."},
     "partial": {"type": "boolean", "description": "The create makes the resource and then fails."},
-    "failDelete": {"type": "boolean", "description": "The delete fails."},
-    "slow": {"type": "boolean", "description": "The create waits after it writes the marker file."},
+    "failDelete": {"type": "boolean", "description": "The delete fails, unless the resource is gone."},
+    "slow": {"type": "boolean", "description": "The create or the update waits after it writes the marker file."},
     "raw": {"type": "boolean", "description": "The output bytes holds bytes that are not UTF-8."},
     "early": {"type": "boolean", "description": "The provider asks for a refresh before each update."},
 }
@@ -73,12 +74,27 @@ def outputs(news):
     return struct(news)
 
 
-def is_gone(urn):
-    path = os.environ.get("CORPUS_GONE", "")
+def cloud():
+    """What changed outside the program: a name gives None if the resource is gone."""
+    path = os.environ.get("CORPUS_CLOUD", "")
     if not path or not os.path.exists(path):
-        return False
-    with open(path, encoding="utf-8") as names:
-        return name_of(urn) in names.read().split()
+        return {}
+    with open(path, encoding="utf-8") as lines:
+        pairs = [line.partition("=") for line in lines.read().split()]
+    return {name: value if sep else None for name, sep, value in pairs}
+
+
+def is_gone(urn):
+    return cloud().get(name_of(urn), "") is None
+
+
+def wait_for_kill(urn):
+    # The CLI has sent the begin entry of this step. The wait gives a save that
+    # is still on its way time to reach the server.
+    time.sleep(SETTLE_SECONDS)
+    with open(os.environ["CORPUS_MARKER"], "w", encoding="utf-8") as marker:
+        marker.write(name_of(urn))
+    time.sleep(SLOW_SECONDS)
 
 
 class Provider(provider_pb2_grpc.ResourceProviderServicer):
@@ -127,12 +143,7 @@ class Provider(provider_pb2_grpc.ResourceProviderServicer):
         if request.preview:
             return provider_pb2.CreateResponse(**out)
         if news.get("slow"):
-            # The CLI has sent the begin entry of this create. The wait gives a
-            # save that is still on its way time to reach the server.
-            time.sleep(SETTLE_SECONDS)
-            with open(os.environ["CORPUS_MARKER"], "w", encoding="utf-8") as marker:
-                marker.write(name_of(request.urn))
-            time.sleep(SLOW_SECONDS)
+            wait_for_kill(request.urn)
         if news.get("partial"):
             return self.partial(context, news, out)
         if news.get("fail"):
@@ -156,20 +167,25 @@ class Provider(provider_pb2_grpc.ResourceProviderServicer):
             return provider_pb2.ReadResponse()
         inputs = request.inputs if len(request.inputs.fields) else request.properties
         news = fields(inputs)
+        value = cloud().get(name_of(request.urn))
+        if value is not None:
+            news["value"] = value
         return provider_pb2.ReadResponse(
-            id=request.id, properties=outputs(news), inputs=inputs, refresh_before_update=bool(news.get("early"))
+            id=request.id, properties=outputs(news), inputs=struct(news), refresh_before_update=bool(news.get("early"))
         )
 
     def Update(self, request, context):
         news = fields(request.news)
         if news.get("fail") and not request.preview:
             context.abort(grpc.StatusCode.UNKNOWN, "the program asks for a failure")
+        if news.get("slow") and not request.preview:
+            wait_for_kill(request.urn)
         return provider_pb2.UpdateResponse(
             properties=outputs(news), refresh_before_update=bool(news.get("early"))
         )
 
     def Delete(self, request, context):
-        if fields(request.properties).get("failDelete"):
+        if fields(request.properties).get("failDelete") and not is_gone(request.urn):
             context.abort(grpc.StatusCode.UNKNOWN, "the program asks for a failure of the delete")
         return empty_pb2.Empty()
 

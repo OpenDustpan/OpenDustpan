@@ -15,12 +15,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 	pulumiapi "opendustpan.org/opendustpan/internal/api/pulumi"
+	"opendustpan.org/opendustpan/pkg/stack/replayertest"
 )
 
 const (
@@ -37,8 +39,20 @@ const (
 	maxCorpusBatch = 16 << 20
 )
 
-// errCorpusLeak is the error of a file that holds data of the machine.
-var errCorpusLeak = errors.New("the recorded file holds data of this machine")
+var (
+	// errCorpusLeak is the error of a file that holds data of the machine.
+	errCorpusLeak = errors.New("the recorded file holds data of this machine")
+	// errCorpusSequence is the error of batches that the CLI sent two times or
+	// that the server refused.
+	errCorpusSequence = errors.New("the entries of the batches are not in one sequence")
+)
+
+// machinePattern finds a directory of a machine, the start of a URL, and an
+// IPv4 address.
+var machinePattern = regexp.MustCompile(
+	`(^|[^A-Za-z0-9+/=])/(Users|build|data|etc|home|mnt|opt|private|root|run|srv|tmp|usr|var|workspace)/` +
+		`|https?://[^/"\\\s]*|\b\d{1,3}(\.\d{1,3}){3}\b`,
+)
 
 // outsideCorpusPattern finds the directory of a source file outside the project,
 // for example a file of the Python installation in a stack trace.
@@ -92,9 +106,12 @@ func TestRecordJournalCorpus(t *testing.T) {
 			on := newCorpusSide(t, e2e.NewEnv(t.Context(), t, onCLI, e2e.StoreSQLite), venv, yaml)
 			off := newCorpusSide(t, e2e.NewEnvWithJournalingOff(t.Context(), t, offCLI, e2e.StoreSQLite), venv, yaml)
 
-			for _, c := range corpusCases(string(extension)) {
+			cases := corpusCases(string(extension))
+			for _, c := range cases {
 				t.Run(c.name, func(t *testing.T) { recordCorpusCase(t, on, off, c) })
 			}
+
+			removeOldCorpusCases(t, cli.Version, cases)
 		})
 	}
 }
@@ -104,7 +121,7 @@ type corpusSide struct {
 	env *e2e.Env
 	// vars holds the environment of each command.
 	vars   []string
-	gone   string
+	cloud  string
 	marker string
 	// secrets are the texts that no recorded file may hold.
 	secrets []string
@@ -142,13 +159,13 @@ func newCorpusSide(t *testing.T, env *e2e.Env, venv, yaml string) *corpusSide {
 	}
 
 	s := &corpusSide{
-		env: env, gone: filepath.Join(env.Home(), "gone"), marker: filepath.Join(env.Home(), "marker"),
+		env: env, cloud: filepath.Join(env.Home(), "cloud"), marker: filepath.Join(env.Home(), "marker"),
 		vars: nil, secrets: machineTexts(t, env), mu: sync.Mutex{}, base: "", batches: nil, err: nil,
 	}
 	path := []string{bin, env.Install().Dir, os.Getenv("PATH")}
 	s.vars = []string{
 		"PATH=" + strings.Join(path, string(os.PathListSeparator)),
-		"CORPUS_GONE=" + s.gone,
+		"CORPUS_CLOUD=" + s.cloud,
 		"CORPUS_MARKER=" + s.marker,
 	}
 
@@ -286,7 +303,7 @@ func (s *corpusSide) step(ctx context.Context, t *testing.T, run corpusRun) {
 func (s *corpusSide) run(ctx context.Context, t *testing.T, run corpusRun) {
 	t.Helper()
 
-	s.env.WriteFile(t, s.gone, strings.Join(run.gone, "\n"))
+	s.env.WriteFile(t, s.cloud, strings.Join(run.cloud, "\n"))
 
 	switch {
 	case run.python:
@@ -416,7 +433,16 @@ func recordCorpusCase(t *testing.T, on, off *corpusSide, c corpusCase) {
 		)
 	}
 
-	files := map[string]string{"base.json": corpusBase(t, journaled.base), "export.json": checkpointed.export}
+	if err := checkCorpusSequence(journaled.batches); err != nil {
+		t.Fatal(err)
+	}
+
+	const otherBase = "the start state with journaling off"
+
+	files := map[string]string{
+		"base.json": corpusBase(t, journaled.base), "export.json": checkpointed.export,
+		otherBase: corpusBase(t, checkpointed.base),
+	}
 	for i, batch := range journaled.batches {
 		files[fmt.Sprintf("batch-%04d.json", i+1)] = string(batch)
 	}
@@ -432,25 +458,110 @@ func recordCorpusCase(t *testing.T, on, off *corpusSide, c corpusCase) {
 		files[name] = clean
 	}
 
-	writeCorpusCase(t, filepath.Join(journalCorpusDir, "v"+strings.TrimPrefix(release, "v")+"-"+c.name), files)
+	// Both sides must start from the same state. If not, the two results differ
+	// for another reason than the journal.
+	replayertest.Equal(t, "the start state with journaling on",
+		corpusDocument(files["base.json"]), corpusDocument(files[otherBase]))
+	delete(files, otherBase)
+
+	writeCorpusCase(t, corpusCaseDir(release, c.name), files)
 }
 
-// writeCorpusCase replaces the files of the directory dir.
+// corpusDocument returns the export that holds deployment.
+func corpusDocument(deployment string) []byte {
+	return []byte(`{"deployment":` + deployment + `}`)
+}
+
+// checkCorpusSequence refuses batches whose entries do not have each sequence
+// number from 1 one time. The recorder sees a batch before the server answers,
+// so a batch that the server refused, or that the CLI sent again, shows here.
+func checkCorpusSequence(batches [][]byte) error {
+	var got []int
+
+	for i, batch := range batches {
+		var doc struct {
+			Entries []map[string]json.RawMessage `json:"entries"`
+		}
+
+		if err := json.Unmarshal(batch, &doc); err != nil {
+			return fmt.Errorf("decode batch %d: %w", i+1, err)
+		}
+
+		for _, entry := range doc.Entries {
+			id, err := strconv.Atoi(string(entry["sequenceID"]))
+			if err != nil {
+				return fmt.Errorf("read a sequence number of batch %d: %w", i+1, err)
+			}
+
+			got = append(got, id)
+		}
+	}
+
+	slices.Sort(got)
+
+	for i, id := range got {
+		if id != i+1 {
+			return fmt.Errorf("%w: found %d in place of %d", errCorpusSequence, id, i+1)
+		}
+	}
+
+	return nil
+}
+
+// corpusCaseDir returns the directory of a case of a release.
+func corpusCaseDir(release, name string) string {
+	return filepath.Join(journalCorpusDir, "v"+strings.TrimPrefix(release, "v")+"-"+name)
+}
+
+// removeOldCorpusCases removes the cases of release that cases does not name,
+// for example after a new name of a case. A failed recording removes nothing.
+func removeOldCorpusCases(t *testing.T, release string, cases []corpusCase) {
+	t.Helper()
+
+	if t.Failed() {
+		return
+	}
+
+	found, err := filepath.Glob(corpusCaseDir(release, "*"))
+	if err != nil {
+		t.Fatalf("list the cases: %v", err)
+	}
+
+	for _, dir := range found {
+		if slices.ContainsFunc(cases, func(c corpusCase) bool { return dir == corpusCaseDir(release, c.name) }) {
+			continue
+		}
+
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatalf("remove an old case: %v", err)
+		}
+	}
+}
+
+// writeCorpusCase replaces the files of the directory dir. It writes a new
+// directory first, so an interrupt leaves no case with a part of its files.
 func writeCorpusCase(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
+
+	fresh, err := os.MkdirTemp(filepath.Dir(filepath.Dir(dir)), "corpus-*")
+	if err != nil {
+		t.Fatalf("make the directory: %v", err)
+	}
+
+	defer func() { _ = os.RemoveAll(fresh) }()
+
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(fresh, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
 
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatalf("remove the old files: %v", err)
 	}
 
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		t.Fatalf("make the directory: %v", err)
-	}
-
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
+	if err := os.Rename(fresh, dir); err != nil {
+		t.Fatalf("move the new files: %v", err)
 	}
 }
 
@@ -475,8 +586,9 @@ func corpusBase(t *testing.T, export string) string {
 }
 
 // cleanCorpusFile replaces the address of the server and the directory of each
-// source file outside the project in content. It refuses
-// content that still holds a text of this machine.
+// source file outside the project in content. It refuses content that still
+// holds one of the texts of this machine, or a text that looks like a directory
+// or an address of any machine.
 func cleanCorpusFile(content string, servers, refused []string) (string, error) {
 	for _, server := range servers {
 		content = strings.ReplaceAll(content, server, journalCorpusServer)
@@ -490,7 +602,45 @@ func cleanCorpusFile(content string, servers, refused []string) (string, error) 
 		}
 	}
 
+	for _, found := range machinePattern.FindAllString(content, -1) {
+		if found != journalCorpusServer {
+			return "", fmt.Errorf("%w: a directory or an address", errCorpusLeak)
+		}
+	}
+
 	return strings.TrimSpace(content) + "\n", nil
+}
+
+// TestCheckCorpusSequence checks that the recorder refuses a batch that the CLI
+// sent again, and a gap.
+func TestCheckCorpusSequence(t *testing.T) {
+	t.Parallel()
+
+	const first, second = `{"entries":[{"sequenceID":2},{"sequenceID":1}]}`, `{"entries":[{"sequenceID":3}]}`
+
+	tests := map[string]struct {
+		want    error
+		batches []string
+	}{
+		"one sequence":   {want: nil, batches: []string{first, second}},
+		"repeated batch": {want: errCorpusSequence, batches: []string{first, first, second}},
+		"missing batch":  {want: errCorpusSequence, batches: []string{second}},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			batches := make([][]byte, 0, len(tc.batches))
+			for _, b := range tc.batches {
+				batches = append(batches, []byte(b))
+			}
+
+			if err := checkCorpusSequence(batches); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 // TestCleanCorpusFile checks that the recorder replaces the address of the
@@ -516,7 +666,10 @@ func TestCleanCorpusFile(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 
-	for _, leak := range []string{home + "/file", "http://127.0.0.1:9999"} {
+	for _, leak := range []string{
+		home + "/file", "http://127.0.0.1:9999", "http://localhost:4321", "http://192.0.2.7:80", "192.0.2.7",
+		"/usr/local/lib/file.py", "/opt/build/person/src", "https://dustpan.example.org/x",
+	} {
 		if _, err := cleanCorpusFile(`{"text":"`+leak+`"}`, servers, refused); !errors.Is(err, errCorpusLeak) {
 			t.Errorf("%s: err = %v, want errCorpusLeak", leak, err)
 		}

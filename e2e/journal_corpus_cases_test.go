@@ -20,8 +20,9 @@ type corpusRun struct {
 	edit func(deployment map[string]any)
 	// args is the command line.
 	args []string
-	// gone names the resources that a read of the provider does not find.
-	gone []string
+	// cloud says what changed outside the program: "a" says that the resource a
+	// is gone, and "a=text" says that its value is now text.
+	cloud []string
 	// fail says that the command ends with an error.
 	fail bool
 	// kill stops the CLI with SIGKILL while the provider creates a resource,
@@ -105,7 +106,7 @@ NewComp("mig")
 // corpusCommand returns a command that runs program.
 func corpusCommand(program string, args ...string) corpusRun {
 	return corpusRun{
-		program: program, python: false, edit: nil, args: args, gone: nil, fail: false, kill: false,
+		program: program, python: false, edit: nil, args: args, cloud: nil, fail: false, kill: false,
 	}
 }
 
@@ -117,15 +118,21 @@ func corpusSnippet(args ...string) corpusRun {
 // corpusCrash returns an update that a kill of the CLI stops while the provider
 // creates the resource slow.
 func corpusCrash() corpusRun {
-	run := corpusUp(corpusProgram(corpusThing("a", "value: one"), corpusThing("slow", "slow: true", "a")))
+	return corpusKilled(corpusProgram(corpusThing("a", "value: one"), corpusThing("slow", "slow: true", "a")))
+}
+
+// corpusKilled returns an update to program that a kill of the CLI stops while
+// the provider works on the slow resource.
+func corpusKilled(program string) corpusRun {
+	run := corpusUp(program)
 	run.kill = true
 
 	return run
 }
 
-// corpusWithout returns an update after which the provider does not find gone.
-func corpusWithout(run corpusRun, gone ...string) corpusRun {
-	run.gone = gone
+// corpusAfter returns run after the changes of cloud outside the program.
+func corpusAfter(run corpusRun, cloud ...string) corpusRun {
+	run.cloud = cloud
 
 	return run
 }
@@ -193,12 +200,22 @@ func failLastSave(deployment map[string]any) {
 }
 
 // corpusCases returns each update that the corpus records. The extension
-// program comes from a file, because the recorder also gives it to the provider.
+// program comes from a file, because it is long.
 func corpusCases(extension string) []corpusCase {
 	one := corpusProgram(corpusThing("a", "value: one"), corpusThing("b", "value: one", "a"))
 	two := corpusProgram(corpusThing("a", "value: two"), corpusThing("b", "value: one", "a"))
 	linked := corpusProgram(corpusThing("a", "value: one"), corpusThing("b", "value: \"${a.value}\"", "a"))
 	single := corpusProgram(corpusThing("a", "value: one"))
+	replaced := corpusProgram(corpusThing("a", "key: new"), corpusThing("b", "value: one", "a"))
+	stuck := corpusProgram(corpusThing("a", "failDelete: true"), corpusThing("b", "value: one", "a"))
+	firstGone := corpusProgram(corpusThing("a", "key: new, deleteFirst: true, fail: true"))
+	links := corpusProgram(
+		corpusThing("a", "value: one"),
+		"  c: {type: \"corpus:index:Thing\", options: {parent: \"${a}\"}}\n",
+		"  d: {type: \"corpus:index:Thing\", options: {deletedWith: \"${a}\"}}\n",
+		"  e: {type: \"corpus:index:Thing\", options: {replaceWith: [\"${a}\"]}}\n",
+	)
+	refresh := corpusCommand("", "refresh", "--yes", "--skip-preview")
 	setup := func(runs ...corpusRun) []corpusRun { return runs }
 
 	return []corpusCase{
@@ -211,13 +228,27 @@ func corpusCases(extension string) []corpusCase {
 		},
 		{
 			name: "replace", since: "", setup: setup(corpusUp(one)),
-			update: corpusUp(corpusProgram(corpusThing("a", "key: new"), corpusThing("b", "value: one", "a"))),
+			update: corpusUp(replaced),
+		},
+		{name: "failed-replace", since: "", setup: setup(corpusUp(stuck)), update: corpusFailedUp(replaced)},
+		{
+			name: "after-failed-replace", since: "", setup: setup(corpusUp(stuck), corpusFailedUp(replaced)),
+			update: corpusAfter(corpusUp(""), "a"),
 		},
 		{
 			name: "replace-delete-first", since: "", setup: setup(corpusUp(one)),
 			update: corpusUp(corpusProgram(
 				corpusThing("a", "key: new, deleteFirst: true"), corpusThing("b", "value: one", "a"),
 			)),
+		},
+		{
+			name: "failed-replace-delete-first", since: "", setup: setup(corpusUp(single)),
+			update: corpusFailedUp(firstGone),
+		},
+		{
+			name: "after-failed-replace-delete-first", since: "",
+			setup:  setup(corpusUp(single), corpusFailedUp(firstGone)),
+			update: corpusUp(corpusProgram(corpusThing("a", "key: new, deleteFirst: true"))),
 		},
 		{name: "delete", since: "", setup: setup(corpusUp(one)), update: corpusUp(single)},
 		{
@@ -226,11 +257,20 @@ func corpusCases(extension string) []corpusCase {
 		},
 		{
 			name: "refresh", since: "", setup: setup(corpusUp(linked)),
-			update: corpusWithout(corpusCommand("", "refresh", "--yes", "--skip-preview"), "a"),
+			update: corpusAfter(refresh, "a"),
+		},
+		{
+			name: "refresh-change", since: "", setup: setup(corpusUp(one)),
+			update: corpusAfter(refresh, "a=changed"),
+		},
+		{name: "refresh-links", since: "", setup: setup(corpusUp(links)), update: corpusAfter(refresh, "a")},
+		{
+			name: "refresh-pending", since: "", setup: setup(corpusUp(single), corpusCrash()),
+			update: corpusAfter(refresh, "a=changed"),
 		},
 		{
 			name: "up-refresh", since: "", setup: setup(corpusUp(linked)),
-			update: corpusWithout(corpusUp("", "--refresh"), "a"),
+			update: corpusAfter(corpusUp("", "--refresh"), "a"),
 		},
 		{
 			name: "read", since: "", setup: setup(corpusUp(single)),
@@ -271,6 +311,17 @@ func corpusCases(extension string) []corpusCase {
 			update: corpusUp(corpusProgram(corpusThing("a", "value: two"))),
 		},
 		{
+			name: "crash-update", since: "", setup: setup(corpusUp(one)),
+			update: corpusKilled(corpusProgram(corpusThing("a", "slow: true"), corpusThing("b", "value: one", "a"))),
+		},
+		{
+			name: "after-crash-update", since: "",
+			setup: setup(corpusUp(one), corpusKilled(
+				corpusProgram(corpusThing("a", "slow: true"), corpusThing("b", "value: one", "a")),
+			)),
+			update: corpusUp(two),
+		},
+		{
 			name: "clear-pending", since: "", setup: setup(corpusUp(single), corpusCrash()),
 			update: corpusCommand("", "refresh", "--yes", "--skip-preview", "--clear-pending-creates"),
 		},
@@ -289,6 +340,11 @@ func corpusCases(extension string) []corpusCase {
 		{
 			name: "taint", since: "", setup: setup(corpusUp(one), corpusEdit(taintCorpusResource)),
 			update: corpusUp(one),
+		},
+		{
+			name: "target-other-than-taint", since: "", setup: setup(corpusUp(one), corpusEdit(taintCorpusResource)),
+			update: corpusUp(corpusProgram(corpusThing("a", "value: one"), corpusThing("b", "value: two")),
+				"--target", "urn:pulumi:dev::corpus::corpus:index:Thing::b"),
 		},
 		{
 			name: "refresh-before-update", since: "",
@@ -325,10 +381,19 @@ func corpusCases(extension string) []corpusCase {
 			setup:  setup(corpusUp(single), corpusSnippet("upsert", "s", "--value", "one")),
 			update: corpusUp(corpusProgram(corpusThing("a", "value: two"))),
 		},
+		{
+			name: "refresh-snippet", since: corpusSnippetSince,
+			setup:  setup(corpusUp(single), corpusSnippet("upsert", "s", "--value", "one")),
+			update: corpusAfter(refresh, "a=changed"),
+		},
 		{name: "extension", since: corpusExtensionSince, setup: nil, update: corpusPython(extension)},
 		{
 			name: "after-extension", since: corpusExtensionSince, setup: setup(corpusPython(extension)),
 			update: corpusPython(strings.Replace(extension, `"value": "one"`, `"value": "two"`, 1)),
+		},
+		{
+			name: "refresh-extension", since: corpusExtensionSince, setup: setup(corpusPython(extension)),
+			update: refresh,
 		},
 		{
 			name: "state-migration", since: corpusMigrationSince, setup: setup(corpusPython(migrationProgramV1)),

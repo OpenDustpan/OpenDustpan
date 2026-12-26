@@ -38,7 +38,7 @@ var errBaseOpen = errors.New("replayertest: the base cannot be opened")
 
 // providerIDPattern matches the random IDs that the engine assigns, for
 // example to the default provider on every run. Each run mints its own, so
-// the comparison ignores them.
+// the comparison numbers them.
 var providerIDPattern = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // Run runs the conformance suite on the replayers that newReplayer returns,
@@ -181,16 +181,17 @@ func readFile(t *testing.T, corpus fs.FS, name string) []byte {
 // leaves out what differs between two runs of the same update, or between the
 // two ways to save one state:
 //
-//   - the manifest, the secrets state and the times of a resource;
+//   - the manifest and the times of a resource, also in a pending operation;
 //   - the version, because the CLI lowers it for a server that does not name
 //     the newest version, and a replay does not. A replayer checks its version
 //     in its own tests;
-//   - an empty list of resources, empty metadata, and a property that depends
-//     on no resource. The CLI reads each of them like a member that is absent.
+//   - an empty list of resources, and a property that depends on no resource.
+//     The CLI reads each of them like a member that is absent.
 //
-// It writes one fixed marker for each provider-assigned ID, and it sorts the
+// It writes one numbered marker for each provider-assigned ID, and it sorts the
 // resources by URN: the checkpoint lists the resources in the order the engine
-// completed them, and a replay lists them in journal order.
+// completed them, and a replay lists them in journal order. Resources with one
+// URN keep their order, because the engine reads them in that order.
 func Normalize(raw []byte) (string, error) {
 	var doc struct {
 		Deployment map[string]any `json:"deployment"`
@@ -201,14 +202,6 @@ func Normalize(raw []byte) (string, error) {
 	}
 
 	delete(doc.Deployment, "manifest")
-
-	if metadata, ok := doc.Deployment["metadata"].(map[string]any); ok && len(metadata) == 0 {
-		delete(doc.Deployment, "metadata")
-	}
-
-	if providers, ok := doc.Deployment["secrets_providers"].(map[string]any); ok {
-		delete(providers, "state")
-	}
 
 	if resources, ok := doc.Deployment["resources"].([]any); ok {
 		texts, err := normalizeResources(resources)
@@ -223,39 +216,70 @@ func Normalize(raw []byte) (string, error) {
 		}
 	}
 
+	if pending, ok := doc.Deployment["pending_operations"].([]any); ok {
+		for _, v := range pending {
+			if operation, ok := v.(map[string]any); ok {
+				dropRunMembers(operation["resource"])
+			}
+		}
+	}
+
 	canonical, err := json.Marshal(doc, json.Deterministic(true))
 	if err != nil {
 		return "", fmt.Errorf("encode export: %w", err)
 	}
 
-	return providerIDPattern.ReplaceAllString(string(canonical), "provider-id"), nil
+	return numberProviderIDs(string(canonical)), nil
+}
+
+// numberProviderIDs replaces each provider-assigned ID in text with a marker
+// that holds its number, in the order in which the IDs first occur. So a
+// reference to a wrong provider still differs.
+func numberProviderIDs(text string) string {
+	numbers := map[string]int{}
+
+	return providerIDPattern.ReplaceAllStringFunc(text, func(id string) string {
+		n, ok := numbers[id]
+		if !ok {
+			n = len(numbers) + 1
+			numbers[id] = n
+		}
+
+		return fmt.Sprintf("provider-id-%d", n)
+	})
 }
 
 // normalizeResources returns the text of each resource without the members that
 // Normalize leaves out, sorted by URN. Two resources can have one URN, for
-// example after a replacement that failed, so the rest of the text decides
-// between them.
+// example after a replacement whose delete failed. They keep their order.
 func normalizeResources(resources []any) ([]string, error) {
+	slices.SortStableFunc(resources, func(a, b any) int {
+		return strings.Compare(resourceURN(a), resourceURN(b))
+	})
+
 	out := make([]string, 0, len(resources))
 
 	for i, res := range resources {
-		if r, ok := res.(map[string]any); ok {
-			delete(r, "created")
-			delete(r, "modified")
-			dropEmptyDependencies(r)
-		}
+		dropRunMembers(res)
 
 		text, err := json.Marshal(res, json.Deterministic(true))
 		if err != nil {
 			return nil, fmt.Errorf("encode resource %d: %w", i, err)
 		}
 
-		out = append(out, resourceURN(res)+" "+providerIDPattern.ReplaceAllString(string(text), "provider-id"))
+		out = append(out, resourceURN(res)+" "+string(text))
 	}
 
-	slices.Sort(out)
-
 	return out, nil
+}
+
+// dropRunMembers removes from the resource res what Normalize leaves out.
+func dropRunMembers(res any) {
+	if r, ok := res.(map[string]any); ok {
+		delete(r, "created")
+		delete(r, "modified")
+		dropEmptyDependencies(r)
+	}
 }
 
 // dropEmptyDependencies removes each property of r that depends on no resource.

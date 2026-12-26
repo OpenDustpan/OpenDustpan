@@ -1,1 +1,1 @@
-{"entries":[{"version":1,"kind":1,"sequenceID":7,"operationID":3,"removeOld":null,"removeNew":null,"pendingReplacementOld":2}]}
+{"entries":[{"version":1,"kind":0,"sequenceID":4,"operationID":2,"removeOld":null,"removeNew":null},{"version":1,"kind":1,"sequenceID":5,"operationID":2,"removeOld":1,"removeNew":null,"state":{"urn":"urn:pulumi:dev::corpus::pulumi:providers:corpus::default","custom":true,"id":"be79c09e-f184-4949-8212-b4946b07d9e2","type":"pulumi:providers:corpus","created":"2026-12-26T23:27:36.133615503Z","modified":"2026-12-26T23:27:36.133615503Z"}}]}
