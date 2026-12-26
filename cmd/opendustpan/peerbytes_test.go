@@ -30,10 +30,10 @@ func TestACommandWritesNoBytesOfThePeer(t *testing.T) {
 		return http.StatusOK, `{"id":"` + id + `","state":"failed","error":"no target"}`
 	})
 
-	bin := defaultlogtest.Build(t)
+	bin := buildBinary(t)
 
 	if !defaultlogtest.Repeat(func() bool {
-		stderr := defaultlogtest.Run(t, bin, []string{"DUSTPAN_ADMIN_TOKEN=" + token}, "backup", "--server", url)
+		stderr := runBinary(t, bin, []string{"DUSTPAN_ADMIN_TOKEN=" + token}, "backup", "--server", url)
 		if strings.Contains(stderr, token) {
 			t.Fatalf("standard error holds the token: %s", stderr)
 		}
@@ -66,14 +66,14 @@ func TestTheServerSendsALibraryLineToItsSinks(t *testing.T) {
 	// ends at its start.
 	url := defaultlogtest.EchoServer(t, func(string, string) (int, string) { return http.StatusOK, "" })
 
-	bin := defaultlogtest.Build(t)
+	bin := buildBinary(t)
 	variables := []string{
 		"DUSTPAN_ADMIN_TOKEN=fake-" + rand.Text() + rand.Text(), "AWS_ACCESS_KEY_ID=fake-id",
 		"AWS_SECRET_ACCESS_KEY=fake-key", "AWS_SESSION_TOKEN=" + token,
 	}
 
 	if !defaultlogtest.Repeat(func() bool {
-		stderr := defaultlogtest.Run(t, bin, variables,
+		stderr := runBinary(t, bin, variables,
 			"serve", "--database", "sqlite:"+filepath.Join(dir, "server.db"), "--listen", "127.0.0.1:0",
 			"--key-encryption-key-file", key, "--log-sink", "file:"+sink,
 			"--blob-store", "s3://bucket", "--s3-endpoint", url)

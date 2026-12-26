@@ -1,19 +1,14 @@
-// Package defaultlogtest starts a hostile HTTP peer and a built binary, to
-// check that the binary writes no bytes of the peer to its standard error.
+// Package defaultlogtest starts a hostile HTTP peer, to check that a binary
+// writes no bytes of the peer to its standard error.
 package defaultlogtest
 
 import (
 	"bufio"
-	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -95,36 +90,6 @@ func echo(t *testing.T, conn net.Conn, answer Answer) {
 	}
 }
 
-// Build builds the main package of the working directory of the test and
-// returns the path of the binary.
-func Build(t *testing.T) string {
-	t.Helper()
-
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("find the go tool: %v", err)
-	}
-
-	bin := filepath.Join(t.TempDir(), "binary")
-
-	out, err := command(goBin, os.Environ(), "build", "-o", bin, ".").CombinedOutput()
-	if err != nil {
-		t.Fatalf("build the binary: %v\n%s", err, out)
-	}
-
-	return bin
-}
-
-// command returns the process of the program at the absolute path prog, with no
-// shell and no lookup.
-func command(prog string, env []string, args ...string) *exec.Cmd {
-	return &exec.Cmd{
-		Path: prog, Args: append([]string{prog}, args...), Env: env, Dir: "", Stdin: nil, Stdout: nil,
-		Stderr: nil, ExtraFiles: nil, SysProcAttr: nil, Process: nil, ProcessState: nil, Err: nil, Cancel: nil,
-		WaitDelay: 0,
-	}
-}
-
 // maxRuns is the limit of Repeat.
 const maxRuns = 20
 
@@ -139,22 +104,4 @@ func Repeat(run func() bool) bool {
 	}
 
 	return false
-}
-
-// Run runs bin with args and only the variables env, and returns its standard
-// error. A failure of the command itself is a result, and not a fault.
-func Run(t *testing.T, bin string, env []string, args ...string) string {
-	t.Helper()
-
-	var stderr bytes.Buffer
-
-	cmd := command(bin, append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...), args...)
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	if _, ok := errors.AsType[*exec.ExitError](err); err != nil && !ok {
-		t.Fatalf("run the binary: %v", err)
-	}
-
-	return stderr.String()
 }
