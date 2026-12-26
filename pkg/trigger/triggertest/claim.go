@@ -527,7 +527,7 @@ func caseClaimThenStart(t *testing.T, h Harness, rec *Recorder) {
 	must(t, "claim", h.Store.ClaimDue(t.Context(), claimOf("h1", past[0]), fence, claimEntry(h.Now(t))))
 
 	// The claimed slot passes the slot check, and the start is then refused:
-	// a schedule trigger has no run-as principal. A start that repeats, as
+	// no schedule trigger can start yet. A start that repeats, as
 	// after a crash between the claim and the start, is refused too.
 	for _, name := range []string{"start", "second start"} {
 		id, err := h.Dispatcher.Scheduled(t.Context(), acme, "h1", past[0])
