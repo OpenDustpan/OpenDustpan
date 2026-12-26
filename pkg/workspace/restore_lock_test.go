@@ -119,7 +119,8 @@ func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 }
 
 // TestRestoreOfAVersionUnderTheLockOfARestore proves that no caller restores a
-// state version under the lock of a restore.
+// state version under the lock of a restore. The caller has the subject of the lock and
+// no job, because an earlier rule refuses each job.
 func TestRestoreOfAVersionUnderTheLockOfARestore(t *testing.T) {
 	t.Parallel()
 
@@ -133,9 +134,8 @@ func TestRestoreOfAVersionUnderTheLockOfARestore(t *testing.T) {
 	mustUnlock(t, f)
 
 	lock := lockAsRestore(t, f)
-	ctx := workspace.WithJob(t.Context(), restoreLockJob)
 
-	_, err := f.svc.Restore(ctx, f.ws.ID, first.ID, workspace.RestoreLockHolder, restoreTemplate(f.ws))
+	_, err := f.svc.Restore(t.Context(), f.ws.ID, first.ID, workspace.RestoreLockHolder, restoreTemplate(f.ws))
 	if !errors.Is(err, workspace.ErrLockedByOther) {
 		t.Fatalf("restore = %v, want ErrLockedByOther", err)
 	}
