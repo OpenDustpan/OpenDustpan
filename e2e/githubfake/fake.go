@@ -31,7 +31,7 @@
 //	GET    /repos/{owner}/{repo}/commits/{ref}         one commit by branch, tag or ID
 //	GET    /repos/{owner}/{repo}/compare/{base}...{head} how head and base relate, with the merge base and the changed
 //
-// files (page, per_page)
+// files (the first page only, 300 files at most)
 //
 //	POST   /repos/{owner}/{repo}/statuses/{sha}        a status on a commit (permission statuses)
 //	GET    /repos/{owner}/{repo}/issues/{n}/comments   the comments of a pull request, with page and per_page
