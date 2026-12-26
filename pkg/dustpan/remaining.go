@@ -137,9 +137,13 @@ func (u unitResources) sameName(ctx context.Context, unit identity.Object) error
 func (u unitResources) workspaceResources(ctx context.Context, unit identity.Object) (int64, error) {
 	n, err := u.workspaces.RemainingResources(ctx, workspace.ID(unit.UnitID()))
 
+	if encrypted, ok := errors.AsType[*workspace.EncryptedStateError](err); ok {
+		return 0, fmt.Errorf("workspace %s: %w", unit, &job.EncryptedStateError{State: encrypted.Name})
+	}
+
 	switch {
 	case errors.Is(err, workspace.ErrClientEncrypted):
-		return 0, fmt.Errorf("%w: workspace %s", job.ErrStateEncrypted, unit)
+		return 0, fmt.Errorf("%w: %w", job.ErrStateNotCountable, err)
 	case errors.Is(err, workspace.ErrInvalidState), errors.Is(err, workspace.ErrTooLarge),
 		errors.Is(err, workspace.ErrStoredContentMismatch),
 		errors.Is(err, workspace.ErrSealedContent):

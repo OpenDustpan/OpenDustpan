@@ -133,11 +133,11 @@ type Outcome struct {
 	Succeeded bool
 	// Message tells why a phase failed, in the words of the executor.
 	Message string
-	// ResourcesLeft is the number of managed resources that the executor counted in the
+	// ResourcesLeft is the count of the managed resources that the executor made in the
 	// state after a destroy, or nil when it did not count. It is a statement of the
 	// executor and no proof: the server uses it only for a state that the client
 	// encrypted.
-	ResourcesLeft *int64
+	ResourcesLeft *ResourceCount
 }
 
 // Claimer is the port through which an executor takes, keeps and ends a

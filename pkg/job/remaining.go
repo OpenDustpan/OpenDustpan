@@ -14,9 +14,28 @@ import (
 // encrypted the state, the state is damaged, or the unit does not exist now.
 var ErrStateNotCountable = errors.New("the server cannot count the resources of the state")
 
-// ErrStateEncrypted is the ErrStateNotCountable of a state that the client encrypted.
+// EncryptedStateError is the ErrStateNotCountable of a state that the client encrypted.
 // Only for this error does the server use the count of the runner, which has the key.
-var ErrStateEncrypted = fmt.Errorf("%w: the client encrypted the state", ErrStateNotCountable)
+type EncryptedStateError struct {
+	// State is the name of the current state. The runner must have counted this state.
+	// It is empty when the server cannot name the state.
+	State string
+}
+
+// Error implements error.
+func (e *EncryptedStateError) Error() string {
+	return ErrStateNotCountable.Error() + ": the client encrypted the state"
+}
+
+// Unwrap returns ErrStateNotCountable.
+func (e *EncryptedStateError) Unwrap() error { return ErrStateNotCountable }
+
+// ResourceCount is the number of managed resources that an executor counted in a state.
+type ResourceCount struct {
+	Resources int64
+	// State is the name of the state that the executor counted, in the form of the tool.
+	State string
+}
 
 // ErrCreateNotFinished reports a state that holds no resource and that records a create
 // that did not finish. The resource of that create can exist, and a second destroy does
@@ -35,12 +54,18 @@ const ReasonDestroyNotConfirmed = "the server cannot confirm the destroy: it can
 // the runner, because the client encrypted the state.
 const ReasonRunnerCountedNone = "the runner counted 0 resources in the state, because the client encrypted it"
 
+// ReasonRunnerCountedOther is the reason of a destroy job whose steps succeeded, when the
+// client encrypted the state and the runner counted a state that is not the current one.
+// The configuration of the job then does not use the state of its unit.
+const ReasonRunnerCountedOther = "the server cannot confirm the destroy: the runner counted another state, " +
+	"not the current state"
+
 // remainingResources counts the managed resources in the current state of a unit. The
 // claimer asks it at the end of a destroy.
 type remainingResources interface {
 	// Remaining returns the number of managed resources in the current state of unit,
 	// which carries its stable unit ID. A unit with no state has 0. It returns
-	// ErrStateNotCountable when no later call can count them, ErrStateEncrypted when the
+	// ErrStateNotCountable when no later call can count them, *EncryptedStateError when the
 	// reason is that the client encrypted the state, ErrCreateNotFinished when
 	// no resource is left and a create did not finish, and its store errors wrapped.
 	Remaining(ctx context.Context, unit identity.Object) (int64, error)
@@ -92,9 +117,11 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 
 	n, err := c.remaining.Remaining(ctx, j.Spec.Unit)
 
+	if encrypted, ok := errors.AsType[*EncryptedStateError](err); ok {
+		return runnerCount(o.ResourcesLeft, encrypted.State), nil
+	}
+
 	switch {
-	case errors.Is(err, ErrStateEncrypted):
-		return runnerCount(o.ResourcesLeft), nil
 	case errors.Is(err, ErrStateNotCountable):
 		c.log.WarnContext(ctx, "the server cannot count the resources that a destroy left",
 			slog.String("job", string(j.ID)), slog.Any("error", err))
@@ -126,17 +153,19 @@ func (c *DurableClaimer) destroyOutcome(ctx context.Context, j *Job, phase int, 
 }
 
 // runnerCount returns the outcome of a destroy whose state the client encrypted, from
-// the count left of the runner. A missing count and a count below 0 are no proof.
-func runnerCount(left *int64) Outcome {
+// the count left of the runner and the name current of the current state. A missing
+// count, a count below 0 and a count of another state are no proof.
+func runnerCount(left *ResourceCount, current string) Outcome {
 	switch {
-	case left == nil, *left < 0:
+	case left == nil, current == "", left.Resources < 0:
 		return Outcome{Succeeded: false, Message: ReasonDestroyNotConfirmed, ResourcesLeft: nil}
-	case *left > 0:
+	case left.State != current:
+		return Outcome{Succeeded: false, Message: ReasonRunnerCountedOther, ResourcesLeft: nil}
+	case left.Resources > 0:
 		return Outcome{
 			Succeeded: false,
-			Message: "the destroy left " + resources(
-				*left,
-			) + " in the state. The runner counted, because the client encrypted the state",
+			Message: "the destroy left " + resources(left.Resources) +
+				" in the state. The runner counted, because the client encrypted the state",
 			ResourcesLeft: nil,
 		}
 	default:

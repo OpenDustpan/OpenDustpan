@@ -771,10 +771,18 @@ type PlanCommit struct {
 type Finish struct {
 	Succeeded bool   `json:"succeeded"`
 	Message   string `json:"message,omitempty"`
-	// ResourcesLeft is the number of managed resources that the launcher counted in
+	// ResourcesLeft is the count of the managed resources that the launcher made in
 	// the state after a destroy. It is absent when the launcher did not count, which
-	// is different from 0.
-	ResourcesLeft *int64 `json:"resourcesLeft,omitempty"`
+	// is different from the count 0.
+	ResourcesLeft *ResourcesLeft `json:"resourcesLeft,omitempty"`
+}
+
+// ResourcesLeft is a count of the managed resources in one state.
+type ResourcesLeft struct {
+	Count int64 `json:"count"`
+	// State names the state that the launcher counted: the SHA-256 of its serial, a
+	// slash and its lineage, in lower case hexadecimal.
+	State string `json:"state"`
 }
 
 // Duration is a time.Duration that JSON carries as a whole number of

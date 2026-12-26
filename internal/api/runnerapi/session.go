@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1843,6 +1844,13 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	if err := checkResourcesLeft(req.ResourcesLeft); err != nil {
+		h.refuseBody(r, actionFinishRefused, c.session.Runner)
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	sp, err := h.phaseOf(r, &c.session)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -1885,7 +1893,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	if err = h.finishPhase(
 		ctx,
 		&sp,
-		job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: req.ResourcesLeft},
+		job.Outcome{Succeeded: req.Succeeded, Message: req.Message, ResourcesLeft: resourceCount(req.ResourcesLeft)},
 	); err != nil {
 		if errors.Is(err, job.ErrUnprovenSuccess) {
 			h.recordUnprovenFinish(r, c, &sp)
@@ -1941,6 +1949,29 @@ func (h *Handler) recordUnprovenFinish(r *http.Request, c *call, sp *sessionPhas
 		Action: actionFinishRefused, Object: identity.NamespaceObject(sp.pool.Namespace), Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
+}
+
+// stateNamePattern matches the name of a state in a count: a SHA-256 in lower case
+// hexadecimal.
+var stateNamePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// checkResourcesLeft checks the count in a finish. A count below 0 and a state with no
+// valid name are not valid. A finish with no count is valid.
+func checkResourcesLeft(left *protocol.ResourcesLeft) error {
+	if left != nil && (left.Count < 0 || !stateNamePattern.MatchString(left.State)) {
+		return fmt.Errorf("%w: the count of the resources is not valid", runner.ErrInvalid)
+	}
+
+	return nil
+}
+
+// resourceCount returns left as the count of an executor, or nil for no count.
+func resourceCount(left *protocol.ResourcesLeft) *job.ResourceCount {
+	if left == nil {
+		return nil
+	}
+
+	return &job.ResourceCount{Resources: left.Count, State: left.State}
 }
 
 // checkFinishMessage checks the reason of a failed phase: valid text of at

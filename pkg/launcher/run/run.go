@@ -424,9 +424,9 @@ type phaseRun struct {
 	// sandboxErr is the first failure that ends the launcher with
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
-	// resourcesLeft is the number of resources that a destroy left in the state,
+	// resourcesLeft is the count of the resources that a destroy left in the state,
 	// or nil when the launcher did not count them. Only the step loop uses it.
-	resourcesLeft *int64
+	resourcesLeft *protocol.ResourcesLeft
 }
 
 // runAfterSetup is the rest of Run, after the check of the step user and the

@@ -114,4 +114,50 @@ func TestRemainingResourcesEncryptedThroughService(t *testing.T) {
 	if n != 0 || !errors.Is(err, workspace.ErrClientEncrypted) {
 		t.Fatalf("RemainingResources = %d, %v; want ErrClientEncrypted", n, err)
 	}
+
+	// The client that has the key reads the same serial and the same lineage.
+	plain, err2 := workspace.CountState([]byte(stateWith(`[]`)))
+	if named, ok := errors.AsType[*workspace.EncryptedStateError](err); err2 != nil || !ok ||
+		named.Name != plain.Name {
+		t.Fatalf("names = %v and %+v, %v; want one name", err, plain, err2)
+	}
+}
+
+// TestCountState proves that a count names its state, and that a state with no name gives
+// no count.
+func TestCountState(t *testing.T) {
+	t.Parallel()
+
+	const empty = `"version":4,"resources":[]`
+
+	first, err := workspace.CountState([]byte(`{` + empty + `,"serial":1,"lineage":"l1"}`))
+	if err != nil || first.Resources != 0 || len(first.Name) != 64 {
+		t.Fatalf("CountState = %+v, %v; want 0 resources in a named state", first, err)
+	}
+
+	for name, state := range map[string]string{
+		"another serial":  `{` + empty + `,"serial":2,"lineage":"l1"}`,
+		"another lineage": `{` + empty + `,"serial":1,"lineage":"l2"}`,
+	} {
+		if other, err := workspace.CountState([]byte(state)); err != nil || other.Name == first.Name {
+			t.Errorf("%s: CountState = %+v, %v; want another name than %s", name, other, err, first.Name)
+		}
+	}
+
+	for name, state := range map[string]string{
+		"no output":                    ``,
+		"a message":                    `No state file was found!`,
+		"no serial":                    `{` + empty + `,"lineage":"l1"}`,
+		"no lineage":                   `{` + empty + `,"serial":1}`,
+		"an empty lineage":             `{` + empty + `,"serial":1,"lineage":""}`,
+		"a serial that is a text":      `{` + empty + `,"serial":"1","lineage":"l1"}`,
+		"a serial in two letter cases": `{` + empty + `,"serial":1,"Serial":2,"lineage":"l1"}`,
+		"two documents":                `{` + empty + `,"serial":1,"lineage":"l1"}{}`,
+		"an encrypted state":           envelope,
+	} {
+		if got, err := workspace.CountState([]byte(state)); !errors.Is(err, workspace.ErrInvalidState) ||
+			got != (workspace.StateCount{Resources: 0, Name: ""}) {
+			t.Errorf("%s: CountState = %+v, %v; want ErrInvalidState", name, got, err)
+		}
+	}
 }

@@ -8,10 +8,16 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// listedAddress is an address that the list program writes.
-const listedAddress = "terraform_data.left_by_the_destroy"
+// leftSecret is a value in the state that the state program writes.
+const leftSecret = "a-value-of-the-state"
+
+// leftState returns a state with the list resources.
+func leftState(resources string) string {
+	return `{"version":4,"serial":7,"lineage":"l1","resources":[` + resources + `]}`
+}
 
 // destroyStep returns the tool step of a destroy that the server marked for the count.
 func destroyStep(script string) protocol.Step {
@@ -40,49 +46,56 @@ func tofuConfig(t *testing.T, f *fakeServer, script string) runConfig {
 }
 
 // TestTheLauncherCountsAfterADestroy checks that the launcher reports the managed
-// resources that the tool lists, and that the list reaches no log. The program has the
-// arguments of the list and the helper socket of the step.
+// resources in the state that the tool writes, with the name of that state, and that the
+// state reaches no log. The program has its arguments and the helper socket of the step.
 func TestTheLauncherCountsAfterADestroy(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(destroyStep("true"), step("after", "true"))
-	wantExit(t, tofuConfig(t, f, `[ "$*" = "state list" ] && [ -S "$`+launcher.EnvHelperSocket+`" ] || exit 9
-echo `+listedAddress+`
-echo data.http.x
-echo `+listedAddress+` >&2`), launcher.ExitOK)
+	state := leftState(`{"mode":"managed","instances":[{"attributes":{"v":"` + leftSecret + `"}}]},` +
+		`{"mode":"data","instances":[{}]}`)
 
-	if f.finish == nil || !f.finish.Succeeded || f.finish.ResourcesLeft == nil || *f.finish.ResourcesLeft != 1 {
-		t.Fatalf("finish = %+v, log = %q, want a success with the count 1", f.finish, f.log("tool"))
+	f := newFake(destroyStep("true"), step("after", "true"))
+	wantExit(t, tofuConfig(t, f, `[ "$*" = "state pull" ] && [ -S "$`+launcher.EnvHelperSocket+`" ] || exit 9
+echo '`+state+`'
+echo `+leftSecret+` >&2`), launcher.ExitOK)
+
+	want := protocol.ResourcesLeft{Count: 1, State: workspace.StateName(7, "l1")}
+	if f.finish == nil || !f.finish.Succeeded || f.finish.ResourcesLeft == nil || *f.finish.ResourcesLeft != want {
+		t.Fatalf("finish = %+v, log = %q, want a success with the count %+v", f.finish, f.log("tool"), want)
 	}
 
-	if log := f.log("tool"); strings.Contains(log, listedAddress) || !strings.Contains(log, "counted 1 managed") {
-		t.Fatalf("log = %q, want the count and no address", log)
+	if log := f.log("tool"); strings.Contains(log, leftSecret) || !strings.Contains(log, "counted 1 managed") {
+		t.Fatalf("log = %q, want the count and no value of the state", log)
 	}
 }
 
 // TestTheLauncherReportsNoCount is the table of an end with no count. The end of the
-// step does not change, and the report never has the count 0 for a list that failed.
+// step does not change, and the report never has the count 0 for a state that the
+// launcher did not read.
 func TestTheLauncherReportsNoCount(t *testing.T) {
 	t.Parallel()
+
+	const none = "echo '" + `{"version":4,"serial":7,"lineage":"l1","resources":[]}` + "'"
 
 	for name, tc := range map[string]struct {
 		step      protocol.Step
 		tool      string
-		list      string
+		pull      string
 		succeeded bool
 	}{
-		"the list fails":            {destroyStep("true"), "opentofu", "exit 1", true},
-		"the list is no list":       {destroyStep("true"), "opentofu", "echo nothing to show", true},
-		"the list is too long":      {destroyStep("true"), "opentofu", "head -c 16777217 /dev/zero", true},
-		"a step without the mark":   {toolStep("true"), "opentofu", "exit 0", true},
-		"another tool":              {destroyStep("true"), "pulumi", "exit 0", true},
-		"a destroy step that fails": {destroyStep("exit 3"), "opentofu", "exit 0", false},
+		"the program fails":         {destroyStep("true"), "opentofu", none + "; exit 1", true},
+		"no output":                 {destroyStep("true"), "opentofu", "exit 0", true},
+		"the output is no state":    {destroyStep("true"), "opentofu", "echo nothing to show", true},
+		"the output is too long":    {destroyStep("true"), "opentofu", none + "; head -c 33554432 /dev/zero | tr '\\0' ' '", true},
+		"a step without the mark":   {toolStep("true"), "opentofu", none, true},
+		"another tool":              {destroyStep("true"), "pulumi", none, true},
+		"a destroy step that fails": {destroyStep("exit 3"), "opentofu", none, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFake(tc.step)
-			cfg := tofuConfig(t, f, tc.list)
+			cfg := tofuConfig(t, f, tc.pull)
 			f.assignment.Tool = tc.tool
 			wantExit(t, cfg, launcher.ExitOK)
 
@@ -93,15 +106,15 @@ func TestTheLauncherReportsNoCount(t *testing.T) {
 	}
 }
 
-// TestAnEmptyListIsTheCountZero checks that the count 0 is in the report, which is
+// TestAnEmptyStateIsTheCountZero checks that the count 0 is in the report, which is
 // different from no count.
-func TestAnEmptyListIsTheCountZero(t *testing.T) {
+func TestAnEmptyStateIsTheCountZero(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(destroyStep("true"))
-	wantExit(t, tofuConfig(t, f, "exit 0"), launcher.ExitOK)
+	wantExit(t, tofuConfig(t, f, "echo '"+leftState("")+"'"), launcher.ExitOK)
 
-	if f.finish == nil || f.finish.ResourcesLeft == nil || *f.finish.ResourcesLeft != 0 {
+	if f.finish == nil || f.finish.ResourcesLeft == nil || f.finish.ResourcesLeft.Count != 0 {
 		t.Fatalf("finish = %+v, want the count 0", f.finish)
 	}
 }

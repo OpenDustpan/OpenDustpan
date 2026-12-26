@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
@@ -53,9 +54,11 @@ func TestCountAfterDestroy(t *testing.T) {
 func TestFinishCarriesTheCount(t *testing.T) {
 	t.Parallel()
 
-	zero, two := int64(0), int64(2)
+	state := strings.Repeat("0a", 32)
 
-	for name, left := range map[string]*int64{"no count": nil, "zero": &zero, "two": &two} {
+	for name, left := range map[string]*protocol.ResourcesLeft{
+		"no count": nil, "zero": {Count: 0, State: state}, "two": {Count: 2, State: state},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -66,8 +69,42 @@ func TestFinishCarriesTheCount(t *testing.T) {
 				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: left}), http.StatusNoContent, "")
 
 			got := s.claimer.outcome.Load()
-			if got == nil || (got.ResourcesLeft == nil) != (left == nil) || left != nil && *got.ResourcesLeft != *left {
+			if got == nil || (got.ResourcesLeft == nil) != (left == nil) ||
+				left != nil && *got.ResourcesLeft != (job.ResourceCount{Resources: left.Count, State: left.State}) {
 				t.Fatalf("outcome = %+v, want the count of the launcher", got)
+			}
+		})
+	}
+}
+
+// TestFinishRefusesABadCount proves that the session layer refuses a count that no
+// launcher sends, before it asks the claimer.
+func TestFinishRefusesABadCount(t *testing.T) {
+	t.Parallel()
+
+	state := strings.Repeat("0a", 32)
+
+	for name, left := range map[string]protocol.ResourcesLeft{
+		"a count below 0": {Count: -1, State: state},
+		"no state":        {Count: 0, State: ""},
+		"a short name":    {Count: 0, State: state[2:]},
+		"a long name":     {Count: 0, State: state + "0a"},
+		"a line end":      {Count: 0, State: state + "\n"},
+		"upper case":      {Count: 0, State: strings.ToUpper(state)},
+		"no hexadecimal":  {Count: 0, State: strings.Repeat("zz", 32)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, backends()[0])
+			l := s.launch()
+			s.jobs.endPlan()
+			l.expect(t, "finish", l.post(protocol.PathSessionFinish,
+				protocol.Finish{Succeeded: true, Message: "", ResourcesLeft: &left}),
+				http.StatusBadRequest, protocol.ErrorInvalid)
+
+			if n := s.claimer.finished.Load(); n != 0 {
+				t.Errorf("the refused finish reached the claimer %d times", n)
 			}
 		})
 	}

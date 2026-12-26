@@ -89,13 +89,19 @@ func applyAtEnd(t *testing.T, h Harness, f fixture, unit string, op job.Operatio
 	return a
 }
 
+// currentState is the name of the current state of the unit in the tests of the count of
+// the runner.
+const currentState = "the current state"
+
 // encrypted returns the count of a state that the client encrypted.
 func encrypted() *fixedCount {
-	return &fixedCount{n: 0, err: job.ErrStateEncrypted, asked: nil}
+	return &fixedCount{n: 0, err: &job.EncryptedStateError{State: currentState}, asked: nil}
 }
 
-// counted returns the count n of a runner.
-func counted(n int64) *int64 { return &n }
+// counted returns the count n of a runner in the current state.
+func counted(n int64) *job.ResourceCount {
+	return &job.ResourceCount{Resources: n, State: currentState}
+}
 
 func testDestroyResult(t *testing.T, h Harness) {
 	t.Helper()
@@ -105,7 +111,7 @@ func testDestroyResult(t *testing.T, h Harness) {
 	tests := []struct {
 		name   string
 		count  *fixedCount
-		left   *int64
+		left   *job.ResourceCount
 		state  job.State
 		reason string
 	}{
@@ -141,6 +147,19 @@ func testDestroyResult(t *testing.T, h Harness) {
 			"the runner counts resources in an encrypted state", encrypted(), counted(2), job.StateFailed,
 			"the destroy left 2 resources in the state. The runner counted",
 		},
+		{
+			"the runner counts nothing in another state", encrypted(),
+			&job.ResourceCount{Resources: 0, State: "another state"}, job.StateFailed, job.ReasonRunnerCountedOther,
+		},
+		{
+			"the runner names no state", encrypted(), &job.ResourceCount{Resources: 0, State: ""}, job.StateFailed,
+			job.ReasonRunnerCountedOther,
+		},
+		{
+			"an encrypted state with no name",
+			&fixedCount{n: 0, err: &job.EncryptedStateError{State: ""}, asked: nil},
+			&job.ResourceCount{Resources: 0, State: ""}, job.StateFailed, job.ReasonDestroyNotConfirmed,
+		},
 		{"no count of an encrypted state", encrypted(), nil, job.StateFailed, job.ReasonDestroyNotConfirmed},
 		{
 			"a count below 0 of an encrypted state", encrypted(), counted(-1), job.StateFailed,
@@ -154,7 +173,7 @@ func testDestroyResult(t *testing.T, h Harness) {
 			"the runner counts in a damaged state", &fixedCount{n: 0, err: job.ErrStateNotCountable, asked: nil},
 			counted(0), job.StateFailed, job.ReasonDestroyNotConfirmed,
 		},
-		{"a claimer with no count", nil, new(int64), job.StateFailed, job.ReasonDestroyNotConfirmed},
+		{"a claimer with no count", nil, counted(0), job.StateFailed, job.ReasonDestroyNotConfirmed},
 	}
 
 	for i, tc := range tests {

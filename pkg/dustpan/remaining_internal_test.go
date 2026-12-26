@@ -127,7 +127,7 @@ func TestUnitResources(t *testing.T) {
 			tofu,
 			workspaceAnswer(tofu, 0, workspace.ErrClientEncrypted),
 			0,
-			job.ErrStateEncrypted,
+			job.ErrStateNotCountable,
 		},
 		{"a damaged state", tofu, workspaceAnswer(tofu, 0, workspace.ErrInvalidState), 0, job.ErrStateNotCountable},
 		{"a state over the limit", tofu, workspaceAnswer(tofu, 0, workspace.ErrTooLarge), 0, job.ErrStateNotCountable},
@@ -194,12 +194,37 @@ func TestUnitResources(t *testing.T) {
 				t.Fatalf("Remaining = %d, %v; want %d, %v", got, err, tc.want, tc.err)
 			}
 
-			if errors.Is(err, job.ErrStateEncrypted) && !errors.Is(tc.err, job.ErrStateEncrypted) {
-				t.Fatalf("Remaining = %v; only an encrypted state allows the count of the runner", err)
-			}
-
 			if errors.Is(err, errRemainingStore) && errors.Is(err, job.ErrStateNotCountable) {
 				t.Fatalf("Remaining = %v; a store that fails must allow a new try", err)
+			}
+		})
+	}
+}
+
+// TestUnitResourcesOfAnEncryptedState proves that only a state that the client encrypted
+// lets the claimer use the count of the runner, and that the error names the state.
+func TestUnitResourcesOfAnEncryptedState(t *testing.T) {
+	t.Parallel()
+
+	unit := remainingUnit(t, opentofuTool, "net")
+
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"an encrypted state":       {&workspace.EncryptedStateError{Name: "the name"}, "the name"},
+		"an encrypted state alone": {workspace.ErrClientEncrypted, ""},
+		"a damaged state":          {workspace.ErrInvalidState, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := workspaceAnswer(unit, 0, tc.err)
+			_, err := unitResources{units: &fake, stacks: &fake, workspaces: &fake}.Remaining(t.Context(), unit)
+
+			encrypted, ok := errors.AsType[*job.EncryptedStateError](err)
+			if !errors.Is(err, job.ErrStateNotCountable) || ok != (tc.want != "") || ok && encrypted.State != tc.want {
+				t.Fatalf("Remaining = %v; want the encrypted state %q", err, tc.want)
 			}
 		})
 	}
