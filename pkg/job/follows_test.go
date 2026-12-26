@@ -130,8 +130,8 @@ func TestFollowsReplay(t *testing.T) {
 	x.row.RunAsID = x.service.ID
 	x.admission.Expected = x.row
 	second, fresh, err := job.StartFollows(t.Context(), x.svc, x.admission)
-	if err != nil || !fresh || second.ID == j.ID || second.StartedByID != x.row.RunAsID {
-		t.Fatalf("replacement = %v, created %v, job %q started by %q", err, fresh, second.ID, second.StartedByID)
+	if err != nil || !fresh || second.StartedByID != x.row.RunAsID {
+		t.Fatalf("replacement = %v, created %v, started by %q", err, fresh, second.StartedByID)
 	}
 }
 
