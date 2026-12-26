@@ -15,10 +15,7 @@ import (
 // names the unit and the state of the row, so that a client can find what the
 // caller may do with the job. Its text is the text of errDamaged: it holds
 // neither value.
-type damagedError struct {
-	unit  problem.Unit
-	state string
-}
+type damagedError struct{ about problem.AboutUnit }
 
 // Error returns the fixed text of errDamaged.
 func (*damagedError) Error() string { return errDamaged.Error() }
@@ -45,10 +42,10 @@ func (h *Handler) damagedRefusal(ctx context.Context, p identity.Principal, t *t
 
 	unit := unitOf(t.obj)
 
-	return &damagedError{
-		unit:  problem.Unit{ID: unit.ID, Tool: unit.Tool, Name: unit.Name},
-		state: knownState(t.damagedState),
-	}
+	return &damagedError{about: problem.AboutUnit{
+		Unit:  problem.Unit{ID: unit.ID, Tool: unit.Tool, Name: unit.Name},
+		State: knownState(t.damagedState),
+	}}
 }
 
 // knownState returns s when it is a state of a job, and "" for any other value.
@@ -65,7 +62,7 @@ func knownState(s job.State) string {
 // state that err holds. The refusal of a handler holds neither.
 func withDamagedUnit(out problem.Problem, err error) problem.Problem {
 	if damaged, ok := errors.AsType[*damagedError](err); ok && damaged != nil {
-		out.Unit, out.State = &damaged.unit, damaged.state
+		out.About = &damaged.about
 	}
 
 	return out

@@ -290,15 +290,14 @@ func checkDamagedRefusal(body string) error {
 	}
 
 	var got struct {
-		State string     `json:"state"`
-		Unit  jobDocUnit `json:"unit"`
+		ErrorArgs damagedRow `json:"errorArgs"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		return fmt.Errorf("decode the refusal of a damaged job: %w", err)
 	}
 
-	if got.Unit.Name != jobsUnit || got.State == "" || strings.Contains(body, e2e.DamagedUnitName) {
+	if got.ErrorArgs.Unit.Name != jobsUnit || got.ErrorArgs.State == "" || strings.Contains(body, e2e.DamagedUnitName) {
 		return fmt.Errorf("%w: the refusal %s, want the unit %s and a state", errJobDoc, body, jobsUnit)
 	}
 
@@ -340,6 +339,7 @@ type damagedRows struct {
 type damagedRow struct {
 	ID     string     `json:"id"`
 	Reason string     `json:"reason"`
+	State  string     `json:"state"`
 	Unit   jobDocUnit `json:"unit"`
 }
 

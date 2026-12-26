@@ -125,7 +125,7 @@ func checkedVariant(v ErrorVariant, codes []string, bodies object) error {
 		_, taken := bodies[name]
 
 		if taken || !schemaName.MatchString(name) || name == errorSchema || name == errorCodeSchema ||
-			name == ErrorAnswerSchema || name == errorUnitSchema {
+			name == ErrorAnswerSchema {
 			return fmt.Errorf(
 				"%w: error variant %q has the schema name %q, which is not free", ErrInvalidBody, v.Code, name,
 			)

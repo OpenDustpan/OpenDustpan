@@ -63,6 +63,10 @@ type Problem struct {
 	// adds them to the body of a code that declares no argument.
 	denialArgs map[string]any
 	Message    string
+	// About is the unit that the answer is about, or nil. The refusal of a
+	// damaged job sets it for a caller who may read the unit. The writer adds
+	// it to errorArgs of a code that declares no argument.
+	About *AboutUnit
 	// RetryAfter is the wait that the answer names in the Retry-After header,
 	// or 0 for none. The code names the same wait in its own argument.
 	RetryAfter time.Duration
@@ -78,12 +82,6 @@ type Problem struct {
 	// HeldLocks are the locks that the answer names, in order, or nil. The
 	// refusal of a gate save while locks are held sets them.
 	HeldLocks []HeldLock
-	// Unit is the one unit that the answer is about, or nil. The refusal of a
-	// damaged job sets it for a caller who may read the unit.
-	Unit *Unit
-	// State is the state of the object that the answer is about, or "". The
-	// refusal of a damaged job sets it together with Unit.
-	State string
 	// answer is the finished code and arguments of an error that already
 	// holds them, or the zero Answer.
 	answer errcode.Answer
@@ -98,6 +96,23 @@ type Unit struct {
 	ID   string `json:"id"`
 	Tool string `json:"tool"`
 	Name string `json:"name"`
+}
+
+// AboutUnit is the unit that an answer is about, and the state of the object
+// that the request named. An empty state is not in the answer.
+type AboutUnit struct {
+	Unit  Unit
+	State string
+}
+
+// args returns the arguments of the answer.
+func (a *AboutUnit) args() map[string]any {
+	out := map[string]any{"unit": a.Unit}
+	if a.State != "" {
+		out["state"] = a.State
+	}
+
+	return out
 }
 
 // HeldLock is a lock that an answer names: the unit, the subject of the
@@ -121,8 +136,6 @@ type Body struct {
 	Reauthenticate string         `json:"reauthenticate,omitempty"`
 	Units          []Unit         `json:"units,omitempty"`
 	HeldLocks      []HeldLock     `json:"heldLocks,omitempty"`
-	Unit           *Unit          `json:"unit,omitempty"`
-	State          string         `json:"state,omitempty"`
 }
 
 // Error is an error with a fixed answer.
@@ -292,21 +305,25 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		w.Header().Set("Retry-After", strconv.FormatInt(RetryAfterSeconds(p.RetryAfter), 10))
 	}
 
-	args := made.Args()
-	if p.denialArgs != nil {
+	args, extra := made.Args(), p.denialArgs
+	if p.About != nil {
+		extra = p.About.args()
+	}
+
+	if extra != nil {
 		// Defense in depth: the catalog declares the arguments of a code, and
 		// it gives every declared argument to every answer of the code. The
-		// arguments of a denial belong to a code that declares none, so a code
-		// that declares arguments keeps the arguments of the catalog only.
+		// arguments of a denial and of a unit belong to a code that declares
+		// none, so a code that declares arguments keeps the arguments of the
+		// catalog only.
 		if spec, known := errcode.Lookup(made.Code()); known && len(spec.Args) == 0 {
-			args = p.denialArgs
+			args = extra
 		}
 	}
 
 	WriteJSON(ctx, wr.Logger, w, p.Status, Body{
 		Message: p.Message, Code: p.Status, ErrorCode: made.Code(), ErrorArgs: args,
 		Reauthenticate: p.Reauthenticate, Units: p.Units, HeldLocks: p.HeldLocks,
-		Unit: p.Unit, State: p.State,
 	})
 }
 
@@ -579,7 +596,7 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 // answer returns a Problem whose code takes no argument.
 func answer(status int, code, message string) Problem {
 	return Problem{
-		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
+		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, About: nil, RetryAfter: 0,
 		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, answer: errcode.Answer{}, cause: "",
 	}
 }

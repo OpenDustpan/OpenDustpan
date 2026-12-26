@@ -6,7 +6,7 @@
 
 1. **The store sets the end state.** `cancelRow` in `internal/store/jobstore/store.go` writes `failed`. Both databases use it.
 2. **The service adds the reason.** `job.ReasonDamagedCancel` is in the answer. The caller's own reason is in the audit entry.
-3. **The wrapper of the route names the unit.** The 409 has the unit that the resolver found in the inventory. The refusal of a handler alone names no unit, because no check of the caller is certain there.
+3. **The wrapper of the route names the unit.** The 409 has the unit that the resolver found in the inventory. The refusal of a handler alone names no unit, because no check of the caller is certain there. The unit is in `errorArgs`, because the generated clients pass on only that member of an error.
 
 ## Security
 

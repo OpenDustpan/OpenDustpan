@@ -156,11 +156,12 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 // unit whose state column holds state. It skips the sign-in, the checks of the
 // route and the resolver, so a test of it proves what the answer checks alone.
 func WriteDamagedRefusal(
-	ctx context.Context, h *Handler, w http.ResponseWriter, p identity.Principal, unit identity.Object, state job.State,
+	ctx context.Context, h *Handler, w http.ResponseWriter, unit identity.Object, state job.State,
 ) {
 	var (
 		stub job.Job
 		ns   namespace.Namespace
+		p    identity.Principal
 	)
 
 	h.writeError(ctx, w, h.damagedRefusal(ctx, p, &target{

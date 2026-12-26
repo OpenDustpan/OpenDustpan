@@ -92,10 +92,8 @@ func refuseDamagedAlone(t *testing.T, authz identity.Authorizer, state job.State
 
 	h, _ := damagedReadRig(t, "acme", testUnit, unitsOf(testUnit), authz)
 
-	var p identity.Principal
-
 	rec := httptest.NewRecorder()
-	jobsapi.WriteDamagedRefusal(t.Context(), h.Handler, rec, p, unitOf(t, "acme", testUnit), state)
+	jobsapi.WriteDamagedRefusal(t.Context(), h.Handler, rec, unitOf(t, "acme", testUnit), state)
 
 	return rec
 }

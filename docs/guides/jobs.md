@@ -53,11 +53,11 @@ expires or closes a damaged job. It stays as it is until a person cancels it.
 | `POST .../jobs/{job_id}/cancel` | Cancels the job. See below. |
 
 The 409 has the same text each time. The text names the cancel route. It holds
-no content of the row. The field `unit` of the 409 names the stack or workspace
-of the job, with `id`, `tool` and `name`. The field `state` has the state of the
-row. It is absent when this version of the server does not know the state. Both
-values come from the columns of the row and from the inventory, never from the
-body. A client can use `unit` to check `job:cancel` before it offers the cancel.
+no content of the row. The field `errorArgs.unit` names the stack or workspace
+of the job, with `id`, `tool` and `name`. The field `errorArgs.state` has the
+state of the row. It is absent when this version of the server does not know the
+state. Both values come from the columns of the row and from the inventory, never
+from the body. A client can use the unit to find if the caller has `job:cancel`.
 
 A caller without `job:read` on the unit of the job, a damaged job of
 another namespace, and a damaged job whose unit the server cannot find get the

@@ -1170,12 +1170,6 @@
           "reauthenticate": {
             "type": "string"
           },
-          "state": {
-            "type": "string"
-          },
-          "unit": {
-            "$ref": "#/components/schemas/BulkLockUnitsErrorUnit"
-          },
           "units": {
             "items": {
               "$ref": "#/components/schemas/BulkLockUnitsErrorUnit"
@@ -4003,7 +3997,7 @@
           },
           "errorArgs": {
             "additionalProperties": true,
-            "description": "The arguments of the text of the error.",
+            "description": "The arguments of the text of the error. The code job.damaged can have unit (id, tool and name) and state, for a caller who may read the job.",
             "type": "object"
           },
           "errorCode": {
@@ -4019,41 +4013,11 @@
           "message": {
             "description": "A text for a person.",
             "type": "string"
-          },
-          "state": {
-            "description": "The state of the stored job, for the code job.damaged. It is absent when the server does not know the stored value.",
-            "type": "string"
-          },
-          "unit": {
-            "$ref": "#/components/schemas/ErrorUnit"
           }
         },
         "required": [
           "code",
           "message"
-        ],
-        "type": "object"
-      },
-      "ErrorUnit": {
-        "description": "The stack or the workspace that an error answer is about. The code job.damaged has it, for a caller who may read the job.",
-        "properties": {
-          "id": {
-            "description": "The stable ID of the stack or the workspace.",
-            "type": "string"
-          },
-          "name": {
-            "description": "The name of the stack or the workspace.",
-            "type": "string"
-          },
-          "tool": {
-            "description": "The label of the tool.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "tool",
-          "name"
         ],
         "type": "object"
       },

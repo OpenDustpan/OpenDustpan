@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	jobsapi "opendustpan.org/opendustpan/internal/api/jobs"
+	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/plansummary"
 	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -118,6 +119,12 @@ func TestDamagedJobAnswers409ForAReader(t *testing.T) {
 	}
 }
 
+// aboutUnit is the errorArgs of the 409 for a damaged job.
+type aboutUnit struct {
+	State string       `json:"state"`
+	Unit  problem.Unit `json:"unit"`
+}
+
 // checkDamagedBody checks the code and the text of the 409 answer, that it
 // names the unit of the inventory and the state of the row, and that it holds
 // no text of the row.
@@ -125,14 +132,9 @@ func checkDamagedBody(t *testing.T, body string) {
 	t.Helper()
 
 	var got struct {
-		ErrorCode string `json:"errorCode"`
-		Message   string `json:"message"`
-		State     string `json:"state"`
-		Unit      struct {
-			ID   string `json:"id"`
-			Tool string `json:"tool"`
-			Name string `json:"name"`
-		} `json:"unit"`
+		ErrorCode string    `json:"errorCode"`
+		Message   string    `json:"message"`
+		ErrorArgs aboutUnit `json:"errorArgs"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
@@ -143,12 +145,12 @@ func checkDamagedBody(t *testing.T, body string) {
 		t.Errorf("answer = %q %q, want job.damaged %q", got.ErrorCode, got.Message, damagedText)
 	}
 
-	if got.Unit.ID != testUnit || got.Unit.Tool != "OpenTofu" || got.Unit.Name != "net-"+testUnit {
-		t.Errorf("unit = %+v, want the unit %s of the inventory", got.Unit, testUnit)
+	want := aboutUnit{
+		State: string(job.StateDispatched),
+		Unit:  problem.Unit{ID: testUnit, Tool: "OpenTofu", Name: "net-" + testUnit},
 	}
-
-	if got.State != string(job.StateDispatched) {
-		t.Errorf("state = %q, want %q", got.State, job.StateDispatched)
+	if got.ErrorArgs != want {
+		t.Errorf("errorArgs = %+v, want %+v, the unit of the inventory", got.ErrorArgs, want)
 	}
 
 	if strings.Contains(body, damagedSecret) {
@@ -330,15 +332,22 @@ func TestDamagedJobHandlersRefuseWithoutTheWrapper(t *testing.T) {
 				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), http.StatusConflict)
 			}
 
-			// No check of the caller ran, so the answer must not name the unit.
-			if body := rec.Body.String(); strings.Contains(body, testUnit) || strings.Contains(body, `"state"`) {
-				t.Errorf("the handler names the unit or the state with no check: %s", body)
-			}
+			checkNamesNoUnit(t, rec.Body.String())
 
 			if n := len(svc.called()); n != 0 {
 				t.Errorf("the service got %d calls, want 0", n)
 			}
 		})
+	}
+}
+
+// checkNamesNoUnit checks the answer of a handler that ran with no check of the
+// caller before it: it must not name the unit or the state.
+func checkNamesNoUnit(t *testing.T, body string) {
+	t.Helper()
+
+	if strings.Contains(body, testUnit) || strings.Contains(body, `"errorArgs"`) {
+		t.Errorf("the handler names the unit or the state with no check: %s", body)
 	}
 }
 
