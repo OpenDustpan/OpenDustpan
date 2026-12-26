@@ -363,6 +363,9 @@ func unknownPlans() map[string]hostileCase {
 		"job with another ID":       hostileJob(func(j *job.Job) { j.ID = "job-2" }),
 		"job of another unit":       hostileJob(func(j *job.Job) { j.Spec.Unit = j.Spec.Unit.WithUnitID("ws-2") }),
 
+		"plan phase after a plan": hostileJob(func(j *job.Job) { j.Phases[1].Kind = job.PhasePlan }),
+		"apply after an apply":    hostileJob(func(j *job.Job) { j.Phases[0].Kind = job.PhaseApply }),
+
 		"only the apply part": hostilePlan(func(p *job.PlanRef) { p.Parts = p.Parts[1:] }),
 		"redacted":            hostilePlan(func(p *job.PlanRef) { p.RedactedAt = time.Unix(1, 0) }),
 		"too large in the record": hostilePlan(func(p *job.PlanRef) {
@@ -391,6 +394,9 @@ func unknownPlans() map[string]hostileCase {
 
 		"action that is not known": hostileText(
 			tofuPlan(change(1, "a", `"delete"`, ""), change(2, "a", `"explode"`, "")),
+		),
+		"change with no type": hostileText(
+			strings.ReplaceAll(whole, `"type":`, `"other":`),
 		),
 		"cut off":    hostileText(whole[:len(whole)-2]),
 		"not a plan": hostileText(`{"format_version":"1.2"}`),
@@ -463,6 +469,62 @@ func (r leakyReader) Summarize(context.Context, io.Reader) (plansummary.UnitSumm
 	var none plansummary.UnitSummary
 
 	return none, fmt.Errorf("%w: made-up-password", r.err)
+}
+
+// kindReader is a reader of OpenTofu plans that finds one change of a fixed kind.
+type kindReader struct {
+	tofuplan.SummaryReader
+
+	kind plansummary.ChangeKind
+}
+
+func (r kindReader) Summarize(context.Context, io.Reader) (plansummary.UnitSummary, error) {
+	var (
+		out plansummary.UnitSummary
+		c   plansummary.ResourceChange
+	)
+
+	c.Kind, c.Type = r.kind, "aws_instance"
+	out.Changes = []plansummary.ResourceChange{c}
+
+	return out, nil
+}
+
+// TestProduceUnknownKind proves that a kind of change that the producer does not
+// know makes the plan unknown.
+func TestProduceUnknownKind(t *testing.T) {
+	t.Parallel()
+
+	unit := unitOf(t, "opentofu", "acme", "ws-1")
+
+	p, err := planfacts.New(
+		holding(plannedJob(unit)), text(""), kindReader{SummaryReader: tofuplan.SummaryReader{}, kind: "later"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var f gate.Facts
+	if err = p.Produce(t.Context(), changeOf(unit), 0, &f); !errors.Is(err, planfacts.ErrUnknown) {
+		t.Fatalf("Produce() = %v, want ErrUnknown", err)
+	}
+}
+
+// TestProduceToolWithNoReader proves that the plan of a tool with no reader is unknown.
+func TestProduceToolWithNoReader(t *testing.T) {
+	t.Parallel()
+
+	unit := unitOf(t, "pulumi", "acme", "stk-1")
+
+	p, err := planfacts.New(holding(plannedJob(unit)), text(readablePulumiPlan), tofuplan.SummaryReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var f gate.Facts
+	if err = p.Produce(t.Context(), changeOf(unit), 0, &f); !errors.Is(err, planfacts.ErrUnknown) {
+		t.Fatalf("Produce() = %v, want ErrUnknown", err)
+	}
 }
 
 func TestProduceErrorHoldsNoTextOfThePlan(t *testing.T) {

@@ -3,8 +3,8 @@
 ## 1. The producer
 
 - [x] 1.1 Add `RunProducer` to the NEW file `pkg/gate/gatetest/run_producer.go`. Check: `TestProducerConformance`.
-- [x] 1.2 Add the NEW package `internal/planfacts`. Each guard has a hostile case in `TestProduceUnknownPlan`, and the case fails when the guard is removed. A plan that is not known gives no refusal of its own, so it has no denial entry: the reconcile writes the entry of the decision. Check: `go test ./internal/planfacts`.
-- [x] 1.3 Wire it in the NEW file `pkg/dustpan/gateproducers.go`. Check: `TestGateProducersReadThePlans`.
+- [x] 1.2 Add the NEW package `internal/planfacts`. Each guard has a hostile case in `TestProduceUnknownPlan`, `TestProduceUnknownKind` or `TestProduceToolWithNoReader`, and the case fails when the guard is removed. A plan that is not known gives no refusal of its own, so it has no denial entry: the reconcile writes the entry of the decision. Check: `go test ./internal/planfacts`.
+- [x] 1.3 Wire it in the NEW file `pkg/dustpan/gateproducers.go`. Check: `TestGateProducersReadThePlans` and `TestGateServiceHasTheProducers`.
 - [x] 1.4 Describe the facts in `docs/reference/gate-config-api.md`, the safe condition first. Check: `make docs-lint`.
 
 ## 2. The visible unknown

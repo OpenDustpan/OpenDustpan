@@ -138,6 +138,10 @@ job applies:
 | `context.plan.destroy` | The resources that the plan deletes |
 | `context.plan.resourceTypes` | The types of all these resources |
 
+A plan can also change only outputs, or only record a drift of the resources. The
+facts have no count for these. So a plan with the count 0 everywhere can still
+change the state.
+
 To hold a plan that deletes something, and also a plan that the server cannot read,
 use this condition:
 
@@ -150,9 +154,19 @@ a plan that the server cannot read. Use it only when such a plan may go on.
 
 The plan is unknown when the runner stored no readable part (`plan-display`), when a
 person redacted the plan, when the plan is larger than 64 MiB, or when it holds
-something that the server does not know. The decision then warns that the `plan`
-facts are not available. If no gate decides against the plan, the apply waits for a
-person who [starts it](jobs-api.md#start-an-apply-after-a-warn).
+something that the server does not know. It is also unknown when the storage of the
+plans gives an error or no answer in one minute. The server does not read the plan
+again for the same decision. To try again, start a new job.
+
+For an unknown plan, the decision warns that the `plan` facts are not available. If
+no gate decides against the plan, the apply waits for a person who
+[starts it](jobs-api.md#start-an-apply-after-a-warn). This version has no source for
+the facts `context.change`, so today each such evaluation ends with the result
+`error` before the server reads the plan.
+
+The readable part of a Pulumi plan is the output of
+`pulumi preview --json --show-sames --show-replacement-steps`. Without these flags,
+the output leaves out some changes, and the server cannot see that they are missing.
 
 The counts come from the readable part that the runner stored. The server cannot
 compare that part with the plan file that the runner applies. So a gate on counts

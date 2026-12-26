@@ -44,7 +44,7 @@ Out of scope:
 ## Impact
 
 - `internal/planfacts` is new. `pkg/dustpan` wires it. `pkg/gate/gatetest` gets a suite for producers of facts.
-- A job whose plan has no readable part now waits for a person who starts it after the warning. Before, no apply after a plan phase started at all.
+- When the facts `change` have a source, a job whose plan has no readable part waits for a person who starts it after the warning. Until then, each evaluation of a plan ends with `error`, and no apply after a plan phase starts.
 
 ## ADR check
 
@@ -54,7 +54,7 @@ Out of scope:
 - Decision 4: the group `plan` has `available`, `add`, `change`, `replace`, `destroy` and `resourceTypes`. This change fills these fields and adds none.
 - Decision 7: "The plan summary and the resource policy reports (ADR 194 decision 8) are facts." No conflict.
 - Decision 12: "Each group of facts has one producer port in `pkg/gate`, with a conformance suite. A producer that fails gives `available == false`, never a guessed value." This change adds the suite and the producer.
-- Changed by: ADR 240, 241, 258, 263, 267, 286, 342, 353 and 354. ADR 354 extends decisions 3 and 4 with facts of agents. None of them changes the group `plan`.
+- Changed by: ADR 240, 241, 258, 263, 267, 286, 342, 353 and 354. ADR 354 extends decisions 3 and 4 with facts of agents. ADR 353 changes decisions 2 and 4: each fact group names its origin, which also covers `plan`. This change adds no origin, because the schema has no field for it yet. None of the ADRs changes the fields of the group `plan`.
 
 **ADR 194: The review view of a big plan** (not owner-tagged). Decisions 6 and 8 are changed by ADR 222 and ADR 226 decision 7. No conflict.
 
@@ -63,4 +63,5 @@ Out of scope:
 none
 
 - Does an unknown plan make a gate match by itself? No. ADR 226 decision 3 lets the author choose with the flag. The lead decided on 2026-12-26 to keep the rule and to make the unknown visible.
+- Does a fault of a store make the server read the plan again? No. The plan is then unknown, as ADR 226 decision 12 says, and a new job tries again. The user documentation says so.
 - What does an import, a move and a forget count as? As a change. The group has no field for them, and each one changes the state.

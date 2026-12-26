@@ -1,9 +1,11 @@
 package dustpan
 
 import (
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/installation"
 )
 
 // TestGateProducersReadThePlans proves that a server that keeps the plans of its jobs
@@ -27,4 +29,36 @@ func TestGateProducersReadThePlans(t *testing.T) {
 	}
 
 	wireGateService(t, &env)
+}
+
+// TestGateServiceHasTheProducers proves that the gate service of the server gets the
+// producers, and that they read the plans of each tool.
+func TestGateServiceHasTheProducers(t *testing.T) {
+	t.Parallel()
+
+	env := artifactWiring(t)
+	setArtifactBlobStore(t, env.cfg)
+
+	env.cfg.installationKind = installation.KindDev
+
+	store, ok := env.cfg.namespaceStore.(gate.Store)
+	if !ok {
+		t.Fatal("the store keeps no gates")
+	}
+
+	parts, err := gateServiceParts(env.cfg, env.svc.namespaces, store)
+	if err != nil || len(parts.Producers) != 1 || parts.Producers[0].Group() != gate.GroupPlan {
+		t.Fatalf("gateServiceParts = %v, %v, want the producer of the plan facts", parts.Producers, err)
+	}
+
+	readers := planReaders()
+	tools := make([]string, 0, len(readers))
+
+	for _, r := range readers {
+		tools = append(tools, r.Tool())
+	}
+
+	if want := []string{"opentofu", "pulumi"}; !slices.Equal(tools, want) {
+		t.Errorf("tools of planReaders() = %v, want %v", tools, want)
+	}
 }

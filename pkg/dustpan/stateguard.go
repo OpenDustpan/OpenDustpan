@@ -100,6 +100,24 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		return stateWriteGates{svc: nil, guard: stategate.Off(reasonNoGateStore)}, nil
 	}
 
+	parts, err := gateServiceParts(cfg, namespaces, store)
+	if err != nil {
+		return none, err
+	}
+
+	svc, err := gate.NewService(parts)
+	if err != nil {
+		return none, fmt.Errorf("gate service: %w", err)
+	}
+
+	return stateWriteGates{svc: svc, guard: svc}, nil
+}
+
+// gateServiceParts returns the parts of the gate service of a server whose gates are
+// in store.
+func gateServiceParts(cfg *settings, namespaces *namespace.Service, store gate.Store) (gate.ServiceConfig, error) {
+	var none gate.ServiceConfig
+
 	principals := principalStoreOf(cfg)
 
 	// Defense in depth: the option check refuses a server with no inventory
@@ -128,7 +146,7 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		return none, err
 	}
 
-	svc, err := gate.NewService(gate.ServiceConfig{
+	return gate.ServiceConfig{
 		Store: store, Engine: newGateEngine(), Producers: producers,
 		Units: facts, Subjects: newJobClaimSubjects(cfg.jobStore, principalSubjects{principals: principals}),
 		Fences:     namespaceFences{namespaces: namespaces},
@@ -136,12 +154,7 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		// No pass store is wired here, so a break-glass fails closed with
 		// ErrUnavailable.
 		BreakGlass: nil,
-	})
-	if err != nil {
-		return none, fmt.Errorf("gate service: %w", err)
-	}
-
-	return stateWriteGates{svc: svc, guard: svc}, nil
+	}, nil
 }
 
 // installationKindReader reads the installation kind of a store. The SQL

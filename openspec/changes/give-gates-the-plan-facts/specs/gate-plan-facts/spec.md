@@ -16,6 +16,10 @@ When the server evaluates the gates of `change.planned` for a job, the server SH
 - **WHEN** the stored plan imports, moves or forgets a resource
 - **THEN** the change counts in `context.plan.change`
 
+#### Scenario: Only outputs or drift
+- **WHEN** the stored plan changes only outputs, or only records a drift
+- **THEN** `context.plan.available` is `true` and each count is 0
+
 ### Requirement: Unknown plan has no count
 
 If the server cannot read the stored plan completely, then the server SHALL set `context.plan.available` to `false`, and SHALL add a warning to the decision.
@@ -26,6 +30,10 @@ If the server cannot read the stored plan completely, then the server SHALL set 
 
 #### Scenario: Unknown action
 - **WHEN** the plan holds an action that the server does not know next to a delete
+- **THEN** `context.plan.available` is `false`
+
+#### Scenario: Change with no type
+- **WHEN** the plan holds a change with no resource type
 - **THEN** `context.plan.available` is `false`
 
 #### Scenario: Plan of another unit

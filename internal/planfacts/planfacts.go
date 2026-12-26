@@ -219,7 +219,10 @@ func withoutPlanText(err error) error {
 // The facts have no count of their own for an import, a move and a forget. Each of
 // them changes the state, so it counts as a change: a plan with one never reads as a
 // plan with no changes. The read of a data source changes nothing and has no count.
-// An action that no kind covers makes the whole plan unknown.
+// An action that no kind covers, or a change with no resource type, makes the whole
+// plan unknown. The facts have no field for the outputs and for the drift that the
+// tool found, so a plan with only those has the count 0 everywhere. The user
+// documentation says so.
 func countsOf(s *plansummary.UnitSummary) (gate.PlanFacts, error) {
 	var none gate.PlanFacts
 
@@ -243,6 +246,11 @@ func countsOf(s *plansummary.UnitSummary) (gate.PlanFacts, error) {
 			return none, fmt.Errorf("%w: it holds an action that the server does not know", ErrUnknown)
 		default:
 			return none, fmt.Errorf("%w: it holds a kind of change that the server does not know", ErrUnknown)
+		}
+
+		// A gate that looks for a type must not miss this change.
+		if c.Type == "" {
+			return none, fmt.Errorf("%w: it holds a change with no resource type", ErrUnknown)
 		}
 
 		out.ResourceTypes = append(out.ResourceTypes, c.Type)
