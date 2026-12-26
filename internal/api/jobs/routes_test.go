@@ -122,6 +122,15 @@ func (f *fakeJobs) Create(context.Context, job.Job, *durable.StartRequest, names
 	return job.Job{}, false, errUnexpected
 }
 
+// JobOfKey finds no job: the routes never call it.
+func (f *fakeJobs) JobOfKey(context.Context, namespace.Name, string) (job.Job, bool, error) {
+	f.note("JobOfKey")
+
+	var none job.Job
+
+	return none, false, nil
+}
+
 func (f *fakeJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	f.note("Get")
 
