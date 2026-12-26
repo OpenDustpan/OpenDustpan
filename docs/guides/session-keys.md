@@ -68,6 +68,9 @@ The server adds a version at these times. Each add writes the audit entry
 
 - At the first start, when the database holds no version. The cause is
   `first-start`, and the version seals at once.
+  When several instances start at the same time, one of them makes the version
+  and the others use it. An instance with a different key-encryption key stops
+  with the error of [A server that does not start](#a-server-that-does-not-start).
 - When the version that seals is older than the rotation period. The cause is
   `period`.
 - When one instance made 134217728 seals (`sealCountLimit`) with the version
@@ -170,6 +173,11 @@ A backup holds no session key version. A restore through the backup feature
 empties the ring, and each instance makes a new version within one reload
 interval with the cause `restore`. Each signed URL ends. The restore also ends
 each session, in the transaction that swaps in the backup.
+
+When the instances have different key-encryption keys, the first new version
+is wrapped with the key of one of them. An instance with another key stops at
+its next start. Until then it refuses each rotation, and it refuses each
+session at the latest 300 seconds (`staleAfterSeconds`) after its last read.
 
 A restore of the database outside the backup feature, for example from a
 snapshot of the volume or a restore to a point in time, brings back the ring

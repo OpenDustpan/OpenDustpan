@@ -37,6 +37,34 @@ func NewMemKeyStore() *MemKeyStore {
 
 // AddKey implements session.KeyStore.
 func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.addLocked(k, e)
+}
+
+// AddFirstKey implements session.KeyStore.
+func (s *MemKeyStore) AddFirstKey(_ context.Context, k session.WrappedKey, e audit.Entry) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := validAdd(k, e); err != nil {
+		return false, err
+	}
+
+	if len(s.openSorted()) > 0 {
+		return false, nil
+	}
+
+	if err := s.addLocked(k, e); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// validAdd returns the error of a version or an entry that fails validation.
+func validAdd(k session.WrappedKey, e audit.Entry) error {
 	if err := k.Validate(); err != nil {
 		return err
 	}
@@ -44,18 +72,6 @@ func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.En
 	if err := e.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", audit.ErrInvalidEntry, err)
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
-		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
-	}
-
-	k.Ciphertext = slices.Clone(k.Ciphertext)
-	s.keys = append(s.keys, k)
-	s.setSealsUntil()
-	s.entries = append(s.entries, e)
 
 	return nil
 }
@@ -188,6 +204,24 @@ func (s *MemKeyStore) Raw() []session.WrappedKey {
 	defer s.mu.Unlock()
 
 	return slices.Clone(s.keys)
+}
+
+// addLocked adds k and e. The caller holds the mutex of s.
+func (s *MemKeyStore) addLocked(k session.WrappedKey, e audit.Entry) error {
+	if err := validAdd(k, e); err != nil {
+		return err
+	}
+
+	if slices.ContainsFunc(s.keys, func(w session.WrappedKey) bool { return w.ID == k.ID }) {
+		return fmt.Errorf("%w: session key %s", session.ErrAlreadyExists, k.ID)
+	}
+
+	k.Ciphertext = slices.Clone(k.Ciphertext)
+	s.keys = append(s.keys, k)
+	s.setSealsUntil()
+	s.entries = append(s.entries, e)
+
+	return nil
 }
 
 // setSealsUntil sets SealsUntil of each version that is not retired to the

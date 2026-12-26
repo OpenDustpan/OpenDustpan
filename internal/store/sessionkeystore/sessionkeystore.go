@@ -48,19 +48,25 @@ func ValidEntry(e audit.Entry) error {
 	return nil
 }
 
+// checkAdd checks the input of an add.
+//
+// Defense in depth: each adapter checks k and e before it opens the
+// transaction. These checks stay, so that a new caller of the shared write
+// cannot skip them, and they do not rely on the adapter.
+func checkAdd(k session.WrappedKey, e audit.Entry) error {
+	if err := k.Validate(); err != nil {
+		return err
+	}
+
+	return ValidEntry(e)
+}
+
 // Add stores k, sets the end of the seal of each version, and appends e, in
 // the transaction of tx. It returns session.ErrInvalid for a k that
 // WrappedKey.Validate refuses, session.ErrAlreadyExists for a taken ID, and
 // audit.ErrInvalidEntry for an entry that fails validation.
 func Add(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) error {
-	// Defense in depth: each adapter checks k and e before it opens the
-	// transaction. These checks stay, so that a new caller of the shared
-	// write cannot skip them, and they do not rely on the adapter.
-	if err := k.Validate(); err != nil {
-		return err
-	}
-
-	if err := ValidEntry(e); err != nil {
+	if err := checkAdd(k, e); err != nil {
 		return err
 	}
 
@@ -82,6 +88,35 @@ func Add(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) error 
 	}
 
 	return nil
+}
+
+// AddFirst is Add for a store that lists no version. It reports true when it
+// stored k, and false, with no change and no entry, when the store lists a
+// version.
+//
+// The caller holds the lock that orders the writes of the scope @server from
+// before the list to the end of the transaction. Without that lock, two
+// transactions can both list no version, and both then insert one.
+func AddFirst(ctx context.Context, tx Tx, k session.WrappedKey, e audit.Entry) (bool, error) {
+	// A bad input is an error also when the store lists a version.
+	if err := checkAdd(k, e); err != nil {
+		return false, err
+	}
+
+	open, err := tx.List(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	if len(open) > 0 {
+		return false, nil
+	}
+
+	if err := Add(ctx, tx, k, e); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // Retire sets the retirement time of each version of ids to at, sets the end
