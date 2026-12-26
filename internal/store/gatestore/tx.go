@@ -220,8 +220,11 @@ type Runner interface {
 	// after fn. For the installation, fence is the zero fence and e is in
 	// audit.ServerScope. An error of fn rolls the transaction back. The
 	// transaction orders itself against every other write of the
-	// configuration, so a check across scopes cannot race a write.
-	Write(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) error) error
+	// configuration, so a check across scopes cannot race a write. When ctx
+	// carries an idempotency.Completion and the result of fn is not nil, the
+	// last step of the transaction stores the answer for that result. A nil
+	// result stores no answer.
+	Write(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error)) error
 	// WriteRecord runs fn in one transaction that checks fence first, with no
 	// audit entry. ns is audit.ServerScope for a record of the installation,
 	// with the zero fence.
@@ -344,11 +347,11 @@ type unitRunner struct {
 
 // Write implements Runner.
 func (r unitRunner) Write(
-	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) error,
+	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry, fn func(Tx) (any, error),
 ) error {
-	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) error {
+	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
 		if err := requireUnit(ctx, tx, scope); err != nil {
-			return err
+			return nil, err
 		}
 
 		return fn(tx)
@@ -381,7 +384,7 @@ func (r unitRunner) WriteCounted(
 		return err
 	}
 
-	return r.inner.Write(ctx, scope, fence, e, run)
+	return r.inner.Write(ctx, scope, fence, e, func(tx Tx) (any, error) { return nil, run(tx) })
 }
 
 // Read implements Runner.

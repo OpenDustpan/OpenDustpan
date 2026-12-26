@@ -157,7 +157,13 @@ func TestCreateOnlyRefusalLeavesARecord(t *testing.T) {
 				wantStatus(t, putPrecondition(t, h, target, res.doc, onlyCreate()), http.StatusOK)
 				wantCode(t, putPrecondition(t, h, target, res.doc, tt.pre), tt.code)
 
-				checkDeniedGateEntry(t, listNamespaceEntries(t, st, "acme"), tt.code)
+				reason := tt.code
+				if res.segment == "ownership-rules" {
+					// The entry of an ownership rule names the rule too.
+					reason += ": ownership rule namespace/acme/once"
+				}
+
+				checkDeniedGateEntry(t, listNamespaceEntries(t, st, "acme"), reason)
 			})
 		}
 	}
@@ -210,8 +216,8 @@ func TestCreateOnlyPutIsCheckedInTheWrite(t *testing.T) {
 
 			plain := putPrecondition(t, h, target, res.doc, preconditions{noneMatch: nil, match: nil})
 
-			if res.segment == "path-sets" {
-				// A replace of a path set needs the version.
+			if res.segment == "path-sets" || res.segment == "ownership-rules" {
+				// A replace of these objects needs the version.
 				wantStatus(t, plain, http.StatusPreconditionRequired)
 				wantCode(t, plain, errcode.RequestPreconditionRequired)
 			} else {

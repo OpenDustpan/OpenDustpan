@@ -107,8 +107,8 @@ type Objects[T Object] interface {
 	// Get returns the object id of scope. It returns ErrNotFound when
 	// scope holds no such object.
 	Get(ctx context.Context, scope Scope, id ID) (T, error)
-	// List returns the objects stored at scope, ordered by ID. It returns
-	// none of a wider scope.
+	// List returns the objects stored at scope, in the byte order of the ID.
+	// It returns none of a wider scope.
 	List(ctx context.Context, scope Scope) ([]T, error)
 	// ListEveryScope returns every object of this kind of the installation,
 	// of every scope, with the objects of one scope ordered by ID. The
@@ -119,11 +119,15 @@ type Objects[T Object] interface {
 	// 0, the object must be new: Put returns ErrConflict when it exists.
 	// With prev above 0, it replaces the stored object of version prev and
 	// returns ErrConflict for another version, and ErrNotFound when no
-	// object exists. The version of obj is ignored.
+	// object exists. The version of obj is ignored. When ctx carries an
+	// idempotency.Completion, Put calls its Finish with the stored object and
+	// its new version as the last step of the transaction.
 	Put(ctx context.Context, obj T, prev int64, fence namespace.Fence, e audit.Entry) (int64, error)
 	// Delete removes the object ref.ID of ref.Scope when its version is
 	// ref.Version. It returns ErrNotFound when no such object exists, and
-	// ErrConflict for another version.
+	// ErrConflict for another version. When ctx carries an
+	// idempotency.Completion, Delete calls its Finish with ref as the last
+	// step of the transaction.
 	Delete(ctx context.Context, ref ObjectRef, fence namespace.Fence, e audit.Entry) error
 }
 

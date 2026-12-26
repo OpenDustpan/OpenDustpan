@@ -214,11 +214,11 @@ func (o *Objects[T]) store(ctx context.Context, p putOf[T], fence namespace.Fenc
 
 	var version int64
 
-	err := o.run.Write(ctx, scope, fence, e, func(tx Tx) error {
+	err := o.run.Write(ctx, scope, fence, e, func(tx Tx) (any, error) {
 		v, err := o.write(ctx, tx, p, gate.Reason(e))
 		version = v
 
-		return err
+		return o.codec.at(obj, v), err
 	})
 	if err != nil {
 		return 0, err
@@ -410,8 +410,8 @@ func (o *Objects[T]) Delete(ctx context.Context, ref gate.ObjectRef, fence names
 		return err
 	}
 
-	return o.run.Write(ctx, ref.Scope, fence, e, func(tx Tx) error {
-		return o.remove(ctx, tx, ref, gate.Reason(e))
+	return o.run.Write(ctx, ref.Scope, fence, e, func(tx Tx) (any, error) {
+		return ref, o.remove(ctx, tx, ref, gate.Reason(e))
 	})
 }
 

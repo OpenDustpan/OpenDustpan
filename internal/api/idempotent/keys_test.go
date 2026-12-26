@@ -211,6 +211,43 @@ func TestIfMatchIsPartOfTheRequest(t *testing.T) {
 	}
 }
 
+// TestIfNoneMatchIsPartOfTheRequest proves that a request that only makes an
+// object is another request than one that can replace it, and than one that has
+// the same value in If-Match.
+func TestIfNoneMatchIsPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	store := idempotencytest.NewMemory()
+	mw := newMiddleware(t, store, 1<<20)
+	answer := idempotency.Answer{Status: http.StatusOK, Headers: nil, Body: nil}
+	c := idempotent.Call{
+		Principal: caller, Build: builds(answer), SecretAnswer: nil, Required: false,
+		Serve: func(w http.ResponseWriter, r *http.Request) {
+			finish(t, store, r)
+			idempotent.Write(w, answer)
+		},
+	}
+	header := func(name string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set(name, "*") }
+	}
+
+	if _, err := callWith(t, mw, c, header("If-None-Match")); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+
+	again, err := callWith(t, mw, c, header("If-None-Match"))
+	if err != nil || again.Header().Get(idempotent.ReplayedHeader) != "true" {
+		t.Errorf("same If-None-Match: %v %v, want a replay", err, again.Header())
+	}
+
+	for name, edit := range map[string]func(*http.Request){"no header": nil, "If-Match": header("If-Match")} {
+		_, err = callWith(t, mw, c, edit)
+		if refusal, ok := errors.AsType[*idempotent.Error](err); !ok || refusal.Answer.Code() != idempotent.CodeReused {
+			t.Errorf("%s: err = %v, want %s", name, err, idempotent.CodeReused)
+		}
+	}
+}
+
 func TestTheFingerprintFramesQueryAndBody(t *testing.T) {
 	t.Parallel()
 
