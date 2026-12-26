@@ -5942,7 +5942,7 @@ func pkg/store/storetest.PortableOpener(files map[string][]byte) pkg/backup.Port
 func pkg/store/storetest.RecordingKey(after error) pkg/stack.NewItemKeyFunc
 func pkg/store/storetest.RestoreKinds() []pkg/store/storetest.RestoreKind
 func pkg/store/storetest.Run(t *testing.T, newStore pkg/store/storetest.Factory)
-func pkg/store/storetest.RunAgreement(t *testing.T, newStore pkg/store/storetest.AgreementFactory)
+func pkg/store/storetest.RunAgreement(t *testing.T, newStore pkg/store/storetest.AgreementFactory, records func(t *testing.T, s pkg/store/storetest.AgreementStore) pkg/idempotency.Store)
 func pkg/store/storetest.RunAuditCheck(t *testing.T, newHarness pkg/store/storetest.AuditCheckFactory)
 func pkg/store/storetest.RunAuditCheckInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.AuditCheckMaintenanceStore)
 func pkg/store/storetest.RunAuditInMaintenance(t *testing.T, newStore func(t *testing.T) pkg/store/storetest.AuditMaintenanceStore)

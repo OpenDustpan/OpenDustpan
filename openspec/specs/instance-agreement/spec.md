@@ -115,11 +115,15 @@ A start SHALL refuse when recorded tokens exist and their salt does not, and whe
 
 ### Requirement: The record is visible and an administrator can correct it
 
-The server SHALL answer the recorded keys and the recorded tokens through the API, and SHALL let an administrator delete one row. Each added, dropped or deleted row SHALL have an audit entry in the same transaction. A refused start SHALL write an audit entry with the outcome `denied`, or a warning in its log when the server has no audit store. Each `DELETE` SHALL need a recent sign-in while the setting `freshAuthEnabled` is on. A server SHALL refuse to delete the key that it signs with.
+The server SHALL answer the recorded keys and the recorded tokens through the API, and SHALL let an administrator delete one row. Each added, dropped or deleted row SHALL have an audit entry in the same transaction. A refused start SHALL write an audit entry with the outcome `denied`, or a warning in its log when the server has no audit store. Each `DELETE` SHALL need a recent sign-in while the setting `freshAuthEnabled` is on. A server SHALL refuse to delete the key that it signs with. Each `DELETE` SHALL take the `Idempotency-Key` header.
 
 #### Scenario: Deliberate new order
 - **WHEN** an administrator deletes the rows of the tokens, stops each instance and starts them with the new order
 - **THEN** each start passes
+
+#### Scenario: Repeat of a delete
+- **WHEN** a caller sends a `DELETE` again with the same `Idempotency-Key` header
+- **THEN** the answer is the stored one, and the server deletes nothing and writes no audit entry
 
 #### Scenario: Delete with no right
 - **WHEN** a caller without the action sends a `DELETE`

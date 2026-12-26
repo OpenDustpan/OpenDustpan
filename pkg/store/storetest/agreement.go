@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
@@ -33,7 +34,11 @@ type AgreementFactory func(t *testing.T) AgreementStore
 
 // RunAgreement executes the conformance suite of installation.AgreementStore
 // against stores produced by newStore.
-func RunAgreement(t *testing.T, newStore AgreementFactory) {
+//
+// records returns the replay records of a store of newStore.
+func RunAgreement(
+	t *testing.T, newStore AgreementFactory, records func(t *testing.T, s AgreementStore) idempotency.Store,
+) {
 	t.Helper()
 
 	cases := []struct {
@@ -67,6 +72,13 @@ func RunAgreement(t *testing.T, newStore AgreementFactory) {
 			tc.test(t, newStore(t))
 		})
 	}
+
+	t.Run("a delete stores the answer of its request", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStore(t)
+		testAgreementKeyedDelete(t, s, records(t, s))
+	})
 }
 
 // agreementObject is the object of each entry of the suite.

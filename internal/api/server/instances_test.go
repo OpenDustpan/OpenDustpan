@@ -56,7 +56,7 @@ func newInstallationHandler(
 		GitHostLinks:       nil,
 		Settings:           nil,
 		GitHost:            nil,
-		Idempotency:        nil,
+		Idempotency:        settingsIdempotency(t, st),
 		Workers:            nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},

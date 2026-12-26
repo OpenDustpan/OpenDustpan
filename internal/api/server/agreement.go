@@ -126,6 +126,7 @@ func agreementOperationLabels() map[string]apidesc.Label {
 				"signs with itself: 409, agreement.key-in-use. It cannot know the keys of the other running "+
 				"instances. So first start each instance with --audit-checkpoints=false and without "+
 				"--audit-signing-key-file and --audit-verify-keys-file. With the setting freshAuthEnabled on, the request needs a fresh authentication.").
+			WithKey().
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 		apidesc.Pattern(http.MethodGet, adminRecordsPath): apidesc.Name("listBootstrapTokens", tagAgreement).
 			On(apidesc.KindServer).
@@ -136,6 +137,7 @@ func agreementOperationLabels() map[string]apidesc.Label {
 			Describe("Deletes the record of one bootstrap admin token. The token itself stays valid on each "+
 				"instance that has it. The next start with the token records it again, at any position. With the "+
 				"setting freshAuthEnabled on, the request needs a fresh authentication.").
+			WithKey().
 			WithBodies(apidesc.NoBody, apidesc.NoBody),
 	}
 }
@@ -280,7 +282,8 @@ type agreementDelete struct {
 }
 
 // deleteAgreementRow deletes the row that the path names. The store writes the
-// entry of the delete in the transaction of the delete.
+// entry of the delete in the transaction of the delete. The request may carry
+// the Idempotency-Key header.
 func (h *Handler) deleteAgreementRow(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, del agreementDelete,
 ) {
@@ -302,6 +305,20 @@ func (h *Handler) deleteAgreementRow(
 		return
 	}
 
+	// The authorization runs before the lookup of a key, so a caller who lost
+	// the action gets no stored answer.
+	h.keyed(w, r, p, keyedCall{
+		build:    noContentAnswer,
+		serve:    func(w http.ResponseWriter, r *http.Request) { h.runAgreementDelete(w, r, p, del, id) },
+		required: false,
+	})
+}
+
+// runAgreementDelete deletes the row of id, which deleteAgreementRow checked.
+func (h *Handler) runAgreementDelete(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, del agreementDelete, id string,
+) {
+	ctx := r.Context()
 	object := del.object + "/" + id
 
 	entry := callerEntry(r, p, del.action)

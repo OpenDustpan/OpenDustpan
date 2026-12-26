@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/installation"
 )
 
@@ -300,7 +301,8 @@ func (s *Store) DeleteBootstrapToken(ctx context.Context, id string, e audit.Ent
 }
 
 // deleteAgreementRow runs del, which deletes one row, with the entry e in one
-// transaction. It returns missing when del finds no row.
+// transaction. It returns missing when del finds no row. The answer of a keyed
+// request is stored in the same transaction.
 func (s *Store) deleteAgreementRow(
 	ctx context.Context, op string, e audit.Entry, missing error, del func(q *db.Queries) (int64, error),
 ) error {
@@ -308,6 +310,10 @@ func (s *Store) deleteAgreementRow(
 		deleted, err := del(q)
 		if err == nil && deleted == 0 {
 			err = missing
+		}
+
+		if err == nil {
+			err = finishCompletion(ctx, q, nil)
 		}
 
 		return []audit.Entry{e}, err
@@ -349,6 +355,7 @@ func agreementError(op string, err error) error {
 		installation.ErrSigningKeyUnknown, installation.ErrSigningKeyNotFound, installation.ErrTokenMoved,
 		installation.ErrTokenRecordNotFound, installation.ErrNoTokenHashing, installation.ErrTokenHashingStale,
 		installation.ErrTokenHashingLost, installation.ErrInvalidAgreement, audit.ErrInvalidEntry,
+		idempotency.ErrLost,
 		schema.ErrBinaryBelowMinimum,
 	} {
 		if errors.Is(err, known) {

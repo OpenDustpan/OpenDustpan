@@ -336,3 +336,59 @@ func agreementScenarios() map[string]headertest.Scenario {
 		"deleteBootstrapToken":  scenario(func(ids agreementIDs) string { return adminRecordsRoute + "/" + ids.token }),
 	}
 }
+
+// deleteWithKey sends the delete of path with the Idempotency-Key header.
+func deleteWithKey(t *testing.T, handler testHandler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, path, http.NoBody)
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Idempotency-Key", "delete-1")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// TestAgreementDeleteKeyReplays proves for each delete that a repeat with the
+// same key gets the stored answer and writes nothing, and that a caller without
+// the action gets 403 and not the stored answer.
+func TestAgreementDeleteKeyReplays(t *testing.T) {
+	t.Parallel()
+
+	for _, action := range []identity.Action{identity.ActionServerManageAudit, identity.ActionServerManageSettings} {
+		t.Run(string(action), func(t *testing.T) {
+			t.Parallel()
+
+			st := openEpochStore(t)
+			ids := seedAgreement(t, st)
+
+			path := signingKeysRoute + "/" + ids.key
+			if action == identity.ActionServerManageSettings {
+				path = adminRecordsRoute + "/" + ids.token
+			}
+
+			// The two handlers have one key wrapper, so they read one record.
+			handler, denied := newAgreementHandler(t, st, ""), newAgreementHandler(t, st, "", action)
+
+			first := deleteWithKey(t, handler, path)
+			if first.Code != http.StatusNoContent {
+				t.Fatalf("DELETE %s = %d %s, want 204", path, first.Code, first.Body)
+			}
+
+			written := len(serverEntries(t, st))
+
+			wantReplayOf(t, first, deleteWithKey(t, handler, path))
+
+			if got := len(serverEntries(t, st)); got != written {
+				t.Errorf("audit entries after the repeat = %d, want %d", got, written)
+			}
+
+			if refused := deleteWithKey(t, denied, path); refused.Code != http.StatusForbidden || replayed(refused) {
+				t.Errorf("repeat without %s = %d, replayed %t, want 403, false",
+					action, refused.Code, replayed(refused))
+			}
+		})
+	}
+}

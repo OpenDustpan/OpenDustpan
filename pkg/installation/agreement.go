@@ -766,7 +766,10 @@ type AgreementStore interface {
 	ListSigningKeys(ctx context.Context) ([]SigningKey, error)
 	// DeleteSigningKey deletes the row of id and appends e. It returns
 	// ErrSigningKeyNotFound when no row has id, ErrInvalidAgreement for an ID
-	// that is not allowed, and ErrUnavailable when the store fails.
+	// that is not allowed, and ErrUnavailable when the store fails. A context
+	// with an idempotency.Completion stores the answer in the transaction of the
+	// delete, and the call returns idempotency.ErrLost and changes nothing when
+	// the pending record is not in place.
 	DeleteSigningKey(ctx context.Context, id string, e audit.Entry) error
 	// ListBootstrapTokens returns every recorded token by position, then oldest
 	// first, with no verifier. It returns ErrUnavailable when the store
@@ -774,6 +777,7 @@ type AgreementStore interface {
 	ListBootstrapTokens(ctx context.Context) ([]RecordedToken, error)
 	// DeleteBootstrapToken deletes the row of id and appends e. It returns
 	// ErrTokenRecordNotFound when no row has id, ErrInvalidAgreement for an
-	// ID that is not allowed, and ErrUnavailable when the store fails.
+	// ID that is not allowed, and ErrUnavailable when the store fails. It takes
+	// an idempotency.Completion as DeleteSigningKey does.
 	DeleteBootstrapToken(ctx context.Context, id string, e audit.Entry) error
 }

@@ -160,9 +160,14 @@ func checkFirstStartAudit(t *testing.T, entries []audit.Entry) {
 			}
 		}
 	}
-	if len(grants) != 0 || counts["session:key-added"] != 1 || counts["agent:hmac-key:create"] != 1 ||
-		counts["bootstrap-tokens"] != 1 {
-		t.Fatal("want each installation grant, one entry per key and one entry of the admin tokens")
+	if len(grants) != 0 {
+		t.Fatal("want each installation grant")
+	}
+
+	for _, once := range []string{"session:key-added", "agent:hmac-key:create", "bootstrap-tokens"} {
+		if counts[once] != 1 {
+			t.Fatalf("entries of %s = %d, want 1", once, counts[once])
+		}
 	}
 }
 
