@@ -433,11 +433,11 @@ func seedCodeFactor(t *testing.T, h Harness, id, factorID, state string) {
 func seedWork(t *testing.T, h Harness, id string) {
 	t.Helper()
 	h.ExecForTest(t, `INSERT INTO triggers (namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace,
-			source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms)
+			source_tool, source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, paths, created_at_ms, updated_at_ms)
 		VALUES ('ns-acme', 'trg-`+id+`', 'pulumi', 'u', 'review-request-push', 'preview', '', '', '', '', 1,
-				'x', '`+id+`', '', 1, 1),
+				'x', '`+id+`', '', '', 1, 1),
 			('ns-acme', 'trg-as-`+id+`', 'pulumi', 'u', 'review-request-push', 'preview', '', '', '', '', 1,
-				'x', '`+id+`', 'prn-robot', 1, 1)`)
+				'x', '`+id+`', 'prn-robot', '', 1, 1)`)
 
 	for i, state := range []string{
 		"running", "canceling", "queued", "awaiting-approval", "dispatched", "awaiting-state", "succeeded",
