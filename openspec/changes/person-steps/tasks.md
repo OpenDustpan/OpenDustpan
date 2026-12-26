@@ -87,6 +87,38 @@ only if the transcript leaves doubt; most need no second pass. Tick each task wh
 
 - [ ] 3.5 From `fresh-auth-enabled-setting` task 3.5. Usability check from the docs page alone. Check: Site administrator turns the setting on and off from the docs page. A person's step.
 - [ ] 3.4 From `launcher-helper-socket` task 3.4. Usability check. A person who knows only the docs saves a profile with `exports.files` from docs/reference/profiles-api.md, and reads in the guide what a tool step gets today. Record in the PR body each step where the path costs time or surprises the person, and each error with its one command. Check: the PR body holds the record.
+- [ ] 0.4 From `launcher-step-user` task 0.4. Record the capability sets of a non-root pod that adds only `SETUID` and `SETGID`. Nobody has run this check as it is written here. It needs Linux with cgroup v2, Docker, `kind` and `kubectl`. An earlier try on a host with cgroup v1 failed, because the kubelet refuses to run there. Commands:
+
+  ```sh
+  kind version
+  kind create cluster --name step-user --wait 120s
+  kubectl --context kind-step-user apply -f - <<'YAML'
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: caps
+  spec:
+    restartPolicy: Never
+    containers:
+      - name: caps
+        image: busybox:1.37
+        command: ["grep", "-E", "^(Cap|NoNewPrivs)", "/proc/self/status"]
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 2000
+          runAsGroup: 2000
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+            add: ["SETUID", "SETGID"]
+  YAML
+  kubectl --context kind-step-user wait --for=jsonpath='{.status.phase}'=Succeeded pod/caps --timeout=120s
+  kubectl --context kind-step-user logs caps
+  kubectl version --context kind-step-user
+  kind delete cluster --name step-user
+  ```
+
+  Expected, not verified: `CapInh`, `CapPrm`, `CapEff` and `CapAmb` are `0000000000000000`, `CapBnd` is `00000000000000c0`, and `NoNewPrivs` is 1. RFC 144 records `CapEff` 0 and `NoNewPrivs` 1 for a similar pod on kind v0.33.0. With these values, a launcher with a step user ends with `ExitSandbox` on Kubernetes, and ADR 136 decision 2 does not change. If `CapEff` is another value, report it to the PM before a change of ADR 136 decision 2. That change goes to the owner. Check: the PR body holds the lines, the kind version and the Kubernetes version.
 - [ ] 4.4 From `launcher-step-user` task 4.4. Usability check: a runner operator follows only `docs/guides/runner-step-user.md` and sees `runAs` in the job API. Check: the PR body records where the path costs time. Open: a person does the usability check.
 - [ ] 4.5 From `launcher-namespace-sweep` task 4.5. Usability check: a runner operator follows docs/guides/step-process-cleanup.md and finds the mode of a step with the `curl` command of the page. Record where the path costs time in the pull request body. Check: the pull request body has the record.
 - [ ] 4.2 From `launcher-coordinator-step-user` task 4.2. SECURITY. Read the capability lines of `/proc/self/status` under gVisor. Nobody has run this check. It needs Linux with cgroup v2, Docker and `runsc` as a Docker runtime. Commands:

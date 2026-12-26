@@ -48,7 +48,7 @@ import (
 
 // Paths and names of the passkey sign-in.
 const (
-	signInWebauthnBeginPath  = "/api/dustpan/v1/sign-in/passkey/begin"
+	signInWebauthnBeginPath  = sessionauth.FactorSignInPath
 	signInWebauthnFinishPath = "/api/dustpan/v1/sign-in/passkey/finish"
 	signInWebauthnAuditActor = "sign-in:passkey"
 	// passkeySignInRefused is the audit action of a refusal that this adapter
