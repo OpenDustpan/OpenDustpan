@@ -236,6 +236,27 @@ The answer has the header `Cache-Control: no-store`.
 A retry with the same `Idempotency-Key` gives the first job, also when the
 branch or the delivery of the unit changed since then.
 
+### The review request of a write-back
+
+A job with a review request waits as `awaiting-state`. The server reads the review
+request from the Git host one time after the delivery. It reads it again before a
+cancel and before the job expires.
+
+| What a person did | What the job does |
+| --- | --- |
+| Merged it into the branch of the code location, and the files have the values of the edits | The job gets `delivery.mergedAt` and waits for the state version. A cancel answers 409 with `job.wrong-state`. |
+| Closed it with no merge | The job ends `rejected`. |
+| Merged it into a different branch, or without the values of the edits | The job ends `rejected`. |
+
+The values decide, and not the commit: a squash or a rebase makes a new commit. The
+`reason` of the job says why it ended. A cancel that finds a closed review request answers 200, and
+the job is `rejected`.
+
+When the Git host does not answer in 10 seconds or gives an answer that is not valid,
+the cancel or the expiry goes on. Then its audit entry says that the server could not
+read the review request. A merge time before the delivery or after now is not valid.
+The cleanup of the job then looks for a merge, and the audit log names it.
+
 ### Retry a start
 
 Send the header `Idempotency-Key` with 1 to 255 printable ASCII characters.
@@ -593,7 +614,8 @@ runs each tick. The schedule does these steps in this order:
 2. It ends each job that stays too long in one state, with the state `expired`
    and a `reason` that names the state and the time. A job does not start again
    after this. The limits are 7 days for `queued`, 1 day for `dispatched` and
-   14 days for `awaiting-state`. The time starts when the job enters the state.
+   14 days for `awaiting-state`. The time starts when the job enters the state,
+   and again when the server records the merge of a review request.
 3. It dispatches each `queued` job whose wait ended. A job whose gate needs
    approval goes to `awaiting-approval`. A job whose plan is stale goes back to
    its plan phase. A job whose stack or workspace was deleted ends `failed`, and
@@ -638,7 +660,7 @@ schedule.
 | `trigger` | `id` of the trigger that started the job, and `saver`, the subject of its last saver at the start. The field is not there when no trigger started the job. See the [triggers guide](../guides/run-triggers.md). |
 | `writeBack` | For a write-back job: `delivery` (`review-request` or `direct-push`), `chosenBy` (`unit-settings`, or `request` for a job of Self-service), `files` and `editsPath`. Each file has its `path` and its `keys` in order. The field has no value of an edit. |
 | `notice` | In the answer to the start of a write-back only: the values go into git in plain text. |
-| `delivery` | The result of the deliver phase of a write-back job |
+| `delivery` | The result of the deliver phase of a write-back job. `mergedAt` is the time at which a person merged the review request. See [The review request of a write-back](#the-review-request-of-a-write-back). |
 | `cleanup` | What the server did with the branch of a write-back job that ended without success: `state`, `branch`, `reason` and `at`. The `state` is `closing` (the server starts to close the review request), `deleting`, `deleted`, `absent` (the Git host has no such branch) or `kept`. The `reason` tells why a branch stays, for example because a person pushed to it. The field is not there before the first result, and for a direct push. |
 | `closed` | The state version that ended a write-back job |
 | `verification` | `pending`, `verified` or `unverified`, after the job closed |

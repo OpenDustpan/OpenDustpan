@@ -133,6 +133,7 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},

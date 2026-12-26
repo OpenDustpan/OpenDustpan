@@ -75,6 +75,63 @@ func newWriteBackCleaner(svc services, cfg *settings) (*writebacksvc.Cleaner, bo
 	return cleaner, true, nil
 }
 
+// newWriteBackReviews builds the reader of the review requests of write-back jobs,
+// which also runs the operation job.review-watch. It returns false when the server
+// lacks a port that newWriteBackCleaner needs too.
+func newWriteBackReviews(svc services, cfg *settings) (*writebacksvc.Reviews, bool, error) {
+	if cfg.jobStore == nil || cfg.durableStore == nil || svc.namespaces == nil || svc.forgeSvc == nil ||
+		cfg.authorizer == nil {
+		return nil, false, nil
+	}
+
+	state, hasState := cfg.namespaceStore.(maintenance.Store)
+	log, hasAudit := cfg.namespaceStore.(job.DenialAuditor)
+
+	if !hasState || !hasAudit {
+		return nil, false, errCleanerPorts
+	}
+
+	// The watch changes a job as the reconcile does, so it is the same principal.
+	reconciler, err := housekeepingPrincipalOf("job-reconcile")
+	if err != nil {
+		return nil, false, err
+	}
+
+	logger := cfg.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	reviews, err := writebacksvc.NewReviews(writebacksvc.ReviewsConfig{
+		Jobs: cfg.jobStore, Namespaces: jobNamespaces{namespaces: svc.namespaces},
+		OpenHost: func(
+			ctx context.Context, e audit.Entry, ns namespace.Name, id string,
+		) (writebacksvc.ReviewHost, error) {
+			return svc.forgeSvc.Open(ctx, e, ns, id)
+		},
+		Principal: reconciler, Authorizer: cfg.authorizer, Now: cfg.now, Logger: logger,
+		Ready: func(ctx context.Context) error { return takesWrites(ctx, state) }, Audit: log,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("write-back reviews: %w", err)
+	}
+
+	return reviews, true, nil
+}
+
+// reviewReaderOf returns the function that reads a review request for the job service
+// and the reconcile, or nil for a server with no reader.
+func reviewReaderOf(
+	svc services, cfg *settings,
+) (func(ctx context.Context, j *job.Job) (job.Change, bool, error), error) {
+	reviews, ok, err := newWriteBackReviews(svc, cfg)
+	if err != nil || !ok || reviews == nil {
+		return nil, err
+	}
+
+	return reviews.Read, nil
+}
+
 // takesWrites returns an error that wraps maintenance.ErrInMaintenance when the
 // installation is not in the normal state. The store refuses each write in that
 // state too. This check comes before the calls to the Git host, which the store
@@ -92,6 +149,16 @@ func takesWrites(ctx context.Context, store maintenance.Store) error {
 	return nil
 }
 
+// writeBackKinds returns the kinds that the runner of the cleanups claims.
+func (s *Server) writeBackKinds() []durable.KindSpec {
+	kinds := []durable.KindSpec{s.writeBackCleaner.Kind()}
+	if s.writeBackReviews != nil {
+		kinds = append(kinds, s.writeBackReviews.Kind())
+	}
+
+	return kinds
+}
+
 // newWriteBackRunner builds the runner that claims the cleanups. It is not the
 // runner of the job schedules, because a slow Git host must not hold back a
 // schedule.
@@ -99,7 +166,7 @@ func (s *Server) newWriteBackRunner() (*durable.Runner, error) {
 	runner, err := durable.NewRunner(durable.RunnerConfig{
 		Store:                s.tracked(),
 		Owner:                s.durableOwner,
-		Kinds:                []durable.KindSpec{s.writeBackCleaner.Kind()},
+		Kinds:                s.writeBackKinds(),
 		Lease:                s.leaseSetting(),
 		RenewEvery:           0,
 		PollEvery:            0,

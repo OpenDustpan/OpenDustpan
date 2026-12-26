@@ -1635,9 +1635,15 @@ func finishChange(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // mergeChange records the merge of the review request.
-func mergeChange(next *job.Job, c *job.Change, _ time.Time) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func mergeChange(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt
@@ -1816,7 +1822,7 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 		return err
 	}
 
-	if next.State != cur.State {
+	if next.State != cur.State || c.Event == job.EventMerged {
 		next.StateChangedAt = now
 	}
 

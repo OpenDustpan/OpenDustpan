@@ -212,6 +212,7 @@ func newReconcileRigOver(
 	store := &entryStore{freezingStore: inner, mu: sync.Mutex{}, entries: nil}
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: noDefaults,
 		Store:   store, Principal: p, Authorizer: authz, Namespaces: in.namespaces,
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,

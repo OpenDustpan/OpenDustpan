@@ -174,6 +174,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		reconciler:           nil,
 		artifactSweeper:      nil,
 		writeBackCleaner:     nil,
+		writeBackReviews:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
@@ -452,6 +453,7 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 	})
 
 	reconciler, err := job.NewReconciler(job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},

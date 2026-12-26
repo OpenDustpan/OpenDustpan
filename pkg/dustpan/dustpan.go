@@ -767,6 +767,9 @@ type Server struct {
 	// host: the operation job.abandon. It is nil without the ports that it
 	// needs.
 	writeBackCleaner *writebacksvc.Cleaner
+	// writeBackReviews records the merge and the close of the review requests of
+	// write-back jobs. It is nil when writeBackCleaner is nil.
+	writeBackReviews *writebacksvc.Reviews
 	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
 	// a server that lacks one of its parts.
 	writeBackExecutor *writebacksvc.Service
@@ -1357,7 +1360,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
-		writeBackExecutor: workers.executor,
+		writeBackExecutor: workers.executor, writeBackReviews: workers.reviews,
 		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
@@ -1381,6 +1384,7 @@ type assembleWorkersOut struct {
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	cleaner    *writebacksvc.Cleaner
+	reviews    *writebacksvc.Reviews
 	executor   *writebacksvc.Service
 	notifier   notifyRunner
 	// purger purges the deleted profiles whose recovery window ended.
@@ -1414,6 +1418,11 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	reviews, _, err := newWriteBackReviews(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	executor, _, err := newWriteBackExecutor(svc, cfg)
 	if err != nil {
 		return assembleWorkersOut{}, err
@@ -1421,10 +1430,11 @@ func assembleWorkers(
 
 	out := assembleWorkersOut{
 		cleaner:       cleaner,
+		reviews:       reviews,
+		executor:      executor,
 		purger:        purger,
 		warnings:      nil,
 		adminWarnings: nil,
-		executor:      executor,
 		flush:         flushDenials,
 		reconciler:    reconciler,
 		sweeper:       artifactSweeper,

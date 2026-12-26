@@ -56,7 +56,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	case job.EventPhaseDone, job.EventLastPhaseDone, job.EventDelivered:
 		return finish(next, c, now)
 	case job.EventMerged:
-		return merge(next, c)
+		return merge(next, c, now)
 	default:
 		// Every other event changes the state only.
 		return nil
@@ -288,9 +288,15 @@ func finish(next *job.Job, c *job.Change, now time.Time) error {
 }
 
 // merge records the merge of the review request.
-func merge(next *job.Job, c *job.Change) error {
-	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest || c.MergedAt.IsZero() {
-		return fmt.Errorf("%w: a merge needs a review request and a time", job.ErrInvalid)
+func merge(next *job.Job, c *job.Change, now time.Time) error {
+	if next.Delivery == nil || next.Delivery.Delivery != job.DeliveryReviewRequest {
+		return fmt.Errorf("%w: a merge needs a review request", job.ErrInvalid)
+	}
+
+	// Defense in depth: the reader of the review request checks the time too. This
+	// check stays so that no other caller can store a time that never happened.
+	if err := next.Delivery.CheckMergeTime(c.MergedAt, now); err != nil {
+		return fmt.Errorf("record the merge: %w", err)
 	}
 
 	next.Delivery.MergedAt = c.MergedAt

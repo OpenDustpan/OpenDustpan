@@ -65,6 +65,10 @@ func reconcileCases() []suiteCase {
 		{"the reconcile fails a queued job whose plan phase stored no plan, and never replans it", testReconcileNoPlan},
 		{"the reconcile fails a queued job whose unit is gone", testReconcileUnitGone},
 		{"the reconcile expires the jobs past their queue, dispatch and state timeouts", testReconcileExpires},
+		{"the reconcile reads the review request of a job before it expires", testReconcileReviewed},
+		{"a slow Git host holds back the reconcile for one read", testReconcileSlowReviews},
+		{"the store refuses a merge at a time that cannot be", testMergeTime},
+		{"the reconcile reads no review request without its permission", testReconcileReviewDenied},
 		{"the reconcile expires nothing before a timeout", testReconcileNotYet},
 		{"the reconcile ends the orphans and no other job", testReconcileOrphans},
 		{"a second run of the reconcile changes nothing", testReconcileTwice},
@@ -95,7 +99,22 @@ func reconcilerWithGuard(
 ) *job.Reconciler {
 	t.Helper()
 
-	r, err := job.NewReconciler(job.ReconcilerConfig{
+	r, err := job.NewReconciler(reconcilerConfigOf(t, h, jobs, ahead, g))
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	return r
+}
+
+// reconcilerConfigOf is the configuration of reconcilerWithGuard.
+func reconcilerConfigOf(
+	t *testing.T, h Harness, jobs job.Store, ahead time.Duration, g freshstep.Guard,
+) job.ReconcilerConfig {
+	t.Helper()
+
+	return job.ReconcilerConfig{
+		Reviews: nil,
 		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
 		},
@@ -112,12 +131,7 @@ func reconcilerWithGuard(
 		Batch:           0,
 		Now:             func() time.Time { return time.Now().Add(ahead) },
 		Log:             nil,
-	})
-	if err != nil {
-		t.Fatalf("NewReconciler = %v", err)
 	}
-
-	return r
 }
 
 // runReconcile runs one reconcile of h and fails t on an error.
@@ -804,6 +818,166 @@ func newExpiryFixture(t *testing.T, h Harness, f fixture) expiryFixture {
 	}
 }
 
+// reviewedCase is a job past its timeout with a review request in one state. unit is
+// the number of its unit.
+type reviewedCase struct {
+	read   func(j *job.Job) (job.Change, bool, error)
+	want   job.State
+	reason string
+	unit   int
+}
+
+func (tc *reviewedCase) run(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", unitName(tc.unit))
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	j := deliver(t, h, f, unit, job.DeliveryReviewRequest)
+
+	cfg := reconcilerConfigOf(t, h, h.Jobs, job.DefaultStateTimeout+time.Hour, freshstep.Guard{})
+	cfg.Reviews = func(_ context.Context, j *job.Job) (job.Change, bool, error) { return tc.read(j) }
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	if _, err = r.Reconcile(t.Context()); err != nil {
+		t.Fatalf("case %d: Reconcile = %v", tc.unit, err)
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != tc.want || !strings.Contains(got.Reason, tc.reason) {
+		t.Errorf("case %d: job = %s, %q; want %s with %q", tc.unit, got.State, got.Reason, tc.want, tc.reason)
+	}
+
+	if tc.want == job.StateAwaitingState &&
+		(got.Delivery.MergedAt.IsZero() || !got.StateChangedAt.After(j.StateChangedAt)) {
+		t.Errorf("case %d: merged at %s, timeout from %s; want a merge and a later time than %s", tc.unit,
+			got.Delivery.MergedAt, got.StateChangedAt, j.StateChangedAt)
+	}
+}
+
+// testReconcileReviewed expires jobs whose review request a person merged or closed
+// with no event. A merge keeps the job and starts its timeout again.
+func testReconcileReviewed(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	var none job.Change
+
+	rejected := func(reason string) func(j *job.Job) (job.Change, bool, error) {
+		return func(j *job.Job) (job.Change, bool, error) { return job.ReviewRejected(j, reason), true, nil }
+	}
+
+	tests := []reviewedCase{
+		{func(j *job.Job) (job.Change, bool, error) {
+			return job.ReviewMerged(j, j.Delivery.DeliveredAt.Add(time.Second)), true, nil
+		}, job.StateAwaitingState, "", 0},
+		{rejected(job.ReasonReviewClosed), job.StateRejected, job.ReasonReviewClosed, 0},
+		{rejected(job.ReasonReviewMismatched), job.StateRejected, job.ReasonReviewMismatched, 0},
+		{
+			func(*job.Job) (job.Change, bool, error) { return none, false, nil },
+			job.StateExpired,
+			"more than",
+			0,
+		},
+		{func(*job.Job) (job.Change, bool, error) {
+			return none, false, errReviewRead
+		}, job.StateExpired, "could not read the review request", 0},
+	}
+
+	for i := range tests {
+		tests[i].unit = i
+		tests[i].run(t, h, f)
+	}
+}
+
+// testReconcileSlowReviews proves that a slow Git host holds back a run for one read,
+// and that the next run goes on with the next job.
+func testReconcileSlowReviews(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i := range 2 {
+		unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", unitName(i))
+		if err != nil {
+			t.Fatalf("CreateUnit = %v", err)
+		}
+
+		deliver(t, h, f, unit, job.DeliveryReviewRequest)
+	}
+
+	cfg := reconcilerConfigOf(t, h, h.Jobs, 0, freshstep.Guard{})
+	now := time.Now().Add(job.DefaultStateTimeout + time.Hour)
+	cfg.Now = func() time.Time { return now }
+
+	reads := 0
+	cfg.Reviews = func(context.Context, *job.Job) (job.Change, bool, error) {
+		reads++
+		now = now.Add(time.Minute)
+
+		var none job.Change
+
+		return none, false, errReviewRead
+	}
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	for run := 1; run <= 2; run++ {
+		res, err := r.Reconcile(t.Context())
+		if err != nil || reads != run || res.Expired != 1 {
+			t.Fatalf("run %d = %d reads and %d expired jobs, %v; want %d reads and one job", run, reads, res.Expired,
+				err, run)
+		}
+	}
+}
+
+// deniedReads is an authorizer that denies each action.
+type deniedReads struct{ AllowAll }
+
+func (deniedReads) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return identity.ErrDenied
+}
+
+// testReconcileReviewDenied proves that a reconcile with no permission on the unit
+// makes no call to the Git host and does not change the job.
+func testReconcileReviewDenied(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := deliver(t, h, f, f.unit, job.DeliveryReviewRequest)
+
+	cfg := reconcilerConfigOf(t, h, h.Jobs, job.DefaultStateTimeout+time.Hour, freshstep.Guard{})
+	cfg.Authorizer = deniedReads{AllowAll{}}
+	cfg.Reviews = func(_ context.Context, j *job.Job) (job.Change, bool, error) {
+		t.Error("the reconcile read the review request with no permission")
+
+		return job.ReviewRejected(j, job.ReasonReviewClosed), true, nil
+	}
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	// The result of the run counts the denial. Only the job matters here.
+	if _, err = r.Reconcile(t.Context()); err != nil {
+		t.Logf("Reconcile = %v", err)
+	}
+
+	if got := jobOf(t, h, j.ID); got.State != job.StateAwaitingState {
+		t.Errorf("job = %s, want awaiting-state", got.State)
+	}
+}
+
 func testReconcileExpires(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -998,6 +1172,7 @@ type failingOrphans struct {
 }
 
 var (
+	errReviewRead = errors.New("the Git host does not answer")
 	errOrphanRead = errors.New("the read of the orphans failed")
 	errNoDenier   = errors.New("the job store records no denied change")
 )
@@ -1197,6 +1372,7 @@ func testQueuedDefaults(t *testing.T, h Harness) {
 	var d job.Decision
 	readErr := context.Canceled
 	cfg := job.ReconcilerConfig{
+		Reviews:         nil,
 		Store:           h.Jobs,
 		QueueTimeout:    0,
 		DispatchTimeout: 0,
