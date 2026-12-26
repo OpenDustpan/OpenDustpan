@@ -54,6 +54,7 @@ const (
 	// ErrDatabaseSettingPlace is a URL with a setting before the ?.
 	ErrDatabaseSettingPlace = ReasonError(
 		"the URL has a &, a ; or a = in the user name, in the host or in the name of the database: " +
+			"write a login as <user>:<password>@ before the host, and " +
 			"write ? before the first setting. In the user name and in the name of the database, " +
 			"write & as %26, ; as %3B and = as %3D",
 	)
