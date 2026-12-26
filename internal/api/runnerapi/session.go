@@ -989,7 +989,8 @@ func (h *Handler) sessionRenew(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, protocol.RenewResponse{
-		ExpiresAt: renewed.ExpiresAt.UTC(), Canceled: sp.op.CancelRequested, SessionOpen: false,
+		ExpiresAt: renewed.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
+		Canceled: sp.op.CancelRequested, SessionOpen: false,
 	})
 }
 

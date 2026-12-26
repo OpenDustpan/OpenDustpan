@@ -31,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -500,7 +501,8 @@ type rtHarness struct {
 	// token is the secret that call sends. Empty means the bootstrap token.
 	token string
 	// bots counts the principals that storedTokens made.
-	bots int
+	bots  int
+	botID string
 	// warm makes measure run its body with no count.
 	warm bool
 	// mode is the mode that measure counts in.
@@ -557,6 +559,7 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		mode:       mode,
 		token:      "",
 		bots:       0,
+		botID:      "",
 		trips:      nil,
 		serial:     0,
 		workspace:  "",
@@ -597,9 +600,19 @@ func (h *rtHarness) measure(body func()) {
 func (h *rtHarness) send(method, target, auth, body string) (int, string) {
 	h.t.Helper()
 
+	return h.sendWithKey(method, target, auth, body, "")
+}
+
+func (h *rtHarness) sendWithKey(method, target, auth, body, key string) (int, string) {
+	h.t.Helper()
+
 	req, err := http.NewRequestWithContext(h.t.Context(), method, target, strings.NewReader(body))
 	if err != nil {
 		h.t.Fatalf("new request: %v", err)
+	}
+
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 
 	if auth != "" {
@@ -709,6 +722,7 @@ func (h *rtHarness) storedTokensWithRole(role string) [2]string {
 
 	h.decode(h.call(http.MethodPost, "/api/server/principals",
 		`{"subject":"round-trips-bot-`+strconv.Itoa(h.bots)+`","kind":"service"}`, http.StatusCreated), &bot)
+	h.botID = bot.ID
 
 	h.call(http.MethodPost, "/api/server/namespaces/acme/grants",
 		`{"subject":"principal:`+bot.ID+`","role":"`+role+`"}`, http.StatusCreated)
@@ -1123,7 +1137,7 @@ type rtTrigger struct {
 	ID string `json:"id"`
 }
 
-// saveFollows gives each warm-up and measured read one trigger on web.
+// saveFollows gives each warm-up and measured request one trigger on web.
 // The caller deletes it before the next cycle.
 func (h *rtHarness) saveFollows() (string, rtTrigger) {
 	h.t.Helper()
@@ -1172,6 +1186,113 @@ func (h *rtHarness) readTriggerDetail() {
 	h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
 }
 
+func (h *rtHarness) fireTrigger(path, key string) string {
+	h.t.Helper()
+
+	const body = `{"location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"round trips"}`
+	status, answer := h.sendWithKey(http.MethodPost, h.cluster.URL(0)+path+"/fire", "Bearer "+h.token, body, key)
+	if status != http.StatusCreated {
+		h.t.Fatalf("fire trigger = %d %s, want 201", status, answer)
+	}
+
+	return answer
+}
+
+func (h *rtHarness) triggerJobs() []job.Job {
+	h.t.Helper()
+
+	page, err := h.cluster.Store(h.t, 0).Jobs().List(h.t.Context(), job.Filter{
+		Namespace: "acme", UnitID: "", States: nil, Limit: warmCycles + 2, After: "",
+		StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
+	})
+	if err != nil || len(page.Damaged) != 0 || page.After != "" {
+		h.t.Fatalf("incomplete job list: %v, damaged rows: %d, more: %t", err, len(page.Damaged), page.After != "")
+	}
+
+	return page.Jobs
+}
+
+func (h *rtHarness) checkTriggerJob(answer, triggerID string, want int) job.ID {
+	h.t.Helper()
+
+	type firedJob struct {
+		ID job.ID `json:"id"`
+	}
+
+	var got struct {
+		Job firedJob `json:"job"`
+	}
+	h.decode(answer, &got)
+
+	jobs := h.triggerJobs()
+	if len(jobs) != want {
+		h.t.Fatalf("got %d jobs, want %d", len(jobs), want)
+	}
+
+	// List returns the newest job first.
+	j := &jobs[0]
+	if got.Job.ID == "" || j.ID != got.Job.ID {
+		h.t.Fatalf("fire returned job %q, want %q", got.Job.ID, j.ID)
+	}
+
+	if j.Spec.Unit.UnitID() != h.unitID("web") || j.Spec.Operation != job.OperationPlan || j.Source != job.SourceAPI {
+		h.t.Fatal("want a manual plan for web")
+	}
+
+	h.checkTriggerCaller(j, triggerID)
+
+	return got.Job.ID
+}
+
+func (h *rtHarness) checkTriggerCaller(j *job.Job, triggerID string) {
+	h.t.Helper()
+
+	if j.StartedBy != "round-trips-bot-"+strconv.Itoa(h.bots) || j.StartedByID != h.botID {
+		h.t.Fatal("the current caller did not start the job")
+	}
+
+	if j.Trigger == nil || j.Trigger.ID != triggerID || j.Trigger.Saver != j.StartedBy {
+		h.t.Fatal("the job does not refer to the saved trigger and its saver")
+	}
+
+	// Check the caller key so the one-minute fallback cannot hide a missing header.
+	sum := sha256.Sum256([]byte(j.StartedBy + "\x00fire-" + triggerID))
+	if j.IdempotencyKey != "k1:"+hex.EncodeToString(sum[:]) {
+		h.t.Fatal("the job does not use the caller's idempotency key")
+	}
+}
+
+func (h *rtHarness) measureTriggerFire() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	target := path + "/" + saved.ID
+	want := len(h.triggerJobs()) + 1
+
+	var answer string
+	h.measure(func() { answer = h.fireTrigger(target, "fire-"+saved.ID) })
+	h.checkTriggerJob(answer, saved.ID, want)
+	h.call(http.MethodDelete, target, "", http.StatusNoContent)
+}
+
+func (h *rtHarness) measureTriggerReplay() {
+	h.t.Helper()
+
+	path, saved := h.saveFollows()
+	target := path + "/" + saved.ID
+	want := len(h.triggerJobs()) + 1
+	first := h.checkTriggerJob(h.fireTrigger(target, "fire-"+saved.ID), saved.ID, want)
+
+	var answer string
+	h.measure(func() { answer = h.fireTrigger(target, "fire-"+saved.ID) })
+
+	if h.checkTriggerJob(answer, saved.ID, want) != first {
+		h.t.Fatal("the replay returned a different job")
+	}
+
+	h.call(http.MethodDelete, target, "", http.StatusNoContent)
+}
+
 // requestFlow is one request flow and its budget. The run measures its body
 // only: the setup and the cleanup of a flow do not count.
 type requestFlow struct {
@@ -1189,6 +1310,14 @@ type requestFlow struct {
 // the read of the facts first reads that ID from the inventory, and the read
 // of the gate rows finds it in its transaction. So "lock" and "lock, upload
 // and unlock" each hold 2 round trips for those reads.
+//
+// The warm-up leaves a current state version. Each upload spends 1 round
+// trip on ValidPublication to check that the version belongs to the locked
+// workspace and is final. At Read Committed, WorkspaceForPublication can
+// wait for another writer and return its new pointer. A separate statement
+// sees the version that writer committed while we waited. This takes
+// "lock, upload and unlock" from 163 to 164 trips. "opentofu upload" takes
+// 61 trips and still fits its budget of 63.
 //
 // Each save of a workspace lock also writes the last released lock of the
 // workspace to its inventory row, with one update in the same transaction.
@@ -1278,6 +1407,11 @@ func requestFlows() []requestFlow {
 		// The detail took 27 other trips. It calls GetTrigger twice,
 		// once to resolve the route and once in the manager.
 		{"trigger detail", 60 + settingReadTrips + reachSettingReadTrips, (*rtHarness).readTriggerDetail},
+		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
+		// A new job took 4 more checks, 3 operation and job writes,
+		// 3 audit trips and a commit. A replay only had to commit.
+		{"trigger fire", 183 + 4 + 3 + 3 + 1, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 183 + 1, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1316,7 +1450,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -2182,7 +2316,8 @@ func restoreModel() costModel {
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
+			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
 			endedSessionsTrips,
@@ -2428,6 +2563,11 @@ const mfaFactorStepTrips = 10
 // The restore only reads each of them for its column check, 1 round trip,
 // and perOther gives 2, so the fixed part takes 1 off for each.
 const mfaEmptiedTableTrips = 2
+
+// followsDeliveriesTableTrips accounts for the emptied follows_deliveries
+// table. Restore only checks its columns before the swap, even if the swap
+// retries. That costs 1 round trip, so take 1 off the 2 that perOther gives.
+const followsDeliveriesTableTrips = 1
 
 // profileReferenceTrips is the change in the fixed part for
 // profile_references, the table of the reads of each profile revision. No

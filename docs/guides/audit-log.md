@@ -255,6 +255,26 @@ lock that it finds. Each release writes one `change` entry with the action
 
 Reads of the audit log itself are not logged yet.
 
+## Override switch entries
+
+Each change of the forced-write switch or the unlocked-write switch writes one
+entry of the kind `change`. The server writes it in the transaction that
+changes the switches, so a change without its entry does not happen.
+
+- `action` and `object`: `namespace:set-overrides` on the namespace for
+  `PUT /api/dustpan/v1/namespaces/{namespace}/override-switches`, and
+  `unit:set-overrides` on the workspace for
+  `PUT /api/v2/workspaces/{id}/override-switches`.
+- `subject` and `tokenID`: the principal that changed the switches and its
+  access token.
+- `changes`: `allowForcedWrites` and `allowUnlockedWrites`, each with its value
+  before the change in `old` and its value after the change in `new`. The entry
+  holds both switches, also when only one changes. An entry from a console
+  session also has `sessionId`.
+
+A request that changes no switch writes no entry. A stack has no override
+switches.
+
 ## Restore entries
 
 Each restore of an older state writes one entry of the kind `change` with the
