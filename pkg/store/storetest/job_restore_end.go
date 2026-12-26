@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -180,6 +181,12 @@ func RunJobRestoreEnd(t *testing.T, open func(t *testing.T) JobBackup) {
 
 			restoreJobOfEndedRunner(t, open(t), kind)
 		})
+
+		t.Run("the late records of an earlier phase", func(t *testing.T) {
+			t.Parallel()
+
+			restoreLateRecords(t, open(t), kind)
+		})
 	})
 }
 
@@ -229,6 +236,70 @@ func restoreWithJobs(t *testing.T, run restoreRun) {
 
 	if again := checkRestoreLocks(t, dst, jobs); !maps.Equal(again, locks) {
 		t.Errorf("locks after a later restore = %v, want %v", again, locks)
+	}
+}
+
+// restoreLateRecords proves that the store alone refuses the last proxy records of a
+// job that a restore ended, also for a phase that ended before the backup. The same
+// claim can write before the restore.
+func restoreLateRecords(t *testing.T, b JobBackup, kind RestoreKind) {
+	t.Helper()
+
+	records, ok := b.Jobs.(job.RecordStore)
+	if !ok {
+		t.Fatal("the store of the jobs keeps no records")
+	}
+
+	ctx := t.Context()
+	fence, err := b.Domain.CreateNamespace(ctx, "acme")
+	mustDo(t, "create the namespace", err)
+
+	unit, err := b.Domain.CreateUnit(ctx, fence, "opentofu", "network")
+	mustDo(t, "create the unit", err)
+
+	apply := restoredJobCases()[0]
+	seeded := apply.job(t, unit)
+	log := backedUpProxyLogs()[0]
+	log.EndedAt, log.Mark = time.Now().UTC().Truncate(time.Millisecond), nil
+	seeded.Phases[0].Operation, seeded.Phases[0].ProxyLogs = "op-1", []job.ProxyLog{log}
+
+	j, _, err := b.Jobs.Create(ctx, seeded, nil, fence, seedEntries(&apply, unit))
+	mustDo(t, "create the apply", err)
+
+	claim := job.PhaseClaim{
+		Job: j.ID, Phase: 0, Fence: fence,
+		Claim: durable.Claim{Operation: "op-1", Owner: log.Owner, Token: log.Token, ExpiresAt: time.Time{}},
+	}
+	caps := job.LogCaps{ChunksPerStep: 9, BytesPerStep: 99, ChunksPerPhase: 9, BytesPerPhase: 99}
+	batch := job.ChunkReserve{
+		Seq:    1,
+		SHA256: strings.Repeat("cd", sha256.Size),
+		Size:   1,
+		Caps:   &caps,
+		Newest: log.OpenedAt,
+	}
+	mark := job.ProxyLogMark{Batches: log.Log.Chunks, Missing: 0}
+
+	mustDo(t, "write the end mark before the restore", records.MarkProxyLog(ctx, claim, log.Session, mark))
+
+	files, sum, descs := PortableFiles(t, b.Store)
+	_, err = b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	mustDo(t, "stage the portable backup", err)
+	ApplyStagedAs(t, b.Store, kind)
+
+	ns, err := b.Namespaces.GetNamespace(ctx, "acme")
+	mustDo(t, "read the namespace", err)
+
+	claim.Fence = ns.Fence()
+
+	// The store writes nothing for the same mark, so only the refusal gives an error.
+	if err = records.MarkProxyLog(ctx, claim, log.Session, mark); !errors.Is(err, job.ErrClaimLost) {
+		t.Errorf("end mark after the restore = %v, want %v", err, job.ErrClaimLost)
+	}
+
+	_, err = records.ReserveLogChunk(ctx, claim, job.ProxyLogStep, batch, nil)
+	if !errors.Is(err, job.ErrClaimLost) {
+		t.Errorf("batch after the restore = %v, want %v", err, job.ErrClaimLost)
 	}
 }
 
