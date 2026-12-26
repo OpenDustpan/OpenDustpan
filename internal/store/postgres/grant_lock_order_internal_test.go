@@ -159,7 +159,7 @@ func checkNamespacesFirst(t *testing.T, end subjectEnd) {
 
 	go func() { done <- end.run(t.Context(), fx.Store) }()
 
-	waitForWaiter(t, tx, done)
+	waitForBlockedWrite(t, fx.Store, done)
 
 	for _, lock := range []string{
 		end.row, "SELECT id FROM grants WHERE subject_id = 'prn-sub-1' FOR UPDATE NOWAIT",
