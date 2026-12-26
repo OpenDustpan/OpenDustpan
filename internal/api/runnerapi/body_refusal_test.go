@@ -13,8 +13,8 @@ import (
 )
 
 // Use a valid proof over a body the strict decoder must refuse. A parser
-// error may contain the unknown field name, so it must not reach the log.
-const invalidRunnerBody = `{"private-body-field":"private-body-value"}`
+// error may contain the name of the repeated field, so it must not reach the log.
+const invalidRunnerBody = `{"private-body-field":"private-body-value","private-body-field":1}`
 
 func TestRunnerBodyDenials(t *testing.T) {
 	t.Parallel()

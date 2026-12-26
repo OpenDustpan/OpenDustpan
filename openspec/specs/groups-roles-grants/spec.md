@@ -103,7 +103,7 @@ The server SHALL have the installation setting `access.installationGrantsReachNa
 
 ### Requirement: The protected flag of a group names its cause
 
-The server SHALL answer, with the protected flag of a group, one grant that makes the group protected: the grant ID, the sensitive action, the object of the action and the act-as path to the holder of the grant. The server SHALL answer `null` for a group that is not protected. Of several grants, the server SHALL name the grant with the shortest act-as path, then the lowest grant ID.
+The server SHALL answer, with the protected flag of a group, one grant that makes the group protected: the grant ID, the action that protects the group, the object of the action and the act-as path to the holder of the grant. The server SHALL answer `null` for a group that is not protected. Of several grants, the server SHALL name the grant with the shortest act-as path, then the lowest grant ID. When this grant gives a sensitive action and a data action, the server SHALL name the sensitive one.
 The server SHALL answer the cause only to a caller who may read the grant and each service principal of the act-as path, and SHALL answer `null` with the same protected flag to every other caller.
 
 #### Scenario: A grant of the group makes it protected
@@ -111,7 +111,7 @@ The server SHALL answer the cause only to a caller who may read the grant and ea
 - **THEN** the answer has `protected: true` and `protectedBy` with the grant ID, `server:manage-access`, `@server` and an empty `actAs`
 
 #### Scenario: A group that is not protected
-- **WHEN** an administrator reads a group with no sensitive grant
+- **WHEN** an administrator reads a group with no grant that protects it
 - **THEN** the answer has `protected: false` and `protectedBy: null`
 
 #### Scenario: A caller who may not read the grant
@@ -158,7 +158,6 @@ The server SHALL accept `unit:run-apply`, `unit:run-destroy`, `unit:write-back`,
 - **WHEN** an administrator creates a custom role that holds `unit:run-apply`
 - **THEN** the server creates the role
 
-
 ### Requirement: Blueprint actions in the built-in roles
 
 The server SHALL give `blueprint:read` to each built-in role that holds `unit:read`. Of the roles of a namespace, only `admin` SHALL hold `blueprint:publish` and `blueprint:retire`. A custom role SHALL accept each of the three actions.
@@ -190,3 +189,39 @@ Each action that a served route declares SHALL be held by a built-in role that a
 #### Scenario: A new route with an unclassified action
 - **WHEN** a route declares an action that no family lists and that has no written reason
 - **THEN** a test fails and names the route and the action
+
+### Requirement: A data role on the installation protects its group
+
+When the reach of a group holds, on the installation, a data action that the roles `viewer` and `auditor` do not hold, the server SHALL treat the group as protected. The server SHALL NOT treat a group as protected for a data action on one namespace, or for the data actions of `viewer` and `auditor`. A data action with no decision SHALL protect.
+
+#### Scenario: A writer of the installation
+- **WHEN** a group holds `writer` on the installation and an administrator reads the group
+- **THEN** the answer has `protected: true`, and `protectedBy` names the grant
+
+#### Scenario: A custom role with one data action
+- **WHEN** a group holds a custom role with `unit:read-secrets` on the installation
+- **THEN** the group is protected
+
+#### Scenario: A role that only reads
+- **WHEN** a group holds `viewer` or `auditor` on the installation
+- **THEN** the group is not protected, and the identity provider can add a member
+
+#### Scenario: A role on one namespace
+- **WHEN** a group holds `admin` on one namespace
+- **THEN** the group is not protected
+
+#### Scenario: The identity provider names the group
+- **WHEN** a group claim at sign-in names a group with `writer` on the installation that does not trust the identity provider
+- **THEN** the server adds no membership and writes `group-claim:refuse-member`
+
+#### Scenario: A group that the identity provider already fills
+- **WHEN** a group with members from the identity provider gets `writer` on the installation
+- **THEN** each member stays, and the server refuses the next add by the identity provider
+
+#### Scenario: A token for a member of the group
+- **WHEN** a caller whose reach does not cover the group makes a token for a service principal in the group
+- **THEN** the server answers 403 with `token.outside-reach` and stores no token
+
+#### Scenario: A new data action
+- **WHEN** a data action is added to the code with no decision about protected groups
+- **THEN** the action protects a group, and a test fails until somebody decides

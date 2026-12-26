@@ -26,7 +26,7 @@ func TestBrokenFrequencyAnswersAFailure(t *testing.T) {
 	r.store.plant(trigger.Trigger{
 		ID: "trg-broken", Unit: unitNet(), Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: noUnit(), Enabled: true,
-		LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
+		LastSaver: ada, RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-" + ada,
 	})
 
 	code, body, _ := do(t, r, http.MethodGet, "/api/dustpan/v1/namespaces/acme/units/ws-1/triggers", "")

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -194,7 +194,7 @@ func TestLoopStopsOnAnAnswerAboveTheLimit(t *testing.T) {
 		lease := runner.DefaultLease
 		ticks := newFakeTicks()
 		srv := newFakeServer(map[string][]answer{
-			protocol.PathPoll:       {ok(work(lease))},
+			protocol.PathPoll:       {ok(work(lease)), retired()},
 			protocol.PathClaimRenew: {rawAnswer(http.StatusOK, big)},
 		})
 
@@ -213,8 +213,12 @@ func TestLoopStopsOnAnAnswerAboveTheLimit(t *testing.T) {
 
 			return nil
 		})
-		if !errors.Is(err, client.ErrAnswerTooLarge) || !errors.Is(stopped, client.ErrAnswerTooLarge) {
-			t.Errorf("Run = %v, work stopped with %v; want ErrAnswerTooLarge for both", err, stopped)
+		if !errors.Is(err, client.ErrRetired) || !errors.Is(stopped, client.ErrAnswerTooLarge) {
+			t.Errorf(
+				"Run = %v, work stopped with %v; want ErrRetired of the next poll, and ErrAnswerTooLarge",
+				err,
+				stopped,
+			)
 		}
 	})
 }
@@ -689,78 +693,55 @@ func TestScenarioBadProofOnPoll(t *testing.T) {
 	}
 }
 
-// TestScenarioHolderRenews: the loop takes the expiry that the server sends
-// in each renewal answer. A later renewal that fails keeps the work until
-// that expiry, and stops it after.
+// TestScenarioHolderRenews proves that a renewal moves the end of the claim, and
+// that a failed renewal keeps the work until one lease after the last renewal
+// that succeeded. The clock of the runner is one hour ahead of the server, so
+// each expiry of the server is over already: the loop does not compare clocks.
+//
+// Removal test: end the work after a failed renewal when the expiry is over.
 func TestScenarioHolderRenews(t *testing.T) {
 	t.Parallel()
 
-	lease := runner.DefaultLease
-	start := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
-	w := work(lease)
-	w.ExpiresAt = start.Add(lease)
-	moved := start.Add(2 * lease)
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 1, "op-a")
+		renewals := 0
 
-	srv := newFakeServer(map[string][]answer{
-		protocol.PathPoll: {ok(w), noWork()},
-		protocol.PathClaimRenew: {
-			ok(protocol.RenewResponse{ExpiresAt: moved, Lease: 0, Canceled: false, SessionOpen: false}),
-			noAnswer(),
-			noAnswer(),
-		},
-	})
-	ticks := newFakeTicks()
+		r.srv.set(func() {
+			r.srv.before = func(_ context.Context, path string) (*client.Answer, bool) {
+				if !strings.Contains(path, "op-a") {
+					return nil, false
+				}
 
-	var now atomic.Int64
+				renewals++
 
-	now.Store(start.UnixNano())
+				if renewals > 1 {
+					return nil, true
+				}
 
-	cfg := testConfig(t, srv, ticks)
-	cfg.Now = func() time.Time { return time.Unix(0, now.Load()) }
+				a, err := ok(protocol.RenewResponse{
+					ExpiresAt:   testNow().Add(-time.Hour),
+					Lease:       protocol.FromStd(runner.MinLease),
+					Canceled:    false,
+					SessionOpen: false,
+				}).send()
 
-	l, err := client.New(cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+				return a, err == nil
+			}
+		})
+		r.want(t, runner.RenewEvery(runner.MinLease)+runner.MinLease-1, "op-a")
+		r.want(t, 1)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	every := runner.RenewEvery(lease)
-
-	err = l.Run(ctx, func(wctx context.Context, _ protocol.Work) error {
-		ticks.fire(ctx, t, every)
-		waitFor(ctx, func() bool { return srv.count(protocol.PathClaimRenew) >= 1 })
-
-		// After the first expiry, before the moved one: a failed renewal keeps
-		// the work, so a third renewal follows.
-		now.Store(start.Add(lease + time.Second).UnixNano())
-		ticks.fire(ctx, t, every)
-		waitFor(ctx, func() bool { return srv.count(protocol.PathClaimRenew) >= 2 })
-		ticks.fire(ctx, t, every)
-		waitFor(ctx, func() bool { return srv.count(protocol.PathClaimRenew) >= 3 || wctx.Err() != nil })
-
-		// After the moved expiry: a failed renewal stops the work.
-		now.Store(moved.Add(time.Second).UnixNano())
-		ticks.fire(ctx, t, every)
-		<-wctx.Done()
-
-		if !errors.Is(context.Cause(wctx), client.ErrClaimLost) {
-			t.Errorf("work stopped with %v, want ErrClaimLost", context.Cause(wctx))
+		if got := r.ended["op-a"]; len(got) != 1 || !errors.Is(got[0], client.ErrClaimLost) {
+			t.Errorf("end of op-a = %v, want ErrClaimLost", got)
 		}
 
-		cancel()
+		if renewals < 3 {
+			t.Errorf("renewals = %d, want 3 or more: a failed renewal ended the work", renewals)
+		}
 
-		return nil
+		r.cancel()
+		r.wantEnd(t, nil)
 	})
-	if err != nil {
-		t.Fatalf("Run = %v, want nil", err)
-	}
-
-	// A work that stopped at the second renewal sends no third one.
-	if n := srv.count(protocol.PathClaimRenew); n < 3 {
-		t.Errorf("renewals = %d, want 3 or more: the work stopped before the expiry that the renewal sent", n)
-	}
 }
 
 // TestScenarioPollProofIsNeverReplayed: each poll carries a new proof with a
