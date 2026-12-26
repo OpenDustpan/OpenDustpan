@@ -4,6 +4,9 @@ This guide shows how to recover when every administrator is lost: the host
 command makes a temporary administrator for one named person, straight
 through the database.
 
+To bring an administrator back step by step, use
+[Nobody can sign in](nobody-can-sign-in.md). It starts with this command.
+
 ## When to use it
 
 Use the host command after every administrator is lost, for example when
@@ -76,10 +79,11 @@ token: <secret>
 expires: 2026-10-09T12:00:00Z
 ```
 
-On standard error it writes one note:
+On standard error it writes a note and the name of the next guide:
 
 ```text
 note: no break-glass review opens for this temporary administrator yet: review its audit entries by hand after the expiry
+next: follow docs/guides/nobody-can-sign-in.md to bring an administrator back
 ```
 
 The expiry is after the session limit of the installation (setting

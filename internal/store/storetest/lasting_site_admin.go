@@ -756,7 +756,7 @@ func seedProvider(enabled bool) func(*testing.T, LastingAdministratorHarness) {
 			SealedSecret: []byte("sealed"),
 			Scopes:       []string{"profile"},
 			OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			},
 			Version:    1,
