@@ -1052,8 +1052,7 @@ func ParseObject(s string) (Object, error) {
 const maxCollectionLength = 100
 
 // parseCollectionObject parses s as a collection reference of the form
-// <namespace>/<collection>. The name must not be empty, must hold no '/' or
-// ':' and no white space at either end.
+// <namespace>/<collection>. See validCollectionName for the name.
 func parseCollectionObject(s string) (Object, error) {
 	nsPart, name, _ := strings.Cut(s, "/")
 
@@ -1062,11 +1061,23 @@ func parseCollectionObject(s string) (Object, error) {
 		return Object{}, fmt.Errorf("%w: %q", ErrInvalidObject, s)
 	}
 
-	if !ident.Valid(name, maxCollectionLength) {
+	if !validCollectionName(name) {
 		return Object{}, fmt.Errorf("%w: %q", ErrInvalidObject, s)
 	}
 
 	return CollectionObject(ns, name), nil
+}
+
+// validCollectionName reports whether name has only the characters of an
+// identifier and inner spaces. The collection package allows an inner space,
+// so a grant on such a collection must have a reference that can be read back.
+// No other white space is valid.
+func validCollectionName(name string) bool {
+	if strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") {
+		return false
+	}
+
+	return ident.Valid(strings.ReplaceAll(name, " ", "-"), maxCollectionLength)
 }
 
 // parseUnitObject parses s as a unit reference of the form

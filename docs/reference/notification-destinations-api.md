@@ -293,6 +293,15 @@ The server outbox records the token ID, name, expiry time and level.
 The level `soon` has severity `warning`. The level `imminent` has severity
 `critical`. Personal email delivery is unavailable.
 
+### Warning about the last site administrator
+
+The server records `site-administrator.last-expiring` in its outbox before a
+temporary administrator expires, when no other site administrator exists. It has
+the severity `critical` and belongs to the installation. The attributes are
+`principal.id` and `expires-at`. The server records one for each expiry. The
+server does not send it, because an installation has no destinations. The server
+log and the audit log hold the same warning.
+
 ### Create a subscription
 
 The body has `sink`, and may have `filter` with the fields `types`, `objects`,

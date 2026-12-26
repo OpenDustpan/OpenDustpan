@@ -1311,6 +1311,14 @@ type requestFlow struct {
 // of the gate rows finds it in its transaction. So "lock" and "lock, upload
 // and unlock" each hold 2 round trips for those reads.
 //
+// The warm-up leaves a current state version. Each upload spends 1 round
+// trip on ValidPublication to check that the version belongs to the locked
+// workspace and is final. At Read Committed, WorkspaceForPublication can
+// wait for another writer and return its new pointer. A separate statement
+// sees the version that writer committed while we waited. This takes
+// "lock, upload and unlock" from 163 to 164 trips. "opentofu upload" takes
+// 61 trips and still fits its budget of 63.
+//
 // Each save of a workspace lock also writes the last released lock of the
 // workspace to its inventory row, with one update in the same transaction.
 // So "lock" and "unlock" each hold 1 round trip for that write, and "lock,
@@ -1442,7 +1450,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			146 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -2297,7 +2305,7 @@ func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
-			stagedHousekeepingTrips + swapHousekeepingTrips +
+			stagedHousekeepingTrips + swapHousekeepingTrips - sourceSnapshotTableTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			stageClaimCheckTrips + cleanupClaimCheckTrips +
@@ -2308,7 +2316,8 @@ func restoreModel() costModel {
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
+			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
 			endedSessionsTrips,
@@ -2475,6 +2484,12 @@ const eventReceiptTrips = 2
 // gives.
 const claimTableTrips = -2
 
+// sourceSnapshotTableTrips is the change in the fixed part for
+// source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
+// A backup holds none of their rows, and the restore only reads each for its
+// column check, 1 round trip, where perOther gives 2.
+const sourceSnapshotTableTrips = 2
+
 // claimTouchRestoreTrips is the number of round trips of the statement that
 // records a touch of every address for the current state version of each
 // workspace in the swap transaction. It is one statement for the restore, not
@@ -2554,6 +2569,11 @@ const mfaFactorStepTrips = 10
 // The restore only reads each of them for its column check, 1 round trip,
 // and perOther gives 2, so the fixed part takes 1 off for each.
 const mfaEmptiedTableTrips = 2
+
+// followsDeliveriesTableTrips accounts for the emptied follows_deliveries
+// table. Restore only checks its columns before the swap, even if the swap
+// retries. That costs 1 round trip, so take 1 off the 2 that perOther gives.
+const followsDeliveriesTableTrips = 1
 
 // profileReferenceTrips is the change in the fixed part for
 // profile_references, the table of the reads of each profile revision. No

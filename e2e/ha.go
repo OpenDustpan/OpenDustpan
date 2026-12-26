@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/listentest"
 )
 
 const (
@@ -477,7 +479,29 @@ func (c *HACluster) Start(ctx context.Context, i int) error {
 		return fmt.Errorf("%w: instance %d", errInstanceUp, i)
 	}
 
-	return c.boot(ctx, inst, inst.port)
+	// While the instance is down, another process can take its port.
+	err := listentest.Retry(ctx, binaryStartTimeout, func() (string, error) {
+		bootErr := c.boot(ctx, inst, inst.port)
+
+		return inst.lastLog(), bootErr
+	})
+	if err != nil {
+		return fmt.Errorf("start instance %d again: %w", i, err)
+	}
+
+	return nil
+}
+
+// lastLog returns the output of the last process that ran as this instance.
+func (inst *haInstance) lastLog() string {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+
+	if len(inst.logs) == 0 {
+		return ""
+	}
+
+	return inst.logs[len(inst.logs)-1].String()
 }
 
 // WaitHealthy waits until the proxy sends requests to every instance that
@@ -638,7 +662,7 @@ func (c *HACluster) boot(ctx context.Context, inst *haInstance, port string) err
 
 	if port == "0" {
 		portErr := waitFor(ctx, deadline, done, func() bool {
-			p, ok := listeningPortFromLogs(logs.String())
+			p, ok := listentest.PortFromLogs(logs.String())
 			if ok {
 				port = p
 			}

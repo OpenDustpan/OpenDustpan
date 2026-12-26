@@ -198,7 +198,7 @@ closes its request during a read of the store writes no entry.
 | `POST /poll` | the longest wait, at most 50 seconds | 200 with one phase or sweep, or 204 |
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
-| `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
+| `POST /claims/{operation}/renew` | none | the new expiry, the `lease` that starts, `canceled`, `sessionOpen` |
 | `POST /claims/{operation}/release` | the reason, `exitCode` for the reason `launcher-exit`, and `refusal` for the reason `operation-pod-refused` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
@@ -406,7 +406,7 @@ runner key cannot call them.
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /session` | the handoff token, the new public key, the signature of the session challenge, the release | the session, its lease, and the assignment |
-| `POST /session/renew` | none | the new expiry, `canceled` |
+| `POST /session/renew` | none | the new expiry, the `lease` that starts, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
 | `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |

@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/driftsvc"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/manualtarget"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -312,6 +313,23 @@ func (h *Handler) deleteTrigger(w http.ResponseWriter, r *http.Request, p identi
 func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
+	// Authorize the path unit before looking up a trigger on it.
+	if err := h.readTrigger(r, t, h.store.Get); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// Defense in depth: the store looks a trigger up by its ID, readTrigger
+	// checks the namespace and the unit, and the manager and the dispatcher check
+	// the row that they read. This check does not rely on them.
+	row := &t.trigger
+	if row.ID != trigger.ID(r.PathValue("trigger_id")) || row.Unit.Tool != t.unit.Tool {
+		h.writeError(ctx, w, errNotFound)
+
+		return
+	}
+
 	key, err := idempotencyKey(r)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -337,7 +355,8 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 	in.IdempotencyKey = key
 	in.Request = requestInfo(r)
 
-	id, err := h.manager.Fire(ctx, p, t.ns.Name, t.trigger.ID, in)
+	ctx = manualtarget.With(ctx, row.Unit, string(row.Kind))
+	id, err := h.manager.Fire(ctx, p, t.ns.Name, row.ID, in)
 	if err != nil {
 		h.recordFireRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)

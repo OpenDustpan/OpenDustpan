@@ -80,6 +80,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/tempadminwarnsvc"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/internal/writebacksvc"
@@ -808,6 +809,8 @@ type Server struct {
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
 	tokenWarnings    *tokenwarnsvc.Service
+	// lastAdminWarnings warns before the last site administrator expires.
+	lastAdminWarnings *tempadminwarnsvc.Service
 }
 
 // services holds the domain services that NewServer wires together.
@@ -1348,9 +1351,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
 		signInRequests:   mount.signInSessions(),
-		signInPruneEvery: signInRequestPruneEvery,
-		signInProviders:  bindingOf(cfg, mount.signIn),
-		kind:             newKindState(cfg), instances: newInstanceState(cfg),
+		signInPruneEvery: signInRequestPruneEvery, lastAdminWarnings: workers.adminWarnings,
+		signInProviders: bindingOf(cfg, mount.signIn),
+		kind:            newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
 		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
@@ -1381,8 +1384,9 @@ type assembleWorkersOut struct {
 	executor   *writebacksvc.Service
 	notifier   notifyRunner
 	// purger purges the deleted profiles whose recovery window ended.
-	purger   profilePurger
-	warnings *tokenwarnsvc.Service
+	purger        profilePurger
+	warnings      *tokenwarnsvc.Service
+	adminWarnings *tempadminwarnsvc.Service
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1416,16 +1420,21 @@ func assembleWorkers(
 	}
 
 	out := assembleWorkersOut{
-		cleaner:    cleaner,
-		executor:   executor,
-		purger:     purger,
-		warnings:   nil,
-		flush:      flushDenials,
-		reconciler: reconciler,
-		sweeper:    artifactSweeper,
-		notifier:   nil,
+		cleaner:       cleaner,
+		purger:        purger,
+		warnings:      nil,
+		adminWarnings: nil,
+		executor:      executor,
+		flush:         flushDenials,
+		reconciler:    reconciler,
+		sweeper:       artifactSweeper,
+		notifier:      nil,
 	}
 	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
+		return assembleWorkersOut{}, warnErr
+	}
+
+	if warnErr := out.configureLastAdminWarnings(cfg); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
 

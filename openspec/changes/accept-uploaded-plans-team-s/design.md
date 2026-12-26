@@ -101,8 +101,23 @@ tool-neutral bearer principal with a current actor record. Require
 `namespace:read` on the namespace and `changeorder:read`,
 `changeorder:author` and `unit:run-plan` on that unit. Deny agents. Apply the same actor
 restrictions as for change-order creation. Reject job, runner and launcher
-credentials. The authenticated uploader is the author. No actor override,
-query, wildcard namespace, paging or conditional write.
+credentials. Reject a workload also: no credential of a workload can reach this
+route today, and a separate decision can open it later. The authenticated
+uploader is the author. No actor override, query, wildcard namespace, paging or
+conditional write.
+
+A service that signs in through a trust rule must be able to upload, because a
+trust rule is the recommended credential for CI (ADR 307 decision 2). The access
+check refuses its token until task 3.1.7 accepts it. The route stays disabled
+until then. The conditions are:
+
+- The same action checks on the unit as for a stored token.
+- The record of the plan names the service principal, the trust rule and the
+  subject of the outside token.
+- The service never approves its own upload (ADR 378 decision 4).
+- The token is valid at the time of the write.
+- If the claims name the person who started the CI job, the record shows the
+  person as information only, never as proof.
 
 Send one `Idempotency-Key` (1 to 255 printable ASCII characters) and
 `Content-Type: application/octet-stream`. No content encoding or JSON
@@ -236,6 +251,25 @@ No new Go port or conformance sentinel is defined here.
    Never log payloads, names from the request, digests, keys or raw errors.
    Audit failure blocks publication. Persist recovery work for an unavailable
    sink. A lost response after commit still has one success.
+
+## Workspace generation (agent decision)
+
+Count each publication on the OpenTofu workspace row. Zero and an empty
+pointer mean that the workspace has no state. A failed read or an invalid
+pointer must stop publication. Update the pointer and counter in the same
+fenced transaction. Refuse overflow. A database sequence can advance on
+rollback (PostgreSQL 18, section 9.17, Sequence Manipulation Functions).
+
+A restore of a state version and a forced unlock that writes state each
+advance the counter, even for identical bytes. A lock release alone, a
+soft delete and recovery of that workspace preserve the counter. Purge
+removes the workspace. Check the immutable workspace ID on each comparison.
+
+Portable restore copies the saved counter and can rewind it. Before upload
+activation, require that the failover version exceeds the live and saved
+failover versions after a restore. Check it through commit. See #5756.
+A generation can detect a write during an upload. It cannot prove which
+state the client used to produce the plan.
 
 ## Gaps on main
 
