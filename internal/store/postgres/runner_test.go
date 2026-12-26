@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -221,6 +222,7 @@ func TestRunnersConformance(t *testing.T) {
 
 		return runnertest.Harness{
 			Pools: r, Members: r, Sessions: r, Domain: domain, Canceler: domain, Sweeps: r, SweepStarter: domain,
+			Records: s.Idempotency(idempotencytest.TestWrapper(t, 1)),
 		}
 	})
 }

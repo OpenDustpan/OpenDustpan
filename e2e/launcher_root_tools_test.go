@@ -301,7 +301,7 @@ func firstStepFailed(t *testing.T, env *e2e.Env, jobID string) {
 			}
 
 			if doc.State != "failed" || len(doc.Phases) == 0 || len(doc.Phases[0].Steps) != 1 ||
-				doc.Phases[0].Steps[0].ExitCode == 0 {
+				doc.Phases[0].Steps[0].ExitCode == nil || *doc.Phases[0].Steps[0].ExitCode == 0 {
 				return fmt.Errorf("%w: want a failed job with one failed step: %s", errLauncherRun, body)
 			}
 

@@ -571,6 +571,10 @@ func idBWantCalls(t *testing.T, c *idBCase, pid int) {
 	// these calls depends on the time of the end.
 	got = slices.Compact(got)
 
+	// The launcher sends SIGKILL again until the process ends, so the number of
+	// these calls depends on the time of the end.
+	got = slices.Compact(got)
+
 	want := make([]string, 0, len(c.site.calls))
 	for _, call := range c.site.calls {
 		want = append(want, fmt.Sprintf("group %d %s", pid, call))

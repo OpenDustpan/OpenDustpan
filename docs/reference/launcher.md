@@ -140,6 +140,11 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+The launcher does not stop the requests of a step to the metadata service of a
+cloud. [Cloud credentials of the
+host](../guides/launcher-credentials.md#cloud-credentials-of-the-host) lists what
+the launcher stops and what you must close.
+
 A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
 It names the file `tofu.tfrc` in the directory of the step. The file names the
 credentials helper `dustpan` and holds no token. The launcher links itself as
@@ -159,9 +164,10 @@ A step of the role `tool` of a Pulumi job gets these variables instead:
 The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
-does not find a copy of the token that a step writes to `HOME`, to the
-checkout or to the top of the secrets directory, and a later step can read that copy. The plugins stay for the
-next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+does not find a copy of the token that a step writes to another place, for
+example `HOME`, `TMPDIR`, the checkout or the top of the secrets directory. A
+later step can read that copy. The plugins stay for the next step:
+`pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
 
@@ -349,7 +355,9 @@ launcher ends with the exit code 69. Start the job again.
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
   the exit code 65.
-- **Step users.** The steps run as the user of the launcher.
+- **Step users.** By default, the steps run as the user of the launcher. Only a
+  Firecracker or a gVisor coordinator can set another user. See
+  [Run the steps of a phase as a separate user](../guides/runner-step-user.md).
 
 ## Cleanup mode
 

@@ -200,8 +200,18 @@ the workspace or the stack (`unit:read`), or the collection
 collection answers of the same API (`id`).
 | `state` | `active` or `suspended`. A suspended subscription sends nothing. |
 | `reason` | Why the subscription sends nothing. Absent for an active subscription. |
-| `createdBy` | The subject of the last create or change. The server checks the access of this subject before each delivery. |
+| `createdBy` | The subject of the last create or change. The server checks the access of this subject when a notification arrives and before each attempt. |
 | `version` | Starts at 1 and grows by 1 with each change |
+
+The server suspends a subscription, and `reason` says why, in these cases:
+
+- Its creator lost `namespace:read` or `namespace:manage-notifications` on the
+  namespace. The server sees this when the next notification of the namespace
+  arrives, or before an attempt of a pending delivery.
+- Its deliveries failed for 24 hours with no success.
+- Somebody changed the kind, the target or the secrets of its destination.
+- The namespace has an IP allowlist, and a delivery was pending. See
+  [IP allowlists](../guides/ip-allowlists.md).
 
 ### Job notifications
 
@@ -219,6 +229,13 @@ and a change that the server rolls back has none.
 | `job.rejected` | `warning` | An approver rejected the job, or a person closed its review request without a merge. |
 | `job.expired` | `warning` | The job waited longer than its limit for an approval, a dispatch or the state version. |
 | `job.blocked` | `warning` | The server refused the claim of the job because it overlaps an accepted claim. |
+
+The creator of the subscription needs `namespace:read` on the namespace, and
+`unit:read` and `job:read` on the workspace or stack. The server checks them
+when it selects the subscriptions and before each attempt. If one is missing,
+the server does not send the notification and records the refusal in the audit
+log. A refusal before an attempt gives the delivery the state `skipped`, and the
+subscription stays active.
 
 `object` is the reference of the workspace or stack, and `objectId` is its
 stable ID. `subject` is the subject that caused the change, for example the
@@ -275,6 +292,15 @@ token. No subscription receives this type, even with an empty filter.
 The server outbox records the token ID, name, expiry time and level.
 The level `soon` has severity `warning`. The level `imminent` has severity
 `critical`. Personal email delivery is unavailable.
+
+### Warning about the last site administrator
+
+The server records `site-administrator.last-expiring` in its outbox before a
+temporary administrator expires, when no other site administrator exists. It has
+the severity `critical` and belongs to the installation. The attributes are
+`principal.id` and `expires-at`. The server records one for each expiry. The
+server does not send it, because an installation has no destinations. The server
+log and the audit log hold the same warning.
 
 ### Create a subscription
 
