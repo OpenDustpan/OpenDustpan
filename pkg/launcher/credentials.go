@@ -64,6 +64,9 @@ const (
 	// FileOpenTofuConfig is the OpenTofu CLI configuration that names the
 	// credentials helper. It holds no credential.
 	FileOpenTofuConfig = "tofu.tfrc"
+	// FileRunVariables holds the run variables of a plan step. It is in the
+	// directory of the step.
+	FileRunVariables = "run.tfvars"
 	// DirPulumiHome is the Pulumi home directory of the step. It holds
 	// FilePulumiCredentials.
 	DirPulumiHome = "pulumi-home"

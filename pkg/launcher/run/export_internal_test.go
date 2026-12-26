@@ -37,3 +37,6 @@ func SetChildExe(cfg *Config, path string) { cfg.childExe = path }
 
 // SetPeerCheck makes the start self-test of cfg read the peer user with check.
 func SetPeerCheck(cfg *Config, check func(*net.UnixConn) (uint32, error)) { cfg.peerCheck = check }
+
+// PlanWord returns the index of the word plan in the arguments of tofu plan.
+func PlanWord(args []string) int { return argOfPlan(args) }

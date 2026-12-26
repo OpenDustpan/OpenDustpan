@@ -46,9 +46,9 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 ## 4. The launcher
 
 - [ ] 4.1 The download, the check and the unpack as the step user, with exit code 68 and its reason. The SHA-256 of the tar file comes before the first write, and the tree moves from a staging directory in one step. Check: `TestFileSetPhase`, with and without a step user, and with a tar file whose last byte differs.
-- [ ] 4.1a `TF_FORCE_LOCAL_BACKEND` for each step of an OpenTofu job. Check: `TestStepForcesLocalBackend`, and the e2e step counts one run for one `tofu plan`.
-- [ ] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.
-- [ ] 4.3 SECURITY. The masking. Test: `TestVariablesMasked` with a value split across two chunks, a string in a list, and an escaped string. Removal test: add the expression only, and a row fails. Denial entry: none.
+- [x] 4.1a `TF_FORCE_LOCAL_BACKEND` for each step of an OpenTofu job. Check: `TestStepForcesLocalBackend`. The e2e step of task 6.1 counts one run for one `tofu plan`.
+- [x] 4.2 SECURITY. The file of the variables: mode 0600, on the memory volume, removed after the step, for tool steps of the plan phase only. Test: `TestVariableFile`. Removal test: skip the remove, and it fails. Denial entry: none.
+- [x] 4.3 SECURITY. The masking. Test: `TestVariablesMasked` with a value split across two chunks, a string in a list, and an escaped string. Removal test: add the expression only, and a row fails. Denial entry: none.
 
 ## 5. The TFE routes
 
@@ -66,7 +66,7 @@ Two pull requests: 2.1 to 2.3, and then 2.4 to 2.8.
 
 ## 6. The end-to-end step and the docs
 
-- [ ] 6.1 The e2e step with the real OpenTofu CLI in NEW file `e2e/remote_plan_test.go`, for each version of the matrix, on SQLite and PostgreSQL: `tofu plan` shows the log of the runner with a secret `-var` masked, `tofu apply` shows the refusal of ADR 254 decision 7, a cancel ends the job, and a `local` workspace starts no job.
+- [ ] 6.1 The e2e step with the real OpenTofu CLI in NEW file `e2e/remote_plan_test.go`, for each version of the matrix, on SQLite and PostgreSQL: `tofu plan` shows the log of the runner with a secret `-var` masked, the server has one run for one `tofu plan`, `tofu apply` shows the refusal of ADR 254 decision 7, a cancel ends the job, and a `local` workspace starts no job.
 - [ ] 6.2 The docs page `docs/guides/remote-execution.md`. It says that a proxy in front of the server can log the path of a log URL. Check: an e2e test runs each command of the page as written.
 - [ ] 6.2a The new terms are in `GLOSSARY.md`: configuration version, remote run, file set, log URL.
 - [ ] 6.3 `make check` and `make e2e` pass. The API description and the clients come from their generators.

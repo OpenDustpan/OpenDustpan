@@ -321,7 +321,8 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	t.Cleanup(func() { closeRoot(stepRoot) })
 
 	return &phaseRun{
-		clock: stillClock, leaseEnds: time.Hour, lease: time.Hour,
+		variables: nil,
+		clock:     stillClock, leaseEnds: time.Hour, lease: time.Hour,
 		cfg:             cfg,
 		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 		stepRoot:        "",

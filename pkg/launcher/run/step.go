@@ -191,6 +191,10 @@ func (r *phaseRun) freshStepWith(
 		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
 	}
 
+	if err := r.maskVariables(masker); err != nil {
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the run variables"}
+	}
+
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
 		return r.callFailed("record the begin of the step", err)
 	}

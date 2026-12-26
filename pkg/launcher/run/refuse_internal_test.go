@@ -43,6 +43,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
 			r := &phaseRun{
+				variables:       nil,
 				clock:           stillClock,
 				leaseEnds:       time.Hour,
 				lease:           time.Hour,
@@ -217,6 +218,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 	var cfg Config
 
 	return &phaseRun{
+		variables:       nil,
 		clock:           stillClock,
 		leaseEnds:       time.Hour,
 		lease:           time.Hour,

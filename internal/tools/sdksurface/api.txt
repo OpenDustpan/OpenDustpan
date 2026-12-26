@@ -1297,6 +1297,7 @@ const pkg/launcher.EnvHelperSocket untyped string = "DUSTPAN_HELPER_SOCKET"
 const pkg/launcher.EnvJob untyped string = "DUSTPAN_JOB_ID"
 const pkg/launcher.EnvNamespace untyped string = "DUSTPAN_NAMESPACE"
 const pkg/launcher.EnvOpenTofuConfig untyped string = "TF_CLI_CONFIG_FILE"
+const pkg/launcher.EnvOpenTofuLocal untyped string = "TF_FORCE_LOCAL_BACKEND"
 const pkg/launcher.EnvPhase untyped string = "DUSTPAN_PHASE"
 const pkg/launcher.EnvPulumiBackend untyped string = "PULUMI_BACKEND_URL"
 const pkg/launcher.EnvPulumiHelper untyped string = "PULUMI_CREDENTIAL_HELPER"
@@ -1318,6 +1319,7 @@ const pkg/launcher.ExitVersion pkg/launcher.ExitCode = 66
 const pkg/launcher.FileGitConfig untyped string = "gitconfig"
 const pkg/launcher.FileOpenTofuConfig untyped string = "tofu.tfrc"
 const pkg/launcher.FilePulumiCredentials untyped string = "credentials.json"
+const pkg/launcher.FileRunVariables untyped string = "run.tfvars"
 const pkg/launcher.HandoffFD untyped int = 3
 const pkg/launcher.HelperGit untyped string = "git-credential-dustpan"
 const pkg/launcher.HelperOpenTofu untyped string = "terraform-credentials-dustpan"
@@ -1331,6 +1333,8 @@ const pkg/launcher.MaxHelperConns untyped int = 16
 const pkg/launcher.MaxHelperRequest untyped int = 1024
 const pkg/launcher.MaxMaskLen untyped int = 65536
 const pkg/launcher.MaxMaskValues untyped int = 256
+const pkg/launcher.MaxRunVariableTexts untyped int = 192
+const pkg/launcher.MaxRunVariablesFile untyped int = 65536
 const pkg/launcher.MaxSecretsDirBytes int = 55
 const pkg/launcher.MaxSharedRead untyped int = 16777216
 const pkg/launcher.MaxStepIndex untyped int = 9999
@@ -3033,6 +3037,8 @@ func (*pkg/jobtoken.Service).Issue(ctx context.Context, req *pkg/jobtoken.IssueR
 func (*pkg/launcher.OperationPod).Template() (pkg/launcher.PodTemplate, error)
 func (*pkg/launcher.PodRefusalError).Error() string
 func (*pkg/launcher.PodRefusalError).Unwrap() error
+func (*pkg/launcher.RunVariables).File() []byte
+func (*pkg/launcher.RunVariables).Texts() []string
 func (*pkg/launcher.SharedRefusalError).Error() string
 func (*pkg/launcher.SharedRefusalError).Unwrap() error
 func (*pkg/launcher.StreamMasker).Add(value []byte) error
@@ -3067,6 +3073,7 @@ func (*pkg/launcher/session.Session).PutLog(ctx context.Context, step string, se
 func (*pkg/launcher/session.Session).PutLogChunk(ctx context.Context, path string, chunk []byte) (*pkg/launcher/session.Response, error)
 func (*pkg/launcher/session.Session).PutPlanPart(ctx context.Context, p pkg/runner/protocol.PlanPart, body io.Reader) error
 func (*pkg/launcher/session.Session).Renew(ctx context.Context) (pkg/runner/protocol.RenewResponse, error)
+func (*pkg/launcher/session.Session).Variables(ctx context.Context) (pkg/runner/protocol.RunVariables, error)
 func (*pkg/localuser.Reservation).Release()
 func (*pkg/localuser.Reservation).Verify(password string, current pkg/localuser.HashParams) (pkg/localuser.Verdict, error)
 func (*pkg/localuser/argon2id.Budget).Acquire(ctx context.Context, kib uint32) (func(), error)
@@ -5059,6 +5066,7 @@ func pkg/launcher.GitConfig(helper string) ([]byte, error)
 func pkg/launcher.HelpRequested(argv []string) bool
 func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
 func pkg/launcher.NewOperationPod(t *pkg/launcher.PodTemplate) (pkg/launcher.OperationPod, error)
+func pkg/launcher.NewRunVariables(vars []pkg/launcher.RunVariable) (*pkg/launcher.RunVariables, error)
 func pkg/launcher.OpenTofuAnswer(host string, serverURL string, token string) ([]byte, error)
 func pkg/launcher.OpenTofuConfig() []byte
 func pkg/launcher.Parse(argv []string) (pkg/launcher.Args, error)
@@ -6986,6 +6994,8 @@ type pkg/launcher.PodRefusalError struct{Code pkg/launcher.PodRefusalCode; Detai
 type pkg/launcher.PodTemplate struct{ShareProcessNamespace bool; HostNetwork bool; HostPID bool; HostIPC bool; ServiceAccount string; AutomountServiceAccountToken bool; SeccompRuntimeDefault bool; FSGroup int64; SupplementalGroups []int64; OtherFields []string; EphemeralContainers []pkg/launcher.PodContainer; InitContainers []pkg/launcher.PodContainer; Containers []pkg/launcher.PodContainer; Volumes []pkg/launcher.PodVolume}
 type pkg/launcher.PodVolume struct{Name string; Kind pkg/launcher.VolumeKind; Medium string; SizeLimit int64}
 type pkg/launcher.ProxyFlags struct{Listen string; Socket string; TLS pkg/tlspolicy.Policy}
+type pkg/launcher.RunVariable struct{Name string; Value string}
+type pkg/launcher.RunVariables struct{}
 type pkg/launcher.SharedCheck string
 type pkg/launcher.SharedRefusalError struct{Check pkg/launcher.SharedCheck; Name string}
 type pkg/launcher.StepUser struct{UID uint32 "json:\"uid\""; GID uint32 "json:\"gid\""}
@@ -8733,6 +8743,7 @@ var pkg/launcher.ErrNoCredentials error
 var pkg/launcher.ErrNotEnded error
 var pkg/launcher.ErrPeerCred error
 var pkg/launcher.ErrPodRefused error
+var pkg/launcher.ErrRunVariable error
 var pkg/launcher.ErrSandbox error
 var pkg/launcher.ErrSecretsDirLong error
 var pkg/launcher.ErrSharedRefused error

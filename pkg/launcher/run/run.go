@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -150,6 +151,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		log:             logger(cfg),
 		sess:            nil,
 		profile:         "",
+		variables:       nil,
 		claim:           "",
 		store:           cfg.StepState,
 		audit:           cfg.Audit,
@@ -340,6 +342,8 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
+	// variables are the run variables of the job, or nil when it has none.
+	variables *launcher.RunVariables
 	// claim is the key of the claim that the session runs.
 	claim string
 	// store keeps the durable local state of the steps.
@@ -643,7 +647,7 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 	loops.Go(func() { r.renewLoop(renewCtx) })
 	loops.Go(func() { r.watchLease(renewCtx) })
 
-	outcome := r.runSteps(work)
+	outcome := r.runWithVariables(work)
 
 	// The renewal loop runs until the report ends, so that the retries of the
 	// report, which can wait up to a lease each, keep the claim.
@@ -680,13 +684,14 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 	case a.Variables && a.Phase != string(job.PhasePlan):
 		return "the assignment has run variables outside a plan phase", launcher.ExitOK
 	// Defense in depth: the claim does not give this release an assignment of
-	// the version that has these fields, and the case above refuses that
-	// version. These checks stay so that no step runs without its files or its
-	// variables when the server sends the wrong version.
+	// the version that has this field, and the case above refuses that version.
+	// This check stays so that no step runs without its files when the server
+	// sends the wrong version.
 	case a.FileSet != nil:
 		return "this launcher release cannot download a file set", launcher.ExitSource
-	case a.Variables:
-		return "this launcher release cannot use run variables", launcher.ExitOK
+	case a.Variables && !slices.ContainsFunc(a.Steps, func(s protocol.Step) bool { return takesVariables(a, &s) }):
+		// The values would have no effect, and nothing would say so.
+		return "the assignment has run variables and no step that runs tofu plan", launcher.ExitOK
 	case a.Source != nil:
 		return "this launcher release cannot download a source snapshot", launcher.ExitSource
 	case len(a.Steps) == 0:

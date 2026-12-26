@@ -20,8 +20,9 @@ type toolHelper struct {
 	server *helperServer
 }
 
-// startToolHelper gives a step of the role tool its credentials. In this
-// order: it asks the server for the credentials of the step, adds each secret
+// startToolHelper gives a step of the role tool its run variables and its
+// credentials. In this order: it writes the file of the variables, asks the server for the credentials of the step,
+// adds each secret
 // to the masks, writes the credential files and binds the socket (each in a
 // child with the step credential), starts the helper server and sets the
 // variables of the command. It returns nil for a step of any other role: such
@@ -38,7 +39,13 @@ func (r *phaseRun) startToolHelper(
 		return nil, stepResult{exitCode: 0, reason: ""}, false
 	}
 
-	tool, err := r.openToolHelper(ctx, step, cmd, log)
+	var tool *toolHelper
+
+	err := r.addVariables(step, cmd)
+	if err == nil {
+		tool, err = r.openToolHelper(ctx, step, cmd, log)
+	}
+
 	if err != nil {
 		reason := "the launcher could not give the credentials to the tool step: " + oneLine(err.Error())
 		r.log.WarnContext(ctx, "give the credentials to a tool step", slog.String("step", step.Name),

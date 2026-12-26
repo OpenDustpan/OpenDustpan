@@ -172,6 +172,11 @@ credentials helper `dustpan` and holds no token. The launcher links itself as
 looks for the helper. A step that sets `TF_CLI_CONFIG_FILE` itself fails
 before its program starts.
 
+Each step of an OpenTofu job, also a hook step, gets `TF_FORCE_LOCAL_BACKEND`
+with the value `1`. OpenTofu then runs in the step itself when the code has a
+`cloud` block. Without the variable, the step starts a second remote run. A step
+that sets the variable itself fails before its program starts.
+
 A step of the role `tool` of a Pulumi job gets these variables instead:
 
 | Variable | Value |
@@ -343,6 +348,38 @@ reason too. In an apply phase, the launcher also records a refusal.
 When the state changed after the start of the plan phase, the server stores no
 plan and fails the phase. This also applies to a job that only plans. The
 launcher ends with the exit code 69. Start the job again.
+
+## Run variables
+
+A job can hold run variables: the values that a person gives with `-var` or
+`-var-file`. The launcher asks the server for them one time, before the first
+step. It writes them to the file `run.tfvars` in the directory of the step, on
+the memory volume, with mode 0600. It adds `-var-file=<path>` after the word
+`plan`. The file goes away when the step ends.
+
+Only a step of the role `tool` that runs `tofu plan` in a plan phase gets the
+file. `tofu init`, `tofu show` and a hook step do not get it. The program must be
+`tofu`, with or without a path. Only options such as `-chdir=<directory>` can be
+between the program and the word `plan`.
+
+The launcher masks the variables in the log of each step of the job. It masks the
+whole value as OpenTofu writes it, and each string in it. The mask has these
+limits:
+
+- A text of less than 4 bytes is not masked.
+- A number, `true`, `false` and `null` are not masked.
+- A value that the code makes from a variable is not masked, for example an
+  encoded secret. The variables can also be in the plan that the job stores.
+
+The phase fails and no step starts in these cases:
+
+| Reason in the phase | Cause |
+| --- | --- |
+| `the assignment has run variables and no step that runs tofu plan` | No step can take the variables. |
+| `run variables: ask for the run variables: ...` | The server did not give the variables. |
+| `run variables: check the run variables: ...` | A name or a value is not valid, the file is larger than 64 KiB, or there are more than 192 texts to mask. |
+
+A reason can name a variable. It never holds a value.
 
 ## Not in this release
 
