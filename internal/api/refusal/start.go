@@ -10,13 +10,14 @@ import (
 // StartTarget returns the action and the object of the audit entry of the
 // refusal err of a job start on unit: the action and the object that the
 // authorizer refused, for a *job.DeniedError, the start action of the planned
-// job on its unit, for a *job.StartRefusalError, and else the start of a plan
-// on unit. Each route that starts a job uses it, so that one refusal gives one
-// entry whatever the route.
-func StartTarget(err error, unit identity.Object) (identity.Action, identity.Object) {
+// job on its unit, for a *job.StartRefusalError, and else start on unit. start is
+// the action that the route needs for this start, for example the start of a
+// plan. Each route that starts a job uses it, so that one refusal gives one entry
+// whatever the route.
+func StartTarget(err error, start identity.Action, unit identity.Object) (identity.Action, identity.Object) {
 	action, object := startRefused(err)
 	if action == "" {
-		return identity.ActionUnitRunPlan, unit
+		return start, unit
 	}
 
 	// Defense in depth: the service checks the actions on the unit of the
@@ -24,7 +25,7 @@ func StartTarget(err error, unit identity.Object) (identity.Action, identity.Obj
 	// check stays so that a refusal that names an object of another namespace
 	// never writes its entry into the audit log of that namespace.
 	if object.Namespace() != unit.Namespace() {
-		return identity.ActionUnitRunPlan, unit
+		return start, unit
 	}
 
 	return action, object

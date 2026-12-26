@@ -87,12 +87,16 @@ type missingBlobLimitJSON struct {
 }
 
 // blobFindingsJSON is what a backup found at the live blobs that its data
-// names: the counts, and the first keys in key order. keys is never null.
+// names: the counts, the first 10 keys in key order, and the first 100 files,
+// lost state first. keys and files are never null.
 type blobFindingsJSON struct {
 	Named   int      `json:"named"`
 	Missing int      `json:"missing"`
 	Damaged int      `json:"damaged"`
 	Keys    []string `json:"keys"`
+	// Files names each file with what it holds and the unit, the job or the
+	// release that it belongs to.
+	Files []backup.LiveFile `json:"files"`
 }
 
 // restoreWarningJSON is one warning of a restore. The code is stable, so a
@@ -615,7 +619,12 @@ func findingsJSON(found *backup.BlobFindings) *blobFindingsJSON {
 	keys := make([]string, 0, len(found.Keys))
 	keys = append(keys, found.Keys...)
 
-	return &blobFindingsJSON{Named: found.Named, Missing: found.Missing, Damaged: found.Damaged, Keys: keys}
+	files := make([]backup.LiveFile, 0, len(found.Files))
+	files = append(files, found.Files...)
+
+	return &blobFindingsJSON{
+		Named: found.Named, Missing: found.Missing, Damaged: found.Damaged, Keys: keys, Files: files,
+	}
 }
 
 // cancelRestoreResponse answers an accepted cancel: the ID of the restore.

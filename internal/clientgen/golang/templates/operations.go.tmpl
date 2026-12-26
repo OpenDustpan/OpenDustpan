@@ -55,6 +55,7 @@ type {{$op.QueryType}} struct {
 		public:     {{$op.Public}},
 		idempotent: {{$op.Idempotent}},
 		ifMatch:    {{$op.IfMatch}},
+		createOnly: {{$op.CreateOnly}},
 		etag:       {{$op.ETag}},
 		statuses:   []int{ {{- $op.Statuses -}} },
 	}
