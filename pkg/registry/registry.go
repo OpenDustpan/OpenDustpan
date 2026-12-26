@@ -77,6 +77,8 @@ const (
 	// MaxArchives is the most archives in one release. A provider has one
 	// archive for each platform.
 	MaxArchives = 64
+	// SHA256Length is the length of a content hash in hex.
+	SHA256Length = 64
 	// MaxVersionLength is the longest version.
 	MaxVersionLength = 64
 )

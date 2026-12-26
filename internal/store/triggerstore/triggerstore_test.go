@@ -23,22 +23,38 @@ func noOne() graph.Unit { return graph.Unit{Namespace: "", Tool: "", ID: ""} }
 
 func follows(id trigger.ID, unit, source graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
-		ID: id, Unit: unit, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: source, Enabled: true, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+		ID:          id,
+		Unit:        unit,
+		Kind:        trigger.KindFollows,
+		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		Source:      source,
+		Enabled:     true,
+		LastSaver:   "user:ada",
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-user:ada",
 	}
 }
 
 func schedule(id trigger.ID, unit graph.Unit, f trigger.Frequency) trigger.Trigger {
 	return trigger.Trigger{
 		ID: id, Unit: unit, Kind: trigger.KindSchedule, Frequency: f, Source: noOne(), Enabled: true,
-		LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+		LastSaver: "user:ada", RunAsID: "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 	}
 }
 
 func review(id trigger.ID, unit graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
-		ID: id, Unit: unit, Kind: trigger.KindReviewRequestPush, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: noOne(), Enabled: false, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
+		ID:          id,
+		Unit:        unit,
+		Kind:        trigger.KindReviewRequestPush,
+		Frequency:   trigger.Frequency{Preset: "", Cron: ""},
+		Source:      noOne(),
+		Enabled:     false,
+		LastSaver:   "user:ada",
+		RunAsID:     "",
+		Paths:       trigger.StoredPaths(""),
+		LastSaverID: "prn-user:ada",
 	}
 }
 
@@ -133,6 +149,11 @@ func TestTriggerRefusesACorruptRow(t *testing.T) {
 		{"cron too fast", func(r *triggerstore.Row) { r.Preset, r.Cron = "", "*/10 * * * *" }, good},
 		{"source on a schedule trigger", func(r *triggerstore.Row) {
 			r.SourceNamespace, r.SourceTool, r.SourceUnitID = "acme", "opentofu", "a"
+		}, good},
+		{"paths on a schedule trigger", func(r *triggerstore.Row) { r.Paths = "net" }, good},
+		{"paths on a follows trigger", func(r *triggerstore.Row) { r.Paths = "net" }, goodFollows},
+		{"paths that escape the repository", func(r *triggerstore.Row) {
+			r.Kind, r.Preset, r.Paths = string(trigger.KindReviewRequestPush), "", "../other"
 		}, good},
 		{"empty saver", func(r *triggerstore.Row) { r.LastSaverSubject = "" }, good},
 		{

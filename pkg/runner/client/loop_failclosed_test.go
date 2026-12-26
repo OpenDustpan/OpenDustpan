@@ -110,7 +110,14 @@ func TestLoopStopsTheWorkOnARenewalCanceled(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {
-			ok(protocol.RenewResponse{ExpiresAt: testNow().Add(lease), Lease: 0, Canceled: true, SessionOpen: false}),
+			ok(
+				protocol.RenewResponse{
+					ExpiresAt:   testNow().Add(lease),
+					Lease:       protocol.FromStd(runner.DefaultLease),
+					Canceled:    true,
+					SessionOpen: false,
+				},
+			),
 		},
 	})
 	l, _ := loggedLoop(t, srv, ticks)
@@ -127,7 +134,7 @@ func TestLoopStopsTheWorkOnARenewalWithNoExpiry(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {ok(protocol.RenewResponse{
-			ExpiresAt: time.Time{}, Lease: 0, Canceled: false, SessionOpen: false,
+			ExpiresAt: time.Time{}, Lease: protocol.FromStd(runner.DefaultLease), Canceled: false, SessionOpen: false,
 		})},
 	})
 	l, logs := loggedLoop(t, srv, ticks)
@@ -229,7 +236,7 @@ func TestLoopRefusesA204OnRenewalAndHeartbeat(t *testing.T) {
 		lease := runner.DefaultLease
 		ticks := newFakeTicks()
 		srv := newFakeServer(map[string][]answer{
-			protocol.PathPoll:       {ok(work(lease))},
+			protocol.PathPoll:       {ok(work(lease)), retired()},
 			protocol.PathClaimRenew: {noWork()},
 		})
 		l, logs := loggedLoop(t, srv, ticks)
@@ -244,8 +251,8 @@ func TestLoopRefusesA204OnRenewalAndHeartbeat(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !errors.Is(res.run, client.ErrInvalid) {
-			t.Errorf("Run = %v, want ErrInvalid", res.run)
+		if !errors.Is(res.run, client.ErrRetired) {
+			t.Errorf("Run = %v, want ErrRetired: the loop polls again after the work stopped", res.run)
 		}
 
 		if !errors.Is(res.stopped, client.ErrInvalid) {
@@ -400,7 +407,10 @@ func TestLoopRecordsTheEndOfRenewalsOnAnOpenSession(t *testing.T) {
 	srv := newFakeServer(map[string][]answer{
 		protocol.PathPoll: {ok(work(lease)), noWork()},
 		protocol.PathClaimRenew: {ok(protocol.RenewResponse{
-			ExpiresAt: testNow().Add(lease), Lease: 0, Canceled: false, SessionOpen: true,
+			ExpiresAt:   testNow().Add(lease),
+			Lease:       0,
+			Canceled:    false,
+			SessionOpen: true,
 		})},
 	})
 	l, logs := loggedLoop(t, srv, ticks)

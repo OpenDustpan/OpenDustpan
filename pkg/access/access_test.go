@@ -1025,7 +1025,7 @@ func redactJobOn(unit identity.Object) job.Job {
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
 			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Refusals: 0,
+			ProxyLogs: nil, Refusals: 0,
 		}},
 		Current:        0,
 		StartedBy:      "someone",
@@ -1082,7 +1082,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Owners:        nil, GroupNames: nil,
 		MaxPlanAge: 0,
 		Artifacts:  arts,
-		FreshGuard: freshstep.Guard{},
+		FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	})
 	if err != nil {
 		t.Fatalf("new job service: %v", err)

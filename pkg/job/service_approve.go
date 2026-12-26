@@ -553,6 +553,8 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		return Job{}, fmt.Errorf("record approval: %w", err)
 	}
 
+	s.dispatchNow(ctx, c.Event, stored.ID)
+
 	return stored, nil
 }
 
