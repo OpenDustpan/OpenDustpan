@@ -410,6 +410,12 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 			args:    nil,
 		},
 		{
+			name:    "a refusal of a job token that names no action",
+			err:     fmt.Errorf("authorize: %w", identity.ErrJobTokenOtherUnit),
+			message: "forbidden: " + identity.JobTokenOtherUnitText,
+			args:    nil,
+		},
+		{
 			name:    "a plain denial",
 			err:     identity.ErrDenied,
 			message: "forbidden",
