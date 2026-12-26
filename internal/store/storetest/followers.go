@@ -408,7 +408,7 @@ func CheckFollowerPutDeleteRace(t *testing.T, s FollowerRaceStore, ns namespace.
 		tr := trigger.Trigger{
 			RunAsID: "", ID: trigger.ID(fmt.Sprintf("race-%d", round)), Unit: follower, Kind: trigger.KindFollows,
 			Frequency: trigger.Frequency{Preset: "", Cron: ""}, Source: source, Enabled: true,
-			LastSaver: "user:ada", LastSaverID: "prn-user:ada",
+			LastSaver: "user:ada", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 		}
 
 		r := &raceRound{tr: tr, ref: st.Ref, entry: entry}

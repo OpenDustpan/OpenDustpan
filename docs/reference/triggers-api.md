@@ -49,6 +49,8 @@ and the code `request.idempotency-key-unsupported`.
 | `kind` | `review-request-push`, `schedule` or `follows` |
 | `frequency` | For `schedule`: `preset` or `cron`, and `expression`. `expression` is the five-field cron expression, in UTC, that the schedule runs at. For a preset, the minute and the hour come from an offset that the unit ID sets, so they can differ between units. A cron answer repeats the `cron` value in `expression`. |
 | `source` | For `follows`: `id`, `tool` and `name` of the source unit. `name` is empty when the inventory no longer knows the unit, or when you do not hold `unit:read` on the source. |
+| `paths` | For `review-request-push`: the paths in the repository that the trigger watches, 1 to 64 patterns. A trigger with no paths of its own shows the working directory of the unit. |
+| `pathsOrigin` | For `review-request-push`: the source of `paths`. `trigger`: the trigger sets them. `unit`: the directory of the [unit settings](unit-settings-api.md). `built-in-default`: no directory is set, and the path is `.`, the root of the repository. |
 | `enabled` | `false` for a trigger that starts nothing |
 | `lastSaver` | The subject of the person who saved the trigger last |
 | `runAsPrincipal` | Stable ID of the selected service principal. The server omits it if the trigger has no service or you lack `principal:manage-tokens` on it. |
@@ -56,8 +58,8 @@ and the code `request.idempotency-key-unsupported`.
 
 ## Save and replace
 
-The body is one JSON object of at most 16 KiB with the fields `kind`,
-`frequency`, `source`, `runAsPrincipal` and `enabled`. A field that is not in the list fails the
+The body is one JSON object of at most 32 KiB with the fields `kind`,
+`frequency`, `source`, `paths`, `runAsPrincipal` and `enabled`. A field that is not in the list fails the
 request with 400. A body cannot set the unit or the last saver.
 
 | Field | Content |
@@ -65,6 +67,7 @@ request with 400. A body cannot set the unit or the last saver.
 | `kind` | Required. `review-request-push`, `schedule` or `follows` |
 | `frequency` | `schedule` only: `preset` (`hourly`, `every-6-hours`, `daily` or `weekly`) or `cron` |
 | `source` | `follows` only: `{"id": "<unit ID>"}`, a unit of the same namespace |
+| `paths` | Optional, for `review-request-push` only: at most 64 patterns of at most 255 bytes each. With no list or an empty list, the trigger watches the working directory of the unit. The [guide](../guides/run-triggers.md#the-paths-of-a-push-trigger) gives the rules of a pattern. |
 | `runAsPrincipal` | For `follows` and `schedule`. The stable ID of an enabled service principal in the same namespace. You need permission to issue a service token for it. |
 | `enabled` | Optional, default `true` |
 
@@ -95,8 +98,8 @@ last unit of a loop are the same unit.
 
 | Status | `errorCode` | Cause |
 | --- | --- | --- |
-| 400 | `request.body-invalid` | The body is not one JSON object with known fields, or is larger than 16 KiB |
-| 400 | `trigger.invalid` | A value fails validation: the kind, the frequency, the source, the reason or the location |
+| 400 | `request.body-invalid` | The body is not one JSON object with known fields, or is larger than 32 KiB |
+| 400 | `trigger.invalid` | A value fails validation: the kind, the frequency, the source, the paths, the reason or the location |
 | 400 | `request.idempotency-key-unsupported` | A route other than the fire route got an `Idempotency-Key` header |
 | 400 | `request.idempotency-key-invalid` | The `Idempotency-Key` header of a fire is not one valid key, or it starts with `drift-` |
 | 403 | `trigger.saver-denied` | The person who saves or fires has no principal record that holds the actions of a start, or the last saver lost access. A new principal that has the subject of the last saver does not count as the last saver |
