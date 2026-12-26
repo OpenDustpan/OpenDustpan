@@ -234,6 +234,12 @@ commands of `plan` are for the phase `plan`, and those of `refresh` for the
 phase `apply`. The commands of `apply` and `destroy` need at least one command
 for each of the two phases.
 
+An output in a block has a `kind` and a `path`. It cannot name a program, as the
+default steps of OpenTofu do for `plan-display`. A block that declares only
+`plan-apply` gives a job that has no readable plan. To get one, write it to a file
+in a step and declare the file as `plan-display`. That file is in the checkout as
+plain text, and it can hold secret values.
+
 - Any other key answers 400. So a block cannot set a runner pool, an
   identity, the network, a credential or a `$secret`.
 - A value cannot hold `${`, so a command never gets a secret of the profile as
