@@ -485,7 +485,7 @@ func TestUnitDefaults(t *testing.T) {
 }
 
 // TestApplyTiming sets the timing of the namespace, overrides it in a unit, and then
-// forbids overrides.
+// forbids overrides. The server of this test can apply before the merge.
 func TestApplyTiming(t *testing.T) {
 	t.Parallel()
 
@@ -495,7 +495,8 @@ func TestApplyTiming(t *testing.T) {
 		early     = `{"applyTiming":"pre-merge"}`
 	)
 
-	r := newRig(t, fullAccess()...)
+	r := newRigFull(t, suggester{err: nil}, rigOptions{withoutReplayRecords: false, preMergeApply: true},
+		fullAccess()...)
 
 	timing := func(want, origin string) {
 		t.Helper()
@@ -542,6 +543,30 @@ func TestApplyTiming(t *testing.T) {
 	if !strings.Contains(refused.Body.String(), "namespace-default") {
 		t.Fatalf("refusal = %s, want the level that forbids", refused.Body.String())
 	}
+}
+
+// TestApplyTimingThatHasNoEffectIsRefused checks each write on a server that cannot
+// apply before the merge. A refused write changes nothing.
+func TestApplyTimingThatHasNoEffectIsRefused(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, fullAccess()...)
+
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"pre-merge"}`, ifMatch(`"0"`)),
+		http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable)
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"applyTiming":{"value":"pre-merge"}}`, ifMatch(`"0"`)),
+		http.StatusUnprocessableEntity, errcode.UnitSettingsApplyTimingUnavailable)
+
+	read := decode(t, r.call(t, http.MethodGet, settingsPath, "", nil))
+	if got := read.Effective["applyTiming"]; got.Value != "post-merge" || got.Origin != "built-in-default" {
+		t.Fatalf("effective apply timing after the refusals = %+v, want the built-in post-merge", got)
+	}
+
+	// The write of the default value passes at version 0, so no refused write was stored.
+	wantStatus(t, r.call(t, http.MethodPut, defaultsPath, `{"applyTiming":{"value":"post-merge"}}`, ifMatch(`"0"`)),
+		http.StatusOK, "")
+	wantStatus(t, r.call(t, http.MethodPut, settingsPath, `{"applyTiming":"post-merge"}`, ifMatch(`"0"`)),
+		http.StatusOK, "")
 }
 
 func TestDefaultsWritesNeedNamespaceAdmin(t *testing.T) {

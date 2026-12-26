@@ -401,8 +401,9 @@ func (fx *unitSettingsFixture) setsNamespaceDefaults(ctx context.Context, t *tes
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"pool": "namespace-default"})))
 }
 
-// forbidsAnApplyTiming sets the apply timing of the namespace, refuses another value
-// in a unit, and then sets the first defaults again.
+// forbidsAnApplyTiming sets the apply timing of the namespace, and then sets the first
+// defaults again. The server cannot apply before the merge, so it refuses that timing in
+// a unit and in the defaults.
 func (fx *unitSettingsFixture) forbidsAnApplyTiming(ctx context.Context, t *testing.T) {
 	t.Helper()
 
@@ -410,9 +411,12 @@ func (fx *unitSettingsFixture) forbidsAnApplyTiming(ctx context.Context, t *test
 		inDoc(`"applyTiming":{"value":"post-merge","allowOverride":false}`, `"version":2`),
 	).sending(http.MethodPut,
 		`{"pool":"`+fx.pool+`","applyTiming":{"value":"post-merge","allowOverride":false}}`, `"1"`))
-	fx.run(ctx, t, fx.admin, readStep("refuse another apply timing in a unit", fx.settings(fx.dbID),
-		http.StatusConflict, inDoc("unit-settings.apply-timing-override-forbidden", "namespace-default"),
+	fx.run(ctx, t, fx.admin, readStep("refuse an apply before the merge in a unit", fx.settings(fx.dbID),
+		http.StatusUnprocessableEntity, inDoc("unit-settings.apply-timing-unavailable"),
 	).sending(http.MethodPut, `{"applyTiming":"pre-merge"}`, `"0"`))
+	fx.run(ctx, t, fx.admin, readStep("refuse an apply before the merge in the defaults", unitDefaultsPath,
+		http.StatusUnprocessableEntity, inDoc("unit-settings.apply-timing-unavailable"),
+	).sending(http.MethodPut, `{"pool":"`+fx.pool+`","applyTiming":{"value":"pre-merge"}}`, `"2"`))
 	fx.run(ctx, t, fx.admin, readStep("show the namespace as the origin of the apply timing",
 		fx.settings(fx.dbID), http.StatusOK, checkOrigins(0, map[string]string{"applyTiming": "namespace-default"})))
 	fx.run(ctx, t, fx.admin, readStep("allow another apply timing again", unitDefaultsPath, http.StatusOK,

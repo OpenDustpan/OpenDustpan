@@ -36,15 +36,16 @@ func newRig(t *testing.T, withDefaultConn bool) *rig {
 
 	ns := namespace.Name("acme")
 
-	return newRigWith(t, []forge.ConnectionRecord{
+	return newRigWith(t, false, []forge.ConnectionRecord{
 		connection(ns, connRW, true, withDefaultConn),
 		connection(ns, connRO, false, false),
 		connection("beta", connFar, true, false),
 	})
 }
 
-// newRigWith builds the rig over the connections records.
-func newRigWith(t *testing.T, records []forge.ConnectionRecord) *rig {
+// newRigWith builds the rig over the connections records. preMerge says that the server
+// can apply before the merge.
+func newRigWith(t *testing.T, preMerge bool, records []forge.ConnectionRecord) *rig {
 	t.Helper()
 
 	ns := namespace.Name("acme")
@@ -63,7 +64,7 @@ func newRigWith(t *testing.T, records []forge.ConnectionRecord) *rig {
 
 	svc, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: store, Fences: fixedFences{}, Connections: memConnections{records: records}, Pools: pools,
-		Now: fixedNow,
+		PreMergeApply: preMerge, Now: fixedNow,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +84,7 @@ func entry() audit.Entry {
 }
 
 func emptyConfig() unitsettingssvc.Config {
-	return unitsettingssvc.Config{Store: nil, Fences: nil, Connections: nil, Pools: nil, Now: nil}
+	return unitsettingssvc.Config{Store: nil, Fences: nil, Connections: nil, Pools: nil, PreMergeApply: false, Now: nil}
 }
 
 func TestNewNeedsEveryDependency(t *testing.T) {
@@ -299,7 +300,7 @@ func TestPutChecksTheDefaultConnectionWhenTheBodyNamesNone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newRigWith(t, tc.records)
+			r := newRigWith(t, false, tc.records)
 			s := settingsFor(r.unit)
 			s.Executor = job.ExecutorWriteBack
 			s.ReviewRequests.Enabled = true
@@ -524,7 +525,7 @@ func poolDefaults(pool string) unitsettings.NamespaceDefaults {
 func TestPutRefusesAForbiddenTimingBeforeTheStore(t *testing.T) {
 	t.Parallel()
 
-	r := newRig(t, false)
+	r := newRigWith(t, true, nil)
 	r.store.defaults = poolDefaults("")
 	r.store.defaults.ApplyTiming = unitsettings.ApplyPostMerge
 	r.store.defaults.ForbidTimingOverride = true
@@ -538,5 +539,38 @@ func TestPutRefusesAForbiddenTimingBeforeTheStore(t *testing.T) {
 
 	if len(r.store.entries) != 0 {
 		t.Fatalf("the refused write reached the store: %+v", r.store.entries)
+	}
+}
+
+// TestPreMergeNeedsAServerThatAppliesBeforeTheMerge checks the unit and the defaults,
+// each on a server that can apply before the merge and on one that cannot.
+func TestPreMergeNeedsAServerThatAppliesBeforeTheMerge(t *testing.T) {
+	t.Parallel()
+
+	for _, able := range []bool{false, true} {
+		r := newRigWith(t, able, nil)
+
+		var want error
+		if !able {
+			want = unitsettingssvc.ErrPreMergeUnavailable
+		}
+
+		in := settingsFor(r.unit)
+		in.ApplyTiming = unitsettings.ApplyPreMerge
+
+		if _, err := r.svc.Put(t.Context(), &in, 0, entry()); !errors.Is(err, want) {
+			t.Fatalf("able %t: Put = %v, want %v", able, err, want)
+		}
+
+		d := poolDefaults("")
+		d.ApplyTiming = unitsettings.ApplyPreMerge
+
+		if _, err := r.svc.SetDefaults(t.Context(), d, 0, entry()); !errors.Is(err, want) {
+			t.Fatalf("able %t: SetDefaults = %v, want %v", able, err, want)
+		}
+
+		if wrote := len(r.store.entries) != 0; wrote != able {
+			t.Fatalf("able %t: the store has %d audit entries", able, len(r.store.entries))
+		}
 	}
 }

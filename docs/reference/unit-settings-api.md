@@ -124,7 +124,7 @@ The answer has the header `ETag` with the version in quotes, for example `"3"`.
 | `writeBack.delivery` | `review-request` or `direct-push` | `review-request` |
 | `writeBack.files` | The config files of the unit that a write-back can edit, at most 16 | The default file of the tool: `Pulumi.<stack>.yaml` for a stack, `<workspace>.auto.tfvars.json` for a workspace |
 | `reviewRequests.enabled` | `true` to turn pull request automation on | `false` |
-| `applyTiming` | `post-merge` or `pre-merge`. See [Apply timing](#apply-timing). | The apply timing of the namespace, else `post-merge` |
+| `applyTiming` | `post-merge`. The server refuses `pre-merge` until it can apply before the merge. See [Apply timing](#apply-timing). | The apply timing of the namespace, else `post-merge` |
 | `steps` | The custom steps | None: the default steps of the tool |
 
 A step has `name`, `role`, `phase`, `args`, `env`, `dir`, `timeoutSeconds`,
@@ -139,15 +139,27 @@ resources, so the body has no field for it.
 | `namespace-default` | The defaults of the namespace give the field. |
 | `built-in-default` | No level sets the field, and the server gives its built-in value. An empty value means that nothing sets the field. |
 
+A job that needs a field with no value fails at its start with a message that
+names the field.
+
+A job that names no location uses the effective location: the connection, the
+repository, the ref and the directory of the unit settings. A job that names no
+pool uses the effective pool. A value in the start request wins over the
+settings. The job lists the values that it took from the settings in its
+`defaulted` field. A connection of another namespace gets the same refusal as a
+connection that does not exist.
+
 ### Apply timing
 
 The apply timing says when an apply of a review request can run. `post-merge`
 applies after the merge, from the default branch. `pre-merge` can apply before
 the merge, from the branch of the review request.
 
-**No job reads the apply timing yet.** The server stores the setting, shows its
-effective value and refuses a forbidden override. It starts no apply from a
-review request.
+**The apply timing starts nothing yet.** The server cannot apply from a review
+request, before the merge or after it. The API accepts `post-merge` only. A write of
+`pre-merge` fails with 422 and the code `unit-settings.apply-timing-unavailable`, for
+a unit and for the namespace, and changes nothing. So no stored value starts to apply
+unmerged code after an update of the server.
 
 The namespace has a default and can forbid overrides of it:
 
@@ -158,6 +170,9 @@ The namespace has a default and can forbid overrides of it:
 | No value, or a value that allows overrides | A value | The value of the unit, origin `unit` |
 | A value that forbids overrides | Any value | The value of the namespace, origin `namespace-default` |
 
+The rules below need a second value, so they apply when a later version of the server
+accepts `pre-merge`.
+
 When the namespace forbids overrides, a write of another value fails with 409 and
 the code `unit-settings.apply-timing-override-forbidden`. The message and the
 argument `level` name the level that forbids it.
@@ -166,16 +181,6 @@ A namespace can start to forbid overrides after a unit has another value. The va
 of the unit stays in its record, and the server does not use it. A write of other
 fields can keep that value. When the namespace allows overrides again, the server
 uses the value of the unit again.
-
-A job that needs a field with no value fails at its start with a message that
-names the field.
-
-A job that names no location uses the effective location: the connection, the
-repository, the ref and the directory of the unit settings. A job that names no
-pool uses the effective pool. A value in the start request wins over the
-settings. The job lists the values that it took from the settings in its
-`defaulted` field. A connection of another namespace gets the same refusal as a
-connection that does not exist.
 
 ## Read
 
@@ -264,7 +269,7 @@ It has the same `If-Match` rules as the settings. An example of its body:
 | Field | Content |
 | --- | --- |
 | `pool` | The ID of a pool that runs jobs in the same namespace, or an empty text for none |
-| `applyTiming.value` | `post-merge`, `pre-merge`, or an empty text for none |
+| `applyTiming.value` | `post-merge`, or an empty text for none. The server refuses `pre-merge` for now. |
 | `applyTiming.allowOverride` | `false` to forbid another apply timing in a unit. It is `true` when the body does not have it. |
 
 A body that does not have a field sets it to its empty value. So a body with the
@@ -320,6 +325,7 @@ of this API:
 | `unit-settings.not-found` | 404 | The namespace or the unit does not exist, the caller cannot read it, or a reset found no record. |
 | `unit-settings.invalid` | 400 | A field of the settings is not valid. |
 | `unit-settings.apply-timing-override-forbidden` | 409 | The namespace forbids an apply timing that differs from its own. |
+| `unit-settings.apply-timing-unavailable` | 422 | The server cannot apply before the merge yet, so it refuses `pre-merge`. |
 | `unit-settings.bulk-size` | 400 | A bulk call names no unit, or more than 100. |
 | `unit-settings.connection-unknown` | 422 | The namespace has no connection with this ID. |
 | `unit-settings.connection-lacks-capability` | 422 | The connection cannot do what the settings use it for. |

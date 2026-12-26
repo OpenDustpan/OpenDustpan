@@ -3950,6 +3950,7 @@
           "trust-rule.sign-in-required",
           "trust-rule.spiffe-wildcard",
           "unit-settings.apply-timing-override-forbidden",
+          "unit-settings.apply-timing-unavailable",
           "unit-settings.bulk-size",
           "unit-settings.connection-lacks-capability",
           "unit-settings.connection-unknown",

@@ -6,6 +6,8 @@ const (
 	// UnitSettingsApplyTimingOverrideForbidden means that a wider level forbids an apply timing that differs from its
 	// own.
 	UnitSettingsApplyTimingOverrideForbidden = "unit-settings.apply-timing-override-forbidden"
+	// UnitSettingsApplyTimingUnavailable means that the server cannot use the apply timing yet.
+	UnitSettingsApplyTimingUnavailable = "unit-settings.apply-timing-unavailable"
 	// UnitSettingsBulkSize means that a bulk call names no unit, or more units than the limit.
 	UnitSettingsBulkSize = "unit-settings.bulk-size"
 	// UnitSettingsConnectionLacksCapability means that the Git host connection cannot do what the settings use it for.
@@ -28,6 +30,11 @@ func unitSettingsSpecs() []Spec {
 			Code:    UnitSettingsApplyTimingOverrideForbidden,
 			Meaning: "a wider level forbids an apply timing that differs from its own",
 			Args:    []Arg{{Name: "level", Kind: KindIdentifier}},
+		},
+		{
+			Code:    UnitSettingsApplyTimingUnavailable,
+			Meaning: "the server cannot use the apply timing yet",
+			Args:    nil,
 		},
 		{
 			Code:    UnitSettingsBulkSize,
