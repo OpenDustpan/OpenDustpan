@@ -1241,12 +1241,12 @@ const (
 )
 
 // seedStateDocument returns a minimal tfstate document with lineage, serial
-// and the outputs of the seed. The outputs come from this body, not from the
+// and outputs. The outputs come from this body, not from the
 // declared rendering (ADR 49, decision 8), so the body carries both outputs.
-func seedStateDocument(lineage string, serial int64) []byte {
+func seedStateDocument(lineage string, serial int64, outputs string) []byte {
 	doc := `{"version":4,"terraform_version":"1.11.0","serial":` + strconv.FormatInt(serial, 10) +
 		`,"lineage":` + strconv.Quote(lineage) +
-		`,"outputs":` + seedStateOutputs + `,"resources":[]}`
+		`,"outputs":` + outputs + `,"resources":[]}`
 
 	return []byte(doc)
 }
@@ -1278,6 +1278,13 @@ type seedStateDoc struct {
 // unlocked workspace with state.
 func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 	tb.Helper()
+	e.SeedTofuOutputs(ctx, tb, seedStateOutputs)
+}
+
+// SeedTofuOutputs is SeedTofuState with outputs, the JSON object of the outputs
+// of a state document.
+func (e *Env) SeedTofuOutputs(ctx context.Context, tb testing.TB, outputs string) {
+	tb.Helper()
 
 	byID := "/api/v2/workspaces/" + e.WorkspaceID(ctx, tb)
 
@@ -1306,7 +1313,7 @@ func (e *Env) SeedTofuState(ctx context.Context, tb testing.TB) {
 		tb.Fatalf("read current state version answers %d: %s", current.Status, current.Body)
 	}
 
-	content := seedStateDocument(lineage, serial)
+	content := seedStateDocument(lineage, serial, outputs)
 	sum := md5.Sum(content) //nolint:gosec // The TFE protocol names state by MD5 for integrity.
 
 	var created seedStateDoc

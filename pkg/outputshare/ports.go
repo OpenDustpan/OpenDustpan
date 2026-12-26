@@ -65,13 +65,15 @@ type Store interface {
 	// ID. A producer with no rule gives an empty list and no error. It returns
 	// ErrInvalid for an object that is not a unit, a collection or a namespace.
 	List(ctx context.Context, producer identity.Object) ([]Rule, error)
-	// Delete removes the rule id when its producer is exactly producer, as
-	// Get matches it, and appends the audit entry e in the transaction. It
-	// returns ErrNotFound for an unknown rule and for a rule of another
-	// producer, ErrInvalid, and namespace.ErrFenced. On every error the store
-	// changes nothing. The purge of a unit removes each rule whose producer or
+	// Delete removes the rule r.ID when its producer is exactly r.Producer, as
+	// Get matches it, and r.Version is its current version, and appends the
+	// audit entry e in the transaction. The version makes sure that e names the
+	// outputs that the removed rule shared. It returns ErrNotFound for an
+	// unknown rule and for a rule of another producer, ErrConflict when the
+	// rule has another version, ErrInvalid, and namespace.ErrFenced. On every
+	// error the store changes nothing. The purge of a unit removes each rule whose producer or
 	// consumer is that unit by its namespace and stable ID.
-	Delete(ctx context.Context, producer identity.Object, id ID, fence namespace.Fence, e audit.Entry) error
+	Delete(ctx context.Context, r Removal, fence namespace.Fence, e audit.Entry) error
 	// Replace sets the outputs that the rule c.ID shares to c.Shares, when the
 	// producer of the rule is exactly c.Producer, as Get matches it, and
 	// c.Version is the current version of the rule. It adds 1 to the version, appends the audit
@@ -107,6 +109,16 @@ type Store interface {
 	Find(ctx context.Context, producer, consumer Placement) ([]Rule, error)
 	// Settings keeps the output sharing setting of each namespace.
 	Settings
+}
+
+// Removal names the rule that a Delete removes.
+type Removal struct {
+	// Producer is the producer of the rule.
+	Producer identity.Object
+	// ID is the ID of the rule.
+	ID ID
+	// Version is the version of the rule that the caller read.
+	Version int64
 }
 
 // Change is a change of the outputs that a rule shares.

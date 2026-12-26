@@ -125,9 +125,12 @@ GET /api/dustpan/v1/namespaces/acme/units/{unit_id}/outputs
 ```
 
 The starter needs `unit:read-outputs` on the producer. The response holds
-the plain outputs. It leaves out each secret output, with its name, even if
-the starter holds `unit:read-secrets`. An OpenTofu route that reads one
-output by its ID answers 404 for such an output, as for an unknown one.
+the outputs that a rule shares. A rule shares each plain output, or
+[only the outputs that it names](#choose-the-outputs). The response leaves out
+every other output, with its name. So a job does not learn of a secret output
+that no rule names, even if the starter holds `unit:read-secrets`. An OpenTofu
+route that reads one output by its ID answers 404 for such an output, as for an
+unknown one.
 
 If no rule allows the read, the job gets 403. The response includes these
 fields:
@@ -293,7 +296,7 @@ The answer is 200 with the setting as stored:
 
 ## Manage sharing rules
 
-A producer can be a unit, a collection or a namespace. To save or remove a
+A producer can be a unit, a collection or a namespace. To save, change or remove a
 rule, you need `unit:manage-sharing` on that producer. To list its rules, you
 need `unit:read-access`, `collection:read-access` or `namespace:read-access`
 on the unit, collection or namespace, respectively.
@@ -370,20 +373,97 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules"
 curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules/$RULE_ID"
 ```
 
+### Choose the outputs
+
+A rule shares each plain output of the producer, unless its body names
+outputs. Two lists limit the rule:
+
+| Field of the body | What the rule shares |
+| --- | --- |
+| No `outputs` | Each plain output, also one that a later update adds. |
+| `outputs` | Only the plain outputs with these names. An empty list shares no plain output. |
+| `secretOutputs` | The secret outputs with these names. |
+
+Each list holds at most 100 names, each at most 256 bytes. A name can be in one list
+only. A rule must share something: an empty `outputs` needs a name in
+`secretOutputs`. To end the sharing, remove the rule.
+
+**No secret value reaches a job yet.** For an output in `secretOutputs`, the
+job gets the name and the mark `"secret": true`, and no value. The field
+`valueDelivered` of the answer is `false`.
+
+Save a rule that shares one output:
+
+```sh
+curl -sS -i -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"consumer":"opentofu:acme/prod","outputs":["vpc_id"]}' \
+  "$BASE/units/$UNIT_ID/sharing-rules"
+```
+
+The answer shows the rule. The header `ETag` holds its version, for
+example `"1"`:
+
+```json
+{
+  "id": "osr-0123456789",
+  "consumer": {"kind": "unit", "namespace": "acme", "id": "ws-0123456789"},
+  "sharesEachPlainOutput": false,
+  "outputs": [{"name": "vpc_id", "state": "plain"}],
+  "secretOutputs": [],
+  "warnings": []
+}
+```
+
+The `state` of a name says what the present state of the producer has:
+
+| `state` | Meaning |
+| --- | --- |
+| `plain` | The state has this output, and it is not secret. |
+| `secret` | The state has this output, and it is secret. |
+| `not-found` | The state has no output with this name. When a later update adds it, the rule shares it if it fits the list: a plain output in `outputs`, a secret one in `secretOutputs`. |
+| `unknown` | The server does not tell. The producer is a collection or a namespace, you do not hold `unit:read-outputs` on the unit, or the server could not read the state. |
+
+When an output in `outputs` turns secret, the rule stops sharing it. The answer then
+has a warning with the `kind` `secret-output-not-shared`. A warning with the `kind`
+`secret-output-shared` lists the secret outputs that the rule shares.
+
+To change the lists, read the rule and send its version in `If-Match`. The
+new lists replace the old ones. The consumer of a rule cannot change.
+
+```sh
+curl -sS -i -H "Authorization: Bearer $TOKEN" \
+  "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
+curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -H 'If-Match: "1"' \
+  -d '{"outputs":["vpc_id","zone"]}' \
+  "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
+```
+
+A running job gets the change at its next read. When two rules
+name the same job, the job gets each output that one of them shares. So a
+rule with a list does not limit another rule that shares each plain output.
+The same requests work for the rules of a collection and of a namespace.
+
 ### Refused rule changes
 
 | Status | What to do |
 | --- | --- |
-| 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. |
+| 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. For a name that is not valid, the message says which list and which name. |
+| 400 with `request.if-match-invalid` | Send one version in quotes, as the `ETag` header has it. |
+| 412 | The rule changed since you read it. Read the rule and send the request again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
+| 413 | The body is larger than 512 KiB. |
+| 428 | Send the version of the rule in the `If-Match` header. |
 | 403 | Ask an administrator to check your action on the producer. |
 | 404 | Check the producer, local consumer and rule ID. A rule belongs to one producer. |
 | 409 | The rule exists or the producer has 100 rules. Run the list command for that producer and check the consumer IDs before you remove a rule. If the namespace moved, send the request again. |
 
 ## Audit
 
-Each save or removal of a rule writes an audit entry in the same transaction
+Each save, change or removal of a rule writes an audit entry in the same transaction
 in the producer namespace. It names the actor, the producer, the consumer,
-the action `unit:manage-sharing` and the rule ID.
+the action `unit:manage-sharing` and the rule ID. It also holds the names in
+both lists, for a change before and after it.
 
 Each change of the setting writes one audit entry in the namespace, in the
 transaction of the change. The entry has the action `unit:manage-sharing`, the

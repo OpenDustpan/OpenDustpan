@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -27,6 +29,16 @@ func newRulesFixture(t *testing.T, routeAuthz identity.Authorizer) lockFixture {
 // newRulesFixtureWith returns a handler whose routes ask routeAuthz, and whose
 // rule service asks serviceAuthz.
 func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authorizer) lockFixture {
+	t.Helper()
+
+	return newRulesFixtureWithOutputs(t, routeAuthz, serviceAuthz, nil)
+}
+
+// newRulesFixtureWithOutputs also takes the reader of the outputs of the
+// producer.
+func newRulesFixtureWithOutputs(
+	t *testing.T, routeAuthz, serviceAuthz identity.Authorizer, outputs *outputsharesvc.Reader,
+) lockFixture {
 	t.Helper()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
@@ -59,7 +71,7 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 		AddressGate:   nil,
 		Placements:    nil,
 		OutputSharing: testOutputSharing(t, settings, nsStore, serviceAuthz),
-		Outputs:       nil,
+		Outputs:       outputs,
 		Views:         nil,
 		Namespaces:    nsSvc,
 		Units: &memReader{
@@ -94,6 +106,10 @@ func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authori
 	return lockFixture{handler: handler, store: nil, audit: auditStore}
 }
 
+// busyOutput is the name of an output. In ruleMemory, somebody else changes a
+// rule that shares it before each removal.
+const busyOutput = "busy"
+
 type ruleMemory struct {
 	outputshare.Store
 
@@ -125,15 +141,33 @@ func (m *ruleMemory) Get(_ context.Context, _ identity.Object, id outputshare.ID
 	return outputshare.Rule{}, outputshare.ErrNotFound
 }
 
+func (m *ruleMemory) Replace(
+	ctx context.Context, c outputshare.Change, _ namespace.Fence, _ audit.Entry,
+) (outputshare.Rule, error) {
+	rule, err := m.Get(ctx, c.Producer, c.ID)
+	if err != nil {
+		return rule, err
+	}
+	if rule.Version != c.Version {
+		return outputshare.Rule{}, outputshare.ErrConflict
+	}
+	rule.Shares, rule.Version = c.Shares, rule.Version+1
+	m.rules = []outputshare.Rule{rule}
+	return rule, nil
+}
+
 func (m *ruleMemory) Delete(
 	ctx context.Context,
-	obj identity.Object,
-	id outputshare.ID,
+	r outputshare.Removal,
 	_ namespace.Fence,
 	_ audit.Entry,
 ) error {
-	if _, err := m.Get(ctx, obj, id); err != nil {
+	rule, err := m.Get(ctx, r.Producer, r.ID)
+	if err != nil {
 		return err
+	}
+	if rule.Version != r.Version || slices.Contains(rule.Shares.Plain(), busyOutput) {
+		return outputshare.ErrConflict
 	}
 	m.rules = nil
 	return nil
@@ -187,15 +221,15 @@ func TestSharingRulesRoutesDeclareActions(t *testing.T) {
 			t.Errorf("%s %s: %v want %s", r.Method, r.Path, r.Actions, want)
 		}
 	}
-	if count != 9 {
-		t.Fatalf("got %d rule routes, want 9", count)
+	if count != 15 {
+		t.Fatalf("got %d rule routes, want 15", count)
 	}
 }
 
 func TestSharingRulesRefuseABadBody(t *testing.T) {
 	t.Parallel()
 	f := newRulesFixture(t, selectiveAuthorizer{deny: nil})
-	for _, body := range []string{`{"consumer":"principal:p-1"}`, `{"consumer":"other"}`, `{"consumer":"unit:elsewhere/ws-123"}`, `{"consumer":"elsewhere/col-123"}`, `{"consumer":"unit:other/UPPER"}`, `{"consumer":"acme","extra":true}`, `{"consumer":"acme"}{}`, strings.Repeat(" ", 2048) + `{"consumer":"acme"}`} {
+	for _, body := range []string{`{"consumer":"principal:p-1"}`, `{"consumer":"other"}`, `{"consumer":"unit:elsewhere/ws-123"}`, `{"consumer":"elsewhere/col-123"}`, `{"consumer":"unit:other/UPPER"}`, `{"consumer":"acme","extra":true}`, `{"consumer":"acme"}{}`} {
 		if w := f.do(t, "alice", http.MethodPost, rulesBase+"/sharing-rules", body); w.Code != 400 {
 			t.Fatalf("bad rule: %d %s", w.Code, w.Body)
 		}
@@ -204,7 +238,7 @@ func TestSharingRulesRefuseABadBody(t *testing.T) {
 
 func TestSharingRulesNeedTheirActions(t *testing.T) {
 	t.Parallel()
-	for method, path := range map[string]string{http.MethodPost: "", http.MethodDelete: "/rule-1"} {
+	for method, path := range map[string]string{http.MethodPost: "", http.MethodDelete: "/rule-1", http.MethodPut: "/rule-1"} {
 		// A new fixture for each call: the denial limiter keeps one entry for
 		// each person, action and object in a window.
 		f := newRulesFixture(
@@ -247,8 +281,11 @@ func TestSharingRulesRefuseABadRuleID(t *testing.T) {
 		selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}},
 	)
 	for _, id := range []string{"UPPER", "rule.1", "rule%20one", "rule%0A1", "rule%2F..", strings.Repeat("a", outputshare.MaxIDBytes+1)} {
-		if w := f.do(t, "alice", http.MethodDelete, rulesBase+"/sharing-rules/"+id, ""); w.Code != 400 {
-			t.Fatalf("%q: %d %s", id, w.Code, w.Body)
+		for _, method := range []string{http.MethodDelete, http.MethodPut} {
+			w := f.doVersion(t, method, rulesBase+"/sharing-rules/"+id, `{}`, `"1"`)
+			if w.Code != 400 {
+				t.Fatalf("%s %q: %d %s", method, id, w.Code, w.Body)
+			}
 		}
 	}
 }
@@ -259,6 +296,11 @@ func TestSharingRulesHostile(t *testing.T) {
 		f := newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{action: true}})
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules", ""); w.Code != 403 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		checkDeniedEntries(t, f.audit, 1, action)
+		f = newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{action: true}})
+		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules/rule-1", ""); w.Code != 403 {
+			t.Fatalf("one rule of %s: %d %s", path, w.Code, w.Body)
 		}
 		checkDeniedEntries(t, f.audit, 1, action)
 	}

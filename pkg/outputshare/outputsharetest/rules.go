@@ -285,8 +285,15 @@ func (r *ruleRig) wantNoRule(producer, consumer outputshare.Placement) {
 	}
 }
 
-// del removes the rule with the current fence.
+// del removes the rule at version 1 with the current fence.
 func (r *ruleRig) del(producer identity.Object, id outputshare.ID) error {
+	r.t.Helper()
+
+	return r.delAt(producer, id, 1)
+}
+
+// delAt removes the rule at version with the current fence.
+func (r *ruleRig) delAt(producer identity.Object, id outputshare.ID, version int64) error {
 	r.t.Helper()
 
 	fence := r.fence()
@@ -300,7 +307,9 @@ func (r *ruleRig) del(producer identity.Object, id outputshare.ID) error {
 		Version:   0,
 	})
 
-	return r.h.Store.Delete(r.t.Context(), producer, id, fence, e)
+	return r.h.Store.Delete(
+		r.t.Context(), outputshare.Removal{Producer: producer, ID: id, Version: version}, fence, e,
+	)
 }
 
 // wantHidden fails the test unless Get and Delete of the rule id by the
@@ -928,7 +937,9 @@ func testRuleDeleteStaleFence(t *testing.T, h Harness) {
 		{Namespace: acme, FailoverVersion: fence.FailoverVersion + 1},
 		other,
 	} {
-		err := h.Store.Delete(t.Context(), a.Unit, rule.ID, bad, ruleEntry(bad, rule))
+		err := h.Store.Delete(
+			t.Context(), outputshare.Removal{Producer: a.Unit, ID: rule.ID, Version: 1}, bad, ruleEntry(bad, rule),
+		)
 		if !errors.Is(err, namespace.ErrFenced) {
 			t.Fatalf("Delete with the fence %+v = %v, want namespace.ErrFenced", bad, err)
 		}

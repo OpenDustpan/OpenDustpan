@@ -35,6 +35,7 @@ func ruleSelectionCases() []suiteCase {
 		{testSelectionReplaceInvalid, "store: replace refuses an invalid selection, version, ID, producer and entry"},
 		{testSelectionReplaceFence, "store: replace refuses a stale fence and a fence of another namespace"},
 		{testSelectionOtherNamespace, "store: rules of two namespaces with one ID keep their own outputs and version"},
+		{testSelectionDeleteOldVersion, "store: delete at another version answers ErrConflict and keeps the rule"},
 		{testSelectionDelete, "store: a rule with the ID of a deleted rule does not get its outputs"},
 		{testSelectionPurge, "store: the purge of a unit removes a rule that names outputs"},
 		{testSelectionDamaged, "store: a rule with a stored output that is not valid matches nothing"},
@@ -379,6 +380,41 @@ func testSelectionDelete(t *testing.T, h Harness) {
 	rule.Shares = outputshare.AllPlain()
 	r.mustPut(rule)
 	r.wantShares(a.Unit, rule.ID, 1, rule.Shares)
+}
+
+func testSelectionDeleteOldVersion(t *testing.T, h Harness) {
+	t.Helper()
+
+	r := newRuleRig(t, h)
+	a, b := r.unit("a", ""), r.unit("b", "")
+	rule := r.link(a.Unit, b.Unit)
+	shares := mustNamed(t, []string{plainOutput}, []string{secretOutput})
+
+	if _, err := r.replace(a.Unit, rule.ID, 1, shares); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+
+	const current = 2
+
+	for version, want := range map[int64]error{
+		1: outputshare.ErrConflict, 3: outputshare.ErrConflict, 0: outputshare.ErrInvalid, -1: outputshare.ErrInvalid,
+	} {
+		if err := r.delAt(a.Unit, rule.ID, version); !errors.Is(err, want) {
+			t.Fatalf("Delete at version %d = %v, want %v", version, err, want)
+		}
+
+		r.wantShares(a.Unit, rule.ID, current, shares)
+	}
+
+	if err := r.delAt(b.Unit, rule.ID, 1); !errors.Is(err, outputshare.ErrNotFound) {
+		t.Fatalf("Delete by another producer = %v, want ErrNotFound", err)
+	}
+
+	if err := r.delAt(a.Unit, rule.ID, current); err != nil {
+		t.Fatalf("Delete at the current version: %v", err)
+	}
+
+	r.wantIDs(a.Unit)
 }
 
 func testSelectionPurge(t *testing.T, h Harness) {

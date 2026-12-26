@@ -100,24 +100,11 @@ func (o OutputSharingStore) List(ctx context.Context, producer identity.Object) 
 
 // Delete implements outputshare.Store.
 func (o OutputSharingStore) Delete(
-	ctx context.Context, producer identity.Object, id outputshare.ID, fence namespace.Fence, e audit.Entry,
+	ctx context.Context, r outputshare.Removal, fence namespace.Fence, e audit.Entry,
 ) error {
-	key, err := outputsharestore.ProducerKey(producer)
+	key, err := outputsharestore.CheckDelete(r, fence)
 	if err != nil {
 		return err
-	}
-
-	if idErr := outputsharestore.CheckKeyID(id); idErr != nil {
-		return idErr
-	}
-
-	// Defense in depth: the fence check of the transaction compares the
-	// failover version only. This check stays so that a rule of one namespace
-	// cannot be removed under the fence of another namespace.
-	if fence.Namespace != key.Namespace {
-		return fmt.Errorf(
-			"%w: the rule names %q, the fence names %q", namespace.ErrFenced, key.Namespace, fence.Namespace,
-		)
 	}
 
 	o.s.mu.RLock()
@@ -125,14 +112,15 @@ func (o OutputSharingStore) Delete(
 
 	return o.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
 		n, delErr := q.DeleteOutputSharingRule(ctx, db.DeleteOutputSharingRuleParams{
-			Namespace: key.Namespace.String(), ID: string(id), ProducerKind: key.Kind, ProducerID: key.ID,
+			Namespace: key.Namespace.String(), ID: string(r.ID), ProducerKind: key.Kind, ProducerID: key.ID,
+			Version: r.Version,
 		})
 		if delErr != nil {
 			return fmt.Errorf("delete sharing rule: %w", delErr)
 		}
 
 		if n == 0 {
-			return outputshare.ErrNotFound
+			return outputsharestore.NotDeleted(ctx, ruleTx{q: q}, key, r.ID)
 		}
 
 		return nil
