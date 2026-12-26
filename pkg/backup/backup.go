@@ -70,7 +70,7 @@ const (
 
 // The tables of the replay records of the Idempotency-Key header, the server
 // key of their fingerprints, the heartbeats of the workers, and the state
-// version of each unit. See EmptiedTables. TableBlobDeleteLeases stays in this
+// version of each unit. See EmptiedTables and DerivedTables. TableBlobDeleteLeases stays in this
 // block with the lease tables, but a restore keeps its live rows: see
 // ControlTables.
 const (
@@ -122,6 +122,11 @@ const (
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.
 	TableProfileOpenSessions = "profile_open_sessions"
+	// TableRegistryBlobHolds holds the holds of the publishes and of the
+	// registry sweep on content blobs. A hold names work that runs now, so a
+	// backup leaves it out. A restore empties it: a publish from before the
+	// restore then holds nothing, and the store refuses its release.
+	TableRegistryBlobHolds = "registry_blob_holds"
 	// TableSessionKeys holds the session key versions, wrapped by the
 	// key-encryption key. A backup leaves it out, and a restore empties it:
 	// the running server then makes a new ring, so each session and each
@@ -289,6 +294,7 @@ var Tables = []string{
 	"notification_sink_secrets",
 	"notification_sink_refs",
 	"agent_probe_usage",
+	TableAgentHMACKey,
 	"agent_secret_items",
 	"agent_connection_current",
 	"agent_secret_refs",
