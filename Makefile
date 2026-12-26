@@ -341,11 +341,16 @@ adr-index: ## Write docs/adr/INDEX.md from the change links of the ADRs.
 	$(ADR_INDEX)
 
 chart-lint: ## Lint and render the Helm chart (helm lint, helm template, kubeconform). Needs helm and kubeconform; not part of check.
+	./scripts/chart-lint.sh --selftest
 	./scripts/chart-lint.sh
 
-# The store packages run for more than 10 minutes, the default limit of go test,
-# on a CI runner with 4 cores. GO_TEST_TIMEOUT is the limit for each package.
-GO_TEST_TIMEOUT := 20m
+# GO_TEST_TIMEOUT is the limit for each package in test-ci-other, cover and
+# test-changed. pkg/dustpan takes 6 to 17 minutes under -race on a CI runner with
+# 4 cores, by the speed of the runner, and a slow runner needed more than 20
+# minutes. The limit gives time and does not fix the cause. It stays below the
+# 60 minutes of the go-shard job of CI, so that a stalled test still fails with
+# its stacks.
+GO_TEST_TIMEOUT := 35m
 
 # TEST_TIMEOUT is the limit for each package in test, test-nocache,
 # test-postgres, bench and test-s3: each target that runs whole
@@ -353,7 +358,7 @@ GO_TEST_TIMEOUT := 20m
 # first three targets run the store packages together with all other
 # packages. In a session container with 4 CPUs and 15 GB, pkg/dustpan took
 # 1371 s, internal/store/sqlite 1721 s and internal/store/postgres 1405 s, each one
-# alone, so 20m failed every run. The CI targets keep GO_TEST_TIMEOUT and
+# alone, so a limit of 20m failed every run. The CI targets keep GO_TEST_TIMEOUT and
 # STORE_TEST_TIMEOUT. Set TEST_TIMEOUT to change the limit.
 TEST_TIMEOUT ?= 45m
 
