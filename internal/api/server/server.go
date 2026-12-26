@@ -312,13 +312,15 @@ type Handler struct {
 	auditSinks     AuditSinkSource
 	workers        WorkerSource
 	signIn         *signInState
-	consoleSignIn  consolesignin.Condition
-	kind           installation.Kind
-	stateWrite     stategate.Effective
-	preferences    *preferences.Service
-	gitHostLinks   *forgelinksvc.Service
-	localUsers     *localusersvc.Service
-	firstAdmin     FirstAdministratorService
+	// headers are the trusted headers of the enabled header providers.
+	headers       *headerRuleCache
+	consoleSignIn consolesignin.Condition
+	kind          installation.Kind
+	stateWrite    stategate.Effective
+	preferences   *preferences.Service
+	gitHostLinks  *forgelinksvc.Service
+	localUsers    *localusersvc.Service
+	firstAdmin    FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
@@ -426,20 +428,24 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		preferences:      cfg.Preferences,
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
-		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+		passkeys:         nil,
+		passkeyBegins:    newBeginLimiter(),
 
 		lockRecorder:      cfg.LockRecorder,
 		namespaceRecorder: cfg.NamespaceRecorder,
 
-		settings:  cfg.Settings,
-		gitHost:   cfg.GitHost,
-		idem:      cfg.Idempotency,
-		instances: cfg.Instances, storeChecks: cfg.StoreChecks, cursors: cfg.Cursors,
-		proxyRules: cfg.ProxyRules,
-		agent:      cfg.Agent,
-		freshGuard: newFreshGuard(freshstep.PolicyFunc(nil)),
-		mux:        newPatternMux(),
-		routes:     nil,
+		settings:    cfg.Settings,
+		gitHost:     cfg.GitHost,
+		idem:        cfg.Idempotency,
+		instances:   cfg.Instances,
+		storeChecks: cfg.StoreChecks,
+		cursors:     cfg.Cursors,
+		proxyRules:  cfg.ProxyRules,
+		agent:       cfg.Agent,
+		freshGuard:  newFreshGuard(freshstep.PolicyFunc(nil)),
+		mux:         newPatternMux(),
+		headers:     newHeaderRuleCache(),
+		routes:      nil,
 	}
 
 	if h.now == nil {

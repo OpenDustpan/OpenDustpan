@@ -152,6 +152,11 @@ The rules:
   `issuerRefused: true` for it. That provider cannot sign a person in.
   Disable it with `"enabled": false`, which works with any stored value,
   and make a new provider with a new ID for the issuer.
+- A stored provider that the server cannot read or that its rules refuse is
+  damaged. Only this provider is off. The answer gives the reason in `damage`,
+  and names a list that the server cannot read in `unreadable`: `scopes` or
+  `header.trustedProxies`. Set the wrong setting again with a `PATCH`, or
+  disable or delete the provider.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry

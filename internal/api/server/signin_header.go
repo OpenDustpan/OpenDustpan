@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -41,7 +42,19 @@ func (h *Handler) headerSignIn(w http.ResponseWriter, r *http.Request, provider 
 	noStore(w)
 
 	facts := headerauth.FactsOf(r, provider.Header.Headers(), provider.ID, h.signIn.sessions.Now())
-	assertion, methodErr := provider.Header.FromRequest(ctx, facts)
+
+	var (
+		assertion session.Assertion
+		methodErr error
+	)
+
+	if takeStripped(r, provider.ID) {
+		// The method would only see a request with no token. The refusal must
+		// name the real cause: the server removed the header.
+		methodErr = fmt.Errorf("%w: the server removed the header", session.ErrUntrustedSource)
+	} else {
+		assertion, methodErr = provider.Header.FromRequest(ctx, facts)
+	}
 
 	h.completeSignIn(w, r, provider, &signInOutcome{
 		err: methodErr, assertion: assertion, peer: facts.Peer, returnPath: returnPath,

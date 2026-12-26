@@ -220,7 +220,7 @@ func (r startSignInReader) CountEnabledSignInProviders(ctx context.Context) (int
 	var n int64
 
 	for i := range list {
-		if list[i].Enabled {
+		if list[i].CanSignIn() {
 			n++
 		}
 	}

@@ -95,7 +95,7 @@ func (h *Handler) hasIdentityProvider(ctx context.Context) (bool, error) {
 	}
 
 	for i := range stored {
-		if stored[i].Enabled {
+		if stored[i].CanSignIn() {
 			return true, nil
 		}
 	}
@@ -177,7 +177,7 @@ func removesLastProvider(stored []session.ProviderConfig, id string) bool {
 	removes := false
 
 	for i := range stored {
-		if !stored[i].Enabled {
+		if !stored[i].CanSignIn() {
 			continue
 		}
 

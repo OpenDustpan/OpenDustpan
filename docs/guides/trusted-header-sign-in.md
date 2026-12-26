@@ -57,9 +57,11 @@ The rules:
 - The answer shows each effective value, also the values that the preset
   gives. It also shows `algorithms`, the signature algorithms that the server
   accepts. No request can set them.
-- The name of the header cannot be a header that the server or a proxy reads
-  for another purpose, for example `Authorization`, `Cookie` or
-  `X-Forwarded-For`.
+- The name of the header must start with `X-`, or be
+  `Cf-Access-Jwt-Assertion`. So it is never `Authorization` or `Cookie`. It also
+  cannot be a header that the server or a proxy reads for another purpose, for
+  example `X-Forwarded-For`. The server checks the name when you save the
+  provider and at each read.
 - A header provider has no `clientID`, no `clientSecret`, no `scopes` and no
   `issuer` outside `header`. A request that has one of them answers 400.
 - `autoCreate` is true when absent: the first sign-in of a person makes the
@@ -92,6 +94,50 @@ The list cannot be empty. To turn the provider off, set `"enabled": false`.
 
 The proxy list is a sensitive setting. Each change writes an audit entry with
 the old and the new list, and one WARN line in the log of the server.
+
+### Removal of the headers
+
+The server removes the header of each enabled header provider from a request,
+unless the connection comes from an address in the proxy list. It does this in
+front of each route, so no part of the server reads a header that a client
+forged. When two providers read the same header, a proxy of one of them is
+enough to keep it.
+
+The removal reads the providers again after 10 seconds, so a new proxy can need
+10 seconds before a sign-in through it works. A sign-in refuses a removed proxy
+or a disabled provider at once.
+
+When the server cannot read the providers, it uses the last list that it read
+and writes a WARN line. A server that has never read them does not know which
+headers to remove. It answers 503 with the code
+`sign-in.providers-unavailable` to each request except the probes under
+`/health/`, and writes an ERROR line and an audit entry. It reads them again
+after 1 second, so it recovers without a restart. The 503 also stops `/metrics`.
+
+### A damaged provider
+
+A restore or a change of the database outside the API can leave a provider that
+the server cannot read or that its rules refuse. Only that provider is off: it
+signs nobody in, and the other providers and all tokens work. The server then
+removes its header and the header of each preset from every request, except from
+a proxy of a sound provider that reads the same header. It also does this for a
+damaged provider with `"enabled": false`. It writes an ERROR line and one audit
+entry with the reason.
+
+A damaged provider is not a way to sign in. While the password sign-in is off,
+the server refuses each change that takes away the last sound provider. It also
+refuses to restore a backup that has the password sign-in off and only damaged
+providers.
+
+The API gives the reason in `damage`, also when `enabled` is true. It names the
+settings that it cannot read in `unreadable`, for example
+`["header.trustedProxies"]`. Set each wrong setting again with a `PATCH`, or
+send a `DELETE` for the provider.
+
+A removed header writes a denied audit entry. Its reason starts with
+`sign-in.untrusted-proxy` and names the provider and the address of the
+connection. The server writes the first entry of each client and minute, and
+counts the others in the next entry.
 
 ## The checks of the token
 

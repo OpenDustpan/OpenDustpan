@@ -1,7 +1,7 @@
 package codec_test
 
 import (
-	"strings"
+	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -9,8 +9,8 @@ import (
 )
 
 // TestProviderConfigRowRefusesABadProxyList proves that a stored proxy list that
-// is not a list of CIDR ranges fails the read of the provider. The server never
-// uses a part of the list.
+// is not a list of CIDR ranges gives a provider that signs nobody in. The server
+// never uses a part of the list.
 func TestProviderConfigRowRefusesABadProxyList(t *testing.T) {
 	t.Parallel()
 
@@ -32,9 +32,15 @@ func TestProviderConfigRowRefusesABadProxyList(t *testing.T) {
 	} {
 		row.HeaderTrustedProxies = text
 
-		_, err := codec.FromProviderConfigRow(row)
-		if err == nil || !strings.Contains(err.Error(), "decode the trusted proxies of sign-in provider iap") {
-			t.Errorf("decode %q = %v, want an error about the trusted proxies", text, err)
+		got := codec.FromProviderConfigRow(row)
+		if len(got.HeaderTrustedProxies) != 0 ||
+			!slices.Equal(got.Unreadable, []string{session.SettingTrustedProxies}) {
+			t.Errorf("decode %q = proxies %v, unreadable %v; want no proxy and the proxies unreadable",
+				text, got.HeaderTrustedProxies, got.Unreadable)
+		}
+
+		if got.Validate() == nil || got.CanSignIn() {
+			t.Errorf("decode %q gives a provider that can sign a person in", text)
 		}
 	}
 }

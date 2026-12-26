@@ -52,10 +52,10 @@ func (s phantomProviderList) ListProviderConfigs(ctx context.Context) ([]session
 		HeaderKeyURL:         "",
 		HeaderSignerARN:      "",
 		HeaderClientID:       "",
-		HeaderTrustedProxies: nil,
-		Version:              1,
-		AutoCreate:           false,
-		Enabled:              true,
+		HeaderTrustedProxies: nil, Unreadable: nil,
+		Version:    1,
+		AutoCreate: false,
+		Enabled:    true,
 	}
 
 	return append(list, phantom), nil

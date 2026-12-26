@@ -127,9 +127,28 @@ type ProviderConfig struct {
 	HeaderSignerARN      string
 	HeaderClientID       string
 	HeaderTrustedProxies []netip.Prefix
-	Version              int64
-	AutoCreate           bool
-	Enabled              bool
+	// Unreadable names the lists of a stored provider that the store cannot
+	// decode, from SettingScopes and SettingTrustedProxies. Such a list is empty
+	// here. No store keeps this field. Validate refuses the provider, so it signs
+	// nobody in, until a change sets each of these lists.
+	Unreadable []string
+	Version    int64
+	AutoCreate bool
+	Enabled    bool
+}
+
+// Names of the lists in ProviderConfig.Unreadable. They are the names in the API.
+const (
+	SettingScopes         = "scopes"
+	SettingTrustedProxies = "header.trustedProxies"
+)
+
+// CanSignIn reports whether a person can start a sign-in through the stored
+// provider p: p is enabled and not damaged. A damaged provider is one that
+// Validate refuses. A change or a restore outside the API, or an older version,
+// can leave one.
+func (p ProviderConfig) CanSignIn() bool {
+	return p.Enabled && p.Validate() == nil
 }
 
 // Binding returns what identifies the people of p, for BindProviders.
@@ -171,6 +190,11 @@ func (p ProviderConfig) Binding() Provider {
 // Validate returns ErrInvalidProvider for a provider that a store must
 // not keep.
 func (p ProviderConfig) Validate() error {
+	if len(p.Unreadable) > 0 {
+		return fmt.Errorf("%w: the server cannot read the stored value of %s: set it again, or delete the provider",
+			ErrInvalidProvider, strings.Join(p.Unreadable, ", "))
+	}
+
 	if err := p.validateNames(); err != nil {
 		return err
 	}
@@ -594,10 +618,14 @@ type ProviderConfigStore interface {
 	// the ID has another binding, and ErrInvalidProvider for a provider that
 	// fails Validate.
 	CreateProviderConfig(ctx context.Context, p ProviderConfig, e audit.Entry) error
-	// GetProviderConfig returns the provider id, or ErrProviderNotFound.
+	// GetProviderConfig returns the provider id, or ErrProviderNotFound. A list
+	// of the provider that the store cannot decode is empty and is in
+	// Unreadable: it is no error, so that one damaged row does not stop the
+	// others and an administrator can repair or delete it.
 	GetProviderConfig(ctx context.Context, id string) (ProviderConfig, error)
 	// ListProviderConfigs returns every stored provider, ordered by ID. It
-	// returns an empty list when the store holds none.
+	// returns an empty list when the store holds none. It treats a list that it
+	// cannot decode as GetProviderConfig does.
 	ListProviderConfigs(ctx context.Context) ([]ProviderConfig, error)
 	// UpdateProviderConfig replaces the provider p.ID with p when its
 	// stored version is p.Version-1, and binds the ID as CreateProviderConfig

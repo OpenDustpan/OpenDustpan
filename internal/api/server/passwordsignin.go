@@ -347,6 +347,8 @@ func passwordProviderOf(p *PasswordProvider) providerResponse {
 		Enabled:          true,
 		ClientSecretSet:  false,
 		IssuerRefused:    false,
+		Unreadable:       []string{},
+		Damage:           "",
 		Mode:             string(session.ModeLDAP),
 		AuthorizationURL: "",
 		TokenURL:         "",

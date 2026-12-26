@@ -2390,6 +2390,8 @@ const pkg/session.SecretLength int = 48
 const pkg/session.SecretPrefix untyped string = "odps_"
 const pkg/session.SettingBreakGlassMaxLength untyped string = "session.breakGlassMaxLength"
 const pkg/session.SettingKeyRotationDays untyped string = "session.keyRotationDays"
+const pkg/session.SettingScopes untyped string = "scopes"
+const pkg/session.SettingTrustedProxies untyped string = "header.trustedProxies"
 const pkg/session.SignInIDPrefix untyped string = "sin-"
 const pkg/session.SignInRequestCookie untyped string = "__Host-dustpan_signin"
 const pkg/session.SignOutRoute untyped string = "/api/server/session/sign-out"
@@ -4218,6 +4220,8 @@ func (pkg/session.Password).GoString() string
 func (pkg/session.Password).Reveal() string
 func (pkg/session.Password).String() string
 func (pkg/session.ProviderConfig).Binding() pkg/session.Provider
+func (pkg/session.ProviderConfig).CanSignIn() bool
+func (pkg/session.ProviderConfig).ForgeableHeaders() []string
 func (pkg/session.ProviderConfig).Validate() error
 func (pkg/session.ProviderMode).MethodKind() (pkg/session.MethodKind, bool)
 func (pkg/session.Request).Validate() error
@@ -5602,6 +5606,7 @@ func pkg/session/sessiontest.NewMemoryTickets(now func() time.Time) *pkg/session
 func pkg/session/sessiontest.Run(t *testing.T, newStore pkg/session/sessiontest.Factory)
 func pkg/session/sessiontest.RunAlertStore(t *testing.T, newHarness pkg/session/sessiontest.AlertFactory)
 func pkg/session/sessiontest.RunCookieSessions(t *testing.T, _ func(t *testing.T) pkg/session.CookieSessions)
+func pkg/session/sessiontest.RunDamagedProviders(t *testing.T, s pkg/session.ProviderConfigStore, damage func(t *testing.T, id string, column string, text string), count func(t *testing.T) int64)
 func pkg/session/sessiontest.RunFresh(t *testing.T, newPair pkg/session/sessiontest.PairFactory)
 func pkg/session/sessiontest.RunNoSessionAtRest(t *testing.T, _ func(t *testing.T) pkg/session.CookieSessions)
 func pkg/session/sessiontest.RunPasswordMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.PasswordFixture)
@@ -7783,7 +7788,7 @@ type pkg/session.Provider struct{ID string; Issuer string; UserinfoURL string; D
 type pkg/session.ProviderAdmin struct{}
 type pkg/session.ProviderAdminConfig struct{Store pkg/session.ProviderConfigStore; Secrets pkg/session.SecretSealer; Now func() time.Time; Guard pkg/setting.Guard; Logger *log/slog.Logger; Static []string; PublicURL string; CASAllowed []net/netip.Prefix; Egress pkg/egress.Rules}
 type pkg/session.ProviderChange struct{Mode *pkg/session.ProviderMode; Issuer *string; DisplayName *string; ClientID *string; ClientSecret *string; Scopes *[]string; OAuth pkg/session.OAuthChange; CASServerURL *string; CASSubjectAttribute *string; HeaderPreset *string; HeaderName *string; HeaderIssuer *string; HeaderAudience *string; HeaderKeyURL *string; HeaderSignerARN *string; HeaderClientID *string; HeaderTrustedProxies *[]net/netip.Prefix; AutoCreate *bool; Enabled *bool; Version int64}
-type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; Version int64; AutoCreate bool; Enabled bool}
+type pkg/session.ProviderConfig struct{CreatedAt time.Time; UpdatedAt time.Time; ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; SealedSecret []byte; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; Unreadable []string; Version int64; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderConfigStore interface{CreateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry) error; DeleteProviderConfig(ctx context.Context, id string, e pkg/audit.Entry, guard pkg/setting.Guard) error; DisableProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error; GetProviderConfig(ctx context.Context, id string) (pkg/session.ProviderConfig, error); ListProviderConfigs(ctx context.Context) ([]pkg/session.ProviderConfig, error); UpdateProviderConfig(ctx context.Context, p pkg/session.ProviderConfig, e pkg/audit.Entry, guard pkg/setting.Guard) error}
 type pkg/session.ProviderInput struct{ID string; Mode pkg/session.ProviderMode; Issuer string; DisplayName string; ClientID string; ClientSecret string; Scopes []string; OAuth pkg/session.OAuthSettings; CASServerURL string; CASSubjectAttribute string; HeaderPreset string; HeaderName string; HeaderIssuer string; HeaderAudience string; HeaderKeyURL string; HeaderSignerARN string; HeaderClientID string; HeaderTrustedProxies []net/netip.Prefix; AutoCreate bool; Enabled bool}
 type pkg/session.ProviderMode string

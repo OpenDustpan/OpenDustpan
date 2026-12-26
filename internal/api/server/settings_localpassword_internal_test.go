@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -69,13 +70,22 @@ func TestRemovesLastProvider(t *testing.T) {
 	on := func(id string) session.ProviderConfig {
 		var p session.ProviderConfig
 
-		p.ID, p.Enabled = id, true
+		p.ID, p.Enabled, p.Version, p.Mode, p.DisplayName = id, true, 1, session.ModeOIDC, id
+		p.Issuer, p.ClientID, p.SealedSecret = "https://idp.example", "dustpan", []byte("sealed")
+		p.CreatedAt, p.UpdatedAt = time.Unix(1, 0), time.Unix(1, 0)
 
 		return p
 	}
 	off := func(id string) session.ProviderConfig {
 		p := on(id)
 		p.Enabled = false
+
+		return p
+	}
+
+	damaged := func(id string) session.ProviderConfig {
+		p := on(id)
+		p.ClientID = ""
 
 		return p
 	}
@@ -91,6 +101,11 @@ func TestRemovesLastProvider(t *testing.T) {
 		{
 			"the one enabled provider next to a disabled one",
 			[]session.ProviderConfig{on("beta"), off("gamma")},
+			"beta", true,
+		},
+		{
+			"the one sound provider next to a damaged one",
+			[]session.ProviderConfig{on("beta"), damaged("gamma")},
 			"beta", true,
 		},
 		{"another enabled provider stays", []session.ProviderConfig{on("beta"), on("gamma")}, "beta", false},
