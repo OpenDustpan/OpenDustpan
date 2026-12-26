@@ -120,7 +120,7 @@ func (a breakGlassRequestAudit) writePendings(ctx context.Context, pendings []de
 			continue
 		}
 
-		if a.append(ctx, a.pendingEntry(ctx, p)) != nil {
+		if a.append(ctx, a.pendingEntry(p)) != nil {
 			failed = append(failed, p)
 		}
 	}
@@ -132,8 +132,9 @@ func (a breakGlassRequestAudit) writePendings(ctx context.Context, pendings []de
 
 // pendingEntry returns the entry of the count p. The aggregate of the accounts
 // beyond the bound of the limiter names no account, so its subject is the
-// server.
-func (a breakGlassRequestAudit) pendingEntry(ctx context.Context, p denylimit.Pending) audit.Entry {
+// server. Each refused request had a console session, so the channel is the
+// console, also in a flush that no request started.
+func (a breakGlassRequestAudit) pendingEntry(p denylimit.Pending) audit.Entry {
 	subject := p.Key.Principal
 	if p.Overflow || subject == "" {
 		subject = history.ServerSubject
@@ -143,7 +144,7 @@ func (a breakGlassRequestAudit) pendingEntry(ctx context.Context, p denylimit.Pe
 		At: a.now().UTC(), Namespace: audit.ServerScope, Subject: subject, IDPSubject: "", TokenID: "",
 		Action: session.ActionBreakGlassRequest, Object: "break-glass-sessions", Version: "", ValuePath: "",
 		ValueCount: nil, Changes: withSuppressed(nil, p.Suppressed), SourceIP: "", UserAgent: "",
-		Channel: audit.ChannelFrom(ctx), Kind: audit.KindChange, Outcome: audit.OutcomeDenied, RequestID: "",
+		Channel: audit.ChannelConsole, Kind: audit.KindChange, Outcome: audit.OutcomeDenied, RequestID: "",
 		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
 		Reason: "", Origin: nil,
 	}

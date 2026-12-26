@@ -177,4 +177,12 @@ func TestShutdownFlushWritesRefusedBreakGlassRequests(t *testing.T) {
 		last.Changes[0].New != "2" {
 		t.Fatalf("last entry = %+v, want the denied entry with the count 2", last)
 	}
+
+	if last.Channel != audit.ChannelConsole {
+		t.Errorf(
+			"channel = %q, want %q: only a console session makes these requests",
+			last.Channel,
+			audit.ChannelConsole,
+		)
+	}
 }
