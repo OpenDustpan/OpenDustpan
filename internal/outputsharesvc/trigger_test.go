@@ -128,18 +128,19 @@ func TestTriggerReadAuthority(t *testing.T) {
 	// A trigger job starts only by a manual fire. Its read follows the
 	// trigger and the grants of its caller.
 	f, s := newTriggerRead(t)
-	d, err := f.checker.CheckRead(t.Context(), f.request)
+	f.request.Loaded = []outputshare.OutputName{{Name: "count", Secret: false}}
+	d, err := f.checker.CheckRead(t.Context(), &f.request)
 	if err != nil || d.Kind != outputshare.ReadByJob || !slices.Equal(d.Rules, []outputshare.ID{"rule-1"}) ||
 		d.Secrets {
 		t.Fatalf("read of a manual trigger job = %+v, %v", d, err)
 	}
 	f.request.Attachment.Attachment = "att-1"
-	if _, err = f.checker.CheckRead(t.Context(), f.request); !errors.Is(err, outputshare.ErrInvalid) {
+	if _, err = f.checker.CheckRead(t.Context(), &f.request); !errors.Is(err, outputshare.ErrInvalid) {
 		t.Fatal("attachment used trigger authority")
 	}
 	f.request.Attachment.Attachment = ""
 	s.revoked = "current"
-	if _, err = f.checker.CheckRead(t.Context(), f.request); !errors.Is(err, outputshare.ErrUnknownProducer) {
+	if _, err = f.checker.CheckRead(t.Context(), &f.request); !errors.Is(err, outputshare.ErrUnknownProducer) {
 		t.Fatal("next read used stale grants")
 	}
 }
@@ -201,7 +202,7 @@ func TestTriggerReadRefusesInvalidJob(t *testing.T) {
 			f, s := newTriggerRead(t)
 			tc.change(&f.jobs.current, s)
 			f.request.Caller.Subject = f.jobs.current.StartedBy
-			_, err := f.checker.CheckRead(t.Context(), f.request)
+			_, err := f.checker.CheckRead(t.Context(), &f.request)
 			if !errors.Is(err, outputshare.ErrUnknownProducer) {
 				t.Fatalf("invalid job: %v, want hidden refusal", err)
 			}
