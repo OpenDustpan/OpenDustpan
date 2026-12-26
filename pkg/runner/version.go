@@ -30,8 +30,8 @@ const AssignmentVersion = 1
 
 // FileSetAssignmentVersion is the version of an assignment with an uploaded
 // file set or with run variables. An older launcher would run such a phase
-// without its files. Each other assignment keeps the version 1, so an older
-// launcher still takes it. This release reads neither field, so
+// without its files. Each other assignment must keep its lower version, so that
+// an older launcher can still run it. This release reads neither field, so
 // AssignmentVersion is lower and no runner of it claims such a phase.
 const FileSetAssignmentVersion = 2
 

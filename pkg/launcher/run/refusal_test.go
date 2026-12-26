@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -437,7 +438,7 @@ func TestAHostileStepNameIsNeverSent(t *testing.T) {
 func fileSet() *protocol.FileSet {
 	return &protocol.FileSet{
 		Digest: "sha256:" + strings.Repeat("ab", 32), ManifestSize: 1, TarSize: 1,
-		Limits: protocol.FileSetLimits{Manifest: 1, Content: 1, File: 1, Entries: 1},
+		Limits: protocol.FileSetLimits{Manifest: 1, Tar: 1, Content: 1, File: 1, Entries: 1},
 	}
 }
 
@@ -472,7 +473,12 @@ func TestUnsupportedAssignments(t *testing.T) {
 				f.assignment.Phase, f.assignment.Variables = "apply", true
 			}, launcher.ExitOK, "outside a plan phase",
 		},
-		{"newer assignment", func(f *fakeServer) { f.version = 2 }, launcher.ExitOK, "the version 2"},
+		{
+			"newer assignment",
+			func(f *fakeServer) { f.version = runner.AssignmentVersion + 1 },
+			launcher.ExitOK,
+			"the version ",
+		},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},
 	}
 

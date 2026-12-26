@@ -7658,7 +7658,7 @@ type pkg/runner/protocol.CredentialsResponse struct{Token string "json:\"token,o
 type pkg/runner/protocol.Duration int64
 type pkg/runner/protocol.Error struct{Code string "json:\"code\""; Message string "json:\"message\""; Supported string "json:\"supported,omitempty\""}
 type pkg/runner/protocol.FileSet struct{Digest string "json:\"digest\""; ManifestSize int64 "json:\"manifestSize\""; TarSize int64 "json:\"tarSize\""; Limits pkg/runner/protocol.FileSetLimits "json:\"limits\""}
-type pkg/runner/protocol.FileSetLimits struct{Manifest int64 "json:\"manifest\""; Content int64 "json:\"content\""; File int64 "json:\"file\""; Entries int "json:\"entries\""}
+type pkg/runner/protocol.FileSetLimits struct{Manifest int64 "json:\"manifest\""; Tar int64 "json:\"tar\""; Content int64 "json:\"content\""; File int64 "json:\"file\""; Entries int "json:\"entries\""}
 type pkg/runner/protocol.Finish struct{Succeeded bool "json:\"succeeded\""; Message string "json:\"message,omitempty\""; ResourcesLeft *pkg/runner/protocol.ResourcesLeft "json:\"resourcesLeft,omitempty\""}
 type pkg/runner/protocol.GitCredential struct{Host string "json:\"host\""; Username string "json:\"username\""; Token string "json:\"token\""; ExpiresAt time.Time "json:\"expiresAt\""}
 type pkg/runner/protocol.HandoffResponse struct{HandoffToken string "json:\"handoffToken\""; ExpiresAt time.Time "json:\"expiresAt\""}

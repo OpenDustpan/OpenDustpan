@@ -473,9 +473,10 @@ type FileSet struct {
 
 // FileSetLimits are the limits of a file set for the jobs of one pool.
 type FileSetLimits struct {
-	// Manifest is the most bytes of a manifest, Content of all files together
-	// and File of one file.
+	// Manifest is the most bytes of a manifest, Tar of the tar file, Content of
+	// all files together and File of one file.
 	Manifest int64 `json:"manifest"`
+	Tar      int64 `json:"tar"`
 	Content  int64 `json:"content"`
 	File     int64 `json:"file"`
 	// Entries is the most entries of a file set.

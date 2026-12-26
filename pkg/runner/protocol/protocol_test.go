@@ -39,6 +39,7 @@ func TestPathsAreUnderThePrefix(t *testing.T) {
 	for _, p := range []string{
 		protocol.PathJoin, protocol.PathRotate, protocol.PathHeartbeat, protocol.PathPoll, protocol.PathClaimHandoff,
 		protocol.PathClaimRenew, protocol.PathClaimRelease, protocol.PathSession, protocol.PathSessionRenew,
+		protocol.PathSessionFilesManifest, protocol.PathSessionFilesTar, protocol.PathSessionVariables,
 		protocol.PathSessionSource, protocol.PathSessionSourceObject, protocol.PathSessionPlanPart,
 		protocol.PathSessionCredentials, protocol.PathSessionStepBegin, protocol.PathSessionStepEnd,
 		protocol.PathSessionLog, protocol.PathSessionPlanUpload, protocol.PathSessionPlanCommit,
@@ -182,7 +183,7 @@ func TestAssignmentInputs(t *testing.T) {
 	a.Variables = true
 	a.FileSet = &protocol.FileSet{
 		Digest: "sha256:aa", ManifestSize: 1, TarSize: 2,
-		Limits: protocol.FileSetLimits{Manifest: 3, Content: 4, File: 5, Entries: 6},
+		Limits: protocol.FileSetLimits{Manifest: 3, Tar: 7, Content: 4, File: 5, Entries: 6},
 	}
 
 	full, err := json.Marshal(a)
@@ -191,7 +192,7 @@ func TestAssignmentInputs(t *testing.T) {
 	}
 
 	const want = `"fileSet":{"digest":"sha256:aa","manifestSize":1,"tarSize":2,` +
-		`"limits":{"manifest":3,"content":4,"file":5,"entries":6}},"variables":true`
+		`"limits":{"manifest":3,"tar":7,"content":4,"file":5,"entries":6}},"variables":true`
 	if !strings.Contains(string(full), want) {
 		t.Errorf("assignment = %s, want it to hold %s", full, want)
 	}
