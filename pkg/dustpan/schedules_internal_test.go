@@ -154,9 +154,11 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
 		notifyDispatcher:     nil,
+		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
 		lockWatch:            nil,
 		tokenWarnings:        nil,
+		lastAdminWarnings:    nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
@@ -171,6 +173,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		manualLocks:          nil,
 		reconciler:           nil,
 		artifactSweeper:      nil,
+		writeBackCleaner:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
@@ -1085,6 +1088,18 @@ func TestTokenWarningSchedule(t *testing.T) {
 	}
 }
 
+// warningNamespaces returns the namespace service of the token warnings on st.
+func warningNamespaces(t *testing.T, st namespace.Store) *namespace.Service {
+	t.Helper()
+
+	svc, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "local"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	return svc
+}
+
 func TestTokenWarningStep(t *testing.T) {
 	t.Parallel()
 
@@ -1110,7 +1125,7 @@ func TestTokenWarningStep(t *testing.T) {
 	s := testServer(cfg.durableStore, "one")
 	s.tokens = tokens
 	var workers assembleWorkersOut
-	err = workers.configureTokenWarnings(cfg, tokens)
+	err = workers.configureTokenWarnings(cfg, tokens, warningNamespaces(t, st))
 	s.tokenWarnings = workers.warnings
 	if err != nil || s.tokenWarnings == nil {
 		t.Fatal("missing token warning service")
@@ -1150,7 +1165,7 @@ func TestTokenWarningNeedsAuthorizer(t *testing.T) {
 	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
 	cfg.logger, cfg.authorizer = slog.New(slog.DiscardHandler), nil
 	var workers assembleWorkersOut
-	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service), nil)
 	if err != nil || workers.warnings != nil {
 		t.Fatal("warning worker configured without an authorizer")
 	}
@@ -1163,7 +1178,7 @@ func TestTokenWarningNeedsOwnerReader(t *testing.T) {
 	cfg.durableStore, cfg.sinks.store = st.DurableOperations(), st.NotificationSinks()
 	cfg.namespaceStore = nil
 	var workers assembleWorkersOut
-	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service), nil)
 	if !errors.Is(err, errWarningOwner) || workers.warnings != nil {
 		t.Fatal("warning worker configured without an owner reader")
 	}

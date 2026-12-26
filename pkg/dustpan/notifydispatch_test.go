@@ -10,6 +10,10 @@ import (
 
 type allowReader struct{}
 
+func (allowReader) ScopeRefusal(context.Context, string, notify.Scope) (string, error) {
+	return "", nil
+}
+
 func (allowReader) CanRead(_ context.Context, _ string, _ notify.Notification) (bool, error) {
 	return true, nil
 }

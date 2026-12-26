@@ -263,7 +263,7 @@ func (s *Service) Create(ctx context.Context, a *Actor, ns namespace.Name, in Ne
 		return Profile{}, Revision{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	doc, err := ParseDocument(in.Document)
+	doc, err := parseForSave(ns, in.Document)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -394,6 +394,21 @@ func (s *Service) Read(ctx context.Context, a *Actor, t Target, o ReadOptions) (
 	return s.reveal(ctx, a, v, doc)
 }
 
+// parseForSave parses the text of a create or a save of a profile of ns, and
+// checks the rules that need the namespace.
+func parseForSave(ns namespace.Name, text []byte) (*Document, error) {
+	doc, err := ParseDocument(text)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := doc.checkUnitOutputs(ns); err != nil {
+		return nil, err
+	}
+
+	return doc, nil
+}
+
 // Save adds a revision on top of the revision that the caller read.
 func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Profile, Revision, error) {
 	p, prev, err := s.prepare(ctx, a, t, in.Base, in.Reason)
@@ -401,7 +416,7 @@ func (s *Service) Save(ctx context.Context, a *Actor, t Target, in Change) (Prof
 		return Profile{}, Revision{}, err
 	}
 
-	doc, err := ParseDocument(in.Document)
+	doc, err := parseForSave(p.Namespace, in.Document)
 	if err != nil {
 		return Profile{}, Revision{}, err
 	}
@@ -527,7 +542,7 @@ func (s *Service) seal(ctx context.Context, a *Actor, job sealJob) ([]byte, erro
 		return nil, err
 	}
 
-	if changes := RoutingChanges(job.before, after); len(changes) > 0 {
+	if changes := RoutingChanges(job.before, after, s.evaluator.Reads); len(changes) > 0 {
 		if authErr := s.requireProfile(ctx, a, job.ns, job.id, identity.ActionProfileOpen); authErr != nil {
 			if errors.Is(authErr, identity.ErrDenied) {
 				return nil, &RoutingError{Changes: changes}
