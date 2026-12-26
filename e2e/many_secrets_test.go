@@ -17,13 +17,15 @@ import (
 const (
 	manySecretsReportSuffix = "-many-secrets"
 	// manySecrets is more than the CLI sends in one batch for the state, which is
-	// 1,000 values. Some versions send all secrets of the config in one batch.
-	manySecrets = 2500
+	// 1,000 values. Some versions send all secrets of the config in one batch. CLI
+	// 3.200.0 sends one request for each secret of the config, so a larger number
+	// makes a step pass its time limit on a busy machine.
+	manySecrets = 1100
 )
 
 // TestPulumiManySecrets proves that a stack with many secrets works on every
 // Pulumi version in the matrix, below the limit of the values in one batch. It
-// has 2,500 secret config values, runs an update that gives each one as a
+// has 1,100 secret config values, runs an update that gives each one as a
 // secret output, and reads all of them again from the config and the state.
 func TestPulumiManySecrets(t *testing.T) {
 	t.Parallel()
