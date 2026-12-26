@@ -454,6 +454,11 @@ in more detail.
 
 ## Limits
 
+While a namespace has an active list, the server does not redact the stored plans
+and the job logs of that namespace at the end of their retention period. The
+server has no client address for its own runs, so the list refuses them. See
+[How long plans and logs stay](jobs.md#how-long-plans-and-logs-stay).
+
 A namespace list holds at most 64 entries. The server also reads the
 namespaces that have a list, in one read of at most 1000 namespaces. This
 limit is a [code rule](../reference/code-rules.md#ip-allowlists): no grant or
