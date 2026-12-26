@@ -28,13 +28,15 @@ the roles and the grants of the backup, not the leaked token.
 ## Decision
 
 1. **The line.** A credential or a principal that was shut off stays off. The
-   rules (roles, grants, groups and members) come from the backup. The sign-in
+   rules (roles, grants, groups and members) come from the backup, except the records
+   of decisions 13 to 15. The sign-in
    providers and their settings come from the backup too, but a provider that is
    disabled in the live data stays disabled. A provider or a trust rule that was
    deleted after the backup comes back, because it is a rule, and the operator chose
    the rules of the backup. The list of decision 7 shows it.
 2. **How the swap applies it.** The swap compares the backup with the live rows
-   by the stable ID, in its transaction. The live data only takes access away.
+   by the stable ID, in its transaction. The live data only takes access away, with
+   one exception: the lists and rule sets A1, A2 and A4 of decision 13.
    No option turns this off.
 3. **Tokens.** A token that is revoked or disabled in the live data stays so. A
    rotation sets an earlier end on the old token and does not revoke it, so the
@@ -211,57 +213,126 @@ the roles and the grants of the backup, not the leaked token.
     - The undo of a restore can lose connections and assignments too, as in decision 11.
     - The result gives the count of each. A restore into an installation that never
       held a namespace is the exception, as in decision 9.
-13. **Other records that somebody took away or narrowed follow the line, in each
-    restore.** They are data of a namespace or of the server, so each restore takes
-    them from the backup. "Tested" means that an end-to-end test shows the harm of
-    today on SQLite and PostgreSQL. "Read, not tested" means that it comes from the
-    code only.
+13. **Other records that somebody took away or narrowed follow the line.** They are
+    data of a namespace or of the server, so each restore takes them from the backup
+    today. "Tested" means that an end-to-end test shows the harm of today on SQLite and
+    PostgreSQL. "Read, not tested" means that it comes from the code only. "Later"
+    means that the record exists, but no user can meet the harm in this version.
 
-    | | Record | Harm today | With this decision | Proof |
+    | | Record | Harm | With this decision | Proof |
     | --- | --- | --- | --- | --- |
-    | A1 | Egress allowlist of the model connection | The connection can reach a private host again that an operator took off the list | Only a host that both sides hold is allowed | Read, not tested |
-    | A2 | Proxy rules of jobs | A job can send requests again that somebody stopped | Only a request that both sides allow is allowed | Read, not tested |
-    | A3 | Collection of a stack or workspace | A person with a grant on the old collection can read or change it again | It does not return to a collection that it left | The read is tested |
-    | A4 | IP allowlist | An address that somebody shut out can use the API again | Only an address that both sides allow is allowed. A list that was turned on stays on | Read, not tested |
-    | A5 | Output sharing rule | A job of another stack or workspace reads the outputs again | A deleted rule or output does not come back | A deleted rule is tested, a deleted output is not |
+    | A1 | Egress allowlist of the model connection | Later: the connection can reach a private host again that an operator took off the list | The live list stays | Read, not tested |
+    | A2 | Proxy rules of jobs, and the private ranges of a runner pool (`allowed_ranges`) | Later: a job can send requests again that somebody stopped | The live rules and ranges stay | Read, not tested |
+    | A3 | Collection of a stack or workspace | A person with a grant on the old collection can read or change it again | A restore that keeps the access tables leaves it in its live collection. A restore that replaces them puts it into the collection of the backup | The read is tested |
+    | A4 | IP allowlists: of the installation, of a namespace, of a token | An address that somebody shut out can use the API again | The live lists and the live switch stay | Read, not tested |
+    | A5 | Output sharing rule | A job of another stack or workspace reads the outputs again | A deleted rule does not come back | Tested |
     | A6 | Trigger | The trigger is back and enabled, and a person can fire it. It starts a plan only | A disabled or deleted trigger comes back disabled | Tested |
-    | A7 | Release of the registry | A client can install a revoked release again | A revoked release stays revoked | Tested with the mirror of a provider |
-    | A8 | Key of the registry | The server trusts a deleted key again | A deleted key does not come back | Read, not tested |
+    | A7 | Release of the registry | A client can install a revoked release again | The later state applies | Tested for a revoked version of a provider |
+    | A8 | Key of the registry | The server trusts a deleted key again | A deleted key does not come back. The live bytes of a key win | Read, not tested |
 
-    - A6 becomes worse later. Today no trigger starts a job by itself. When the
+    - **A1, A2 and A4: the live list stays as it is.** The restore does not compute
+      what both sides allow, and it takes nothing from the backup.
+      - **The cost: a list that somebody made wider after the backup stays wide.** This
+        is so for a hostile change too. So these records are the exception to
+        decision 2.
+      - When the live data does not hold the namespace, the stack, the workspace or the
+        pool, the backup decides.
+    - **A1 is for later.** No route writes a connection document yet, so the server
+      makes no model connection.
+    - **A2 is for later.** No runner of this version starts the job proxy.
+    - **A3 depends on the grants.**
+      - A restore that keeps the access tables keeps the live grants, so the live
+        collection is right. When the backup does not hold this collection, the restore
+        brings it over from the live data. ADR 51 decision 5 says that a unit with no
+        collection cannot exist, and the server refuses each write to one.
+      - A restore that replaces the access tables does not keep the live collection. The
+        stack or workspace goes back to the collection of the backup, with the grants of
+        the backup. So a person with a grant on the old collection can read or change it
+        again. The check and the result count these stacks and workspaces.
+      - The reason: a live collection with the grants of the backup could give an access
+        that neither side gave. Example: somebody revokes a grant on `team-b`, and then
+        moves a workspace into `team-b`. With the live collection and the old grant, the
+        person could read the workspace.
+      - The build must settle one case: the backup holds another collection with the
+        name of the live one.
+    - **A4 has three places.** The switch and the list of the installation and the list
+      of each namespace are settings, so this holds in each restore. The list of a token
+      is in an access table. In a restore that replaces the access tables, a token that
+      both sides hold keeps its live list.
+      - After a yes, no restore shuts anybody out with a list.
+      - The check before the restore shows the difference in both directions: what the
+        live list allows and the backup does not, and the reverse. It compares the
+        address ranges, not the text of the entries. After a yes, this shows a list that
+        somebody made wider and that stays wide.
+      - Today the lists of the backup come in. So the check also warns when the two
+        lists have no address in common, or when the list of the backup does not hold
+        the address of the caller. The warning names the start option
+        `--ip-allowlists=false`. This option turns the lists off and keeps them stored.
+      - The check does not wait for the answer.
+    - **A5 has a part for later.** No route takes one output out of a sharing rule
+      today. When a route does, such an output does not come back either.
+    - **A6 becomes worse later.** Today no trigger starts a job by itself. When the
       server starts plans at the times of a schedule, after an apply or on a push, a
       trigger that somebody shut off makes jobs after a restore with no action of a
       person.
-    - For A4, the check before the restore warns when the list of the backup and the
-      live list have no address in common. Then no address can use the API after the
-      restore. The warning names the start option `--ip-allowlists=false`, which turns
-      the lists off and keeps them stored.
-    - For A3, the stack or workspace stays in the collection of the live data. When
-      the backup does not hold that collection, it has no collection until a person
-      moves it.
+    - **A7:** the order is published, deprecated, retracted, revoked. A release moves
+      only in this direction, so the later of the two states applies.
+    - **A8:** a key has no ID, only its fingerprint. A person can change the stored bytes
+      of a key only with a delete and a new registration. So when the two sides hold
+      other bytes for one fingerprint, the live bytes stay.
+    - **Why a deleted trust rule comes back and a deleted sharing rule does not.** A trust
+      rule comes back only in a restore that replaces the access tables. There the
+      operator chose the access rules of the backup, and the check lists the rule. It
+      gives access only through its service principal, and a principal that somebody
+      disabled or deleted stays disabled. A sharing rule comes back in each restore, also
+      in one that keeps the live access. It gives the outputs to a job directly, and no
+      second rule stops the read.
     - A restore into an installation that never held a namespace is the exception, as
       in decision 9.
-14. **Three more access tables follow the line, only in a restore that replaces the
-    access tables.** All three are read, not tested.
+14. **The two session and token policies keep the stricter value.** This is only for a
+    restore that replaces the access tables. Both are read, not tested.
 
     | Record | Harm today | With this decision |
     | --- | --- | --- |
-    | `access_token_policy` | A longer lifetime of access tokens is allowed again | The stricter of the two limits applies |
-    | `session_policy` | A longer session is allowed again | The stricter of the two limits applies |
-    | `agent_sponsor` | A person whom somebody deleted as a sponsor is one again | A deleted sponsor does not come back |
+    | `access_token_policy` | A longer lifetime or a longer time without use is allowed again | The stricter value of each field applies |
+    | `session_policy` | A longer session or an older sign-in for a sensitive change is allowed again | The stricter value of each field applies |
+
+    - A shorter time is stricter. There is one exception: 0 for the time without use of a
+      token turns that rule off, so 0 is the least strict value there. In the session
+      policy, 0 for the age of a sign-in asks for a new sign-in at each step. So 0 is the
+      strictest value there.
+    - A switch that disables unused tokens or accounts is stricter when it is on.
+    - A restore into an installation that never held a namespace is the exception, as in
+      decision 9. The policies of the backup apply there.
+    - Later: when a route can delete the sponsor of an agent (`agent_sponsor`), a deleted
+      sponsor does not come back. No route does it today.
 15. **A stop that somebody set stays.** A freeze, a manual lock or a gate that
     somebody set after the backup stays in force after the restore.
     - Harm today, read and not tested: the backup does not hold it, so it is gone. A
       job runs in a freeze, a locked stack or workspace can change, and a change skips
       the gate. Nobody gets a message.
     - This is the reverse of the line: here the restore takes away a stop, and not an
-      access.
-    - A stop on a namespace, a stack or a workspace that the backup does not hold is
-      gone with it.
+      access. It applies in each restore.
+    - A freeze is on a namespace. A manual lock can be on a stack, a workspace, a
+      collection or a namespace. A gate can be on each of these or on the installation.
+    - When the restored data does not hold the object of a stop, the stop is gone with it.
+      A collection that decision 13 brings over keeps its locks and its gates.
+    - "Gate" means these rows of `gate_objects`: a gate, an approval rule, an approval
+      default, an ownership rule and an access limit. An access limit only takes away what a grant gives, so
+      its loss gives access. A session of a break-glass account is outside the access
+      limits, so a kept limit cannot stop the last way in.
+    - The carry-over of signatures is a value, not a stop. The backup decides it.
+    - A kept row can name an approval rule or a set of paths that the backup does not
+      hold. The restore brings that row over too.
+    - A namespace has at most one active freeze, and an object has at most one manual
+      lock. When both sides hold one, the live one stays.
     - A gate that somebody only changed after the backup is not covered. The result
       counts it.
+    - A restore into an installation that never held a namespace is the exception, as in
+      decision 9. It has no stop to keep.
 
-For decisions 13 to 15, the result of the restore gives the count of each kind.
+For decisions 13 to 15, the check and the result of the restore give the count of each
+kind.
 
 ## Questions to the owner
 
@@ -360,29 +431,45 @@ for that part.
      grant the role to a new user. It ends after 1 hour by default and after 24
      hours at the latest.
    - With no: the steps of decision 8 stay. Decisions 5 and 6 work with them.
-5. **Does the line cover the records A1 to A8 of decision 13, in each restore?** They
-   are the egress allowlist, the proxy rules, the collection of a stack or workspace,
-   the IP allowlist, the sharing rules, the triggers, and the releases and keys of
-   the registry.
-   - Gain: an access that somebody took away does not come back.
-   - Cost: a restore does not repair a wrong delete of these records. A person makes
-     them again.
-   - Cost: with A4, the two IP allowlists can have no address in common. Then nobody
-     can use the API until the operator turns the lists off with the start option of
-     the server.
+5. **Does an access to data that somebody took away stay away (decision 13)?** It covers
+   the egress allowlist, the proxy rules, the collection of a stack or workspace, the IP
+   allowlists, the output sharing rules, the triggers, and the releases and keys of the
+   registry.
+   - With yes:
+     - The live allowlists and proxy rules stay as they are.
+     - A deleted sharing rule or key does not come back. A trigger that somebody disabled
+       or deleted comes back disabled. A revoked release stays revoked.
+     - A stack or workspace stays in its live collection, but only in a restore that keeps
+       the access tables. In a restore that replaces them, it goes back to the collection
+       of the backup, with the grants of the backup. The live collection with the old
+       grants could give an access that neither side gave. The check and the result count
+       these stacks and workspaces.
+   - Gain: an access that somebody took away does not come back, except through a
+     collection in a restore that replaces the access tables.
+   - **Cost: a list that somebody made wider after the backup stays wide, also after a
+     hostile change.** The check before the restore shows the difference for the IP
+     allowlists. A person must make the list narrower again.
+   - Cost: a restore does not repair a wrong delete of a sharing rule or a key. A person
+     makes it again.
    - With no: the backup decides, as today. The restore guide tells the operator what
      to check.
-6. **Does the line cover the three access tables of decision 14, in a restore that
-   replaces the access tables?**
-   - Gain: a stricter limit and the removal of a sponsor stay.
+6. **Do the stricter limits for access tokens and sessions stay, in a restore that
+   replaces the access tables (decision 14)?** The limits are, for example, the longest
+   lifetime of a token and the longest session.
+   - With yes: for each limit, the stricter value of the backup and of the live data
+     applies.
+   - Gain: a restore does not make a limit weaker.
    - Cost: a limit that somebody set too strict by mistake stays. An administrator
      changes it.
    - With no: the backup decides, as today.
 7. **Does a stop that somebody set after the backup stay (decision 15)?** The rule: a
    freeze, a manual lock or a gate that somebody set after the backup stays in force
-   after the restore.
+   after the restore. "Gate" includes approval rules, approval
+   defaults, ownership rules and access limits. This is for each restore.
    - Gain: no job and no change runs that somebody stopped.
    - Cost: a wrong or hostile stop stays too. A person with the permission ends it.
+   - Not covered: a gate that somebody only changed. It comes back as the backup holds
+     it, and the result counts it.
    - With no: the stop is gone, as today.
 
 ## Alternatives
@@ -402,6 +489,14 @@ for that part.
 - **An option that turns the line off.** It would repair a hostile or wrong
   shut-off with one restore. But a person who may restore could then bring a leaked
   token back with one flag. This version does not have it.
+- **The allowlists and proxy rules allow only what both sides allow.** A list that
+  somebody made wider after the backup would not stay wide. But two lists can have
+  nothing in common, and an empty result opens the access in two places:
+  - An empty IP allowlist of a namespace means that the namespace has no rule, so each
+    address passes.
+  - A stack or workspace with no proxy rule gets no job proxy, so its job has no limit.
+
+  An empty IP allowlist of the installation does the reverse: it shuts everybody out.
 - **Grants and members follow the line too.** The operator chose the rules of the
   backup. A list shows what comes back.
 - **A list of revocations that outlives each restore (#1134).** It is the larger
