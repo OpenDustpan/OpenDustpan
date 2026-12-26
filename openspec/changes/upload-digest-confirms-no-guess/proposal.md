@@ -39,7 +39,7 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## ADR check
 
-- **RFC 151** (discussing). This change is its option A. After a yes of the owner, an ADR records it.
+- **RFC 152** (discussing). This change is its option A. After a yes of the owner, an ADR records it.
 - **ADR 199: File sets.** Its decisions have no owner tag of their own, but the owner accepted option A of RFC 74 as a whole. So this change treats ADR 199 as owner-tagged, as `cli-driven-remote-execution` does, and asks the owner. Chain: ADR 286, ADR 310.
   - Decision 2: "The digest of a file set is `sha256:` and the SHA-256 of the manifest bytes." It stays.
   - Decision 3: "The same content gives the same bytes." Option A limits it to one upload and to a file set that the server renders.
@@ -52,7 +52,7 @@ Not in the database, and not a part of this change: the spool file, which is on 
 
 ## Open questions
 
-1. Does the owner accept option A of RFC 151? The owner decides. No task starts on main before the answer.
+1. Does the owner accept option A of RFC 152? The owner decides. No task starts on main before the answer.
 
 Considered and answered:
 

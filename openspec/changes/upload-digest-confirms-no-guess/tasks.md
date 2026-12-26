@@ -1,6 +1,6 @@
 # Tasks
 
-No task starts on main before the owner accepts option A of RFC 151. The first pull request with code also adds the ADR.
+No task starts on main before the owner accepts option A of RFC 152. The first pull request with code also adds the ADR.
 
 Each guard task names its removal test. The removal test sends the hostile input straight to that layer and fails when the guard is removed.
 
@@ -21,7 +21,7 @@ Each guard task names its removal test. The removal test sends the hostile input
 
 ## 3. Texts
 
-- [ ] 3.1 The design of `cli-driven-remote-execution` and the comments in `internal/remoterun` and in the record of the file set say that the digest confirms no guess, and name the limit that stays. Today they say that it can confirm one. The design of that change also gets the order of the upload and the imports of the package from here. The docs page of remote plans still says that a person must change a leaked secret after a redaction, and says that the log of a proxy must not keep the path of an upload. Check: `git grep -n -i guess -- openspec internal docs` has no text that says that the digest of an upload confirms a guess, but for RFC 74, RFC 151 and this change.
+- [ ] 3.1 The design of `cli-driven-remote-execution` and the comments in `internal/remoterun` and in the record of the file set say that the digest confirms no guess, and name the limit that stays. Today they say that it can confirm one. The design of that change also gets the order of the upload and the imports of the package from here. The docs page of remote plans still says that a person must change a leaked secret after a redaction, and says that the log of a proxy must not keep the path of an upload. Check: `git grep -n -i guess -- openspec internal docs` has no text that says that the digest of an upload confirms a guess, but for RFC 74, RFC 152 and this change.
 
 ## 4. Definition of done
 

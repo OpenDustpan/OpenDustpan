@@ -1,11 +1,11 @@
 ---
-rfc: 151
+rfc: 152
 title: The digest of an uploaded file set confirms a guess of a small secret
 status: discussing
 created: 2026-12-26
 ---
 
-# RFC 151. The digest of an uploaded file set confirms a guess of a small secret
+# RFC 152. The digest of an uploaded file set confirms a guess of a small secret
 
 Status: discussing. The owner decides. Issue #4117.
 
