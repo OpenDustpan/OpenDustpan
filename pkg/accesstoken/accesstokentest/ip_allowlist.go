@@ -89,8 +89,14 @@ func testInvalidTokenLists(t *testing.T, s Store) {
 	}
 	_, err := s.GetToken(ctx, "broken")
 	wantErr(t, "corrupt by ID", err, ipallow.ErrInvalidList)
-	_, err = s.GetTokenByDigest(ctx, digest(3))
+	m, err := s.GetTokenByDigest(ctx, digest(3))
 	wantErr(t, "corrupt by digest", err, ipallow.ErrInvalidList)
+
+	// The match comes with the error, so that the refusal of an ended token
+	// can name the token and its reason.
+	if m.Token.ID != "broken" || m.Owner.ID != "prn-1" || !m.Digest.Equal(digest(3)) {
+		t.Fatalf("match of a token with a corrupt list = %+v, want broken of prn-1", m)
+	}
 	for id, want := range map[string]error{"missing": accesstoken.ErrNotFound, "revoked": accesstoken.ErrEnded, "expired": accesstoken.ErrEnded, "unknown": accesstoken.ErrUnknownKind, "broken": ipallow.ErrInvalidList} {
 		wantErr(t, id, s.SetTokenIPAllowlist(ctx, id, tokenList(t, "192.0.2.1"), true, entry(id)), want)
 	}

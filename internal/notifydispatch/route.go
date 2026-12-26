@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -48,7 +49,7 @@ func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 		return nil
 	}
 
-	ds, last, err := d.routeNotifications(ctx, scope, ns)
+	ds, last, err := d.routeNotifications(ctx, fence, scope, ns)
 	if err != nil {
 		return err
 	}
@@ -77,14 +78,15 @@ func (d *Dispatcher) routeScope(ctx context.Context, scope notify.Scope) error {
 // sequence of the last notification. The cursor never passes a notification
 // that failed to route.
 func (d *Dispatcher) routeNotifications(
-	ctx context.Context, scope notify.Scope, ns []notify.Notification,
+	ctx context.Context, fence namespace.Fence, scope notify.Scope, ns []notify.Notification,
 ) ([]notify.Delivery, int64, error) {
-	subs, err := d.cfg.Subscriptions.Subscriptions(ctx, scope)
+	now := d.cfg.Now().UTC()
+
+	subs, err := d.managedSubscriptions(ctx, fence, scope, now)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read subscriptions: %w", err)
+		return nil, 0, err
 	}
 
-	now := d.cfg.Now().UTC()
 	var (
 		ds   []notify.Delivery
 		last int64
@@ -110,6 +112,52 @@ func (d *Dispatcher) routeNotifications(
 	}
 
 	return ds, last, nil
+}
+
+// managedSubscriptions returns the active subscriptions of scope, without those
+// whose creator lost access to the scope. It suspends each of those.
+// notify.Route skips a notification that the creator cannot read and makes no
+// delivery, so without this check a subscription with no pending delivery would
+// stay active and send nothing.
+func (d *Dispatcher) managedSubscriptions(
+	ctx context.Context, fence namespace.Fence, scope notify.Scope, now time.Time,
+) ([]notify.Subscription, error) {
+	all, err := d.cfg.Subscriptions.Subscriptions(ctx, scope)
+	if err != nil {
+		return nil, fmt.Errorf("read subscriptions: %w", err)
+	}
+
+	subs := make([]notify.Subscription, 0, len(all))
+
+	for i := range all {
+		// A subscription that is suspended already keeps its reason. A second
+		// suspend would also append a notice, and that notice would start the
+		// next round.
+		if all[i].State != notify.SubscriptionStateActive {
+			continue
+		}
+
+		// Only lost access suspends here. An IP allowlist refuses each creator of
+		// the namespace, also one who holds each grant, so a suspend would stay
+		// after the list is gone. After an error nobody knows the answer. In both
+		// cases the subscription stays: notify.Route asks the reader again for
+		// each notification that matches, and creatorLost checks the creator again
+		// before each attempt.
+		refusal, err := d.cfg.Reader.ScopeRefusal(ctx, all[i].CreatedBy, scope)
+		if err == nil && refusal == notify.ReasonCreatorAccess {
+			d.suspendCreator(ctx, fence, all[i], refusal, now)
+
+			continue
+		}
+
+		if err != nil {
+			d.warn(ctx, "check the access of the creator", all[i].ID, err)
+		}
+
+		subs = append(subs, all[i])
+	}
+
+	return subs, nil
 }
 
 // newDelivery returns the pending delivery of notification id to the sink of sub.

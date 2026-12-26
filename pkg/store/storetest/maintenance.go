@@ -133,15 +133,15 @@ func changeChainRecord(t *testing.T, s any, change func(rec *audit.ChainRecord))
 	}
 }
 
-// mustChainNote checks the note that the chain entered maintenance mode.
-func mustChainNote(t *testing.T, s any, want bool) {
+// chainNote answers the note that the chain entered maintenance mode.
+func chainNote(t *testing.T, s any) bool {
 	t.Helper()
 
-	changeChainRecord(t, s, func(rec *audit.ChainRecord) {
-		if rec.EnteredMaintenance != want {
-			t.Errorf("maintenance note of the audit chain = %t, want %t", rec.EnteredMaintenance, want)
-		}
-	})
+	noted := false
+
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { noted = rec.EnteredMaintenance })
+
+	return noted
 }
 
 // testLeaveWhileAChangeWaits leaves maintenance mode while a change of the
@@ -172,7 +172,9 @@ func testLeaveWhileAChangeWaits(t *testing.T, newStore RestoreFactory) {
 		t.Errorf("installation state after the refused leave = %q, %v, want maintenance", got, err)
 	}
 
-	mustChainNote(t, s, true)
+	if !chainNote(t, s) {
+		t.Error("the refused leave cleared the maintenance note of the audit chain")
+	}
 
 	if err := s.SetStateIf(ctx, maintenance.StateMaintenance, maintenance.StateNormal); err != nil {
 		t.Errorf("roll back an enter while a change waits: %v", err)
@@ -208,7 +210,9 @@ func testLeaveClearsTheChainNote(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("leave: %v", err)
 	}
 
-	mustChainNote(t, s, false)
+	if chainNote(t, s) {
+		t.Error("the leave kept the maintenance note of the audit chain")
+	}
 
 	// An instance can store the note after another instance left already.
 	changeChainRecord(t, s, note)
@@ -217,7 +221,9 @@ func testLeaveClearsTheChainNote(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("enter again: %v", err)
 	}
 
-	mustChainNote(t, s, false)
+	if chainNote(t, s) {
+		t.Error("the enter kept an old maintenance note of the audit chain")
+	}
 }
 
 // testMaintenanceStateIfInvalid covers the conditional write with values
@@ -285,7 +291,11 @@ type maintenanceWrite struct {
 
 // maintenanceWrites returns the writes that the state check covers: one at
 // installation scope and four at namespace scope. existing is a stack of ns.
-func maintenanceWrites(ctx context.Context, s Store, ns namespace.Namespace, existing stack.Stack) []maintenanceWrite {
+func maintenanceWrites(t *testing.T, s Store, ns namespace.Namespace, existing stack.Stack) []maintenanceWrite {
+	t.Helper()
+
+	ctx := t.Context()
+
 	other := namespace.Namespace{
 		CreatedAt:           now(),
 		ID:                  namespace.NewID(),
@@ -328,7 +338,7 @@ func maintenanceWrites(ctx context.Context, s Store, ns namespace.Namespace, exi
 		{
 			name: "namespace scope: set overrides",
 			run: func() error {
-				return s.SetOverrides(ctx, ns.Name, namespace.Overrides{Forced: true, Unlocked: false}, ns.Fence())
+				return setOverrides(t, s, ns.Name, namespace.Overrides{Forced: true, Unlocked: false}, ns.Fence())
 			},
 		},
 	}
@@ -353,7 +363,7 @@ func testMaintenanceRefusesWrites(t *testing.T, s Store) {
 		t.Fatalf("set installation state to maintenance: %v", err)
 	}
 
-	writes := maintenanceWrites(ctx, s, ns, existing)
+	writes := maintenanceWrites(t, s, ns, existing)
 
 	for _, w := range writes {
 		if err := w.run(); !errors.Is(err, maintenance.ErrInMaintenance) {

@@ -69,6 +69,9 @@ const (
 	backupColJobID       = "job_id"
 	backupColPoolID      = "pool_id"
 	backupColEnabled     = "enabled"
+
+	backupColPublishedAtMs = "published_at_ms"
+	backupColVersionID     = "version_id"
 )
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
@@ -419,6 +422,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				backupColCreatedAtMs,
 				backupColUpdatedAtMs,
 				"allow_forced_writes",
@@ -760,7 +764,33 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 		sqliteClaimBackupTables(),
 		sqliteAgentEmptiedTables(),
 		sqliteMFAEmptiedTables(),
+		[]sqliteBackupTable{{
+			table: backup.TableFollowsDeliveries,
+			columns: []string{
+				backupColNamespaceID,
+				"trigger_id",
+				"source_unit_id",
+				backupColVersionID,
+				"target_unit_id",
+				"run_as_id",
+				"outcome",
+				backupColReason,
+				"limit_name",
+				"limit_value",
+				backupColJobID,
+				"started_by",
+				"newer_version_id",
+				backupColPublishedAtMs,
+				backupColEndedAtMs,
+				"attempt_count",
+				"next_attempt_ms",
+				"claim_id",
+				"outage_since_ms",
+				"notified_at_ms",
+			},
+		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 

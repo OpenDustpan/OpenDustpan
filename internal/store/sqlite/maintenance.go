@@ -132,7 +132,8 @@ func (s *Store) leaveWithin(ctx context.Context, within func(q *db.Queries) erro
 			}
 
 			return checkNoChainWait(ctx, q)
-		})
+		},
+	)
 }
 
 // checkNoChainWait returns maintenance.ErrHeld while a change of the audit
