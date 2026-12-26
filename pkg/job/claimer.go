@@ -967,21 +967,6 @@ func claimChanges(op *durable.Operation, j *Job) bool {
 	return j.ChangesResources() || (deliver && op.Kind != KindWriteBack)
 }
 
-// missingReason returns the reason of the refusal of a claim that can change
-// resources while the server has a part missing, and an empty string when the
-// claim may go on.
-func (c *DurableClaimer) missingReason(changes bool) string {
-	if !changes {
-		return ""
-	}
-
-	if err := c.gates.MissingParts(); err != nil {
-		return reasonGateCovers + err.Error()
-	}
-
-	return ""
-}
-
 // gateReason asks the guard for the enforced gates of the unit of j. It
 // returns the reason of the refusal and true when the claim must not run.
 // When the guard cannot read the gates, it logs the cause at error level and
@@ -998,8 +983,10 @@ func (c *DurableClaimer) gateReason(ctx context.Context, op *durable.Operation, 
 	// not rely on the start.
 	changes := claimChanges(op, j)
 
-	if missing := c.missingReason(changes); missing != "" {
-		return missing, true, nil
+	if changes {
+		if err := c.gates.MissingParts(); err != nil {
+			return reasonGateCovers + err.Error(), true, nil
+		}
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)
