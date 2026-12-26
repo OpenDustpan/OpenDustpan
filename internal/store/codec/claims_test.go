@@ -171,6 +171,27 @@ func TestClaimSerialRowCheck(t *testing.T) {
 	}
 }
 
+// TestClaimSerialRowAfterDirectWrite proves that a write never lowers the last client
+// serial, except a forced one.
+func TestClaimSerialRowAfterDirectWrite(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		last, serial, want int64
+		force              bool
+	}{
+		{last: -1, serial: 4, force: false, want: 4},
+		{last: 4, serial: 9, force: false, want: 9},
+		{last: 9, serial: 4, force: false, want: 9},
+		{last: 9, serial: 4, force: true, want: 4},
+	} {
+		row := codec.ClaimSerialRow{ClaimID: "clm-1", Client: tc.serial, Last: tc.last, Base: -1, Force: tc.force}
+		if got := row.AfterDirectWrite(); got != tc.want {
+			t.Errorf("%d after %d, forced %t: last = %d, want %d", tc.serial, tc.last, tc.force, got, tc.want)
+		}
+	}
+}
+
 // TestClaimFromRowReadsRefusedRow proves that a refused row reads as a refused
 // claim with its blocker and address.
 func TestClaimFromRowReadsRefusedRow(t *testing.T) {

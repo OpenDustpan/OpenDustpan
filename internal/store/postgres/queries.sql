@@ -4935,8 +4935,9 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 
 -- name: GetLiveStrictClaimOfWorkspace :one
 -- The first live claim of the workspace that takes turns. No row means that no
--- such claim holds the workspace.
-SELECT id, job_id, strict_case FROM workspace_claims
+-- such claim holds the workspace. last_client_serial is -1 before the first
+-- write of the job.
+SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = sqlc.arg(workspace_id) AND strict_case <> '' AND state = 'accepted'
   AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > sqlc.arg(now_ms))
 ORDER BY seq LIMIT 1;

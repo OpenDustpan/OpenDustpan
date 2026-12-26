@@ -221,6 +221,51 @@ func testClaimSerialForced(t *testing.T, s ClaimFinalizeStore) {
 	w.mustCommitAfter(t, s, w.claimID, next, forced.ID)
 }
 
+// testClaimSerialDirectWrite proves that a write of the job of a strict claim
+// that does not merge under the claim counts as its last client serial. A later
+// upload with an older document is refused, a lower direct serial does not lower
+// the last one, and a forced write sets it.
+func testClaimSerialDirectWrite(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	const (
+		claimID = "clm-s"
+		job     = "job-s"
+		ahead   = claimSerialNext + 10
+	)
+
+	w := newClaimFinalizeWorld(t, s)
+	insertJobClaim(t, s, w.ns.Fence(), w.ws.ID, jobClaim{
+		id: claimID, job: job, base: w.base.ID, lease: time.Time{}, strict: workspace.StrictDataSource,
+	})
+
+	direct := func(serial int64, force bool, want int64) workspace.StateVersion {
+		t.Helper()
+
+		sv := w.declareFor(t, s, job, claimSerials{client: serial, server: serial}, force)
+		if err := finalizeRecorded(t, s, w.ns.Fence(), sv); err != nil {
+			t.Fatalf("direct write of serial %d: %v", serial, err)
+		}
+
+		assertLastSerial(t, s, w.ws.ID, claimID, want)
+
+		return sv
+	}
+
+	written := direct(claimSerialHigh, false, claimSerialHigh)
+
+	older := w.declareFor(t, s, job, claimSerials{client: claimSerialHigh - 1, server: claimSerialNext}, false)
+	wantStaleClient(t, w.commitAfter(t, s, claimID, older, written.ID), claimSerialHigh)
+	w.assertPendingAndCurrent(t, s, older.ID, written.ID)
+
+	upload := w.declareFor(t, s, job, claimSerials{client: ahead, server: claimSerialNext}, false)
+	w.mustCommitAfter(t, s, claimID, upload, written.ID)
+	assertLastSerial(t, s, w.ws.ID, claimID, ahead)
+
+	direct(claimSerialNext+1, false, ahead)
+	direct(0, true, 0)
+}
+
 // testClaimSerialParallel finalizes two versions with one client serial under
 // one claim at the same time. One commits, and the other is refused and stays
 // pending. The refused one stays refused on a second try after the commit.

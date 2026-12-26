@@ -123,9 +123,13 @@ func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClai
 	if err := serials.Check(); err != nil {
 		return err
 	}
-	n, err := q.RecordWorkspaceClaimSerial(
-		ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: live.ClientSerial, ID: live.ID},
-	)
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
 	if err != nil {
 		return fmt.Errorf("record client serial of claim: %w", err)
 	}
@@ -134,7 +138,7 @@ func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClai
 	// or on the lock. It stays so that a commit never goes on with a client
 	// serial that no claim recorded.
 	if n != 1 {
-		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, live.ID)
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }

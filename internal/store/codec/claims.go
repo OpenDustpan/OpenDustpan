@@ -134,6 +134,18 @@ func (r ClaimSerialRow) Check() error {
 	return workspace.CheckClientSerial(r.ClaimID, r.Client, last, base)
 }
 
+// AfterDirectWrite returns the last client serial of a strict claim after a
+// write of its job that does not merge under the claim. Client is the serial of
+// that write. A write never lowers the last client serial, except a forced one,
+// as a forced upload under the claim does.
+func (r ClaimSerialRow) AfterDirectWrite() int64 {
+	if r.Force {
+		return r.Client
+	}
+
+	return max(r.Last, r.Client)
+}
+
 // LeaseMillis returns the stored form of the end of a lease: Unix
 // milliseconds, or 0 for no lease.
 func LeaseMillis(t time.Time) int64 {

@@ -159,7 +159,9 @@ type Claim struct {
 	RenewedAt time.Time
 	// LastClientSerial is the serial that the client declared for the last
 	// committed upload under the claim. It is nil before the first commit. The
-	// server gives the merged version another serial.
+	// server gives the merged version another serial. A direct write of the job
+	// of a strict claim counts too: it raises this serial to its own, and a
+	// forced one sets it.
 	LastClientSerial *int64
 }
 

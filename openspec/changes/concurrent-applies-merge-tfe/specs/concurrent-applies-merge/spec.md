@@ -62,7 +62,7 @@ The server SHALL serve the accepted claim base to the authenticated job on its w
 
 ### Requirement: Client serial under an apply claim
 
-When the job of a state version holds a live accepted apply claim on the workspace, the server SHALL compare the client serial with the last client serial of the same claim, and SHALL NOT compare it with the current serial. The last client serial SHALL be the serial that the client declared for the last committed upload under the claim. For the first upload of the claim, the server SHALL compare the client serial with the serial of the base of the claim. A client serial that is not higher SHALL fail with 422 `state-version.stale-serial`. The server SHALL check the serial at the create and again in the transaction that commits the merge, and SHALL record it in that transaction. The lineage check SHALL stay. A force upload SHALL skip the serial check. The server SHALL record each create or upload that it refuses for its client serial or for a missing base as a denial of `unit:write` in the audit log, and SHALL answer 500 when it cannot record it. Repeated refusals of one holder on one route in one limiter window MAY share one entry and a count. A write with no live claim SHALL keep the comparison with the current serial.
+When the job of a state version holds a live accepted apply claim on the workspace, the server SHALL compare the client serial with the last client serial of the same claim, and SHALL NOT compare it with the current serial. The last client serial SHALL be the serial that the client declared for the last committed upload under the claim. A direct write of the job of a strict claim SHALL raise the last client serial to its own serial, and a forced one SHALL set it. For the first upload of the claim, the server SHALL compare the client serial with the serial of the base of the claim. A client serial that is not higher SHALL fail with 422 `state-version.stale-serial`. The server SHALL check the serial at the create and again in the transaction that commits the merge, and SHALL record it in that transaction. The lineage check SHALL stay. A force upload SHALL skip the serial check. The server SHALL record each create or upload that it refuses for its client serial or for a missing base as a denial of `unit:write` in the audit log, and SHALL answer 500 when it cannot record it. Repeated refusals of one holder on one route in one limiter window MAY share one entry and a count. A write with no live claim SHALL keep the comparison with the current serial.
 
 #### Scenario: Two overlapping applies with the same client serial
 - **WHEN** two jobs with disjoint claims apply from the base of serial 4, and both create and upload a state version with serial 5
@@ -99,6 +99,10 @@ When the job of a state version holds a live accepted apply claim on the workspa
 #### Scenario: Claim store fails
 - **WHEN** the server cannot read the claims of the workspace at the create
 - **THEN** the create fails and the server creates no state version
+
+#### Scenario: Upload after a direct write under a strict claim
+- **WHEN** the job of a strict claim writes its state directly, and then sends an upload with an equal or lower client serial
+- **THEN** the server refuses the upload with 422 `state-version.stale-serial`, and the direct write stays the current version
 
 ### Requirement: Declared serial of an upload under a claim
 

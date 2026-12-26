@@ -1002,9 +1002,13 @@ func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClai
 	if err := serials.Check(); err != nil {
 		return err
 	}
-	n, err := q.RecordWorkspaceClaimSerial(
-		ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: live.ClientSerial, ID: live.ID},
-	)
+	return setClientSerial(ctx, q, live.ID, live.ClientSerial)
+}
+
+// setClientSerial records serial as the last client serial of the live claim
+// claimID.
+func setClientSerial(ctx context.Context, q *db.Queries, claimID string, serial int64) error {
+	n, err := q.RecordWorkspaceClaimSerial(ctx, db.RecordWorkspaceClaimSerialParams{ClientSerial: serial, ID: claimID})
 	if err != nil {
 		return fmt.Errorf("record client serial of claim: %w", err)
 	}
@@ -1013,7 +1017,7 @@ func recordClientSerial(ctx context.Context, q *db.Queries, live *db.GetLiveClai
 	// or on the lock. It stays so that a commit never goes on with a client
 	// serial that no claim recorded.
 	if n != 1 {
-		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, live.ID)
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, claimID)
 	}
 	return nil
 }
@@ -1232,21 +1236,24 @@ func finalizeInTx(
 		return err
 	}
 
-	if heldErr := checkNoStrictClaim(ctx, tx.q, row); heldErr != nil {
+	if heldErr := passStrictClaim(ctx, tx.q, row, sv.Force); heldErr != nil {
 		return heldErr
 	}
 
 	return writeFinalize(ctx, tx, wrow, row)
 }
 
-// checkNoStrictClaim refuses a finalize with no claim while a strict claim is
-// live on the workspace, except of the job of that claim. A strict claim registers under the same row lock, so
-// either the claim sees this version as current, or this check sees the claim.
+// passStrictClaim refuses a finalize with no claim while a strict claim is
+// live on the workspace, except of the job of that claim. A strict claim
+// registers under the same row lock, so either the claim sees this version as
+// current, or this check sees the claim. A write of the job of the claim
+// records its serial on the claim, so that a later upload under the claim
+// cannot replace it with an older document.
 //
 // Defense in depth: the service refuses the write before it reads the body.
 // This check does not rely on the service; it stays so that a claim that
 // registers after that read still stops the commit.
-func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+func passStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersionRow, force bool) error {
 	held, err := q.GetLiveStrictClaimOfWorkspace(ctx, db.GetLiveStrictClaimOfWorkspaceParams{
 		WorkspaceID: row.WorkspaceID, NowMs: row.FinalizedAtMs,
 	})
@@ -1260,7 +1267,11 @@ func checkNoStrictClaim(ctx context.Context, q *db.Queries, row codec.StateVersi
 
 	// The job of the claim writes its own state.
 	if codec.SameJob(held.JobID, row.OriginJob) {
-		return nil
+		serials := codec.ClaimSerialRow{
+			ClaimID: held.ID, Client: row.Serial, Last: held.LastClientSerial, Base: -1, Force: force,
+		}
+
+		return setClientSerial(ctx, q, held.ID, serials.AfterDirectWrite())
 	}
 
 	return &workspace.WholeUnitHeldError{

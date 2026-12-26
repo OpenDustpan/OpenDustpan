@@ -9867,7 +9867,7 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 }
 
 const getLiveStrictClaimOfWorkspace = `-- name: GetLiveStrictClaimOfWorkspace :one
-SELECT id, job_id, strict_case FROM workspace_claims
+SELECT id, job_id, strict_case, last_client_serial FROM workspace_claims
 WHERE workspace_id = ?1 AND strict_case <> '' AND state = 'accepted'
   AND (lease_ends_at_ms = 0 OR lease_ends_at_ms > ?2)
 ORDER BY seq LIMIT 1
@@ -9879,17 +9879,24 @@ type GetLiveStrictClaimOfWorkspaceParams struct {
 }
 
 type GetLiveStrictClaimOfWorkspaceRow struct {
-	ID         string
-	JobID      string
-	StrictCase string
+	ID               string
+	JobID            string
+	StrictCase       string
+	LastClientSerial int64
 }
 
 // The first live claim of the workspace that takes turns. No row means that no
-// such claim holds the workspace.
+// such claim holds the workspace. last_client_serial is -1 before the first
+// write of the job.
 func (q *Queries) GetLiveStrictClaimOfWorkspace(ctx context.Context, arg GetLiveStrictClaimOfWorkspaceParams) (GetLiveStrictClaimOfWorkspaceRow, error) {
 	row := q.db.QueryRowContext(ctx, getLiveStrictClaimOfWorkspace, arg.WorkspaceID, arg.NowMs)
 	var i GetLiveStrictClaimOfWorkspaceRow
-	err := row.Scan(&i.ID, &i.JobID, &i.StrictCase)
+	err := row.Scan(
+		&i.ID,
+		&i.JobID,
+		&i.StrictCase,
+		&i.LastClientSerial,
+	)
 	return i, err
 }
 

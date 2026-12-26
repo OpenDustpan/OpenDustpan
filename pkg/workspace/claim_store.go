@@ -824,10 +824,10 @@ func checkClaimAddress(a string) error {
 // for an empty ID, workspace, base or principal, a state other than
 // accepted or refused, a renewal time, a client serial, an unknown strict
 // case, a plan that ValidClaimPlan refuses, a refused claim with no job, no
-// blocker or a lease, a refused claim that has not exactly one of an overlap address of its set and a refusal
-// case, or an address set that is empty or is not normalized (trimmed, sorted
-// and without duplicates). Each store calls it before the insert, as
-// the last layer under the registry.
+// blocker or a lease, a refused claim that has not exactly one of an overlap
+// address of its set and a refusal case, or an address set that is empty or is
+// not normalized (trimmed, sorted and without duplicates). Each store calls it
+// before the insert, as the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
 	switch {
 	case c.ID == "" || c.WorkspaceID == "" || c.Base == "" || c.Principal == "":

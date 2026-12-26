@@ -128,6 +128,10 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 			test: testClaimSerialForced,
 		},
 		{
+			name: "a direct write of the job of a strict claim counts as its last client serial",
+			test: testClaimSerialDirectWrite,
+		},
+		{
 			name: "of two parallel finalizes with one client serial under one claim, one commits",
 			test: testClaimSerialParallel,
 		},
@@ -405,7 +409,7 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 
 	for name, finalize := range map[string]func() error{
 		"plain":     func() error { return s.FinalizeStateVersion(ctx, w.version, fence) },
-		"expecting": func() error { return s.FinalizeStateVersionExpecting(ctx, w.version, fence, "") },
+		"expecting": func() error { return s.FinalizeStateVersionExpecting(ctx, w.version, fence, w.base.ID) },
 	} {
 		err := finalize()
 
@@ -415,7 +419,7 @@ func testClaimFinalizeDuringStrict(t *testing.T, s ClaimFinalizeStore) {
 			t.Fatalf("%s finalize during a strict claim: err = %v, want the claim clm-s", name, err)
 		}
 
-		assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+		w.assertNothingWritten(t, s, w.version.ID)
 	}
 
 	if _, err := s.EndClaimsByJob(ctx, fence, "job-s", workspace.ClaimEndedByJob, now()); err != nil {
