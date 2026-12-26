@@ -3,6 +3,7 @@ package job_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,32 @@ func checkLostClaimEvent(t *testing.T, ev, got job.Event) {
 
 		if got == job.EventPhaseFailed && to != job.StateFailed {
 			t.Fatalf("Next(%s, %s) = %s, want failed", s, got, to)
+		}
+	}
+}
+
+// TestAfterOperationEndedDuringAPush gives a canceling direct push whose
+// operation ended. The reason names the trailer only after the push began.
+func TestAfterOperationEndedDuringAPush(t *testing.T) {
+	t.Parallel()
+
+	for _, missing := range []bool{false, true} {
+		j := jobIn(job.StateCanceling, nil)
+		j.ID = "job-1"
+		j.Spec = newSpec(identity.NamespaceObject("acme"), job.OperationApply, job.ExecutorWriteBack)
+		j.Spec.Delivery = job.DeliveryDirectPush
+		j.Phases = []job.Phase{phaseOf(job.PhaseDeliver, 1, nil)}
+
+		_, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || strings.Contains(reason, "Dustpan-Job") {
+			t.Errorf("before the push: reason = %q, %v", reason, err)
+		}
+
+		j.Intent = &job.DeliveryIntent{Branch: "main", Changes: "sha256:c0ffee"}
+
+		ev, reason, err := job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || ev != job.EventRelease || !strings.Contains(reason, `"Dustpan-Job: job-1"`) {
+			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
 		}
 	}
 }
@@ -426,5 +453,69 @@ func applyStep(name string, changes bool) job.Step {
 	return job.Step{
 		Name: name, Role: job.RoleTool, Phase: job.PhaseApply, Args: []string{"tofu", name}, Env: nil, Dir: "",
 		Timeout: 0, AllowFailure: false, ChangesResources: changes, Outputs: nil,
+	}
+}
+
+// TestCheckSuccessNeedsAStep proves that a phase whose job has no step for it does
+// not succeed, that a phase that the job does not have is refused, and that a
+// deliver phase needs its delivery and no step.
+//
+// Removal test: remove the case for no step, or the range check, from CheckSuccess.
+func TestCheckSuccessNeedsAStep(t *testing.T) {
+	t.Parallel()
+
+	var j job.Job
+
+	j.Phases = make([]job.Phase, 3)
+	j.Phases[0].Kind, j.Phases[1].Kind, j.Phases[2].Kind = job.PhasePlan, job.PhaseApply, job.PhaseDeliver
+
+	for phase := range 2 {
+		if err := job.CheckSuccess(&j, phase, 1); !errors.Is(err, job.ErrUnprovenSuccess) {
+			t.Errorf("CheckSuccess of the phase %d with no step = %v, want ErrUnprovenSuccess", phase, err)
+		}
+	}
+
+	for _, phase := range []int{-1, 3} {
+		if err := job.CheckSuccess(&j, phase, 1); !errors.Is(err, job.ErrInvalid) {
+			t.Errorf("CheckSuccess of the phase %d = %v, want ErrInvalid", phase, err)
+		}
+	}
+
+	if err := job.CheckSuccess(&j, 2, 1); !errors.Is(err, job.ErrUnprovenSuccess) {
+		t.Errorf("CheckSuccess of the deliver phase with no delivery = %v, want ErrUnprovenSuccess", err)
+	}
+
+	j.Delivery = new(job.DeliveryResult)
+
+	if err := job.CheckSuccess(&j, 2, 1); err != nil {
+		t.Errorf("CheckSuccess of the deliver phase = %v, want nil", err)
+	}
+}
+
+// TestCheckSuccessCountsEachChangingStep checks that a step that changes nothing
+// after the step that changes resources does not hide the change.
+func TestCheckSuccessCountsEachChangingStep(t *testing.T) {
+	t.Parallel()
+
+	var j job.Job
+
+	j.Phases = make([]job.Phase, 1)
+	j.Phases[0].Kind = job.PhaseApply
+
+	for i, name := range []string{"apply", "read"} {
+		var (
+			s job.Step
+			r job.StepRecord
+		)
+
+		s.Name, s.Phase, s.ChangesResources = name, job.PhaseApply, i == 0
+		r.Name, r.Token, r.StartedAt, r.FinishedAt = name, 1, time.Unix(1, 0), time.Unix(2, 0)
+
+		j.Spec.Steps = append(j.Spec.Steps, s)
+		j.Phases[0].Steps = append(j.Phases[0].Steps, r)
+	}
+
+	if err := job.CheckSuccess(&j, 0, 1); err != nil {
+		t.Errorf("CheckSuccess with a last step that changes nothing = %v, want nil", err)
 	}
 }

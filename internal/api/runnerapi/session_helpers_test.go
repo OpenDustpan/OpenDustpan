@@ -42,6 +42,9 @@ type sessionJobs struct {
 	// seed holds log counters above the bytes that the case sent, so a case of
 	// a cap does not write 256 MiB. The reserve adds them to the stored chunks.
 	seed map[string]logSeed
+
+	// recordToken is the claim token of each step record.
+	recordToken int64
 }
 
 // logSeed is the log counter of a step that a cap case sets without writing
@@ -57,6 +60,7 @@ func newSessionJobs() *sessionJobs {
 	return &sessionJobs{
 		mu: sync.Mutex{}, calls: nil, logs: map[string]map[int][]byte{}, ended: map[string]int{},
 		failure: map[string]error{}, seed: map[string]logSeed{},
+		recordToken: 1,
 	}
 }
 
@@ -201,7 +205,12 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		}
 
 		records = append(records, job.StepRecord{
-			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
+			Name:        name,
+			Token:       f.recordToken,
+			ExitCode:    code,
+			StartedAt:   time.Unix(1, 0),
+			FinishedAt:  time.Unix(2, 0),
+			Log:         ref,
 			Earlier:     nil,
 			CleanupMode: "",
 			RunAs:       nil,
@@ -366,6 +375,14 @@ func (f *sessionJobs) seedLog(step string, chunks int, size int64) {
 	defer f.mu.Unlock()
 
 	f.seed[step] = logSeed{chunks: chunks, bytes: size}
+}
+
+// endPlan records the end of each step of the plan phase, with no call.
+func (f *sessionJobs) endPlan() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ended["init"], f.ended["plan"] = 0, 0
 }
 
 // initChunks returns the chunks that the fake stored for the step init.

@@ -47,6 +47,7 @@ var operationLabels = map[string]apidesc.Label{
 		"StartJobRequest",
 		apidesc.Named[unitRequest]("JobUnitRequest"),
 		apidesc.Named[locationRequest]("JobLocationRequest"),
+		apidesc.Named[editRequest]("JobEdit"),
 	), jobSchema),
 	apidesc.Pattern(http.MethodPost, approvalsPath): apidesc.Name(
 		"approveJob",
@@ -138,6 +139,8 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[breakGlassBody]("JobBreakGlass"),
 	apidesc.Named[triggerResponse]("JobTrigger"),
 	apidesc.Named[deliveryResponse]("JobDelivery"),
+	apidesc.Named[writeBackResponse]("JobWriteBack"),
+	apidesc.Named[editFileResponse]("JobEditFile"),
 	apidesc.Named[cleanupResponse]("JobCleanup"),
 	apidesc.Named[closedResponse]("JobClosed"),
 }

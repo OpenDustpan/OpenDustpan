@@ -182,22 +182,35 @@ func checkLauncherJob(body string) error {
 func buildLauncherBinary(t *testing.T) string {
 	t.Helper()
 
-	bin := filepath.Join(t.TempDir(), launcher.Binary)
+	return buildProgram(t, launcher.Binary, "opendustpan.org/opendustpan/cmd/dustpan-launcher")
+}
+
+// buildProgram builds the static program of the package pkg and returns its path.
+// The file has the name name.
+func buildProgram(t *testing.T, name, pkg string) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), name)
 
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("find the go tool: %v", err)
 	}
 
-	cmd := process(goBin, []string{"build", "-o", bin, "opendustpan.org/opendustpan/cmd/dustpan-launcher"},
+	cmd := process(goBin, []string{"build", "-o", bin, pkg},
 		append(os.Environ(), "CGO_ENABLED=0"))
 
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the launcher: %v\n%s", err, out)
+		t.Fatalf("build %s: %v\n%s", name, err, out)
 	}
 
 	return bin
 }
+
+// writePlan is the part of a tofu shim that writes the plan file which the
+// argument -out names. The launcher fails a plan phase that leaves no plan file.
+const writePlan = `for a in "$@"; do case "$a" in -out=*) echo plan > "${a#-out=}" ;; esac; done
+`
 
 // runLauncher runs the launcher binary in the mode run against env, with the
 // handoff token on the pipe of file descriptor 3, and returns its exit code
@@ -208,11 +221,21 @@ func runLauncher(t *testing.T, env *e2e.Env, bin, handoff string) (int, string) 
 
 	// The shim is a script and not a link to echo: on a host where echo is a
 	// multi-call binary, a link with another name fails with exit code 1.
-	return runLauncherWith(t, env, bin, handoff, "#!/bin/sh\necho \"$@\"\n")
+	return runLauncherWith(t, env, bin, handoff, "#!/bin/sh\necho \"$@\"\n"+writePlan)
 }
 
 // runLauncherWith is runLauncher with the text of the tofu shim.
 func runLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (int, string) {
+	t.Helper()
+
+	cmd, stderr := startLauncherWith(t, env, bin, handoff, shim)
+
+	return waitLauncher(t, cmd), stderr.String()
+}
+
+// startLauncherWith starts the launcher of runLauncherWith and does not wait
+// for its end. The caller reads the buffer after waitLauncher.
+func startLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (*exec.Cmd, *bytes.Buffer) {
 	t.Helper()
 
 	return startLauncher(t, env, &launcherCall{
@@ -231,9 +254,9 @@ type launcherCall struct {
 	attr *syscall.SysProcAttr
 }
 
-// startLauncher runs the launcher for call, and returns its exit code and its
-// messages.
-func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (int, string) {
+// startLauncher starts the launcher for call and does not wait for its end. The
+// caller reads the buffer after waitLauncher.
+func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (*exec.Cmd, *bytes.Buffer) {
 	t.Helper()
 
 	tools := filepath.Join(t.TempDir(), "test-shim-bin")
@@ -276,7 +299,7 @@ func startLauncher(t *testing.T, env *e2e.Env, call *launcherCall) (int, string)
 		t.Fatalf("start the launcher: %v", err)
 	}
 
-	return waitLauncher(t, cmd), stderr.String()
+	return cmd, &stderr
 }
 
 // waitLauncher waits for the end of the launcher, at most launcherLimit.
@@ -404,7 +427,7 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 		"  setsid sh -c 'echo $$ > " + pidFile + "; exec sleep 1000' </dev/null >/dev/null 2>&1 &\n" +
 		"  while [ ! -s " + pidFile + " ]; do :; done\n" +
 		"fi\n" +
-		"echo \"$@\"\n"
+		"echo \"$@\"\n" + writePlan
 
 	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
 	if code != int(launcher.ExitOK) {
@@ -505,7 +528,7 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 		"{\n" +
 		"  printf 'parent=%s\\n' \"$(cat /proc/$PPID/comm)\"\n" +
 		"  printf 'arg=[%s]\\n' \"$@\"\n" +
-		"} >> " + seen + "\n"
+		"} >> " + seen + "\n" + writePlan
 
 	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
 	if code != int(launcher.ExitOK) {
@@ -530,6 +553,12 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 	parent := filepath.Base(bin)
 	if len(parent) > 15 {
 		parent = parent[:15]
+	}
+
+	// As user 0, the launcher starts itself again without capabilities through
+	// /proc/self/exe, and the kernel then takes the name from that path.
+	if os.Geteuid() == 0 {
+		parent = "exe"
 	}
 
 	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +

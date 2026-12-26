@@ -2536,10 +2536,20 @@ SELECT pg_advisory_unlock(sqlc.arg(class)::int, hashtext(current_schema()))::boo
 -- each other.
 SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':passkey sign-in challenges', 0));
 
--- name: LockServerAuditScope :exec
+-- name: LockServerAuditScope :execrows
 -- Orders the appends of the audit scope @server, which has no namespace row
--- to lock. The key is fixed: 0x6175646974 is "audit" in ASCII.
-SELECT pg_advisory_xact_lock(418581342580);
+-- to lock. The key holds the search path, which each connection of the store
+-- gets from its configuration and which names the live schema. So installations
+-- that share a database in several schemas do not wait for each other. The key
+-- does not use current_schema(): during the rename of a restore swap that
+-- function can return the old name, or NULL. A NULL key takes no lock, so an
+-- empty path gives no row, and the caller refuses the write (see
+-- takeServerAuditLock).
+SELECT pg_advisory_xact_lock(k.key)
+FROM (
+    SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':server audit scope', 0) AS key
+) AS k
+WHERE k.key IS NOT NULL;
 
 -- name: PutGroupMapping :execrows
 INSERT INTO group_mappings (source, source_id, claim_value, group_id, created_by, created_at_ms)
@@ -2976,13 +2986,11 @@ FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessTokenByDigest :one
 -- The token, its owner and the token policy of the installation in one read,
--- so a policy change applies to the next lookup on every instance.
--- The live check is num_nulls(p.deleted_at_ms) = 1, not IS NULL, so no
--- partial index of the live rows can serve this lookup by ID.
--- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+-- so a policy change applies to the next lookup on every instance. The row of a
+-- deleted owner comes back too: the adapter refuses it and names the token.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
-  p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
+  p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -2995,7 +3003,7 @@ SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expire
 FROM access_tokens t
 JOIN principals p ON p.id = t.principal_id
 CROSS JOIN access_token_policy ap
-WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1;
+WHERE t.digest = $1 AND ap.id = 1;
 
 -- name: ListAccessTokens :many
 SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
@@ -6994,11 +7002,14 @@ JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.unit_tool = sqlc.arg(unit_tool) AND t.unit_id = sqlc.arg(unit_id);
 
 -- name: CountDeclaredFollowers :one
--- Count distinct dependents for a delete, without the graph page limit.
+-- Count distinct dependents for a delete, without the graph page limit. The
+-- subquery lets the planner search the triggers of one namespace instead of a
+-- scan of all of them.
 SELECT count(*) FROM (
     SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
     JOIN namespaces AS n ON n.id = t.namespace_id
-    WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.source_namespace = n.name
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = sqlc.arg(namespace))
+      AND t.kind = 'follows' AND t.source_namespace = n.name
       AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
       AND (EXISTS (SELECT 1 FROM inventory AS i
                    WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)

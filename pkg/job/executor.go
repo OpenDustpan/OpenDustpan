@@ -61,13 +61,11 @@ func FollowUpKey(id ID, k durable.Kind) string {
 }
 
 // Executor is the port that each way of running a job implements. The job
-// service calls Phases at start. A durable operation of KindAbandon calls
-// Abandon after the job ends.
-// The work itself goes through durable operations: an executor takes a
+// service calls Phases at start. The work itself goes through durable operations: an executor takes a
 // phase with Claimer.Claim, and reports through Claimer and Recorder.
 //
-// The write-back executor runs in the server. It claims KindWriteBack with
-// a durable.Runner. The runner executor is the server side of the runner
+// The write-back executor runs in the server. It claims KindWriteBack.
+// The runner executor is the server side of the runner
 // protocol. It claims a runner kind on behalf of the runner that asks.
 type Executor interface {
 	// Kind names the executor.
@@ -80,13 +78,6 @@ type Executor interface {
 	// unknown pool, a pool of another namespace than the unit, or no
 	// profile.
 	Phases(ctx context.Context, spec Spec) ([]PhaseKind, error)
-	// Abandon undoes what the job left open, after a cancel, a rejection or
-	// an expiry of a job that delivered. Write-back closes the review
-	// request that it opened when no merge happened. A direct push stays.
-	// A runner has nothing to undo and returns nil. It runs in a durable
-	// operation of KindAbandon, so it is safe to call more than once, and
-	// an error retries with the backoff of the durable runner.
-	Abandon(ctx context.Context, j *Job) error
 }
 
 // PhaseClaim is the hold of one executor on one phase. Claim is the

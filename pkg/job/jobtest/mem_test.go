@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
@@ -419,7 +420,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	key := string(ns) + "/" + j.IdempotencyKey
 
 	if first, ok := m.byKey(key, &j); ok {
-		if !reflect.DeepEqual(first.Spec, j.Spec) || first.RequestHash != j.RequestHash {
+		if !sameStart(first, &j) {
 			return job.Job{}, false, job.ErrKeyConflict
 		}
 
@@ -462,6 +463,11 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 
 	return m.appendAudit(&stored, e, key)
+}
+
+// sameStart reports whether b can be a retry of the start of a.
+func sameStart(a, b *job.Job) bool {
+	return job.SameEditStart(a, b) || reflect.DeepEqual(a.Spec, b.Spec) && a.RequestHash == b.RequestHash
 }
 
 // damagedBodyReason is the kind of the damage that DamageJobBody marks: the
@@ -552,6 +558,26 @@ func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	return copyJob(j), nil
 }
 
+// JobOfKey implements job.Store.
+func (m *memDB) JobOfKey(_ context.Context, ns namespace.Name, key string) (job.Job, bool, error) {
+	var none job.Job
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	id, ok := m.keys[string(ns)+"/"+key]
+	if key == "" || !ok {
+		return none, false, nil
+	}
+
+	j, ok := m.lookup(id)
+	if !ok || time.Since(j.CreatedAt) > idempotency.MinRetention {
+		return none, false, nil
+	}
+
+	return copyJob(j), true, nil
+}
+
 // List implements job.Store.
 func (m *memDB) List(_ context.Context, f job.Filter) (job.Page, error) {
 	m.mu.Lock()
@@ -635,7 +661,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, fmt.Errorf("%w: job %s", job.ErrDamaged, c.Job)
 	}
 
-	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+	if err := m.checkEntries(fence, e); err != nil {
 		return job.Job{}, err
 	}
 
@@ -1786,6 +1812,16 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,

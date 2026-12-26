@@ -436,24 +436,10 @@ type sessionDeps struct {
 func sessionDepsOf(cfg *settings, svc services, applyGate job.ApplyClaimGate) (sessionDeps, error) {
 	var deps sessionDeps
 
-	deps.recorder = cfg.jobRecorder
-
-	if deps.recorder == nil {
-		built, ok, err := newDurableRecorder(&jobRecorderInputs{
-			jobs: cfg.jobStore, blobs: cfg.blobStore, updates: cfg.updateStore, namespaceStore: cfg.namespaceStore,
-			wrapper: cfg.secretWrapper, now: cfg.now, namespaces: svc.namespaces, logger: cfg.logger,
-			retention: cfg.jobRetention, gate: applyGate,
-		})
-		if err != nil {
-			return deps, err
-		}
-
-		if ok {
-			deps.recorder = built
-		}
+	err := deps.setRecorder(cfg, svc, applyGate)
+	if err != nil {
+		return deps, err
 	}
-
-	var err error
 
 	if deps.plans, err = planDepsOf(deps.recorder, svc, cfg); err != nil {
 		return deps, err
@@ -464,6 +450,30 @@ func sessionDepsOf(cfg *settings, svc services, applyGate job.ApplyClaimGate) (s
 	}
 
 	return deps, nil
+}
+
+// setRecorder sets the recorder of WithJobRecorder, else the one that the server
+// builds itself. It sets none when the server lacks a part of it.
+func (d *sessionDeps) setRecorder(cfg *settings, svc services, applyGate job.ApplyClaimGate) error {
+	d.recorder = cfg.jobRecorder
+	if d.recorder != nil {
+		return nil
+	}
+
+	built, ok, err := newDurableRecorder(&jobRecorderInputs{
+		jobs: cfg.jobStore, blobs: cfg.blobStore, updates: cfg.updateStore, namespaceStore: cfg.namespaceStore,
+		wrapper: cfg.secretWrapper, now: cfg.now, namespaces: svc.namespaces, logger: cfg.logger,
+		retention: cfg.jobRetention, gate: applyGate,
+	})
+	if err != nil {
+		return err
+	}
+
+	if ok {
+		d.recorder = built
+	}
+
+	return nil
 }
 
 // jobTokenIssuer is what the credentials path of a job session needs: the
@@ -684,8 +694,8 @@ func newProxySessionService(cfg *settings, svc services) (*proxysessionsvc.Servi
 
 	proxies, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: settingsStore, Rules: rules.ProxyRules(), Secrets: svc.secrets, Namespaces: svc.namespaces,
-		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Units: cfg.inventoryReader,
-		Audit: entries, Logger: cfg.logger, Now: cfg.now,
+		Operations: cfg.durableStore, Claims: cfg.runners, Jobs: cfg.jobStore, Runners: cfg.runners,
+		Units: cfg.inventoryReader, Audit: entries, Logger: cfg.logger, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("proxy session service: %w", err)

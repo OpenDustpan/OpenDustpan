@@ -325,7 +325,7 @@ server also refuses a request with the cookie from another site. An
 
 A console on another origin sends a preflight request. For an origin in
 `--allowed-origins`, the server allows the headers `Authorization`,
-`Content-Type`, `Dustpan-Channel`, `Idempotency-Key`, `If-Match` and
+`Content-Type`, `Dustpan-Channel`, `Idempotency-Key`, `If-Match`, `If-None-Match` and
 `X-Dustpan-CSRF`, and the methods GET, POST, PUT, PATCH and DELETE, with
 credentials. It caches the answer for 600 seconds. On an answer to a request,
 the server sets `Access-Control-Expose-Headers: Retry-After, ETag, Idempotent-Replayed`,
