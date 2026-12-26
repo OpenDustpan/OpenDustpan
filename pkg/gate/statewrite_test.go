@@ -1649,7 +1649,6 @@ func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
 		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed"},
 		{"unless", "false", count, "state read failed"},
 		{"whole record", "context.state.available && context.state == context.state", "", "state read failed"},
-		{"whole context", "context.state.available && context == context", "", "state read failed"},
 		{"claimed encryption", count, "", "state is client-encrypted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

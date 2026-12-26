@@ -16,6 +16,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 )
 
+// contextVariable is the name of the variable that holds the facts.
+const contextVariable = "context"
+
 // clauseTemplates parse one clause of a gate. The text of a gate is only
 // a parse input: the engine builds the policy from the parsed expressions.
 const (
@@ -75,6 +78,10 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 // independentOfState checks both clauses, including branches that short-circuit.
 // Stop at a read of the flag or of another group. A use of the whole context
 // or state record can read the contents indirectly.
+//
+// Defense in depth: checkWholeContext refuses a gate with the whole context
+// before this. The check here stays and does not rely on it, so that such a gate
+// never counts as independent of the state.
 func independentOfState(p *xast.Policy) bool {
 	independent := true
 	visit := func(n xast.IsNode) bool {
@@ -87,7 +94,7 @@ func independentOfState(p *xast.Policy) bool {
 				return false
 			}
 		}
-		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == "context" {
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
 			independent = false
 		}
 		return independent
@@ -132,6 +139,10 @@ func buildGate(ts *typedSchema, p *gate.Policy) (*xast.Policy, error) {
 	}
 
 	if err := checkNoAction(xp); err != nil {
+		return nil, err
+	}
+
+	if err := checkWholeContext(xp); err != nil {
 		return nil, err
 	}
 
@@ -283,6 +294,36 @@ func checkReads(p *xast.Policy) error {
 	return nil
 }
 
+// checkWholeContext refuses a gate that uses context and does not name a fact or a
+// group of it at the same place. A gate that puts the whole context in an if, a
+// record, a set or a comparison can read a fact in a form that checkReads does not
+// see. The gate then reads an unknown count as 0.
+//
+// An access limit does not need this rule: its schema has no group with the flag
+// available and no path set.
+func checkWholeContext(p *xast.Policy) error {
+	contexts, named := 0, 0
+
+	forEachNode(p, func(n xast.IsNode) {
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == contextVariable {
+			contexts++
+		}
+
+		if _, ok := contextGroup(n); ok {
+			named++
+		}
+	})
+
+	// Each named fact holds one context, so a greater count is a context with no name.
+	if contexts > named {
+		return fmt.Errorf(
+			"%w: write the name of a fact directly after context, for example context.plan.available", errPolicy,
+		)
+	}
+
+	return nil
+}
+
 // checkClauseReads applies the rules of checkReads to one clause.
 func checkClauseReads(body xast.Node) error {
 	var (
@@ -388,7 +429,7 @@ func contextGroup(n xast.IsNode) (gate.Group, bool) {
 	}
 
 	v, ok := acc.Arg.(xast.NodeTypeVariable)
-	if !ok || v.Name != "context" {
+	if !ok || v.Name != contextVariable {
 		return "", false
 	}
 
