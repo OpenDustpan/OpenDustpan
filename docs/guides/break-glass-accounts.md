@@ -213,6 +213,94 @@ cannot read. The sessions of other people do not read the setting, so they
 are not refused. To find the cause, read the setting with
 `GET /api/dustpan/v1/settings`.
 
+## No access token
+
+A break-glass account has no access token. A token lives longer than the console
+session and has no typed reason, so the account gets none:
+
+- `POST /api/dustpan/v1/me/tokens` and
+  `POST /api/dustpan/v1/me/tokens/{id}/rotate` answer 403 with the error code
+  `break-glass.no-access-token`.
+- The server refuses each request with a token that the account already has. The
+  answer is 401, and the
+  [entry of the refused token](audit-log.md#refused-access-token-entries) has the
+  reason `break-glass account`.
+- The server also refuses the next request of an update of the Pulumi CLI that
+  such a token started before. This refusal has no audit entry. Changes in
+  progress can finish without a record in the state.
+
+The account can still list its tokens and revoke them. The list can show such a
+token as active, because only its expiry or a revoke ends it.
+
+### Use a CLI in an emergency
+
+The Pulumi CLI and the OpenTofu CLI sign in with an access token, so a person
+cannot use them as a break-glass account. When the emergency needs a CLI, make a
+service principal for it in the console session. Its access has its own grant,
+its own end time and its own audit entries. The steps need a role on the
+installation that holds `server:manage-principals`,
+`principal:manage-tokens` and `namespace:manage-access`, for example
+`site-administrator`. The account must also hold each action that it gives.
+Steps 2 and 3 need a recent sign-in: after more than 15 minutes, sign in again.
+
+1. Make the service principal with `POST /api/server/principals`. The answer
+   holds its `id`:
+
+    ```json
+    {"subject": "recovery-cli", "kind": "service"}
+    ```
+
+2. Give it a role on the namespace that you must repair, with an end time. Send
+   `POST /api/server/namespaces/{namespace}/grants`:
+
+    ```json
+    {"subject": "principal:<id>", "role": "maintainer", "expiresAt": "<RFC 3339 time>"}
+    ```
+
+3. Make a token with the same end time. Send
+   `POST /api/server/principals/{id}/tokens`. The answer shows the secret one
+   time:
+
+    ```json
+    {"name": "recovery", "expiresAt": "<RFC 3339 time>"}
+    ```
+
+4. Use the token in the CLI. See [Access tokens](access-tokens.md).
+5. After the work, disable the service principal with
+   `POST /api/server/principals/{id}/disable`. Its token stops at once.
+
+The token does not end with the console session. It ends at its end time, when
+you disable the service principal, or when the break-glass account
+[loses `principal:manage-tokens`](access-tokens.md#a-service-token-ends-when-its-maker-loses-access).
+Always send `expiresAt`: without it, the token gets the default end time and the
+grant has none.
+
+The audit entries of steps 1 to 3 name the break-glass account. The entries of
+the CLI name the service principal and the ID of the token, and the token names
+its maker. Read them after the emergency.
+
+### What stays after the session
+
+A session of a break-glass account can make changes that stay. This list is not
+complete. Read the audit log for the time of the session.
+
+| Change | Result |
+| --- | --- |
+| An access token of the account | Refused |
+| A password for the account | Refused |
+| A link from a Git host account to the account | Refused |
+| A new passkey for the account | Stays. Each sign-in with it needs a reason, writes the alert and has the session limit |
+| A grant to the account | Stays, until its end time or a revoke. A person can use it only after a new break-glass sign-in. The server also reads it for a job, a trigger or a service token that the account made |
+| A token of a service principal, a trust rule | Stays. It acts as the service principal, and never as the account |
+| A job that the session starts | Acts as the account until the job ends |
+| A trigger | Stays. It can start jobs after the session while the account keeps its grants |
+| A sign-in or access of another person: a local user, a reset code, a grant, a group member, a sign-in provider | Stays. A sign-in of that person has no break-glass reason, alert or session limit |
+| Another break-glass account | Stays. It has the same rules as this one |
+| A join token of a runner, and the runner | The token ends after 7 days at most. The runner stays |
+| A setting, for example the session limit | Stays |
+
+Undo each change that the repair does not need.
+
 ## The alert after failed assertions
 
 Each failed passkey response for a credential of a break-glass account counts

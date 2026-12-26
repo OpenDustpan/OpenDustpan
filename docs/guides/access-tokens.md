@@ -41,6 +41,10 @@ server asks for no fresh sign-in, and an access token that holds the grant may
 approve a `destroy` and make a setting weaker (see "The setting freshAuthEnabled"
 in [approval rules](approval-rules.md)).
 
+A break-glass account cannot make a token. The answer is `403` with the code
+`break-glass.no-access-token`: see
+[No access token](break-glass-accounts.md#no-access-token).
+
 Make the token in the console. A stored access token gets `403` with `mfa.fresh-step-required`. The body of the create is:
 
 ```json

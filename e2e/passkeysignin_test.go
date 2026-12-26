@@ -304,7 +304,11 @@ func runBreakGlassPasskeyOnStore(t *testing.T, env *e2e.Env) {
 
 	body := p.finishBody(t, webauthntest.For(p.begin(t)), reason)
 	p.finish(t, body).want(t, "break-glass sign-in", http.StatusNoContent, "")
-	p.readSession(t, "break-glass:ana")
+	csrf := p.readSession(t, "break-glass:ana")
+
+	// A token would outlive the session, so the account gets none.
+	p.send(t, http.MethodPost, "/api/dustpan/v1/me/tokens", `{"name":"laptop"}`, asBrowser(csrf)).
+		want(t, "make a token as a break-glass account", http.StatusForbidden, "break-glass.no-access-token")
 
 	entries, notes := env.ServerRecords(ctx, t)
 

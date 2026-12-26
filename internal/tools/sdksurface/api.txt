@@ -96,6 +96,7 @@ const pkg/accesstoken.MinExchangeLifetime time.Duration = 60000000000
 const pkg/accesstoken.MinInactivity time.Duration = 3600000000000
 const pkg/accesstoken.PolicyRef untyped string = "token-policy"
 const pkg/accesstoken.ReasonAccountInactive pkg/accesstoken.Reason = "account inactive"
+const pkg/accesstoken.ReasonBreakGlass pkg/accesstoken.Reason = "break-glass account"
 const pkg/accesstoken.ReasonDisabled pkg/accesstoken.Reason = "disabled"
 const pkg/accesstoken.ReasonExpired pkg/accesstoken.Reason = "expired"
 const pkg/accesstoken.ReasonHousekeeping pkg/accesstoken.Reason = "housekeeping principal"
@@ -8334,6 +8335,7 @@ var pkg/access.ErrUnitMissing error
 var pkg/access.ErrUnitMoved error
 var pkg/access.ErrUnknownAction error
 var pkg/accesstoken.ErrAlreadyExists error
+var pkg/accesstoken.ErrBreakGlassToken error
 var pkg/accesstoken.ErrEnded error
 var pkg/accesstoken.ErrInvalid error
 var pkg/accesstoken.ErrInvalidMakerID error
