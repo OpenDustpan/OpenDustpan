@@ -1,9 +1,11 @@
 package run
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -147,5 +149,56 @@ func TestLogSinkRefusesAChunkWithoutTheClaim(t *testing.T) {
 
 	if calls[0] != "job-2/plan step "+claimLostReason {
 		t.Fatalf("audit call = %q, want the claim, the step and the reason", calls[0])
+	}
+}
+
+// TestAFlushShowsNoPartOfASecret flushes the log after each byte, as the timer can.
+// No flush sends a part of a secret that is not complete.
+func TestAFlushShowsNoPartOfASecret(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	s := newLogSink(t.Context(), r, "step")
+
+	var sent strings.Builder
+
+	s.put = func(_ int, chunk []byte) error {
+		sent.Write(chunk)
+
+		return nil
+	}
+	s.wait = func(time.Duration) bool { return true }
+
+	m := launcher.NewMasker(s.add)
+	for _, secret := range []string{"admin", "admin-x9", "x9-tail"} {
+		if err := m.Add([]byte(secret)); err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+	}
+
+	const text = "user admin-x9-tail end admin-x"
+
+	const want = "user [masked] end [masked]-x"
+
+	for i := range len(text) {
+		if err := m.Mask([]byte(text[i : i+1])); err != nil {
+			t.Fatalf("Mask: %v", err)
+		}
+
+		s.flush()
+
+		if !strings.HasPrefix(want, sent.String()) {
+			t.Fatalf("after %q the log is %q, want a start of %q", text[:i+1], sent.String(), want)
+		}
+	}
+
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s.flush()
+
+	if sent.String() != want {
+		t.Errorf("log = %q, want %q", sent.String(), want)
 	}
 }
