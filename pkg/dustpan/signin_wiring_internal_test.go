@@ -238,6 +238,12 @@ func TestNewServerSessionsApplyInactivity(t *testing.T) {
 		t.Fatalf("set the session policy: %v", err)
 	}
 
+	// The first start records the issuer of the provider. With people of the
+	// provider and no record, a start fails.
+	if err := w.srv.Start(ctx); err != nil {
+		t.Fatalf("start the server: %v", err)
+	}
+
 	w.person(t, "prn-alice", false)
 	w.person(t, "prn-glass", true)
 

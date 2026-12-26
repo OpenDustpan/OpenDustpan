@@ -58,7 +58,7 @@ func TestBindProvidersNamesABackup(t *testing.T) {
 		}
 
 		err := session.BindProviders(t.Context(), store, next, time.Unix(1, 0))
-		if !errors.Is(err, session.ErrBindingLost) {
+		if err == nil || !errors.Is(err, session.ErrBindingLost) {
 			t.Fatalf("%+v: err = %v, want ErrBindingLost", people, err)
 		}
 
