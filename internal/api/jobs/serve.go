@@ -501,7 +501,7 @@ func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
 
 // reasonPending tells why a job has no result yet, and what to do when it gets none.
 const reasonPending = "the server has no result yet; after 1 day without a result, " +
-	"look for a denial of job:reconcile in the audit log and compare the commits in the repository"
+	"look for a denial of job:reconcile in the audit log and check that the commit that you applied has the change"
 
 // verificationNoteOf returns the note of the verification of j. A job with no result has
 // a reason too, so that a person can see why.

@@ -197,7 +197,7 @@ revert the commit.
 | `failed`, and GitHub did not answer | The server tried each step 5 times | Send the edit again when GitHub answers |
 | `failed` with the text "the result of the direct push is not known" | The answer of a direct push got lost | Search the branch for the trailer `Dustpan-Job` with the job ID before you send the edit again |
 | `rejected` | A person closed the pull request, or merged it without the values of the edit | Read the `reason` of the job |
-| `succeeded`, and `verification` is `pending` for more than one day | The server got no result, for example after a restore. `verificationReason` has the details. | Nothing waits for this job, so you do not need to cancel it. In the repository, make sure that the commit that you applied contains the commit in `delivery.commit`. |
+| `succeeded`, and `verification` is `pending` for more than one day | The server got no result, for example after a restore. `verificationReason` says what to look for. | Nothing waits for this job, so you do not need to cancel it. In the repository, make sure that the files at the commit that you applied have the values of your edit. Or make sure that this commit contains the merge commit of the pull request, or `delivery.commit` for a direct push. |
 
 To stop a job before the merge, see [Cancel a job](job-cancel.md). The server then closes the
 pull request and deletes its branch, but keeps a branch that has a commit of a person.
