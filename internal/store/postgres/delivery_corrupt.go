@@ -25,6 +25,8 @@ func refuseCorruptDelivery(
 		return trigger.ErrNotFound
 	}
 	entry := triggerstore.CorruptDeliveryEntry(fence.Namespace, nowMS)
+	// Defense in depth: the entry takes its namespace from the fence, and the
+	// update compares the fence. This check does not rely on either.
 	if err := checkFencedEntry(fence, entry); err != nil {
 		return namespace.ErrUnavailable
 	}

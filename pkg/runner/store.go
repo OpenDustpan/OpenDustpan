@@ -120,6 +120,13 @@ type MemberStore interface {
 	RotateKey(ctx context.Context, r Rotation, fence namespace.Fence, e []audit.Entry) (Runner, error)
 	// SetDraining sets or clears the drain of the runner id. A draining
 	// runner claims no new work. It returns ErrNotFound and ErrRetired.
+	//
+	// When the context of a drain or a retire carries an
+	// idempotency.Completion, the store stores the answer of the request as
+	// the last step of the transaction of the write, with a nil result. A
+	// write that fails stores no answer. The write returns
+	// idempotency.ErrLost, and changes nothing (no row and no audit entry),
+	// when the pending record of the request is not in place.
 	SetDraining(ctx context.Context, id string, draining bool, fence namespace.Fence, e []audit.Entry) error
 	// Retire retires the runner id at now. Its key then authenticates
 	// nothing. In the same transaction it expires every live claim of the
@@ -127,7 +134,10 @@ type MemberStore interface {
 	// takeover, and it ends every job session of the runner:
 	// SessionStore.Session returns ErrRetired for them. It
 	// returns ErrNotFound for an unknown runner. A retire of a retired
-	// runner changes nothing. The runner management API accepts a retire
+	// runner changes nothing and appends no audit entry, but it stores the
+	// answer of a Completion, as SetDraining says. A store that does this in
+	// a second transaction checks the fence, the namespace and the
+	// retirement again there. The runner management API accepts a retire
 	// in maintenance mode, because a retire reduces the work of the runners.
 	Retire(ctx context.Context, id string, now time.Time, fence namespace.Fence, e []audit.Entry) error
 }

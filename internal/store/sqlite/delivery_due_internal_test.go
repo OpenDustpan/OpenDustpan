@@ -93,14 +93,14 @@ func checkDueLock(t *testing.T, s *Store) {
 func TestFollowsDeliveryUpdate(t *testing.T) {
 	t.Parallel()
 	s := openInternalTemplated(t)
-	dueFixture(t, s).CheckClaimWrite(t, claimDeliveryTx(t, s, "one"))
+	dueFixture(t, s).CheckClaimWrite(t, claimDeliveryTx(t, s, "ns-claim"))
 }
 
 func claimDeliveryTx(t *testing.T, s *Store, ns string) storetest.ClaimTx {
 	t.Helper()
 	ctx := t.Context()
 	return func(run func(storetest.DueRow, storetest.ClaimWrite) error) error {
-		return s.inTx(ctx, func(q *db.Queries) error {
+		return s.inFencedTx(ctx, storetest.DeliveryFence(), func(q *db.Queries) error {
 			row, err := q.LockDueFollowsDelivery(
 				ctx,
 				db.LockDueFollowsDeliveryParams{NamespaceID: ns, NowMs: storetest.DueNow},
@@ -110,8 +110,9 @@ func claimDeliveryTx(t *testing.T, s *Store, ns string) storetest.ClaimTx {
 			}
 			return run(
 				storetest.DueRow(row),
-				func(old storetest.DueRow, now int64, claim string, next int64) (int64, error) {
+				func(fence namespace.Fence, old storetest.DueRow, now int64, claim string, next int64) (int64, error) {
 					return q.ClaimFollowsDelivery(ctx, db.ClaimFollowsDeliveryParams{
+						Namespace: fence.Namespace.String(), FenceVersion: fence.FailoverVersion,
 						ClaimID: claim, NextAttemptMs: next,
 						NamespaceID: old.NamespaceID, TriggerID: old.TriggerID, VersionID: old.VersionID,
 						SourceUnitID: old.SourceUnitID, TargetUnitID: old.TargetUnitID, RunAsID: old.RunAsID,

@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-01. Decisions 1 to 9 are answers of the project manager under the owner's delegation. The owner accepts them with the merge.
 
+Changed by:
+
+- ADR 452 extends decision 6: the form of the signed log URL and the end of its validity.
+
 Changes:
 
 - Changes ADR 190 decision 10: a merge queue entry is a request to apply, and the account that queued the entry is the requester.
