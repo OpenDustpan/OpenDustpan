@@ -53,7 +53,7 @@ The worker runs in each server process and asks for work every 5 seconds, as the
 
 `TestFollowsDeliveryDue` checks the selection in both stores. Task 2.4.1 still needs to call `LockDueFollowsDelivery` in the fenced transaction, validate the row there and conditionally record the claim. Selection alone gives no authority to start a job.
 
-**Agent decision for a damaged due time.** The statements of this slice take a row as due only when its next try is at or before the store time. A pending row with a time far in the future is not selected yet. It blocks no other row, and only a clock that moved back or a direct change of the database makes such a row. Task 2.4.1 adds the rule that a try planned more than 61 minutes ahead is due at once to each statement. No production code calls the statements before that task.
+**The 61-minute rule comes later.** The statements of this slice take a row as due only when its next try is at or before the store time. They do not have the rule of "Damaged rows" for a try that is planned more than 61 minutes ahead. Task 2.4.1 adds it to each statement. No production code calls the statements before that task.
 
 **Fairness.** A round takes at most one due delivery from each namespace. The next round continues after the last namespace of the round before. A process runs at most 4 tries at the same time. So a namespace with 1000 due deliveries delays another namespace by one round. A round that found work is followed by the next round at once, and the 5 seconds count only after a round with no work.
 
