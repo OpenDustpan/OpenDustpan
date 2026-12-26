@@ -5645,6 +5645,24 @@ func (q *Queries) DeleteSignInProvider(ctx context.Context, providerID string) (
 	return result.RowsAffected()
 }
 
+const deleteSourceSnapshot = `-- name: DeleteSourceSnapshot :exec
+DELETE FROM source_snapshots WHERE id = ?1
+`
+
+func (q *Queries) DeleteSourceSnapshot(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteSourceSnapshot, id)
+	return err
+}
+
+const deleteSourceSnapshotJobs = `-- name: DeleteSourceSnapshotJobs :exec
+DELETE FROM source_snapshot_jobs WHERE snapshot_id = ?1
+`
+
+func (q *Queries) DeleteSourceSnapshotJobs(ctx context.Context, snapshotID string) error {
+	_, err := q.db.ExecContext(ctx, deleteSourceSnapshotJobs, snapshotID)
+	return err
+}
+
 const deleteStackTags = `-- name: DeleteStackTags :exec
 DELETE FROM stack_tags
 WHERE stack_id = ?
@@ -7286,6 +7304,33 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	var i GetAgentConnectionPendingRow
 	err := row.Scan(&i.Document, &i.Version)
 	return i, err
+}
+
+const getAgentHMACKey = `-- name: GetAgentHMACKey :many
+SELECT ref, ciphertext FROM agent_hmac_key LIMIT 2
+`
+
+func (q *Queries) GetAgentHMACKey(ctx context.Context) ([]AgentHmacKey, error) {
+	rows, err := q.db.QueryContext(ctx, getAgentHMACKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentHmacKey
+	for rows.Next() {
+		var i AgentHmacKey
+		if err := rows.Scan(&i.Ref, &i.Ciphertext); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getAgentProbe = `-- name: GetAgentProbe :one
@@ -9975,6 +10020,63 @@ func (q *Queries) GetLiveProfileByName(ctx context.Context, arg GetLiveProfileBy
 	return i, err
 }
 
+const getLiveSourceSnapshot = `-- name: GetLiveSourceSnapshot :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       CAST(EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) AS INTEGER) AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = ?1 AND s.snapshot_key = ?2 AND s.state IN ('fetching', 'ready')
+`
+
+type GetLiveSourceSnapshotParams struct {
+	Namespace   string
+	SnapshotKey string
+}
+
+type GetLiveSourceSnapshotRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+	FetchEnded  int64
+}
+
+// The live snapshot of a namespace with a key. fetch_ended tells that the durable
+// operation of the fetch is at its end. The index
+// source_snapshots_live holds at most one.
+func (q *Queries) GetLiveSourceSnapshot(ctx context.Context, arg GetLiveSourceSnapshotParams) (GetLiveSourceSnapshotRow, error) {
+	row := q.db.QueryRowContext(ctx, getLiveSourceSnapshot, arg.Namespace, arg.SnapshotKey)
+	var i GetLiveSourceSnapshotRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+		&i.FetchEnded,
+	)
+	return i, err
+}
+
 const getLocalUser = `-- name: GetLocalUser :one
 SELECT id, principal_id, user_name, password_hash, password_set_at_ms, change_required, demo, created_by, created_at_ms
 FROM local_users WHERE id = ?
@@ -12525,6 +12627,118 @@ func (q *Queries) GetSignInProviderEnabled(ctx context.Context, providerID strin
 	return enabled, err
 }
 
+const getSourceSnapshot = `-- name: GetSourceSnapshot :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       CAST(EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) AS INTEGER) AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE n.name = ?1 AND s.id = ?2
+`
+
+type GetSourceSnapshotParams struct {
+	Namespace string
+	ID        string
+}
+
+type GetSourceSnapshotRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+	FetchEnded  int64
+}
+
+func (q *Queries) GetSourceSnapshot(ctx context.Context, arg GetSourceSnapshotParams) (GetSourceSnapshotRow, error) {
+	row := q.db.QueryRowContext(ctx, getSourceSnapshot, arg.Namespace, arg.ID)
+	var i GetSourceSnapshotRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+		&i.FetchEnded,
+	)
+	return i, err
+}
+
+const getSourceSnapshotOfJob = `-- name: GetSourceSnapshotOfJob :one
+SELECT s.id, s.namespace_id, n.name AS namespace, s.snapshot_key, s.request, s.state, s.pack_blob,
+       s.pack_sha256, s.pack_size, s.reason, s.created_at_ms, s.ended_at_ms,
+       CAST(EXISTS (
+           SELECT 1 FROM durable_operations AS d
+           WHERE d.start_key = 'source.fetch/' || s.id AND d.state IN ('succeeded', 'failed', 'canceled')
+       ) AS INTEGER) AS fetch_ended
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+JOIN source_snapshot_jobs AS l ON l.snapshot_id = s.id
+WHERE n.name = ?1 AND l.job_id = ?2
+ORDER BY l.linked_at_ms DESC, s.id
+LIMIT 1
+`
+
+type GetSourceSnapshotOfJobParams struct {
+	Namespace string
+	JobID     string
+}
+
+type GetSourceSnapshotOfJobRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	State       string
+	PackBlob    string
+	PackSha256  string
+	PackSize    int64
+	Reason      string
+	CreatedAtMs int64
+	EndedAtMs   int64
+	FetchEnded  int64
+}
+
+// The snapshot that the job linked to last.
+func (q *Queries) GetSourceSnapshotOfJob(ctx context.Context, arg GetSourceSnapshotOfJobParams) (GetSourceSnapshotOfJobRow, error) {
+	row := q.db.QueryRowContext(ctx, getSourceSnapshotOfJob, arg.Namespace, arg.JobID)
+	var i GetSourceSnapshotOfJobRow
+	err := row.Scan(
+		&i.ID,
+		&i.NamespaceID,
+		&i.Namespace,
+		&i.SnapshotKey,
+		&i.Request,
+		&i.State,
+		&i.PackBlob,
+		&i.PackSha256,
+		&i.PackSize,
+		&i.Reason,
+		&i.CreatedAtMs,
+		&i.EndedAtMs,
+		&i.FetchEnded,
+	)
+	return i, err
+}
+
 const getStack = `-- name: GetStack :one
 SELECT s.namespace, s.project, s.name, s.id, n.id AS namespace_id, s.version, s.created_at_ms, s.updated_at_ms
 FROM stacks AS s
@@ -12878,7 +13092,7 @@ func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) (Te
 
 const getTrigger = `-- name: GetTrigger :one
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -12901,6 +13115,7 @@ type GetTriggerRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -12924,6 +13139,7 @@ func (q *Queries) GetTrigger(ctx context.Context, arg GetTriggerParams) (GetTrig
 		&i.SourceNamespace,
 		&i.SourceTool,
 		&i.SourceUnitID,
+		&i.Paths,
 		&i.Enabled,
 		&i.LastSaverSubject,
 		&i.LastSaverID,
@@ -14061,6 +14277,18 @@ func (q *Queries) HasAgentProbeUsage(ctx context.Context, probeID string) (bool,
 	return exists, err
 }
 
+const hasSourceSnapshot = `-- name: HasSourceSnapshot :one
+SELECT EXISTS (SELECT 1 FROM source_snapshots WHERE id = ?1)
+`
+
+// Also reports a snapshot in the state deleting.
+func (q *Queries) HasSourceSnapshot(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasSourceSnapshot, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestUpdateVersion = `-- name: HighestUpdateVersion :one
 SELECT CAST(COALESCE(MAX(version), 0) AS INTEGER)
 FROM updates
@@ -14110,6 +14338,20 @@ func (q *Queries) InsertAgentEgressAllowlistRule(ctx context.Context, arg Insert
 		arg.Http,
 	)
 	return err
+}
+
+const insertAgentHMACKey = `-- name: InsertAgentHMACKey :execrows
+INSERT INTO agent_hmac_key (ref, ciphertext)
+VALUES ('agent-hmac-key', ?)
+ON CONFLICT (ref) DO NOTHING
+`
+
+func (q *Queries) InsertAgentHMACKey(ctx context.Context, ciphertext []byte) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertAgentHMACKey, ciphertext)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertAgentProbe = `-- name: InsertAgentProbe :execrows
@@ -16949,6 +17191,40 @@ func (q *Queries) InsertSessionKey(ctx context.Context, arg InsertSessionKeyPara
 	return result.RowsAffected()
 }
 
+const insertSourceSnapshot = `-- name: InsertSourceSnapshot :execrows
+INSERT INTO source_snapshots (
+    id, namespace_id, snapshot_key, request, state, pack_blob, pack_sha256, pack_size, reason, created_at_ms,
+    ended_at_ms
+) VALUES (
+    ?1, (SELECT n.id FROM namespaces AS n WHERE n.name = ?2), ?3,
+    ?4, 'fetching', '', '', 0, '', ?5, 0
+)
+ON CONFLICT (namespace_id, snapshot_key) WHERE state IN ('fetching', 'ready') DO NOTHING
+`
+
+type InsertSourceSnapshotParams struct {
+	ID          string
+	Namespace   string
+	SnapshotKey string
+	Request     string
+	CreatedAtMs int64
+}
+
+// Inserts nothing when a live snapshot of the namespace has the key.
+func (q *Queries) InsertSourceSnapshot(ctx context.Context, arg InsertSourceSnapshotParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertSourceSnapshot,
+		arg.ID,
+		arg.Namespace,
+		arg.SnapshotKey,
+		arg.Request,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertTicket = `-- name: InsertTicket :execrows
 INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES (?, ?, ?)
 ON CONFLICT DO NOTHING
@@ -17366,6 +17642,32 @@ func (q *Queries) InsertWorkspaceResourceChange(ctx context.Context, arg InsertW
 	return err
 }
 
+const isSourceSnapshotInUse = `-- name: IsSourceSnapshotInUse :one
+SELECT EXISTS (
+    SELECT 1 FROM source_snapshot_jobs AS l
+    LEFT JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = ?1
+      AND (l.linked_at_ms >= ?2
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= ?2)
+)
+`
+
+type IsSourceSnapshotInUseParams struct {
+	SnapshotID string
+	BeforeMs   int64
+}
+
+// Reports whether an open job names the snapshot, or whether the link of a job
+// or the end of a job is at or after the given time. A job start links its job
+// before the row of the job exists, so the time of the link counts too.
+func (q *Queries) IsSourceSnapshotInUse(ctx context.Context, arg IsSourceSnapshotInUseParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isSourceSnapshotInUse, arg.SnapshotID, arg.BeforeMs)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const journalBatchRefs = `-- name: JournalBatchRefs :many
 SELECT blob_key, sha256, size FROM update_journal
 WHERE stack_id = ? AND update_id = ?
@@ -17699,6 +18001,30 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 	var finalized_at_ms int64
 	err := row.Scan(&finalized_at_ms)
 	return finalized_at_ms, err
+}
+
+const linkSourceSnapshotJob = `-- name: LinkSourceSnapshotJob :exec
+INSERT INTO source_snapshot_jobs (snapshot_id, job_id, linked_at_ms)
+VALUES (
+    ?1, ?2,
+    max(CAST(?3 AS INTEGER), (
+        SELECT COALESCE(max(l.linked_at_ms), 0) + 1 FROM source_snapshot_jobs AS l WHERE l.job_id = ?2
+    ))
+)
+ON CONFLICT (snapshot_id, job_id) DO UPDATE SET linked_at_ms = excluded.linked_at_ms
+`
+
+type LinkSourceSnapshotJobParams struct {
+	SnapshotID string
+	JobID      string
+	LinkedAtMs int64
+}
+
+// The new link of a job is always later than its other links, also in one
+// millisecond and after a step back of the clock.
+func (q *Queries) LinkSourceSnapshotJob(ctx context.Context, arg LinkSourceSnapshotJobParams) error {
+	_, err := q.db.ExecContext(ctx, linkSourceSnapshotJob, arg.SnapshotID, arg.JobID, arg.LinkedAtMs)
+	return err
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
@@ -18848,7 +19174,7 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 
 const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -18866,7 +19192,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, paths, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id),
@@ -18891,6 +19217,7 @@ type ListDeclaredFollowersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -18921,6 +19248,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -18944,7 +19272,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 
 const listDeclaredFollowersOfSource = `-- name: ListDeclaredFollowersOfSource :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -18958,7 +19286,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, paths, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY unit_tool, unit_id
@@ -18983,6 +19311,7 @@ type ListDeclaredFollowersOfSourceRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -19020,6 +19349,7 @@ func (q *Queries) ListDeclaredFollowersOfSource(ctx context.Context, arg ListDec
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -19208,7 +19538,7 @@ func (q *Queries) ListDurableSteps(ctx context.Context, operationID string) ([]L
 
 const listEnabledFollowTriggers = `-- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -19227,6 +19557,7 @@ type ListEnabledFollowTriggersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -19256,6 +19587,7 @@ func (q *Queries) ListEnabledFollowTriggers(ctx context.Context, namespace strin
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -19567,6 +19899,60 @@ func (q *Queries) ListExpiredProfiles(ctx context.Context, arg ListExpiredProfil
 			&i.DeletionProtection,
 			&i.NamespaceName,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExpiredSourceSnapshots = `-- name: ListExpiredSourceSnapshots :many
+SELECT s.id, s.namespace_id, n.name AS namespace
+FROM source_snapshots AS s
+JOIN namespaces AS n ON n.id = s.namespace_id
+WHERE s.id > ?1 AND (s.state = 'deleting' OR s.created_at_ms < ?2 AND NOT EXISTS (
+    SELECT 1 FROM source_snapshot_jobs AS l
+    LEFT JOIN jobs AS j ON j.id = l.job_id
+    WHERE l.snapshot_id = s.id
+      AND (l.linked_at_ms >= ?2
+        OR j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired', 'blocked')
+        OR j.state_changed_at_ms >= ?2)
+))
+ORDER BY s.id
+LIMIT ?3
+`
+
+type ListExpiredSourceSnapshotsParams struct {
+	AfterID   string
+	BeforeMs  int64
+	PageLimit int64
+}
+
+type ListExpiredSourceSnapshotsRow struct {
+	ID          string
+	NamespaceID string
+	Namespace   string
+}
+
+// The snapshots of every namespace in the state deleting, and those that are older
+// than the given time and that IsSourceSnapshotInUse does not report. It reads no
+// request, so a row that is not valid never stops the retention.
+func (q *Queries) ListExpiredSourceSnapshots(ctx context.Context, arg ListExpiredSourceSnapshotsParams) ([]ListExpiredSourceSnapshotsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredSourceSnapshots, arg.AfterID, arg.BeforeMs, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredSourceSnapshotsRow
+	for rows.Next() {
+		var i ListExpiredSourceSnapshotsRow
+		if err := rows.Scan(&i.ID, &i.NamespaceID, &i.Namespace); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -25593,7 +25979,7 @@ func (q *Queries) ListTempAdminsAwaitingReview(ctx context.Context) ([]TempAdmin
 
 const listTriggerFollowers = `-- name: ListTriggerFollowers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -25621,6 +26007,7 @@ type ListTriggerFollowersRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -25655,6 +26042,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -25678,7 +26066,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 
 const listTriggersOfUnit = `-- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.paths, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -25703,6 +26091,7 @@ type ListTriggersOfUnitRow struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -25732,6 +26121,7 @@ func (q *Queries) ListTriggersOfUnit(ctx context.Context, arg ListTriggersOfUnit
 			&i.SourceNamespace,
 			&i.SourceTool,
 			&i.SourceUnitID,
+			&i.Paths,
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
@@ -27054,6 +27444,42 @@ func (q *Queries) MoveRegistryRelease(ctx context.Context, arg MoveRegistryRelea
 		arg.System,
 		arg.Version,
 		arg.PreviousState,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const moveSourceSnapshot = `-- name: MoveSourceSnapshot :execrows
+UPDATE source_snapshots
+SET state = ?1, pack_blob = ?2, pack_sha256 = ?3,
+    pack_size = ?4, reason = ?5, ended_at_ms = ?6
+WHERE id = ?7 AND state = ?8
+`
+
+type MoveSourceSnapshotParams struct {
+	State      string
+	PackBlob   string
+	PackSha256 string
+	PackSize   int64
+	Reason     string
+	EndedAtMs  int64
+	ID         string
+	FromState  string
+}
+
+// Moves a snapshot from one state to another one.
+func (q *Queries) MoveSourceSnapshot(ctx context.Context, arg MoveSourceSnapshotParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, moveSourceSnapshot,
+		arg.State,
+		arg.PackBlob,
+		arg.PackSha256,
+		arg.PackSize,
+		arg.Reason,
+		arg.EndedAtMs,
+		arg.ID,
+		arg.FromState,
 	)
 	if err != nil {
 		return 0, err
@@ -33196,19 +33622,19 @@ func (q *Queries) UpsertSettingsRevision(ctx context.Context, arg UpsertSettings
 
 const upsertTrigger = `-- name: UpsertTrigger :execrows
 INSERT INTO triggers (
-    namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
+    namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, paths, enabled,
     last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 )
 SELECT
     n.id, ?1, ?2, ?3, ?4, ?5, ?6,
-    ?7, ?8, ?9, ?10,
-    ?11, ?12, ?13, ?14, ?15,
-    ?16
+    ?7, ?8, ?9, ?10, ?11,
+    ?12, ?13, ?14, ?15, ?16,
+    ?17
 FROM namespaces AS n
-WHERE n.name = ?17
+WHERE n.name = ?18
 ON CONFLICT (namespace_id, id) DO UPDATE SET
     preset = excluded.preset, cron = excluded.cron, source_namespace = excluded.source_namespace,
-    source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, enabled = excluded.enabled,
+    source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, paths = excluded.paths, enabled = excluded.enabled,
     last_saver_subject = excluded.last_saver_subject, last_saver_id = excluded.last_saver_id, run_as_id = excluded.run_as_id,
     updated_at_ms = MAX(triggers.updated_at_ms, excluded.updated_at_ms), next_slot_ms = excluded.next_slot_ms
 `
@@ -33223,6 +33649,7 @@ type UpsertTriggerParams struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
@@ -33246,6 +33673,7 @@ func (q *Queries) UpsertTrigger(ctx context.Context, arg UpsertTriggerParams) (i
 		arg.SourceNamespace,
 		arg.SourceTool,
 		arg.SourceUnitID,
+		arg.Paths,
 		arg.Enabled,
 		arg.LastSaverSubject,
 		arg.LastSaverID,

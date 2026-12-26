@@ -395,7 +395,7 @@ var _ job.RedactionStore = (*Store)(nil)
 
 // logSpot is the place of one log version in a job: the phase and the step
 // record that hold it, the version, and whether it is the current version of
-// the step.
+// the step. A proxy log has no step record: step is nil.
 type logSpot struct {
 	step    *job.StepRecord
 	ref     *job.LogRef
@@ -404,24 +404,48 @@ type logSpot struct {
 }
 
 // findLogSpot returns the place of the log version id in j, and false when no
-// step record of j holds it.
+// step record and no proxy log of j holds it.
 func findLogSpot(j *job.Job, id string) (logSpot, bool) {
 	for i := range j.Phases {
-		for k := range j.Phases[i].Steps {
-			s := &j.Phases[i].Steps[k]
-			if s.Log != nil && s.Log.ID == id {
-				return logSpot{step: s, ref: s.Log, phase: i, current: true}, true
-			}
+		if l := findProxyLog(&j.Phases[i], id); l != nil {
+			return logSpot{step: nil, ref: l, phase: i, current: true}, true
+		}
 
-			for e := range s.Earlier {
-				if s.Earlier[e].ID == id {
-					return logSpot{step: s, ref: &s.Earlier[e], phase: i, current: false}, true
-				}
+		for k := range j.Phases[i].Steps {
+			if spot, ok := findStepLog(&j.Phases[i].Steps[k], i, id); ok {
+				return spot, true
 			}
 		}
 	}
 
 	return logSpot{step: nil, ref: nil, phase: 0, current: false}, false
+}
+
+// findStepLog returns the place of the log version id in the step s of the
+// phase, and false when s does not hold it.
+func findStepLog(s *job.StepRecord, phase int, id string) (logSpot, bool) {
+	if s.Log != nil && s.Log.ID == id {
+		return logSpot{step: s, ref: s.Log, phase: phase, current: true}, true
+	}
+
+	for e := range s.Earlier {
+		if s.Earlier[e].ID == id {
+			return logSpot{step: s, ref: &s.Earlier[e], phase: phase, current: false}, true
+		}
+	}
+
+	return logSpot{step: nil, ref: nil, phase: 0, current: false}, false
+}
+
+// findProxyLog returns the log version id in the proxy logs of p, or nil.
+func findProxyLog(p *job.Phase, id string) *job.LogRef {
+	for i := range p.ProxyLogs {
+		if l := p.ProxyLogs[i].Log; l != nil && l.ID == id {
+			return l
+		}
+	}
+
+	return nil
 }
 
 // jobHistoryUnit returns the history reference of the unit of j.
@@ -572,6 +596,11 @@ func reserveLogVersion(ctx context.Context, tx Tx, p *job.LogVersionReserve) (jo
 		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, p.From)
 	}
 
+	if spot.step == nil {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is a proxy log, which has no later version", job.ErrInvalid,
+			p.From)
+	}
+
 	if !spot.current {
 		// The retry rule: the current version replaces From already, so the
 		// commit ran before. Nothing is written, and the caller redacts From
@@ -654,6 +683,11 @@ func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.
 	spot, found := findLogSpot(&j, c.From)
 	if !found {
 		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, c.From)
+	}
+
+	if spot.step == nil {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is a proxy log, which has no later version", job.ErrInvalid,
+			c.From)
 	}
 
 	// A second commit of the version that is current: nothing is written.

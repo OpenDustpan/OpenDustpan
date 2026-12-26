@@ -29,7 +29,7 @@ func TestProxiesKeepTheQuery(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 
-	one := startRecordingProxy(t, new(Recorder), backend.URL, nil)
+	one := startRecordingProxy(t, new(Recorder), backend.URL)
 
 	several := reserveHAProxy(t, new(Recorder), nil, nil, clusterOf(t, backend))
 	several.StartTLS()

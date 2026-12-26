@@ -754,7 +754,7 @@ func sqliteJobSweepTables() []sqliteBackupTable {
 }
 
 // sqliteEmptiedTables lists the column list of every table of
-// backup.EmptiedTables. CheckCoverage compares each list with the live schema.
+// backup.EmptiedTables and backup.DerivedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
 		sqliteEmptiedBaseTables(),
@@ -789,6 +789,7 @@ func sqliteEmptiedTables() []sqliteBackupTable {
 			},
 		}},
 		sqliteBreakGlassPassTables(),
+		sqliteSourceSnapshotTables(),
 	)
 }
 
@@ -1196,6 +1197,10 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColProbeID, "check_name", colAttempt, "origin", "model", "provider_request_id",
 				"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "recorded_at_ms",
 			},
+		},
+		{
+			table:   "agent_hmac_key",
+			columns: []string{sinkColRef, sinkColCiphertext},
 		},
 		{
 			table: "agent_secret_items",

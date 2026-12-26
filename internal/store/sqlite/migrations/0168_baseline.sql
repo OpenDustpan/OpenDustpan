@@ -395,6 +395,11 @@ CREATE TABLE agent_egress_allowlist_rules (
     http  INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+CREATE TABLE agent_hmac_key (
+    ref        TEXT NOT NULL PRIMARY KEY CHECK (ref = 'agent-hmac-key'),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0)
+) STRICT;
+
 -- Usage survives a restore that discards probe state.
 CREATE TABLE agent_probe_usage (
     probe_id            TEXT NOT NULL,
@@ -1514,6 +1519,9 @@ CREATE TABLE triggers (
     source_namespace   TEXT    NOT NULL,
     source_tool        TEXT    NOT NULL,
     source_unit_id     TEXT    NOT NULL,
+    -- The paths filter of a review-request-push trigger, one pattern on each line.
+    -- It is empty for a trigger with no filter of its own.
+    paths              TEXT    NOT NULL,
     enabled            INTEGER NOT NULL CHECK (enabled IN (0, 1)),
     last_saver_subject TEXT    NOT NULL,
     last_saver_id      TEXT    NOT NULL,
@@ -1582,6 +1590,33 @@ CREATE TABLE trust_rules (
     spiffe_id_pattern TEXT    NOT NULL,
     bundle_id         TEXT,
     FOREIGN KEY (namespace, bundle_id) REFERENCES trust_bundles (namespace, id)
+) STRICT;
+
+-- The source snapshots: the code of one commit for the jobs that run it. The
+-- pack is a blob, and the row names it. A backup leaves both tables out and a
+-- restore empties them, so the next job fetches its commit again.
+CREATE TABLE source_snapshots (
+    id            TEXT    NOT NULL PRIMARY KEY CHECK (id GLOB 'src-?*'),
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    snapshot_key  TEXT    NOT NULL CHECK (length(snapshot_key) = 64 AND snapshot_key NOT GLOB '*[^0-9a-f]*'),
+    request       TEXT    NOT NULL CHECK (json_valid(request) AND length(CAST(request AS BLOB)) <= 2097152),
+    state         TEXT    NOT NULL CHECK (state IN ('fetching', 'ready', 'failed', 'deleting')),
+    pack_blob     TEXT    NOT NULL,
+    pack_sha256   TEXT    NOT NULL,
+    pack_size     INTEGER NOT NULL,
+    reason        TEXT    NOT NULL CHECK (length(CAST(reason AS BLOB)) <= 1024),
+    created_at_ms INTEGER NOT NULL,
+    ended_at_ms   INTEGER NOT NULL,
+    CHECK ((state = 'ready') = (pack_blob <> '' AND length(pack_sha256) = 64 AND pack_size > 0)),
+    CHECK (state = 'ready' OR (pack_blob = '' AND pack_sha256 = '' AND pack_size = 0)),
+    CHECK ((state = 'failed') = (reason <> ''))
+) STRICT;
+
+CREATE TABLE source_snapshot_jobs (
+    snapshot_id  TEXT    NOT NULL REFERENCES source_snapshots (id),
+    job_id       TEXT    NOT NULL CHECK (job_id <> ''),
+    linked_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id, job_id)
 ) STRICT;
 
 CREATE TABLE self_service_blueprints (
@@ -2198,6 +2233,11 @@ CREATE TABLE unmanaged_scans (
 ) STRICT;
 
 CREATE INDEX stack_tags_name_value ON stack_tags (name, value, stack_id);
+
+CREATE UNIQUE INDEX source_snapshots_live ON source_snapshots (namespace_id, snapshot_key)
+    WHERE state IN ('fetching', 'ready');
+
+CREATE INDEX source_snapshot_jobs_job ON source_snapshot_jobs (job_id);
 
 CREATE UNIQUE INDEX stacks_id ON stacks (id);
 

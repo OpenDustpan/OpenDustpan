@@ -1386,18 +1386,27 @@ func requestFlows() []requestFlow {
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
 		// The jobs pool check adds triggerPoolCheckTrips before the write.
-		{"trigger save", 86 + 2*reachSettingReadTrips + triggerPoolCheckTrips, func(h *rtHarness) {
-			h.ensureJobsPool()
-			h.token = h.storedTokensWithRole("admin")[0]
-			path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
-			var saved struct {
-				ID string `json:"id"`
-			}
-			h.measure(func() {
-				h.decode(h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated), &saved)
-			})
-			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
-		}},
+		// The answer to a push trigger shows its paths, so the save also reads
+		// the settings record of the unit.
+		{
+			"trigger save",
+			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + unitSettingsReadTrips,
+			func(h *rtHarness) {
+				h.ensureJobsPool()
+				h.token = h.storedTokensWithRole("admin")[0]
+				path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+				var saved struct {
+					ID string `json:"id"`
+				}
+				h.measure(func() {
+					h.decode(
+						h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated),
+						&saved,
+					)
+				})
+				h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+			},
+		},
 		// On warm PostgreSQL each GET read two settings (4 trips) and
 		// spent its last 33 trips loading the saver, checking access and
 		// resolving the follows source. The list took 30 more trips up to
@@ -2043,7 +2052,7 @@ func currentSchemaCounts(t *testing.T, units int) schemaCounts {
 
 	return schemaCounts{
 		tables:      len(backup.Tables),
-		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables),
+		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables) + len(backup.DerivedTables()),
 		migrations:  len(names),
 		units:       units,
 	}
@@ -2149,6 +2158,11 @@ const allowlistSwitchReadTrips = 1
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then
 // GetSettingsState (Get, :54), two statements.
 const settingReadTrips = 2
+
+// unitSettingsReadTrips is the number of round trips of one read of the
+// settings record of a unit: the lookup of the unit ID and then
+// GetUnitSettings.
+const unitSettingsReadTrips = 2
 
 // triggerPoolCheckTrips counts ListRunnerPools, the lookup of the saver
 // and the four trips of the unit lookup. After the pool read, both the
@@ -2305,7 +2319,7 @@ func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
-			stagedHousekeepingTrips + swapHousekeepingTrips +
+			stagedHousekeepingTrips + swapHousekeepingTrips - sourceSnapshotTableTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			stageClaimCheckTrips + cleanupClaimCheckTrips +
@@ -2313,8 +2327,8 @@ func restoreModel() costModel {
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
-			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips +
-			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
+			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
+			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips -
 			followsDeliveriesTableTrips +
@@ -2441,6 +2455,10 @@ const stagedAgentRecordCheckTrips = 4
 // ledger (checkStagedProbeUsage). It does not grow with the units.
 const stagedProbeUsageCheckTrips = 1
 
+// stagedAgentKeyCheckTrips is the one query of the staged check of the agent
+// HMAC key (checkStagedAgentKey). It does not grow with the units.
+const stagedAgentKeyCheckTrips = 1
+
 // stagedAuditChainTrips is the number of round trips of the staged check of
 // the audit chain (checkStagedAuditChain): one read of the newest change of
 // the chain, one read of the scopes, and for each scope the lowest sequence,
@@ -2483,6 +2501,12 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// sourceSnapshotTableTrips is the change in the fixed part for
+// source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
+// A backup holds none of their rows, and the restore only reads each for its
+// column check, 1 round trip, where perOther gives 2.
+const sourceSnapshotTableTrips = 2
 
 // claimTouchRestoreTrips is the number of round trips of the statement that
 // records a touch of every address for the current state version of each
@@ -2777,6 +2801,9 @@ const agentProbeTableTrips = 1
 // The restore makes two fewer trips for the empty ledger than for a
 // table that the dev strip counts. The difference is the same at both sizes.
 const probeUsageTrips = 2
+
+// The installation key adds eight fixed restore trips at both sizes.
+const agentHMACKeyTrips = 8
 
 // redactionTablesTrips is the change in the fixed part for the tables
 // redactions and redaction_targets, which are in Tables. The model gave 1744

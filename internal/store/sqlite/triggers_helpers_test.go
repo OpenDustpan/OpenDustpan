@@ -26,7 +26,7 @@ func triggerOf(id trigger.ID, kind trigger.Kind, unit, source graph.Unit) trigge
 		},
 		Enabled:   true,
 		LastSaver: "user:ada",
-		RunAsID:   "", LastSaverID: "prn-user:ada",
+		RunAsID:   "", Paths: trigger.StoredPaths(""), LastSaverID: "prn-user:ada",
 	}
 
 	if kind == trigger.KindSchedule {

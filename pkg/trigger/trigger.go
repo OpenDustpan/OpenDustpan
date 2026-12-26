@@ -36,6 +36,10 @@ var (
 	// ErrNotFound reports a trigger that does not exist in the namespace that
 	// a call names.
 	ErrNotFound = errors.New("trigger not found")
+	// ErrDeliveryLost reports a stale or missing delivery claim.
+	ErrDeliveryLost = errors.New("delivery claim is no longer live")
+	// ErrDeliveryExpired reports that the publication is too old for another try.
+	ErrDeliveryExpired = errors.New("delivery has expired")
 	// ErrCycle reports a follows trigger that closes a loop of units. The
 	// error is a *CycleError that holds the path.
 	ErrCycle = errors.New("trigger closes a loop of units")
@@ -189,6 +193,9 @@ type Trigger struct {
 	Kind      Kind
 	Frequency Frequency
 	Source    graph.Unit
+	// Paths is the paths filter of a review-request-push trigger. It is the zero
+	// value for a trigger with no filter of its own, and for each other kind.
+	Paths     Paths
 	Enabled   bool
 	LastSaver string
 	// LastSaverID is the ID of the principal record of LastSaver.
@@ -236,6 +243,10 @@ func (t Trigger) validateKind() error {
 	hasFrequency := t.Frequency != Frequency{Preset: "", Cron: ""}
 	hasSource := t.Source != graph.Unit{Namespace: "", Tool: "", ID: ""}
 
+	if t.Kind != KindReviewRequestPush && !t.Paths.IsZero() {
+		return fmt.Errorf("%w: only a review-request-push trigger has paths", ErrInvalid)
+	}
+
 	switch t.Kind {
 	case KindSchedule:
 		if hasSource {
@@ -254,7 +265,7 @@ func (t Trigger) validateKind() error {
 			return fmt.Errorf("%w: a review-request-push trigger has no frequency and no source", ErrInvalid)
 		}
 
-		return nil
+		return t.Paths.Validate()
 	default:
 		return fmt.Errorf("%w: kind %s", ErrInvalid, quote(string(t.Kind)))
 	}

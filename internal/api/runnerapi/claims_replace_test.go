@@ -26,7 +26,7 @@ func TestRegisterClaimReplaceHostile(t *testing.T) {
 		{"no proof", `"replace":true`, http.StatusConflict, protocol.ErrorClaimClosureUnproven},
 		{"duplicate", `"replace":true,"replace":false`, http.StatusBadRequest, protocol.ErrorInvalid},
 		{"case alias", `"replace":true,"Replace":false`, http.StatusBadRequest, protocol.ErrorInvalid},
-		{"caller graph", `"replace":true,"graph":{}`, http.StatusBadRequest, protocol.ErrorInvalid},
+		{"caller graph", `"replace":true,"graph":{}`, http.StatusConflict, protocol.ErrorClaimClosureUnproven},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

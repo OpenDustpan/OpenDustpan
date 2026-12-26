@@ -70,7 +70,7 @@ const (
 
 // The tables of the replay records of the Idempotency-Key header, the server
 // key of their fingerprints, the heartbeats of the workers, and the state
-// version of each unit. See EmptiedTables. TableBlobDeleteLeases stays in this
+// version of each unit. See EmptiedTables and DerivedTables. TableBlobDeleteLeases stays in this
 // block with the lease tables, but a restore keeps its live rows: see
 // ControlTables.
 const (
@@ -103,7 +103,12 @@ const (
 	// restore empties it, so the next walk starts at the newest job.
 	TableJobArtifactSweepCursor = "job_artifact_sweep_cursor"
 	TableJobTokens              = "job_tokens"
-	TableLocalUserResets        = "local_user_resets"
+	// TableSourceSnapshotJobs names the jobs that use a source snapshot.
+	TableSourceSnapshotJobs = "source_snapshot_jobs"
+	// TableSourceSnapshots holds the source snapshots. Their blobs are not in
+	// a backup, so the rows are not in it.
+	TableSourceSnapshots = "source_snapshots"
+	TableLocalUserResets = "local_user_resets"
 	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
 	// second factor. A row lives for minutes, so a backup leaves it out and a
 	// restore cancels each pending sign-in.
@@ -283,6 +288,7 @@ var Tables = []string{
 	"notification_sink_secrets",
 	"notification_sink_refs",
 	"agent_probe_usage",
+	TableAgentHMACKey,
 	"agent_secret_items",
 	"agent_connection_current",
 	"agent_secret_refs",

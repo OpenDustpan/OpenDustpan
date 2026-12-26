@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -1080,12 +1081,10 @@ func binarySignInSetup(tb testing.TB, in envInput, proxy *recordingProxy, cfg *b
 // every request, so binary runs keep the same request log as in-process
 // runs. It keeps the client-facing host, so absolute URLs the backend
 // reports point back through the proxy.
-func startRecordingProxy(
-	tb testing.TB, rec *Recorder, backendURL string, refuser *JournalRefuser,
-) *httptest.Server {
+func startRecordingProxy(tb testing.TB, rec *Recorder, backendURL string) *httptest.Server {
 	tb.Helper()
 
-	p := reserveRecordingProxy(tb, rec, refuser, nil)
+	p := reserveRecordingProxy(tb, rec, nil, nil)
 
 	return p.start(tb, backendURL)
 }
@@ -1144,10 +1143,47 @@ func reserveRecordingProxy(
 		Transport: transport,
 	}
 
-	ts := httptest.NewUnstartedServer(rec.Middleware(cappedHandler(faultedHandler(proxy, refuser), versionCap)))
+	backend := bufferedHandler(proxy)
+	ts := httptest.NewUnstartedServer(rec.Middleware(cappedHandler(faultedHandler(backend, refuser), versionCap)))
 	tb.Cleanup(ts.Close)
 
 	return &recordingProxy{server: ts, target: target}
+}
+
+// bufferedHandler reads the whole request body before it calls next.
+//
+// Without it, net/http reads the rest of the request body and closes it when
+// the proxy starts to write the answer. The transport of the proxy can still
+// read the body at that time, for example to see its end. That read then
+// fails, the transport closes the connection to the backend, and the client
+// gets only a part of a large answer.
+//
+// A request with "Expect: 100-continue" passes with no read: its client waits
+// for the decision of the backend before it sends the body, and a read here
+// would ask for the body of an upload that the backend refuses.
+func bufferedHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Expect"), "100-continue") {
+			next.ServeHTTP(w, r)
+
+			return
+		}
+
+		body, err := bufferBody(r)
+		if err != nil {
+			http.Error(w, "test proxy: read the request body: "+err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		// The outer handlers keep their request with the body of the server.
+		r = r.Clone(r.Context())
+		if body != nil {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // keepQuery sends the query to the backend as the client sent it. ReverseProxy

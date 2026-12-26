@@ -87,6 +87,7 @@ func checkLateSaver(t *testing.T, b backend, mode string) {
 		SourceID:  p.row.Source.ID,
 		RunAsID:   p.row.RunAsID,
 		Enabled:   false,
+		Paths:     trigger.StoredPaths(""),
 	}
 	var info trigger.RequestInfo
 	var zero trigger.Trigger
