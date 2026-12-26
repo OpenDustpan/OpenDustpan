@@ -43,6 +43,10 @@ func (c jobCommits) resolve(
 		return "", false, commitError(err)
 	case errors.Is(err, forge.ErrConnectionNotFound), errors.Is(err, forge.ErrAuth):
 		return "", false, identity.ErrDenied
+	case errors.Is(err, namespace.ErrUnavailable):
+		// The store does not answer. Each route tells the caller to try again, and
+		// needs the chain for that.
+		return "", false, fmt.Errorf("%w: %w", errOpenConnection, err)
 	case err != nil:
 		// The error keeps the text and not the chain: each route that starts a job
 		// then gives the same answer, and none takes it for an answer of a Git host.

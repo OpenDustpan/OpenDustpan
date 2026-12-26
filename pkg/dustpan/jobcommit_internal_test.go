@@ -243,6 +243,16 @@ func TestJobCommitsOpenErrors(t *testing.T) {
 		errors.Is(err, forge.ErrInvalid) || errors.Is(err, job.ErrRefNotFound) {
 		t.Errorf("Open = %v: resolve = %v, want errOpenConnection alone", h.openErr, err)
 	}
+
+	// A store that does not answer keeps its error, so that each route says when to
+	// try again.
+	h = newCommitHost()
+	h.openErr = fmt.Errorf("read the connection: %w", namespace.ErrUnavailable)
+
+	if _, err := resolveCommit(t, h, "gh-1", "acme/infra", "main"); !errors.Is(err, namespace.ErrUnavailable) ||
+		errors.Is(err, identity.ErrDenied) || len(h.calls) != 0 {
+		t.Errorf("Open = %v: resolve = %v, want ErrUnavailable and no call", h.openErr, err)
+	}
 }
 
 // TestJobCommitsLookForATagOnlyWithNoBranch proves that only the answer "no such
