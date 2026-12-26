@@ -130,12 +130,7 @@ func profileReads(ctx context.Context, q *db.Queries, nsID string, id profile.ID
 	return out, nil
 }
 
-// insertProfileUnits stores the sources of the blocks of r. A source that is
-// gone is allowed, because a rollback copies the sources of an old revision.
-//
-// Defense in depth: the service finds each source in this namespace; this
-// check stays so that a new caller cannot store a source of another
-// namespace, and does not rely on the service or on the reader of the outputs.
+// insertProfileUnits stores the sources of the blocks of r.
 func insertProfileUnits(
 	ctx context.Context, q *db.Queries, nsID string, ns namespace.Name, r profile.Revision,
 ) error {
@@ -143,24 +138,64 @@ func insertProfileUnits(
 		return err
 	}
 
+	if err := checkUnitOwners(ctx, q, ns, r.Units); err != nil {
+		return err
+	}
+
 	for i := range r.Units {
 		u := &r.Units[i]
 
-		owner, err := q.GetUnitNamespaceByID(ctx, u.Unit.UnitID())
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("select namespace of a source: %w", err)
-		}
-
-		if err == nil && owner != ns.String() {
-			return fmt.Errorf("%w: source %d is not in the namespace", profile.ErrInvalid, i)
-		}
-
-		err = q.InsertProfileRevisionUnit(ctx, db.InsertProfileRevisionUnitParams{
+		err := q.InsertProfileRevisionUnit(ctx, db.InsertProfileRevisionUnitParams{
 			NamespaceID: nsID, ProfileID: string(r.Profile), Number: int64(r.Number), Block: u.Block, UnitKey: u.Key,
 			Tool: u.Unit.Tool(), UnitID: u.Unit.UnitID(), UnitName: u.Unit.UnitName(),
 		})
 		if err != nil {
 			return fmt.Errorf("insert profile source: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// checkUnitOwners refuses units with the ID of a stack or a workspace of
+// another namespace or of another tool. A deleted one counts, because a
+// restore brings it back with its ID. An ID that no row has is allowed,
+// because a rollback copies the sources of an old revision.
+//
+// Defense in depth: the service finds each source in this namespace; this
+// check stays so that a new caller cannot store a source of another
+// namespace, and does not rely on the service or on the reader of the outputs.
+func checkUnitOwners(ctx context.Context, q *db.Queries, ns namespace.Name, units []profile.UnitRead) error {
+	if len(units) == 0 {
+		return nil
+	}
+
+	tools := make(map[string]string, len(units))
+	ids := make([]string, 0, len(units))
+
+	for i := range units {
+		id, tool := units[i].Unit.UnitID(), units[i].Unit.Tool()
+		if known, ok := tools[id]; ok && known != tool {
+			return fmt.Errorf("%w: two sources give one ID to two tools", profile.ErrInvalid)
+		}
+
+		tools[id] = tool
+		ids = append(ids, id)
+	}
+
+	list, err := jsonList(ids)
+	if err != nil {
+		return err
+	}
+
+	rows, err := q.ListUnitOwners(ctx, list)
+	if err != nil {
+		return fmt.Errorf("select owners of the sources: %w", err)
+	}
+
+	for _, row := range rows {
+		if row.Namespace != ns.String() || row.Tool != tools[row.ID] {
+			return fmt.Errorf("%w: a source has the ID of another stack or workspace", profile.ErrInvalid)
 		}
 	}
 

@@ -73,6 +73,10 @@ func TestErrorsHaveCodes(t *testing.T) {
 			http.StatusUnprocessableEntity, errcode.ProfileReference,
 		},
 		{
+			"unfinished expression", profile.ErrUnfinished,
+			http.StatusServiceUnavailable, errcode.ProfileUnfinished,
+		},
+		{
 			"import cycle", profile.ErrImportCycle,
 			http.StatusUnprocessableEntity, errcode.ProfileImportCycle,
 		},

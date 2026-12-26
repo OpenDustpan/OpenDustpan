@@ -248,8 +248,8 @@ func CheckReads(self ID, reads []ID) error {
 // CheckUnits checks the sources of a revision of a profile of ns, as a store
 // does before it writes them: each one has a block, a valid key and a unit of
 // ns with a stable ID, and the list is in strict ascending order of the block
-// and the key. It returns ErrInvalid. A store also refuses an ID that is the
-// ID of a live unit of another namespace.
+// and the key. It returns ErrInvalid. A store also refuses the ID of a
+// unit of another namespace or tool, also of a deleted one that can come back.
 func CheckUnits(ns namespace.Name, units []UnitRead) error {
 	for i := range units {
 		u := &units[i]

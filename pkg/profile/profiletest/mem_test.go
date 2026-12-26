@@ -44,8 +44,9 @@ func TestMemoryStore(t *testing.T) {
 			RenameTag:      nil,
 			SetStoredLabel: nil,
 			NewUnit:        m.newUnit,
+			DeleteUnit:     m.deleteUnit,
 			PurgeUnit:      m.purgeUnit,
-			LabelCollation: nil,
+			Collation:      nil,
 		}
 	})
 }
@@ -74,7 +75,7 @@ type mem struct {
 	records    idempotency.Store
 	sessions   map[namespace.Name]map[string]*profile.Session
 	keys       map[secret.Scope]secret.WrappedKey
-	// units holds each live stack and workspace by its ID.
+	// units holds each stack and workspace by its ID, the deleted ones too.
 	units map[string]identity.Object
 	// lastUnit is the number of the newest unit.
 	lastUnit int
@@ -116,10 +117,6 @@ func (n memNamespaces) GetNamespace(_ context.Context, name namespace.Name) (nam
 	}
 
 	return ns, nil
-}
-
-func (memNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
 
 func (memNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
@@ -648,15 +645,16 @@ func (m *mem) checkSources(ns namespace.Name, r *profile.Revision) error {
 	return m.checkUnits(ns, r.Units)
 }
 
-// checkUnits refuses sources that are not valid, or that are live in another
-// namespace.
+// checkUnits refuses sources that are not valid, or that have the ID of a
+// unit of another namespace or tool.
 func (m *mem) checkUnits(ns namespace.Name, units []profile.UnitRead) error {
 	if err := profile.CheckUnits(ns, units); err != nil {
 		return err
 	}
 
 	for i := range units {
-		if unit, ok := m.units[units[i].Unit.UnitID()]; ok && unit.Namespace() != ns {
+		unit, ok := m.units[units[i].Unit.UnitID()]
+		if ok && (unit.Namespace() != ns || unit.Tool() != units[i].Unit.Tool()) {
 			return profile.ErrInvalid
 		}
 	}
@@ -680,6 +678,19 @@ func (m *mem) newUnit(t *testing.T, ns, tool, name string) identity.Object {
 	m.units[obj.UnitID()] = obj
 
 	return obj
+}
+
+// deleteUnit keeps the unit in m.units, as a store keeps the row of a deleted
+// stack for a restore.
+func (m *mem) deleteUnit(t *testing.T, unit identity.Object) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.units[unit.UnitID()]; !ok {
+		t.Fatalf("delete of the unknown unit %s", unit)
+	}
 }
 
 func (m *mem) purgeUnit(t *testing.T, unit identity.Object) {

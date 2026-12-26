@@ -92,14 +92,26 @@ A revision holds one YAML document. The top-level keys are
 | `$type` | A map with the `kind` of the value |
 | `$description` | Text for people |
 
-A key under `values` is never empty. A document has no `!!binary` value: write
+A key under `values` is never empty. A map in a list or in
+a `$value` does not hold two forms of one key, such as `1` and `0x1`. A document has no `!!binary` value: write
 the base64 text with no tag. An entry holds exactly one of `$value`,
 `$secret` and `$sealed`. A key that
 starts with `$` is allowed only under `values`. In `providers`, `rotators`,
 `exports`, `checks` and `imports`, such a key answers 400: put the secret in
 `values` and read it with `${ values.<path> }`. The
 server writes the document again from its tree when the document has a
-`$secret`. Comments and the order of keys stay, and the spacing can change.
+`$secret`. Each value and the order of keys stay. The spacing and the quotes can
+change, and a folded text (`>`) becomes a literal text (`|`). Comments stay, but
+one in an empty map or list, or beside a tag with no value, can go, and one in a
+nested list can move. The server refuses a text that it cannot write again with the
+same values, for example a `|+` text at the end of `values` with a comment after it.
+Write such a text in double quotes.
+
+A `$secret` with no quotes cannot have a comment on its line. In `$secret: a #b`, YAML
+reads `#b` as a comment, so the server refuses the save. Write a secret that holds
+` #`, or that starts with `#`, in double quotes. Also write an empty secret as `""`. A
+line that starts with `#` is always a comment and stays in the stored text, so write a
+secret of more than one line in double quotes or after `|`.
 
 A document has at most 256 KiB, 4,096 leaves in `values`, a depth of 32
 levels, 64 provider blocks, 16 rotator blocks and 32 imports. A namespace
@@ -617,6 +629,7 @@ errors, `errorCode`.
 | 422 | An open that a provider block stops (`profile.provider`), a never-store path (`profile.never-store`), or a changed final value (`profile.final`) |
 | 422 | An open that reads outside `values` (`profile.reference`), an import cycle (`profile.import-cycle`), or a result above a limit (`profile.limit`) |
 | 428 | A write with no `If-Match` |
+| 503 | An open with an expression that reached its time limit of 50 ms, or that found no free run (`profile.unfinished`). The server can be slow, or the expression can need too much work. The message names the path of the expression. Send the request again. If the answer stays the same, make the expression simpler |
 
 ## Backups and deletes
 

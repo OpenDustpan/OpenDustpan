@@ -27,8 +27,8 @@ type unitResolver interface {
 // WithUnits sets the finder of the stacks and workspaces of the blocks. It
 // finds live ones only. Unit gives a reference its stable ID, and UnitByID
 // finds a stable ID in one namespace. Each returns ErrUnknownObject when there
-// is none. With no finder, or a nil one, a write of a profile with such a block fails
-// with ErrProvider.
+// is none. With no finder, or a nil one, a write of a profile with such a
+// block fails with ErrProvider.
 func WithUnits(r unitResolver) Option {
 	return func(o *options) { o.units = r }
 }
