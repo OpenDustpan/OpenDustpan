@@ -91,6 +91,19 @@ func jobStateWrites() []jobStateWrite {
 
 			return err
 		}},
+		{name: "force-unlock", write: func(
+			ctx context.Context, f fixture, svc *workspace.Service, _ workspace.StateVersionID,
+		) error {
+			w, err := svc.GetByID(ctx, f.ws.ID)
+			if err != nil {
+				return err
+			}
+
+			_, _, err = svc.ForceUnlockLock(ctx, f.ws.ID, w.Lock, "alice", allow, func() error { return nil },
+				restoreTemplate(f.ws))
+
+			return err
+		}},
 	}
 }
 
@@ -205,6 +218,66 @@ func TestAWriteWithNoJobNeverAsksThePort(t *testing.T) {
 
 			if err := method.write(t.Context(), f, newServiceWithJobs(t, f, f.blobs, nil), first.ID); err != nil {
 				t.Fatalf("write = %v, want success", err)
+			}
+		})
+	}
+}
+
+// TestAJobReleasesOnlyTheLockThatItTook unlocks by lock ID on the service alone.
+// The subject is the same in each case: a job acts as the person who started
+// it. It fails when the service stops comparing the job of the lock.
+func TestAJobReleasesOnlyTheLockThatItTook(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, holder, caller string
+		want                 error
+	}{
+		{"the lock of the job", jobWriter, jobWriter, nil},
+		{"the lock of another job", "job-b", jobWriter, workspace.ErrLockTokenMismatch},
+		{"the lock of the person", "", jobWriter, workspace.ErrLockTokenMismatch},
+		{"a person and the lock of a job", jobWriter, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+
+			w, err := f.svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "plan", tc.holder)
+			if err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			_, err = f.svc.UnlockLock(workspace.WithJob(t.Context(), tc.caller), f.ws.ID, w.Lock.ID, "alice")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("UnlockLock = %v, want %v", err, tc.want)
+			}
+
+			after, err := f.svc.GetByID(t.Context(), f.ws.ID)
+			if err != nil || after.Lock.Locked() != (tc.want != nil) {
+				t.Fatalf("locked = %t, %v, want %t", after.Lock.Locked(), err, tc.want != nil)
+			}
+		})
+	}
+}
+
+// TestTheLockOfTheHTTPBackendRecordsTheJob proves that a lock with an ID that
+// the client chose keeps the job of the request, so only that job releases it
+// with a job token, and that the lock of a person names no job.
+func TestTheLockOfTheHTTPBackendRecordsTheJob(t *testing.T) {
+	t.Parallel()
+
+	for _, jobID := range []string{jobWriter, ""} {
+		t.Run("job "+jobID, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+
+			w, err := f.svc.LockWithIDForJob(t.Context(), f.ws.ID,
+				workspace.LockRequest{Holder: "alice", Reason: "plan", LockID: "client-lock", JobID: jobID})
+			if err != nil || w.Lock.JobID != jobID {
+				t.Fatalf("lock = %+v, %v, want the job %q", w.Lock, err, jobID)
 			}
 		})
 	}

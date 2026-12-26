@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -20,6 +21,48 @@ var ErrJobTokenOtherUnit = fmt.Errorf("%w: the job token is for one unit only", 
 // JobTokenOtherUnitText is the answer text of ErrJobTokenOtherUnit. It names
 // no unit and no job.
 const JobTokenOtherUnitText = "job token is for one unit only. Read the job to see its unit."
+
+// ErrJobTokenPhase reports a job token that asks for an action that the list of
+// the current phase of its job does not hold. The lists are JobTokenPlanActions
+// and JobTokenApplyActions. It wraps ErrDenied, so each adapter answers 403. An
+// adapter answers it with JobTokenPhaseText.
+//
+// Code rule: a job token can use only the actions of the list of its phase,
+// whatever grants the person who started the job holds.
+var ErrJobTokenPhase = fmt.Errorf("%w: the phase of the job does not allow the action", ErrDenied)
+
+// JobTokenPhaseText is the answer text of ErrJobTokenPhase. It names no unit
+// and no job.
+const JobTokenPhaseText = "job token may not do this in the current phase of the job." +
+	" Read the job to see its phase."
+
+// JobTokenPlanActions returns the actions that a job token may use on the unit
+// of its job before the phase of the job passed the apply decision. The rule
+// of job tokens refuses each other action, so a new action is refused until a
+// change adds it here.
+//
+// ActionUnitWrite is in the list for one use: a plan takes and releases the
+// lock or the update lease of the unit. The adapters and the services refuse
+// each state write of such a phase.
+//
+// ActionUnitClaimRegister is in the list because a job registers the apply claim
+// of an OpenTofu plan before the apply phase opens. The claim ends with the job,
+// or when the operation of the current phase of the job no longer runs.
+func JobTokenPlanActions() []Action {
+	return []Action{
+		ActionUnitRead, ActionUnitReadOutputs, ActionUnitReadSecrets, ActionUnitDecrypt,
+		ActionUnitWrite, ActionUnitClaimRegister, ActionJobRead, ActionJobReadLogs, ActionJobReadPlans,
+	}
+}
+
+// JobTokenApplyActions returns the actions that a job token may use on the unit
+// of its job after the phase of the job passed the apply decision: the actions
+// of a plan, and what the tool needs to write state. The rule refuses each
+// other action. So a job cannot approve or start a job, give access, change the
+// settings or the sharing of its unit, or use an override.
+func JobTokenApplyActions() []Action {
+	return append(JobTokenPlanActions(), ActionUnitEncrypt)
+}
 
 // ErrJobTokenEnded reports a job token that the server does not know, or whose
 // claim, job, expiry or starter ended. It wraps ErrUnauthenticated, so each
@@ -48,14 +91,16 @@ var errJobTokenMismatch = errors.New("identity: the principal carries a job ID w
 // is a label that a user can change, so a rename must not move the reach of a
 // token to another unit, and it must not refuse a token of the unit either.
 type JobUnit struct {
-	object Object
+	object      Object
+	passedApply bool
 }
 
-// NewJobUnit returns the unit of a job. It refuses a reference that is not a
+// NewJobUnit returns the unit of a job. passedApply says whether the current
+// phase of the job passed the apply decision. It refuses a reference that is not a
 // unit, a unit without a namespace and a unit without a stable ID: the rule
 // cannot bound a token to such a unit, so a store that answers one is a
 // failure and never a wider rule.
-func NewJobUnit(obj Object) (JobUnit, error) {
+func NewJobUnit(obj Object, passedApply bool) (JobUnit, error) {
 	if !obj.IsUnit() || obj.Namespace() == "" || obj.UnitID() == "" {
 		return JobUnit{}, fmt.Errorf(
 			"%w: the unit of a job is %q, which is not a unit reference with a namespace and a stable ID",
@@ -63,14 +108,29 @@ func NewJobUnit(obj Object) (JobUnit, error) {
 		)
 	}
 
-	return JobUnit{object: obj}, nil
+	return JobUnit{object: obj, passedApply: passedApply}, nil
 }
 
 // Object returns the reference of the unit of the job, with its stable ID.
 func (u JobUnit) Object() Object { return u.object }
 
+// PassedApply reports whether the current phase of the job passed the apply
+// decision. A token of an earlier phase gets the actions of
+// JobTokenPlanActions only, and a token of this phase gets the actions of
+// JobTokenApplyActions only.
+func (u JobUnit) PassedApply() bool { return u.passedApply }
+
 // UnitID returns the stable ID of the unit of the job.
 func (u JobUnit) UnitID() string { return u.object.UnitID() }
+
+// allows reports whether the list of the current phase holds action.
+func (u JobUnit) allows(action Action) bool {
+	if u.passedApply {
+		return slices.Contains(JobTokenApplyActions(), action)
+	}
+
+	return slices.Contains(JobTokenPlanActions(), action)
+}
 
 // JobUnits answers the unit of the job of a job token, by the job ID of the
 // token. The rule of job tokens reads it on every request, so a token that a
@@ -104,6 +164,10 @@ type UnitIDReader interface {
 // the grants of the starter both allow it, and the checker of the read
 // decides that. Every other action of another unit, the collection, the
 // namespace, the installation and the principals are refused here.
+//
+// On the unit of its job, a token gets the actions of the list of the current
+// phase only: JobTokenPlanActions before the apply decision, and
+// JobTokenApplyActions after it. The rule reads the phase on every request.
 //
 // The rule clears the administrator and temporary administrator marks of the
 // principal before it asks Next. Defense in depth: the job token service
@@ -160,6 +224,15 @@ func (r JobTokenRule) Authorize(ctx context.Context, p Principal, action Action,
 		return fmt.Errorf("%w: %w", ErrJobTokenOtherUnit, &DeniedError{Subject: p.Subject, Action: action, Object: obj})
 	}
 
+	// Defense in depth: the adapters and the services refuse a state write of a
+	// phase that did not pass the apply decision too. This check does not rely
+	// on them. It refuses each action that is not in the list of the phase, so a
+	// route with a new action cannot let a job change its unit, approve itself
+	// or give itself access.
+	if !unit.allows(action) {
+		return fmt.Errorf("%w: %w", ErrJobTokenPhase, &DeniedError{Subject: p.Subject, Action: action, Object: obj})
+	}
+
 	return r.Next.Authorize(ctx, withoutElevation(p), action, obj)
 }
 
@@ -184,6 +257,11 @@ func (r JobTokenRule) ListObjects(ctx context.Context, p Principal, action Actio
 		return emptyScope(), nil
 	case err != nil:
 		return emptyScope(), fmt.Errorf("list objects: %w", err)
+	}
+
+	// The list names no unit for an action that Authorize refuses.
+	if !unit.allows(action) {
+		return emptyScope(), nil
 	}
 
 	scope, err := r.Next.ListObjects(ctx, withoutElevation(p), action)
@@ -221,9 +299,7 @@ func (r JobTokenRule) ScopeExact() bool {
 // the other is not a consistent job token, and the rule refuses every action
 // of it. Defense in depth: only the job token service sets either field, and
 // it sets both, so the rule decides no request of another authenticator.
-func claimsJobToken(p Principal) bool {
-	return p.JobID != "" || p.Credential == CredentialJobToken
-}
+func claimsJobToken(p Principal) bool { return p.ClaimsJob() }
 
 // unitOfJob returns the unit of the job of the job token of p. It returns
 // errJobTokenMismatch for a principal that is not a consistent job token,

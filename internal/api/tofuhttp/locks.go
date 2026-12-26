@@ -368,7 +368,8 @@ func (h *Handler) createWorkspace(
 // unlockWorkspace serves UNLOCK. The lock ID of the body must be the current
 // lock. An UNLOCK that names another lock, or a lock held by another principal,
 // answers 409 with the current lock info. A principal that does not hold the lock
-// makes a force-unlock, which forceUnlockWorkspace serves.
+// makes a force-unlock, which forceUnlockWorkspace serves. A job token holds
+// only the lock that its own job took.
 func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call) {
 	ctx := r.Context()
 
@@ -399,13 +400,26 @@ func (h *Handler) unlockWorkspace(w http.ResponseWriter, r *http.Request, c call
 		return
 	}
 
-	if ws.Lock.Holder != c.principal.Subject {
+	if ws.Lock.Holder != c.principal.Subject || !ownsJobLock(c.principal, ws.Lock) {
 		h.forceUnlockWorkspace(w, r, c, ws, ws.Lock)
 
 		return
 	}
 
 	h.unlockHeld(w, r, c, ws.ID, info.ID)
+}
+
+// ownsJobLock reports whether the job of the job token p took the lock l. A job
+// token acts as the person who started the job, so the subject does not tell
+// the job from that person or from another job of that person. It is true for a
+// caller with no job token.
+//
+// Defense in depth: the workspace service refuses such a release too. This
+// check does not rely on it.
+func ownsJobLock(p identity.Principal, l workspace.Lock) bool {
+	jobID := p.JobTokenID()
+
+	return jobID == "" || l.TakenBy("", jobID)
 }
 
 // unlockFree serves an UNLOCK of a workspace that holds no lock. OpenTofu
@@ -456,7 +470,7 @@ func (h *Handler) unlockHeld(w http.ResponseWriter, r *http.Request, c call, id 
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
-	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobTokenID()), id, lockID, c.principal.Subject)
+	_, err := h.ws.UnlockLock(workspace.WithJob(ctx, c.principal.JobMark()), id, lockID, c.principal.Subject)
 	if errors.Is(err, workspace.ErrLockedByOther) || errors.Is(err, workspace.ErrNotLocked) ||
 		errors.Is(err, workspace.ErrLockMismatch) {
 		h.recordLockRefusal(ctx, r, c, "the lock changed or is held by another principal")
