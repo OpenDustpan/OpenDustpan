@@ -12,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
@@ -219,25 +218,25 @@ func (h *Handler) saveRule(w http.ResponseWriter, r *http.Request, c *ruleCall) 
 // header. The header is required, so a caller cannot undo a change of somebody
 // else that it did not read. The request may carry the Idempotency-Key header.
 func (h *Handler) replaceRule(w http.ResponseWriter, r *http.Request, c *ruleCall) error {
-	// The answer is made in the transaction of the write, so it reads no store:
-	// the states of the outputs are read before the write.
-	var states outputsharesvc.OutputStates
-	answer := func(result any) (idempotency.Answer, error) { return replacedRuleAnswer(result, states) }
+	keyed := idempotent.Present(r)
 	h.serveKeyed(w, r, h.keys, idempotent.Call{
-		Principal: c.caller.Subject, Build: answer, SecretAnswer: nil, Required: false,
+		Principal: c.caller.Subject, Build: replacedRuleAnswer, SecretAnswer: nil, Required: false,
 		Serve: func(w http.ResponseWriter, r *http.Request) {
 			change, err := readRuleChange(w, r, c.producer)
 			if err != nil {
 				c.refuse(w, r, err)
 				return
 			}
-			states = h.outputStates(r, c, change.Shares)
 			rule, err := c.service.Replace(r.Context(), c.caller, change, ruleEntry(r, c.caller, c.producer))
 			if err != nil {
 				c.refuse(w, r, err)
 				return
 			}
-			out, err := answer(rule)
+			if !keyed {
+				h.writeRule(w, r, c, http.StatusOK, &rule)
+				return
+			}
+			out, err := replacedRuleAnswer(rule)
 			if err != nil {
 				c.refuse(w, r, err)
 				return

@@ -67,13 +67,13 @@ func newKeyedRules(t *testing.T, records idempotency.Store) keyedRules {
 }
 
 // keyedPut is one change of a rule with the headers of the request.
-type keyedPut struct{ path, body, version, key string }
+type keyedPut struct{ user, path, body, version, key string }
 
 func (f keyedRules) put(t *testing.T, c keyedPut) *httptest.ResponseRecorder {
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, c.path, strings.NewReader(c.body))
-	req.Header.Set("Authorization", "token alice-token")
+	req.Header.Set("Authorization", "token "+c.user+"-token")
 	req.Header.Set("If-Match", c.version)
 	req.Header.Set("Idempotency-Key", c.key)
 
@@ -99,7 +99,13 @@ func (f keyedRules) ruleOn(t *testing.T, path string) keyedPut {
 
 	saved := readRule(t, f.do(t, "alice", http.MethodPost, path, `{"consumer":"acme"}`), http.StatusCreated)
 
-	return keyedPut{path: path + "/" + saved.ID, body: `{"outputs":["greeting"]}`, version: `"1"`, key: "k"}
+	return keyedPut{
+		user:    "alice",
+		path:    path + "/" + saved.ID,
+		body:    `{"outputs":["greeting"]}`,
+		version: `"1"`,
+		key:     "k",
+	}
 }
 
 // TestRuleChangeReplay sends the change of a rule of each producer two times with
@@ -138,24 +144,59 @@ func TestRuleChangeReplay(t *testing.T) {
 	}
 }
 
-// TestRuleChangeAnswerIsTheSameWithAKey proves that the key adds nothing to the
-// answer of a change.
-func TestRuleChangeAnswerIsTheSameWithAKey(t *testing.T) {
+// TestRuleChangeKeptAnswerHasNoState proves that the answer that a repeat gets tells
+// nothing about the state of the producer: the caller of the repeat may have no right
+// to read it. The same change with no key shows the states.
+func TestRuleChangeKeptAnswerHasNoState(t *testing.T) {
 	t.Parallel()
 
-	keyed, plain := newKeyedRules(t, idempotencytest.NewMemory()), openRules(t)
-	one := keyed.ruleOn(t, unitRules)
-	saved := readRule(t, plain.do(t, "alice", http.MethodPost, unitRules, `{"consumer":"acme"}`), http.StatusCreated)
+	f := newKeyedRules(t, idempotencytest.NewMemory())
+	change := f.ruleOn(t, unitRules)
+	change.body = `{"outputs":["greeting","token","gone"]}`
 
-	got := keyed.put(t, one)
-	want := plain.doVersion(t, http.MethodPut, unitRules+"/"+saved.ID, one.body, one.version)
+	const states = `"outputs":[{"name":"gone","state":"unknown"},{"name":"greeting","state":"unknown"},` +
+		`{"name":"token","state":"unknown"}],"secretOutputs":[],"warnings":[]`
 
-	text := strings.ReplaceAll(want.Body.String(), saved.ID, strings.TrimPrefix(one.path, unitRules+"/"))
-
-	if got.Code != want.Code || got.Body.String() != text || !strings.Contains(text, `"state":"plain"`) ||
-		got.Header().Get("ETag") != want.Header().Get("ETag") {
-		t.Fatalf("with a key: %d %s\nwith no key: %d %s", got.Code, got.Body, want.Code, text)
+	for _, turn := range []string{"first", "repeat"} {
+		if w := f.put(t, change); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), states) {
+			t.Fatalf("%s answer = %d %s, want no state", turn, w.Code, w.Body)
+		}
 	}
+
+	plain := f.doVersion(t, http.MethodPut, change.path, change.body, `"2"`)
+	for _, want := range []string{`"state":"plain"`, `"state":"secret"`, `"state":"not-found"`} {
+		if !strings.Contains(plain.Body.String(), want) {
+			t.Errorf("the answer with no key has no %s: %s", want, plain.Body)
+		}
+	}
+}
+
+// TestRuleChangeKeyOfAnotherPrincipal sends the request of one principal, with its key,
+// as another one. It is a new request, so the old version refuses it.
+func TestRuleChangeKeyOfAnotherPrincipal(t *testing.T) {
+	t.Parallel()
+
+	f := newKeyedRules(t, idempotencytest.NewMemory())
+	change := f.ruleOn(t, unitRules)
+
+	if w := f.put(t, change); w.Code != http.StatusOK {
+		t.Fatalf("PUT = %d %s", w.Code, w.Body)
+	}
+
+	change.user = "bob"
+	wantRefused(t, f.put(t, change), http.StatusPreconditionFailed, errcode.RequestPreconditionFailed)
+}
+
+// TestRuleChangeLargeBodyWithAKey proves that the route itself refuses a body over its
+// limit, also with a key.
+func TestRuleChangeLargeBodyWithAKey(t *testing.T) {
+	t.Parallel()
+
+	f := newKeyedRules(t, idempotencytest.NewMemory())
+	change := f.ruleOn(t, unitRules)
+	change.body = `{"outputs":["` + strings.Repeat("a", 600<<10) + `"]}`
+
+	wantRefused(t, f.put(t, change), http.StatusRequestEntityTooLarge, errcode.RequestBodyTooLarge)
 }
 
 // TestRuleChangeKeyRefusals sends requests that must get no stored answer.
@@ -185,7 +226,7 @@ func TestRuleChangeKeyRefusals(t *testing.T) {
 	other.key = "new"
 	wantRefused(t, f.put(t, other), http.StatusPreconditionFailed, errcode.RequestPreconditionFailed)
 
-	// A refused request frees its key, so the corrected request can use it.
+	// A request that another version refused frees its key, so the corrected request can use it.
 	other.version = `"2"`
 	if w := f.put(t, other); w.Code != http.StatusOK {
 		t.Fatalf("the corrected request = %d %s, want 200", w.Code, w.Body)
@@ -227,4 +268,28 @@ func TestRuleChangeWithNoRecords(t *testing.T) {
 	if len(f.rules.changes) != 0 {
 		t.Error("the refused request changed the rule")
 	}
+}
+
+// TestRuleChangeDeniedByTheService lets the route allow the change and the rule
+// service deny it, with a key. The denial writes one entry, and the key keeps no
+// answer that changes the refusal of a repeat.
+func TestRuleChangeDeniedByTheService(t *testing.T) {
+	t.Parallel()
+
+	records, rules := idempotencytest.NewMemory(), newRuleMemory()
+	rules.records = records
+	reader, _ := producerReader(t, nil)
+	f := keyedRules{
+		lockFixture: newRulesFixtureOf(t, rulesSetup{
+			route:   selectiveAuthorizer{deny: nil},
+			service: selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}},
+			outputs: reader, records: records, rules: rules,
+		}),
+		rules: rules, revoked: nil,
+	}
+	change := keyedPut{user: "alice", path: unitRules + "/rule-1", body: `{}`, version: `"1"`, key: "k"}
+
+	wantRefused(t, f.put(t, change), http.StatusForbidden, errcode.AccessDenied)
+	checkDeniedEntry(t, f.audit, identity.ActionUnitManageSharing)
+	wantRefused(t, f.put(t, change), http.StatusForbidden, errcode.AccessDenied)
 }

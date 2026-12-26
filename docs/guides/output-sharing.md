@@ -443,8 +443,10 @@ curl -sS -i -X PUT -H "Authorization: Bearer $TOKEN" \
 To send a change again safely, for example after a timeout, add an
 `Idempotency-Key` header with a random value. A repeat with the same key, body and
 `If-Match` gets the first answer, with the header `Idempotent-Replayed: true`, and
-changes nothing. So it does not answer 412, although the rule has a new version. The
-states of the outputs in that answer are those of the first request.
+changes nothing. So it does not answer 412, although the rule has a new version. An
+answer to a request with a key shows the state `unknown` for each output. Read the
+rule to see the states. After an answer 413 or 428, use a
+new key for the next request.
 
 A running job gets the change at its next read. When two rules
 name the same job, the job gets each output that one of them shares. So a
@@ -458,9 +460,11 @@ The same requests work for the rules of a collection and of a namespace.
 | 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. For a name that is not valid, the message says which list and which name. |
 | 400 with `request.if-match-invalid` | Send one version in quotes, as the `ETag` header has it. |
 | 412 | The rule changed since you read it. Read the rule and send the request again. A removal reads the rule again itself, and gives this answer only after five changes in a row by somebody else. |
-| 413 | The body is larger than 512 KiB. |
+| 413 | The body is larger than 512 KiB. A request with an `Idempotency-Key` and a body larger than 1 MiB gets 400 with `request.body-invalid`. |
 | 428 | Send the version of the rule in the `If-Match` header. |
 | 409 with `request.idempotency-key-in-progress` or `request.idempotency-key-lost` | Another request with this key runs. Send the request again later. |
+| 400 with `request.idempotency-key-invalid` | Send a key of 1 to 255 printable ASCII characters. |
+| 400 with `request.idempotency-key-unavailable` | This server keeps no records of keys. Send the request without the header. |
 | 422 with `request.idempotency-key-reused` | You used this key for another change. Send a new key. |
 | 403 | Ask an administrator to check your action on the producer. |
 | 404 | Check the producer, local consumer and rule ID. A rule belongs to one producer. |

@@ -192,15 +192,18 @@ func ruleETag(rule *outputshare.Rule) string {
 
 var errRuleResult = errors.New("the store passed a result that is not a sharing rule")
 
-// replacedRuleAnswer answers the change of a rule from the result of its write.
-func replacedRuleAnswer(result any, states outputsharesvc.OutputStates) (idempotency.Answer, error) {
+// replacedRuleAnswer answers a change with the Idempotency-Key header from the result
+// of its write. A repeat gets this answer, and its caller may have fewer rights than
+// the first one: a job has the subject of the person who started it. So the answer
+// has no state of an output, which needs a right of its own.
+func replacedRuleAnswer(result any) (idempotency.Answer, error) {
 	rule, ok := result.(outputshare.Rule)
 	if !ok {
 		return idempotency.Answer{}, errRuleResult
 	}
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(ruleDocument(&rule, states)); err != nil {
+	if err := json.NewEncoder(&buf).Encode(ruleDocument(&rule, outputsharesvc.OutputStates{})); err != nil {
 		return idempotency.Answer{}, fmt.Errorf("encode sharing rule: %w", err)
 	}
 

@@ -280,18 +280,17 @@ func TestSharingRulesNeedTheirActions(t *testing.T) {
 		if w := f.do(t, "alice", method, rulesBase+"/sharing-rules"+path, `{"consumer":"acme"}`); w.Code != 403 {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, identity.ActionUnitManageSharing)
+		checkDeniedEntry(t, f.audit, identity.ActionUnitManageSharing)
 	}
 }
 
-// checkDeniedEntries requires want audit entries, each with the outcome
-// denied for action.
-func checkDeniedEntries(t *testing.T, store *memAudit, want int, action identity.Action) {
+// checkDeniedEntry requires one audit entry, with the outcome denied for action.
+func checkDeniedEntry(t *testing.T, store *memAudit, action identity.Action) {
 	t.Helper()
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if len(store.entries) != want {
-		t.Fatalf("audit entries: got %d, want %d: %+v", len(store.entries), want, store.entries)
+	if len(store.entries) != 1 {
+		t.Fatalf("audit entries: got %d, want 1: %+v", len(store.entries), store.entries)
 	}
 	for i := range store.entries {
 		e := &store.entries[i]
@@ -329,11 +328,11 @@ func TestSharingRulesHostile(t *testing.T) {
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules", ""); w.Code != 403 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, action)
+		checkDeniedEntry(t, f.audit, action)
 		f = newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{action: true}})
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules/rule-1", ""); w.Code != 403 {
 			t.Fatalf("one rule of %s: %d %s", path, w.Code, w.Body)
 		}
-		checkDeniedEntries(t, f.audit, 1, action)
+		checkDeniedEntry(t, f.audit, action)
 	}
 }

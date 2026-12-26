@@ -259,7 +259,8 @@ func NewHandlerWithDependents(cfg Config, sources DependentSources) (*Handler, e
 }
 
 // maxKeyedBodyBytes bounds the body of a request with the Idempotency-Key header.
-// It is above the limit of each route, so the route refuses a body with its text.
+// It is above the limit of each route, so a route refuses a body up to this size
+// with its own text.
 const maxKeyedBodyBytes = 1 << 20
 
 // newKeys returns the middleware of the Idempotency-Key header over records, or nil
