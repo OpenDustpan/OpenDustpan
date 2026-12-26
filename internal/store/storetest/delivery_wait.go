@@ -57,7 +57,7 @@ func (f DeliveryWait) CheckWaitWrite(t *testing.T, claim ClaimTx, wait WaitTx) {
 		SourceUnitID:   "producer",
 		VersionID:      "initial",
 		TargetUnitID:   "consumer",
-		RunAsID:        "service",
+		RunAsID:        serviceName,
 		Outcome:        deliveryPending,
 		Reason:         "",
 		LimitName:      "",

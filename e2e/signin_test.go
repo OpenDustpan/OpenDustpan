@@ -807,7 +807,7 @@ func checkProviderAuditHoldsNoSecret(t *testing.T, env *e2e.Env) {
 
 // checkPlainProvider proves a stored provider in the plain OAuth 2.0
 // mode: the bootstrap token creates it through the API with its endpoints
-// and its subject claim, the answer holds no client secret, and a person
+// and a display claim, the answer holds no client secret, and a person
 // signs in through it with a subject of its own.
 func checkPlainProvider(t *testing.T, env *e2e.Env) {
 	t.Helper()
@@ -817,7 +817,7 @@ func checkPlainProvider(t *testing.T, env *e2e.Env) {
 	body := `{"id":"` + e2e.PlainSignInProvider + `","mode":"oauth","displayName":"Hub",` +
 		`"clientID":"` + e2e.PlainClientID + `","clientSecret":"` + e2e.PlainClientSecret + `",` +
 		`"authorizationURL":"` + hub.AuthorizationEndpoint() + `","tokenURL":"` + hub.TokenEndpoint() + `",` +
-		`"userinfoURL":"` + hub.UserinfoEndpoint() + `","claims":{"subject":"sub"},"autoCreate":true}`
+		`"userinfoURL":"` + hub.UserinfoEndpoint() + `","claims":{"name":"name"},"autoCreate":true}`
 
 	status, raw := env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
 		Method: http.MethodPost, Path: "/api/server/sign-in-providers", Body: body,
