@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestAddVariablesOnlyToAPlan(t *testing.T) {
 }
 
 // TestAddVariablesFailsClosed proves that a step does not get the argument when
-// the file cannot be safe: the step has no directory, a file or a link is at the
+// the file cannot be safe: the directory of the step is not absolute, a file or a link is at the
 // path, or another user owns the file after the write.
 //
 // Removal test: remove the check of the directory, or the call of checkStepFile.
@@ -89,8 +90,7 @@ func TestAddVariablesFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	for name, change := range map[string]func(t *testing.T, r *phaseRun){
-		"no directory":       func(_ *testing.T, r *phaseRun) { r.stepDirPath = "" },
-		"relative directory": func(_ *testing.T, r *phaseRun) { r.stepDirPath = "." },
+		"relative directory": func(_ *testing.T, r *phaseRun) { r.stepDirPath = "no-such/directory" },
 		"link at the path": func(t *testing.T, r *phaseRun) {
 			t.Helper()
 
@@ -110,8 +110,8 @@ func TestAddVariablesFailsClosed(t *testing.T) {
 				t.Errorf("addVariables = %v, arguments %q, want an error and no argument", err, cmd.Args)
 			}
 
-			if r.stepDirPath == "" && !errors.Is(r.addVariables(&step, cmd), ErrStepRefused) {
-				t.Error("no directory: want ErrStepRefused")
+			if !filepath.IsAbs(r.stepDirPath) && !errors.Is(r.addVariables(&step, cmd), ErrStepRefused) {
+				t.Error("relative directory: want ErrStepRefused")
 			}
 		})
 	}

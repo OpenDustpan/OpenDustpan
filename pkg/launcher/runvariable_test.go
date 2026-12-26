@@ -25,20 +25,35 @@ func TestRunVariablesHoldTheSecretTexts(t *testing.T) {
 		want  []string
 	}{
 		"string":       {`"s3cr3t"`, []string{`"s3cr3t"`, "s3cr3t"}},
-		"empty string": {`""`, []string{`""`}},
-		"escapes":      {`"a\nb\"c\\"`, []string{`"a\nb\"c\\"`, "a\nb\"c\\", `a\nb\"c\\`}},
-		"code points": {
-			`"\u200b\U000e0001z"`,
-			[]string{`"\u200b\U000e0001z"`, "\u200b\U000e0001z", `\u200b\U000e0001z`},
+		"empty string": {`""`, nil},
+		"escapes": {
+			`"a\nbcde\"f\\"`,
+			[]string{`"a\nbcde\"f\\"`, "a\nbcde\"f\\", `a\nbcde\"f\\`, `bcde"f\`},
 		},
-		"template sign": {
-			`"$${a} %%{b} $5 $$${c}"`,
-			[]string{`"$${a} %%{b} $5 $$${c}"`, "${a} %{b} $5 $${c}", `$${a} %%{b} $5 $$${c}`},
-		},
+		"code points": {`"\u200b\U000e0001z"`, []string{
+			`"\u200b\U000e0001z"`, "\u200b\U000e0001z", `\u200b\U000e0001z`,
+		}},
+		"template sign": {`"$${a} %%{b} $$${c}"`, []string{
+			`"$${a} %%{b} $$${c}"`, "${a} %{b} $${c}", `$${a} %%{b} $$${c}`,
+		}},
+		"template sign and quote": {`"abc<\"$${x"`, []string{
+			`"abc<\"$${x"`, `abc<\"$${x`, `abc<"${x`, `abc<\"${x`, `abc\u003c\"${x`,
+		}},
+		"JSON escapes": {`"abc<&>"`, []string{`"abc<&>"`, "abc<&>", `abc\u003c\u0026\u003e`}},
+		"lines": {`"key: |\n    line1\r\n  ab\n"`, []string{
+			`"key: |\n    line1\r\n  ab\n"`, `key: |\n    line1\r\n  ab\n`, "key: |\n    line1\r\n  ab\n",
+			"key: |", "line1",
+		}},
+		"JSON": {`"{\"id\":[\"leaf1\",7],\"a b c\":\"l1xx\\nl2yy\"}"`, []string{
+			`"{\"id\":[\"leaf1\",7],\"a b c\":\"l1xx\\nl2yy\"}"`,
+			`{\"id\":[\"leaf1\",7],\"a b c\":\"l1xx\\nl2yy\"}`,
+			`{"id":["leaf1",7],"a b c":"l1xx\nl2yy"}`,
+			"leaf1", "a b c", "l1xx\nl2yy", `l1xx\nl2yy`, "l1xx", "l2yy",
+		}},
 		"list": {`["one1", 2, ["two2"]]`, []string{`["one1", 2, ["two2"]]`, "one1", "two2"}},
 		"object": {
-			"{\n  key    = \"val1\"\n  \"a b\" = { n = null }\n}",
-			[]string{"{\n  key    = \"val1\"\n  \"a b\" = { n = null }\n}", "val1", "a b"},
+			"{\n  key    = \"val1\"\n  \"a b c\" = { n = null }\n}",
+			[]string{"{\n  key    = \"val1\"\n  \"a b c\" = { n = null }\n}", "val1", "a b c"},
 		},
 		"number":  {"-1.5e+3", nil},
 		"boolean": {"true", nil},
@@ -98,6 +113,8 @@ func TestRunVariablesRefuseAHostileValue(t *testing.T) {
 		"surrogate":                  `"LEAK\ud800"`,
 		"escape above the last rune": `"LEAK\Uffffffff"`,
 		"not UTF-8":                  "\"LEAK\xff\"",
+		"not in the form NFC":        "\"LEAK e\u0301\"",
+		"text above the mask limit":  `"LEAK` + strings.Repeat("<", launcher.MaxMaskLen/4) + `"`,
 		"list with no comma":         `["LEAK" "x"]`,
 		"list with no end":           `["LEAK",`,
 		"object with no equals":      `{LEAK "x"}`,
@@ -128,7 +145,7 @@ func TestRunVariablesRefuseAHostileValue(t *testing.T) {
 func TestRunVariablesRefuseAHostileName(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"", "a b", "a\nb", "a=1", "1a", "-a", "a.b", "a\"", "a\u200b", "a#", "\xff"} {
+	for _, name := range []string{"", "a b", "a\nb", "a=1", "1a", "-a", "a.b", "a\"", "a\u200b", "a#", "\xff", strings.Repeat("a", launcher.MaxRunVariableName+1)} {
 		if _, err := launcher.NewRunVariables([]launcher.RunVariable{{Name: name, Value: "1"}}); !errors.Is(
 			err, launcher.ErrRunVariable,
 		) {
@@ -136,7 +153,7 @@ func TestRunVariablesRefuseAHostileName(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"a", "_a", "a-1", "größe"} {
+	for _, name := range []string{"a", "_a", "a-1", "größe", "col·legi", strings.Repeat("a", launcher.MaxRunVariableName)} {
 		if _, err := launcher.NewRunVariables([]launcher.RunVariable{{Name: name, Value: "1"}}); err != nil {
 			t.Errorf("the name %q: %v, want no error", name, err)
 		}
@@ -145,6 +162,19 @@ func TestRunVariablesRefuseAHostileName(t *testing.T) {
 	twice := []launcher.RunVariable{{Name: "a", Value: "1"}, {Name: "a", Value: "2"}}
 	if _, err := launcher.NewRunVariables(twice); !errors.Is(err, launcher.ErrRunVariable) {
 		t.Errorf("a name that is there twice: %v, want ErrRunVariable", err)
+	}
+}
+
+// TestRunVariablesLeavePlaceForTheCredentials proves that the texts at their limit
+// and the credentials of a step at theirs fit in one masker.
+func TestRunVariablesLeavePlaceForTheCredentials(t *testing.T) {
+	t.Parallel()
+
+	// The tokens of the handoff, of the job and of git.
+	const tokens = 3
+	if launcher.MaxRunVariableTexts+launcher.MaxCredentialFiles+tokens > launcher.MaxMaskValues {
+		t.Errorf("%d texts, %d files and %d tokens do not fit in %d values", launcher.MaxRunVariableTexts,
+			launcher.MaxCredentialFiles, tokens, launcher.MaxMaskValues)
 	}
 }
 
@@ -176,8 +206,8 @@ func TestRunVariablesLimits(t *testing.T) {
 		t.Errorf("%d texts: %v", launcher.MaxRunVariableTexts, err)
 	}
 
-	vars = append(vars, launcher.RunVariable{Name: "last", Value: `""`})
+	vars = append(vars, launcher.RunVariable{Name: "last", Value: `["secret"]`})
 	if _, err := launcher.NewRunVariables(vars); !errors.Is(err, launcher.ErrRunVariable) {
-		t.Errorf("%d texts: %v, want ErrRunVariable", launcher.MaxRunVariableTexts+1, err)
+		t.Errorf("%d texts: %v, want ErrRunVariable", launcher.MaxRunVariableTexts+2, err)
 	}
 }

@@ -32,9 +32,13 @@ func (r *phaseRun) runWithVariables(ctx context.Context) protocol.Finish {
 
 		r.log.WarnContext(ctx, "get the run variables", slog.Any("error", err))
 
-		return protocol.Finish{
-			Succeeded: false, Message: "run variables: " + oneLine(err.Error()), ResourcesLeft: nil,
+		// A stop or a cancel can be the reason that the request ended.
+		message := r.endReason()
+		if message == "" {
+			message = "run variables: " + oneLine(err.Error())
 		}
+
+		return protocol.Finish{Succeeded: false, Message: message, ResourcesLeft: nil}
 	}
 
 	r.variables = vars
@@ -47,7 +51,12 @@ func (r *phaseRun) runWithVariables(ctx context.Context) protocol.Finish {
 func (r *phaseRun) getVariables(ctx context.Context) (*launcher.RunVariables, error) {
 	var got protocol.RunVariables
 
-	err := r.retry(ctx, func() error {
+	// A stop signal or a cancel ends the wait between two tries, and not the call
+	// that runs.
+	wait, end := r.interruptible(ctx)
+	defer end()
+
+	err := r.retryWithin(wait, func() error {
 		answer, callErr := r.sess.Variables(ctx)
 		got = answer
 

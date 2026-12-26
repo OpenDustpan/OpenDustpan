@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // ErrRunVariable reports a run variable that the launcher does not use. The
@@ -22,8 +25,10 @@ const (
 	MaxRunVariablesFile = 64 << 10
 	// MaxRunVariableTexts is the most texts that a log must not show. It is
 	// lower than MaxMaskValues, because the credentials of a step need places in
-	// the masker too.
-	MaxRunVariableTexts = 192
+	// the masker too: three tokens and MaxCredentialFiles files.
+	MaxRunVariableTexts = 768
+	// MaxRunVariableName is the most bytes of a name.
+	MaxRunVariableName = 256
 )
 
 // maxValueDepth is the most lists and objects that hold each other in a value.
@@ -57,8 +62,11 @@ func NewRunVariables(vars []RunVariable) (*RunVariables, error) {
 	texts := []string{}
 
 	for i, v := range vars {
-		if n := identifier(v.Name); n == 0 || n != len(v.Name) {
-			return nil, fmt.Errorf("%w: the name of variable %d is not an identifier", ErrRunVariable, i+1)
+		// The error does not hold the name: a long one would not fit in the
+		// report of the phase.
+		if n := identifier(v.Name); n == 0 || n != len(v.Name) || n > MaxRunVariableName {
+			return nil, fmt.Errorf("%w: the name of variable %d is not an identifier of at most %d bytes",
+				ErrRunVariable, i+1, MaxRunVariableName)
 		}
 
 		if _, dup := names[v.Name]; dup {
@@ -89,6 +97,10 @@ func NewRunVariables(vars []RunVariable) (*RunVariables, error) {
 			ErrRunVariable, len(texts), MaxRunVariableTexts)
 	}
 
+	if slices.ContainsFunc(texts, func(s string) bool { return len(s) > MaxMaskLen }) {
+		return nil, fmt.Errorf("%w: a value has a text to mask of more than %d bytes", ErrRunVariable, MaxMaskLen)
+	}
+
 	return &RunVariables{file: file.Bytes(), texts: texts}, nil
 }
 
@@ -96,8 +108,8 @@ func NewRunVariables(vars []RunVariable) (*RunVariables, error) {
 func (v *RunVariables) File() []byte { return bytes.Clone(v.file) }
 
 // Texts returns a copy of the texts that a log must not show: the expression of
-// each value, and each string in it, as written and with its escapes replaced.
-// Numbers, booleans and null are not secret, so they give no text.
+// each value, and each string in it in the forms of maskForms. Numbers, booleans,
+// null and texts below MinMaskLen give no text.
 func (v *RunVariables) Texts() []string { return slices.Clone(v.texts) }
 
 // badValue returns an error for a value. The reason holds no part of the value.
@@ -125,7 +137,7 @@ func secretTexts(value string) ([]string, error) {
 		return nil, nil
 	}
 
-	return append(r.texts, value), nil
+	return slices.DeleteFunc(append(r.texts, value), func(s string) bool { return len(s) < MinMaskLen }), nil
 }
 
 // valueReader reads one value. rest is the text that it did not read.
@@ -267,10 +279,8 @@ func (r *valueReader) text() error {
 		case c == '"':
 			written := r.rest[1 : len(r.rest)-len(rest)]
 			r.rest = rest[1:]
-			r.addText(written)
-			r.addText(plain.String())
 
-			return nil
+			return r.addText(written, plain.String())
 		case size == 0 || !unicode.IsPrint(c):
 			return badValue("a string has no end, or a character that needs an escape")
 		case c == '\\':
@@ -296,10 +306,74 @@ func (r *valueReader) text() error {
 	}
 }
 
-func (r *valueReader) addText(s string) {
-	if s != "" {
-		r.texts = append(r.texts, s)
+// addText adds the forms of one string: written with its escapes, and plain
+// without them.
+func (r *valueReader) addText(written, plain string) error {
+	// The OpenTofu CLI sends text in this form only. OpenTofu changes any other text
+	// to it before it prints it, and then no mask would match.
+	if !norm.NFC.IsNormalString(plain) {
+		return badValue("a string is not in the Unicode form NFC")
 	}
+
+	r.texts = append(append(r.texts, written), maskForms(plain)...)
+
+	return nil
+}
+
+// maskForms returns the forms in which a tool prints the string s:
+//
+//   - s itself, with the escapes of a quoted string, and with those of JSON.
+//   - Each line without the space around it: OpenTofu prints a string of more than
+//     one line with its own indent.
+//   - The forms of each string in s, when s is a JSON object or list: OpenTofu
+//     prints it as jsonencode(...), one attribute at a time.
+func maskForms(s string) []string {
+	quoted := strconv.Quote(s)
+	forms := []string{s, quoted[1 : len(quoted)-1]}
+
+	if encoded, err := json.Marshal(s); err == nil {
+		forms = append(forms, string(encoded[1:len(encoded)-1]))
+	}
+
+	for line := range strings.Lines(s) {
+		forms = append(forms, strings.TrimSpace(line))
+	}
+
+	if start := strings.TrimSpace(s); strings.HasPrefix(start, "{") || strings.HasPrefix(start, "[") {
+		var v any
+		if json.Unmarshal([]byte(s), &v) == nil {
+			forms = append(forms, jsonForms(v)...)
+		}
+	}
+
+	return forms
+}
+
+// jsonForms returns the forms of each string in v, and of each key that is not an
+// identifier. The key of an object is masked by the same rule as in an expression.
+func jsonForms(v any) []string {
+	var forms []string
+
+	switch v := v.(type) {
+	case string:
+		return maskForms(v)
+	case []any:
+		for _, item := range v {
+			forms = append(forms, jsonForms(item)...)
+		}
+	case map[string]any:
+		for key, item := range v {
+			if identifier(key) != len(key) {
+				forms = append(forms, maskForms(key)...)
+			}
+
+			forms = append(forms, jsonForms(item)...)
+		}
+	default:
+		// A number, a boolean and null are not masked.
+	}
+
+	return forms
 }
 
 // escape reads the escape at the start of s, and returns its character and its
@@ -336,8 +410,9 @@ func escape(s string) (rune, int, error) {
 // identifier returns the length of the identifier at the start of s, or 0.
 func identifier(s string) int {
 	for i, c := range s {
-		start := c == '_' || unicode.IsLetter(c) || unicode.Is(unicode.Nl, c)
-		if !start && (i == 0 || c != '-' && !unicode.In(c, unicode.Nd, unicode.Mn, unicode.Mc, unicode.Pc)) {
+		start := c == '_' || unicode.In(c, unicode.L, unicode.Nl, unicode.Other_ID_Start)
+		if !start && (i == 0 || c != '-' &&
+			!unicode.In(c, unicode.Nd, unicode.Mn, unicode.Mc, unicode.Pc, unicode.Other_ID_Continue)) {
 			return i
 		}
 	}

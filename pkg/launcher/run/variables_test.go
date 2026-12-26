@@ -1,10 +1,12 @@
 package run_test
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
@@ -162,6 +164,75 @@ func TestNoStepWithoutItsVariables(t *testing.T) {
 				t.Errorf("a message holds the value: %q, %q", f.finish.Message, cfg.messages.String())
 			}
 		})
+	}
+}
+
+// TestVariablesAreTriedAgain proves that a server that is busy does not fail the
+// phase.
+//
+// Removal test: call the server one time only.
+func TestVariablesAreTriedAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(tofuPlanStep())
+	giveVariables(f, map[string]string{"n": "5"})
+
+	calls, good := 0, f.variables
+	f.variables = func() *session.Response {
+		calls++
+		if calls < 3 {
+			return refusal(503, protocol.ErrorUnavailable)
+		}
+
+		return good()
+	}
+
+	wantExit(t, variableRun(t, f, "echo ran"), launcher.ExitOK)
+
+	if calls != 3 || f.finish == nil || !f.finish.Succeeded {
+		t.Errorf("%d calls, finish = %+v, want 3 calls and a phase that succeeded", calls, f.finish)
+	}
+}
+
+// TestAStopEndsTheWaitForTheVariables proves that a stop ends the wait between two
+// tries, and that the reason names the stop.
+//
+// Removal test: wait with the context of the phase.
+func TestAStopEndsTheWaitForTheVariables(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(tofuPlanStep())
+	giveVariables(f, nil)
+
+	stop, calls := make(chan struct{}), 0
+	f.variables = func() *session.Response {
+		calls++
+		if calls == 1 {
+			close(stop)
+		}
+
+		return refusal(503, protocol.ErrorUnavailable)
+	}
+
+	ended := false
+	cfg := variableRun(t, f, "echo ran")
+	cfg.Stop = stop
+	cfg.Sleep = func(ctx context.Context, _ time.Duration) bool {
+		select {
+		case <-ctx.Done():
+			ended = true
+		case <-time.NewTimer(10 * time.Second).C:
+		}
+
+		return false
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if !ended || calls != 1 || len(f.begun) != 0 || f.finish == nil || f.finish.Succeeded ||
+		strings.Contains(f.finish.Message, "run variables") {
+		t.Errorf("ended = %v, %d calls, begun = %v, finish = %+v, want one call and the reason of the stop",
+			ended, calls, f.begun, f.finish)
 	}
 }
 

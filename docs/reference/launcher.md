@@ -363,11 +363,17 @@ file. `tofu init`, `tofu show` and a hook step do not get it. The program must b
 between the program and the word `plan`.
 
 The launcher masks the variables in the log of each step of the job. It masks the
-whole value as OpenTofu writes it, and each string in it. The mask has these
-limits:
+whole value as OpenTofu writes it, and each string in it. It also masks each line
+of a string with more than one line, and each string in a string that is a JSON
+object or list, because OpenTofu prints these parts one at a time. The mask has
+these limits:
 
 - A text of less than 4 bytes is not masked.
-- A number, `true`, `false` and `null` are not masked.
+- A number, `true`, `false` and `null` are not masked, also inside JSON.
+- The key of an object or a map is not masked when it is an OpenTofu identifier,
+  for example `password`. Do not use a secret as a key.
+- A value that a program divides is not masked, for example a value with spaces
+  in an error message that OpenTofu wraps to the width of the terminal.
 - A value that the code makes from a variable is not masked, for example an
   encoded secret. The variables can also be in the plan that the job stores.
 
@@ -377,7 +383,7 @@ The phase fails and no step starts in these cases:
 | --- | --- |
 | `the assignment has run variables and no step that runs tofu plan` | No step can take the variables. |
 | `run variables: ask for the run variables: ...` | The server did not give the variables. |
-| `run variables: check the run variables: ...` | A name or a value is not valid, the file is larger than 64 KiB, or there are more than 192 texts to mask. |
+| `run variables: check the run variables: ...` | A name or a value is not valid, the file is larger than 64 KiB, a name has more than 256 bytes, or there are more than 768 texts to mask. A string can give more than one text, and each of its lines gives one. |
 
 A reason can name a variable. It never holds a value.
 
