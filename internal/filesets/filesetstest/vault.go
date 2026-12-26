@@ -493,6 +493,11 @@ func vaultOutOfScope(t *testing.T, w *world) {
 	if err != nil && strings.Contains(err.Error(), w.key(t, rec).String()) {
 		t.Errorf("the error holds the blob key: %v", err)
 	}
+
+	var hidden interface{ Redacted() }
+	if !errors.As(err, &hidden) {
+		t.Errorf("the error %v does not say that it hides a text", err)
+	}
 }
 
 // vaultChangedRecord opens records that a writer of the database changed.

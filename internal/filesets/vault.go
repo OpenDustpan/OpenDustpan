@@ -283,6 +283,10 @@ func (e *keyless) Error() string { return e.text }
 
 func (e *keyless) Unwrap() error { return e.err }
 
+// Redacted marks the error as a redaction, so the log of a 500 names the error
+// that it wraps.
+func (e *keyless) Redacted() {}
+
 // hideKey replaces key in the text of err. A blob store can put the key there.
 func hideKey(err error, key blob.Key) error {
 	if err == nil || !strings.Contains(err.Error(), key.String()) {
