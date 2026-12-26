@@ -25,6 +25,9 @@ const (
 	// ProfileReference means that an expression reads a name other than
 	// values.
 	ProfileReference = "profile.reference"
+	// ProfileUnfinished means that an expression reached the time limit or
+	// found no free run. The same request can succeed later.
+	ProfileUnfinished = "profile.unfinished"
 	// ProfileImportCycle means that the imports of the profile make a cycle.
 	ProfileImportCycle = "profile.import-cycle"
 	// ProfileInUse means that a live profile imports or reads the profile.
@@ -55,6 +58,7 @@ func profileSpecs() []Spec {
 		{Code: ProfileNeverStore, Meaning: "the open asks a value marked never store", Args: nil},
 		{Code: ProfileFinal, Meaning: "the open replaces or removes a final value", Args: nil},
 		{Code: ProfileReference, Meaning: "an expression reads a name other than values", Args: nil},
+		{Code: ProfileUnfinished, Meaning: "an expression reached the time limit or found no free run", Args: nil},
 		{Code: ProfileImportCycle, Meaning: "the imports of the profile make a cycle", Args: nil},
 		{Code: ProfileInUse, Meaning: "a live profile imports or reads the profile", Args: nil},
 		{Code: ProfileDeletionProtected, Meaning: "the deletion protection of the profile is on", Args: nil},

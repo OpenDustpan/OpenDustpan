@@ -198,7 +198,12 @@ func TestOpenAndCalls(t *testing.T) {
 			return jsonAnswer(
 					t,
 					200,
-					&protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: true, SessionOpen: false},
+					&protocol.RenewResponse{
+						ExpiresAt:   time.Now(),
+						Lease:       protocol.FromStd(time.Minute),
+						Canceled:    true,
+						SessionOpen: false,
+					},
 				),
 				nil
 		}

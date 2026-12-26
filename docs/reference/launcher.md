@@ -98,8 +98,8 @@ once, closes the pipe, and never writes the token to its output or to a log.
    in the header `Dustpan-Release`. When the server answers
    `version-ahead`, the launcher tries again every 10 seconds for at most
    15 minutes.
-4. It renews the claim at a third of the lease, at
-   `POST /runner/v1/session/renew`.
+4. It renews the claim before the first step, and then at each third of the lease,
+   at `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
    1. records the start of the step.
    2. starts the argument list of the step with no shell, in its own session
@@ -122,7 +122,8 @@ once, closes the pipe, and never writes the token to its output or to a log.
 ### After a launcher restart
 
 The launcher keeps the state of each step in its work directory. When it
-restarts while a step ran, it ends the process group of that step only while
+restarts while a step ran, it ends the process group of that step before it renews
+the claim: another runner can have the work by then. It does so only while
 the leader of the step still runs. When the leader has ended, the launcher
 sends no signal, because a new process can have the number of the group. It
 writes an audit record and a log line that name the step and the number of
@@ -145,6 +146,11 @@ variables. The variables of the launcher are `DUSTPAN_JOB_ID`,
 `LANG`, that starts with `DUSTPAN_`, or that names a credential, fails the
 step before its program starts.
 
+The launcher does not stop the requests of a step to the metadata service of a
+cloud. [Cloud credentials of the
+host](../guides/launcher-credentials.md#cloud-credentials-of-the-host) lists what
+the launcher stops and what you must close.
+
 A step of the role `tool` of an OpenTofu job also gets `TF_CLI_CONFIG_FILE`.
 It names the file `tofu.tfrc` in the directory of the step. The file names the
 credentials helper `dustpan` and holds no token. The launcher links itself as
@@ -164,9 +170,9 @@ A step of the role `tool` of a Pulumi job gets these variables instead:
 The launcher deletes `pulumi-home` when the step ends. When a step moved or
 replaced its directory, or put a file next to it, the launcher cannot be sure
 that the token is gone: the phase fails and no later step starts. The launcher
-does not find a copy of the token that a step writes to `HOME` or to the
-checkout, and a later step can read that copy. The plugins stay for the
-next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
+does not find a copy of the token that a step writes to another place, for
+example `HOME`, `TMPDIR` or the checkout, and a later step can read that copy.
+The plugins stay for the next step: `pulumi-home/plugins` is a link to `.pulumi/plugins` in `HOME`. The
 CLI does not use the plugins in the home directory of the image user. Put a
 plugin on the `PATH` of the image if the step must not download it.
 
@@ -216,6 +222,27 @@ step. A step with no timeout has a timeout of 1 hour.
 When the claim ends under the launcher, the launcher sends `SIGKILL` to the process group at
 once, reports nothing more, and stops with the exit code 69.
 
+### The lease of the claim
+
+The claim has a lease, and each renewal starts it again. The launcher renews the
+claim before the first step, and then after each third of the lease. When the
+server cannot renew the claim before the first step, no step starts. One renewal
+waits for at most 10 seconds. After a renewal that failed, the launcher tries
+again after a ninth of the lease.
+
+The launcher does not need the server to see the end of the lease. When no
+renewal succeeded for the time of the lease less 5 seconds, the launcher counts
+the claim as lost. With the default lease of 90 seconds, that is about 85 seconds
+after the last renewal. The log of the launcher then says `the lease of the
+claim ends without a renewal: the claim is lost`. The server can give the work
+to another runner at the end of the lease, so the step must not run after it.
+The launcher sends the kill signal each second until the step ends. It also stops
+each call that still waits for the server.
+On Linux, the time that the machine was suspended counts too.
+
+If your server is not available for longer, for example during an upgrade, set a
+longer `lease` on the runner pool. The longest lease is 10 minutes.
+
 ## Exit codes
 
 The runner reads the exit code to decide what to do with the claim.
@@ -229,10 +256,59 @@ The runner reads the exit code to decide what to do with the claim.
 | 67 | The place is not safe. The secrets directory is not in memory, or the work directory is not an absolute path. Or the launcher has a capability that it must not have, or it cannot read its capability sets. Or, in the mode `forward`, the proxy socket does not answer or the address is in use. No step started. | Releases the claim. |
 | 68 | The source failed, and the launcher reported the failed phase. In this release, it means that the launcher cannot download a source (see below). | Lets the claim expire. |
 | 69 | The claim ended under the launcher. | Deletes the Job or the sandbox. |
-| 70 | The launcher could not report the end of the phase. | Lets the claim expire. |
+| 70 | The launcher could not report the end of the phase, or could not renew the claim before the first step. | Lets the claim expire. |
 | 71 | An error in the launcher. | Lets the claim expire. |
 
 A helper mode stops with 0 when it answered, and with 1 when it failed.
+
+## The plan of a job
+
+A step of a plan phase can declare outputs: `plan-apply`, the plan file that
+the apply phase applies, and `plan-display`, the readable plan. Each output has
+a path in the checkout. For OpenTofu, the server declares the file `tfplan` as
+`plan-apply`.
+
+**In a plan phase**, the launcher uploads each declared output after the last
+step that declares one. Then the server stores them as one plan. The log of
+that step names each part:
+
+```text
+dustpan-launcher: uploaded plan-apply: 1519 bytes, sha256 e32dbeb4...
+dustpan-launcher: the server stored the plan of the phase
+```
+
+**In an apply phase**, the launcher writes `plan-apply` to the same path before
+the first step. The directory of the path must exist in the checkout. The file
+has mode 0600, and the user of the steps owns it. When the launcher writes the
+file, the log of that step names the ID and the SHA-256 of the plan. Before each
+step, the launcher compares the size and the SHA-256 of the file with the values
+that the server stored.
+
+An OpenTofu plan file can hold secret values in plain text. The server encrypts
+it, and gives it only to the apply phase of the same job. No API route gives it
+to a person.
+
+To read the log of a phase, call
+`GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}`.
+
+These are the most frequent reasons of a phase that fails. The log of the step holds the
+reason too. In an apply phase, the launcher also records a refusal.
+
+| Reason | Cause | What to do |
+| --- | --- | --- |
+| `the phase left no output "<kind>" at "<path>"` | The step ended with success and wrote no file. | Read the log of the step. |
+| `output "<kind>" at "<path>" has more than 268435456 bytes` | The plan is too large. | Divide the workspace. |
+| `this launcher release cannot upload output "<kind>"` | The step declares an unknown output. | Update the launcher. |
+| `the launcher could not store the plan of the phase: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. | Delete it from the source, or correct the step that made it. |
+| `the launcher could not store the plan of the phase: the server did not accept the call` | The upload failed. | Read the log of the launcher. |
+| `the launcher could not read the plan to apply: the plan file is not usable` | The path holds a link out of the checkout, a pipe, a directory or a file of another user. Or the checkout itself is a link. Or its directory does not exist, or the disk is full. | Delete it from the source, or correct the step that made it, the path or the disk. |
+| `the launcher could not read the plan to apply: the server did not accept the call` | The download failed. | Read the log of the launcher. |
+| `the file "<path>" is not the plan of the plan phase` | The checkout holds another file at the path, or a step changed the plan. | Delete the file from the source, or correct the step. Then start the job again. |
+| `the server sent a plan with another SHA-256 than the plan of the plan phase` | The blob store or the connection changed the plan. | Start the job again. If it occurs again, do a check of the blob store. |
+
+When the state changed after the start of the plan phase, the server stores no
+plan and fails the phase. This also applies to a job that only plans. The
+launcher ends with the exit code 69. Start the job again.
 
 ## Not in this release
 
@@ -258,19 +334,16 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   The guide [Credential files for tool
   steps](../guides/launcher-credentials.md) says what a profile can hold and
   what the launcher does today.
-- **Plans.** The launcher does not upload the outputs of a step. A step
-  with an output that a later phase of the job needs fails before its
-  program starts, with the reason `this launcher release cannot upload
-  output "<kind>" that a later phase needs`, where `<kind>` is the kind of
-  the first such output. A step whose declared outputs no later phase reads
-  runs, and its log holds the line `dustpan-launcher: this launcher release
-  does not upload declared outputs`. A phase with a plan to apply fails with
-  the reason "this launcher release cannot read the plan of an apply phase".
+- **Apply jobs.** The launcher applies a stored plan (see
+  [The plan of a job](#the-plan-of-a-job)), but the server does not start an
+  apply job on a runner yet.
 - **Sweeps.** The launcher does not run a sweep. It stops with the exit
   code 71.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
   the exit code 65.
-- **Step users.** The steps run as the user of the launcher.
+- **Step users.** By default, the steps run as the user of the launcher. Only a
+  Firecracker or a gVisor coordinator can set another user. See
+  [Run the steps of a phase as a separate user](../guides/runner-step-user.md).
 
 ## Cleanup mode
 
