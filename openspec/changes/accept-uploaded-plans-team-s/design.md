@@ -138,6 +138,31 @@ normalization. A fixed header lets CI stream files with known hashes and
 avoids base64 expansion and duplicate multipart fields. It costs a digest
 pass on the client (RFC 9110 section 8.3, RFC 6234).
 
+**Whole frame per POST (agent decision for 3.1.2).** Each POST supplies
+both complete parts for the two hashes in ADR 378. There is no offset or
+resume operation. Refuse any `Content-Range`, even one that covers the whole
+frame. This avoids treating a fragment as a complete upload. A client must
+resend the whole frame after an interruption. The choice of HTTP 400 follows
+[RFC 9110 section 14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5)
+by analogy with unsupported partial PUT. That recommendation applies to PUT
+and imposes no requirement on POST.
+
+After access, key and media checks, refuse the field before any body access.
+When the route is described, declare the header in apidesc and check
+`len(apidesc.HeaderValues(r, "Content-Range")) > 0`. A single value lookup
+cannot distinguish absence from an empty field. Test an empty value, repeated
+fields and mixed-case names on parsed requests with an otherwise valid
+frame. Verify that the handler never reads the body on refusal.
+The frame reader sees only the body and its length, so it cannot enforce
+this rule. The route and the header check are still absent on main.
+
+Accept a complete chunked frame. Refuse an empty body both when the length
+is unknown (a terminating chunk alone) and when HTTP/1.1 supplies neither
+a length nor a transfer coding (zero bytes under
+[RFC 9112 section 6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3)).
+For either empty body or a `Content-Range` field, return HTTP 400
+`upload.invalid` with the fixed message below. Keep HTTP 415 for media errors.
+
 Return JSON. A 201 response has exactly
 `{"changeOrderID":"<id>","revision":1,"planID":"<id>","source":"uploaded","state":"in-review"}`.
 IDs are opaque strings. Set `Location` to the canonical namespace
@@ -159,7 +184,7 @@ includes supplied data, provider text or object identifiers.
 | Missing key | 400 | request.idempotency-key-required | Send Idempotency-Key. |
 | Invalid or repeated key | 400 | request.idempotency-key-invalid | Send one valid Idempotency-Key. |
 | Wrong media type or encoding | 415 | upload.media | Send application/octet-stream without encoding. |
-| Bad request options, frame, empty part or malformed JSON | 400 | upload.invalid | Invalid plan upload. |
+| Content-Range, empty body, bad request options, invalid frame, empty part or malformed JSON | 400 | upload.invalid | Invalid plan upload. |
 | Part or total exceeds limit | 413 | upload.too-large | plan part too large: at most 256 MiB per part. |
 | Either digest differs | 422 | upload.digest | Plan digest mismatch. |
 | Destroy mode | 422 | upload.destroy | Destroy plans cannot be uploaded. |
