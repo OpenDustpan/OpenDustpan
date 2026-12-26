@@ -91,6 +91,8 @@ type Operation struct {
 	IdempotencyKey bool
 	// IfMatch says how the operation takes If-Match.
 	IfMatch IfMatch
+	// CreateOnly is true for an operation that takes If-None-Match: *.
+	CreateOnly bool
 	// Page is set for a list operation that pages with a cursor, else nil.
 	Page *Page
 }

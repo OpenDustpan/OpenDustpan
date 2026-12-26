@@ -123,7 +123,9 @@ func storeCheckTargets() []string { return []string{"blobs", "backup"} }
 
 // StoreCheck runs `opendustpan store check --server <url> --target <name>`.
 func StoreCheck(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	return runStoreCheck(ctx, args, backupTokenFor, stdout, stderr)
+	tokenFor := func(rerun string) (string, error) { return backupTokenFor(ctx, rerun) }
+
+	return runStoreCheck(ctx, args, tokenFor, stdout, stderr)
 }
 
 // runStoreCheck is StoreCheck with the token loader given, so a test sets no
