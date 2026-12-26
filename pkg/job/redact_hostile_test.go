@@ -135,6 +135,23 @@ func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
 			want:      history.ErrRedacted,
 			wantAsked: nil,
 		},
+		{
+			// The text matches, so only the refusal before the read hides that.
+			name:    "a proxy log",
+			id:      approveID,
+			version: "jlv-7",
+			seed: func(r *rig) {
+				var l job.ProxyLog
+
+				text := versionOf("jlv-7")
+				l.Session, l.Log = "rps-1", &text
+
+				r.seed(func(j *job.Job) { j.Phases[0].ProxyLogs = []job.ProxyLog{l} })
+			},
+			mod:       nil,
+			want:      job.ErrInvalid,
+			wantAsked: nil,
+		},
 	}
 
 	for _, tc := range tests {

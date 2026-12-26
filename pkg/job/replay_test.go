@@ -76,6 +76,33 @@ func TestStartRetryOfEditsAsksNoPlanner(t *testing.T) {
 	}
 }
 
+// TestStartRetryOfEditsKeepsTheSource proves that the lookup of a retry uses the
+// source of the request, as the stored job does, and not a fixed one.
+func TestStartRetryOfEditsKeepsTheSource(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	req := r.edit("key-1", "3")
+	req.Source = job.SourceForge
+
+	first, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+	if err != nil || !created {
+		t.Fatalf("StartOnce = created %v, %v; want a new job", created, err)
+	}
+
+	r.planner.err = errGitHostDown
+
+	again, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("retry = %s, created %v, %v; want the job %s", again.ID, created, err, first.ID)
+	}
+
+	if _, _, err = r.svc.StartOnce(t.Context(), actorOf("ada"), r.edit("key-1", "3")); !errors.Is(err,
+		job.ErrKeyConflict) {
+		t.Fatalf("the key with another source = %v, want ErrKeyConflict", err)
+	}
+}
+
 // TestStartRetryOfEditsIsAuthorized proves that a caller who lost the action
 // gets no answer with the first job, and that a store that fails gives no job.
 func TestStartRetryOfEditsIsAuthorized(t *testing.T) {

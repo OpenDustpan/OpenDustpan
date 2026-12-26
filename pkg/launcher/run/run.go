@@ -42,6 +42,10 @@ type Config struct {
 	// Logger gets the messages of the launcher itself. They never hold a
 	// secret or the output of a step. Nil writes none.
 	Logger *slog.Logger
+	// LogMask gets each token of the run. A caller that writes its log through
+	// LogMask.Writer gives the same mask here. Nil takes a new one: Run then
+	// masks its own records only.
+	LogMask *LogMask
 	// Stop closes when the platform stops the launcher, for example with
 	// SIGTERM. The launcher stops the step as on a cancel and finishes the
 	// phase failed.
@@ -144,14 +148,20 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		return code
 	}
 
+	mask := logMask(cfg)
+	if code := maskHandoff(ctx, cfg, mask); code != launcher.ExitOK {
+		return code
+	}
+
 	r := &phaseRun{
 		cfg:             cfg,
-		log:             logger(cfg),
+		log:             slog.New(&maskHandler{next: logger(cfg).Handler(), mask: mask}),
+		mask:            mask,
 		sess:            nil,
 		profile:         "",
 		claim:           "",
 		store:           cfg.StepState,
-		audit:           cfg.Audit,
+		audit:           &maskAudit{next: cfg.Audit, mask: mask},
 		mu:              sync.Mutex{},
 		leaseEnds:       0,
 		lease:           0,
@@ -198,6 +208,18 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	return code
+}
+
+// maskHandoff adds the handoff token to mask. It refuses a token that the log
+// cannot mask, before a call with it.
+func maskHandoff(ctx context.Context, cfg *Config, mask *LogMask) launcher.ExitCode {
+	if err := mask.add(cfg.Handoff); err != nil {
+		logger(cfg).ErrorContext(ctx, "the handoff token is not valid", slog.Any("error", err))
+
+		return launcher.ExitHandoff
+	}
+
+	return launcher.ExitOK
 }
 
 // checkStart refuses a memory volume directory with ":" (launcher.ExitUsage),
@@ -330,11 +352,22 @@ func logger(cfg *Config) *slog.Logger {
 	return cfg.Logger
 }
 
+// logMask returns the mask of cfg, or a new one for a caller with a plain logger.
+func logMask(cfg *Config) *LogMask {
+	if cfg.LogMask == nil {
+		return NewLogMask()
+	}
+
+	return cfg.LogMask
+}
+
 // phaseRun is the state of one run.
 type phaseRun struct {
 	cfg *Config
 	// log gets the messages of the launcher.
-	log  *slog.Logger
+	log *slog.Logger
+	// mask holds the tokens that log and audit mask.
+	mask *LogMask
 	sess *session.Session
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
