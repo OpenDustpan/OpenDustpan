@@ -152,6 +152,10 @@ func (s *slowKeyStore) ListKeys(ctx context.Context) ([]session.WrappedKey, erro
 
 	if hold != nil && s.deaf {
 		<-hold
+
+		if ctx.Value(panicKey{}) != nil {
+			panic("the key store panics")
+		}
 	} else if hold != nil {
 		select {
 		case <-hold:
@@ -167,6 +171,9 @@ func (s *slowKeyStore) ListKeys(ctx context.Context) ([]session.WrappedKey, erro
 
 	return keys, nil
 }
+
+// panicKey marks the context of a caller whose read of a deaf store panics.
+type panicKey struct{}
 
 // slowRing returns a stale ring over the store of h, whose next read waits
 // until the caller closes the channel.
@@ -251,6 +258,10 @@ func TestStaleRingWaitsForTheReload(t *testing.T) {
 			t.Errorf("seal during the read = %v, want a wait and a seal", err)
 		}
 
+		if took := time.Since(start); took != 0 {
+			t.Errorf("the callers waited %v after the end of the read, want 0", took)
+		}
+
 		if got := h.Store.Lists() - before; got != 1 {
 			t.Errorf("store reads = %d, want 1", got)
 		}
@@ -283,6 +294,48 @@ func TestStaleRingSharesASlowRead(t *testing.T) {
 
 		if took := time.Since(start); took >= session.KeyOnDemandReloadEvery {
 			t.Errorf("the callers waited %v, want less than %v", took, session.KeyOnDemandReloadEvery)
+		}
+	})
+}
+
+// TestStaleRingReadThatPanics proves that a read that panics ends the wait of
+// the others at once, and that the ring can read again later.
+//
+// Removal test: end the read with no defer.
+func TestStaleRingReadThatPanics(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := sessionkeytest.NewRingHarness(t)
+		ring, hold := slowRing(t, h, true)
+		start := time.Now()
+		ended := make(chan any, 1)
+
+		go func() {
+			defer func() { ended <- recover() }()
+
+			_, err := ring.Sealer().SealAccess(context.WithValue(t.Context(), panicKey{}, true), access(h.Clock.Now()))
+			t.Errorf("seal with a read that panics = %v, want a panic", err)
+		}()
+
+		synctest.Wait()
+
+		waiter := sealLater(t.Context(), ring, h.Clock.Now())
+
+		close(hold)
+
+		if <-ended == nil {
+			t.Error("the read did not panic")
+		}
+
+		if err := <-waiter; !errors.Is(err, session.ErrRingStale) || time.Since(start) != 0 {
+			t.Errorf("seal after the panic = %v after %v, want ErrRingStale at once", err, time.Since(start))
+		}
+
+		h.Clock.Advance(session.KeyOnDemandReloadEvery)
+
+		if err := <-sealLater(t.Context(), ring, h.Clock.Now()); err != nil {
+			t.Errorf("seal of a later caller = %v, want a seal", err)
 		}
 	})
 }
