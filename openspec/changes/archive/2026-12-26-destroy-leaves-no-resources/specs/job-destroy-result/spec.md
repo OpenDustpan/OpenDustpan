@@ -50,6 +50,10 @@ For a state that the client encrypted, the server SHALL use the count that the r
 - **WHEN** the client encrypted the state, and the runner reports 0 resources in a state that is not the current state of the unit, for example because the configuration uses a local state
 - **THEN** the job ends `failed` with the reason "the server cannot confirm the destroy: the runner counted another state, not the current state"
 
+#### Scenario: A process of the count does not end
+- **WHEN** the launcher cannot end a process that the count started
+- **THEN** the step fails, no next step starts, and the job does not end `succeeded`
+
 #### Scenario: The server can read the state
 - **WHEN** the runner reports 0 resources, and the server counts 1 in the state
 - **THEN** the job ends `failed` with the reason "the destroy left 1 resource in the state"

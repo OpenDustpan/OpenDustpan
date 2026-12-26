@@ -24,7 +24,8 @@ const MaxSkew = 2
 // durable operation of a runner kind. A runner sends the highest version
 // that it reads, and the claim never takes an operation above it
 // (durable.ClaimRequest.MaxVersions). So a new field that an old launcher
-// cannot honor never reaches an old launcher.
+// must honor needs a new version. A field that an old launcher can ignore, for
+// example the mark of the step after which a launcher counts, needs none.
 const AssignmentVersion = 1
 
 // Release is a release of OpenDustpan: major, minor and patch, and an

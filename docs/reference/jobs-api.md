@@ -643,6 +643,8 @@ destroy has the key, so the launcher counts the resources after it. The server u
 count only for an encrypted state. The code of the repository runs beside this count, so
 it can change it. That is why the reason says that the runner counted. When the launcher
 sends no count, the job ends `failed`. The log of the step says why there is no count.
+The launcher reads the state in the `dir` of the step and with its `env`, so do not
+change the directory or the workspace in a script of the step.
 To check such a workspace, run `tofu state list` with its key.
 
 When the runner counted another state, the configuration of the job does not use the

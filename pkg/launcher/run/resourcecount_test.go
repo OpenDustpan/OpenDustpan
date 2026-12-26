@@ -52,6 +52,15 @@ func tofuConfig(t *testing.T, f *fakeServer, script string) runConfig {
 	return cfg
 }
 
+// countOf returns the count in the finish of a phase that succeeded, or -1 for no count.
+func countOf(f *fakeServer) int64 {
+	if f.finish == nil || !f.finish.Succeeded || f.finish.ResourcesLeft == nil || f.finish.ResourcesLeft.Count == nil {
+		return -1
+	}
+
+	return *f.finish.ResourcesLeft.Count
+}
+
 // TestTheLauncherCountsAfterADestroy checks that the launcher reports the managed
 // resources in the state that the tool writes, with the name of that state, and that the
 // state reaches no log. The program has its arguments and the helper socket of the step.
@@ -66,9 +75,8 @@ func TestTheLauncherCountsAfterADestroy(t *testing.T) {
 echo '`+state+`'
 echo `+leftValue+` >&2`), launcher.ExitOK)
 
-	want := protocol.ResourcesLeft{Count: 1, State: workspace.StateName(7, "l1")}
-	if f.finish == nil || !f.finish.Succeeded || f.finish.ResourcesLeft == nil || *f.finish.ResourcesLeft != want {
-		t.Fatalf("finish = %+v, log = %q, want a success with the count %+v", f.finish, f.log("tool"), want)
+	if n := countOf(f); n != 1 || f.finish.ResourcesLeft.State != workspace.StateName(7, "l1") {
+		t.Fatalf("finish = %+v, count = %d, log = %q, want a success with the count 1", f.finish, n, f.log("tool"))
 	}
 
 	if log := f.log("tool"); strings.Contains(log, leftValue) || !strings.Contains(log, "counted 1 managed") {
@@ -125,7 +133,7 @@ func TestAnEmptyStateIsTheCountZero(t *testing.T) {
 	f := newFake(destroyStep("true"))
 	wantExit(t, tofuConfig(t, f, "echo '"+leftState("")+"'"), launcher.ExitOK)
 
-	if f.finish == nil || f.finish.ResourcesLeft == nil || f.finish.ResourcesLeft.Count != 0 {
-		t.Fatalf("finish = %+v, want the count 0", f.finish)
+	if n := countOf(f); n != 0 {
+		t.Fatalf("finish = %+v, count = %d, want the count 0", f.finish, n)
 	}
 }

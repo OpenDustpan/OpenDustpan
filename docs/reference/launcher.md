@@ -125,7 +125,13 @@ dustpan-launcher: the launcher counted 0 managed resources in the state
 ```
 
 The largest state is 32 MiB. When the launcher cannot count, the log says why, the step
-keeps its result and the finish has no count.
+keeps its result and the finish has no count. When a process that `tofu state pull`
+started does not end, the step fails, as for a process of the step itself.
+
+The program runs in the `dir` of the step and with its `env`. It does not follow a step
+that reads the state in another place, for example with `tofu -chdir`, or with a script
+that changes the directory or sets `TF_WORKSPACE`. Such a destroy of an encrypted state
+ends `failed`. Set `dir` and `env` of the step in place of it.
 
 ### After a launcher restart
 

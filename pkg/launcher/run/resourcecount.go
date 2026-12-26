@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -42,9 +43,10 @@ func stateProgram(tool string) []string {
 
 // countAfter counts the resources in the state after the step that the server marked, for
 // the report of the phase. step has the time that it has left as its timeout, and ran is
-// its command. A count that fails does not fail the step: the launcher then
-// reports no count, and the server decides without it. The function returns res, or the
-// end of the state program when that program broke the sandbox.
+// its command. A program that ends with an error, passes its time or writes no state does
+// not fail the step: the launcher then reports no count, and the server decides without
+// it. Each other end fails the step, as for the step itself: the launcher could not prove
+// that the program and its processes ended, or the phase must end.
 func (r *phaseRun) countAfter(
 	ctx context.Context, step *protocol.Step, ran *exec.Cmd, log launcher.Masker, res stepResult,
 ) stepResult {
@@ -54,7 +56,7 @@ func (r *phaseRun) countAfter(
 	}
 
 	left, read, err := r.countResources(ctx, step, args, ran, log)
-	if r.sandboxFailed() {
+	if read.reason != "" && (!strings.HasPrefix(read.reason, timeoutReason) || r.sweepFailed()) {
 		return read
 	}
 
@@ -64,7 +66,7 @@ func (r *phaseRun) countAfter(
 		return res
 	}
 
-	r.note(log, fmt.Sprintf("the launcher counted %d managed resources in the state", left.Count))
+	r.note(log, fmt.Sprintf("the launcher counted %d managed resources in the state", *left.Count))
 	r.resourcesLeft = left
 
 	return res
@@ -128,5 +130,5 @@ func (r *phaseRun) countResources(
 		return nil, res, fmt.Errorf("count the resources: %w", err)
 	}
 
-	return &protocol.ResourcesLeft{Count: n, State: name}, res, nil
+	return &protocol.ResourcesLeft{Count: &n, State: name}, res, nil
 }

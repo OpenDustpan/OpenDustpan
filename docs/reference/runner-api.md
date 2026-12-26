@@ -434,8 +434,8 @@ resources in the state and sends `resourcesLeft` with the finish. `count` is the
 `state` names the state that the launcher counted: the SHA-256 of its serial, a slash and
 its lineage, in lower case hexadecimal. The server uses the count only for a state that
 the client encrypted, and only when `state` names the current state. A launcher that
-cannot count leaves `resourcesLeft` out. A `count` below 0 or another form of `state` gets
-400 `invalid`. The [jobs reference](jobs-api.md#the-end-of-a-destroy) has the end of the
+cannot count leaves `resourcesLeft` out. No `count`, a `count` below 0 or another form of `state`
+gets 400 `invalid`. The [jobs reference](jobs-api.md#the-end-of-a-destroy) has the end of the
 job for each case.
 
 The exchange has no proof of an existing key. The handoff token and the

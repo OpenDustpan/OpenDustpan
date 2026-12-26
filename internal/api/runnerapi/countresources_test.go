@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -54,10 +55,10 @@ func TestCountAfterDestroy(t *testing.T) {
 func TestFinishCarriesTheCount(t *testing.T) {
 	t.Parallel()
 
-	state := strings.Repeat("0a", 32)
+	state, zero, two := strings.Repeat("0a", 32), int64(0), int64(2)
 
 	for name, left := range map[string]*protocol.ResourcesLeft{
-		"no count": nil, "zero": {Count: 0, State: state}, "two": {Count: 2, State: state},
+		"no count": nil, "zero": {Count: &zero, State: state}, "two": {Count: &two, State: state},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -70,7 +71,7 @@ func TestFinishCarriesTheCount(t *testing.T) {
 
 			got := s.claimer.outcome.Load()
 			if got == nil || (got.ResourcesLeft == nil) != (left == nil) ||
-				left != nil && *got.ResourcesLeft != (job.ResourceCount{Resources: left.Count, State: left.State}) {
+				left != nil && *got.ResourcesLeft != (job.ResourceCount{Resources: *left.Count, State: left.State}) {
 				t.Fatalf("outcome = %+v, want the count of the launcher", got)
 			}
 		})
@@ -82,21 +83,22 @@ func TestFinishCarriesTheCount(t *testing.T) {
 func TestFinishRefusesABadCount(t *testing.T) {
 	t.Parallel()
 
-	state := strings.Repeat("0a", 32)
+	state, zero, below := strings.Repeat("0a", 32), int64(0), int64(-1)
 
 	for name, left := range map[string]protocol.ResourcesLeft{
-		"a count below 0": {Count: -1, State: state},
-		"no state":        {Count: 0, State: ""},
-		"a short name":    {Count: 0, State: state[2:]},
-		"a long name":     {Count: 0, State: state + "0a"},
-		"a line end":      {Count: 0, State: state + "\n"},
-		"upper case":      {Count: 0, State: strings.ToUpper(state)},
-		"no hexadecimal":  {Count: 0, State: strings.Repeat("zz", 32)},
+		"a count below 0": {Count: &below, State: state},
+		"no number":       {Count: nil, State: state},
+		"no state":        {Count: &zero, State: ""},
+		"a short name":    {Count: &zero, State: state[2:]},
+		"a long name":     {Count: &zero, State: state + "0a"},
+		"a line end":      {Count: &zero, State: state + "\n"},
+		"upper case":      {Count: &zero, State: strings.ToUpper(state)},
+		"no hexadecimal":  {Count: &zero, State: strings.Repeat("zz", 32)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newSessionEnv(t, backends()[0])
+			s, log := newAuditedSessionEnvWith(t, backends()[0], func(*runnerapi.Config) {})
 			l := s.launch()
 			s.jobs.endPlan()
 			l.expect(t, "finish", l.post(protocol.PathSessionFinish,
@@ -105,6 +107,11 @@ func TestFinishRefusesABadCount(t *testing.T) {
 
 			if n := s.claimer.finished.Load(); n != 0 {
 				t.Errorf("the refused finish reached the claimer %d times", n)
+			}
+
+			if entries := log.entriesOf("runner.finish.refused"); len(entries) != 1 ||
+				entries[0].Outcome != audit.OutcomeDenied {
+				t.Errorf("audit entries = %+v, want one denied finish", entries)
 			}
 		})
 	}

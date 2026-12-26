@@ -1574,6 +1574,9 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 	}
 }
 
+// timeoutReason starts the reason of a step that did not end in its time.
+const timeoutReason = "the step did not end in"
+
 // result returns the end of a step from the error of its wait.
 func result(err error, why stopKind, timeout time.Duration) stepResult {
 	code := 0
@@ -1592,7 +1595,7 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 
 	switch why {
 	case stopTimeout:
-		return stepResult{exitCode: code, reason: fmt.Sprintf("the step did not end in %v", timeout)}
+		return stepResult{exitCode: code, reason: fmt.Sprintf("%s %v", timeoutReason, timeout)}
 	case stopCanceled:
 		return stepResult{exitCode: code, reason: canceledReason}
 	case stopSignal:
@@ -1662,6 +1665,15 @@ func (r *phaseRun) takeSweepFailure() protocol.SweepFailure {
 	r.sweepFailure = protocol.SweepFailureNone
 
 	return f
+}
+
+// sweepFailed reports whether a sweep of the running step failed. It keeps the reason
+// for the step end.
+func (r *phaseRun) sweepFailed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.sweepFailure != protocol.SweepFailureNone
 }
 
 // noteSweepFailure keeps the reason of a failed sweep for the step end.

@@ -779,7 +779,8 @@ type Finish struct {
 
 // ResourcesLeft is a count of the managed resources in one state.
 type ResourcesLeft struct {
-	Count int64 `json:"count"`
+	// Count is the number of the resources. The server refuses a report without it.
+	Count *int64 `json:"count"`
 	// State names the state that the launcher counted: the SHA-256 of its serial, a
 	// slash and its lineage, in lower case hexadecimal.
 	State string `json:"state"`
