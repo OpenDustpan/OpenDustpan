@@ -8,6 +8,14 @@ When a caller with profile:open on the profile and on each profile that it impor
 - **WHEN** a profile imports two profiles and sets a value of its own
 - **THEN** the session holds the merge in which a later item wins, a map merges key by key, a list or a scalar replaces, and a null removes the earlier value
 
+#### Scenario: Null for a part of a computed map
+- **WHEN** a later document of the merge gives a null for a part of a map that an expression computes
+- **THEN** the open refuses with the path and stores no session
+
+#### Scenario: Import with no merge
+- **WHEN** the stored revision has an import with `merge: false`
+- **THEN** the open refuses with the name of the import and stores no session
+
 #### Scenario: Final value holds
 - **WHEN** a later profile replaces or removes a value that an earlier profile marked final
 - **THEN** the open fails with profile.ErrFinal that names the path and both profiles, and stores no session
