@@ -248,6 +248,42 @@ func refsMutation(t *testing.T, repoID, ref, before, after string) string {
 	return string(body)
 }
 
+// TestDeleteUsesUpNoCommitFault deletes a branch while the next commit call has a fault.
+// The delete works, and the fault stays for the commit call.
+func TestDeleteUsesUpNoCommitFault(t *testing.T) {
+	t.Parallel()
+
+	for name, fault := range map[string]func(*githubfake.Fake){
+		"busy":        func(f *githubfake.Fake) { f.BusyCommits(1) },
+		"lost answer": func(f *githubfake.Fake) { f.LoseAnswers(1) },
+	} {
+		f, first := newFake(t)
+		c := newClient(t, f)
+
+		wantStatus(t, c.do(http.MethodPost, "/repos/acme/infra/git/refs", f.UserToken(),
+			`{"ref":"refs/heads/old","sha":"`+first.ID+`"}`), http.StatusCreated)
+
+		id, isText := decode[map[string]any](
+			t, c.do(http.MethodGet, "/repos/acme/infra", f.UserToken(), "").body,
+		)["node_id"].(string)
+		if !isText {
+			t.Fatal("the repository has no node_id")
+		}
+
+		fault(f)
+
+		remove := refsMutation(t, id, "refs/heads/old", first.ID, strings.Repeat("0", len(first.ID)))
+		wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), remove), http.StatusOK)
+
+		if _, err := f.Head("acme/infra", "old"); !errors.Is(err, githubfake.ErrNoRef) {
+			t.Errorf("%s: head of the deleted branch = %v, want ErrNoRef", name, err)
+		}
+
+		commit := mutation(t, "main", first.ID, "new.txt", "new")
+		wantStatus(t, c.do(http.MethodPost, "/graphql", f.UserToken(), commit), http.StatusServiceUnavailable)
+	}
+}
+
 // TestUpdateRefsDeletesABranch checks that the delete compares the head.
 func TestUpdateRefsDeletesABranch(t *testing.T) {
 	t.Parallel()

@@ -404,7 +404,7 @@ func (s *writeBackScenario) pushAnswers(seen int) []int {
 	var pushes []int
 
 	for _, r := range s.host.fake.Events().Requests()[seen:] {
-		if r.URI == "/graphql" && strings.Contains(string(r.Body), "createCommitOnBranch") {
+		if r.URI == "/graphql" && githubfake.IsCommitCall(r.Body) {
 			pushes = append(pushes, r.Status)
 		}
 	}
