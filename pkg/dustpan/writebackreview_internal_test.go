@@ -223,8 +223,8 @@ func (w *abandonWorld) operationDone(t *testing.T, req durable.StartRequest) {
 	}
 }
 
-// TestServerStartFindsTheMerge merges while no event arrives, and starts a runs what a
-// server runs at its start. The catch-up read records the merge.
+// TestServerStartFindsTheMerge merges while no event arrives, and starts what a server
+// runs at its start. The catch-up read records the merge.
 func TestServerStartFindsTheMerge(t *testing.T) {
 	t.Parallel()
 

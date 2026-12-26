@@ -240,8 +240,8 @@ branch or the delivery of the unit changed since then.
 
 A job with a review request waits as `awaiting-state`. The server reads the review
 request from the Git host one time after the delivery. It reads it again after an
-event of the Git host that says that the review request ended, one time when a server
-starts, before a cancel and before the job expires.
+event of the Git host that says that the review request ended, when a server starts,
+after a maintenance, before a cancel and before the job expires.
 
 | What a person did | What the job does |
 | --- | --- |

@@ -23,8 +23,10 @@ const watcher = "housekeeping:job-reconcile"
 type watched struct {
 	*delivery
 
-	authz    error
-	opened   bool // the watch opened the connection
+	authz  error
+	opened bool // the watch opened the connection
+	// sleep is the wait of the loops. Nil takes a timer.
+	sleep    func(ctx context.Context, d time.Duration) error
 	openErr  error
 	storeErr error
 	auditErr error
@@ -50,6 +52,7 @@ func newWatched(t *testing.T) *watched {
 	d.open(jobBranch, mainRef)
 
 	return &watched{
+		sleep:    nil,
 		delivery: d,
 		authz:    nil,
 		opened:   false,
@@ -154,6 +157,7 @@ func (w *watched) reviewsConfig() writebacksvc.ReviewsConfig {
 			return host{w.delivery}, w.openErr
 		},
 		Ready:  func(context.Context) error { return w.readyErr },
+		Sleep:  w.sleep,
 		Now:    func() time.Time { return w.now },
 		Logger: slog.New(slog.DiscardHandler),
 	}

@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/githostevent"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -41,7 +42,7 @@ type endedWorld struct {
 	address                          string
 	owner                            namespace.Name
 	ends                             []githostevent.ReviewEnd
-	second                           int
+	second, failures                 int
 }
 
 func (w *endedWorld) GetRegistration(context.Context, forge.Kind) (forge.Registration, error) {
@@ -97,6 +98,7 @@ func (w *endedWorld) run(t *testing.T, input string) error {
 	var sc durable.StepContext
 
 	sc.Operation.Input = []byte(input)
+	sc.Operation.Failures = w.failures
 	_, err = r.Kind().Steps[0].Run(t.Context(), sc)
 
 	return err
@@ -144,11 +146,72 @@ func TestReviewEndedReadsTheMapAgain(t *testing.T) {
 				t.Fatalf("run = %v with %d and %d calls, want %v and %d", err, len(w.ends), w.second, tc.want, tc.runs)
 			}
 
-			want := githostevent.ReviewEnd{Namespace: "acme", RepoID: "44", Repo: "acme/app", ReviewID: "7"}
+			want := githostevent.ReviewEnd{
+				Namespace: "acme",
+				RepoID:    "44",
+				Repo:      "acme/app",
+				ReviewID:  "7",
+				First:     true,
+			}
 			if tc.runs == 1 && w.ends[0] != want {
 				t.Errorf("end = %+v, want %+v", w.ends[0], want)
 			}
 		})
+	}
+}
+
+// TestReviewEndedEndsAtABadInput proves that an input that is not valid gets no retry.
+func TestReviewEndedEndsAtABadInput(t *testing.T) {
+	t.Parallel()
+
+	var (
+		w   endedWorld
+		cfg durable.RunnerConfig
+	)
+
+	ended, err := githostevent.NewReviewEnded(w.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store := durabletest.NewMem().Store()
+	cfg.Store, cfg.Owner, cfg.Kinds, cfg.MaxAttempts = store, "test", []durable.KindSpec{ended.Kind()}, 3
+	cfg.Logger = slog.New(slog.DiscardHandler)
+
+	runner, err := durable.NewRunner(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	op, _, err := store.Start(t.Context(), durable.StartRequest{
+		Key: "k", Kind: githostevent.KindReviewEnded, Version: githostevent.ReviewEndedVersion,
+		Input: []byte(`{"reviewID":"7"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("RunOnce = %v", err)
+	}
+
+	if op, err = store.Get(t.Context(), op.ID); err != nil || op.State != durable.StateFailed || op.Failures != 1 {
+		t.Errorf("operation = %+v, %v; want failed after one try", op, err)
+	}
+}
+
+// TestReviewEndedNamesTheFirstRun gives the parts the number of the run.
+func TestReviewEndedNamesTheFirstRun(t *testing.T) {
+	t.Parallel()
+
+	for failures, first := range []bool{true, false} {
+		var w endedWorld
+
+		w.address, w.owner, w.failures = apiURL, "acme", failures
+
+		if err := w.run(t, goodHint); err != nil || len(w.ends) != 1 || w.ends[0].First != first {
+			t.Errorf("run after %d failures = %v, ends %+v; want First %t", failures, err, w.ends, first)
+		}
 	}
 }
 
