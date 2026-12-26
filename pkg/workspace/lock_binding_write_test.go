@@ -379,8 +379,9 @@ func TestForceUnlockByAJobNeverReadsTheLock(t *testing.T) {
 	f.store.getByIDCalls = 0
 	f.store.mu.Unlock()
 
-	_, _, err := f.svc.ForceUnlock(
-		workspace.WithJob(t.Context(), "job-a"), f.ws.ID, "alice", noOverrides(), nil, forceEntry())
+	ctx := workspace.WithJob(t.Context(), "job-a")
+
+	_, _, err := f.svc.ForceUnlock(ctx, f.ws.ID, "alice", noOverrides(), nil, forceEntry())
 	if !errors.Is(err, workspace.ErrJobWrite) {
 		t.Fatalf("force-unlock = %v, want ErrJobWrite", err)
 	}
