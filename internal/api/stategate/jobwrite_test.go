@@ -141,7 +141,7 @@ func TestJobModelUnderLock(t *testing.T) {
 			t.Parallel()
 
 			guard := newJobGate(t, jobClaims{jobs: map[string]gate.JobClaim{jobID: {
-				Job: jobID, Phase: "p", PassedApply: tc.passed, Units: []identity.Object{web},
+				Job: jobID, Phase: "p", PassedApply: tc.passed, Units: []identity.Object{withTestID(web)},
 				Ref: "", RefProtected: false, EventSource: "",
 			}}})
 			w := jobWrite(tc.unit, gate.OperationApply, principal(identity.CredentialJobToken, jobID))
