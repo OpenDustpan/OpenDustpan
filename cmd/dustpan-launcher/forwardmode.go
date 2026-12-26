@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -41,18 +42,26 @@ const (
 	// further one in a series doubles it, up to forwardAcceptMax.
 	forwardAcceptWait = 5 * time.Millisecond
 	forwardAcceptMax  = time.Second
+	// vsockMinPort is the first vsock port that a process with no privilege can use
+	// on the host. vsockMaxPort is the last one: the next number means "any port".
+	vsockMinPort = 1024
+	vsockMaxPort = 1<<32 - 2
 )
 
 // errForwarder reports a forwarder that cannot be made from its command line.
 var errForwarder = errors.New("the forwarder is not valid")
 
 // forwarder carries the connections of the steps from a loopback address in
-// the sandbox to the socket of the job proxy of the claim. It copies bytes and
-// reads none of them: the job proxy checks the session credential and applies
-// the rules. Only newForwarder makes one, so its address is always loopback.
+// the sandbox to the job proxy of the claim, over a Unix socket or a vsock port. It
+// copies bytes and reads none of them: the job proxy checks the session credential
+// and applies the rules. Only newForwarder and newVsockForwarder make one, so its
+// address is always loopback.
 type forwarder struct {
 	listen netip.AddrPort
-	socket string
+	// target names the way to the job proxy in the log.
+	target slog.Attr
+	// connect opens one connection to the job proxy.
+	connect func(ctx context.Context) (net.Conn, error)
 	// maxConns is the most connections at one time.
 	maxConns int
 	// drain is the longest time of a connection after one of its copies failed.
@@ -65,26 +74,74 @@ type forwarder struct {
 // newForwarder checks the address and the path of a forwarder. The address is
 // a loopback IP literal and a port, and the path is absolute and clean.
 func newForwarder(listen, socket string, log *slog.Logger) (*forwarder, error) {
-	ap, err := netip.ParseAddrPort(listen)
+	ap, err := loopbackAddr(listen)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %q is not an IP address and a port", errForwarder, listen)
-	}
-
-	// Defense in depth: the sandbox has no interface but loopback. This check
-	// stays so that a sandbox that has another interface by a fault never
-	// offers the job proxy to a neighbor. It does not rely on the sandbox.
-	if !ap.Addr().IsLoopback() {
-		return nil, fmt.Errorf("%w: %q is not a loopback address", errForwarder, listen)
+		return nil, err
 	}
 
 	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket {
 		return nil, fmt.Errorf("%w: the socket %q is not an absolute path in its clean form", errForwarder, socket)
 	}
 
+	return forwarderTo(ap, slog.String("socket", socket), func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+
+		return d.DialContext(ctx, "unix", socket)
+	}, log), nil
+}
+
+// newVsockForwarder checks the address and the port of a forwarder that reaches the
+// job proxy over a vsock port of the host. The port is a decimal number from
+// vsockMinPort to vsockMaxPort. No input selects another machine than the host.
+func newVsockForwarder(listen, port string, log *slog.Logger) (*forwarder, error) {
+	ap, err := loopbackAddr(listen)
+	if err != nil {
+		return nil, err
+	}
+
+	n, err := strconv.ParseUint(port, 10, 32)
+	if err != nil || strconv.FormatUint(n, 10) != port || n < vsockMinPort || n > vsockMaxPort {
+		return nil, fmt.Errorf(
+			"%w: the vsock port %q is not a number from %d to %d",
+			errForwarder,
+			port,
+			vsockMinPort,
+			uint32(vsockMaxPort),
+		)
+	}
+
+	vsockPort := uint32(n)
+
+	return forwarderTo(ap, slog.Uint64("vsock_port", n), func(ctx context.Context) (net.Conn, error) {
+		return dialVsock(ctx, vsockPort)
+	}, log), nil
+}
+
+// forwarderTo returns the forwarder from ap to the job proxy that connect reaches.
+func forwarderTo(
+	ap netip.AddrPort, target slog.Attr, connect func(ctx context.Context) (net.Conn, error), log *slog.Logger,
+) *forwarder {
 	return &forwarder{
-		listen: ap, socket: socket, maxConns: forwardMaxConns, drain: forwardDrain,
+		listen: ap, target: target, connect: connect, maxConns: forwardMaxConns, drain: forwardDrain,
 		idle: forwardIdle, log: log,
-	}, nil
+	}
+}
+
+// loopbackAddr parses the address that a forwarder listens on.
+func loopbackAddr(listen string) (netip.AddrPort, error) {
+	ap, err := netip.ParseAddrPort(listen)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("%w: %q is not an IP address and a port", errForwarder, listen)
+	}
+
+	// Defense in depth: the sandbox has no interface but loopback. This check
+	// stays so that a sandbox that has another interface by a fault never
+	// offers the job proxy to a neighbor. It does not rely on the sandbox.
+	if !ap.Addr().IsLoopback() {
+		return netip.AddrPort{}, fmt.Errorf("%w: %q is not a loopback address", errForwarder, listen)
+	}
+
+	return ap, nil
 }
 
 // launchForward parses the command line of the forward mode and runs it until
@@ -97,7 +154,13 @@ func launchForward(argv []string, log *slog.Logger) launcher.ExitCode {
 		return launcher.ExitUsage
 	}
 
-	f, err := newForwarder(flags.Listen, flags.Socket, log)
+	var f *forwarder
+	if flags.VsockPort != "" {
+		f, err = newVsockForwarder(flags.Listen, flags.VsockPort, log)
+	} else {
+		f, err = newForwarder(flags.Listen, flags.Socket, log)
+	}
+
 	if err != nil {
 		log.Error("read the command line", slog.Any("error", err))
 
@@ -118,7 +181,7 @@ func (f *forwarder) run(ctx context.Context) launcher.ExitCode {
 	c, err := f.dial(ctx)
 	if err != nil {
 		f.log.ErrorContext(ctx, "the proxy socket does not answer, so no step runs",
-			slog.String("socket", f.socket), slog.Any("error", err))
+			f.target, slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
@@ -143,7 +206,7 @@ func (f *forwarder) run(ctx context.Context) launcher.ExitCode {
 		ctx,
 		"the forwarder listens",
 		slog.String("addr", ln.Addr().String()),
-		slog.String("socket", f.socket),
+		f.target,
 	)
 
 	if err = f.serve(ctx, ln); err != nil {
@@ -160,9 +223,7 @@ func (f *forwarder) dial(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
 	defer cancel()
 
-	var d net.Dialer
-
-	c, err := d.DialContext(ctx, "unix", f.socket)
+	c, err := f.connect(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the proxy socket: %w", err)
 	}
