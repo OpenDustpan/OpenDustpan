@@ -80,6 +80,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 		},
 		State:          job.StateQueued,
 		Wait:           job.WaitNone,
+		WaitsFor:       "",
 		Reason:         "",
 		Phases:         []job.Phase{testPhase(job.PhaseApply, "")},
 		Current:        0,

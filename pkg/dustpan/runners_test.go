@@ -30,16 +30,13 @@ func runnerOptions(
 ) []dustpan.Option {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
+	return runnerOptionsOn(t, openSQLite(t), publicURL, extra...)
+}
 
-	t.Cleanup(func() {
-		if closeErr := st.Close(); closeErr != nil {
-			t.Errorf("close store: %v", closeErr)
-		}
-	})
+func runnerOptionsOn(
+	t *testing.T, st *sqlite.Store, publicURL string, extra ...func(st *sqlite.Store) dustpan.Option,
+) []dustpan.Option {
+	t.Helper()
 
 	blobs, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))
 	if err != nil {
@@ -100,7 +97,15 @@ func runnerServer(
 ) http.Handler {
 	t.Helper()
 
-	srv, err := dustpan.NewServer(runnerOptions(t, publicURL, extra...)...)
+	return runnerServerOn(t, openSQLite(t), publicURL, extra...)
+}
+
+func runnerServerOn(
+	t *testing.T, st *sqlite.Store, publicURL string, extra ...func(st *sqlite.Store) dustpan.Option,
+) http.Handler {
+	t.Helper()
+
+	srv, err := dustpan.NewServer(runnerOptionsOn(t, st, publicURL, extra...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

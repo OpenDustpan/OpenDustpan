@@ -36,7 +36,7 @@ func (s *Store) DecidePlan(
 
 		d.At = now
 		cur.Phases[cur.Current].Decision = &d
-		cur.Wait = job.WaitNone
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
 
 		return true, nil
 	})

@@ -97,10 +97,6 @@ var errPrincipalExists = errors.New("the principal exists")
 // errNotInInventory is the error for a unit that the inventory does not hold.
 var errNotInInventory = errors.New("the unit is not in the inventory")
 
-// errUnitBusyIndex is the error of the partial unique index on the unit
-// of the jobs that hold it, as a SQL adapter gets it from its driver.
-var errUnitBusyIndex = errors.New("unique index on the unit of the jobs that hold it")
-
 // memDB is the reference adapter of job.Store, job.FreezeStore and the
 // domain of the suite, in memory. One mutex stands for the transaction of
 // each write. It checks every rule before it changes anything, so a write
@@ -439,7 +435,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	stored.StateChangedAt = now
 
 	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+		stored.State, stored.Wait, stored.WaitsFor = job.StateAwaitingApproval, job.WaitNone, ""
 	}
 
 	if d != nil {
@@ -662,7 +658,7 @@ func (m *memDB) Apply(ctx context.Context, c job.Change, fence namespace.Fence, 
 		return job.Job{}, fmt.Errorf("%w: job %s", job.ErrDamaged, c.Job)
 	}
 
-	if err := checkNamespace(fence.Namespace, fence, e); err != nil {
+	if err := m.checkEntries(fence, e); err != nil {
 		return job.Job{}, err
 	}
 
@@ -751,7 +747,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 
 	next := copyJob(cur)
 	now := time.Now().UTC()
-	next.State, next.Wait, next.Version = job.StateCanceled, job.WaitNone, cur.Version+1
+	next.State, next.Wait, next.WaitsFor, next.Version = job.StateCanceled, job.WaitNone, "", cur.Version+1
 	next.UpdatedAt, next.StateChangedAt = now, now
 
 	m.jobs[id] = &next
@@ -765,7 +761,7 @@ func (m *memDB) CancelDamaged(_ context.Context, id job.ID, fence namespace.Fenc
 func settle(next *job.Job, to job.State, c *job.Change, prev int64, now time.Time) {
 	next.State, next.Version, next.UpdatedAt = to, prev+1, now
 
-	next.Wait = job.WaitNone
+	next.Wait, next.WaitsFor = job.WaitNone, ""
 	if to == job.StateQueued {
 		next.Wait = c.Wait
 	}
@@ -1036,7 +1032,7 @@ func (m *memDB) RequireDefaults(
 	cur.Phases[cur.Current].Gates = gates
 	cur.State = job.StateAwaitingApproval
 	cur.Reason = job.ReasonApprovalDefault
-	cur.Wait = job.WaitNone
+	cur.Wait, cur.WaitsFor = job.WaitNone, ""
 	cur.Version++
 	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
 	cur.StateChangedAt = cur.UpdatedAt
@@ -1044,9 +1040,15 @@ func (m *memDB) RequireDefaults(
 	return nil
 }
 
-func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
-	return m.hold(q, f, e, func(cur *job.Job) (bool, error) {
-		cur.Wait = job.WaitApprovalDefaults
+func (m *memDB) Hold(
+	_ context.Context, q *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
+) error {
+	if h.Validate() != nil {
+		return job.ErrInvalid
+	}
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		cur.Wait, cur.WaitsFor = h.Reason, h.For
 
 		return true, nil
 	})
@@ -1054,13 +1056,13 @@ func (m *memDB) HoldDefaults(_ context.Context, q *job.Job, f namespace.Fence, e
 
 // HoldPlan implements the plan decision store of the suite.
 func (m *memDB) HoldPlan(_ context.Context, q *job.Job, f namespace.Fence, e audit.Entry) error {
-	return m.hold(q, f, e, func(cur *job.Job) (bool, error) {
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
 		if err := m.checkStoredPlan(cur); err != nil {
 			return false, err
 		}
 
 		held := cur.Wait == job.WaitPlanGates
-		cur.Wait = job.WaitPlanGates
+		cur.Wait, cur.WaitsFor = job.WaitPlanGates, ""
 
 		return !held, nil
 	})
@@ -1081,7 +1083,7 @@ func (m *memDB) DecidePlan(
 
 	e.Outcome = audit.OutcomeDenied
 
-	return m.hold(q, f, e, func(cur *job.Job) (bool, error) {
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
 		if err := job.QueuedPlanDecision(cur, &d); err != nil {
 			return false, err
 		}
@@ -1092,7 +1094,7 @@ func (m *memDB) DecidePlan(
 
 		d.At = time.Now().UTC()
 		cur.Phases[cur.Current].Decision = &d
-		cur.Wait = job.WaitNone
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
 
 		return true, nil
 	}, want)
@@ -1130,9 +1132,9 @@ func (m *memDB) lookupQueued(q *job.Job, ns namespace.Name) (*job.Job, error) {
 	return cur, nil
 }
 
-// hold makes the change edit of the queued job q and appends e. A value of
+// editQueued makes the change edit of the queued job q and appends e. A value of
 // outcome replaces the outcome of the entry that it stores.
-func (m *memDB) hold(
+func (m *memDB) editQueued(
 	q *job.Job, f namespace.Fence, e audit.Entry, edit func(*job.Job) (bool, error), outcome ...audit.Outcome,
 ) error {
 	if !holdEntryOf(q, &e) {
@@ -1373,7 +1375,7 @@ func (m *memDB) checkManualLock(j *job.Job) error {
 func (m *memDB) checkUnit(j *job.Job) error {
 	for _, other := range m.jobs {
 		if other.ID != j.ID && other.Spec.Unit.UnitID() == j.Spec.Unit.UnitID() && holds(other) {
-			return fmt.Errorf("%w: %w", job.ErrUnitBusy, errUnitBusyIndex)
+			return &job.BusyError{Holder: other.ID, Unit: j.Spec.Unit}
 		}
 	}
 
@@ -1909,6 +1911,16 @@ func (m *memDB) applyIn(ctx context.Context, cur, next *job.Job, c *job.Change, 
 	}
 
 	return m.afterChange(ctx, cur, next, c.Event)
+}
+
+// checkEntries refuses entries of another namespace. It also gives the forced
+// append failure before any write, so the job stays as after a rollback.
+func (m *memDB) checkEntries(fence namespace.Fence, e []audit.Entry) error {
+	if m.failAudit && len(e) > 0 {
+		return errAuditAppend
+	}
+
+	return checkNamespace(fence.Namespace, fence, e)
 }
 
 // appendAudit appends e to the audit log of the namespace of the job stored,

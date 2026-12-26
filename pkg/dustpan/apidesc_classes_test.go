@@ -204,6 +204,7 @@ func keyOfPattern(pattern string) string {
 		IdempotencyKey:  false,
 		IfMatch:         false,
 		IfMatchRequired: false,
+		CreateOnly:      false,
 		ETag:            false,
 		Query:           nil,
 		Statuses:        []int{200},

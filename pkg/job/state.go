@@ -1,6 +1,9 @@
 package job
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // State is the life-cycle state of a job.
 type State string
@@ -98,6 +101,47 @@ const (
 	// later run asks the gates again.
 	WaitPlanGates WaitReason = "plan-gates"
 )
+
+// maxWaitsForLen is the longest holder that a wait can name.
+const maxWaitsForLen = 128
+
+// WaitHold is what keeps a queued job from its dispatch.
+type WaitHold struct {
+	// Reason is the wait reason.
+	Reason WaitReason
+	// For names what holds the job (Job.WaitsFor), or is empty when the server
+	// does not know it.
+	For string
+}
+
+// Validate returns ErrInvalid for a hold with no known wait reason, and for a
+// holder that is not valid (ValidWaitsFor). The wait WaitPlanGates is not valid
+// here: it has its own write, which checks the stored plan.
+func (h WaitHold) Validate() error {
+	switch h.Reason {
+	case WaitUnitBusy, WaitFrozen, WaitLocked, WaitApprovalDefaults:
+	case WaitNone:
+		return fmt.Errorf("%w: a wait needs a reason", ErrInvalid)
+	case WaitPlanGates:
+		return fmt.Errorf("%w: the wait for the plan gates has its own write", ErrInvalid)
+	default:
+		return fmt.Errorf("%w: unknown wait reason", ErrInvalid)
+	}
+
+	if !ValidWaitsFor(h.For) {
+		return fmt.Errorf("%w: the holder of a wait is not valid", ErrInvalid)
+	}
+
+	return nil
+}
+
+// ValidWaitsFor reports whether id is empty or can name a holder: at most 128 ASCII letters,
+// digits, '-' and '_'.
+func ValidWaitsFor(id string) bool {
+	return len(id) <= maxWaitsForLen && !strings.ContainsFunc(id, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
+	})
+}
 
 // Event is something that happens to a job.
 type Event string
