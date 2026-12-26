@@ -37,6 +37,10 @@ func TestAboutIsInTheArgsOfACodeThatDeclaresNone(t *testing.T) {
 			`{"unit":{"id":"unt-1","tool":"OpenTofu","name":"network"}}`,
 		},
 		{
+			"a deleted unit has no name", damaged, &problem.AboutUnit{Unit: unit, State: "", Deleted: true},
+			`{"unit":{"id":"unt-1","tool":"","name":"","deleted":true}}`,
+		},
+		{
 			"a code that declares arguments",
 			short,
 			&problem.AboutUnit{Unit: unit, State: "running", Deleted: false},
