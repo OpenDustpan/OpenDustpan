@@ -114,30 +114,28 @@ type probe struct {
 // over the limit returns ErrJobReadLimited. A failed job audit returns
 // ErrJobReadAudit. Other denials return a *outputshare.DeniedError.
 // An invalid request returns an error that wraps outputshare.ErrInvalid.
-//
-//nolint:gocritic // The port passes the request by value.
-func (c *Checker) CheckRead(ctx context.Context, req outputshare.ReadRequest) (outputshare.Decision, error) {
-	if err := validateRead(&req); err != nil {
+func (c *Checker) CheckRead(ctx context.Context, req *outputshare.ReadRequest) (outputshare.Decision, error) {
+	if req == nil {
+		return outputshare.Decision{}, fmt.Errorf("%w: no read request", outputshare.ErrInvalid)
+	}
+
+	if err := validateRead(req); err != nil {
 		return outputshare.Decision{}, err
 	}
 
 	if c.jobs != nil && (req.Caller.Credential == identity.CredentialJobToken || req.Caller.JobID != "") {
-		return c.checkJob(ctx, &req, nil, finalRead)
+		return c.checkJob(ctx, req, nil, finalRead)
 	}
 
 	p := c.probe(ctx, req.Caller, req.Producer.Unit)
 
-	if denied := c.decide(&req, &p); denied != nil {
+	if denied := c.decide(req, &p); denied != nil {
 		c.recordDenial(ctx, req.Caller, denied)
 
 		return outputshare.Decision{}, denied
 	}
 
-	return outputshare.Decision{
-		Kind:    outputshare.ReadByPrincipal,
-		Rules:   nil,
-		Secrets: p.secretsErr == nil,
-	}, nil
+	return outputshare.Unfiltered(outputshare.ReadByPrincipal, p.secretsErr == nil), nil
 }
 
 // validateRead checks the shape of the request. Defense in depth: the tool

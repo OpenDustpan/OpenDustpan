@@ -391,13 +391,39 @@ func (c *Checker) checkJob(
 	p := c.probeJob(ctx, req, j)
 	if latest != nil {
 		*latest = p.grants.state.ID
-		req.Latest = p.grants.state.ID
+		if req.Latest == "" {
+			req.Latest = p.grants.state.ID
+		}
 	}
-	check, cause := p.failure(req)
+	return c.settleJob(ctx, req, &p, jobPhase{phase: phase, pinned: latest != nil, trigger: triggerJob(j)})
+}
+
+// jobPhase says which check of a read settleJob decides.
+type jobPhase struct {
+	phase readPhase
+	// pinned is true for the Reader, which gives the ID of the state that it
+	// loaded.
+	pinned  bool
+	trigger bool
+}
+
+// settleJob decides the read from what the checker learned, and writes the audit
+// entry.
+func (c *Checker) settleJob(
+	ctx context.Context, req *outputshare.ReadRequest, p *jobProbe, at jobPhase,
+) (outputshare.Decision, error) {
+	dec := p.decision(req.Loaded)
+	check, cause := p.failure(req, &dec)
+	if check == outputshare.CheckLatest && at.pinned && p.grants.moved(req.Latest) {
+		// Every other check passed, and a new state came in during the load. The
+		// caller answers no value, so no entry says that the job read a state.
+		return outputshare.Decision{}, outputshare.ErrStateMoved
+	}
 	// A pinned read checks the live rule again after loading the checkpoint.
 	// Record a refusal immediately and a success only at the final check.
-	if check != "" || phase == finalRead {
-		if auditErr := c.recordJob(ctx, req, &p, check, cause); auditErr != nil {
+	if check != "" || at.phase == finalRead {
+		auditErr := c.recordJob(ctx, req, jobOutcome{probe: p, decision: &dec, check: check, cause: cause})
+		if auditErr != nil {
 			return outputshare.Decision{}, auditErr
 		}
 	}
@@ -407,13 +433,31 @@ func (c *Checker) checkJob(
 			Check:    check,
 			Producer: req.Producer.Unit,
 			Consumer: p.consumer.Unit,
-			Hidden:   check == outputshare.CheckGrant && triggerJob(j),
+			Hidden:   check == outputshare.CheckGrant && at.trigger,
 		}
 	}
-	return outputshare.Decision{Kind: outputshare.ReadByJob, Rules: ruleIDs(p.rules), Secrets: false}, nil
+	return dec, nil
 }
 
-func (p *jobProbe) failure(req *outputshare.ReadRequest) (string, error) {
+// decision returns what the job may get of the outputs in loaded. No rule limits
+// a read of the own unit.
+func (p *jobProbe) decision(loaded []outputshare.OutputName) outputshare.Decision {
+	if p.ownUnit() {
+		return outputshare.Unfiltered(outputshare.ReadByJob, false)
+	}
+	return outputshare.SharedBy(outputshare.ReadByJob, p.rules, loaded)
+}
+
+func (p *jobProbe) ownUnit() bool {
+	return p.consumer.Unit.UnitID() != "" && p.consumer.Unit.UnitID() == p.producer.Unit.UnitID()
+}
+
+// moved reports whether the latest state is another one than loaded.
+func (p *probe) moved(loaded string) bool {
+	return p.stateErr == nil && p.state.ID != "" && loaded != "" && p.state.ID != loaded
+}
+
+func (p *jobProbe) failure(req *outputshare.ReadRequest, dec *outputshare.Decision) (string, error) {
 	g := &p.grants
 	switch {
 	case p.followErr != nil:
@@ -426,8 +470,17 @@ func (p *jobProbe) failure(req *outputshare.ReadRequest) (string, error) {
 		return outputshare.CheckRule, outputshare.ErrNoRule
 	case g.outputsErr != nil:
 		return outputshare.CheckGrant, g.outputsErr
-	case req.Secrets:
+	case req.Secrets || p.namedSecret(req, dec):
 		return outputshare.CheckSecrets, identity.ErrDenied
+	default:
+		return failedJobState(req, g)
+	}
+}
+
+// failedJobState runs the checks of the state for a job. A job never reads a
+// state that the client encrypted.
+func failedJobState(req *outputshare.ReadRequest, g *probe) (string, error) {
+	switch {
 	case g.stateErr == nil && g.state.ID == "":
 		return outputshare.CheckProducer, outputshare.ErrUnknownProducer
 	case g.state.ClientEncrypted:
@@ -435,6 +488,15 @@ func (p *jobProbe) failure(req *outputshare.ReadRequest) (string, error) {
 	default:
 		return failedState(req, g)
 	}
+}
+
+// namedSecret reports whether the route answers one output, and this output is a
+// secret that a rule shares. A secret that no rule shares does not count: the
+// route answers it as an output that does not exist.
+func (p *jobProbe) namedSecret(req *outputshare.ReadRequest, dec *outputshare.Decision) bool {
+	return req.Single && !p.ownUnit() && slices.ContainsFunc(req.Loaded, func(o outputshare.OutputName) bool {
+		return o.Secret && dec.Shares(o.Name)
+	})
 }
 
 // matching returns the rules that match, ordered by ID.
@@ -490,18 +552,25 @@ func matches(r *outputshare.Rule, producer, consumer outputshare.Placement) bool
 	}
 }
 
+// jobOutcome is what the checks of a read by a job gave.
+type jobOutcome struct {
+	probe    *jobProbe
+	decision *outputshare.Decision
+	cause    error
+	check    string
+}
+
 // recordJob must succeed before a job can receive outputs. An unavailable
 // producer namespace has no audit log and can never serve an allowed read.
-func (c *Checker) recordJob(
-	ctx context.Context, req *outputshare.ReadRequest, p *jobProbe, check string, cause error,
-) error {
+func (c *Checker) recordJob(ctx context.Context, req *outputshare.ReadRequest, o jobOutcome) error {
+	p, check := o.probe, o.check
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denialWriteTimeout)
 	defer cancel()
 	entry := c.readEntry(req.Caller, req.Producer.Unit)
 	withRequestFacts(ctx, &entry)
 	if check != "" {
 		entry.Reason = denialReasonPrefix + check + " for " + p.consumer.Unit.UnitID()
-		if class, ok := errors.AsType[triggerDenialError](cause); ok {
+		if class, ok := errors.AsType[triggerDenialError](o.cause); ok {
 			entry.Reason += ": " + string(class)
 		}
 		return c.writeLimited(ctx, c.jobs.limiter, jobKey(req.Caller, p.consumer.Unit.Namespace()), entry)
@@ -510,9 +579,9 @@ func (c *Checker) recordJob(
 	entry.Version = req.Latest
 	entry.Reason = "output read by " + p.consumer.Unit.UnitID()
 	if len(p.rules) > 0 {
-		entry.Changes = []audit.Change{{
+		entry.Changes = append(outputChanges(o.decision.Shared()), audit.Change{
 			Key: "rules", Old: nil, New: joinIDs(ruleIDs(p.rules)), Layer: "", TakesEffect: "",
-		}}
+		})
 	}
 	if err := c.appendEntry(ctx, entry); err != nil {
 		return ErrJobReadAudit

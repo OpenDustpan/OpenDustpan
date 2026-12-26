@@ -56,6 +56,8 @@ type outputsSource struct {
 	fail   error
 	reads  int
 	stored []outputshare.Output
+	// after runs during each load, when it is not nil.
+	after func()
 }
 
 func (s *outputsSource) Outputs(_ context.Context, _ identity.Object, _ string) ([]outputshare.Output, error) {
@@ -63,6 +65,10 @@ func (s *outputsSource) Outputs(_ context.Context, _ identity.Object, _ string) 
 	defer s.mu.Unlock()
 
 	s.reads++
+
+	if s.after != nil {
+		s.after()
+	}
 
 	if s.moved {
 		return nil, outputshare.ErrStateMoved
@@ -120,16 +126,24 @@ func newOutputsFixtureWith(
 		ids: map[string]bool{"ws-1": true, "stk-1": true}, encrypted: map[string]bool{},
 		empty: map[string]bool{}, stateID: "state-1",
 	}
-	source := &outputsSource{mu: sync.Mutex{}, moved: false, fail: nil, reads: 0, stored: []outputshare.Output{
-		{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`)},
-		{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`)},
-	}}
+	source := &outputsSource{
+		after: nil,
+		mu:    sync.Mutex{},
+		moved: false,
+		fail:  nil,
+		reads: 0,
+		stored: []outputshare.Output{
+			{Name: "greeting", Secret: false, Value: json.RawMessage(`"hello"`)},
+			{Name: "token", Secret: true, Value: json.RawMessage(`"s3cr3t"`)},
+		},
+	}
 	auditStore := &memAudit{mu: sync.Mutex{}, entries: nil}
 
 	reads := &memReader{entries: map[namespace.Name][]coreinventory.Entry{
 		"acme": {
 			outputsEntry("acme", "opentofu", "prod", "ws-1"),
 			outputsEntry("acme", "pulumi", "web/prod", "stk-1"),
+			outputsEntry("acme", "pulumi", "job/unit", "stk-9"),
 		},
 		"globex": {outputsEntry("globex", "opentofu", "prod", "ws-2")},
 	}, err: nil}

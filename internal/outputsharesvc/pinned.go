@@ -51,25 +51,33 @@ func (r *Reader) readCheckpoint(
 	scoped.states = &selected
 	reader := *r
 	reader.checker, reader.states = &scoped, &selected
-	id, err := reader.latest(ctx, p, u, beforeLoad)
-	if err != nil {
-		var denied *outputshare.DeniedError
-		if selected.absent() && errors.As(err, &denied) && !denied.IsHidden() &&
-			denied.Check == outputshare.CheckProducer {
-			return Result{}, ErrNoState
+	if isJob(p) {
+		result, err := reader.readForJob(ctx, p, u, source.PinnedOutputs)
+		if err != nil {
+			return Result{}, selected.noState(err)
 		}
-		return Result{}, err
+		result.UpdateRunning = selected.running
+		return result, nil
+	}
+	id, err := reader.latest(ctx, p, u)
+	if err != nil {
+		return Result{}, selected.noState(err)
 	}
 	values, err := source.PinnedOutputs(ctx, u, id)
 	if err != nil {
 		return Result{}, fmt.Errorf("read saved outputs: %w", err)
 	}
-	if p.JobTokenID() != "" {
-		if _, checkErr := reader.latest(ctx, p, u, finalRead); checkErr != nil {
-			return Result{}, checkErr
-		}
-	}
 	return maskedResult(id, values, selected.running), nil
+}
+
+// noState returns ErrNoState for a denial that says only that the unit has no
+// state. Each other error passes through.
+func (s *selection) noState(err error) error {
+	var denied *outputshare.DeniedError
+	if s.absent() && errors.As(err, &denied) && !denied.IsHidden() && denied.Check == outputshare.CheckProducer {
+		return ErrNoState
+	}
+	return err
 }
 
 func (s *selection) absent() bool { return s.selected && s.err == nil && s.state.ID == "" }

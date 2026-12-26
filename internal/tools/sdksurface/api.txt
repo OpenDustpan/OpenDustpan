@@ -4083,6 +4083,9 @@ func (pkg/outputshare.AttachmentRef).IsZero() bool
 func (pkg/outputshare.AttachmentRef).Validate() error
 func (pkg/outputshare.Consumer).String() string
 func (pkg/outputshare.Consumer).Validate() error
+func (pkg/outputshare.Decision).Limited() bool
+func (pkg/outputshare.Decision).Shared() iter.Seq2[string, []pkg/outputshare.ID]
+func (pkg/outputshare.Decision).Shares(name string) bool
 func (pkg/outputshare.Default).Validate() error
 func (pkg/outputshare.ID).Validate() error
 func (pkg/outputshare.Placement).Validate() error
@@ -5254,6 +5257,8 @@ func pkg/objectcontext/objectcontexttest.Run(t *testing.T, newHarness pkg/object
 func pkg/outputshare.AllPlain() pkg/outputshare.Selection
 func pkg/outputshare.EachPlain(secret []string) (pkg/outputshare.Selection, error)
 func pkg/outputshare.OnlyNamed(plain []string, secret []string) (pkg/outputshare.Selection, error)
+func pkg/outputshare.SharedBy(kind pkg/outputshare.ReadKind, rules []pkg/outputshare.Rule, loaded []pkg/outputshare.OutputName) pkg/outputshare.Decision
+func pkg/outputshare.Unfiltered(kind pkg/outputshare.ReadKind, secrets bool) pkg/outputshare.Decision
 func pkg/outputshare.ValidStableID(s string) bool
 func pkg/outputshare/outputsharetest.ChangeBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
 func pkg/outputshare/outputsharetest.CheckBackupRule(t *testing.T, store pkg/outputshare.Store, fence pkg/namespace.Fence)
@@ -7269,7 +7274,7 @@ type pkg/outputshare.Attachment struct{ID string; Object pkg/identity.Object; Pr
 type pkg/outputshare.AttachmentRef struct{Attachment string; Profile string; Block string; Revision int}
 type pkg/outputshare.Attachments interface{Attachment(ctx context.Context, ns pkg/namespace.Name, job string, ref pkg/outputshare.AttachmentRef) (pkg/outputshare.Attachment, error)}
 type pkg/outputshare.Change struct{Producer pkg/identity.Object; ID pkg/outputshare.ID; Version int64; Shares pkg/outputshare.Selection}
-type pkg/outputshare.Checker interface{CheckRead(ctx context.Context, req pkg/outputshare.ReadRequest) (pkg/outputshare.Decision, error)}
+type pkg/outputshare.Checker interface{CheckRead(ctx context.Context, req *pkg/outputshare.ReadRequest) (pkg/outputshare.Decision, error)}
 type pkg/outputshare.Consumer struct{Kind pkg/outputshare.ConsumerKind; Namespace pkg/namespace.Name; ID string}
 type pkg/outputshare.ConsumerKind string
 type pkg/outputshare.Decision struct{Kind pkg/outputshare.ReadKind; Rules []pkg/outputshare.ID; Secrets bool}
@@ -7281,7 +7286,7 @@ type pkg/outputshare.OutputName struct{Name string; Secret bool}
 type pkg/outputshare.Outputs interface{Outputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)}
 type pkg/outputshare.Placement struct{Unit pkg/identity.Object; Collection pkg/identity.Object}
 type pkg/outputshare.ReadKind string
-type pkg/outputshare.ReadRequest struct{Caller pkg/identity.Principal; Producer pkg/outputshare.Placement; Attachment pkg/outputshare.AttachmentRef; Latest string; Secrets bool}
+type pkg/outputshare.ReadRequest struct{Caller pkg/identity.Principal; Producer pkg/outputshare.Placement; Attachment pkg/outputshare.AttachmentRef; Latest string; Secrets bool; Loaded []pkg/outputshare.OutputName; Single bool}
 type pkg/outputshare.Rule struct{CreatedAt time.Time; ID pkg/outputshare.ID; CreatedBy string; Producer pkg/identity.Object; Consumer pkg/outputshare.Consumer; Shares pkg/outputshare.Selection; Version int64}
 type pkg/outputshare.Selection struct{}
 type pkg/outputshare.Settings interface{SetSetting(ctx context.Context, ns pkg/namespace.Name, d pkg/outputshare.Default, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Setting(ctx context.Context, ns pkg/namespace.Name) (pkg/outputshare.Default, error)}
