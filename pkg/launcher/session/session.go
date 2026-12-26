@@ -131,10 +131,11 @@ func knownCode(code string) bool {
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
 		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
 		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorWrongSessionKind,
-		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorClaimOverlap,
-		protocol.ErrorClaimClosureUnproven, protocol.ErrorClaimStaleBase, protocol.ErrorClaimEmptySet,
-		protocol.ErrorClaimBadBase, protocol.ErrorClaimLocked, protocol.ErrorClaimEnded,
-		protocol.ErrorClaimRequired, protocol.ErrorUnprocessable, protocol.ErrorForbidden, protocol.ErrorGone:
+		protocol.ErrorRulesNotRenderable, protocol.ErrorNoUpstream, protocol.ErrorIsolationRefused,
+		protocol.ErrorClaimOverlap, protocol.ErrorClaimClosureUnproven, protocol.ErrorClaimStaleBase,
+		protocol.ErrorClaimEmptySet, protocol.ErrorClaimBadBase, protocol.ErrorClaimLocked,
+		protocol.ErrorClaimEnded, protocol.ErrorClaimRequired, protocol.ErrorUnprocessable,
+		protocol.ErrorForbidden, protocol.ErrorGone:
 		return true
 	default:
 		return false
