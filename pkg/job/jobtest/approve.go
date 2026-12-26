@@ -50,6 +50,7 @@ func approveCases() []suiteCase {
 			"approval: a service, a workload and an agent may not approve a destroy with auth none",
 			testDestroyApprovalAuthNoneNonPerson,
 		},
+		{"no event changes the edits of a write-back", testEditsNeverChange},
 	}
 }
 

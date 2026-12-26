@@ -89,7 +89,11 @@ func classifyApproval(err error) (problem.Problem, bool) {
 	case errors.Is(err, job.ErrSelfApproval):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobSelfApproval), true
 	case errors.Is(err, job.ErrAuthStale):
-		return problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, freshMessage(err)), true
+		stale := staleStepOf(err)
+		p := problem.New(http.StatusForbidden, errcode.MFAFreshStepRequired, stale.message)
+		p.Reauthenticate = stale.path
+
+		return p, true
 	case errors.Is(err, job.ErrAlreadyApproved):
 		return problem.Refused(err, http.StatusConflict, errcode.JobAlreadyApproved), true
 	case errors.Is(err, job.ErrFinished):
@@ -106,16 +110,6 @@ func classifyApproval(err error) (problem.Problem, bool) {
 
 	// Not a refusal of an approval: package problem answers the error.
 	return problem.Pass()
-}
-
-// freshMessage returns the message for err, which wraps job.ErrAuthStale. A
-// refusal for the window of a requirement also wraps job.ErrStepWindow.
-func freshMessage(err error) string {
-	if errors.Is(err, job.ErrStepWindow) {
-		return windowFreshMessage
-	}
-
-	return destroyFreshMessage
 }
 
 // approveJob answers POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals
@@ -173,7 +167,7 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, approvalStepError(ctx, err, t))
 
 		return
 	}
@@ -185,7 +179,7 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	j, err := h.starter.Approve(ctx, actor, t.job.ID, verdict, bound, body.Comment)
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, approvalStepError(ctx, err, t))
 
 		return
 	}
@@ -357,16 +351,6 @@ func (h *Handler) authorizeReject(
 
 	return false
 }
-
-// The refusal names the sign-in path and the ways to enroll a first factor.
-// It contains no request data or authentication detail.
-const destroyFreshMessage = "Destroy approval needs a fresh step. Sign in at /api/server/sign-in/{provider}?fresh=1. " +
-	"With no factor, open the factor enrollment page. Use an email code, a Git host key, or an administrator code."
-
-// windowFreshMessage is the refusal of an approval whose step is missing or
-// older than the window of each requirement of the approver.
-const windowFreshMessage = "The approval needs a newer fresh step. Sign in at " +
-	"/api/server/sign-in/{provider}?fresh=1, then approve again. Read freshAuthSeconds of each gate in the job document."
 
 // checkApproveBody is the check of the body at the boundary. It uses an
 // allowlist for the verdict, the rules of the audit reason for the comment,
