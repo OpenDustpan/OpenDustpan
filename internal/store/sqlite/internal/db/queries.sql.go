@@ -792,6 +792,26 @@ func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUn
 	return result.RowsAffected()
 }
 
+const checkUploadWorkspace = `-- name: CheckUploadWorkspace :one
+SELECT w.id FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE n.name = ?1 AND n.id = ?2
+  AND w.id = ?3 AND w.deleted_at_ms IS NULL
+`
+
+type CheckUploadWorkspaceParams struct {
+	Namespace   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) CheckUploadWorkspace(ctx context.Context, arg CheckUploadWorkspaceParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, checkUploadWorkspace, arg.Namespace, arg.NamespaceID, arg.WorkspaceID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const claimDurableScheduleTick = `-- name: ClaimDurableScheduleTick :execrows
 UPDATE durable_schedules
 SET next_run_at_ms = CAST(?1 AS INTEGER) + interval_ms,
@@ -9192,6 +9212,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
@@ -9265,6 +9286,7 @@ type GetInventoryEntryByUnitIDRow struct {
 	CollectionManualHolder  sql.NullString
 	CollectionManualReason  sql.NullString
 	CollectionManualSinceMs sql.NullInt64
+	CollectionID            string
 	NamespaceManualHolder   sql.NullString
 	NamespaceManualReason   sql.NullString
 	NamespaceManualSinceMs  sql.NullInt64
@@ -9306,6 +9328,7 @@ func (q *Queries) GetInventoryEntryByUnitID(ctx context.Context, unitID string) 
 		&i.CollectionManualHolder,
 		&i.CollectionManualReason,
 		&i.CollectionManualSinceMs,
+		&i.CollectionID,
 		&i.NamespaceManualHolder,
 		&i.NamespaceManualReason,
 		&i.NamespaceManualSinceMs,
@@ -9783,7 +9806,8 @@ SELECT t.digest, n.name AS namespace, COALESCE(st.namespace, ws.namespace) AS un
        t.claim_operation, t.claim_token, t.expires_at_ms, t.created_at_ms,
        o.state AS operation_state, o.claim_token AS operation_claim_token,
        o.claim_expires_at_ms AS operation_claim_expires_at_ms,
-       j.id AS job_record_id, j.state AS job_state, j.current_operation AS job_operation,
+       j.id AS job_record_id, j.state AS job_state, j.state_changed_at_ms AS job_state_changed_at_ms,
+       j.current_operation AS job_operation,
        j.unit_id AS job_unit_id, jn.name AS job_namespace, js.id AS job_starter_id,
        s.id AS starter_record_id, s.subject AS starter_subject, s.display_name AS starter_display_name,
        s.kind AS starter_kind, s.disabled_at_ms AS starter_disabled_at_ms
@@ -9819,6 +9843,7 @@ type GetJobTokenRow struct {
 	OperationClaimExpiresAtMs sql.NullInt64
 	JobRecordID               string
 	JobState                  string
+	JobStateChangedAtMs       int64
 	JobOperation              string
 	JobUnitID                 string
 	JobNamespace              string
@@ -9860,6 +9885,7 @@ func (q *Queries) GetJobToken(ctx context.Context, digest string) (GetJobTokenRo
 		&i.OperationClaimExpiresAtMs,
 		&i.JobRecordID,
 		&i.JobState,
+		&i.JobStateChangedAtMs,
 		&i.JobOperation,
 		&i.JobUnitID,
 		&i.JobNamespace,
@@ -13761,6 +13787,32 @@ func (q *Queries) GetUpdateLease(ctx context.Context, arg GetUpdateLeaseParams) 
 	return i, err
 }
 
+const getUploadAttempt = `-- name: GetUploadAttempt :one
+SELECT attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms FROM plan_upload_attempts
+WHERE attempt_id = ?1 AND namespace_id = ?2
+  AND workspace_id = ?3
+`
+
+type GetUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+}
+
+func (q *Queries) GetUploadAttempt(ctx context.Context, arg GetUploadAttemptParams) (PlanUploadAttempt, error) {
+	row := q.db.QueryRowContext(ctx, getUploadAttempt, arg.AttemptID, arg.NamespaceID, arg.WorkspaceID)
+	var i PlanUploadAttempt
+	err := row.Scan(
+		&i.AttemptID,
+		&i.NamespaceID,
+		&i.WorkspaceID,
+		&i.DisplayKey,
+		&i.ApplyKey,
+		&i.CreatedAtMs,
+	)
+	return i, err
+}
+
 const getUploadVersion = `-- name: GetUploadVersion :one
 SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
 FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
@@ -17646,6 +17698,37 @@ func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanaged
 	return result.RowsAffected()
 }
 
+const insertUploadAttempt = `-- name: InsertUploadAttempt :execrows
+INSERT INTO plan_upload_attempts (attempt_id, namespace_id, workspace_id, display_key, apply_key, created_at_ms)
+VALUES (?1, ?2, ?3,
+        ?4, ?5, ?6)
+ON CONFLICT DO NOTHING
+`
+
+type InsertUploadAttemptParams struct {
+	AttemptID   string
+	NamespaceID string
+	WorkspaceID string
+	DisplayKey  string
+	ApplyKey    string
+	CreatedAtMs int64
+}
+
+func (q *Queries) InsertUploadAttempt(ctx context.Context, arg InsertUploadAttemptParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertUploadAttempt,
+		arg.AttemptID,
+		arg.NamespaceID,
+		arg.WorkspaceID,
+		arg.DisplayKey,
+		arg.ApplyKey,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertWorkspaceBlameItem = `-- name: InsertWorkspaceBlameItem :exec
 INSERT INTO workspace_blame_items (workspace_id, state_version_id, ordinal, opaque, lineage_changed, resource_count)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -21234,6 +21317,7 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        ul.holder AS unit_manual_holder, ul.reason AS unit_manual_reason, ul.since_ms AS unit_manual_since_ms,
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
+       COALESCE(c.id, '') AS collection_id,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
        CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
@@ -21312,6 +21396,7 @@ type ListInventoryRow struct {
 	CollectionManualHolder  sql.NullString
 	CollectionManualReason  sql.NullString
 	CollectionManualSinceMs sql.NullInt64
+	CollectionID            string
 	NamespaceManualHolder   sql.NullString
 	NamespaceManualReason   sql.NullString
 	NamespaceManualSinceMs  sql.NullInt64
@@ -21358,6 +21443,7 @@ func (q *Queries) ListInventory(ctx context.Context, namespace string) ([]ListIn
 			&i.CollectionManualHolder,
 			&i.CollectionManualReason,
 			&i.CollectionManualSinceMs,
+			&i.CollectionID,
 			&i.NamespaceManualHolder,
 			&i.NamespaceManualReason,
 			&i.NamespaceManualSinceMs,
@@ -22081,7 +22167,7 @@ type ListJobPlanIDsParams struct {
 }
 
 // The ID of each plan row of one job: a stored plan, a plan that a replan
-// cleared and a reserved plan. The sweep of the artifact blobs keeps every
+// or a later claim cleared and a reserved plan. The sweep of the artifact blobs keeps every
 // part of each of these plans.
 func (q *Queries) ListJobPlanIDs(ctx context.Context, arg ListJobPlanIDsParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listJobPlanIDs, arg.Namespace, arg.JobID)
@@ -30922,39 +31008,6 @@ func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64
 	return err
 }
 
-const setAuditChainState = `-- name: SetAuditChainState :exec
-INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms)
-VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET state = excluded.state, changed_at_ms = excluded.changed_at_ms,
-    changed_by = excluded.changed_by, pending = excluded.pending,
-    entered_maintenance = excluded.entered_maintenance, log_replaced = excluded.log_replaced,
-    migrating_at_ms = excluded.migrating_at_ms
-`
-
-type SetAuditChainStateParams struct {
-	State              string
-	ChangedAtMs        int64
-	ChangedBy          string
-	Pending            int64
-	EnteredMaintenance int64
-	LogReplaced        int64
-	MigratingAtMs      int64
-}
-
-// Stores the audit chain state of this installation.
-func (q *Queries) SetAuditChainState(ctx context.Context, arg SetAuditChainStateParams) error {
-	_, err := q.db.ExecContext(ctx, setAuditChainState,
-		arg.State,
-		arg.ChangedAtMs,
-		arg.ChangedBy,
-		arg.Pending,
-		arg.EnteredMaintenance,
-		arg.LogReplaced,
-		arg.MigratingAtMs,
-	)
-	return err
-}
-
 const setDurableScheduleInterval = `-- name: SetDurableScheduleInterval :exec
 UPDATE durable_schedules
 SET interval_ms = ?1,
@@ -32010,6 +32063,53 @@ func (q *Queries) SubjectsOfEnabledCaller(ctx context.Context, subject string) (
 	return items, nil
 }
 
+const supersedeFollowsDeliveries = `-- name: SupersedeFollowsDeliveries :execrows
+UPDATE follows_deliveries
+SET outcome = 'superseded', newer_version_id = ?1,
+    ended_at_ms = ?2, next_attempt_ms = 0, claim_id = '',
+    reason = '', limit_name = '', limit_value = 0, started_by = ''
+WHERE namespace_id = (
+    SELECT n.id FROM namespaces AS n
+    JOIN unit_state AS u ON u.namespace_id = n.id
+    WHERE n.name = ?3 AND n.failover_version = ?4
+      AND u.unit_id = ?5 AND u.unit_id <> ''
+      AND u.final_version_id = ?1 AND u.final_version_id <> ''
+      AND u.version_id = u.final_version_id AND u.final_at_ms = ?2
+)
+  AND source_unit_id = ?5
+  AND outcome = 'pending' AND version_id <> ?1
+`
+
+type SupersedeFollowsDeliveriesParams struct {
+	NewerVersionID string
+	EndedAtMs      int64
+	Namespace      string
+	FenceVersion   int64
+	SourceUnitID   string
+}
+
+// Run right after the write of the final version to unit_state, in the same
+// fenced transaction, and before the statements that close waiting jobs. So the
+// delivery rows are locked before the job rows. ended_at_ms is the final_at_ms
+// that unit_state holds now. Zero rows can also mean that the publication does
+// not match.
+// Defense in depth: match that publication, not just the caller's source ID.
+// Version IDs establish identity, even when the clock moved backwards.
+// Keep outage_since_ms and notified_at_ms for the next delivery to inherit.
+func (q *Queries) SupersedeFollowsDeliveries(ctx context.Context, arg SupersedeFollowsDeliveriesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, supersedeFollowsDeliveries,
+		arg.NewerVersionID,
+		arg.EndedAtMs,
+		arg.Namespace,
+		arg.FenceVersion,
+		arg.SourceUnitID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const suspendGroupMember = `-- name: SuspendGroupMember :execrows
 UPDATE group_members SET state = 'suspended', suspended_at_ms = ?
 WHERE group_id = ? AND principal_id = ? AND removed_at_ms IS NULL AND state = 'active'
@@ -32059,6 +32159,66 @@ type SuspendPasskeyParams struct {
 
 func (q *Queries) SuspendPasskey(ctx context.Context, arg SuspendPasskeyParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, suspendPasskey, arg.AtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const swapAuditChainState = `-- name: SwapAuditChainState :execrows
+UPDATE audit_chain_state SET state = ?1,
+    changed_at_ms = ?2,
+    changed_by = ?3,
+    pending = ?4,
+    entered_maintenance = ?5,
+    log_replaced = ?6,
+    migrating_at_ms = ?7
+WHERE id = 1 AND state = ?8
+  AND changed_at_ms = ?9
+  AND changed_by = ?10
+  AND pending = ?11
+  AND entered_maintenance = ?12
+  AND log_replaced = ?13
+  AND migrating_at_ms = ?14
+`
+
+type SwapAuditChainStateParams struct {
+	State                 string
+	ChangedAtMs           int64
+	ChangedBy             string
+	Pending               int64
+	EnteredMaintenance    int64
+	LogReplaced           int64
+	MigratingAtMs         int64
+	OldState              string
+	OldChangedAtMs        int64
+	OldChangedBy          string
+	OldPending            int64
+	OldEnteredMaintenance int64
+	OldLogReplaced        int64
+	OldMigratingAtMs      int64
+}
+
+// Stores the audit chain state of this installation when the stored state is
+// still the old one. A row count of 0 is a state that another writer changed,
+// or a missing row.
+func (q *Queries) SwapAuditChainState(ctx context.Context, arg SwapAuditChainStateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, swapAuditChainState,
+		arg.State,
+		arg.ChangedAtMs,
+		arg.ChangedBy,
+		arg.Pending,
+		arg.EnteredMaintenance,
+		arg.LogReplaced,
+		arg.MigratingAtMs,
+		arg.OldState,
+		arg.OldChangedAtMs,
+		arg.OldChangedBy,
+		arg.OldPending,
+		arg.OldEnteredMaintenance,
+		arg.OldLogReplaced,
+		arg.OldMigratingAtMs,
+	)
 	if err != nil {
 		return 0, err
 	}

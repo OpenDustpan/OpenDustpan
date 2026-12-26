@@ -606,18 +606,28 @@ func (h *rtHarness) send(method, target, auth, body string) (int, string) {
 func (h *rtHarness) sendWithKey(method, target, auth, body, key string) (int, string) {
 	h.t.Helper()
 
+	header := http.Header{}
+	if auth != "" {
+		header.Set("Authorization", auth)
+	}
+
+	if key != "" {
+		header.Set("Idempotency-Key", key)
+	}
+
+	return h.sendHeader(method, target, header, body)
+}
+
+// sendHeader is send with the headers of the request.
+func (h *rtHarness) sendHeader(method, target string, header http.Header, body string) (int, string) {
+	h.t.Helper()
+
 	req, err := http.NewRequestWithContext(h.t.Context(), method, target, strings.NewReader(body))
 	if err != nil {
 		h.t.Fatalf("new request: %v", err)
 	}
 
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-
-	if auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
+	req.Header = header
 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -1440,8 +1450,10 @@ func requestFlows() []requestFlow {
 		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
-		{"trigger fire", 183 + 4 + 3 + 3 + 1, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 183 + 1, (*rtHarness).measureTriggerReplay},
+		// The last three reads of each are the groups of the saver and the setting
+		// of installation grants, which the saver check reads again.
+		{"trigger fire", 183 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 183 + 1 + 3, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -2383,7 +2395,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
+			firstAdministratorTrips + claimTableTrips - planUploadAttemptsTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
 			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips - probeUsageTrips + agentHMACKeyTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + stagedAgentKeyCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
@@ -2394,7 +2406,7 @@ func restoreModel() costModel {
 			profileReferenceTrips -
 			profileUnitTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips,
+			endedSessionsTrips + keptRunnerTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2408,6 +2420,14 @@ func restoreModel() costModel {
 // test holds no session, so the swap writes no audit entry. The count does not
 // grow with the sessions or the units.
 const endedSessionsTrips = 3
+
+// keptRunnerTrips is the change in the fixed part for the comparison of the
+// runners and the join tokens with the data before the swap: it locks the two
+// tables, reads the clock of the database, reads the runners, reads the join
+// tokens, and reads whether the installation was empty. The backup of this test
+// holds no runner, so the swap writes nothing. The three reads do not grow with
+// the runners.
+const keptRunnerTrips = 5
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
@@ -2561,6 +2581,11 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// planUploadAttemptsTableTrips removes the extra round trip that perOther
+// counts for plan_upload_attempts. Restore leaves the table empty and checks
+// its columns once before the swap, even when the swap retries.
+const planUploadAttemptsTableTrips = 1
 
 // sourceSnapshotTableTrips is the change in the fixed part for
 // source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.

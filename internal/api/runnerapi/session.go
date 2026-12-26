@@ -211,7 +211,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
-	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
+	sess, late, err := h.lookupSession(r.Context(), rt, proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
 		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
 
@@ -245,13 +245,37 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return errWrongSessionKind
 	}
 
-	if rt.Scope == ScopeSessionKey && !h.sessionRate.allow(sess.ID, h.now()) {
+	if !h.sessionRate.allow(sess.ID, h.now()) {
 		return h.refuseRate(r, sess.Runner, actionSessionRefused)
 	}
 
-	c.session, c.proof, c.contentSHA256 = sess, proof, sum
+	c.session, c.late, c.proof, c.contentSHA256 = sess, late, proof, sum
 
 	return nil
+}
+
+// lookupSession returns the session id. For the records of a job proxy, and for no other
+// route, it also returns a proxy session whose claim ended its operation: the last
+// records come after the call that ends the phase. The late session is nil for a session
+// with a live claim.
+func (h *Handler) lookupSession(
+	ctx context.Context, rt Route, id string,
+) (runner.Session, *runner.LateSession, error) {
+	sess, err := h.handoffs.Session(ctx, id)
+	if err == nil {
+		return sess, nil, nil
+	}
+
+	if rt.Path != protocol.PathProxyRecords || !errors.Is(err, runner.ErrClaimLost) {
+		return runner.Session{}, nil, fmt.Errorf("look up the session: %w", err)
+	}
+
+	late, err := h.handoffs.LateProxySession(ctx, id)
+	if err != nil {
+		return runner.Session{}, nil, fmt.Errorf("look up the session of an ended claim: %w", err)
+	}
+
+	return late.Session, &late, nil
 }
 
 // recordSessionRefusal records a refusal of the session layer before the proof
@@ -838,6 +862,32 @@ func (h *Handler) recordStepUser(r *http.Request, sess *runner.Session) error {
 // decimalBase is the base of the numbers in an audit change.
 const decimalBase = 10
 
+// sweepResponse returns the answer to the exchange of a sweep session. Its assignment has
+// the sweep ID but no job, phase, unit or tool.
+func (h *Handler) sweepResponse(sess *runner.Session, sp *sessionPhase) protocol.SessionResponse {
+	return protocol.SessionResponse{
+		Session:           sess.ID,
+		ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
+		Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
+		AssignmentVersion: runner.AssignmentVersion,
+		Assignment: protocol.Assignment{
+			Namespace:      sp.pool.Namespace.String(),
+			Unit:           "",
+			Tool:           "",
+			Job:            "",
+			Phase:          "",
+			Sweep:          sp.op.Key, // The operation key is the sweep ID
+			ServerURL:      h.serverURL,
+			Source:         nil,
+			Steps:          nil,
+			Plan:           nil,
+			GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			GitHelper:      sp.pool.GitCredentials.Helper,
+			Profile:        "",
+		},
+	}
+}
+
 // sessionResponse returns the answer to the exchange: the session, its lease
 // and the assignment of the phase.
 func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protocol.SessionResponse, error) {
@@ -851,29 +901,7 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	if sp.sweep {
-		// For a sweep session, the assignment has the sweep ID but no job,
-		// phase, unit or tool.
-		return protocol.SessionResponse{
-			Session:           sess.ID,
-			ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
-			Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
-			AssignmentVersion: runner.AssignmentVersion,
-			Assignment: protocol.Assignment{
-				Namespace:      sp.pool.Namespace.String(),
-				Unit:           "",
-				Tool:           "",
-				Job:            "",
-				Phase:          "",
-				Sweep:          sp.op.Key, // The operation key is the sweep ID
-				ServerURL:      h.serverURL,
-				Source:         nil,
-				Steps:          nil,
-				Plan:           nil,
-				GitCredentials: gitModeOf(sp.pool.GitCredentials),
-				GitHelper:      sp.pool.GitCredentials.Helper,
-				Profile:        "",
-			},
-		}, nil
+		return h.sweepResponse(sess, &sp), nil
 	}
 
 	j, err := h.jobs.Get(ctx, sp.claim.Job)
@@ -894,12 +922,17 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 		}
 	}
 
+	var code *protocol.Source
+	if j.Spec.Location.Revision != "" {
+		code = h.assignedSource(ctx, sp.claim.Fence.Namespace, &j)
+	}
+
 	resp := protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
 		AssignmentVersion: runner.AssignmentVersion,
 		Assignment: protocol.Assignment{
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
-			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
+			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: code,
 			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
 			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials),
 			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
@@ -1036,13 +1069,48 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	if err = h.recorder.BeginStep(ctx, sp.claim, name); err != nil {
+	if err = h.beginStep(ctx, &sp, name); err != nil {
+		if errors.Is(err, job.ErrCanceled) || errors.Is(err, durable.ErrCanceled) {
+			h.recordStepRefusal(r, c, &sp, name)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// beginStep records the begin of the step name. It returns job.ErrCanceled after a
+// cancel.
+//
+// Defense in depth: the store refuses a new step of a canceling job. The check here
+// reads the cancel of the operation, and it does not rely on the state of the job.
+func (h *Handler) beginStep(ctx context.Context, sp *sessionPhase, name string) error {
+	if sp.op.CancelRequested {
+		return fmt.Errorf("%w: no new step starts", job.ErrCanceled)
+	}
+
+	return h.recorder.BeginStep(ctx, sp.claim, name)
+}
+
+// actionStepRefused is the action of the audit entry of a step that does not start.
+const actionStepRefused identity.Action = "runner.step.refused"
+
+// recordStepRefusal writes the audit entry of a new step that a cancel refuses,
+// through the shared denial limiter, as recordLogRefusal does for a chunk.
+func (h *Handler) recordStepRefusal(r *http.Request, c *call, sp *sessionPhase, step string) {
+	h.refusals.Record(r.Context(), r, identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: string(sp.claim.Job),
+	}, refusal.Denial{
+		Action: actionStepRefused, Object: identity.NamespaceObject(sp.pool.Namespace),
+		Reason: fmt.Sprintf("step refused: reason %s; claim %s token %d; job %s; step %s",
+			reasonCanceled, c.session.Operation, c.session.Token, sp.claim.Job, step),
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // readStepEnd reads and checks the body of a step end: the fields, then the

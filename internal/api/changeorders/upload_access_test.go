@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/changeorder"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -46,6 +47,8 @@ type accessSpy struct {
 	ws                                   workspace.Workspace
 	scope                                identity.Scope
 	trace, fail, deny, path, auth, extra string
+	keys                                 []string
+	key                                  idempotency.Key
 	leaveAt                              string
 	leave                                context.CancelFunc
 	logs                                 bytes.Buffer
@@ -189,6 +192,7 @@ func newAccessSpy(t *testing.T) *accessSpy {
 	t.Helper()
 	var s accessSpy
 	s.t = t
+	s.keys = []string{"upload-canary"}
 	s.path, s.auth = uploadPath, "Bearer tok-alice"
 	var err error
 	s.caller, err = tokenAuthenticator{}.AuthenticateToken(t.Context(), "tok-alice")
@@ -231,7 +235,7 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 	mux.HandleFunc(
 		"POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/uploaded-plans",
 		func(w http.ResponseWriter, r *http.Request) {
-			target, ok = access.Check(w, r)
+			target, s.key, ok = access.Check(w, r)
 		},
 	)
 	ctx, cancel := context.WithCancel(requestid.WithContext(s.t.Context(), uploadRequestID))
@@ -242,6 +246,9 @@ func (s *accessSpy) run() (changeorders.UploadTarget, bool, *httptest.ResponseRe
 	req.Header.Set("Authorization", s.auth)
 	if s.extra != "" {
 		req.Header.Add("Authorization", s.extra)
+	}
+	for _, key := range s.keys {
+		req.Header.Add("Idempotency-Key", key)
 	}
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)

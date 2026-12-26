@@ -283,6 +283,10 @@ func (m *mem) Revision(_ context.Context, ns namespace.Name, id profile.ID, at p
 		return profile.Revision{}, err
 	}
 
+	if len(p.revisions) == 0 {
+		return profile.Revision{}, profile.ErrNotFound
+	}
+
 	if !at.Newest() && at.Tag != "" {
 		tag, ok := p.tags[at.Tag]
 		if !ok {

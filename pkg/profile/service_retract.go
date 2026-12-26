@@ -2,7 +2,9 @@ package profile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -54,7 +56,7 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		readsJob{ns: p.Namespace, id: p.ID, name: p.Name, doc: old.doc, before: prev.reads},
 	)
 	if err != nil {
-		return Profile{}, Revision{}, err
+		return Profile{}, Revision{}, s.hideReads(ctx, a, p, to, err)
 	}
 
 	unitsErr := s.checkStoredUnits(ctx, a, unitsJob{ns: p.Namespace, id: p.ID, name: p.Name}, named, old.units)
@@ -70,6 +72,27 @@ func (s *Service) Rollback(ctx context.Context, a *Actor, t Target, base, to int
 		changes:  []audit.Change{{Key: "rollback to", Old: nil, New: itoa(to), Layer: "", TakesEffect: ""}},
 		rollback: true,
 	})
+}
+
+// hideReads returns the error for a rollback to revision number of p that the
+// checks of its reads refused with err. A caller with profile:read gets err. Any
+// other caller gets one error for each refusal: it names no part of the document,
+// and it does not tell a profile that is gone from one that the caller cannot
+// open. The audit entry keeps the outcome of err. A fault, which is no refusal,
+// stays as it is, because the API answers it with no text.
+func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int, err error) error {
+	refusals := []error{ErrInvalid, ErrImportCycle, ErrLimit, identity.ErrDenied}
+	if !slices.ContainsFunc(refusals, func(refusal error) bool { return errors.Is(err, refusal) }) {
+		return err
+	}
+
+	readErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileRead)
+	if readErr == nil {
+		return err
+	}
+
+	// A denial and a check that cannot answer both hide err.
+	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,

@@ -379,13 +379,19 @@ func (wr Writer) denied(err error) Problem {
 		return p
 	}
 
-	return answer(http.StatusForbidden, errcode.Forbidden(err), "forbidden")
+	message := "forbidden"
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		message += ": " + text
+	}
+
+	return answer(http.StatusForbidden, errcode.Forbidden(err), message)
 }
 
 // Denied returns the answer 403 access.denied to a denial that names the
 // missing action, with the action and the kind of the object as its arguments. An
-// empty message gives the standard text. It returns false for a refusal with a
-// code of its own, and for a denial that names no action.
+// empty message gives the standard text, and a job token always gets the text for a
+// job. It returns false for a refusal with a code of its own, and for a denial that
+// names no action.
 func Denied(err error, message string) (Problem, bool) {
 	// A denial of the typed error names the missing action and the kind of
 	// the object. It never names the object itself: the caller may not see
@@ -398,8 +404,10 @@ func Denied(err error, message string) (Problem, bool) {
 		// turn the denial into a 500 or into a body with an invalid
 		// argument. The standard answer below stays a 403.
 		if args, argErr := errcode.DeniedArgs(string(denial.Action), denial.ObjectKind()); argErr == nil {
-			if message == "" {
-				message = "forbidden: you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
+			// The text of a caller of this function asks for a grant, which does not
+			// help a job token. So a job token gets the text for a job.
+			if message == "" || identity.JobTokenRefusalText(err) != "" {
+				message = "forbidden: " + denialText(err, denial)
 			}
 
 			p := answer(http.StatusForbidden, errcode.AccessDenied, message)
@@ -410,6 +418,17 @@ func Denied(err error, message string) (Problem, bool) {
 	}
 
 	return Pass()
+}
+
+// denialText returns the reason of a denial for the caller. The person who
+// started a job can hold the action that its job token does not have, so the
+// text for a job token does not ask for a grant.
+func denialText(err error, denial *identity.DeniedError) string {
+	if text := identity.JobTokenRefusalText(err); text != "" {
+		return text
+	}
+
+	return "you need the action " + string(denial.Action) + " on this " + denial.ObjectKind()
 }
 
 // StoreRetryAfter is the wait that every API names in Retry-After when the
