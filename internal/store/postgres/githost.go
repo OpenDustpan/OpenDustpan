@@ -207,15 +207,16 @@ func (g gitHost) DeleteConnection(
 }
 
 // checkDeletable returns ErrVersionConflict for another version than
-// ifVersion, and ErrDefaultConnection for the default connection while the
-// namespace has another one.
+// ifVersion, ErrDefaultConnection for the default connection while the
+// namespace has another one, and ErrConnectionInUse for a connection that a
+// unit or an open job names.
 func checkDeletable(ctx context.Context, q *db.Queries, current *forge.ConnectionRecord, ifVersion int64) error {
 	if ifVersion > 0 && current.Version != ifVersion {
 		return forge.ErrVersionConflict
 	}
 
 	if !current.Default {
-		return nil
+		return checkUnused(ctx, q, current)
 	}
 
 	count, err := q.CountGitHostConnections(ctx, current.Namespace.String())
@@ -225,6 +226,25 @@ func checkDeletable(ctx context.Context, q *db.Queries, current *forge.Connectio
 
 	if count > 1 {
 		return forge.ErrDefaultConnection
+	}
+
+	return checkUnused(ctx, q, current)
+}
+
+// checkUnused returns ErrConnectionInUse while the settings of a unit or a job
+// that is not terminal name the connection. A write of settings and a create of
+// a job take the same lock on the namespace, so none of them commits between
+// this read and the delete.
+func checkUnused(ctx context.Context, q *db.Queries, current *forge.ConnectionRecord) error {
+	uses, err := q.CountGitHostConnectionUses(ctx, db.CountGitHostConnectionUsesParams{
+		ID: current.ID, Namespace: current.Namespace.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("count the uses of the connection: %w", err)
+	}
+
+	if uses > 0 {
+		return forge.ErrConnectionInUse
 	}
 
 	return nil

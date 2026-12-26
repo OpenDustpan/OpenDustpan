@@ -38,7 +38,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	}
 
 	if err := ctx.Err(); err != nil {
-		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, err)
+		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, err)
 	}
 
 	env := map[string]any{valueEnvKey: values}
@@ -56,7 +56,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	select {
 	case e.limiter.slots <- struct{}{}:
 	default:
-		return profile.Evaluation{}, fmt.Errorf("%w: no run is free", profile.ErrReference)
+		return profile.Evaluation{}, fmt.Errorf("%w: no run is free", profile.ErrUnfinished)
 	}
 
 	// The virtual machine of Expr has no way to stop a run from outside. The
@@ -77,7 +77,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	select {
 	case r := <-done:
 		if err := ctx.Err(); err != nil {
-			return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, err)
+			return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, err)
 		}
 
 		if r.err != nil {
@@ -86,7 +86,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 
 		return profile.Evaluation{Value: r.out, Kind: profile.EvalKindOf(r.out)}, nil
 	case <-ctx.Done():
-		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, ctx.Err())
+		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, ctx.Err())
 	}
 }
 
@@ -139,9 +139,8 @@ func runMachine(prog *vm.Program, env map[string]any) (any, error) {
 // values key: values.providers is a key called providers. The check reads the
 // source with its quoted strings blanked: text in quotes names no name.
 func checkValueSource(source string) error {
-	if source == "" || len(source) > selfservice.MaxExprBytes {
-		return fmt.Errorf("%w: an expression has 1 to %d bytes, this one has %d",
-			profile.ErrLimit, selfservice.MaxExprBytes, len(source))
+	if err := checkValueSize(source); err != nil {
+		return err
 	}
 
 	bare := blankQuoted(source)
@@ -154,6 +153,16 @@ func checkValueSource(source string) error {
 	if m := forbiddenValueNames.FindStringSubmatch(bare); m != nil {
 		return fmt.Errorf("%w: %s is not a name of an open: the environment holds values only",
 			profile.ErrReference, m[2])
+	}
+
+	return nil
+}
+
+// checkValueSize refuses an empty or oversize source.
+func checkValueSize(source string) error {
+	if source == "" || len(source) > selfservice.MaxExprBytes {
+		return fmt.Errorf("%w: an expression has 1 to %d bytes, this one has %d",
+			profile.ErrLimit, selfservice.MaxExprBytes, len(source))
 	}
 
 	return nil
@@ -300,7 +309,7 @@ func classifyValueErr(err error) error {
 // syntax tree. A scan of the text cannot do this: a comment, a raw string or
 // white space can hide a read from a scan that the engine still runs.
 func (*Evaluator) Reads(source string) ([][]string, error) {
-	if err := checkValueSource(source); err != nil {
+	if err := checkValueSize(source); err != nil {
 		return nil, err
 	}
 
