@@ -40,6 +40,8 @@ func TestFileSetSchemaRefuses(t *testing.T) {
 func TestFileSetHostileRowsAreRefused(t *testing.T) {
 	t.Parallel()
 
+	stagedAt := time.UnixMilli(1_700_000_000_000)
+
 	good, _ := seedFileSet(t)
 	if err := checkStagedFileSets(t.Context(), good.conn); err != nil {
 		t.Fatalf("check of a good row: %v", err)
@@ -59,7 +61,7 @@ func TestFileSetHostileRowsAreRefused(t *testing.T) {
 			}
 
 			// The restore reads the rows through this check.
-			if err := checkStagedOwnedRows(t.Context(), s.conn, time.Now()); !errors.Is(err, backup.ErrCorrupt) {
+			if err := checkStagedOwnedRows(t.Context(), s.conn, stagedAt); !errors.Is(err, backup.ErrCorrupt) {
 				t.Errorf("staged check of all owned rows = %v, want ErrCorrupt", err)
 			}
 		})
