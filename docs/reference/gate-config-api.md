@@ -154,7 +154,8 @@ a plan that the server cannot read. Use it only when such a plan may go on.
 
 The plan is unknown when the runner stored no readable part (`plan-display`), when a
 person redacted the plan, when the plan is larger than 64 MiB, or when it holds
-something that the server does not know. It is also unknown when the storage of the
+something that the server does not know. It is also unknown when the server has no
+key for the content of the plan, or when the storage of the
 plans gives an error three times, or no answer in one minute. The warning in the
 decision record then says that the plan storage did not answer. To try again, start a
 new job.
