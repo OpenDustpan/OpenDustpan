@@ -67,7 +67,8 @@ func TestUploadErrorKeepsTheRefusal(t *testing.T) {
 }
 
 // TestUploadErrorTellsSlowFromUnreachable checks that background work can wait
-// for a database that it cannot reach, and count a slow one as a failure.
+// for a database that it cannot reach, and count a slow one as a failure. Neither
+// is a fault of the store.
 func TestUploadErrorTellsSlowFromUnreachable(t *testing.T) {
 	t.Parallel()
 
@@ -79,6 +80,10 @@ func TestUploadErrorTellsSlowFromUnreachable(t *testing.T) {
 	slow := jobstore.UploadError(storeerr.New(storeerr.Busy, errDriver))
 	if !errors.Is(slow, namespace.ErrUnavailable) || errors.Is(slow, namespace.ErrUnreachable) {
 		t.Errorf("slow database = %v, want ErrUnavailable only", slow)
+	}
+
+	if errors.Is(lost, jobstore.ErrUploadStore) || errors.Is(slow, jobstore.ErrUploadStore) {
+		t.Errorf("lost connection = %v, slow database = %v, want no ErrUploadStore", lost, slow)
 	}
 }
 
