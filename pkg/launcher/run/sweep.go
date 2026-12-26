@@ -21,14 +21,18 @@ const (
 	maxSweepTime   = 5 * time.Second
 	// maxComm is the longest comm name in a record. The kernel keeps 15 bytes.
 	maxComm = 15
-	// stallRounds is the number of rounds in a row that leave the same
-	// processes. Then the sweep gives up: more rounds would not help.
-	stallRounds = 3
+	// stallTime is the time for which the rounds leave the same processes, before
+	// the sweep gives up. The kernel ends a killed process only when that process
+	// gets CPU time, and on a busy host this can take longer than many rounds. It
+	// is less than maxSweepTime, so that the reason names a survivor.
+	stallTime = 4 * time.Second
 	// statStartField is the index of the start time (field 22 of the stat
 	// file) in the fields after the comm name, which begin at field 3.
 	statStartField = 19
-	// roundPause is the wait between two rounds.
-	roundPause = 5 * time.Millisecond
+	// roundPause is the wait between two rounds. It doubles with each round that
+	// leaves the same processes, up to maxRoundPause.
+	roundPause    = 5 * time.Millisecond
+	maxRoundPause = 100 * time.Millisecond
 )
 
 // Errors of the sweep.
@@ -297,7 +301,36 @@ type sweepState struct {
 	started  time.Time
 	self     int
 	previous []procEntry
-	stalled  int
+	// stalled is the number of rounds after the first one that left the
+	// processes of previous, and since the time of that first one.
+	stalled int
+	since   time.Time
+}
+
+// note keeps the processes that a round left at the time now.
+func (st *sweepState) note(left []procEntry, now time.Time) {
+	if sameEntries(st.previous, left) {
+		st.stalled++
+
+		return
+	}
+
+	st.previous, st.stalled, st.since = left, 0, now
+}
+
+// survived reports whether the same processes stayed for stallTime.
+func (st *sweepState) survived(now time.Time) bool {
+	return st.stalled > 0 && now.Sub(st.since) >= stallTime
+}
+
+// pause returns the wait before the next round.
+func (st *sweepState) pause() time.Duration {
+	d := roundPause
+	for range st.stalled {
+		d = min(d+d, maxRoundPause)
+	}
+
+	return d
 }
 
 // run is the loop of the sweep. kill is the first part of a round. mine tells
@@ -306,7 +339,7 @@ func (c *sweepCore) run(
 	ctx context.Context, kill func() error, mine func(e procEntry, self int) bool,
 ) (sweepResult, error) {
 	res := sweepResult{Kills: nil, Failure: protocol.SweepFailureNone, Rounds: 0, Detail: ""}
-	st := &sweepState{started: c.now(), self: c.sys.getpid(), previous: nil, stalled: 0}
+	st := &sweepState{started: c.now(), self: c.sys.getpid(), previous: nil, stalled: 0, since: time.Time{}}
 
 	for round := 1; ; round++ {
 		if err := ctx.Err(); err != nil {
@@ -324,7 +357,7 @@ func (c *sweepCore) run(
 			return res, err
 		}
 
-		c.pause(ctx, roundPause)
+		c.pause(ctx, st.pause())
 	}
 }
 
@@ -360,9 +393,11 @@ func (c *sweepCore) round(
 		return false, failProc(res, err)
 	}
 
-	killErr := kill()
-	if errors.Is(killErr, errNotPID1) {
-		return false, killErr
+	// Another failed kill does not end the sweep: the new scan decides. With a
+	// separate step user, the kill of the launcher gets EPERM in each round, and
+	// the helper ends the processes.
+	if err := kill(); errors.Is(err, errNotPID1) {
+		return false, err
 	}
 
 	if err := c.helperPart(ctx, st, res); err != nil {
@@ -385,23 +420,18 @@ func (c *sweepCore) round(
 		return true, nil
 	}
 
-	// A scan that lists the same processes in a row proves that the launcher
+	// Scans that list the same processes for stallTime prove that the launcher
 	// cannot end them, for example those of another user or the zombie of
 	// another parent. More rounds would not help.
-	if sameEntries(st.previous, left) {
-		st.stalled++
-	} else {
-		st.stalled = 0
-	}
+	now := c.now()
+	st.note(left, now)
 
-	if (killErr != nil && st.stalled > 0) || st.stalled >= stallRounds-1 {
+	if st.survived(now) {
 		res.Failure = protocol.SweepFailureSurvivor
 		res.Detail = fmt.Sprintf("the process sweep left %d processes", len(left))
 
 		return false, errSweepSurvivor
 	}
-
-	st.previous = left
 
 	return false, nil
 }

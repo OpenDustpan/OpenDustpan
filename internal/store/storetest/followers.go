@@ -320,7 +320,7 @@ func raceOnce(t *testing.T, s FollowerRaceStore, fence namespace.Fence, r *raceR
 
 	putEntry := r.entry
 	putEntry.Action = "trigger:put"
-	putEntry.Object = "pulumi:" + r.ref.Namespace.String() + "/race/follower"
+	putEntry.Object = "pulumi:" + r.ref.Namespace.String() + "/race/" + string(r.ref.Stack) + "-follower"
 
 	delEntry := r.entry
 	delEntry.Action = "unit:manage"
@@ -395,12 +395,14 @@ func CheckFollowerPutDeleteRace(t *testing.T, s FollowerRaceStore, ns namespace.
 
 	fence := found.Fence()
 
-	// The follower is a stack that stays live: a delete counts only the
-	// followers that exist in the inventory.
-	followerStack := raceStack(t, s, fence, "follower", entry.At)
-	follower := graph.Unit{Namespace: ns, Tool: stack.InventoryTool, ID: followerStack.ID.String()}
-
 	for round := range raceRounds {
+		// The follower is a stack that stays live: a delete counts only the
+		// followers that exist in the inventory. Each round has its own follower.
+		// When the save wins more often than the trigger limit of a unit, one
+		// follower for all rounds refuses the next save for its limit.
+		followerStack := raceStack(t, s, fence, fmt.Sprintf("r%d-follower", round), entry.At)
+		follower := graph.Unit{Namespace: ns, Tool: stack.InventoryTool, ID: followerStack.ID.String()}
+
 		st := raceStack(t, s, fence, fmt.Sprintf("r%d", round), entry.At)
 		source := graph.Unit{Namespace: ns, Tool: stack.InventoryTool, ID: st.ID.String()}
 		tr := trigger.Trigger{
