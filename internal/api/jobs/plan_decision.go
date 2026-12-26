@@ -93,31 +93,43 @@ func (h *Handler) fillDecisions(ctx context.Context, p identity.Principal, j *jo
 
 		checked = true
 
-		rec, err := h.decisions.Get(ctx, ns, j.Phases[i].Decision.Record)
-		// The retention removes a record before its job.
-		if errors.Is(err, gate.ErrNotFound) {
-			continue
+		if rec, ok := h.decisionRecord(ctx, j, j.Phases[i].Decision.Record); ok {
+			fillDecision(out.Phases[i].Decision, &rec)
 		}
-
-		if err != nil {
-			h.logger.WarnContext(ctx, "the job answer names no gate of a plan decision",
-				slog.String("job", string(j.ID)), slog.String("error", err.Error()))
-
-			continue
-		}
-
-		// Defense in depth: the store selects the record by its namespace, and the
-		// reconcile stored the ID. This check stays so that a damaged or restored
-		// job never shows the gates of another change. It does not rely on either.
-		if rec.Namespace != ns || rec.Change.Kind != gate.ChangeJob || rec.Change.ID != string(j.ID) {
-			h.logger.WarnContext(ctx, "the decision record of a job names another change",
-				slog.String("job", string(j.ID)))
-
-			continue
-		}
-
-		fillDecision(out.Phases[i].Decision, &rec)
 	}
+}
+
+// decisionRecord returns the decision record id of j. It reports false when the
+// record is gone, when the read fails, and when the record is not one of j.
+func (h *Handler) decisionRecord(ctx context.Context, j *job.Job, id gate.RecordID) (gate.Record, bool) {
+	var none gate.Record
+
+	ns := j.Spec.Unit.Namespace()
+
+	rec, err := h.decisions.Get(ctx, ns, id)
+	// The retention removes a record before its job.
+	if errors.Is(err, gate.ErrNotFound) {
+		return none, false
+	}
+
+	if err != nil {
+		h.logger.WarnContext(ctx, "the job answer names no gate of a plan decision",
+			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
+
+		return none, false
+	}
+
+	// Defense in depth: the store selects the record by its namespace, and the
+	// reconcile stored the ID. This check stays so that a damaged or restored
+	// job never shows the gates of another change. It does not rely on either.
+	if rec.Namespace != ns || rec.Change.Kind != gate.ChangeJob || rec.Change.ID != string(j.ID) {
+		h.logger.WarnContext(ctx, "the decision record of a job names another change",
+			slog.String("job", string(j.ID)))
+
+		return none, false
+	}
+
+	return rec, true
 }
 
 // fillDecision adds each gate of rec in enforce mode that matched or failed, and
