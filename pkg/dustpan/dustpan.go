@@ -913,7 +913,7 @@ func defaultSettings() *settings {
 		inventoryReader:          nil,
 		profiles:                 defaultProfileSettings(),
 		issuerStore:              nil,
-		sourceSnapshots:         sourceSnapshotSettings{store: nil},
+		sourceSnapshots:          sourceSnapshotSettings{store: nil},
 		issuerBaseURL:            "",
 		issuerOutbox:             nil,
 		sinks:                    defaultSinkSettings(),
