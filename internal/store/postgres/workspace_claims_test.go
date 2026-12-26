@@ -85,9 +85,10 @@ func TestClaimWaitsForTheWorkspaceRowLock(t *testing.T) {
 	}
 }
 
-// holdWorkspaceRowLock opens a second connection to the schema, takes the row
-// lock of the workspace ws in a transaction and returns the transaction. The
-// caller ends it.
+// holdWorkspaceRowLock opens a second connection to the schema, takes a row lock
+// of the workspace ws in a transaction and returns the transaction. The caller
+// ends it. The lock is FOR KEY SHARE, and only FOR UPDATE waits for it. So a
+// session that waits for it takes the lock that orders two claims.
 func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.Tx {
 	t.Helper()
 
@@ -107,7 +108,7 @@ func holdWorkspaceRowLock(t *testing.T, schemaURL string, ws workspace.ID) pgx.T
 		t.Fatalf("begin: %v", err)
 	}
 
-	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, ws.String()); err != nil {
+	if _, err = tx.Exec(t.Context(), `SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE`, ws.String()); err != nil {
 		t.Fatalf("lock the workspace row: %v", err)
 	}
 
