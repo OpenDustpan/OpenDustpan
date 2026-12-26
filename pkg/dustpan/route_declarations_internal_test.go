@@ -63,8 +63,9 @@ type RouteDeclaration struct {
 	// EnforcedFields names the fields of the row that hold at least one
 	// action and that the wrapper of the adapter enforces.
 	EnforcedFields []string
-	// Actions holds every action that a field of the row names, enforced by the
-	// wrapper or checked later.
+	// Actions holds each action that the row names, in the enforced fields and
+	// in the fields that the service or the handler checks. An ActionsFor
+	// function picks from the Actions field, so it adds none.
 	Actions []identity.Action
 }
 
@@ -261,18 +262,23 @@ func declarationOf(adapter string, row reflect.Value) (RouteDeclaration, error) 
 	}, nil
 }
 
-// actionsOf returns the actions that the fields of a row name, each once.
+// actionsOf returns the actions of every action list of a row, sorted, with
+// each action once. The caller read the fields with enforcedFieldsOf first, so
+// a list in an unknown field stopped the hook before.
 func actionsOf(row reflect.Value) []identity.Action {
 	var out []identity.Action
 
-	for _, name := range slices.Concat(enforcedActionFields(), unenforcedActionFields()) {
-		field := row.FieldByName(name)
-		if !field.IsValid() {
-			continue
-		}
-
-		if actions, ok := reflect.TypeAssert[[]identity.Action](field); ok {
-			out = append(out, actions...)
+	for info, field := range row.Fields() {
+		switch {
+		case field.Type() == reflect.TypeFor[[]identity.Action]():
+			// An unexported field allows no Interface call, so this reads each
+			// action as a string.
+			for i := range field.Len() {
+				out = append(out, identity.Action(field.Index(i).String()))
+			}
+		case info.Anonymous && field.Kind() == reflect.Struct:
+			out = append(out, actionsOf(field)...)
+		default:
 		}
 	}
 

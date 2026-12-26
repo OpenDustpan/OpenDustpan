@@ -198,7 +198,7 @@ func TestNotifyDispatcherStartsInTheWorkerOnly(t *testing.T) {
 }
 
 // TestNotifyDenialsWriteTheEntryOfARefusal checks that the denial writer of the
-// production reader writes one denied entry that names the principal, the
+// production reader writes one denied entry for each reason that names the principal, the
 // action and the object, in the scope of the installation, and never the
 // server as the subject. Layer: the adapter of the shared denial recorder.
 // Remove the Record call of Deny and this test fails.
@@ -229,26 +229,40 @@ func TestNotifyDenialsWriteTheEntryOfARefusal(t *testing.T) {
 		t.Fatalf("Deny = %v", err)
 	}
 
+	if err = denials.Deny(t.Context(), who, "notification:read", identity.ServerObject(), reasonAddress); err != nil {
+		t.Fatalf("Deny for the allowlist = %v", err)
+	}
+
+	mine := entriesOf(t, store, "prn-reader")
+	if len(mine) != 2 || mine[0].Reason == mine[1].Reason {
+		t.Fatalf("entries of prn-reader = %+v, want one denied entry for each reason", mine)
+	}
+
+	for _, e := range mine {
+		if e.Outcome != audit.OutcomeDenied || e.Action != "notification:read" ||
+			e.Object != identity.ServerObject().String() {
+			t.Fatalf("entry = %+v, want a denied entry of prn-reader for notification:read on the installation", e)
+		}
+	}
+}
+
+// entriesOf returns the audit entries of the installation whose subject is
+// subject.
+func entriesOf(t *testing.T, store *sqlite.Store, subject string) []audit.Entry {
+	t.Helper()
+
 	got, err := store.List(t.Context(), audit.ServerScope, audit.Page{Size: 10, Before: 0})
 	if err != nil {
 		t.Fatalf("List = %v", err)
 	}
 
-	var mine []audit.Entry
+	var out []audit.Entry
 
-	for _, e := range got.Entries {
-		if e.Subject == "prn-reader" {
-			mine = append(mine, e)
+	for i := range got.Entries {
+		if got.Entries[i].Subject == subject {
+			out = append(out, got.Entries[i])
 		}
 	}
 
-	if len(mine) != 1 {
-		t.Fatalf("entries of prn-reader = %d, want one denied entry", len(mine))
-	}
-
-	e := mine[0]
-	if e.Outcome != audit.OutcomeDenied || e.Action != "notification:read" ||
-		e.Object != identity.ServerObject().String() {
-		t.Fatalf("entry = %+v, want a denied entry of prn-reader for notification:read on the installation", e)
-	}
+	return out
 }

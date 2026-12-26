@@ -44,11 +44,23 @@ func signedVerdict(
 	path, body string,
 ) (*http.Request, verdictSession, *sessionauth.Checker) {
 	t.Helper()
+
+	return signedVerdictOf(t, tc, "", path, body)
+}
+
+// signedVerdictOf is signedVerdict for a session of the sign-in provider.
+func signedVerdictOf(
+	t *testing.T,
+	tc proofCase,
+	provider, path, body string,
+) (*http.Request, verdictSession, *sessionauth.Checker) {
+	t.Helper()
 	ring := sessionkeytest.NewRingHarness(t)
 	now := ring.Clock.Now()
 	var m session.Match
 	m.Session.ID, m.Session.PrincipalID, m.Session.Generation = "ses-1", "prn-1", 2
 	m.Session.CreatedAt, m.Session.AuthTime = now.Add(-tc.age), now.Add(-tc.age)
+	m.Session.Provider = provider
 	m.Owner.ID, m.Owner.Subject, m.Owner.Kind = "prn-1", "ada", principal.KindPerson
 	if tc.name == "former owner" {
 		m.Session.PrincipalID, m.Owner.ID = "prn-old", "prn-old"
@@ -66,7 +78,8 @@ func signedVerdict(
 		t.Fatal("seal access")
 	}
 	v := verdictSession{match: m, now: now}
-	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(ring.Ring.Sealer()))
+	checker, err := sessionauth.New(v, nil, sessionauth.WithSealer(ring.Ring.Sealer()),
+		sessionauth.WithStepMethods(stepMethodOfTest))
 	if err != nil {
 		t.Fatal(err)
 	}
