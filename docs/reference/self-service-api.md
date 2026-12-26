@@ -13,6 +13,10 @@ Grants apply at namespace level today: a blueprint action is checked on the
 namespace that holds the blueprint. A grant on one blueprint is not part of
 this API. Grants on one blueprint come in a later change.
 
+Each built-in role with `unit:read` holds `blueprint:read`. Of the roles of a
+namespace, only `admin` holds `blueprint:publish` and `blueprint:retire`. A
+custom role can hold each of the three actions.
+
 Each route checks the namespace first. The request of a caller who cannot
 read the namespace gets `404`. The checks of each route are:
 

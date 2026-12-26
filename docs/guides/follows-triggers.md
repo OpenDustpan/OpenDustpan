@@ -15,7 +15,14 @@ Send each request over HTTPS with your personal access token in the
 Use a namespace with at least one [runner pool](runner-pools.md#make-a-pool) for
 `jobs`. The server checks for at least one such pool when you save the
 trigger and again when you fire it. Without one, you get 409
-`runner.pool-required`.
+`runner.pool-required`. Ask someone with `namespace:read` and
+`namespace:manage-runners` on `acme` to make a pool with
+`POST /api/dustpan/v1/namespaces/acme/runner-pools` and the body
+`{"name":"jobs","purpose":"jobs"}`. Then retry the request. The server has this
+route only when it has a public URL.
+
+If the namespace has more than one pool for `jobs`, the start by hand below
+can get 422 `job.unsupported`, because the request selects no pool.
 
 ## Find the workspace IDs
 

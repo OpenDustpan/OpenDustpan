@@ -111,6 +111,14 @@ curl -sS -X POST "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/run
   -H "Authorization: Bearer $TOKEN"
 ```
 
+To retry a drain or a retirement, send the same `Idempotency-Key` header
+on the first request and the retry. Use a new random key for each change.
+For 24 hours, the same principal can repeat the same request on the same
+path and get the first success response with `Idempotent-Replayed: true`.
+The server checks access again. A different body with the same key gives
+422. A second request while the first one runs gives 409, and a key that is
+not valid gives 400. Without the header, each request runs separately.
+
 ## Retire a runner
 
 A retired runner authenticates nothing. The retire ends the claims of the

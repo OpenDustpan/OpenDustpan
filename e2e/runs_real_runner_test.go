@@ -35,22 +35,145 @@ const (
 	// one lease of 30 seconds from its start at least. The rest is a margin for
 	// the start of the first launcher.
 	realRunLeaseGap = 25 * time.Second
+	// realRunHangup is the longest time that a tool may run after its runner died. It is
+	// shorter than the lease, so the tool cannot end only because its claim ended.
+	realRunHangup = 20 * time.Second
 	// realRunTick is the time between two reads of a job.
 	realRunTick = 250 * time.Millisecond
 )
 
-// TestRealRunnerOpenTofuPlan runs plan jobs of the API with the loop, the
-// coordinator and the launcher binary of the project, and with each OpenTofu
-// version of the matrix. It proves that the job log streams while the tool
-// runs, that a runner that dies during a job loses its claim and another
-// runner takes the job, and that a job whose label no runner has stays
-// queued while the runner does other work.
+// realRunner is a runner that the cases of this file start, stop and kill.
+type realRunner interface {
+	ID() string
+	Stop() error
+	Kill()
+}
+
+// realRunnerParts is what a realRunner needs, without its name.
+type realRunnerParts struct {
+	cli      e2e.Install
+	launcher string
+	code     string
+	pool     string
+}
+
+func (p *realRunnerParts) join(name string) e2e.RunnerJoin {
+	return e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: p.pool, Name: name, Labels: nil, Isolation: ""}
+}
+
+// realRunnerKind returns a function that starts runners of one kind on env.
+type realRunnerKind func(t *testing.T, env *e2e.Env, parts *realRunnerParts) func(name string) realRunner
+
+// machineRunners starts runners that the suite makes of the parts of the project.
+func machineRunners(t *testing.T, env *e2e.Env, parts *realRunnerParts) func(name string) realRunner {
+	t.Helper()
+
+	return func(name string) realRunner {
+		return env.StartMachineRunner(t.Context(), t, e2e.MachineRunnerConfig{
+			Launcher:   func(args, env []string) *exec.Cmd { return process(parts.launcher, args, env) },
+			CLI:        parts.cli,
+			SecretsDir: memoryDir,
+			CodeDir:    parts.code,
+			Join:       parts.join(name),
+		})
+	}
+}
+
+// TestRealRunnerOpenTofuPlan runs the cases with the loop, the coordinator and the
+// launcher binary of the project.
 func TestRealRunnerOpenTofuPlan(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS != "linux" || !onMemoryVolume() {
 		t.Skip("the launcher needs Linux and " + memoryDir + " on tmpfs")
 	}
+
+	realRunnerTofuPlans(t, machineRunners)
+}
+
+// TestRunnerProgramOpenTofuPlan runs the same cases with the program dustpan-runner.
+func TestRunnerProgramOpenTofuPlan(t *testing.T) {
+	t.Parallel()
+
+	program := runnerProgram(t)
+	tool := buildProgram(t, "runnertool", "opendustpan.org/opendustpan/e2e/runnertool")
+
+	realRunnerTofuPlans(t, func(t *testing.T, env *e2e.Env, parts *realRunnerParts) func(string) realRunner {
+		t.Helper()
+
+		image := env.ServeJobImage(t, e2e.JobImageConfig{CLI: parts.cli, Tool: tool, CodeDir: parts.code})
+
+		return func(name string) realRunner {
+			return env.StartRunnerProgram(t.Context(), t, e2e.RunnerProgramConfig{
+				Program: program, Launcher: parts.launcher, Image: image, Join: parts.join(name),
+			})
+		}
+	})
+}
+
+// runnerProgram returns the path of the program dustpan-runner. Without one, it
+// skips the test, or fails it when the program is required.
+func runnerProgram(t *testing.T) string {
+	t.Helper()
+
+	path := os.Getenv(e2e.EnvRunnerProgram)
+	if path != "" {
+		return checkRunnerProgram(t, path)
+	}
+
+	const missing = "no runner binary: set " + e2e.EnvRunnerProgram + " to the path of dustpan-runner"
+
+	if os.Getenv(e2e.EnvRunnerRequired) != "" {
+		t.Fatal(missing)
+	}
+
+	// go test shows no skip without -v, so the summary of the suite says it too.
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	tool := e2e.OpenTofu()
+	for _, label := range tool.Versions() {
+		for _, store := range stores {
+			writeReport(t, e2e.NotRun(tool.Name, label+"-runner-program", store, missing, true))
+		}
+	}
+
+	t.Skip("skipped: " + missing)
+
+	return ""
+}
+
+// checkRunnerProgram returns the path of the program without links. It fails the
+// test for a path that is not an absolute path of a program.
+func checkRunnerProgram(t *testing.T, path string) string {
+	t.Helper()
+
+	if !filepath.IsAbs(path) {
+		t.Fatalf("%s = %q, want an absolute path", e2e.EnvRunnerProgram, path)
+	}
+
+	program, err := exec.LookPath(path)
+	if err != nil {
+		t.Fatalf("%s names no program: %v", e2e.EnvRunnerProgram, err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		t.Fatalf("%s names no program: %v", e2e.EnvRunnerProgram, err)
+	}
+
+	return resolved
+}
+
+// realRunnerTofuPlans runs plan jobs of the API with runners of one kind and with
+// each OpenTofu version of the matrix. It proves that the job log streams while the tool
+// runs, that a runner that dies during a job loses its claim and another
+// runner takes the job, and that a job whose label no runner has stays
+// queued while the runner does other work.
+func realRunnerTofuPlans(t *testing.T, kind realRunnerKind) {
+	t.Helper()
 
 	stores, err := e2e.Databases()
 	if err != nil {
@@ -77,7 +200,7 @@ func TestRealRunnerOpenTofuPlan(t *testing.T) {
 					t.Parallel()
 
 					env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, cli, store)
-					realRunnerTofuPlan(t, env, cli, bin)
+					realRunnerTofuPlan(t, env, cli, bin, kind)
 				})
 			}
 		})
@@ -85,25 +208,19 @@ func TestRealRunnerOpenTofuPlan(t *testing.T) {
 }
 
 // realRunnerTofuPlan runs the steps on one server.
-func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string) {
+func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string, kind realRunnerKind) {
 	t.Helper()
 
 	ctx := t.Context()
 	poolID := realRunSetup(t, env)
 	modules := newHeldModule(t)
 
-	cfg := e2e.MachineRunnerConfig{
-		Launcher:   func(args, env []string) *exec.Cmd { return process(bin, args, env) },
-		CLI:        cli,
-		SecretsDir: memoryDir,
-		CodeDir:    realRunCode(t, modules.url()),
-		Join:       e2e.RunnerJoin{Namespace: e2e.Namespace, Pool: poolID, Name: "host-1", Labels: nil, Isolation: ""},
-	}
+	start := kind(t, env, &realRunnerParts{cli: cli, launcher: bin, code: realRunCode(t, modules.url()), pool: poolID})
 
 	// The job that no runner can take starts first, so it is the oldest one
 	// in the queue for the rest of the test.
 	unmatched := realRunStart(t, env, `,"requiredLabels":{"gpu":"a100"}`)
-	first := env.StartMachineRunner(ctx, t, cfg)
+	first := start("host-1")
 
 	jobID := realRunStart(t, env, "")
 
@@ -122,10 +239,12 @@ func realRunnerTofuPlan(t *testing.T, env *e2e.Env, cli e2e.Install, bin string)
 	}
 
 	first.Kill()
+	// The dead runner leaves no tool behind: the connection of tofu ends while the
+	// module server still holds its answer.
+	modules.waitForHangup(t)
 	modules.release()
 
-	cfg.Join.Name = "host-2"
-	second := env.StartMachineRunner(ctx, t, cfg)
+	second := start("host-2")
 
 	realRunWait(t, env, jobID)
 
@@ -356,6 +475,7 @@ func realRunCode(t *testing.T, moduleURL string) string {
 type heldModule struct {
 	server    *httptest.Server
 	requested chan struct{}
+	hungUp    chan struct{}
 	open      chan struct{}
 	once      sync.Once
 }
@@ -365,7 +485,11 @@ func newHeldModule(t *testing.T) *heldModule {
 
 	archive := moduleArchive(t)
 	h := &heldModule{
-		server: nil, requested: make(chan struct{}, 1), open: make(chan struct{}), once: sync.Once{},
+		server:    nil,
+		requested: make(chan struct{}, 1),
+		hungUp:    make(chan struct{}, 1),
+		open:      make(chan struct{}),
+		once:      sync.Once{},
 	}
 
 	h.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -377,6 +501,11 @@ func newHeldModule(t *testing.T) *heldModule {
 		select {
 		case <-h.open:
 		case <-r.Context().Done():
+			select {
+			case h.hungUp <- struct{}{}:
+			default:
+			}
+
 			return
 		}
 
@@ -398,6 +527,20 @@ func newHeldModule(t *testing.T) *heldModule {
 func (h *heldModule) url() string { return h.server.URL + "/net.tar.gz" }
 
 func (h *heldModule) release() { h.once.Do(func() { close(h.open) }) }
+
+// waitForHangup waits until the tool closes the connection of a held request.
+func (h *heldModule) waitForHangup(t *testing.T) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), realRunHangup)
+	defer cancel()
+
+	select {
+	case <-h.hungUp:
+	case <-ctx.Done():
+		t.Fatalf("tofu still runs %v after the end of its runner", realRunHangup)
+	}
+}
 
 // waitForRequest waits until the tool of the job id asks for the module.
 func (h *heldModule) waitForRequest(t *testing.T, env *e2e.Env, id string) {

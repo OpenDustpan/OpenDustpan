@@ -161,7 +161,7 @@ const (
 )
 
 // DynamicOutputs is optional. It is for an adapter whose outputs depend on the inputs of the
-// block. CheckResult uses the answer in place of Spec.Outputs. An adapter without it keeps
+// block. CheckDynamicResult uses the answer in place of Spec.Outputs. An adapter without it keeps
 // Spec.Outputs.
 type DynamicOutputs interface {
 	// Outputs answers the outputs of a block with the inputs in. It calls no network.
@@ -176,13 +176,22 @@ type Output struct {
 	Secret bool
 }
 
-// Request gets Origin, which the open fills. An adapter that needs it refuses the zero value.
+// CheckDeclared validates the answer of Outputs. CheckDynamicResult validates a result
+// against it.
+
+// Request and Block get Origin, which the open fills. An adapter that needs it refuses the zero value.
 type Origin struct {
 	Claim        durable.Claim      // of the job session; zero for a direct open
 	RefProtected bool               // from the stored spec
 	Principal    identity.Principal // for a direct open only
 	Attachment   outputshare.AttachmentRef
-	Units        []profile.UnitRead // of this block
+	Units        []SourceUnit // of this block
+}
+
+// SourceUnit has no name of a block, so a unit cannot belong to another block.
+type SourceUnit struct {
+	Key  string
+	Unit identity.Object // with its stable ID
 }
 ```
 
@@ -191,7 +200,7 @@ The runtime checks the declared outputs before it opens the first block. Each of
 not UTF-8 or has a hidden character, two outputs with one path, an output below another one, and two
 outputs below one leaf with different secret marks, because a leaf has one mark.
 
-`CheckResult` then refuses with `ErrAdapter`:
+`CheckDynamicResult` then refuses with `ErrAdapter`:
 
 - a declared output that is missing from the result
 - a value in the result that no output declares, at each depth. The value of a declared output can be an
@@ -204,7 +213,9 @@ gets it.
 
 Only the open fills `Origin`, from the stored job, and never from an input of the block. `Units` holds the units
 of this block only. Each adapter gets a copy. An adapter that needs `Origin` refuses the zero
-value. The other adapters ignore it.
+value with `profile.ErrMissingDependency`. The other adapters ignore it. The runtime refuses with
+`profile.ErrInvalid` an origin that is of a job and of a principal, or of neither, and one whose
+attachment names another block or that has a unit with no stable ID or a key that repeats.
 
 `BlockError` keeps only the classes of the port today. It must also pass the classes of the table
 "Errors": `identity.ErrDenied`, `profile.ErrAttachmentAuthority`, `job.ErrSecretsWithheld`,
@@ -240,8 +251,8 @@ has no HTTP answer to a person: the step fails, and the job log has the message.
 
 | Cause | Sentinel | Status and code | Save, attach | Start | Open |
 | --- | --- | --- | --- | --- | --- |
-| An input that is not valid, or a flag on the block | `profile.ErrInvalid` | 400 `profile.invalid` | yes | | |
-| No such unit, a unit of another namespace, or a unit that the caller cannot see | `profile.ErrUnknownObject` | 404 `profile.object-not-found` | yes | | |
+| An input that is not valid, a unit of another namespace, or a flag on the block | `profile.ErrInvalid` | 400 `profile.invalid` | yes | | |
+| No such unit, or a unit that the caller cannot see | `profile.ErrUnknownObject` | 404 `profile.object-not-found` | yes | | |
 | The caller sees the unit and lacks `unit:read-outputs` | `identity.ErrDenied` | 403 `access.denied` | yes | | direct |
 | The authority is not live or lacks `unit:read-outputs` | `profile.ErrAttachmentAuthority` | 403 `profile.attachment-authority` | | yes | yes |
 | No sharing rule names the unit of the job | `profile.ErrOutputNotShared`, new | 409 `profile.output-not-shared` | | yes | yes |

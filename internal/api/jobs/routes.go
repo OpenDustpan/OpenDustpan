@@ -41,9 +41,12 @@ const maxIDLength = 64
 type target struct {
 	proof        *verdictProof
 	sessionOwner *string
-	ns           namespace.Namespace
-	job          job.Job
-	obj          identity.Object
+	// signIn is the sign-in of the session that signed a verdict, or nil for a
+	// request with no session.
+	signIn *sessionauth.SignIn
+	ns     namespace.Namespace
+	job    job.Job
+	obj    identity.Object
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
@@ -123,18 +126,10 @@ type Route struct {
 func (h *Handler) buildRoutes() []Route {
 	routes := []Route{
 		{
-			Method:         http.MethodGet,
-			Path:           jobPath,
-			Scope:          ScopeAuthorized,
-			Reads:          []identity.Action{identity.ActionJobRead},
-			Actions:        nil,
-			Filters:        nil,
-			Writes:         nil,
-			IdempotencyKey: false,
-			ETag:           true,
-			ServesDamaged:  false,
-			Resolve:        h.resolveJob,
-			Serve:          h.getJob,
+			Method: http.MethodGet, Path: jobPath,
+			Scope: ScopeAuthorized, Reads: []identity.Action{identity.ActionJobRead},
+			Actions: nil, Filters: nil, Writes: nil,
+			IdempotencyKey: false, ETag: true, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.getJob,
 		},
 		{
 			// The handler checks job:read on the unit of each job of the page.
@@ -203,6 +198,10 @@ func (h *Handler) buildRoutes() []Route {
 			Filters: nil, Writes: nil,
 			IdempotencyKey: false, ETag: false, ServesDamaged: false, Resolve: h.resolveJob, Serve: h.redactLog,
 		})
+	}
+
+	if h.edits != nil {
+		routes = append(routes, h.editsRoute())
 	}
 
 	// Without a freeze store the server serves no freeze route.
@@ -335,6 +334,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 
 	return target{
 		sessionOwner: nil,
+		signIn:       nil,
 		proof:        nil,
 		ns:           ns,
 		job:          noJob,
@@ -418,7 +418,7 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
+	return target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -476,7 +476,7 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
+	return target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,
@@ -492,10 +492,8 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 			return
 		}
 
-		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			r = r.WithContext(ctx)
-		}
+		ctx = route.WithCaller(ctx, caller)
+		r = r.WithContext(ctx)
 
 		if err = h.checkAddress(ctx, r, p, rt.Path); err != nil {
 			h.writeError(ctx, w, err)
@@ -560,6 +558,8 @@ func (rt *Route) resolveRequest(r *http.Request, caller *sessionauth.Caller) (ta
 	t.proof = proofOf(caller)
 	if caller != nil {
 		t.sessionOwner = &caller.Match.Owner.ID
+		in := caller.SignIn()
+		t.signIn = &in
 	}
 
 	return t, nil
