@@ -509,8 +509,11 @@ func readCharged(r io.Reader, lease *bodygate.Lease) ([]byte, error) {
 		if n > 0 {
 			if !lease.Grow(int64(n)) {
 				if lease.Held()+int64(n) > lease.Capacity() {
-					return nil, fmt.Errorf("%w: the state of the write needs more than %d bytes: raise --max-body-bytes-in-flight",
-						workspace.ErrBudgetTooSmall, lease.Capacity())
+					return nil, fmt.Errorf(
+						"%w: the state of the write needs more than %d bytes: raise --max-body-bytes-in-flight",
+						workspace.ErrBudgetTooSmall,
+						lease.Capacity(),
+					)
 				}
 
 				return nil, fmt.Errorf("%w: no body budget for the state of the write", workspace.ErrBusy)

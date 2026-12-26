@@ -466,7 +466,8 @@ records `unit:write` with outcome `denied` in the audit log.
   because another try cannot succeed.
 - Two people together can still keep the budget from others for up to 5 minutes. Each
   one must send large bodies and then continue to send at least 64 KiB in each 3
-  seconds. Watch for this in the access log when many requests get 503.
+  seconds. The [request log](../guides/observe.md#request-log) shows such requests with
+  a long `duration_ms`.
 - One person gets at most one half of the budget. A service account counts as a
   person. A job counts for the person or the service account that started it, an
   update for the one that started it, and an upload URL for the one that declared
