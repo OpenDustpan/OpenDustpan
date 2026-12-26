@@ -48,7 +48,7 @@ The entry has no text of the runner. A second send of the same report writes no 
 A job document gets one optional field. `at` is a time in RFC 3339 and UTC.
 
 ```json
-"restored": {"restoreID": "rst-…", "at": "2026-12-23T01:02:03Z", "stateInBackup": "running"}
+"restored": {"restore": "rst-…", "at": "2026-12-23T01:02:03Z", "stateInBackup": "running"}
 ```
 
 `restoreID` is absent for a swap that no restore operation started.

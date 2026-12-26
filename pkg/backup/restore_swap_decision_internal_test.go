@@ -27,10 +27,7 @@ func (a *applyRecorder) ApplyRestoreArea(
 ) (KeepAccessResult, error) {
 	a.applied++
 
-	return KeepAccessResult{
-		ExpiredUpdateLeases: 0,
-		Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
-	}, a.err
+	return noChanges(), a.err
 }
 
 // CountRestoreSwap implements RestoreOperations: each swap try is the first,
@@ -286,4 +283,11 @@ func TestStepSwapFailsTheOperationOnStoreRefusal(t *testing.T) {
 	if live.applied != 1 {
 		t.Errorf("the store was called %d times, want 1", live.applied)
 	}
+}
+
+// noChanges returns the result of a swap that changed nothing.
+func noChanges() KeepAccessResult {
+	var none KeepAccessResult
+
+	return none
 }

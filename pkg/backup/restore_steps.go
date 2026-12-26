@@ -269,7 +269,7 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 			return stop
 		}
 
-		s.addJobChanges(ctx, sc.Operation, in, &end)
+		s.addSwapChanges(ctx, sc.Operation, in, &end)
 	}
 
 	s.cleanAfterFailure(ctx, sc, in)
@@ -353,26 +353,12 @@ func (s *RestoreService) auditAfterSwap(
 	return nil
 }
 
-// withJobChanges returns report with what the swap of op did with the jobs of
-// the backup.
-func withJobChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
-	kept, err := swapCountsOf(op)
-	if err != nil {
-		return DevStripReport{}, err
-	}
-
-	if !kept.Jobs.Empty() {
-		report.Jobs = &kept.Jobs
-	}
-
-	return report, nil
-}
-
-// addJobChanges adds to end what the swap of op did with the jobs, for a
-// restore that fails after its swap: the restored data is live, so an operator
-// must see the changes that the restore cut. A swap record that does not decode
-// does not stop the end of the restore.
-func (s *RestoreService) addJobChanges(
+// addSwapChanges adds to end what the swap of op did with the jobs, the runners
+// and the join tokens, for a restore that fails after its swap: the restored
+// data is live, so an operator must see the changes that the restore cut and
+// the runners that are active again. A swap record that does not decode does
+// not stop the end of the restore.
+func (s *RestoreService) addSwapChanges(
 	ctx context.Context, op durable.Operation, in restoreInput, end *RestoreEnd,
 ) {
 	report := emptyDevReport()
@@ -383,15 +369,15 @@ func (s *RestoreService) addJobChanges(
 		report = st.Report
 	}
 
-	report, err := withJobChanges(report, op)
+	report, err := withSwapChanges(report, op)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "the job changes of a failed restore could not be read",
+		s.logger.ErrorContext(ctx, "the job and runner changes of a failed restore could not be read",
 			slog.String("restore_id", in.ID.String()), slog.String("error", durable.ErrorClass(err)))
 
 		return
 	}
 
-	if report.Jobs != nil {
+	if report.Jobs != nil || report.Runners != nil {
 		end.DevReport = &report
 	}
 }
@@ -1506,25 +1492,17 @@ func (s *RestoreService) afterApplyEntries(
 }
 
 // swapCountsOf returns the counts of the swap step of op: the update leases
-// that it expired and the jobs that it ended. It returns zeros when the step
-// has no result.
+// that it expired, the jobs that it ended, and what it did with the runners and
+// the join tokens. It returns zeros when the step has no result.
 func swapCountsOf(op durable.Operation) (KeepAccessResult, error) {
 	rec, ok := op.Step(RestoreStepSwap)
 	if !ok || len(rec.Result) == 0 {
-		return KeepAccessResult{
-			ExpiredUpdateLeases: 0,
-			Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
-		}, nil
+		return KeepAccessResult{}, nil
 	}
 
 	kept, err := DecodeRestoreSwap(rec.Result)
 	if err != nil {
-		return KeepAccessResult{
-			ExpiredUpdateLeases: 0,
-			Jobs:                JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
-		}, durable.Permanent(
-			err,
-		)
+		return KeepAccessResult{}, durable.Permanent(err)
 	}
 
 	return kept, nil
@@ -1726,7 +1704,7 @@ func (s *RestoreService) stepFinish(ctx context.Context, sc durable.StepContext,
 		return nil, err
 	}
 
-	report, err := withJobChanges(st.Report, sc.Operation)
+	report, err := withSwapChanges(st.Report, sc.Operation)
 	if err != nil {
 		return nil, err
 	}
@@ -1770,6 +1748,32 @@ func withPreBackupFindings(report DevStripReport, op durable.Operation) DevStrip
 	}
 
 	return report
+}
+
+// withSwapChanges returns report with what the swap of op did with the jobs, the
+// runners and the join tokens of the backup, and the warning of the runners and
+// the join tokens that an empty installation got back active.
+func withSwapChanges(report DevStripReport, op durable.Operation) (DevStripReport, error) {
+	kept, err := swapCountsOf(op)
+	if err != nil {
+		return DevStripReport{}, err
+	}
+
+	if !kept.Jobs.Empty() {
+		report.Jobs = &kept.Jobs
+	}
+
+	if kept.Runners.Empty() {
+		return report, nil
+	}
+
+	report.Runners = &kept.Runners
+
+	if kept.Runners.ActiveRunners > 0 || kept.Runners.OpenJoinTokens > 0 {
+		report.Warnings = append(slices.Clone(report.Warnings), WarnRunnersActive)
+	}
+
+	return report, nil
 }
 
 // restoreWriter is the maintenance.StateWriter of one restore step: each

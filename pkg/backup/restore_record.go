@@ -131,6 +131,9 @@ type KeepAccessResult struct {
 	// Jobs counts the jobs that the swap ended, because they had not ended in
 	// the backup and could change real resources or the code in git.
 	Jobs JobChanges
+	// Runners is what the swap changed in the runners and the join tokens of
+	// the backup.
+	Runners RunnerChanges
 }
 
 // Fencer increments the failover version of every namespace, so writes

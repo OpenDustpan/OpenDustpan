@@ -1752,7 +1752,12 @@ func testDevRecordReport(t *testing.T, env *devEnv) {
 		},
 		Warnings:       []backup.RestoreWarningCode{backup.WarnDevBackupIntoProduction},
 		PreBackupFound: nil,
-		NotHeld:        nil, Jobs: nil,
+		NotHeld:        nil,
+		Jobs:           nil,
+		Runners: &backup.RunnerChanges{
+			RetiredRunners: 1, KeptRunnerKeys: 2, DrainingRunners: 6, EndedJoinTokens: 3,
+			ActiveRunners: 4, OpenJoinTokens: 5,
+		},
 		ErrorCode: "",
 	}
 

@@ -166,6 +166,8 @@ type devLiveState struct {
 	expiredLeases int64
 	// jobs is what each swap reports for the jobs.
 	jobs backup.JobChanges
+	// runners is what each swap reports for the runners.
+	runners backup.RunnerChanges
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
 	// "apply" in the order the service calls them.
 	order *orderLog
@@ -268,10 +270,10 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 	}
 
 	l.mu.Lock()
-	expired, jobs := l.dev.expiredLeases, l.dev.jobs
+	expired, jobs, runners := l.dev.expiredLeases, l.dev.jobs, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, Jobs: jobs, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -2238,11 +2240,18 @@ func (k fixedKind) ReadKind(_ context.Context) (installation.Kind, error) {
 	return installation.Kind(k), nil
 }
 
+// noRunnerChanges returns the result of a swap that changed no runner.
+func noRunnerChanges() backup.RunnerChanges {
+	var none backup.RunnerChanges
+
+	return none
+}
+
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, Jobs: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, Jobs: nil, Runners: nil, ErrorCode: "",
 	}
 }
 
@@ -2280,6 +2289,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			stripErr:      map[backup.DevStripMode]error{},
 			expiredLeases: 0,
 			jobs:          backup.JobChanges{Canceled: 0, Failed: 0, LockedWorkspaces: 0},
+			runners:       noRunnerChanges(),
 			order:         nil,
 			appendErr:     nil,
 			stageOpts:     nil,

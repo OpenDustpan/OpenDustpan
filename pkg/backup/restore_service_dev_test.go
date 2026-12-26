@@ -57,6 +57,7 @@ func dirtyReport() backup.DevStripReport {
 		PreBackupFound: nil,
 		NotHeld:        nil,
 		Jobs:           nil,
+		Runners:        nil,
 		ErrorCode:      "",
 	}
 }
@@ -547,6 +548,7 @@ func boundedRemovalReport() backup.DevStripReport {
 		PreBackupFound: nil,
 		NotHeld:        nil,
 		Jobs:           nil,
+		Runners:        nil,
 		ErrorCode:      "",
 	}
 

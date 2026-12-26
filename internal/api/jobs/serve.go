@@ -77,9 +77,9 @@ type jobResponse struct {
 // restoredResponse is the mark of a restore on a job: the job had not ended in
 // the backup.
 type restoredResponse struct {
-	// RestoreID is empty for a restore with no record.
-	RestoreID string    `json:"restoreID,omitempty"`
-	At        time.Time `json:"at"`
+	// Restore is the ID of the restore, empty for a restore with no record.
+	Restore string    `json:"restore,omitempty"`
+	At      time.Time `json:"at"`
 	// StateInBackup is the state of the job in the backup.
 	StateInBackup string `json:"stateInBackup"`
 }
@@ -479,7 +479,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 	}
 
 	if m := j.Restored; m != nil {
-		out.Restored = &restoredResponse{RestoreID: m.Restore, At: m.At, StateInBackup: string(m.State)}
+		out.Restored = &restoredResponse{Restore: m.Restore, At: m.At, StateInBackup: string(m.State)}
 	}
 
 	if j.BreakGlass != nil {
