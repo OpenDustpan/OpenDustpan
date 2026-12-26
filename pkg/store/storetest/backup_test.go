@@ -2305,7 +2305,7 @@ func (s *fakeBackupStore) SetState(_ context.Context, state maintenance.State) e
 		return maintenance.ErrInvalidState
 	}
 
-	s.setInstallation(state)
+	setInstallation(s, state)
 
 	return nil
 }
@@ -2330,9 +2330,9 @@ func (s *fakeBackupStore) LeaveMaintenance(context.Context) error {
 	return nil
 }
 
-// setInstallation stores state. An enter clears the maintenance note of the audit
+// setInstallation stores state in s. An enter clears the maintenance note of the audit
 // chain, which an earlier stay can leave. The caller holds the lock.
-func (s *fakeBackupStore) setInstallation(state maintenance.State) {
+func setInstallation(s *fakeBackupStore, state maintenance.State) {
 	if state == maintenance.StateMaintenance {
 		s.chain.EnteredMaintenance = false
 	}
@@ -2394,7 +2394,7 @@ func (s *fakeBackupStore) SetStateIf(
 		return maintenance.ErrStateChanged
 	}
 
-	s.setInstallation(next)
+	setInstallation(s, next)
 
 	return nil
 }
