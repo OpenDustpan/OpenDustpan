@@ -306,8 +306,7 @@ func mustLocalUser(t *testing.T, s PasskeyStore, n int) string {
 
 	id := strconv.Itoa(n)
 	pid := "prn-" + id
-	mustPrincipal(t, s, principalOf(pid, "local:lus-"+id, principal.KindPerson))
-
+	p := principalOf(pid, "local:lus-"+id, principal.KindPerson)
 	u := localuser.User{
 		CreatedAt:      at(1),
 		PasswordSetAt:  time.Time{},
@@ -319,7 +318,8 @@ func mustLocalUser(t *testing.T, s PasskeyStore, n int) string {
 		Demo:           false,
 	}
 
-	if err := s.CreateUser(t.Context(), u, entry("local-user:"+u.ID, at(1))); err != nil {
+	err := s.CreateUser(t.Context(), p, u, entry(principal.Ref(pid), at(0)), entry("local-user:"+u.ID, at(1)))
+	if err != nil {
 		t.Fatalf("create local user %s: %v", u.ID, err)
 	}
 

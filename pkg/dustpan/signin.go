@@ -284,7 +284,7 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 		return nil, nil //nolint:nilnil // No sign-in is a valid setup: the APIs take access tokens only.
 	}
 
-	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer)}
+	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer), sessionauth.WithStepMethods(in.StepMethod)}
 	if cfg.installationKind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(devRefusalAudit(cfg)))
 	}
@@ -485,12 +485,8 @@ func signInProvider(
 			"that start with a letter", errSignInSetup, p.ID)
 	}
 
-	if p.ID == session.DevProviderID {
-		return none, fmt.Errorf("%w: provider ID %q is reserved for the dev sign-in", errSignInSetup, p.ID)
-	}
-
-	if p.ID == session.LocalProviderID {
-		return none, fmt.Errorf("%w: provider ID %q is reserved for the local users", errSignInSetup, p.ID)
+	if session.ReservedProviderID(p.ID) {
+		return none, fmt.Errorf("%w: provider ID %q is reserved: use another ID", errSignInSetup, p.ID)
 	}
 
 	if slices.ContainsFunc(earlier, func(e serverapi.SignInProvider) bool { return e.ID == p.ID }) {

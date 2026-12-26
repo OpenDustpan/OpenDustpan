@@ -17,7 +17,8 @@ func FactorStep(err error) (Problem, bool) {
 	}
 
 	p := New(http.StatusForbidden, errcode.MFAFreshStepRequired, step.Error())
-	p.Reauthenticate = step.Path
+	// Without a path, no new sign-in gives the step, so the writer adds none.
+	p.Reauthenticate, p.NoSignIn = step.Path, step.Path == ""
 
 	return p, true
 }

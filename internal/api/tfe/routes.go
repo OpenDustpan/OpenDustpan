@@ -651,8 +651,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		}
 
 		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignInOf(caller))
+			ctx = sessionauth.WithSession(ctx, caller.SignIn())
 			r = r.WithContext(ctx)
 		}
 

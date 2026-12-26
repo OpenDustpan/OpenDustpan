@@ -27,10 +27,12 @@ func sweepChainServer(
 
 	return &Server{
 		notifyDispatcher:     nil,
+		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
 		lockWatch:            nil,
 		tokenWarnings:        nil,
 		storedSettings:       storedSettingsStart{settings: nil, lockoutAllowed: false},
+		lastAdminWarnings:    nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
@@ -45,6 +47,7 @@ func sweepChainServer(
 		manualLocks:          nil,
 		reconciler:           nil,
 		artifactSweeper:      nil,
+		writeBackCleaner:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,

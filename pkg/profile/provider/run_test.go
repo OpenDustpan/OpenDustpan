@@ -16,6 +16,12 @@ import (
 
 func clock() time.Time { return time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC) }
 
+func noOrigin() provider.Origin {
+	var o provider.Origin
+
+	return o
+}
+
 // fake is an adapter whose Open runs a function of the test.
 type fake struct {
 	open  func(ctx context.Context, r provider.Request) (provider.Result, error)
@@ -129,7 +135,7 @@ func registry(t *testing.T, ps ...provider.Provider) *provider.Registry {
 func login(name string) provider.Block {
 	return provider.Block{
 		Name: name, Use: "login/test", Inputs: provider.Value{"audience": {Value: "aud", Secret: false}},
-		Login: "", Timeout: 0,
+		Login: "", Timeout: 0, Origin: noOrigin(),
 	}
 }
 
@@ -162,7 +168,7 @@ func TestRunOpensEachBlockInOrderAfterEveryCheck(t *testing.T) {
 			Use:     "secrets/test",
 			Inputs:  provider.Value{"path": {Value: "p", Secret: false}},
 			Login:   "a",
-			Timeout: 0,
+			Timeout: 0, Origin: noOrigin(),
 		},
 	}
 
@@ -260,8 +266,8 @@ func TestRunRefusesALoginOfAnotherKind(t *testing.T) {
 	p := provider.Value{"path": {Value: "p", Secret: false}}
 
 	_, err := reg.Run(t.Context(), []provider.Block{
-		{Name: "a", Use: "secrets/test", Inputs: p, Login: "", Timeout: 0},
-		{Name: "b", Use: "secrets/test", Inputs: p, Login: "a", Timeout: 0},
+		{Name: "a", Use: "secrets/test", Inputs: p, Login: "", Timeout: 0, Origin: noOrigin()},
+		{Name: "b", Use: "secrets/test", Inputs: p, Login: "a", Timeout: 0, Origin: noOrigin()},
 	}, noCall())
 	if !errors.Is(err, profile.ErrInvalid) {
 		t.Errorf("Run = %v, want profile.ErrInvalid", err)

@@ -120,16 +120,14 @@ func (w *trustNamespaceWorld) service(t *testing.T) *trustrulesvc.Service {
 func freshContext(t *testing.T) context.Context {
 	t.Helper()
 
-	return sessionauth.WithSignIn(
-		sessionauth.WithSession(t.Context()), sessionauth.SignIn{
-			At: trustNamespaceNow(), Provider: "test",
-			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
-			Owner: session.Owner{
-				ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
-				Kind: "", BreakGlass: false,
-			},
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{
+		At: trustNamespaceNow(), Provider: "test",
+		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "", DisplayName: "",
+			Kind: "", BreakGlass: false,
 		},
-	)
+	})
 }
 
 func (w *trustNamespaceWorld) save(ctx context.Context, rules *trustrulesvc.Service) error {

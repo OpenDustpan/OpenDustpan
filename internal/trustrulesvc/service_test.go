@@ -686,9 +686,7 @@ func TestDeleteOfAnInvalidIDIsNotFound(t *testing.T) {
 func freshSessionContext(t *testing.T) context.Context {
 	t.Helper()
 
-	ctx := sessionauth.WithSession(t.Context())
-
-	return sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{
 		At: exchangeNow(), Provider: "password",
 		Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
 		Owner: session.Owner{

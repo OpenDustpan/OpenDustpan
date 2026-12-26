@@ -168,7 +168,7 @@ func TestNewSignInPath(t *testing.T) {
 			method: sessionauth.StepMethodLocal, factor: true, mfaOn: true, want: sessionauth.LocalSignInPath,
 		},
 		"local, factor, MFA off": {
-			method: sessionauth.StepMethodLocal, factor: true, mfaOn: false, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodLocal, factor: true, mfaOn: false, want: sessionauth.FactorSignInPath,
 		},
 		"directory, no factor": {
 			method: sessionauth.StepMethodDirectory, factor: false, mfaOn: false, want: directory,
@@ -177,13 +177,13 @@ func TestNewSignInPath(t *testing.T) {
 			method: sessionauth.StepMethodDirectory, factor: true, mfaOn: true, want: directory,
 		},
 		"directory, factor, MFA off": {
-			method: sessionauth.StepMethodDirectory, factor: true, mfaOn: false, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodDirectory, factor: true, mfaOn: false, want: sessionauth.FactorSignInPath,
 		},
 		"plain OAuth, factor, MFA on": {
-			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: true, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: true, want: sessionauth.FactorSignInPath,
 		},
 		"plain OAuth, factor, MFA off": {
-			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: false, want: sessionauth.PasskeySignInPath,
+			method: sessionauth.StepMethodOwnFactor, factor: true, mfaOn: false, want: sessionauth.FactorSignInPath,
 		},
 		"unknown method": {
 			method: sessionauth.StepMethodUnknown, factor: true, mfaOn: true, want: "",

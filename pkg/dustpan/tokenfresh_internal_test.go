@@ -25,7 +25,7 @@ func TestTokenFreshCheck(t *testing.T) {
 
 	signedIn := func(at time.Time) func(context.Context) context.Context {
 		return func(ctx context.Context) context.Context {
-			return sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
+			return sessionauth.WithSession(ctx, sessionauth.SignIn{
 				At: at, Provider: "test",
 				Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
 				Owner: session.Owner{
@@ -42,7 +42,7 @@ func TestTokenFreshCheck(t *testing.T) {
 		refuse bool
 	}{
 		{name: "no session", with: func(ctx context.Context) context.Context { return ctx }, refuse: true},
-		{name: "session with no sign-in", with: sessionauth.WithSession, refuse: true},
+		{name: "session with no sign-in", with: signedIn(time.Time{}), refuse: true},
 		{
 			name: "sign-in with no session", refuse: true,
 			with: func(ctx context.Context) context.Context {
@@ -117,7 +117,7 @@ func TestTokenFreshCheckAsksTheRule(t *testing.T) {
 			nil, func() *sessionauth.Checker { return checker }, silentSessions{}.Now, slog.New(slog.DiscardHandler),
 		)
 
-		ctx := sessionauth.WithSignIn(sessionauth.WithSession(t.Context()), sessionauth.SignIn{
+		ctx := sessionauth.WithSession(t.Context(), sessionauth.SignIn{
 			At: silentSessions{}.Now(), Provider: "local",
 			Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
 			Owner: session.Owner{

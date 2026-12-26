@@ -338,8 +338,7 @@ func withTestSession(h http.Handler) http.Handler {
 		}
 
 		if v := r.Header.Get(sessionHeader); v == "1" || v == "old" {
-			ctx := sessionauth.WithSession(r.Context())
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
+			ctx := sessionauth.WithSession(r.Context(), sessionauth.SignIn{
 				At: at, Provider: "local",
 				Fresh: sessionauth.FreshFact{MFAAt: time.Time{}, At: time.Time{}, Kind: session.FreshNone},
 				Owner: session.Owner{
