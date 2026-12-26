@@ -283,20 +283,9 @@ func (h *historyExpirySweeper) sweepKind(ctx context.Context, run *historyExpiry
 			return fmt.Errorf("list the expired items: %w", err)
 		}
 
-		for _, item := range items {
-			if run.res.tried() >= h.maxPerRun {
-				return nil
-			}
-
-			err := h.expireItem(ctx, run, kind, item)
-			// A denied item has its entry, so the next run goes on after it too.
-			if err == nil || errors.Is(err, identity.ErrDenied) {
-				h.places[place] = item
-			}
-
-			if err != nil {
-				return err
-			}
+		full, err := h.expirePage(ctx, run, place, items)
+		if full || err != nil {
+			return err
 		}
 
 		if len(items) < q.Limit {
@@ -307,6 +296,31 @@ func (h *historyExpirySweeper) sweepKind(ctx context.Context, run *historyExpiry
 
 		q.After = items[len(items)-1]
 	}
+}
+
+// expirePage redacts items of the list place and keeps the place after each of them. It
+// returns true when the run reached its bound, and an error that ends the run for the
+// namespace.
+func (h *historyExpirySweeper) expirePage(
+	ctx context.Context, run *historyExpiryRun, place historyExpiryList, items []jobexpiry.Item,
+) (bool, error) {
+	for _, item := range items {
+		if run.res.tried() >= h.maxPerRun {
+			return true, nil
+		}
+
+		err := h.expireItem(ctx, run, place.kind, item)
+		// A denied item has its entry, so the next run goes on after it too.
+		if err == nil || errors.Is(err, identity.ErrDenied) {
+			h.places[place] = item
+		}
+
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return false, nil
 }
 
 // expireItem redacts one item and counts it. It returns only an error that ends the

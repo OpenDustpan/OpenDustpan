@@ -249,7 +249,12 @@ type fakeExpiry struct {
 func (f *fakeExpiry) ListExpired(_ context.Context, q jobexpiry.Query) ([]jobexpiry.Item, error) {
 	items := f.items[q.Namespace]
 	if q.Kind == secret.ItemKindJobLog {
-		items = f.logs
+		items = nil
+
+		// Only one namespace has the logs, so that no other one redacts them.
+		if q.Namespace == "acme" {
+			items = f.logs
+		}
 	}
 
 	var out []jobexpiry.Item
@@ -503,6 +508,8 @@ func TestHistoryExpirySweepReachesTheLogs(t *testing.T) {
 	}{
 		"the plans use the bound":              {errReadFailed, 4, 4},
 		"the plans use the bound two times":    {errReadFailed, 8, 4},
+		"the plans use the bound of all runs":  {errReadFailed, 60, 4},
+		"many units refuse":                    {identity.ErrDenied, 120, 100},
 		"the plans use the number of refusals": {identity.ErrDenied, historyExpiryMaxDenied, 100},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -513,26 +520,34 @@ func TestHistoryExpirySweepReachesTheLogs(t *testing.T) {
 				plans = append(plans, fmt.Sprintf("a%02d", i))
 			}
 
-			sweeper, ports := newFakeExpiry(tt.maxPerRun, plans, nil)
-			for _, id := range append(plans, "l1") {
-				ports.fail[id] = tt.err
-			}
-
-			for _, id := range []string{"l1", "l2"} {
-				ports.logs = append(ports.logs, jobexpiry.Item{ID: id, ExpiresMs: 1})
-				ports.ends[id], ports.units[id] = fakeExpiryClock(), "unt-"+id
-			}
-
-			for range 8 {
-				if _, err := sweeper.sweepOnce(t.Context()); err != nil {
-					t.Fatalf("sweepOnce = %v", err)
-				}
-			}
-
-			if !slices.Equal(ports.expired, []string{"l2"}) {
-				t.Fatalf("redacted = %v, want the log l2", ports.expired)
-			}
+			checkReachesTheLogs(t, tt.maxPerRun, plans, tt.err)
 		})
+	}
+}
+
+// checkReachesTheLogs checks that eight runs over plans and the log l1, which all end
+// with the error failure, redact the log l2.
+func checkReachesTheLogs(t *testing.T, maxPerRun int, plans []string, failure error) {
+	t.Helper()
+
+	sweeper, ports := newFakeExpiry(maxPerRun, plans, nil)
+	for _, id := range append(plans, "l1") {
+		ports.fail[id] = failure
+	}
+
+	for _, id := range []string{"l1", "l2"} {
+		ports.logs = append(ports.logs, jobexpiry.Item{ID: id, ExpiresMs: 1})
+		ports.ends[id], ports.units[id] = fakeExpiryClock(), "unt-"+id
+	}
+
+	for range 8 {
+		if _, err := sweeper.sweepOnce(t.Context()); err != nil {
+			t.Fatalf("sweepOnce = %v", err)
+		}
+	}
+
+	if !slices.Equal(ports.expired, []string{"l2"}) {
+		t.Fatalf("redacted = %v, want the log l2", ports.expired)
 	}
 }
 

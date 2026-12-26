@@ -650,13 +650,29 @@ func (m *memRedactionStore) versionLocked(ns namespace.Name, id string) (version
 
 		j := m.jobs[jid]
 		for i := range j.Phases {
-			for k := range j.Phases[i].Steps {
-				if hit, ok := stepVersion(&j.Phases[i].Steps[k], id); ok {
-					hit.state = j.State
+			if hit, ok := phaseVersion(&j.Phases[i], id); ok {
+				hit.state = j.State
 
-					return hit, true
-				}
+				return hit, true
 			}
+		}
+	}
+
+	return versionHit{ref: nil, state: "", current: false}, false
+}
+
+// phaseVersion returns the log version with the ID id in the proxy logs and the
+// steps of p, with no state, and false when p does not hold it.
+func phaseVersion(p *job.Phase, id string) (versionHit, bool) {
+	for _, l := range proxyVersions(p) {
+		if l.ID == id {
+			return versionHit{ref: l, state: "", current: true}, true
+		}
+	}
+
+	for k := range p.Steps {
+		if hit, ok := stepVersion(&p.Steps[k], id); ok {
+			return hit, true
 		}
 	}
 
@@ -728,11 +744,26 @@ func (m *memRedactionStore) eachLogLocked(fn func(ns namespace.Name, id string, 
 	}
 }
 
+// proxyVersions returns the log versions of the proxy logs of p.
+func proxyVersions(p *job.Phase) []*job.LogRef {
+	var out []*job.LogRef
+
+	for i := range p.ProxyLogs {
+		if l := p.ProxyLogs[i].Log; l != nil {
+			out = append(out, l)
+		}
+	}
+
+	return out
+}
+
 // versionsOf returns the log versions that j names.
 func versionsOf(j *job.Job) []*job.LogRef {
 	var out []*job.LogRef
 
 	for i := range j.Phases {
+		out = append(out, proxyVersions(&j.Phases[i])...)
+
 		for k := range j.Phases[i].Steps {
 			s := &j.Phases[i].Steps[k]
 			if s.Log != nil {
