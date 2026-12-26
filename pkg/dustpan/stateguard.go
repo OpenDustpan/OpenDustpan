@@ -123,8 +123,13 @@ func newStateWriteGates(cfg *settings, namespaces *namespace.Service) (stateWrit
 		log = slog.Default()
 	}
 
+	producers, err := gateProducers(cfg, namespaces)
+	if err != nil {
+		return none, err
+	}
+
 	svc, err := gate.NewService(gate.ServiceConfig{
-		Store: store, Engine: newGateEngine(), Producers: nil,
+		Store: store, Engine: newGateEngine(), Producers: producers,
 		Units: facts, Subjects: newJobClaimSubjects(cfg.jobStore, principalSubjects{principals: principals}),
 		Fences:     namespaceFences{namespaces: namespaces},
 		KindReader: kindReader, IsDev: principal.IsDevSubject, Now: cfg.now, Log: log,

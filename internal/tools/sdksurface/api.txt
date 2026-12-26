@@ -4918,6 +4918,7 @@ func pkg/gate/gatetest.RunApprovers(t *testing.T, newProduction pkg/gate/gatetes
 func pkg/gate/gatetest.RunBreakGlassStore(t *testing.T, newHarness pkg/gate/gatetest.Factory)
 func pkg/gate/gatetest.RunEngine(t *testing.T, newEngine pkg/gate/gatetest.EngineFactory)
 func pkg/gate/gatetest.RunObjects[T pkg/gate.Object](t *testing.T, newHarness pkg/gate/gatetest.Factory)
+func pkg/gate/gatetest.RunProducer(t *testing.T, p pkg/gate.Producer, known pkg/gate.Change, unknown pkg/gate.Change)
 func pkg/gate/gatetest.RunStore(t *testing.T, newHarness pkg/gate/gatetest.Factory)
 func pkg/gate/gatetest.RunnableCases() []string
 func pkg/gate/gatetest.StoreCases() []pkg/gate/gatetest.StoreCase

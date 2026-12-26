@@ -107,7 +107,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Jobs:          cfg.jobStore,
 		Units:         cfg.inventoryReader,
 		Artifacts:     nil,
-		PlanReaders:   []plansummary.PlanReader{tofuplan.SummaryReader{}, pulumiplan.SummaryReader{}},
+		PlanReaders:   planReaders(),
 		PlanRevealers: []plansummary.PlanRevealer{tofuplan.SummaryRevealer{}, pulumiplan.SummaryRevealer{}},
 		Logs: &jobsapi.LogOptions{
 			Poll: 0, MaxLife: 0, WriteTimeout: 0, PerPrincipal: 0, Total: 0,
