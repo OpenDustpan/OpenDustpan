@@ -326,7 +326,7 @@ func TestDiscardOfASlowBody(t *testing.T) {
 }
 
 // TestDeadlineOfASlowBodyStays proves that the server does not wait after the handler
-// for the rest of a body that stopped.
+// for the rest of a body that stopped, and that the release gives it no more time.
 func TestDeadlineOfASlowBodyStays(t *testing.T) {
 	t.Parallel()
 
@@ -334,10 +334,12 @@ func TestDeadlineOfASlowBodyStays(t *testing.T) {
 	c.pause = time.Hour
 
 	lease, _, err := read(t, c, 0, 0)
+	end := c.deadline
+
 	lease.Release()
 
-	if !errors.Is(err, bodygate.ErrSlow) || c.deadline.IsZero() {
-		t.Errorf("read = %v, deadline %v, want ErrSlow and a deadline", err, c.deadline)
+	if !errors.Is(err, bodygate.ErrSlow) || end.IsZero() || !c.deadline.Equal(end) {
+		t.Errorf("read = %v, deadline %v, want ErrSlow and still %v", err, c.deadline, end)
 	}
 }
 
