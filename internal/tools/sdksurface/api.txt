@@ -6839,7 +6839,7 @@ type pkg/inventory.HistoryReader interface{ListChanges(ctx context.Context, ns p
 type pkg/inventory.LastRelease struct{At time.Time; LockID string; Holder string; By string; Kind string}
 type pkg/inventory.Lifecycle interface{Purge(ctx context.Context, ns pkg/namespace.Name, unitID string, e pkg/audit.Entry) error; Restore(ctx context.Context, ns pkg/namespace.Name, unitID string, name string, e pkg/audit.Entry) (string, error)}
 type pkg/inventory.Lock struct{Since time.Time; Holder string; Operation string}
-type pkg/inventory.ManualLock struct{Since time.Time; Kind string; Object string; Holder string; Reason string}
+type pkg/inventory.ManualLock struct{Since time.Time; Kind string; Object string; ObjectID string; Holder string; Reason string}
 type pkg/inventory.Names struct{AtTime string; Current string}
 type pkg/inventory.Reader interface{GetUnit(ctx context.Context, unitID string) (pkg/inventory.Entry, error); ListUnits(ctx context.Context, ns pkg/namespace.Name) ([]pkg/inventory.Entry, error); pkg/inventory.UnitQuerier}
 type pkg/inventory.State string

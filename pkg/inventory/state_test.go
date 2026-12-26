@@ -125,7 +125,7 @@ func TestEntryLockedState(t *testing.T) {
 	late := early.Add(48 * time.Hour)
 	lock := func(at time.Time) *inventory.Lock { return &inventory.Lock{Since: at, Holder: "u", Operation: "lock"} }
 	manual := func(at time.Time) *inventory.ManualLock {
-		return &inventory.ManualLock{Since: at, Kind: "unit", Object: "o", Holder: "u", Reason: "r"}
+		return &inventory.ManualLock{Since: at, Kind: "unit", Object: "o", ObjectID: "", Holder: "u", Reason: "r"}
 	}
 
 	tests := []struct {

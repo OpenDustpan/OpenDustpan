@@ -107,8 +107,11 @@ func TestRowsOfAnotherNamespaceGiveNoNotification(t *testing.T) {
 
 	dev, prod := newNamespace(t, "dev", "ns-1"), newNamespace(t, "prod", "ns-2")
 	old := t0().Add(-2 * time.Hour)
+	noID := manual(manuallock.KindCollection, "dev/payments", old)
+	noID.ObjectID = ""
 
 	cases := map[string]inventory.Entry{
+		"a manual lock of a collection with no ID":   manualLocked(dev, "stk-9", "web/prod", noID),
 		"a tool lock of a unit of another namespace": toolLocked(prod, "wsp-9", "secret-net", old),
 		"a manual lock on a unit of another namespace": manualLocked(dev, "stk-9", "web/prod",
 			manual(manuallock.KindUnit, "pulumi:prod/web/prod", old)),

@@ -428,27 +428,30 @@ func inventoryManualFlag(row *db.ListInventoryRow) *inventory.ManualLock {
 	switch {
 	case row.UnitManualHolder.Valid:
 		return &inventory.ManualLock{
-			Since:  codec.FromMillis(row.UnitManualSinceMs.Int64),
-			Kind:   string(manuallock.KindUnit),
-			Object: row.Tool + ":" + row.Namespace + "/" + row.Name,
-			Holder: row.UnitManualHolder.String,
-			Reason: row.UnitManualReason.String,
+			Since:    codec.FromMillis(row.UnitManualSinceMs.Int64),
+			Kind:     string(manuallock.KindUnit),
+			Object:   row.Tool + ":" + row.Namespace + "/" + row.Name,
+			ObjectID: row.UnitID,
+			Holder:   row.UnitManualHolder.String,
+			Reason:   row.UnitManualReason.String,
 		}
 	case row.CollectionManualHolder.Valid:
 		return &inventory.ManualLock{
-			Since:  codec.FromMillis(row.CollectionManualSinceMs.Int64),
-			Kind:   string(manuallock.KindCollection),
-			Object: row.Namespace + "/" + row.Collection,
-			Holder: row.CollectionManualHolder.String,
-			Reason: row.CollectionManualReason.String,
+			Since:    codec.FromMillis(row.CollectionManualSinceMs.Int64),
+			Kind:     string(manuallock.KindCollection),
+			Object:   row.Namespace + "/" + row.Collection,
+			ObjectID: row.CollectionID,
+			Holder:   row.CollectionManualHolder.String,
+			Reason:   row.CollectionManualReason.String,
 		}
 	case row.NamespaceManualHolder.Valid:
 		return &inventory.ManualLock{
-			Since:  codec.FromMillis(row.NamespaceManualSinceMs.Int64),
-			Kind:   string(manuallock.KindNamespace),
-			Object: row.Namespace,
-			Holder: row.NamespaceManualHolder.String,
-			Reason: row.NamespaceManualReason.String,
+			Since:    codec.FromMillis(row.NamespaceManualSinceMs.Int64),
+			Kind:     string(manuallock.KindNamespace),
+			Object:   row.Namespace,
+			ObjectID: row.UnitNamespaceID,
+			Holder:   row.NamespaceManualHolder.String,
+			Reason:   row.NamespaceManualReason.String,
 		}
 	default:
 		return nil
