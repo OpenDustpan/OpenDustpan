@@ -204,6 +204,8 @@ func classifyGitHostConflict(err error) (failure, bool) {
 	case errors.Is(err, forge.ErrConnectionExists), errors.Is(err, forge.ErrConnectionLimit),
 		errors.Is(err, forge.ErrDefaultConnection), errors.Is(err, forge.ErrRegistrationInUse):
 		return fail(http.StatusConflict, rootText(err)), true
+	case errors.Is(err, forge.ErrConnectionInUse):
+		return failCoded(http.StatusConflict, forge.ErrConnectionInUse.Error(), errcode.GitHostConnectionInUse), true
 	case errors.Is(err, forge.ErrNoRotation):
 		return failCoded(http.StatusConflict, forge.ErrNoRotation.Error(), errcode.GitHostAppNoRotation), true
 	case errors.Is(err, forge.ErrVersionConflict):
