@@ -67,12 +67,15 @@ func RunChangeHolds(
 	h, holds := newHarness(t)
 	f := setUp(t, h.Harness)
 
-	for i, tc := range slices.Concat(confirmedHolds(), openHolds()) {
+	for i, tc := range slices.Concat(confirmedHolds(), openHolds(), openSuccesses()) {
 		// The cases run one after the other, because each claims the next phase.
-		a := openApply(t, h, f, unitName(i))
+		j := dispatched(t, h.Harness, f, plannedJob{
+			unit: unitName(i), op: job.OperationRefresh, steps: stepsThatMayFail(),
+		})
+		a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 		tc.end(t, h, f, a)
 
-		j := jobOf(t, h.Harness, a.Claim.Job)
+		j = jobOf(t, h.Harness, a.Claim.Job)
 		want := holdRowStrings(tc.want)
 		if got := holds(t, j.Spec.Unit.UnitID()); !slices.Equal(got, want) {
 			t.Errorf("%s: holds = %v, want %v (job %s, %q)", tc.name, got, want, j.State, j.Reason)
@@ -260,6 +263,45 @@ func openHolds() []holdCase {
 	}
 }
 
+// openSuccesses returns the cases in which the phase succeeds, and leaves the hold
+// open because a changing step that may fail did not end by itself.
+func openSuccesses() []holdCase {
+	cases := make([]holdCase, 0, 2)
+
+	for name, exit := range map[string]int{"after a signal": killedExit, "with no exit code": -1} {
+		cases = append(cases, holdCase{
+			"success " + name, func(t *testing.T, h RecorderHarness, _ fixture, a *job.Assignment) {
+				t.Helper()
+				runSteps(t, h, a, exit)
+				finishPhase(t, h, a, true)
+
+				if j := jobOf(t, h.Harness, a.Claim.Job); j.State != job.StateSucceeded {
+					t.Errorf("job = %s, want %s", j.State, job.StateSucceeded)
+				}
+			},
+			[]holdRow{{Phase: 0, OpenCode: "step-not-ended", EndKind: ""}},
+		})
+	}
+
+	return cases
+}
+
+// stepSettle is a second step that can change resources.
+const stepSettle = "settle"
+
+// stepsThatMayFail returns the steps of changeSteps, whose changing step may
+// fail, and one more changing step after them.
+func stepsThatMayFail() []job.Step {
+	steps := changeSteps()
+	last := &steps[len(steps)-1]
+	last.AllowFailure = true
+
+	settle := *last
+	settle.Name = stepSettle
+
+	return append(steps, settle)
+}
+
 const (
 	// killedExit is the exit code of a step that SIGKILL ended.
 	killedExit = 137
@@ -267,7 +309,8 @@ const (
 	noEnd = -2
 )
 
-// runSteps begins the steps of a, and ends the changing step with exit.
+// runSteps begins the steps of a, and ends the step apply with exit. With noEnd
+// that step goes on, and no later step begins.
 func runSteps(t *testing.T, h RecorderHarness, a *job.Assignment, exit int) {
 	t.Helper()
 
@@ -275,9 +318,13 @@ func runSteps(t *testing.T, h RecorderHarness, a *job.Assignment, exit int) {
 	mustEnd(t, h, a, stepPrepare, 0)
 	mustBegin(t, h, a, "apply")
 
-	if exit != noEnd {
-		mustEnd(t, h, a, "apply", exit)
+	if exit == noEnd {
+		return
 	}
+
+	mustEnd(t, h, a, "apply", exit)
+	mustBegin(t, h, a, stepSettle)
+	mustEnd(t, h, a, stepSettle, 0)
 }
 
 // finishPhase reports the result of the phase of a.
