@@ -175,6 +175,7 @@ type rig struct {
 	sealer  notify.SinkSealer
 	senders map[notify.SinkKind]notify.Sender
 	now     time.Time
+	log     *slog.Logger
 }
 
 func newRig(t *testing.T) *rig {
@@ -241,7 +242,7 @@ func rigOn(t *testing.T, s namespaceMaker, st notifStore) *rig {
 	return &rig{
 		t: t, st: st, scope: notify.NewNamespaceScope(ns.ID, ns.Name), fence: ns.Fence(),
 		reader: allowAlice(), fencer: testFencer{fence: ns.Fence(), err: nil}, sealer: testSealer(),
-		senders: map[notify.SinkKind]notify.Sender{}, now: testNow(),
+		senders: map[notify.SinkKind]notify.Sender{}, now: testNow(), log: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -271,7 +272,7 @@ func (r *rig) dispatcher() *notifydispatch.Dispatcher {
 		Outbox: r.st, Subscriptions: r.st, Deliveries: r.st, Fetcher: r.st,
 		Reader: r.reader, Objects: r.st, Fencer: r.fencer, Sealer: r.sealer, Senders: r.senders,
 		Ports: egress.Ports{}, Actor: "@server", Now: func() time.Time { return now },
-		Logger: slog.New(slog.DiscardHandler),
+		Logger: r.log,
 	})
 	if err != nil {
 		r.t.Fatalf("New: %v", err)

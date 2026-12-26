@@ -204,7 +204,7 @@ func TestCreateRefusals(t *testing.T) {
 		{"data after the document", scheduleDoc + ` {}`, nil, http.StatusBadRequest, "request.body-invalid"},
 		{
 			"a body above the limit",
-			`{"kind":"schedule","x":"` + strings.Repeat("a", 17<<10) + `"}`,
+			`{"kind":"schedule","x":"` + strings.Repeat("a", 33<<10) + `"}`,
 			nil,
 			http.StatusBadRequest,
 			"request.body-invalid",
@@ -573,6 +573,25 @@ func fireCases() []fireCase {
 			},
 			http.StatusBadRequest,
 			"job.invalid",
+			"",
+		},
+		{
+			"a failed read of the unit with driver text",
+			``,
+			func(r *rig) {
+				r.disp.err = fmt.Errorf("read the unit: %w: %w: %w: password=hunter2 owned by namespace beta",
+					job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable)
+			},
+			http.StatusServiceUnavailable,
+			"job.check-unavailable",
+			"",
+		},
+		{
+			"a failed read of the gates",
+			``,
+			func(r *rig) { r.disp.err = fmt.Errorf("%w: %w", job.ErrGateEnforced, job.ErrCheckUnavailable) },
+			http.StatusForbidden,
+			"job.gate-enforced",
 			"",
 		},
 		{

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func providerEntry(id string, when time.Time) audit.Entry {
 // noOAuth returns the empty OAuth settings of a provider in the OIDC mode.
 func noOAuth() session.OAuthSettings {
 	return session.OAuthSettings{
-		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+		AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 		EmailClaim: "",
 	}
 }
@@ -81,7 +82,7 @@ func newOAuthProviderConfig(id string) session.ProviderConfig {
 	p.OAuth = session.OAuthSettings{
 		AuthorizationURL: "https://" + id + ".example/login/oauth/authorize",
 		TokenURL:         "https://" + id + ".example/login/oauth/access_token",
-		UserinfoURL:      "https://api." + id + ".example/user", SubjectClaim: "id", NameClaim: "name",
+		UserinfoURL:      "https://api." + id + ".example/user", NameClaim: "name",
 		UsernameClaim: "login", EmailClaim: "email",
 	}
 
@@ -313,6 +314,90 @@ func mustSubjectPrincipal(t *testing.T, s Store, id, subject string) {
 
 	if err := s.CreatePrincipal(t.Context(), p, e); err != nil {
 		t.Fatalf("create principal %q: %v", id, err)
+	}
+}
+
+// testRefusedProviderCreateBindsNothing proves that a create whose audit entry
+// is refused binds no issuer to the ID: the binding is in the transaction of the
+// provider and its entry. The corrected create then works.
+func testRefusedProviderCreateBindsNothing(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	wrong := newProviderConfig("corp")
+	wrong.Issuer = "https://wrong.example"
+
+	bad := providerEntry("corp", at(5))
+	bad.Action = ""
+
+	wantErr(t, "create with a refused entry", s.CreateProviderConfig(ctx, wrong, bad), audit.ErrInvalidEntry)
+	mustCreateProvider(t, s, newProviderConfig("corp"))
+
+	if err := s.DeleteProviderConfig(ctx, "corp", providerEntry("corp", at(7)), nil); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	// The binding of a deleted provider stays, so its ID keeps its people.
+	wantErr(t, "create with the ID of a deleted provider and another issuer",
+		s.CreateProviderConfig(ctx, wrong, providerEntry("corp", at(8))), session.ErrIssuerChanged)
+}
+
+// testProviderWriteKeepsIssuer proves that a create and an update that the bound
+// issuer refuses change nothing and append no entry.
+func testProviderWriteKeepsIssuer(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	recorded, err := s.BindProvider(ctx, "corp", "https://old.example", at(4))
+	if err != nil || recorded != "https://old.example" {
+		t.Fatalf("bind = %q, %v", recorded, err)
+	}
+
+	wantErr(t, "create with another issuer",
+		s.CreateProviderConfig(ctx, newProviderConfig("corp"), providerEntry("corp", at(5))), session.ErrIssuerChanged)
+
+	_, err = s.GetProviderConfig(ctx, "corp")
+	wantErr(t, "provider of the refused create", err, session.ErrProviderNotFound)
+
+	// A create binds its own issuer, in the form that the start of a server
+	// compares.
+	beta := newProviderConfig("beta")
+	beta.Issuer = "https://BETA.example/"
+	mustCreateProvider(t, s, beta)
+
+	recorded, err = s.BindProvider(ctx, "beta", "https://other.example", at(6))
+	if err != nil || recorded != "https://beta.example" {
+		t.Fatalf("issuer of the create = %q, %v; want https://beta.example", recorded, err)
+	}
+
+	moved := beta
+	moved.Issuer, moved.Version = "https://moved.example", 2
+	wantErr(t, "update to another issuer",
+		s.UpdateProviderConfig(ctx, moved, providerEntry("beta", at(7)), nil), session.ErrIssuerChanged)
+
+	got, err := s.GetProviderConfig(ctx, "beta")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	equalProviderConfig(t, got, beta)
+
+	entries, ok := s.(auditLister)
+	if !ok {
+		return
+	}
+
+	listing, err := entries.List(ctx, audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries: %v", err)
+	}
+
+	written := slices.DeleteFunc(listing.Entries, func(e audit.Entry) bool {
+		return !strings.HasPrefix(e.Object, "sign-in-provider:")
+	})
+	if len(written) != 1 || written[0].Object != "sign-in-provider:beta" {
+		t.Fatalf("entries of providers = %+v, want the one of the create of beta", written)
 	}
 }
 
