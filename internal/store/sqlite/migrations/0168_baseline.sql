@@ -655,7 +655,7 @@ CREATE TABLE sign_in_providers (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     version       INTEGER NOT NULL
-, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', subject_claim TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
+, mode TEXT NOT NULL DEFAULT 'oidc' CHECK (mode IN ('oidc', 'oauth')), authorization_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', userinfo_url TEXT NOT NULL DEFAULT '', name_claim TEXT NOT NULL DEFAULT '', username_claim TEXT NOT NULL DEFAULT '', email_claim TEXT NOT NULL DEFAULT '',
     CONSTRAINT sign_in_providers_reserved_id CHECK (provider_id NOT IN ('housekeeping', 'identity-provider', 'local', 'scim-token', 'sign-in', 'system', 'token'))) STRICT;
 
 CREATE TABLE durable_operations (
@@ -1335,6 +1335,19 @@ CREATE TABLE person_preferences (
     principal_id  TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
     document      TEXT    NOT NULL CHECK (json_valid(document) AND json_type(document) = 'object' AND length(document) <= 4096),
     updated_at_ms INTEGER NOT NULL
+) STRICT;
+
+-- The holds on the content blobs of the registry. A publish holds the blobs that
+-- its release names, and a delete of the registry sweep holds the blob that it
+-- deletes. A live hold of one kind refuses the other. A backup leaves the table
+-- out and a restore empties it: a publish from before the restore then fails.
+CREATE TABLE registry_blob_holds (
+    namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
+    sha256        TEXT    NOT NULL,
+    holder        TEXT    NOT NULL,
+    purpose       TEXT    NOT NULL CHECK (purpose IN ('publish', 'delete')),
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, sha256, holder)
 ) STRICT;
 
 CREATE TABLE registry_releases (

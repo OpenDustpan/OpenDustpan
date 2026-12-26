@@ -363,7 +363,7 @@ func (h *Handler) declareGates(
 // lockCallerContext returns ctx with the job and the stored token of p, so
 // that the workspace service checks the binding of the lock again.
 func lockCallerContext(ctx context.Context, p identity.Principal) context.Context {
-	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+	return workspace.WithLockToken(workspace.WithJob(ctx, p.JobMark()), p.TokenID)
 }
 
 // refuseLockOfOtherToken answers 409 with the lock conflict, and writes the
