@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/session"
@@ -81,25 +82,28 @@ func boundedRun(t *testing.T, l *client.Loop) runResult {
 	return res
 }
 
+// TestLoopRefusesAnUndecodableHeartbeatAnswer proves that the loop records a
+// heartbeat answer that it cannot read, and stops no work for it: the answer
+// names no claim. The next heartbeat still works.
+//
+// Removal test: end the loop after such an answer.
 func TestLoopRefusesAnUndecodableHeartbeatAnswer(t *testing.T) {
 	t.Parallel()
 
-	ticks := newFakeTicks()
-	srv := newFakeServer(map[string][]answer{
-		protocol.PathPoll:      {noWork()},
-		protocol.PathHeartbeat: {rawAnswer(http.StatusOK, []byte("not json"))},
+	synctest.Test(t, func(t *testing.T) {
+		r := startSlots(t, 2, "op-a", "op-b")
+		r.srv.set(func() { r.srv.beat = rawAnswer(http.StatusOK, []byte("not json")) })
+		r.want(t, 2*runner.HeartbeatEvery+time.Second, "op-a", "op-b")
+
+		if !r.logs.has(slog.LevelWarn, refusedMessage, "the answer is not a heartbeat answer") {
+			t.Error("no refusal record of the heartbeat answer")
+		}
+
+		r.srv.set(func() { r.srv.beat = beatAnswer(nil, []string{"op-a"}, false) })
+		r.want(t, runner.HeartbeatEvery, "op-b")
+		r.cancel()
+		r.wantEnd(t, nil)
 	})
-	l, logs := loggedLoop(t, srv, ticks)
-
-	go ticks.fire(t.Context(), t, runner.HeartbeatEvery)
-
-	if res := boundedRun(t, l); !errors.Is(res.run, client.ErrInvalid) {
-		t.Errorf("Run = %v, want ErrInvalid", res.run)
-	}
-
-	if !logs.has(slog.LevelWarn, refusedMessage, "the answer is not a heartbeat answer") {
-		t.Error("no refusal record of the heartbeat answer")
-	}
 }
 
 func TestLoopStopsTheWorkOnAnUndecodableRenewalAnswer(t *testing.T) {
@@ -108,15 +112,19 @@ func TestLoopStopsTheWorkOnAnUndecodableRenewalAnswer(t *testing.T) {
 	lease := runner.DefaultLease
 	ticks := newFakeTicks()
 	srv := newFakeServer(map[string][]answer{
-		protocol.PathPoll:       {ok(work(lease))},
+		protocol.PathPoll:       {ok(work(lease)), retired()},
 		protocol.PathClaimRenew: {rawAnswer(http.StatusOK, []byte("not json"))},
 	})
 	l, logs := loggedLoop(t, srv, ticks)
 
 	go ticks.fire(t.Context(), t, runner.RenewEvery(lease))
 
-	if res := boundedRun(t, l); !errors.Is(res.stopped, client.ErrInvalid) {
-		t.Errorf("work stopped with %v, want ErrInvalid", res.stopped)
+	if res := boundedRun(t, l); !errors.Is(res.stopped, client.ErrInvalid) || !errors.Is(res.run, client.ErrRetired) {
+		t.Errorf(
+			"work stopped with %v, Run = %v; want ErrInvalid, and ErrRetired of the next poll",
+			res.stopped,
+			res.run,
+		)
 	}
 
 	if !logs.has(slog.LevelWarn, refusedMessage, "the answer is not a renewal") {

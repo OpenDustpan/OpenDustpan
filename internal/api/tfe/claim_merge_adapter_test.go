@@ -591,8 +591,12 @@ type checkDeniedWorkspaces struct{ stubWorkspaces }
 // CheckUpload refuses the capability.
 func (checkDeniedWorkspaces) CheckUpload(
 	_ context.Context, id workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "", fmt.Errorf("%w: wrong capability for state version %s", workspace.ErrUploadDenied, id)
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{}, fmt.Errorf(
+		"%w: wrong capability for state version %s",
+		workspace.ErrUploadDenied,
+		id,
+	)
 }
 
 // newCheckDeniedHandler returns a handler whose service refuses every upload

@@ -2,6 +2,7 @@ package stack
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/md5" //nolint:gosec // The backup manifest records MD5 of stored bytes, for integrity, not security.
@@ -318,6 +319,10 @@ type UpdatesConfig struct {
 	// ManualLocks refuses the start of a mutating update on a stack that a
 	// manual lock covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// JobWrites answers whether the job of a job token may write the state of
+	// a stack. Nil refuses the start of each mutating update that names a job:
+	// the service fails closed. A start that names no job never asks it.
+	JobWrites jobWrites
 	// Sealer creates the item key of each update and seals the payload of
 	// each event of the update with it. Required: no event is stored as the
 	// CLI sent it.
@@ -385,6 +390,7 @@ type Updates struct {
 	journal        *JournalEntries
 	replayer       JournalReplayer
 	manual         ManualLocks
+	jobWrites      jobWrites
 	guard          blobguard.Leases
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
@@ -462,6 +468,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		journal:        cfg.Journal,
 		replayer:       cfg.Replayer,
 		manual:         cfg.ManualLocks,
+		jobWrites:      cfg.JobWrites,
 		guard:          cfg.BlobGuard,
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
@@ -665,6 +672,10 @@ func (s *Updates) StartBy(
 	pass := time.Time{}
 
 	if u.Mutates() {
+		if jobErr := refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, cmp.Or(by.JobID, JobFrom(ctx))); jobErr != nil {
+			return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, jobErr)
+		}
+
 		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
 			return Started{}, err
 		}
@@ -724,7 +735,8 @@ func (s *Updates) Complete(
 // Cancel ends the update without its lease, as `pulumi cancel` does. It is the
 // only way to release a stack whose client vanished. A journaled update
 // builds and stores its checkpoint first, with unfinished operations as
-// pending operations. A failed build keeps the journal and ends nothing.
+// pending operations. A failed build keeps the journal and ends nothing. It
+// returns ErrJobWrite when ctx names a job that may not write the stack.
 func (s *Updates) Cancel(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
 	return s.cancelJournaled(ctx, ref, id)
 }
@@ -1245,23 +1257,24 @@ func (s *Updates) Get(ctx context.Context, ref Ref, id UpdateID) (Update, error)
 	return u, nil
 }
 
-// CheckLease reports whether tok is the lease token of the update. It reads
+// CheckLease returns the subject that started the update, when tok is the lease
+// token of the update. The subject is empty when the update has none. It reads
 // the update with Get and matches tok against the stored digest, as the
 // complete retry does. It ignores the expiry and the status: the digest stays
 // after the update ends, so the check only proves that the caller holds the
 // token of this update. It writes nothing. An unknown update returns the same
 // error that Get returns.
-func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) error {
+func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) (string, error) {
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if !u.Lease.Digest.Matches(tok) {
-		return fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
+		return "", fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
 	}
 
-	return nil
+	return u.CreatedBy, nil
 }
 
 // Active returns the stack's running mutating update, or ErrUpdateNotFound.
@@ -2292,6 +2305,10 @@ func (s *Updates) completeAudited(
 // of a journaled update first. A missing update fails here, like the
 // transition would.
 func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Update, error) {
+	if err := refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, JobFrom(ctx)); err != nil {
+		return Update{}, err
+	}
+
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
 		return Update{}, err
