@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -75,7 +76,7 @@ func (w switchedWorkspaces) BeginStateInCollection(
 }
 
 func (w switchedWorkspaces) SetOverrides(
-	ctx context.Context, id workspace.ID, ov namespace.Overrides,
+	ctx context.Context, id workspace.ID, ov namespace.Overrides, _ audit.Entry,
 ) (workspace.Workspace, error) {
 	w.mu.Lock()
 	*w.changes++
