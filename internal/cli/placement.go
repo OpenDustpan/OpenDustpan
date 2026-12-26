@@ -242,7 +242,7 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		path:    inventoryPath("namespaces", namespace, "placement-rules"),
 		body:    body,
 		want:    http.StatusCreated,
-		out:     &rule,
+		out:     &rule, maxAnswer: 0,
 	})
 	if err != nil {
 		return err
@@ -314,7 +314,7 @@ func resolvePlacementCollection(
 	var doc collectionListAnswer
 	err := inventoryDo(ctx, conn, inventoryCall{
 		command: "placement add", method: http.MethodGet,
-		path: inventoryPath("namespaces", ns, "collections"), body: nil, want: http.StatusOK, out: &doc,
+		path: inventoryPath("namespaces", ns, "collections"), body: nil, want: http.StatusOK, out: &doc, maxAnswer: 0,
 	})
 	if err != nil {
 		return "", err
@@ -373,7 +373,7 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -389,7 +389,7 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 			path:    inventoryPath("namespaces", namespace, "placement-rules"),
 			body:    nil,
 			want:    http.StatusOK,
-			out:     &doc,
+			out:     &doc, maxAnswer: 0,
 		},
 	)
 	if err != nil {
@@ -450,7 +450,7 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 		return err
 	}
 
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -464,7 +464,7 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 			path:    inventoryPath("namespaces", namespace, "placement-rules", ruleID),
 			body:    nil,
 			want:    http.StatusNoContent,
-			out:     nil,
+			out:     nil, maxAnswer: 0,
 		},
 	)
 	if err != nil {

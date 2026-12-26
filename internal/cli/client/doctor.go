@@ -99,7 +99,7 @@ func Doctor(ctx context.Context, args []string, stdout, stderr io.Writer, binary
 		return err
 	}
 
-	results := localChecks(settings)
+	results := localChecks(ctx, settings)
 
 	if server := settings.value("server"); server != "" {
 		results = append(results, remoteChecks(ctx, settings, server, binaryVersion, stderr)...)
@@ -116,6 +116,8 @@ func readDoctorSettings(args []string, stderr io.Writer) (doctorSettings, error)
 	fs.SetOutput(stderr)
 
 	settings := append(cli.ServeFlags(), cli.SettingsFor("server", "ca-file")...)
+
+	fs.Usage = func() { cli.PrintUsage(fs, settings) }
 
 	fs.Usage = func() { cli.PrintUsage(fs, settings) }
 

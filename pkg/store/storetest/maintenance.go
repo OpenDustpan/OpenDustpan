@@ -177,7 +177,11 @@ type maintenanceWrite struct {
 
 // maintenanceWrites returns the writes that the state check covers: one at
 // installation scope and four at namespace scope. existing is a stack of ns.
-func maintenanceWrites(ctx context.Context, s Store, ns namespace.Namespace, existing stack.Stack) []maintenanceWrite {
+func maintenanceWrites(t *testing.T, s Store, ns namespace.Namespace, existing stack.Stack) []maintenanceWrite {
+	t.Helper()
+
+	ctx := t.Context()
+
 	other := namespace.Namespace{
 		CreatedAt:           now(),
 		ID:                  namespace.NewID(),
@@ -220,7 +224,7 @@ func maintenanceWrites(ctx context.Context, s Store, ns namespace.Namespace, exi
 		{
 			name: "namespace scope: set overrides",
 			run: func() error {
-				return s.SetOverrides(ctx, ns.Name, namespace.Overrides{Forced: true, Unlocked: false}, ns.Fence())
+				return setOverrides(t, s, ns.Name, namespace.Overrides{Forced: true, Unlocked: false}, ns.Fence())
 			},
 		},
 	}
@@ -245,7 +249,7 @@ func testMaintenanceRefusesWrites(t *testing.T, s Store) {
 		t.Fatalf("set installation state to maintenance: %v", err)
 	}
 
-	writes := maintenanceWrites(ctx, s, ns, existing)
+	writes := maintenanceWrites(t, s, ns, existing)
 
 	for _, w := range writes {
 		if err := w.run(); !errors.Is(err, maintenance.ErrInMaintenance) {

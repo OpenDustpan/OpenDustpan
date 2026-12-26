@@ -212,8 +212,11 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 // IndexedModuleReleases returns the releases of the module at addr that the
 // module protocol lists: published and deprecated versions, from the lowest
 // version to the highest. It returns registry.ErrNotFound when no such release
-// is left, and the errors of ModuleReleases.
-func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+// is left, and the errors of ModuleReleases. With an ID that is not empty, it
+// returns ErrNamespaceMoved when the namespace of addr no longer has this ID.
+func (s *Service) IndexedModuleReleases(
+	ctx context.Context, addr registry.Address, id namespace.ID,
+) ([]registry.Release, error) {
 	out, err := s.ModuleReleases(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -222,6 +225,10 @@ func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Addre
 	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
 	if len(out) == 0 {
 		return nil, registry.ErrNotFound
+	}
+
+	if idErr := s.checkNamespaceID(ctx, addr.Namespace, id); idErr != nil {
+		return nil, idErr
 	}
 
 	return out, nil
@@ -257,16 +264,30 @@ func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]
 	return out, nil
 }
 
-// ModuleRelease returns the release of version of the module name/system in ns,
-// or registry.ErrNotFound.
+// ModuleRelease returns the release of version of the module at addr, or
+// registry.ErrNotFound, also for an address that is not a module. With an ID
+// that is not empty, it returns ErrNamespaceMoved when the namespace of addr no
+// longer has this ID.
 func (s *Service) ModuleRelease(
-	ctx context.Context, ns namespace.Name, name, system, version string,
+	ctx context.Context, addr registry.Address, version string, id namespace.ID,
 ) (registry.Release, error) {
-	return s.releaseAt(
-		ctx,
-		registry.Address{Namespace: ns, Kind: registry.KindModule, Name: name, System: system},
-		version,
-	)
+	// Defense in depth: the HTTP adapters build a module address. This check
+	// stays so that a new caller cannot read a provider through the module
+	// routes.
+	if addr.Kind != registry.KindModule {
+		return registry.Release{}, registry.ErrNotFound
+	}
+
+	rel, err := s.releaseAt(ctx, addr, version)
+	if err != nil {
+		return registry.Release{}, err
+	}
+
+	if idErr := s.checkNamespaceID(ctx, addr.Namespace, id); idErr != nil {
+		return registry.Release{}, idErr
+	}
+
+	return rel, nil
 }
 
 // OpenModuleFile opens the archive of the published release of version at addr

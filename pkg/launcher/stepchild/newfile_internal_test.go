@@ -51,3 +51,47 @@ func TestCheckNewFile(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckFile sends a file of another user and a directory directly to the
+// check of open and create, as if the check of the checkout had passed them.
+//
+// Removal test: remove one condition of checkFile.
+func TestCheckFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	path := filepath.Join(dir, "tfplan")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	tests := []struct {
+		name, path string
+		shift      int
+		want       error
+	}{
+		{"a file of the user", path, 0, nil},
+		{"a file of another user", path, 1, ErrFileNode},
+		{"a directory", dir, 0, ErrFileNode},
+	}
+
+	for _, tt := range tests {
+		f, err := os.Open(filepath.Clean(tt.path))
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+
+		var in IO
+
+		in.Sys.Euid = func() int { return os.Geteuid() + tt.shift }
+
+		if got := checkFile(f, &in); !errors.Is(got, tt.want) {
+			t.Errorf("%s: checkFile = %v, want %v", tt.name, got, tt.want)
+		}
+
+		if err = f.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	}
+}

@@ -357,7 +357,8 @@ func writeClients(out *strings.Builder) {
 	out.WriteString("`opendustpan namespace create`, the `opendustpan collection` and\n")
 	out.WriteString("`opendustpan placement` commands, `opendustpan backup`, `opendustpan backup\n")
 	out.WriteString("check`, `opendustpan upgrade check`, `opendustpan restore`, the\n")
-	out.WriteString("`opendustpan audit-chain` commands and `opendustpan runner pools list` call\n")
+	out.WriteString("`opendustpan audit-chain` commands, `opendustpan runner pools list` and\n" +
+		"`opendustpan job plan` call\n")
 	out.WriteString("a running server. They read the\n")
 	out.WriteString("server URL from `--server` or\n")
 	out.WriteString("`DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or\n")
@@ -382,6 +383,10 @@ func writeClients(out *strings.Builder) {
 	out.WriteString("sorted by name. `--output json` prints the server answer unchanged. The\n")
 	out.WriteString("[runner pools guide](../guides/runner-pools.md) shows the command.\n")
 	out.WriteString("\n")
+	out.WriteString("`opendustpan job plan` prints what the stored plan of a job will change, with the\n" +
+		"changes that need attention first and with the sensitive values masked. `--output json`\n" +
+		"prints the summary of the jobs API with all of its changes. The\n" +
+		"[jobs guide](../guides/jobs.md#read-what-a-job-will-change) shows the command.\n\n")
 	out.WriteString("`opendustpan key generate` calls no server and opens no database. It writes a\n")
 	out.WriteString("new key-encryption key file to the path in `--out` and refuses a file that\n")
 	out.WriteString("exists.\n")
@@ -435,6 +440,7 @@ func clientRows() []clientRow {
 		{"opendustpan placement list <namespace>", PlacementListCommand(nil)},
 		{"opendustpan placement delete <namespace> <rule-id>", PlacementDeleteCommand(nil)},
 		{"opendustpan runner pools list --namespace <namespace>", RunnerPoolsListCommand(nil)},
+		{"opendustpan job plan --namespace <namespace> <job-id>", JobPlanCommand(nil)},
 		{"opendustpan backup", BackupCommand(nil)},
 		{"opendustpan backup check --backup <id>", BackupCheckCommand(nil)},
 		{"opendustpan restore --backup <id>", RestoreCommand(nil)},

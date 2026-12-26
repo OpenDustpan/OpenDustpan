@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -321,5 +322,42 @@ func TestPoolConfigRefusesURLThatDoesNotParse(t *testing.T) {
 
 	if strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("error %q holds the password", err)
+	}
+}
+
+// TestPoolConfigGivesOneSearchPathForEachSchema proves that the text of the
+// search path depends on the schema only. The server audit lock uses this text
+// as its key.
+func TestPoolConfigGivesOneSearchPathForEachSchema(t *testing.T) {
+	t.Parallel()
+
+	const want = `"team_a", "team_a_control"`
+
+	for _, path := range []string{"team_a", `"team_a"`, " team_a , public", `"team_a", "team_a_control"`} {
+		cfg, _, err := poolConfig("postgres://db.example/dustpan?search_path=" + url.PathEscape(path))
+		if err != nil {
+			t.Fatalf("poolConfig with the path %q: %v", path, err)
+		}
+
+		if got := cfg.ConnConfig.RuntimeParams["search_path"]; got != want {
+			t.Errorf("search path for %q = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// TestPoolConfigRefusesALongSchemaName proves that a name that PostgreSQL would
+// cut fails the open.
+func TestPoolConfigRefusesALongSchemaName(t *testing.T) {
+	t.Parallel()
+
+	name := strings.Repeat("s", maxSchemaName)
+
+	if _, _, err := poolConfig("postgres://db.example/dustpan?search_path=" + name); err != nil {
+		t.Fatalf("poolConfig with %d bytes: %v, want nil", len(name), err)
+	}
+
+	_, _, err := poolConfig("postgres://db.example/dustpan?search_path=" + name + "s")
+	if !errors.Is(err, errSchemaNameLong) {
+		t.Fatalf("poolConfig with %d bytes: %v, want errSchemaNameLong", len(name)+1, err)
 	}
 }

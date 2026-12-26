@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -56,6 +57,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/logguard"
+	"opendustpan.org/opendustpan/internal/servertext"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -164,14 +166,52 @@ type exitCoder interface {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr, run)
 
 	stop()
 
-	if err != nil {
-		writeErrorLine(os.Stderr, "opendustpan", err)
-		os.Exit(exitCodeOf(err))
+	if code != 0 {
+		os.Exit(code)
 	}
+}
+
+// execute runs the command of args with command, prints its error and returns the
+// exit code. It removes the admin tokens from what a client command prints, and
+// from each error. It knows the tokens of the variable from the start. The
+// function that loads the tokens for a command adds those of the token file: the
+// file can be a pipe that gives its text one time, so execute does not read it.
+//
+// Defense in depth: the transport of the client commands removes the
+// credentials of a request from its answer. This layer does not rely on it.
+//
+// The commands serve, dev and host get the writers as they are: they print no
+// text of a server that got an admin token, dev and host print a new token for
+// the person who starts them, and all three check for a terminal.
+func execute(
+	ctx context.Context, args []string, stdout, stderr io.Writer,
+	command func(ctx context.Context, args []string, stdout, stderr io.Writer) error,
+) int {
+	tokens := strings.Split(os.Getenv(adminTokenEnvVar), ",")
+	out := servertext.NewWriter(stdout, servertext.New(tokens...))
+	errOut := servertext.NewWriter(stderr, servertext.New(tokens...))
+
+	var err error
+
+	if len(args) > 0 && slices.Contains([]string{"serve", "dev", "host"}, args[0]) {
+		err = command(ctx, args, stdout, stderr)
+	} else {
+		err = command(servertext.WithWriters(ctx, out, errOut), args, out, errOut)
+	}
+
+	if flushErr := errors.Join(out.Flush(), errOut.Flush()); err == nil {
+		err = flushErr
+	}
+
+	if err != nil {
+		writeErrorLine(errOut, "opendustpan", err)
+	}
+
+	return exitCodeOf(err)
 }
 
 // exitCodeOf returns the exit code of an error: the code of an error that
@@ -771,7 +811,7 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		URL: f.database, AllowInsecure: f.allowInsecureDatabase,
 	})
 
-	authn, authErr := adminAuthenticator(cli.LayeredLookup(os.LookupEnv, f.file))
+	authn, authErr := adminAuthenticator(ctx, cli.LayeredLookup(os.LookupEnv, f.file))
 	if authErr != nil {
 		return authErr
 	}

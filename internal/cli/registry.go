@@ -127,7 +127,7 @@ func (f *registryFlags) run(
 	if err != nil {
 		return err
 	}
-	token, err := inventoryToken(command)
+	token, err := inventoryToken(ctx, command)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (f *registryFlags) run(
 		path:    path,
 		want:    op.Statuses[0],
 		body:    nil,
-		out:     &answer,
+		out:     &answer, maxAnswer: 0,
 	}
 	if op.Method == http.MethodPost {
 		if strings.TrimSpace(f.reason) == "" {

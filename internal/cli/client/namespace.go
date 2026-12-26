@@ -133,7 +133,7 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 		return err
 	}
 
-	token, err := namespaceToken()
+	token, err := namespaceToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -160,8 +160,8 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 // the file in DUSTPAN_ADMIN_TOKEN_FILE when the variable is empty: the first
 // token, as the server signs each token in as a distinct administrator. No
 // token is an error that names both settings and the one command that helps.
-func namespaceToken() (string, error) {
-	tokens, err := LoadAdminTokensFrom(os.LookupEnv)
+func namespaceToken(ctx context.Context) (string, error) {
+	tokens, err := LoadAdminTokensFrom(ctx, os.LookupEnv)
 	if err != nil && !errors.Is(err, ErrAdminTokenMissing) {
 		return "", err
 	}

@@ -742,30 +742,76 @@ func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespac
 	return codec.FromNamespaceRow(codec.NamespaceRow(row)), nil
 }
 
-// SetOverrides implements namespace.Store. It replaces the override switches
-// of the namespace (ADR 44, decision 6).
-func (s *Store) SetOverrides(
-	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence,
+// SetOverridesRecording implements audit.NamespaceRecorder. It replaces the
+// override switches of the namespace and appends e with the old and the new
+// values in one fenced transaction. The write lock of the transaction orders
+// the writes, so no concurrent write can make the entry name a stale value.
+func (s *Store) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
 ) error {
+	if err := checkFencedEntry(fence, e); err != nil {
+		return err
+	}
+
+	// Defense in depth: the caller takes the fence from the namespace that it
+	// names. This check stays so that a new caller cannot write the switches of
+	// one namespace under the fence of another: the fence check of the
+	// transaction compares the row of the fence only.
+	if err := settingFenceBinds(name, fence); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
-			AllowForcedWrites:   ov.Forced,
-			AllowUnlockedWrites: ov.Unlocked,
-			Name:                name.String(),
-		})
-		if err != nil {
-			return fmt.Errorf("update namespace overrides: %w", err)
-		}
-
-		if n == 0 {
-			return namespace.ErrNotFound
-		}
-
-		return nil
+		return setOverridesRecording(ctx, q, name, ov, e)
 	})
+}
+
+// setOverridesRecording writes ov to the row of the namespace called name and
+// appends e with the changes. It writes nothing when the row already holds ov.
+func setOverridesRecording(
+	ctx context.Context, q *db.Queries, name namespace.Name, ov namespace.Overrides, e audit.Entry,
+) error {
+	row, err := q.GetNamespace(ctx, name.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select namespace: %w", err)
+	}
+
+	old := codec.FromNamespaceRow(codec.NamespaceRow(row)).Overrides
+	if old == ov {
+		return nil
+	}
+
+	n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
+		AllowForcedWrites:   ov.Forced,
+		AllowUnlockedWrites: ov.Unlocked,
+		Name:                name.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("update namespace overrides: %w", err)
+	}
+
+	// Defense in depth: the read above found the row, and the transaction
+	// locks it. This check relies on neither, and stays so that a write that
+	// changed no row never gets an entry.
+	if n == 0 {
+		return namespace.ErrNotFound
+	}
+
+	// The entry is a copy, but its changes share the array of the caller.
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(old, ov)...)
+
+	if _, err := appendAuditEntry(ctx, q, e); err != nil {
+		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
 }
 
 // ListNamespaces implements namespace.Store.

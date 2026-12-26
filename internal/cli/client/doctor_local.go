@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -30,10 +31,10 @@ const (
 
 // localChecks runs the checks that need the settings only, in the order of
 // the table of the checks.
-func localChecks(d doctorSettings) []checkResult {
+func localChecks(ctx context.Context, d doctorSettings) []checkResult {
 	results := keyChecks(d)
 
-	results = append(results, databaseCheck(d), adminTokenCheck(d), backupTargetCheck(d))
+	results = append(results, databaseCheck(d), adminTokenCheck(ctx, d), backupTargetCheck(d))
 
 	return append(results, listenCheck(d), proxyCheck(d))
 }
@@ -175,8 +176,8 @@ func databaseTransportCheck(d doctorSettings) checkResult {
 // that each token has at least 32 bytes. It reads the tokens with
 // LoadAdminTokensFrom, the function that serve calls, so doctor fails when
 // serve exits with ErrAdminTokenMissing. The detail never shows a token.
-func adminTokenCheck(d doctorSettings) checkResult {
-	tokens, err := LoadAdminTokensFrom(d.lookup)
+func adminTokenCheck(ctx context.Context, d doctorSettings) checkResult {
+	tokens, err := LoadAdminTokensFrom(ctx, d.lookup)
 
 	switch {
 	case errors.Is(err, ErrAdminTokenMissing):

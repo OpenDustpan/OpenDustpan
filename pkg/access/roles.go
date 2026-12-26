@@ -383,11 +383,13 @@ func builtInActions(id string) []identity.Action {
 	return readerActions(id)
 }
 
-// IsProtectedRole reports whether role holds a sensitive action. A grant of
-// such a role to a principal of the kind agent is refused: an agent holds
-// its ceiling roles only, and they hold no sensitive action.
+// IsProtectedRole reports whether role holds a sensitive action, or a data
+// action that gives access. It is the rule that protects a group on the
+// installation. A grant of such a role to a principal of the kind agent is
+// refused: an agent holds its ceiling roles only, and they hold no such
+// action.
 func IsProtectedRole(role Role) bool {
-	return slices.ContainsFunc(role.Actions, IsSensitive)
+	return slices.ContainsFunc(role.Actions, protectsInstallWide)
 }
 
 // agentToolsReadActions are the actions of RoleAgentToolsRead: the read
@@ -510,7 +512,7 @@ func BuiltInRole(id string) (Role, bool) {
 			ID:          d.id,
 			Name:        d.id,
 			Description: d.description,
-			Actions:     normalizeActions(withChangeOrderActions(builtInActions(d.id))),
+			Actions:     normalizeActions(withFollowingActions(builtInActions(d.id))),
 			BuiltIn:     true,
 		}, true
 	}
@@ -518,15 +520,15 @@ func BuiltInRole(id string) (Role, bool) {
 	return Role{}, false //nolint:exhaustruct_v5 // The zero role answers no role.
 }
 
-// withChangeOrderActions returns actions with the change order actions that
-// follow the unit actions: changeorder:read for a role with unit:read, and
+// withFollowingActions returns actions with the actions that follow the unit
+// actions: changeorder:read and blueprint:read for a role with unit:read, and
 // changeorder:author for a role with unit:run-plan. One rule for each role, so
-// a new built-in role gets the change order actions from its unit actions.
-func withChangeOrderActions(actions []identity.Action) []identity.Action {
+// a new built-in role gets these actions from its unit actions.
+func withFollowingActions(actions []identity.Action) []identity.Action {
 	out := slices.Clone(actions)
 
 	if slices.Contains(actions, identity.ActionUnitRead) {
-		out = append(out, identity.ActionChangeOrderRead)
+		out = append(out, identity.ActionChangeOrderRead, identity.ActionBlueprintRead)
 	}
 
 	if slices.Contains(actions, identity.ActionUnitRunPlan) {

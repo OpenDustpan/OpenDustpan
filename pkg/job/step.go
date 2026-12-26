@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/internal/ident"
 )
 
 // Limits of the steps of one job. They bound the size of a job record and
@@ -100,7 +102,8 @@ type StepRecord struct {
 	// takeover, the records of the earlier claims stay.
 	Token int64
 	// ExitCode is the exit code of the process, or -1 when the process
-	// ended on a signal or did not start.
+	// did not start or the launcher lost it. The launcher reports 128 plus the
+	// signal number for a process that a signal ended.
 	ExitCode   int
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -395,12 +398,18 @@ func validateOutputs(outputs []Output) error {
 			return fmt.Errorf("%w: unknown output kind %q", ErrInvalid, o.Kind)
 		}
 
-		if o.Path == "" || !localPath(o.Path, false) {
+		if !ValidOutputPath(o.Path) {
 			return fmt.Errorf("%w: output path %q must stay in the code directory", ErrInvalid, o.Path)
 		}
 	}
 
 	return nil
+}
+
+// ValidOutputPath reports whether p is the path of an output: relative, clean,
+// inside the directory of the code location, and with no hidden character.
+func ValidOutputPath(p string) bool {
+	return p != "." && localPath(p, false) && !ident.HasHidden(p)
 }
 
 // localPath reports whether p is a relative, clean path that stays in its
