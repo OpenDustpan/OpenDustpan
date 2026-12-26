@@ -87,16 +87,20 @@ func restoredSession(t *testing.T, b backend, tc lateCase) (*sessionEnv, *launch
 	return markedSession(t, b, tc, newLateMarks())
 }
 
-// lateMarks counts the marks of late reports that the session store keeps.
+// lateMarks counts the marks of late reports that the session store keeps. It
+// can also stop the clock of the handler.
 type lateMarks struct {
 	runner.SessionStore
 
 	kept atomic.Int64
+	// stopped is the time that the clock of the handler shows, or nil when the
+	// clock runs.
+	stopped atomic.Pointer[time.Time]
 }
 
 // newLateMarks returns a counter with no store. markedSession sets it.
 func newLateMarks() *lateMarks {
-	return &lateMarks{SessionStore: nil, kept: atomic.Int64{}}
+	return &lateMarks{SessionStore: nil, kept: atomic.Int64{}, stopped: atomic.Pointer[time.Time]{}}
 }
 
 func (m *lateMarks) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
@@ -136,6 +140,15 @@ func markedSession(t *testing.T, b backend, tc lateCase, marks *lateMarks) (*ses
 		cfg.Jobs = jobs
 		marks.SessionStore = cfg.Handoffs
 		cfg.Handoffs = marks
+
+		now := cfg.Now
+		cfg.Now = func() time.Time {
+			if at := marks.stopped.Load(); at != nil {
+				return *at
+			}
+
+			return now()
+		}
 	})
 	l := s.launch()
 
@@ -198,7 +211,13 @@ func TestLateReportsHaveTheRateOfTheSession(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, l, _ := restoredSession(t, b, tc)
+				marks := newLateMarks()
+				s, l, _ := markedSession(t, b, tc, marks)
+
+				// The limit is for each second, so a slow machine must not reach the
+				// next one.
+				at := s.clock.now()
+				marks.stopped.Store(&at)
 
 				status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: ""}))
 				checkLateAnswer(t, s, tc, status, body)
