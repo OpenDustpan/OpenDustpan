@@ -91,6 +91,10 @@ takes them only from the job proxy that ended the phase, and only for requests
 that started before the end. The audit log has one entry with the reason
 `proxy-records-late` for each of these batches.
 
+If the clock of a runner is ahead of the clock of the database, the time of a
+last request can be after the end of the phase. The server then refuses its
+record, and the job can show `not-complete` with 1 missing.
+
 ## Read the next page
 
 A page has 100 records. The query value `limit` changes that, up to 1000. When
