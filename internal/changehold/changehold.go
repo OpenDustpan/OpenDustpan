@@ -1,0 +1,248 @@
+// Package changehold models change holds. A change hold stops each new change
+// of a stack or workspace after an apply or a destroy whose end is not
+// confirmed.
+//
+// The server stores the hold when a step that changes resources starts. Only a
+// signed result of the phase, in time, or a person ends it. So no code path at
+// the end of a job must remember to set a hold: a path that nobody thought of
+// leaves the hold in place.
+//
+// A hold names its unit by the stable ID, so a rename does not lose it. It
+// survives the job, the apply claims of the job and a lock that the tool
+// released.
+package changehold
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Sentinel errors of this package and of the stores.
+var (
+	// ErrHeld reports a write on a unit with a change hold. The error that
+	// carries it is a *HeldError, which names the job and the command that helps.
+	ErrHeld = errors.New("unit has a change hold")
+	// ErrNone reports a release on a unit with no hold that did not end.
+	ErrNone = errors.New("the stack or workspace has no change hold")
+	// ErrChanged reports a release whose jobs are not the jobs of the open
+	// holds. Nothing changed.
+	ErrChanged = errors.New("the change holds are not the ones of the request: read them again")
+	// ErrJobRuns reports a release while the job of a hold still runs.
+	ErrJobRuns = errors.New("the job of the change hold still runs: cancel the job first")
+	// ErrInvalid reports a hold with a value that no write stores.
+	ErrInvalid = errors.New("invalid change hold")
+)
+
+// Cause tells why a hold exists.
+type Cause string
+
+// CauseEndNotConfirmed is a change that has a recorded start and no confirmed
+// end.
+const CauseEndNotConfirmed Cause = "end-not-confirmed"
+
+// OpenCode tells why a hold opened.
+type OpenCode string
+
+// The reason codes of an opening.
+const (
+	// OpenLeaseEnded is a lease that ended with no result.
+	OpenLeaseEnded OpenCode = "lease-ended"
+	// OpenLeaseLost is a result that says that the launcher lost its lease.
+	OpenLeaseLost OpenCode = "lease-lost-reported"
+	// OpenStepNotEnded is a result of a phase in which a changing step has no
+	// end of its own.
+	OpenStepNotEnded OpenCode = "step-not-ended"
+	// OpenGivenBack is a phase that its runner gave back.
+	OpenGivenBack OpenCode = "given-back"
+	// OpenCanceled is a phase that a cancel ended with no result.
+	OpenCanceled OpenCode = "canceled"
+	// OpenReconciled is a job that the server ended, because its operation
+	// ended first.
+	OpenReconciled OpenCode = "reconciled"
+	// OpenRestored is a hold that was not open when a restore ran.
+	OpenRestored OpenCode = "restored"
+)
+
+// Valid reports whether c is a code of this package.
+func (c OpenCode) Valid() bool {
+	switch c {
+	case OpenLeaseEnded, OpenLeaseLost, OpenStepNotEnded, OpenGivenBack, OpenCanceled, OpenReconciled, OpenRestored:
+		return true
+	default:
+		return false
+	}
+}
+
+// EndKind tells how a hold ended.
+type EndKind string
+
+// The ends of a hold.
+const (
+	// EndConfirmed is a signed result of the phase, in time.
+	EndConfirmed EndKind = "confirmed"
+	// EndReleased is the release by a person.
+	EndReleased EndKind = "released"
+)
+
+// Key names one hold. A unit has one hold for each cause, job and phase.
+type Key struct {
+	UnitID string
+	Cause  Cause
+	Job    string
+	Phase  int
+}
+
+// Hold is one change hold.
+type Hold struct {
+	Key
+
+	// Operation and Token name the durable claim that recorded the start.
+	Operation string
+	Token     int64
+	StartedAt time.Time
+	// OpenedAt is the time when the hold opened, or zero.
+	OpenedAt time.Time
+	OpenCode OpenCode
+	// EndedAt is the time of the end, or zero.
+	EndedAt time.Time
+	EndKind EndKind
+	// EndedBy is the person of a release, and EndReason the reason.
+	EndedBy   string
+	EndReason string
+}
+
+// Validate returns an error that wraps ErrInvalid for a hold that no write
+// stores. A store calls it on each row that it reads, so that a damaged row
+// fails the read and the write that asked for it.
+func (h *Hold) Validate() error {
+	switch {
+	case h.UnitID == "" || h.Job == "" || h.Operation == "":
+		return fmt.Errorf("%w: the unit, the job or the operation is missing", ErrInvalid)
+	case h.Cause != CauseEndNotConfirmed:
+		return fmt.Errorf("%w: unknown cause", ErrInvalid)
+	case h.Phase < 0 || h.Token < 1 || h.StartedAt.IsZero():
+		return fmt.Errorf("%w: the phase, the claim or the start is missing", ErrInvalid)
+	case h.OpenedAt.IsZero() != (h.OpenCode == ""), h.OpenCode != "" && !h.OpenCode.Valid():
+		return fmt.Errorf("%w: the opening has no time or no known code", ErrInvalid)
+	default:
+		return h.validateEnd()
+	}
+}
+
+// Lease is the claim that the durable operation of a hold has now. The zero
+// value is an operation that does not exist or does not run.
+type Lease struct {
+	Token int64
+	Until time.Time
+}
+
+// Ended reports whether the hold ended. An ended hold blocks nothing.
+func (h *Hold) Ended() bool {
+	return !h.EndedAt.IsZero()
+}
+
+// Live reports whether the job of h still runs its phase at now: the hold is not
+// open, it did not end, and l is the live claim that recorded the start.
+func (h *Hold) Live(l Lease, now time.Time) bool {
+	return !h.Ended() && h.OpenedAt.IsZero() && l.Token == h.Token && now.Before(l.Until)
+}
+
+// Write is a write that asks whether a hold stops it.
+type Write struct {
+	// Job is the job that the server authenticated for this write, or empty.
+	Job string
+	// NewClaim is true for the registration of an apply claim.
+	NewClaim bool
+}
+
+// Standing is what the store knows about the job of a hold, in the transaction
+// of the write.
+type Standing struct {
+	Lease Lease
+	// HasClaim is true when the job holds a live apply claim of the unit.
+	HasClaim bool
+	Now      time.Time
+}
+
+// Blocks reports whether h stops the write w.
+//
+// An open hold stops each write, also one of its own job. A hold whose job
+// runs stops the writes of the others, because the job can have no lock at all.
+// The exception is a new claim while the job holds a claim: the overlap rule of
+// the claims decides that case, so applies that share nothing go on.
+func (h *Hold) Blocks(w Write, s Standing) bool {
+	switch {
+	case h.Ended():
+		return false
+	case !h.Live(s.Lease, s.Now):
+		return true
+	case w.Job != "" && w.Job == h.Job:
+		return false
+	default:
+		return !w.NewClaim || !s.HasClaim
+	}
+}
+
+// validateEnd checks the end of h.
+func (h *Hold) validateEnd() error {
+	person := h.EndedBy != "" && h.EndReason != ""
+	none := h.EndedBy == "" && h.EndReason == ""
+	ended, opened := h.Ended(), !h.OpenedAt.IsZero()
+
+	// A hold that opened waits for a person, whatever result comes later.
+	valid := map[EndKind]bool{
+		"":           !ended && none,
+		EndConfirmed: ended && none && !opened,
+		EndReleased:  ended && person && opened,
+	}[h.EndKind]
+	if !valid {
+		return fmt.Errorf("%w: the end does not fit its kind", ErrInvalid)
+	}
+
+	return nil
+}
+
+// The exit codes of a step that did not end by itself. A shell gives 128 plus
+// the number of the signal, and the launcher does too.
+const (
+	exitNone        = -1
+	firstSignalExit = 129
+	lastSignalExit  = 159
+)
+
+// EndedByItself reports whether an exit code is the end of the process of a
+// step, and not a signal or a process that the launcher lost. A tool can use a
+// code of a signal too. The hold then stays, which is the strict side.
+func EndedByItself(exitCode int) bool {
+	return exitCode != exitNone && (exitCode < firstSignalExit || exitCode > lastSignalExit)
+}
+
+// HeldError is the refusal of a write on a held unit.
+type HeldError struct {
+	// Noun is the word of the tool for the unit, for example "Workspace".
+	Noun      string
+	Name      string
+	Namespace string
+	UnitID    string
+	Job       string
+	// Running is true while the job of the hold runs.
+	Running bool
+}
+
+// Error returns the refusal with the one command that helps.
+func (e *HeldError) Error() string {
+	if e.Running {
+		return fmt.Sprintf("%s %s has a change hold: the job %s changes it now. "+
+			"Wait for the end of the job, then try again", e.Noun, e.Name, e.Job)
+	}
+
+	return fmt.Sprintf("%s %s has a change hold: the end of the job %s is not confirmed. "+
+		"Examine the infrastructure, then run opendustpan units release-hold --namespace %s %s --reason TEXT",
+		e.Noun, e.Name, e.Job, e.Namespace, e.UnitID)
+}
+
+// Is reports whether target is ErrHeld.
+func (e *HeldError) Is(target error) bool {
+	return target == ErrHeld
+}
