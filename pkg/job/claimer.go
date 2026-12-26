@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
@@ -332,7 +333,8 @@ func (c *DurableClaimer) Release(ctx context.Context, pc PhaseClaim, reason Rele
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
 		pe := releaseEnd(j, pc.Phase, pc.Claim)
-		if !reason.Counts() {
+		// A phase that recorded its delivery did its work, so its end is no refusal.
+		if !reason.Counts() || pe.event == EventDelivered {
 			return pe, nil
 		}
 
@@ -374,6 +376,8 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 		}
 	}
 
+	// The phase did its work, so its operation must not go back to a claimer, also when it
+	// has no cancel request.
 	kind := EndRelease
 	if ev == EventDelivered {
 		kind = EndComplete
@@ -958,7 +962,7 @@ func logText(s string) string {
 	s = urlUserinfo.ReplaceAllString(s, "://redacted@")
 
 	return strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
+		if ident.IsHiddenRune(r) {
 			return '?'
 		}
 

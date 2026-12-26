@@ -310,13 +310,11 @@ func (run *reconcileRun) endOrphan(ctx context.Context, o *Orphan) (bool, error)
 		return false, nil
 	}
 
-	why := fmt.Sprintf("job %s was %s and its phase operation %s: %s", j.ID, j.State, operationLoss(o), reason)
-
 	changed, err := run.apply(ctx, j, &Change{
 		Job: j.ID, Version: j.Version, Event: ev, Wait: WaitNone, Reason: reason, Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
 		End: nil,
-	}, ActionJobCancel, why)
+	}, ActionJobCancel, orphanWhy(o, reason))
 	if err != nil {
 		return false, err
 	}
@@ -326,6 +324,19 @@ func (run *reconcileRun) endOrphan(ctx context.Context, o *Orphan) (bool, error)
 	}
 
 	return changed, nil
+}
+
+// orphanWhy returns the reason of the audit entry of the end of o, with the reason of the job
+// or empty when the job recorded its delivery. The audit log refuses a longer text, and
+// the job would then never end.
+func orphanWhy(o *Orphan, reason string) string {
+	if reason == "" {
+		reason = "the job recorded its delivery before the phase ended"
+	}
+
+	return cutRunes(fmt.Sprintf(
+		"job %s was %s and its phase operation %s: %s", o.Job.ID, o.Job.State, operationLoss(o), reason,
+	), audit.MaxReasonLen)
 }
 
 // operationLoss says how the operation of an orphan was lost.

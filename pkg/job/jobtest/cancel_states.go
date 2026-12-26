@@ -1,6 +1,7 @@
 package jobtest
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -156,25 +157,47 @@ func testDamagedCancelKeepsOperation(t *testing.T, h Harness) {
 func testDeliveredFinishCancel(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
-	for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushLost} {
-		checkDeliveredCancel(t, h, end)
+	f := setUp(t, h.Harness)
+
+	for _, d := range []job.Delivery{job.DeliveryDirectPush, job.DeliveryReviewRequest} {
+		for _, end := range []pushEnd{pushDone, pushFailed, pushGivenBack, pushRefused, pushLost} {
+			checkDeliveredCancel(t, h, f, deliveredCancel{delivery: d, end: end})
+		}
 	}
 }
 
+// deliveredCancel is one case of testDeliveredFinishCancel.
+type deliveredCancel struct {
+	delivery job.Delivery
+	end      pushEnd
+}
+
 // checkDeliveredCancel checks a job that recorded its delivery during a cancel and whose
-// phase then ends with end.
-func checkDeliveredCancel(t *testing.T, h RecorderHarness, end pushEnd) {
+// phase then ends with tc.end.
+func checkDeliveredCancel(t *testing.T, h RecorderHarness, f fixture, tc deliveredCancel) {
 	t.Helper()
 
-	f := setUp(t, h.Harness)
-	a := openDeliver(t, h, f)
+	end := tc.end
+
+	unit, err := h.Domain.CreateUnit(
+		t.Context(),
+		f.fence,
+		"opentofu",
+		strings.ReplaceAll(string(tc.delivery)+"-"+string(end), " ", "-"),
+	)
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	writeBack(t, h.Harness, f, unit, tc.delivery)
+	a := claimOf(t, h.Harness, runnerOne, longRenew, job.KindWriteBack)
 
 	// A cancel refuses a new lease, so the claim that expires gets its short lease before it.
 	if end != pushLost {
 		cancelWithReason(t, h.Harness, f, a.Claim.Job)
 	}
 
-	if err := h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, job.DeliveryDirectPush)); err != nil {
+	if err = h.Recorder.Delivered(t.Context(), a.Claim, delivered(commitDef, tc.delivery)); err != nil {
 		t.Fatalf("%s: Delivered = %v", end, err)
 	}
 
@@ -195,5 +218,14 @@ func checkDeliveredCancel(t *testing.T, h RecorderHarness, end pushEnd) {
 
 	if op := opState(t, h.Harness, a.Claim); op.State != durable.StateCanceled {
 		t.Fatalf("%s: operation of the deliver phase = %s, want canceled", end, op.State)
+	}
+
+	if watched := followUp(
+		t,
+		h.Harness,
+		got.ID,
+		job.KindReviewWatch,
+	); watched != (tc.delivery == job.DeliveryReviewRequest) {
+		t.Fatalf("%s: the watch of the review request of a %s exists: %t", end, tc.delivery, watched)
 	}
 }

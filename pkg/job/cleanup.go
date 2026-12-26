@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 )
@@ -128,7 +129,21 @@ func (j *Job) deliveryUnknown() string {
 	}
 
 	return fmt.Sprintf("canceled after the open of the review request began. It is not known if the review request "+
-		"exists or is merged. Search the repository for a review request from the branch %q.", j.Intent.Branch)
+		"exists or is merged. Search the repository for a review request from the branch %s.", quotedBranch(j.Intent.Branch))
+}
+
+// maxQuotedBranch is the count of characters of a quoted branch that a reason names.
+const maxQuotedBranch = maxBranchLen + 2
+
+// quotedBranch returns the branch in quotation marks. The quotation can make a character
+// longer, and a cut name leads a search to the wrong branch. So a name that is too long
+// is not in the text.
+func quotedBranch(branch string) string {
+	if q := strconv.Quote(branch); utf8.RuneCountInString(q) <= maxQuotedBranch {
+		return q
+	}
+
+	return "of the job"
 }
 
 // reviewBegan reports whether the open of the review request of j began.

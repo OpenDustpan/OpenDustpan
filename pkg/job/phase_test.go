@@ -211,6 +211,16 @@ func TestAfterOperationEndedDuringAPush(t *testing.T) {
 			!strings.Contains(reason, `"Dustpan-Job: job-1"`) {
 			t.Errorf("after the push began: %s, %q, %v", ev, reason, err)
 		}
+
+		j.Delivery = &job.DeliveryResult{
+			Delivery: job.DeliveryDirectPush, Commit: "abc123", Branch: "main", ReviewRequest: "",
+			MergedAt: time.Time{}, DeliveredAt: time.Time{},
+		}
+
+		ev, reason, err = job.AfterOperationEnded(&job.Orphan{Job: j, Missing: missing})
+		if err != nil || ev != job.EventDelivered || reason != "" {
+			t.Errorf("after the delivery: %s, %q, %v; want %s with no reason", ev, reason, err, job.EventDelivered)
+		}
 	}
 }
 

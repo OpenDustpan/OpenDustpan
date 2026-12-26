@@ -50,11 +50,11 @@ as canceled".
    - The open of a review request began and the job has no record of its delivery. A
      person can merge the request at once. The reason says that it is not known if
      the request exists or is merged, and names its branch.
-
-     In both cases the reason also has the message of the executor, when the executor
-     reports a failure.
    - The executor reports the failure of a deliver phase, or of another phase that
      can change resources, with no record of a step.
+
+   When the executor reports a failure, the reason of a failed job has its message
+   too.
 
    The rules also apply to a last phase that succeeds. With no change, the job
    ends `canceled`. With a change, it ends `succeeded`, as before.
@@ -69,7 +69,8 @@ as canceled".
    phase ends. It ends `succeeded` when the state version arrives.
 4. **The reason names the person.** The reason of the job says who canceled it, the
    time and the reason that the person gave. A second cancel does not replace it.
-   The durable operation keeps the message of the executor.
+   When the job ends `canceled` or goes to `awaiting-state`, the server does not keep
+   the message of the executor.
 
 Decisions 2 to 4 are the rules that carry out decision 1. The lead session made
 them. They are not words of the owner.
@@ -80,13 +81,13 @@ them. They are not words of the owner.
   and also when the plan was complete. A person can still read that plan.
 - A tool can fail by itself in the time between the cancel and the stop. When no
   change began, the job reads `canceled`. The message of the tool is in the job
-  log and in the durable operation.
+  log only.
 - A deliver phase that fails during a cancel with no record of a delivery ends the
   job `failed`. Its commit can be in git although the phase failed.
 - A direct push that surely did not reach the branch also ends `failed`, because the
-  server has no record that says so. A later change adds a lookup of the trailer
-  after the stop. A lookup that finds no commit then ends the job `canceled`. A
-  lookup that fails leaves the result not known.
+  server has no record that says so. A lookup of the trailer after the stop could
+  tell. A lookup that finds no commit proves nothing while the call can still arrive
+  at the Git host, or when the lookup fails.
 - An apply job that a person cancels before the first step of its apply phase can
   read `failed`, because decision 3 cannot tell "no step began" from "no record".
   It reads `failed` only when the executor reports the phase as failed. When the
@@ -102,8 +103,9 @@ them. They are not words of the owner.
   - A job that waits for the merge of its review request ends `canceled`, and the
     server abandons the delivery.
 
-  The third is a gap, which issue #6011 records. A direct push that began, and
-  whose executor then gave back its claim, waits for the next claim. A cancel in
-  that time ends the job `canceled` at once, and no reason names the trailer.
+  The third is a gap, which issue #6011 records. A direct push or an open of
+  a review request that began, and whose executor then gave back its claim, waits
+  for the next claim. A cancel in that time ends the job `canceled` at once, and no
+  reason says what to search for.
 - An apply whose change began and whose last phase succeeds during a cancel still
   ends `succeeded`: the change happened (ADR 100 decision 7).

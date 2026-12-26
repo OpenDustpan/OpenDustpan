@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 // TestChangeBegan checks that only the records of the server decide whether a change
@@ -152,6 +153,10 @@ func TestADeliveryIsAChange(t *testing.T) {
 		t.Fatalf("event with a delivery = %s, want %s", ev, EventDelivered)
 	}
 
+	if end := releaseEnd(&j, 0, durable.Claim{}).operation; end.Kind != EndComplete {
+		t.Fatalf("end of the operation with a delivery = %s, want %s", end.Kind, EndComplete)
+	}
+
 	// The delivery of another phase does not end this one as delivered.
 	j.Phases[0].Kind = PhaseApply
 
@@ -171,13 +176,18 @@ func TestADeliveryIsAChange(t *testing.T) {
 func TestFailedPhaseKeepsTheMessage(t *testing.T) {
 	t.Parallel()
 
+	long := strings.Repeat("b", maxBranchLen)
+
 	for _, tc := range []struct {
 		delivery Delivery
 		step     string
+		branch   string
 		search   string
 	}{
-		{DeliveryDirectPush, WriteBackStepCommit, `"Dustpan-Job: job-1"`},
-		{DeliveryReviewRequest, WriteBackStepReview, `"` + strings.Repeat("b", maxBranchLen) + `"`},
+		{DeliveryDirectPush, WriteBackStepCommit, long, `"Dustpan-Job: job-1"`},
+		{DeliveryReviewRequest, WriteBackStepReview, long, `"` + long + `"`},
+		// The quotation makes each of these characters 6 characters long.
+		{DeliveryReviewRequest, WriteBackStepReview, strings.Repeat("\ue000", maxBranchLen/3), "from the branch of the job."},
 	} {
 		var (
 			j  Job
@@ -188,16 +198,41 @@ func TestFailedPhaseKeepsTheMessage(t *testing.T) {
 		r.Name = tc.step
 		ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
 		j.ID, j.State, j.Phases, j.Spec.Delivery = "job-1", StateCanceling, []Phase{ph}, tc.delivery
-		j.Intent = &DeliveryIntent{Branch: strings.Repeat("b", maxBranchLen), Changes: "sha256:c0ffee"}
+		j.Intent = &DeliveryIntent{Branch: tc.branch, Changes: "sha256:c0ffee"}
 
-		ev, why := j.failedPhase("the host\nrefused" + strings.Repeat("é", 4*audit.MaxReasonLen))
+		if err := j.Intent.Validate(); err != nil {
+			t.Fatalf("the intent of the test is not valid: %v", err)
+		}
+
+		checkOrphanWhy(t, &j)
+
+		ev, why := j.failedPhase("the host\nrefused\u202e https://u:p@h" + strings.Repeat("é", 4*audit.MaxReasonLen))
 		if ev != EventPhaseFailed || !strings.Contains(why, tc.search) ||
-			!strings.Contains(why, "The executor said: the host?refused") {
+			!strings.Contains(why, "The executor said: the host?refused? https://redacted@h") {
 			t.Errorf("%s: failedPhase() = %s, %q; want the text %s and the message", tc.delivery, ev, why, tc.search)
 		}
 
 		if n := utf8.RuneCountInString(why); n != audit.MaxReasonLen {
 			t.Errorf("%s: the reason has %d characters, want %d", tc.delivery, n, audit.MaxReasonLen)
+		}
+	}
+}
+
+// checkOrphanWhy checks that the audit log takes the reason of the end of the canceling job
+// j whose operation is lost. A text that it refuses would keep the job canceling.
+func checkOrphanWhy(t *testing.T, j *Job) {
+	t.Helper()
+
+	o := Orphan{Job: *j, Missing: true}
+
+	_, reason, err := AfterOperationEnded(&o)
+	if err != nil {
+		t.Fatalf("AfterOperationEnded = %v", err)
+	}
+
+	for _, r := range []string{reason, "", strings.Repeat("é", 4*audit.MaxReasonLen)} {
+		if why := orphanWhy(&o, r); why == "" || audit.ValidateReason(why) != nil {
+			t.Errorf("reason of the audit entry = %q, which the audit log refuses", why)
 		}
 	}
 }

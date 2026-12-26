@@ -241,6 +241,7 @@ const (
 	pushLost      pushEnd = "lost"
 	pushFailed    pushEnd = "failed"
 	pushDone      pushEnd = "succeeded"
+	pushRefused   pushEnd = "refused"
 )
 
 // endPush ends the deliver phase of a, whose job is canceling, with end. The claim of a
@@ -259,6 +260,8 @@ func endPush(t *testing.T, h RecorderHarness, a *job.Assignment, end pushEnd) {
 		noWork(t, h.Harness, runnerTwo, job.KindWriteBack, "of a lost push after the cancel")
 	case pushGivenBack:
 		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack)
+	case pushRefused:
+		err = h.Claimer.Release(t.Context(), a.Claim, job.ReleaseStepUserRefused)
 	case pushFailed:
 		err = h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: false, Message: "stopped"})
 	case pushDone:

@@ -202,7 +202,7 @@ func (j *Job) afterRelease(ev Event, why string) (Event, string) {
 // failedPhase returns the event and the reason of a phase of j that its executor reports
 // as failed with message, which is untrusted text. A stopped tool reports a failure too. So a cancel before any
 // change is what happened, and the job ends canceled. A recorded delivery is what happened
-// too. The durable operation keeps the message.
+// too. The operation of a canceled phase does not keep the message.
 func (j *Job) failedPhase(message string) (Event, string) {
 	switch {
 	case j.State != StateCanceling:
@@ -247,7 +247,8 @@ const ReasonRestored = "restored"
 //     Else EventRelease, which ends the job canceled.
 //
 // The reason is ReasonRestored for a missing operation, unless a change
-// began. It returns ErrTransition for a job in another state.
+// began. It is empty for EventDelivered, as for each other end after a delivery. It returns ErrTransition for a job in
+// another state.
 func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	j := &o.Job
 
@@ -274,7 +275,7 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	case ev == EventPhaseFailed:
 		return ev, why, nil
 	case ev == EventDelivered:
-		return ev, "the job recorded its delivery before the cancel ended the phase", nil
+		return ev, "", nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:
