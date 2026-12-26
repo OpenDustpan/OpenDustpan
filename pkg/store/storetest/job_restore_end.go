@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
@@ -173,6 +174,12 @@ func RunJobRestoreEnd(t *testing.T, open func(t *testing.T) JobBackup) {
 				restoreWithJobs(t, restoreRun{open: open, kind: kind, same: same})
 			})
 		}
+
+		t.Run("a job of a runner that ended", func(t *testing.T) {
+			t.Parallel()
+
+			restoreJobOfEndedRunner(t, open(t), kind)
+		})
 	})
 }
 
@@ -222,6 +229,100 @@ func restoreWithJobs(t *testing.T, run restoreRun) {
 
 	if again := checkRestoreLocks(t, dst, jobs); !maps.Equal(again, locks) {
 		t.Errorf("locks after a later restore = %v, want %v", again, locks)
+	}
+}
+
+// restoreJobOfEndedRunner proves that one restore ends both a runner that was
+// retired after the backup and the apply that the runner had. The operation of
+// the apply has no holder after the restore, and no other runner gets it.
+func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
+	t.Helper()
+
+	store, ok := b.Store.(interface {
+		RestoreStore
+		DurableOperationsPort() durable.Store
+	})
+	if !ok {
+		t.Fatal("the store has no durable operations")
+	}
+
+	ctx, c := t.Context(), newRunnerCase(t, store)
+	fence, ops := c.ns.Fence(), store.DurableOperationsPort()
+	ended := c.addRunner(t, c.addPool(t, "builds"), "a")
+
+	unit, err := b.Domain.CreateUnit(ctx, fence, "opentofu", "network")
+	mustDo(t, "create the unit", err)
+
+	apply := restoredJobCases()[0]
+	j, _, err := b.Jobs.Create(ctx, apply.job(t, unit), nil, fence, seedEntries(&apply, unit))
+	mustDo(t, "create the apply", err)
+	reconcileJobs(t, b)
+
+	claim := func(owner string) (durable.Operation, error) {
+		return ops.Claim(ctx, durable.ClaimRequest{
+			Owner: owner, Kinds: []durable.Kind{job.RunnerKind(j.Spec.Pool)}, MaxVersions: nil, Lease: time.Hour,
+			TakeCanceled: false,
+		}.WithLabels(j.Spec.RequiredLabels()))
+	}
+
+	files, sum, descs := PortableFiles(t, b.Store)
+
+	mustDo(t, "retire the runner", c.ports.Members.Retire(ctx, ended.ID, now(), fence, c.entries))
+
+	// The store of the operations does not check the owner. So this claim shows
+	// that the swap releases the claims of the runner without the help of the
+	// retire before it.
+	held, err := claim(ended.ID)
+	mustDo(t, "claim the apply", err)
+
+	_, err = b.Store.StagePortable(ctx, PortableOpener(files), sum, descs, StageAs(t, b.Store))
+	mustDo(t, "stage the portable backup", err)
+
+	checkBothCounts(t, store, kind)
+	c.checkWork(t, ended.ID, runner.ErrRetired)
+
+	if got, getErr := b.Jobs.Get(ctx, j.ID); getErr != nil || got.State != job.StateCanceled || got.Restored == nil {
+		t.Errorf("apply after the restore = %s, mark %v, %v; want canceled with the mark", got.State, got.Restored, getErr)
+	}
+
+	op, err := ops.Get(ctx, held.ID)
+	mustDo(t, "read the operation of the apply", err)
+
+	if !op.CancelRequested || op.Claim.Owner != "" {
+		t.Errorf("operation after the restore: cancel %t, holder %q; want a cancel and no holder",
+			op.CancelRequested, op.Claim.Owner)
+	}
+
+	if _, err = claim("another"); !errors.Is(err, durable.ErrNoWork) {
+		t.Errorf("claim of another runner = %v, want %v", err, durable.ErrNoWork)
+	}
+}
+
+// checkBothCounts applies the staged backup of one ended runner and one apply.
+// For a restore that keeps the access tables it checks that the result holds
+// the counts of both.
+func checkBothCounts(t *testing.T, s RestoreStore, kind RestoreKind) {
+	t.Helper()
+
+	if !kind.KeepAccess {
+		ApplyStagedAs(t, s, kind)
+
+		return
+	}
+
+	keeper, ok := s.(backup.AccessKeepingApplier)
+	if !ok {
+		t.Fatal("the store cannot keep the access tables in a restore")
+	}
+
+	kept, err := keeper.ApplyStagingKeepingAccess(t.Context())
+	mustDo(t, "apply the staged backup and keep the access tables", err)
+
+	want := noChanges()
+	want.Jobs.Canceled, want.Runners.RetiredRunners = 1, 1
+
+	if kept != want {
+		t.Errorf("counts = %+v, want %+v", kept, want)
 	}
 }
 

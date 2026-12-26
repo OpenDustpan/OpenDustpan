@@ -1448,8 +1448,9 @@ func requestFlows() []requestFlow {
 		// The budget is 43. The path reads the session, the claim and its
 		// operation, the job and its starter, checks the grant of the starter,
 		// and then issues the token and its audit entry in one transaction
-		// that rereads the job, the operation and the starter.
-		{"job session credentials", 43 + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
+		// that rereads the job, the operation and the starter. The check that no
+		// restore ended the job adds restoredJobCheckTrips.
+		{"job session credentials", 43 + restoredJobCheckTrips + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
 			sess := h.jobSession()
 			h.measure(func() { h.credentials(sess) })
 		}},
@@ -2186,6 +2187,10 @@ const triggerPoolCheckTrips = 1 + 1 + 4 + 4*(5+reachSettingReadTrips)
 // statement, so backupModel does not hold it.
 const reachSettingReadTrips = settingReadTrips
 
+// restoredJobCheckTrips is the cost of the check of a session request that no
+// restore ended or removed its job: one read of the job in its own transaction.
+const restoredJobCheckTrips = 3
+
 // noticeTrips is the cost of one notification of a job, in the transaction of
 // the job write: the namespace ID, the counter row of the scope (insert and
 // read), the check of the dedupe key, the check of the ID, the insert and the
@@ -2334,7 +2339,7 @@ func restoreModel() costModel {
 			followsDeliveriesTableTrips +
 			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips + keptRunnerTrips,
+			endedSessionsTrips + keptRunnerTrips + endedJobTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2356,6 +2361,14 @@ const endedSessionsTrips = 3
 // holds no runner, so the swap writes nothing. The three reads do not grow with
 // the runners.
 const keptRunnerTrips = 5
+
+// endedJobTrips is the change in the fixed part for the end of the jobs in the
+// swap transaction: it keeps the locks of earlier restores, reads and sets the
+// search path, reads the clock of the database, reads the open jobs, writes the
+// locks to the inventory, counts them, and sets the search path back. The
+// backup of this test holds no open job, so the swap ends none. The count does
+// not grow with the units.
+const endedJobTrips = 8
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
