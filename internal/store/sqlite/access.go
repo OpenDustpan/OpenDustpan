@@ -924,6 +924,17 @@ func (s *Store) SubjectsOf(ctx context.Context, subject string) ([]access.Subjec
 	return callerSubjects(rows), nil
 }
 
+// GrantTargetSubjects reads active memberships even for a disabled grant
+// target. SubjectsOf still requires an enabled caller.
+func (r grantReads) GrantTargetSubjects(ctx context.Context, subject string) ([]access.Subject, error) {
+	rows, err := r.q.SubjectsOfCaller(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("select grant target subjects: %w", err)
+	}
+
+	return callerSubjects(rows), nil
+}
+
 // SubjectsOf implements access.GrantReads. A disabled principal has no
 // subjects, so a disable that commits before the check refuses the write.
 func (r grantReads) SubjectsOf(ctx context.Context, subject string) ([]access.Subject, error) {

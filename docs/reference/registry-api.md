@@ -245,7 +245,8 @@ OpenTofu reads these routes. The service discovery document at
 `/.well-known/terraform.json` names them as `providers.v1`, and only when the
 server has a public URL and a registry. A provider address is
 `<host>/<namespace>/<name>`, where the host is the host of the public URL and
-the namespace is the OpenDustpan namespace.
+the namespace is the name or the ID of the OpenDustpan namespace. A value of
+`ns-` and 20 lowercase letters and digits is always an ID.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |
@@ -256,8 +257,9 @@ the namespace is the OpenDustpan namespace.
 The first two routes take the token in the header `Authorization: Bearer`. The
 download document holds the signed addresses of the archive, of the checksums
 file and of the signature file, the SHA-256 of the archive, and the public key
-that signed the release. An address is valid for 15 minutes, for one file of
-one release. The file route serves the file only for a valid signature, and
+that signed the release. An address is valid for 300 seconds, for one file of
+one release. A server accepts 60 more seconds for the difference between the
+clocks of two servers. The file route serves the file only for a valid signature, and
 only for a file that the release names.
 
 An error of a protocol route answers with the registry error document. The
@@ -272,18 +274,25 @@ code `server.route-not-found`.
 
 The list of versions leaves out a release whose key the namespace removed, so
 a client selects an older release that it can download. A signed address stays
-valid for its 15 minutes after the removal of the key.
+valid until its end after the removal of the key.
 
 A request for a host other than the host of the public URL, a name outside the
 rule, a missing namespace, provider or version, and a release whose key the
 namespace removed all answer 404. The answer does not tell the causes apart.
+
+A caller without `registry:read` on the namespace gets 403 with the code
+`access.denied`. A name or an ID that no namespace has gives the same answer,
+unless the caller has `registry:read` on the installation. So the answer does
+not show which namespaces exist.
 
 ## Module registry protocol
 
 OpenTofu reads these routes. The service discovery document names them as
 `modules.v1`, and only when the server has a public URL and a registry. A
 module address is `<host>/<namespace>/<name>/<system>`, where the host is the
-host of the public URL and the namespace is the OpenDustpan namespace.
+host of the public URL and the namespace is the name or the ID of the
+OpenDustpan namespace. A value of `ns-` and 20 lowercase letters and digits is
+always an ID.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |
@@ -292,7 +301,7 @@ host of the public URL and the namespace is the OpenDustpan namespace.
 | `GET /v1/modules/{namespace}/{name}/{system}/{version}/files/{sha256}` | the signed address | The bytes of the archive |
 
 The first two routes take the token in the header `Authorization: Bearer`. The
-signed address is valid for 15 minutes, for the archive of one release. It has
+signed address is valid for 300 seconds, for the archive of one release. It has
 the member `archive` with the value `zip` or `tar.gz`, so that OpenTofu knows
 how to unpack the file. A signature of a module address does not open a file of
 a provider, and a signature of a provider address does not open a module.
@@ -317,5 +326,5 @@ provider registry protocol.
 | Plugin protocols for one version | 4 |
 | Trusted keys for one namespace | 16 |
 | One key | 1 MiB |
-| Validity of a signed file address | 15 minutes |
+| Validity of a signed file address | 300 seconds, and 60 more seconds for the difference between the clocks of two servers |
 | Age of a staged file that no publish moved | 24 hours |

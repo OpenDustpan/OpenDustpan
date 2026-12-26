@@ -104,6 +104,3 @@ func (e *Executor) Phases(ctx context.Context, spec job.Spec) ([]job.PhaseKind, 
 
 	return kinds, nil
 }
-
-// Abandon implements job.Executor. A runner has nothing to undo.
-func (*Executor) Abandon(context.Context, *job.Job) error { return nil }

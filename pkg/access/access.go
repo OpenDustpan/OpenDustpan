@@ -161,6 +161,9 @@ var families = map[identity.Action]Family{
 	// operator registers the app and assigns each installation to a namespace.
 	identity.ActionServerReadGitHost:   FamilyOperator,
 	identity.ActionServerManageGitHost: FamilyOperator,
+	// The model connection of the installation and its secret items: an object
+	// of the installation, not of a namespace.
+	identity.ActionServerManageAgent: FamilyOperator,
 	// The marker of the first administrator and the open offer. The offer
 	// action has no family on purpose: only Admin passes the authorizer.
 	identity.ActionServerReadFirstAdministrator: FamilyOperator,
@@ -244,6 +247,9 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionCollectionSetContext:              FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
+	identity.ActionBlueprintRead:                     FamilyData,
+	identity.ActionBlueprintPublish:                  FamilyData,
+	identity.ActionBlueprintRetire:                   FamilyData,
 	identity.ActionJobRead:                           FamilyData,
 	identity.ActionChangeOrderRead:                   FamilyData,
 	identity.ActionChangeOrderAuthor:                 FamilyData,

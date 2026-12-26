@@ -227,6 +227,12 @@ func liveSchemaName(searchPath string) string {
 	return "public"
 }
 
+// maxSchemaName is the largest number of bytes of a name in PostgreSQL.
+const maxSchemaName = 63
+
+// errSchemaNameLong reports a live schema with a name that PostgreSQL would cut.
+var errSchemaNameLong = fmt.Errorf("the name is longer than %d bytes", maxSchemaName)
+
 // poolConfig parses the database URL into the pool configuration. It checks
 // the failover settings of the URL against their allowlist and sets the
 // default of each setting that the URL does not name (see
@@ -257,9 +263,21 @@ func poolConfig(url string) (*pgxpool.Config, FailoverSettings, error) {
 		)
 	}
 
+	// PostgreSQL cuts a longer name. Two servers could then name one schema with
+	// two texts, and their locks would not have the same key.
+	if len(live) > maxSchemaName {
+		return nil, FailoverSettings{}, fmt.Errorf(
+			"open postgres store: schema %q of the search path: %w", live, errSchemaNameLong,
+		)
+	}
+
 	// The search path and the server timeouts are start-up parameters, not
 	// a SET after the connect: RESET ALL then goes back to them, so the reset
 	// of a released long-path connection keeps them.
+	//
+	// The key of the server audit lock is a hash of this text (see the query
+	// LockServerAuditScope). Another text for the same schema is another key, so
+	// servers with the two texts do not wait for each other.
 	ctl := live + "_control"
 	cfg.ConnConfig.RuntimeParams["search_path"] = pgIdent(live) + ", " + pgIdent(ctl)
 	maps.Copy(cfg.ConnConfig.RuntimeParams, serverTimeoutParams())
@@ -453,27 +471,73 @@ func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespac
 	return codec.FromNamespaceRow(codec.NamespaceRow(row)), nil
 }
 
-// SetOverrides implements namespace.Store. It replaces the override switches
-// of the namespace (ADR 44, decision 6).
-func (s *Store) SetOverrides(
-	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence,
+// SetOverridesRecording implements audit.NamespaceRecorder. It replaces the
+// override switches of the namespace and appends e with the old and the new
+// values in one fenced transaction. The row lock of the namespace orders
+// the writes, so no concurrent write can make the entry name a stale value.
+func (s *Store) SetOverridesRecording(
+	ctx context.Context, name namespace.Name, ov namespace.Overrides, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
-			AllowForcedWrites:   ov.Forced,
-			AllowUnlockedWrites: ov.Unlocked,
-			Name:                name.String(),
-		})
-		if err != nil {
-			return fmt.Errorf("update namespace overrides: %w", err)
-		}
+	if err := checkFencedEntry(fence, e); err != nil {
+		return err
+	}
 
-		if n == 0 {
-			return namespace.ErrNotFound
-		}
+	// Defense in depth: the caller takes the fence from the namespace that it
+	// names. This check stays so that a new caller cannot write the switches of
+	// one namespace under the fence of another: the fence check of the
+	// transaction compares the row of the fence only.
+	if err := settingFenceBinds(name, fence); err != nil {
+		return err
+	}
 
-		return nil
+	return s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		return setOverridesRecording(ctx, q, name, ov, e)
 	})
+}
+
+// setOverridesRecording writes ov to the row of the namespace called name and
+// appends e with the changes. It writes nothing when the row already holds ov.
+func setOverridesRecording(
+	ctx context.Context, q *db.Queries, name namespace.Name, ov namespace.Overrides, e audit.Entry,
+) error {
+	row, err := q.GetNamespace(ctx, name.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select namespace: %w", err)
+	}
+
+	old := codec.FromNamespaceRow(codec.NamespaceRow(row)).Overrides
+	if old == ov {
+		return nil
+	}
+
+	n, err := q.SetNamespaceOverrides(ctx, db.SetNamespaceOverridesParams{
+		AllowForcedWrites:   ov.Forced,
+		AllowUnlockedWrites: ov.Unlocked,
+		Name:                name.String(),
+	})
+	if err != nil {
+		return fmt.Errorf("update namespace overrides: %w", err)
+	}
+
+	// Defense in depth: the read above found the row, and the transaction
+	// locks it. This check relies on neither, and stays so that a write that
+	// changed no row never gets an entry.
+	if n == 0 {
+		return namespace.ErrNotFound
+	}
+
+	// The entry is a copy, but its changes share the array of the caller.
+	e.Changes = append(slices.Clone(e.Changes), audit.OverrideChanges(old, ov)...)
+
+	if _, err := appendAuditEntry(ctx, q, e); err != nil {
+		return fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return nil
 }
 
 // ListNamespaces implements namespace.Store.

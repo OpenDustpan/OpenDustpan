@@ -207,7 +207,13 @@ suffix" for each reason that gets this text.
     outcome `denied` and the reason `principal.no-working-break-glass`. In
     maintenance mode it writes the expiry to the revocation journal, and a
     restore replays it with the same rule. It writes the audit entry in the
-    same transaction. This behavior is under owner review.
+    same transaction.
+  - The server warns before a temporary administrator expires as the last site
+    administrator. A job on a schedule looks for such an expiry each 5 minutes,
+    from 30 minutes before it. Each time, it writes one audit entry
+    `temp-admin:expiry-warning`. The first time, it also records one
+    notification `site-administrator.last-expiring`. The job runs as the
+    service principal `housekeeping:temp-admin-expiry`, with its stored grant.
 
 ## Grants and roles
 
