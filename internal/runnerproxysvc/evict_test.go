@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -162,6 +164,8 @@ func TestABusyConnectionStaysOpen(t *testing.T) {
 type chanListener struct {
 	conns  chan net.Conn
 	closed chan struct{}
+	// open counts the connections that the job proxy did not close.
+	open *atomic.Int64
 }
 
 func (l chanListener) Accept() (net.Conn, error) {
@@ -181,13 +185,14 @@ func (l chanListener) Close() error {
 
 func (chanListener) Addr() net.Addr { return &net.UnixAddr{Name: "test", Net: "unix"} }
 
-// open opens a connection, sends head and returns the client side with the status of the
+// request opens a connection, sends head and returns the client side with the status of the
 // answer, or 0 when the job proxy closed the connection.
-func (l chanListener) open(t *testing.T, head string) (net.Conn, int) {
+func (l chanListener) request(t *testing.T, head string) (net.Conn, int) {
 	t.Helper()
 
 	server, client := net.Pipe()
-	l.conns <- server
+	l.open.Add(1)
+	l.conns <- &countedConn{Conn: server, client: client, open: l.open, once: sync.Once{}, closes: atomic.Int64{}}
 	// The job proxy has the connection before its request comes.
 	synctest.Wait()
 
@@ -224,7 +229,7 @@ func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		l := chanListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+		l := chanListener{conns: make(chan net.Conn), closed: make(chan struct{}), open: new(atomic.Int64)}
 		served := make(chan error, 1)
 
 		go func() { served <- srv.Serve(l, testCredential) }()
@@ -237,7 +242,7 @@ func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 			"Content-Length: 200000\r\n\r\n"
 
 		for i := range runnerproxysvc.MaxSessionConnsForTest + 2 {
-			c, status := l.open(t, body)
+			c, status := l.request(t, body)
 			defer closeQuiet(c)
 
 			if status != http.StatusForbidden {
@@ -245,12 +250,16 @@ func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 			}
 		}
 
-		c, status := l.open(t, "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n"+
+		if got := int(l.open.Load()); got != runnerproxysvc.MaxSessionConnsForTest {
+			t.Errorf("the step holds %d connections, want each of the %d", got, runnerproxysvc.MaxSessionConnsForTest)
+		}
+
+		c, status := l.request(t, "CONNECT "+testHost+":443 HTTP/1.1\r\nHost: "+testHost+":443\r\n"+
 			basicOf(testCredential)+"\r\n")
 		defer closeQuiet(c)
 
-		if status != http.StatusForbidden {
-			t.Errorf("the call after them = %d, want its answer 403", status)
+		if status != http.StatusOK {
+			t.Errorf("a call that a rule allows, after them = %d, want 200", status)
 		}
 
 		if soon.Err() != nil {
