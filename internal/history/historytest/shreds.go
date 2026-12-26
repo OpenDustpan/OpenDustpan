@@ -495,10 +495,9 @@ func testWaitsAtOnce(t *testing.T, s RedactionStore) {
 	stored := 0
 
 	for _, err := range errs {
-		switch {
-		case err == nil:
+		if err == nil {
 			stored++
-		case !errors.Is(err, history.ErrShredNotDue):
+		} else if !errors.Is(err, history.ErrShredNotDue) {
 			t.Errorf("wait: %v", err)
 		}
 	}
