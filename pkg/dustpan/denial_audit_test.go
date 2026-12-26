@@ -373,7 +373,7 @@ func (l *limiterScan) add(t *testing.T, st chainStore, scope namespace.Name) {
 
 // installGrantCount is the number of grants, and of entries in the
 // installation scope, that the install of a new store writes.
-const installGrantCount = 8
+const installGrantCount = 9
 
 // firstStartEntries is the number of entries in the installation scope that
 // the first start of a server writes: the entry session:key-added of the

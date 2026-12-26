@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/source"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	portsource "opendustpan.org/opendustpan/pkg/source"
 )
 
 // ErrMissingDependency reports a constructor call with no value for a dependency.
@@ -27,6 +30,7 @@ const (
 	opPut    = "put"
 	opGet    = "get"
 	opDelete = "delete"
+	opList   = "list"
 )
 
 // BlobFamily is the family of the pack blobs, as the audit entry of a refusal
@@ -69,10 +73,16 @@ type Ref struct {
 	Blob        string
 }
 
+// spot is a key and the view of its namespace.
+type spot struct {
+	view *blob.Scoped
+	key  blob.Key
+}
+
 // place is a pack blob in the view of its namespace.
 type place struct {
-	view    *blob.Scoped
-	key     blob.Key
+	spot
+
 	scope   secret.Scope
 	binding []byte
 }
@@ -95,7 +105,7 @@ func (b *Blobs) Put(ctx context.Context, ref Ref, r io.Reader) error {
 		err = errCut
 	}
 
-	return b.refuse(ctx, ref, opPut, at, err)
+	return b.refuse(ctx, ref.NamespaceID, opPut, at.spot, err)
 }
 
 // errCut reports a blob store that ended a write before the end of the pack.
@@ -136,7 +146,7 @@ func (b *Blobs) Open(ctx context.Context, ref Ref) (io.ReadCloser, error) {
 
 	sealed, err := at.view.Get(ctx, at.key)
 	if err != nil {
-		return nil, b.refuse(ctx, ref, opGet, at, err)
+		return nil, b.refuse(ctx, ref.NamespaceID, opGet, at.spot, err)
 	}
 
 	plain, err := b.sealer.OpenStream(ctx, at.scope, at.binding, sealed)
@@ -154,7 +164,92 @@ func (b *Blobs) Delete(ctx context.Context, ref Ref) error {
 		return err
 	}
 
-	return b.refuse(ctx, ref, opDelete, at, blob.DeleteRetried(ctx, at.view, at.key))
+	return b.refuse(ctx, ref.NamespaceID, opDelete, at.spot, blob.DeleteRetried(ctx, at.view, at.key))
+}
+
+// packDir is the directory of the packs in the directory of a namespace.
+const packDir = "source/"
+
+// walk calls fn with the key, inside the namespace ns, and the time of each blob in the
+// directory of the snapshot id, or of every snapshot when id is empty. The order is that
+// of the keys, so the blobs of one snapshot come together. The walk starts after the key
+// after, inside the namespace. An empty after is the first blob.
+func (b *Blobs) walk(
+	ctx context.Context, ns namespace.ID, id string, after blob.Key, fn func(blob.Key, time.Time) error,
+) error {
+	view, err := blob.NewScoped(b.store, ns)
+	if err != nil {
+		return fmt.Errorf("scope of the pack blobs: %w", err)
+	}
+
+	dir := view.Prefix() + packDir
+	if id != "" {
+		dir += id + "/"
+	}
+
+	if after != "" {
+		if after, err = view.Key(after.String()); err != nil {
+			return fmt.Errorf("key of a pack blob: %w", err)
+		}
+	}
+
+	err = blob.WalkAfter(ctx, view, dir, after, func(o blob.Object) error {
+		if outside := inside(o.Key, dir); outside != nil {
+			return outside
+		}
+
+		return fn(blob.Key(strings.TrimPrefix(o.Key.String(), view.Prefix())), o.ModifiedAt)
+	})
+
+	return b.refuse(ctx, ns, opList, spot{view: view, key: blob.Key(dir)}, err)
+}
+
+// inside returns blob.ErrOutOfScope for a listed key outside the directory dir.
+//
+// Defense in depth: the view and the walk of the blob store refuse such a key too. This
+// check stays so that a store that answers another key never gives the sweep a blob to
+// delete.
+func inside(key blob.Key, dir string) error {
+	if !strings.HasPrefix(key.String(), dir) {
+		return blob.ErrOutOfScope
+	}
+
+	return nil
+}
+
+// snapshotOf returns the ID of the snapshot whose directory has the blob key, which
+// walk gave.
+func snapshotOf(key blob.Key) (string, bool) {
+	rest, ok := strings.CutPrefix(key.String(), packDir)
+	if !ok {
+		return "", false
+	}
+
+	id, name, ok := strings.Cut(rest, "/")
+
+	return id, ok && name != "" && source.ValidID(id)
+}
+
+// remove deletes the blob key of the snapshot id. It takes each key of the directory,
+// also the pack of a submodule or a large file.
+func (b *Blobs) remove(ctx context.Context, ns namespace.ID, id string, key blob.Key) error {
+	// Defense in depth: walk gives only the keys of the directory. This check stays so
+	// that a new caller cannot delete a blob of another snapshot.
+	if of, ok := snapshotOf(key); !ok || of != id {
+		return fmt.Errorf("%w: the key of a pack blob", portsource.ErrInvalid)
+	}
+
+	view, err := blob.NewScoped(b.store, ns)
+	if err != nil {
+		return fmt.Errorf("scope of the pack blobs: %w", err)
+	}
+
+	full, err := view.Key(key.String())
+	if err != nil {
+		return fmt.Errorf("key of a pack blob: %w", err)
+	}
+
+	return b.refuse(ctx, ns, opDelete, spot{view: view, key: full}, blob.DeleteRetried(ctx, view, full))
 }
 
 // place returns the place of ref.
@@ -191,7 +286,7 @@ func (b *Blobs) place(ref Ref) (place, error) {
 //
 // Defense in depth: source.PackKey builds the key from checked parts. The view
 // refuses a key outside its namespace too, and this entry shows the attempt.
-func (b *Blobs) refuse(ctx context.Context, ref Ref, op string, at place, err error) error {
+func (b *Blobs) refuse(ctx context.Context, ns namespace.ID, op string, at spot, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -201,7 +296,7 @@ func (b *Blobs) refuse(ctx context.Context, ref Ref, op string, at place, err er
 		return err
 	}
 
-	return errors.Join(err, b.refusals.RecordOutOfScope(ctx, ref.NamespaceID, op, scopeaudit.PlaceOf(at.view, at.key)))
+	return errors.Join(err, b.refusals.RecordOutOfScope(ctx, ns, op, scopeaudit.PlaceOf(at.view, at.key)))
 }
 
 // opened closes the sealed blob with its plaintext.

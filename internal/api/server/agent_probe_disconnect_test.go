@@ -96,7 +96,7 @@ func checkProbeUnchanged(t *testing.T, f agentFixture, p agent.Probes, id agent.
 // The seed writes one entry. Only the allowed disconnect can add another.
 func checkProbeWrites(t *testing.T, f agentFixture, count int) {
 	t.Helper()
-	page, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 10, Before: 0})
+	page, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
 	if err != nil || page.More {
 		t.Fatal("cannot read the connection audit")
 	}

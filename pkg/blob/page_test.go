@@ -154,6 +154,48 @@ func TestWalkVisitsEveryObjectOnceInOrder(t *testing.T) {
 	}
 }
 
+// TestWalkAfter proves that a walk starts after a key that does not have to exist, and that
+// it refuses a key outside the prefix.
+func TestWalkAfter(t *testing.T) {
+	t.Parallel()
+
+	const n = blob.MaxPageLimit + 7
+
+	store := putKeys(t, n)
+
+	all := make([]blob.Key, 0, n)
+
+	err := blob.Walk(t.Context(), store, "a/", func(o blob.Object) error {
+		all = append(all, o.Key)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		after blob.Key
+		want  int
+	}{{"", n}, {"a/-", n}, {all[2], n - 3}, {all[2] + "x", n - 3}, {all[n-1], 0}} {
+		var seen []blob.Key
+
+		err = blob.WalkAfter(t.Context(), store, "a/", tc.after, func(o blob.Object) error {
+			seen = append(seen, o.Key)
+
+			return nil
+		})
+		if err != nil || !slices.Equal(seen, all[n-tc.want:]) {
+			t.Errorf("after %q: the walk saw %d objects, %v; want the last %d", tc.after, len(seen), err, tc.want)
+		}
+	}
+
+	err = blob.WalkAfter(t.Context(), store, "a/", "b/x", func(blob.Object) error { return errStop })
+	if !errors.Is(err, blob.ErrInvalidKey) {
+		t.Errorf("after a key outside the prefix: err = %v, want ErrInvalidKey", err)
+	}
+}
+
 func TestWalkStopsOnTheErrorOfTheCallback(t *testing.T) {
 	t.Parallel()
 

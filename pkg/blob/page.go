@@ -52,7 +52,15 @@ type Page struct {
 // check stays so that a store that breaks them cannot make a caller delete
 // or count an object twice, and it does not rely on the adapter.
 func Walk(ctx context.Context, s Store, prefix string, fn func(Object) error) error {
-	return WalkPages(ctx, s, prefix, func(page []Object) error {
+	return WalkAfter(ctx, s, prefix, "", fn)
+}
+
+// WalkAfter does the work of Walk for the objects after the key after, which does not
+// have to exist. An empty after starts at the first object. A key outside prefix fails
+// with ErrInvalidKey. A caller with a limit of time uses it, so that each walk does not
+// start at the same object.
+func WalkAfter(ctx context.Context, s Store, prefix string, after Key, fn func(Object) error) error {
+	return pagesAfter(ctx, s, prefix, after, func(page []Object) error {
 		for _, obj := range page {
 			if err := fn(obj); err != nil {
 				return err
@@ -70,8 +78,11 @@ func Walk(ctx context.Context, s Store, prefix string, fn func(Object) error) er
 // slice is only valid during the call of fn. An empty last page does not reach
 // fn.
 func WalkPages(ctx context.Context, s Store, prefix string, fn func([]Object) error) error {
-	var after Key
+	return pagesAfter(ctx, s, prefix, "", fn)
+}
 
+// pagesAfter does the work of WalkPages for the objects after the key after.
+func pagesAfter(ctx context.Context, s Store, prefix string, after Key, fn func([]Object) error) error {
 	for {
 		page, err := s.ListPage(ctx, PageRequest{Prefix: prefix, After: after, Limit: MaxPageLimit})
 		if err != nil {

@@ -48,6 +48,7 @@ const pkg/access.RoleHousekeepingJobReconcile untyped string = "housekeeping-job
 const pkg/access.RoleHousekeepingNameLockPrune untyped string = "housekeeping-name-lock-prune"
 const pkg/access.RoleHousekeepingProfilePurge untyped string = "housekeeping-profile-purge"
 const pkg/access.RoleHousekeepingSavedViewCleanup untyped string = "housekeeping-saved-view-cleanup"
+const pkg/access.RoleHousekeepingSourceSweep untyped string = "housekeeping-source-sweep"
 const pkg/access.RoleHousekeepingTempAdminExpiry untyped string = "housekeeping-temp-admin-expiry"
 const pkg/access.RoleHousekeepingTokenSweep untyped string = "housekeeping-token-sweep"
 const pkg/access.RoleHousekeepingWriteBackCleanup untyped string = "housekeeping-write-back-cleanup"
@@ -960,6 +961,7 @@ const pkg/identity.ActionServerSweepAgentReveals pkg/identity.Action = "server:s
 const pkg/identity.ActionServerSweepArtifacts pkg/identity.Action = "server:sweep-artifacts"
 const pkg/identity.ActionServerSweepBlobs pkg/identity.Action = "server:sweep-blobs"
 const pkg/identity.ActionServerSweepCheckpoints pkg/identity.Action = "server:sweep-checkpoints"
+const pkg/identity.ActionServerSweepSource pkg/identity.Action = "server:sweep-source"
 const pkg/identity.ActionTokenManageOwn pkg/identity.Action = "token:manage-own"
 const pkg/identity.ActionUnitClaimRegister pkg/identity.Action = "unit:claim-register"
 const pkg/identity.ActionUnitDecrypt pkg/identity.Action = "unit:decrypt"
@@ -4503,6 +4505,7 @@ func pkg/blob.ParseKey(s string) (#rv1 pkg/blob.Key, #rv2 error)
 func pkg/blob.StoreCheckKey(key pkg/blob.Key) bool
 func pkg/blob.SweepNow(ctx context.Context, c pkg/blob.DatabaseClock, instance time.Time) (time.Time, error)
 func pkg/blob.Walk(ctx context.Context, s pkg/blob.Store, prefix string, fn func(pkg/blob.Object) error) error
+func pkg/blob.WalkAfter(ctx context.Context, s pkg/blob.Store, prefix string, after pkg/blob.Key, fn func(pkg/blob.Object) error) error
 func pkg/blob.WalkPages(ctx context.Context, s pkg/blob.Store, prefix string, fn func([]pkg/blob.Object) error) error
 func pkg/blob/blobtest.ListAll(ctx context.Context, s pkg/blob.Store, prefix string) ([]pkg/blob.Object, error)
 func pkg/blob/blobtest.Run(t *testing.T, newStore pkg/blob/blobtest.Factory)

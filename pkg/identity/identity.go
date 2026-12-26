@@ -474,6 +474,9 @@ const (
 	// ActionServerSweepCheckpoints allows the sweep of superseded
 	// checkpoints. Its object is the installation.
 	ActionServerSweepCheckpoints Action = "server:sweep-checkpoints"
+	// ActionServerSweepSource allows the sweep of the old code of runner jobs.
+	// Its object is the installation.
+	ActionServerSweepSource Action = "server:sweep-source"
 	// ActionServerPruneNameLocks allows the prune of expired name locks. Its
 	// object is the installation.
 	ActionServerPruneNameLocks Action = "server:prune-name-locks"
@@ -779,6 +782,7 @@ func Actions() []Action {
 		ActionUnitMove, ActionServerManageAudit, ActionServerManageTokenPolicy,
 		ActionServerManageSignIn, ActionServerRestoreAccess,
 		ActionServerSweepArtifacts, ActionServerSweepBlobs, ActionServerSweepCheckpoints,
+		ActionServerSweepSource,
 		ActionServerPruneNameLocks, ActionServerExpireTemporaryAdministrators, ActionServerSweepAgentReveals,
 		ActionServerExpireGrants, ActionChangeOrderRead, ActionChangeOrderAuthor,
 		ActionUnitRunPlan,
