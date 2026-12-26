@@ -2020,15 +2020,6 @@ type reachCheck struct {
 func (s *Service) missingReachActions(
 	ctx context.Context, granter identity.Principal, principalID string, readTarget targetReachReader,
 ) (reachCheck, error) {
-	return s.missingTargetActions(ctx, granter, principalID, s.reach)
-}
-
-// missingTargetActions is missingReachActions with the ports that read the
-// reach of the principal principalID. The reach of the granter comes from the
-// ports of s.
-func (s *Service) missingTargetActions(
-	ctx context.Context, granter identity.Principal, principalID string, targetPorts ReachConfig,
-) (reachCheck, error) {
 	if err := s.reachReady(); err != nil {
 		return reachCheck{}, err
 	}
@@ -2043,7 +2034,7 @@ func (s *Service) missingTargetActions(
 		return reachCheck{}, fmt.Errorf("read the reach of the caller: %w", err)
 	}
 
-	target, err := readTarget(ctx, targetPorts, principalID)
+	target, err := readTarget(ctx, s.reach, principalID)
 	if err != nil {
 		return reachCheck{holder: holder, proof: nil, missing: nil},
 			fmt.Errorf("read the reach of principal %q: %w", principalID, err)

@@ -125,7 +125,9 @@ func (s *Service) missingHolderActions(
 	ports := s.reach
 	ports.Callers = holderSubjects{Callers: s.reach.Callers, subject: rec.Subject, id: rec.ID}
 
-	return s.missingTargetActions(ctx, caller, id, ports)
+	return s.missingReachActions(ctx, caller, id, func(ctx context.Context, _ ReachConfig, id string) (Reach, error) {
+		return ReachOf(ctx, ports, id)
+	})
 }
 
 // holderSubjects answers the subject of one principal with that principal
