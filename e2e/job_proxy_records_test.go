@@ -142,7 +142,12 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 	}
 
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
-		return launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: false, Message: "stop", LeaseLost: false})
+		return launcher.Post(
+			ctx,
+			t,
+			protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: false, Message: "stop", LeaseLost: false},
+		)
 	})
 
 	// The last records come after the end of the phase, and then the end mark.
