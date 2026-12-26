@@ -157,7 +157,7 @@ A restore brings back the requests, the revisions, the reservations and the jobs
 
 - **The end.** The transaction that puts the restored data live ends each revision in flight as `failed`, with the reason `restored`. No reader sees a restored revision in flight. A failure of this step fails the restore, and the live data stays as before.
 - **What a person reads.** The result is unknown. The revision has one failure with the code `restored` and this message: "The result is unknown. The apply may have changed the infrastructure after the backup. A person must compare the infrastructure with the state before a new submit." The audit entry has the action `restore:end-self-service-revision`, the server as its subject, the request, the revision, the old state, the restore ID and the same message. No text says that nothing happened.
-- **The restore starts no operation of `self-service.start`.** The next revision starts only when a person submits it. A job that was queued in the backup comes back as queued, and `job.reconcile` can still dispatch it (ADR 100 decision 14). So a restored queued job could still run until task 2.3 is done. No route makes a request before task 2.6, so no installation has such a job now.
+- **The restore starts no operation of `self-service.start`.** The next revision starts only when a person submits it. A job that was queued in the backup comes back as queued, and `job.reconcile` can still dispatch it (ADR 100 decision 14). So can the last approval of the job, through `Reconciler.DispatchQueued`. So a restored queued job could still run until task 2.3 is done. No route makes a request before task 2.6, so no installation has such a job now.
 - **A new start key.** Each revision has a random key ID (`key_id`), which the store makes at the submit. The start key of a revision is `<request ID>/<number>/<key ID>`. The next submit after a restore can get a number that an earlier revision had, and it gets another key ID. A counter such as the fence version is not enough: two restores of the same backup can give the same value.
 - **The quota.** The end of a restored create uses the path of each other failed create: an operation of `self-service.quota`. Its start key is `<start key>/quota/<random ID>`, because the operation with the key `<start key>/quota` can exist and be ended. The request keeps its unit and its quota keys, and the reservation stays open and counts. The handler of task 2.3 then settles the reservation when the unit has state, and releases it when it has none (ADR 115 decision 6).
 
@@ -216,11 +216,11 @@ This part records a requirement: **lead decision, 2026-12-23**. A request shows 
 | Origin | Credential | What the server knows |
 | --- | --- | --- |
 | `job` | `job-token` | A job of the server wrote the state, and the server knows its ID (`pkg/jobtoken/service.go:185`). |
-| `workload` | `trust-token` | A workload proved its identity to a trust rule (`pkg/accesstoken/service.go:759`). The rule has an issuer and conditions (`pkg/trustrule/trustrule.go:210`). No field says that the workload is a CI. |
-| `unknown` | `access-token`, `session` | A person or a service with this token or session (`pkg/accesstoken/service.go:761`, `internal/sessionauth/sessionauth.go:168`). |
+| `workload` | `trust-token` | A workload proved its identity to a trust rule (`pkg/accesstoken/service.go:794`). The rule has an issuer and conditions (`pkg/trustrule/trustrule.go:210`). No field says that the workload is a CI. |
+| `unknown` | `access-token`, `session` | A person or a service with this token or session (`pkg/accesstoken/service.go:796`, `internal/sessionauth/sessionauth.go:206`). |
 | `not-recorded` | none | The server could not record the writer. The record has a cause, and the state version and the job when they are valid. |
 
-**The server cannot tell the CI of a team from a workstation.** A CI can use a personal or a service token, and a person can use a service token. So the origin is `unknown` for them, and no value claims `ci` or `workstation`. The API shows the kind of the principal, the credential and the token next to it, so a person can decide. The commit that a tool reports is no claim (`pkg/identity/identity.go:152`), so the facts do not have it.
+**The server cannot tell the CI of a team from a workstation.** A CI can use a personal or a service token, and a person can use a service token. So the origin is `unknown` for them, and no value claims `ci` or `workstation`. The API shows the kind of the principal, the credential and the token next to it, so a person can decide. The commit that a tool reports is no claim (`pkg/identity/identity.go:179`), so the facts do not have it.
 
 **A new kind of credential.** `TestEachCredentialHasAnOrigin` reads each kind of credential from the source of `pkg/identity`. A new kind fails the test until someone decides its origin. In a build without that decision, the kind gives `not-recorded` with the cause `credential-unknown`.
 
@@ -250,7 +250,7 @@ A failure of the database or of the audit append has no cause, because it fails 
 - **No text keeps a revision in flight.** An identity provider can give a subject of any length and with any character. The record, the subject of the entry and its `apply-subject` all have one safe form of at most 1 KiB. An ordinary subject stays byte for byte the same, so a search finds it. A subject with a hidden character, with bytes that are not UTF-8 or with a quote at its start becomes a quoted ASCII text with escapes. A long one becomes its quoted start and the SHA-256 of all of it. Only a changed subject starts with a quote, so a reader sees the change, and two subjects do not get the same form. A row with a subject that is not in its safe form is corrupt: a subject with a quote at its start must unquote and give the same form again. For a long one, the store checks the start and the form of the hash, because it does not keep the whole subject. The other texts are IDs that the server made: at most 256 bytes, or 128 bytes for a job ID.
 - **Restore.** An applied revision comes back with its facts. A revision that the restore ends gets none.
 
-Open for task 2.6: the final state version of a unit does not keep its principal today. `unit_state` and `job.StateVersion` (`pkg/job/job.go:745`) have only the version, the commit, the job and the time. So the wiring must store the principal before a request can follow a write-back job.
+Open for task 2.6: the final state version of a unit does not keep its principal today. `unit_state` and `job.StateVersion` (`pkg/job/job.go:769`) have only the version, the commit, the job and the time. So the wiring must store the principal before a request can follow a write-back job.
 
 ## Structure
 
@@ -340,7 +340,7 @@ S --> R
 
 - `pkg/dustpan/selfservice.go` and `pkg/dustpan/builtin_stores.go` wire the new store and routes.
 - `internal/store/sqlite/migrations/0168_baseline.sql` and `internal/store/postgres/migrations/0168_baseline.sql` get the new tables. No tag shipped, so no new migration file.
-- `internal/servertest/servertest.go:859` adds the request store next to the blueprint store.
+- `internal/servertest/servertest.go:855` adds the request store next to the blueprint store.
 - `docs/reference/self-service-api.md` lists the new routes.
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)

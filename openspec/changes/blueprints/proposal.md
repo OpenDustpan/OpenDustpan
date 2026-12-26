@@ -60,7 +60,7 @@ Out of scope:
 Depends on (both are on main):
 
 - add-sql-adapter-quota-counter. Proof: `internal/store/sqlite/quota.go:36` and `internal/store/postgres/quota.go:37` implement `quota.Counter`.
-- wire-self-service-blueprints-binary. Proof: `pkg/dustpan/builtin_stores.go:488` and `:507` call `WithSelfServiceBlueprints`.
+- wire-self-service-blueprints-binary. Proof: `pkg/dustpan/builtin_stores.go:489` and `:509` call `WithSelfServiceBlueprints`.
 
 ## Usability
 
@@ -146,7 +146,7 @@ Each quote comes from the file in `docs/adr/`. The owner tag follows the rule of
 - Quote (decision 14): "It dispatches queued jobs whose wait ended"
 - Quote (context, a rule of the owner): "With write-back, the state write from the team's CI closes the loop. OpenDustpan sees the new state version and marks the job done."
 - Quote (decision 15): "A final state write of any origin closes the job, also a state write from a workstation."
-- Effect: A restore ends each revision in flight and starts no operation of `self-service.start`. This does not stop a queued job that the restore brings back: `job.reconcile` of decision 14 can still dispatch it. Task 2.3 must stop that job before the feature is reachable. The store never takes an operation that ended for the start of a write.
+- Effect: A restore ends each revision in flight and starts no operation of `self-service.start`. This does not stop a queued job that the restore brings back: `job.reconcile` of decision 14 can still dispatch it, and so can the last approval of the job. Task 2.3 must stop that job before the feature is reachable. The store never takes an operation that ended for the start of a write.
 - Conflict: none. Decision 15 closes a write-back job at a final state version of any origin. The request then follows its job, so a state write of a person can still end a write-back job, and through it the revision. The lead confirmed this reading on 2026-12-23: no second rule refuses a workstation, and the request shows who wrote the state (design.md, "How a request was applied").
 
 **ADR 198: Change order history, blame, retention and backups** (not owner-tagged).
