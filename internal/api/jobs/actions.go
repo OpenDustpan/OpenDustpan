@@ -111,7 +111,7 @@ func (h *Handler) cancelJob(w http.ResponseWriter, r *http.Request, p identity.P
 // whatever the error names. A refusal of another kind writes none: the state of
 // the job and a version conflict are no decision of security.
 func (h *Handler) recordCancelRefusal(r *http.Request, p identity.Principal, t *target, err error) {
-	if !errors.Is(err, identity.ErrDenied) {
+	if !errors.Is(err, identity.ErrDenied) && !errors.Is(err, job.ErrPolicyDenied) {
 		return
 	}
 

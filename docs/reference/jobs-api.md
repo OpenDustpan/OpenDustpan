@@ -275,6 +275,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
 | 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
+| 503 | `job.check-unavailable` | The server cannot read the unit. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again. |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 503 | `job.git-host-unavailable` | The Git host did not answer at the start of a write-back. The server made no job. Retry the start. |
 | 503 | `git-host.app-budget-spent` | The GitHub App used its limit of 80 signed calls in one minute on this server instance. All namespaces of the app share the limit. The message and the header `Retry-After` give the wait. See [the budget of the app](../guides/connect-github.md#the-budget-of-the-app). |
@@ -609,10 +610,51 @@ runs each tick. The schedule does these steps in this order:
    change freeze is another holder. The dispatch of the job clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
-entry is `@server`, the principal kind is `service`, and the entry holds the
+entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
-the change. A server with no durable store does not run the
+the change.
+
+The server does not wait for the schedule when an approval or a confirmation opens the
+last gate of a job. It then does the dispatch of step 3 for that job at once, with the same checks.
+An entry that it writes has a reason that ends with
+`an approval or confirmation opened the last gate`. Its changes name the last approval:
+`approvedBy`, `approvedAt` and `gate`. A change freeze and approval defaults that the
+server cannot read give a denied entry. So do a busy workspace or stack and a manual lock, when the reason or
+the holder of the wait changes. If the job cannot dispatch, the schedule tries again. The answer to the approval shows the job before this dispatch,
+so read the job again for its state.
+
+A server with no durable store does not run the
 schedule.
+
+## The end of a destroy
+
+A job with the operation `destroy` ends `succeeded` only when each step succeeded
+and the current state of the stack or workspace holds no resource. The server
+counts the resources at the end of the job. It does not count the stack resource of
+Pulumi and the data sources of OpenTofu.
+
+| At the end of the steps | `state` | `reason` |
+| --- | --- | --- |
+| The state holds no resource, or there is no state | `succeeded` | Not there |
+| The state holds 3 resources | `failed` | `the destroy left 3 resources in the state` |
+| The state holds no resource, but it records a create that did not finish | `failed` | `the server cannot confirm the destroy: the state records a create that did not finish` |
+| The server cannot count the resources | `failed` | `the server cannot confirm the destroy: it cannot count the resources in the state` |
+
+A create that did not finish is an operation that Pulumi started and that has no
+result, for example after a crash of `pulumi up`. Its resource can exist. Look for
+the resource in the cloud and delete it there. Then run
+`pulumi refresh --clear-pending-creates` and start the destroy again.
+
+When the state holds resources, read it to see which ones. Then start the destroy
+again.
+
+The server cannot count when OpenTofu encrypted the state on the client, when the
+state is damaged, or when the stack or workspace does not exist now. A destroy of a
+workspace with an encrypted state ends `failed`, also when it deleted each
+resource. To check such a workspace, run `tofu state list` with its key.
+
+When the read of the state fails for another reason, the job does not end. The
+launcher gets an error and can send the end of the phase again.
 
 ## The job document
 
@@ -626,7 +668,7 @@ schedule.
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
-| `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
+| `reason` | Why a job that ended did end, why a job that plans again did so, or that an approval default added a requirement. The field is not there for a job that the server dispatched or that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |
@@ -656,7 +698,10 @@ calls no provider and does not start again. See
 [Refused claims](../guides/refused-claims.md).
 
 The `unit.name` field keeps the name from the start of the job. A rename does
-not change it. To find the current stack or workspace, use `unit.id`.
+not change it. To find the current stack or workspace, use `unit.id`. A rename
+alone does not stop the dispatch of a queued job. The steps of the job also keep
+the name from the start. The default steps of a Pulumi stack name the stack, so
+they can fail after a rename: start a new job.
 
 A step never shows its arguments or its variables. The document does not show
 the idempotency key, the durable operation of a phase or

@@ -1349,9 +1349,9 @@ func (s *Service) applyStoredPrincipalChange(
 
 	// The stored row goes through Validate again: a row that another version
 	// or a restore wrote can hold an agent with another subject or a source
-	// other than local. Validate is a pure function with no store, so this
+	// other than local. The check is a pure function with no store, so this
 	// service writes the denied entry for it.
-	if err := p.Validate(); err != nil {
+	if err := p.validateStored(); err != nil {
 		return Principal{}, s.refuse(ctx, e, Ref(p.ID), "the principal record is not valid", err)
 	}
 

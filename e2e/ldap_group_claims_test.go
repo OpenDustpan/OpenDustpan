@@ -4,12 +4,14 @@ package e2e_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/internal/ldaptest"
+	"opendustpan.org/opendustpan/pkg/access"
 )
 
 // Groups of the directory in the group claim steps. Each name is also the
@@ -18,14 +20,17 @@ const (
 	claimOpen      = "open-team"
 	claimClosed    = "closed-team"
 	claimProtected = "operators"
+	claimWriters   = "writers"
+	claimReaders   = "readers"
 )
 
 // TestLDAPGroupClaims signs a person in through an LDAP provider that reads
-// memberOf, on each store. The directory puts the person in three groups and
-// each has a mapping. The sign-in adds the membership of the open group. It
-// refuses the group that a person closed to the identity provider and the
-// group that holds a sensitive action on the installation, and writes one
-// audit entry for each refusal.
+// memberOf, on each store. The directory puts the person in five groups and
+// each has a mapping. The sign-in adds the memberships of the open group and
+// of the group that only reads each namespace. It refuses the group that a
+// person closed to the identity provider, the group that holds a sensitive
+// action on the installation and the group that writes in each namespace. It
+// writes one audit entry for each refusal.
 func TestLDAPGroupClaims(t *testing.T) {
 	t.Parallel()
 
@@ -76,7 +81,7 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		Attributes: map[string][]string{"entryUUID": {ldapE2EUUID}}, UserName: "alice", Password: ldapE2EPassword,
 	})
 
-	for _, name := range []string{claimOpen, claimClosed, claimProtected} {
+	for _, name := range []string{claimOpen, claimClosed, claimProtected, claimWriters, claimReaders} {
 		dir.AddGroup(ldaptest.Group{Name: name, Users: []string{"alice"}, Groups: nil, Link: ldaptest.LinkMemberOf})
 	}
 
@@ -84,9 +89,11 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	checkReady(ctx, t, env)
 
 	ids := env.SeedClaimGroups(ctx, t, e2e.LDAPTLSProvider, []e2e.ClaimGroup{
-		{Name: claimOpen, Closed: false, Protected: false},
-		{Name: claimClosed, Closed: true, Protected: false},
-		{Name: claimProtected, Closed: false, Protected: true},
+		{Name: claimOpen, Closed: false, Role: ""},
+		{Name: claimClosed, Closed: true, Role: ""},
+		{Name: claimProtected, Closed: false, Role: access.RoleInstallationOperator},
+		{Name: claimWriters, Closed: false, Role: access.RoleWriter},
+		{Name: claimReaders, Closed: false, Role: access.RoleViewer},
 	})
 
 	c := ldapClient{env: env, browser: env.BrowserClient(t)}
@@ -94,13 +101,123 @@ func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	c.checkSession(ctx, t)
 
 	got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
-	if len(got) != 1 || got[0] != claimOpen {
-		t.Fatalf("groups of alice = %v, want only %q", got, claimOpen)
+	slices.Sort(got)
+
+	if !slices.Equal(got, []string{claimOpen, claimReaders}) {
+		t.Fatalf("groups of alice = %v, want only %q and %q", got, claimOpen, claimReaders)
 	}
 
 	env.PrepareFreshAdmin(ctx, t)
 	checkClaimAudit(ctx, t, env, ids)
 	checkGroupTrust(ctx, t, env, dirGroups{ids: ids, client: c})
+	checkFilledGroupKeepsMembers(ctx, t, env, dirGroups{ids: ids, client: c})
+	checkSuspendedMemberComesBack(ctx, t, env, dirGroups{ids: ids, client: c}, dir)
+}
+
+// groupMember is one member of a group in the API.
+type groupMember struct {
+	Principal e2ePrincipal `json:"principal"`
+}
+
+// memberList is a page of the members of a group in the API.
+type memberList struct {
+	Members []groupMember `json:"members"`
+}
+
+// checkSuspendedMemberComesBack removes the open group, which is protected
+// now, from the directory. The next sign-in suspends the membership. An add
+// alone answers 409. A remove and then an add give the membership back, as the
+// guide says, and a later sign-in without the claim keeps it.
+func checkSuspendedMemberComesBack(
+	ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups, dir *ldaptest.Server,
+) {
+	t.Helper()
+
+	dir.RemoveGroup(claimOpen)
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	checkSuspendEntries(ctx, t, env, g.ids[claimOpen], 1)
+
+	members := "/api/server/groups/" + g.ids[claimOpen] + "/members"
+
+	// The list shows the suspended member like each other member.
+	var list memberList
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodGet, members, "", http.StatusOK}, &list)
+
+	if len(list.Members) != 1 {
+		t.Fatalf("members of %s = %+v, want the suspended member", claimOpen, list.Members)
+	}
+
+	alice := list.Members[0].Principal
+	body := `{"principalID":"` + alice.ID + `"}`
+
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPost, members, body, http.StatusConflict}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{
+		http.MethodDelete, members + "/" + alice.ID, "", http.StatusNoContent,
+	}, nil)
+	principalCallWithToken(ctx, t, env, principalStep{http.MethodPost, members, body, http.StatusCreated}, nil)
+
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	checkSuspendEntries(ctx, t, env, g.ids[claimOpen], 1)
+
+	if got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID); !slices.Contains(got, claimOpen) {
+		t.Fatalf("groups of alice = %v, want %q too: a claim does not end a membership that a person added",
+			got, claimOpen)
+	}
+}
+
+// checkSuspendEntries fails unless the log of the installation holds want
+// suspend entries for the group.
+func checkSuspendEntries(ctx context.Context, t *testing.T, env *e2e.Env, group string, want int) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(ctx, env, "@server")
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	got := 0
+
+	for i := range entries {
+		if entries[i].Action == "group-claim:suspend-member" && entries[i].Object == "group:"+group {
+			got++
+		}
+	}
+
+	if got != want {
+		t.Fatalf("suspend entries of group %s = %d, want %d", group, got, want)
+	}
+}
+
+// checkFilledGroupKeepsMembers gives a data role on the installation to the
+// open group, which the directory already filled. The group becomes protected
+// and names the grant. The member stays, also after the next sign-in.
+func checkFilledGroupKeepsMembers(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroups) {
+	t.Helper()
+
+	var grant e2eGrant
+
+	principalCallWithToken(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"group:` + g.ids[claimOpen] + `#member","role":"` + access.RoleWriter + `"}`, http.StatusCreated,
+	}, &grant)
+
+	var group e2eGroup
+
+	principalCallWithToken(ctx, t, env, principalStep{
+		http.MethodGet, "/api/server/groups/" + g.ids[claimOpen], "", http.StatusOK,
+	}, &group)
+
+	if !groupProtected(t, group) || group.ProtectedBy == nil || group.ProtectedBy.GrantID != grant.ID {
+		t.Fatalf("group with %s on the installation = protected %t by %+v, want the grant %s",
+			access.RoleWriter, groupProtected(t, group), group.ProtectedBy, grant.ID)
+	}
+
+	g.client.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+
+	if got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID); !slices.Contains(got, claimOpen) {
+		t.Fatalf("groups of alice = %v, want %q too: the change of the group removes nobody", got, claimOpen)
+	}
 }
 
 // dirGroups holds the stored groups of the claims and the browser of alice.
@@ -151,8 +268,8 @@ func checkGroupTrust(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroup
 	got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
 	slices.Sort(got)
 
-	if !slices.Equal(got, []string{claimOpen, claimProtected}) {
-		t.Fatalf("groups of alice = %v, want %q and %q", got, claimOpen, claimProtected)
+	if want := []string{claimOpen, claimProtected, claimReaders}; !slices.Equal(got, want) {
+		t.Fatalf("groups of alice = %v, want %q", got, want)
 	}
 
 	principalCallWithToken(ctx, t, env, principalStep{http.MethodDelete, trust, "", http.StatusNoContent}, nil)
@@ -166,8 +283,8 @@ func checkGroupTrust(ctx context.Context, t *testing.T, env *e2e.Env, g dirGroup
 }
 
 // checkClaimAudit fails unless the log of the installation holds one add entry
-// for the open group and one refusal entry for each of the closed group and
-// the protected group, and no other add or refusal entry.
+// for each of the open group and the group that reads, one refusal entry for
+// each of the closed group and the two protected groups, and no other add or refusal entry.
 func checkClaimAudit(ctx context.Context, t *testing.T, env *e2e.Env, ids map[string]string) {
 	t.Helper()
 
@@ -188,11 +305,21 @@ func checkClaimAudit(ctx context.Context, t *testing.T, env *e2e.Env, ids map[st
 		}
 	}
 
-	if len(added) != 1 || added["group:"+ids[claimOpen]] != 1 {
-		t.Errorf("add entries = %v, want one for group %s", added, claimOpen)
+	checkOneEach(t, "add", added, ids, claimOpen, claimReaders)
+	checkOneEach(t, "refusal", refused, ids, claimClosed, claimProtected, claimWriters)
+}
+
+// checkOneEach fails unless got counts one entry for each group of names and
+// no other entry.
+func checkOneEach(t *testing.T, kind string, got map[string]int, ids map[string]string, names ...string) {
+	t.Helper()
+
+	want := make(map[string]int, len(names))
+	for _, name := range names {
+		want["group:"+ids[name]] = 1
 	}
 
-	if len(refused) != 2 || refused["group:"+ids[claimClosed]] != 1 || refused["group:"+ids[claimProtected]] != 1 {
-		t.Errorf("refusal entries = %v, want one each for %s and %s", refused, claimClosed, claimProtected)
+	if !maps.Equal(got, want) {
+		t.Errorf("%s entries = %v, want one each for %q", kind, got, names)
 	}
 }

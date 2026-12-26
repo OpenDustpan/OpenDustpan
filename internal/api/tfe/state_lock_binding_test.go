@@ -764,6 +764,10 @@ func TestJobRestoresNoVersion(t *testing.T) {
 						rec.Code, len(tokens), len(guard.seen), rec.Body)
 				}
 
+				if !strings.Contains(rec.Body.String(), identity.JobTokenWriteText) {
+					t.Fatalf("restore answers %s, want the text for a job token", rec.Body)
+				}
+
 				checkDenied(t, entries, identity.ActionUnitWrite)
 			})
 		}

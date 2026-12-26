@@ -52,11 +52,10 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. It is also `true` when the group holds, on
-  the installation, one of the actions that give access in a namespace:
-  `namespace:manage-access`, `collection:manage-access`,
-  `unit:manage-access`, `namespace:manage-principals`,
-  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds a
+  data action there that the roles `viewer` and `auditor` do not hold: such a
+  grant can act on each namespace. A new data action protects a group until the
+  code lists it as read-only. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an
@@ -380,7 +379,7 @@ records `unit:write` with outcome `denied` in the audit log.
   grant of the person who started the job adds an action. Before the phase
   passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
   `unit:read-secrets`, `unit:decrypt`, `unit:write`,
-  `unit:claim-register`, `job:read`, `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
+  `unit:claim-register` and `job:read`. The action `unit:write` is then for the
   lock of the plan, or for the lease of a Pulumi preview: the server refuses
   each state write of such a phase. The job registers the apply claim of its plan
   with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an

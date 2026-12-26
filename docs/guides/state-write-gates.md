@@ -157,6 +157,9 @@ decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
+An apply job cannot restore an older version. It can import a deployment, and the
+content of this import can be old. The gates check the import as each other write.
+
 A job token never changes the tags of a stack or a manual lock, in any phase. It
 also never changes a grant, even when the person who started the job is an
 administrator. The server answers `403` with the code `access.denied`, and the
@@ -173,6 +176,11 @@ A job acts only on what it started itself, in each phase:
 
 For an update or a restore, the server answers `403` with the code `access.denied`
 and writes a denied `unit:write` entry to the audit log.
+
+The text of a `403` for a job token says that the job token is the reason. It
+names the action when an action is missing. The job token has a short list of
+actions, and not the rights of the person who started the job. Do such a step
+outside the job, with your own access token.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
@@ -504,6 +512,18 @@ Writes to opentofu are frozen. (error gate.denied, decision record gdr-yzimt6xg4
 A refused state version with no lock starts with this sentence: "The server
 refused this state version, so resources may exist that no stored state
 records."
+
+When this occurs at the end of `tofu apply`, OpenTofu writes the new state to
+`errored.tfstate` in the working directory. Keep this file. Do not run `tofu
+apply` again first. When the cause of the refusal is gone, run:
+
+```sh
+tofu state push errored.tfstate
+```
+
+A write with no lock is also refused when the server does not get the whole
+state in 30 seconds. To upload a large state on a slow connection, use the lock.
+Do not set `-lock=false`.
 
 OpenTofu does not print the body of a 403 from the HTTP backend. It prints one
 of these texts:
