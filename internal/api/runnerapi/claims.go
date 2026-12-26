@@ -177,7 +177,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
-		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target, reasonNoAction)
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target, reasonOtherUnit)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -224,7 +224,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 // of one whose job has no apply phase. It writes the denied entry.
 func (h *Handler) checkClaimJob(r *http.Request, caller *claimCaller, target *claimTarget, jobID string) error {
 	if err := caller.bindJob(jobID); err != nil {
-		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonNoAction)
+		h.recordClaimDenial(r, caller, identity.ActionUnitClaimRegister, target, reasonOtherJob)
 
 		return err
 	}
@@ -280,6 +280,10 @@ const (
 	reasonNoAction = "the caller may not do this action on the claims of the workspace"
 	reasonNoApply  = "the job has no apply phase"
 	reasonClaimJob = "the job of the token cannot register the claim"
+	// reasonOtherJob is also for an access token, because it has no job.
+	reasonOtherJob  = "the caller is not the job of the claim"
+	reasonOtherUnit = "the job token is for another workspace"
+	reasonJobRenew  = "a job token renews no claim"
 )
 
 // recordJobDenial writes the denied entry when err refuses the claim because of the
@@ -350,7 +354,7 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	// registry on this route. The principal check of the store does not help
 	// here: a job token has the subject of the person who started the job.
 	if caller.viaJobToken() {
-		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target, reasonNoAction)
+		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target, reasonJobRenew)
 		h.writeError(ctx, w, fmt.Errorf("%w: a job token renews no claim", workspace.ErrClaimNotFound))
 
 		return
@@ -460,7 +464,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	if bindErr := caller.bindList(target); bindErr != nil {
-		h.recordClaimDenial(r, &caller, identity.ActionUnitRead, &target, reasonNoAction)
+		h.recordClaimDenial(r, &caller, identity.ActionUnitRead, &target, reasonOtherUnit)
 		h.writeError(ctx, w, bindErr)
 
 		return
@@ -775,8 +779,9 @@ func (h *Handler) authorizeClaim(
 }
 
 // recordClaimDenial writes the denied entry, with reason, of a caller that may not do
-// action on the workspace. The limiter of the recorder holds repeated entries. The entry never
-// changes the answer: the recorder logs and counts a failure.
+// action on the workspace. The limiter of the recorder holds repeated entries of one reason, so
+// that a refusal never hides one with another cause. The entry never changes the answer: the
+// recorder logs and counts a failure.
 func (h *Handler) recordClaimDenial(
 	r *http.Request, caller *claimCaller, action identity.Action, target *claimTarget, reason string,
 ) {
