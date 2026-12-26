@@ -78,6 +78,10 @@ var (
 	// because of a refused connection or a timeout. It is an ErrUnavailable.
 	// An answer that the server refuses is not an ErrNoAnswer.
 	ErrNoAnswer = fmt.Errorf("%w: it does not answer", ErrUnavailable)
+	// ErrFactsNoAnswer reports a Producer whose storage gave an error or no
+	// answer. The facts can exist, so the warning of the decision says that the
+	// storage did not answer.
+	ErrFactsNoAnswer = errors.New("the storage of the facts did not answer")
 	// ErrNotFound reports a gate, a limit, a rule, a path set or a decision
 	// record that does not exist in the scope that the call names.
 	ErrNotFound = errors.New("gate: object not found")

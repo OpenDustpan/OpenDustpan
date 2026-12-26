@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -485,6 +486,28 @@ func TestChangePlannedProducerFails(t *testing.T) {
 				t.Fatalf("paths = %+v, want one false entry for each path set", f.Paths)
 			}
 		})
+	}
+}
+
+// TestChangePlannedNamesTheStorageThatDidNotAnswer proves that the record of a denied
+// change says that the storage did not answer, and not that the facts do not exist.
+func TestChangePlannedNamesTheStorageThatDidNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	silent := fakeProducer{group: gate.GroupPlan, fill: func(gate.Change, int, *gate.Facts) error {
+		return fmt.Errorf("%w: %w", gate.ErrFactsNoAnswer, errProducer)
+	}}
+
+	e := newPlannedEnv(t, nil, changeProducer(), silent)
+	e.putPlannedGate(t, newSWGate(atUnit, "g", "!context.plan.available", gate.OutcomeDeny, ""))
+
+	d, err := e.svc.Evaluate(t.Context(), e.change(t, "web"))
+	rec := e.onlyRecord(t)
+	checkPlannedOutcome(t, d, err, rec, gate.ResultDeny)
+
+	text := strings.Join(rec.Warnings, "\n")
+	if !strings.Contains(text, "the plan storage did not answer") || strings.Contains(text, errProducer.Error()) {
+		t.Errorf("warnings of the record = %q, want the storage and not its error", rec.Warnings)
 	}
 }
 

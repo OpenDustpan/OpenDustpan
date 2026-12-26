@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/planfacts"
@@ -344,14 +345,20 @@ func refusedOpen(err, want error) hostileCase {
 	}
 }
 
-// brokenRead returns the case of a plan whose content is r and whose Close gives err.
-func brokenRead(r io.Reader, err, want error) hostileCase {
+// brokenRead returns the case of a plan whose content is what content returns, for each
+// open, and whose Close gives err.
+func brokenRead(content func() io.Reader, err, want error) hostileCase {
 	return hostileCase{
 		job: nil, change: nil, want: want,
 		parts: func(context.Context, string, job.OutputKind) (io.ReadCloser, error) {
-			return closer{Reader: r, err: err}, nil
+			return closer{Reader: content(), err: err}, nil
 		},
 	}
+}
+
+// failingRead returns a content whose read gives err.
+func failingRead(err error) func() io.Reader {
+	return func() io.Reader { return iotest.ErrReader(err) }
 }
 
 func unknownPlans() map[string]hostileCase {
@@ -405,9 +412,9 @@ func unknownPlans() map[string]hostileCase {
 		"content deleted":  refusedOpen(fmt.Errorf("part: %w", job.ErrNotFound), planfacts.ErrUnknown),
 		"key shredded":     refusedOpen(secret.ErrShredded, planfacts.ErrUnknown),
 		"store fault":      refusedOpen(errFault, errFault),
-		"damaged":          brokenRead(iotest.ErrReader(secret.ErrDecrypt), nil, planfacts.ErrUnknown),
-		"read fault":       brokenRead(iotest.ErrReader(errFault), nil, errFault),
-		"fault at the end": brokenRead(strings.NewReader(whole), errFault, errFault),
+		"damaged":          brokenRead(failingRead(secret.ErrDecrypt), nil, planfacts.ErrUnknown),
+		"read fault":       brokenRead(failingRead(errFault), nil, errFault),
+		"fault at the end": brokenRead(func() io.Reader { return strings.NewReader(whole) }, errFault, errFault),
 	}
 }
 
@@ -548,25 +555,110 @@ func TestProduceErrorHoldsNoTextOfThePlan(t *testing.T) {
 	}
 }
 
-// TestProduceLimitsTheTime proves that the read of a plan has a time limit when the
-// caller sets none.
-func TestProduceLimitsTheTime(t *testing.T) {
+// TestProduceJobIsGone proves that a job that does not exist is not a fault of a store.
+func TestProduceJobIsGone(t *testing.T) {
 	t.Parallel()
 
-	unit := unitOf(t, "opentofu", "acme", "ws-1")
-	limited := false
-	parts := partsFunc(func(ctx context.Context, _ string, _ job.OutputKind) (io.ReadCloser, error) {
-		_, limited = ctx.Deadline()
+	gone := jobsFunc(func(context.Context, job.ID) (job.Job, error) {
+		var none job.Job
 
-		return nil, errFault
+		return none, job.ErrNotFound
 	})
 
 	var f gate.Facts
 
-	err := newProducer(t, holding(plannedJob(unit)), parts).Produce(t.Context(), changeOf(unit), 0, &f)
-	if !errors.Is(err, errFault) || !limited {
-		t.Fatalf("Produce() = %v, limited = %t, want a read with a time limit", err, limited)
+	err := newProducer(t, gone, text("")).
+		Produce(t.Context(), changeOf(unitOf(t, "opentofu", "acme", "ws-1")), 0, &f)
+	if !errors.Is(err, planfacts.ErrUnknown) || errors.Is(err, gate.ErrFactsNoAnswer) {
+		t.Fatalf("Produce() = %v, want ErrUnknown and not ErrFactsNoAnswer", err)
 	}
+}
+
+// TestProduceTriesAStorageFaultAgain proves that a short fault of a store costs a pause
+// and not the plan, that three faults end the read, and that a plan which no later read
+// can make known gets one try.
+func TestProduceTriesAStorageFaultAgain(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		faults int
+		fault  error
+		tries  int
+		took   time.Duration
+		want   error
+	}{
+		"no fault":     {faults: 0, fault: nil, tries: 1, took: 0, want: nil},
+		"one fault":    {faults: 1, fault: errFault, tries: 2, took: 500 * time.Millisecond, want: nil},
+		"two faults":   {faults: 2, fault: errFault, tries: 3, took: 1500 * time.Millisecond, want: nil},
+		"three faults": {faults: 3, fault: errFault, tries: 3, took: 1500 * time.Millisecond, want: gate.ErrFactsNoAnswer},
+		"deleted plan": {faults: 3, fault: job.ErrNotFound, tries: 1, took: 0, want: planfacts.ErrUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				unit, tries, start := unitOf(t, "opentofu", "acme", "ws-1"), 0, time.Now()
+				parts := partsFunc(func(context.Context, string, job.OutputKind) (io.ReadCloser, error) {
+					if tries++; tries <= tc.faults {
+						return nil, tc.fault
+					}
+
+					return io.NopCloser(strings.NewReader(destroyPlan())), nil
+				})
+
+				var f gate.Facts
+
+				err := newProducer(t, holding(plannedJob(unit)), parts).Produce(t.Context(), changeOf(unit), 0, &f)
+				if !errors.Is(err, tc.want) || f.Plan.Available != (tc.want == nil) {
+					t.Fatalf("Produce() = %v with %+v, want %v", err, f.Plan, tc.want)
+				}
+
+				if took := time.Since(start); tries != tc.tries || took != tc.took {
+					t.Errorf("%d tries in %v, want %d in %v", tries, took, tc.tries, tc.took)
+				}
+			})
+		})
+	}
+}
+
+// TestProduceLimitsTheTime proves that a store that never answers holds the caller for
+// one minute in all, and that the end of the context of the caller stops a pause.
+func TestProduceLimitsTheTime(t *testing.T) {
+	t.Parallel()
+
+	unit := unitOf(t, "opentofu", "acme", "ws-1")
+
+	synctest.Test(t, func(t *testing.T) {
+		silent := partsFunc(func(ctx context.Context, _ string, _ job.OutputKind) (io.ReadCloser, error) {
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		var f gate.Facts
+
+		start := time.Now()
+		err := newProducer(t, holding(plannedJob(unit)), silent).Produce(t.Context(), changeOf(unit), 0, &f)
+
+		if took := time.Since(start); !errors.Is(err, gate.ErrFactsNoAnswer) || took != time.Minute {
+			t.Errorf("Produce() = %v after %v, want ErrFactsNoAnswer after one minute", err, took)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+
+		var f gate.Facts
+
+		start := time.Now()
+		faulty := refusedOpen(errFault, nil).parts
+		err := newProducer(t, holding(plannedJob(unit)), faulty).Produce(ctx, changeOf(unit), 0, &f)
+
+		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != time.Millisecond {
+			t.Errorf("Produce() = %v after %v, want the end of the context after 1ms", err, took)
+		}
+	})
 }
 
 func TestNewNeedsItsPorts(t *testing.T) {

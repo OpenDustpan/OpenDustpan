@@ -22,6 +22,14 @@ import (
 // not answer must not hold the reconcile of the other jobs.
 const readLimit = time.Minute
 
+// A short fault of a store must not end a job, so the read has readTries tries inside
+// readLimit, with a pause of retryPause before the second one and twice that before
+// the third one.
+const (
+	readTries  = 3
+	retryPause = 500 * time.Millisecond
+)
+
 // ErrMissingDependency reports a New call without a required port.
 var ErrMissingDependency = errors.New("planfacts: a required dependency is missing")
 
@@ -81,7 +89,8 @@ func New(jobs Jobs, parts Parts, readers ...plansummary.PlanReader) (*Producer, 
 func (*Producer) Group() gate.Group { return gate.GroupPlan }
 
 // Produce implements gate.Producer. It returns an error that matches ErrUnknown for
-// a plan that no later read can make known, and another error for a fault of a store.
+// a plan that no later read can make known. It tries a fault of a store again, and
+// then returns an error that matches gate.ErrFactsNoAnswer.
 func (p *Producer) Produce(ctx context.Context, c gate.Change, unit int, f *gate.Facts) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("facts of a plan: %w", err)
@@ -94,7 +103,7 @@ func (p *Producer) Produce(ctx context.Context, c gate.Change, unit int, f *gate
 	limited, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
 
-	facts, err := p.read(limited, c, c.Units[unit])
+	facts, err := p.readWithRetry(limited, c, c.Units[unit])
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("facts of the plan of job %s: %w", c.Ref.ID, ctxErr)
@@ -108,11 +117,45 @@ func (p *Producer) Produce(ctx context.Context, c gate.Change, unit int, f *gate
 	return nil
 }
 
+// readWithRetry returns the result of read. It reads again after a fault of a store,
+// and gives the last fault when no try is left or the time of ctx ends.
+func (p *Producer) readWithRetry(
+	ctx context.Context, c gate.Change, unit identity.Object,
+) (gate.PlanFacts, error) {
+	for try := 1; ; try++ {
+		facts, err := p.read(ctx, c, unit)
+		if err == nil || errors.Is(err, ErrUnknown) {
+			return facts, err
+		}
+
+		if try == readTries || !pause(ctx, time.Duration(try)*retryPause) {
+			return facts, fmt.Errorf("%w: %w", gate.ErrFactsNoAnswer, err)
+		}
+	}
+}
+
+// pause waits for d. It reports false when ctx ends first.
+func pause(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // read returns the counts of the plan that the current phase of the job applies.
 func (p *Producer) read(ctx context.Context, c gate.Change, unit identity.Object) (gate.PlanFacts, error) {
 	var none gate.PlanFacts
 
 	j, err := p.jobs.Get(ctx, job.ID(c.Ref.ID))
+	if errors.Is(err, job.ErrNotFound) {
+		return none, fmt.Errorf("%w: the job is gone: %w", ErrUnknown, err)
+	}
+
 	if err != nil {
 		return none, fmt.Errorf("read the job: %w", err)
 	}

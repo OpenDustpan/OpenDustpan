@@ -63,5 +63,5 @@ Out of scope:
 none
 
 - Does an unknown plan make a gate match by itself? No. ADR 226 decision 3 lets the author choose with the flag. The lead decided on 2026-12-26 to keep the rule and to make the unknown visible.
-- Does a fault of a store make the server read the plan again? No. The plan is then unknown, as ADR 226 decision 12 says, and a new job tries again. The user documentation says so.
+- Does a fault of a store make the server read the plan again? Yes, up to three times in one minute. Then the plan is unknown, as ADR 226 decision 12 says, and the record says that the storage did not answer. ADR 224 decision 13 is about an error of a gate or of the engine, so it does not conflict. The lead decided this on 2026-12-26.
 - What does an import, a move and a forget count as? As a change. The group has no field for them, and each one changes the state.

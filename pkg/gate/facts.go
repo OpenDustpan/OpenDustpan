@@ -527,6 +527,8 @@ type Producer interface {
 	// facts. The caller then sets the group to its zero value with
 	// available false for a group with HasAvailable, and never keeps a
 	// partial value. For a group with no flag, the evaluation fails with
-	// ErrUnavailable. Produce returns ctx.Err() when ctx ends.
+	// ErrUnavailable. An error that matches ErrFactsNoAnswer says that the
+	// storage of the facts did not answer, and the warning of the decision
+	// says so too. Produce returns ctx.Err() when ctx ends.
 	Produce(ctx context.Context, c Change, unit int, f *Facts) error
 }
