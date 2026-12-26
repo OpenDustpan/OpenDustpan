@@ -1200,6 +1200,42 @@ func TestRedeemNeedsAFactorThatCounts(t *testing.T) {
 	faWant(t, "built-in MFA off", passed, http.StatusOK, "")
 }
 
+// personWithNoFactor is a gate of the second factor for a person with no factor.
+type personWithNoFactor struct{ *fakeSecondFactor }
+
+func (personWithNoFactor) HasFactor(context.Context, string) (bool, error) { return false, nil }
+
+// TestRedeemNamesNoSignInThatCannotHelp: while built-in MFA is on, a local user
+// with no factor gets no step from a new sign-in with the password. So the refusal
+// tells the person to enroll a passkey and names no path of a sign-in.
+func TestRedeemNamesNoSignInThatCannotHelp(t *testing.T) {
+	t.Parallel()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	apiserver.SetMFAForTest(f.handler.Handler, stepPolicy{on: true, err: nil})
+	apiserver.SetSecondFactorForTest(f.handler.Handler, personWithNoFactor{fakeSecondFactor: new(fakeSecondFactor)})
+
+	base := accessFixture{
+		store: f.store, path: f.path, sessions: f.sessions, handler: f.handler, passwords: f.limiter, tokens: nil,
+	}
+	cookie, csrf, _ := base.sessionWith(t, "alice", "local", faNow(), sessionauth.SignInPassword)
+
+	rec := f.send(t, http.MethodPost, faRedeemPath, faCodeBody(code), faCaller{
+		headers: map[string]string{
+			"Cookie": cookie.String(), "Sec-Fetch-Site": "same-origin", apiserver.CSRFHeader: csrf,
+		},
+		token: "", session: "", age: 0, noCSRF: false,
+	})
+	faWant(t, "a person with no factor", rec, http.StatusForbidden, "mfa.fresh-step-required")
+
+	if body := rec.Body.String(); strings.Contains(body, "reauthenticate") ||
+		!strings.Contains(body, "enroll a passkey") {
+		t.Errorf("body = %s, want the enrollment of a passkey and no path of a sign-in", body)
+	}
+}
+
 // TestStepsThatStayAreNotGated: the handler of this fixture runs with the
 // setting freshAuthEnabled off. The first-administrator code asks for its step
 // as before: a stale sign-in is refused with mfa.fresh-step-required, and a

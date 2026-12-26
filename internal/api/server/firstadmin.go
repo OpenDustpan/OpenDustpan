@@ -510,6 +510,9 @@ func (h *Handler) checkRedeemFreshness(r *http.Request, caller *sessionCaller) e
 		refusal.url = answer.Path
 
 		return refusal
+	case answer.Verdict == sessionauth.StepNoFactor:
+		// No new sign-in gives the step, so the answer names none.
+		return errNoFactorStep
 	default:
 		return errFreshStepRequired
 	}
