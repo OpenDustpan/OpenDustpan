@@ -251,14 +251,14 @@ func (coverageWorkspaces) DiscardJSONRendering(
 
 func (coverageWorkspaces) CheckUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "", workspace.ErrStateVersionNotFound
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{}, workspace.ErrStateVersionNotFound
 }
 
 func (coverageWorkspaces) CheckJSONRenderingUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token,
-) (namespace.Name, error) {
-	return "", workspace.ErrStateVersionNotFound
+) (workspace.UploadOwner, error) {
+	return workspace.UploadOwner{}, workspace.ErrStateVersionNotFound
 }
 
 // tfeRefs formats the TFE-compatible table as method and path pairs.
