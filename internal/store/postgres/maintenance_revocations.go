@@ -395,6 +395,9 @@ type replayStep func(ctx context.Context, q *db.Queries, r maintenance.Revocatio
 func replayPlan(kind string) ([]replayStep, bool) {
 	switch kind {
 	case maintenance.RevokedSession:
+		// Defense in depth: endRestoredSessions ends every session of the restore
+		// after the replay. This step stays and does not rely on it. It also
+		// keeps the time and the reason of the end that a person made.
 		return []replayStep{replayEndSession}, true
 	case maintenance.RevokedToken:
 		return []replayStep{replayRevokeToken}, true

@@ -341,7 +341,7 @@ type protection struct {
 }
 
 // protectionCause is one grant that makes a reach protected: the grant, the
-// sensitive action that it gives on its object, and the act-as path to the
+// protecting action that it gives on its object, and the act-as path to the
 // principal that holds the grant.
 type protectionCause struct {
 	grantID string
@@ -367,11 +367,11 @@ func compareCauses(a, b protectionCause) int {
 	return strings.Compare(string(a.held.Action), string(b.held.Action))
 }
 
-// ProtectedBy reports whether r holds a sensitive action on an object that
+// ProtectedBy reports whether r holds a protecting action on an object that
 // is not confined to one namespace, as Protected computes it for a group:
 // the same rules and the same errors. When r is protected, it calls cause
 // one time with one grant that makes r protected: the grant ID, the
-// sensitive action that the grant gives on its object, and the act-as path.
+// protecting action that the grant gives on its object, and the act-as path.
 // The act-as path holds the IDs of the service principals that r acts as to
 // reach the holder of the grant, in order. It is empty when r holds the
 // grant itself. Of several grants, it names the one with the shortest
@@ -392,9 +392,10 @@ func (r Reach) ProtectedBy(
 	return p.protected, nil
 }
 
-// protected reports whether r holds a sensitive action on an object that
-// is not confined to one namespace. An action that no family classifies
-// returns ErrUnknownAction, so that a new action fails closed.
+// protected reports whether r holds a sensitive action, or a data action that
+// gives access, on an object that is not confined to one namespace. An action
+// that no family classifies returns ErrUnknownAction, so that a new action
+// fails closed.
 func (r Reach) protected(ctx context.Context) (protection, error) {
 	var causes []protectionCause
 
@@ -416,7 +417,7 @@ func (r Reach) protected(ctx context.Context) (protection, error) {
 				return protection{}, fmt.Errorf("%w: %q", ErrUnknownAction, action)
 			}
 
-			if installWide && IsSensitive(action) {
+			if installWide && protectsInstallWide(action) {
 				c := e.causes[action]
 				held := HeldAction{Action: action, Object: e.object}
 				causes = append(causes, protectionCause{grantID: c.grantID, held: held, actAs: slices.Clone(c.actAs)})
@@ -640,7 +641,10 @@ func checkReachConfig(cfg ReachConfig) error {
 // installation or on a principal of the installation. A sensitive action
 // is each action of the operator, the administration and the delegation
 // families, except the read-only server actions: each server:read-*
-// action. A namespace, a collection, a unit and a principal of a namespace
+// action. A data action that gives access, for example
+// namespace:manage-access, counts too when it is held on the installation,
+// because it covers every namespace there. A namespace, a collection, a unit
+// and a principal of a namespace
 // are confined to one namespace, so a sensitive action on them does not
 // make the group protected.
 //

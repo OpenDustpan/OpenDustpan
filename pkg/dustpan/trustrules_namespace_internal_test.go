@@ -98,9 +98,7 @@ func (w *trustNamespaceWorld) service(t *testing.T) *trustrulesvc.Service {
 func freshContext(t *testing.T) context.Context {
 	t.Helper()
 
-	return sessionauth.WithSignIn(
-		sessionauth.WithSession(t.Context()), sessionauth.SignIn{At: trustNamespaceNow(), Provider: "test"},
-	)
+	return sessionauth.WithSession(t.Context(), sessionauth.SignIn{At: trustNamespaceNow(), Provider: "test"})
 }
 
 func (w *trustNamespaceWorld) save(ctx context.Context, rules *trustrulesvc.Service) error {

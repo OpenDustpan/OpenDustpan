@@ -39,6 +39,10 @@ func reconcileCases() []suiteCase {
 		{"a job keeps the time of its last state change, and List filters by it", testStateChangedAt},
 		{"the reconcile leaves a locked job queued and dispatches it after the unlock", testReconcileLocked},
 		{"the reconcile dispatches a queued job when the unit is free again", testReconcileUnitBusy},
+		{"the reconcile shows the freeze that a queued job waits for", testReconcileFrozen},
+		{"a job that plans again records the freeze again", testReconcileFrozenAfterReplan},
+		{"the reconcile shows a new holder of a queued job one time", testReconcileNewHolder},
+		{"a hold refuses a wait that is not valid", testHoldHostile},
 		{"the reconcile moves a queued job with a closed gate to awaiting-approval", testReconcileGate},
 		{"the reconcile dispatches a queued job whose gate has its approval", testReconcileApprovedGate},
 		{"the reconcile dispatches after the approver left the group", testReconcileApproverLeftGroup},
@@ -233,20 +237,11 @@ func testReconcileLocked(t *testing.T, h Harness) {
 	j.Wait = job.WaitLocked
 	queued := create(t, h, f, j, nil)
 
-	res := runReconcile(t, h, 0)
-	if res.Waiting != 1 || res.Dispatched != 0 {
-		t.Fatalf("reconcile under a manual lock = %+v; want one waiting job", res)
-	}
-
-	assertState(t, h, queued.ID, job.StateQueued)
-
-	if n := reconcileEntries(t, h, f, queued.ID); n != 0 {
-		t.Fatalf("a refused dispatch wrote %d audit entries, want none", n)
-	}
+	waitsAt(t, h, f, queued.ID, job.WaitHold{Reason: job.WaitLocked, For: "unit"})
 
 	unlockUnit(t, h, f)
 
-	res = runReconcile(t, h, 0)
+	res := runReconcile(t, h, 0)
 	if res.Dispatched != 1 {
 		t.Fatalf("reconcile after the unlock = %+v; want one dispatch", res)
 	}
@@ -257,8 +252,110 @@ func testReconcileLocked(t *testing.T, h Harness) {
 			got.Phases[0].Operation, err)
 	}
 
-	if n := reconcileEntries(t, h, f, queued.ID); n != 1 {
-		t.Fatalf("the dispatch wrote %d audit entries of the reconcile, want 1", n)
+	if got.Wait != job.WaitNone || got.WaitsFor != "" {
+		t.Fatalf("wait after the dispatch = %q for %q, want none", got.Wait, got.WaitsFor)
+	}
+
+	const entries = 2
+	if n := reconcileEntries(t, h, f, queued.ID); n != entries {
+		t.Fatalf("the wait and the dispatch wrote %d audit entries of the reconcile, want %d", n, entries)
+	}
+}
+
+// testReconcileFrozen checks that a job in a freeze shows the freeze. The first pass
+// changes the job and writes one denied entry, and the next passes write nothing.
+// Another freeze gets its own entry.
+func testReconcileFrozen(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	queued := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+
+	first := freeze(t, h, f)
+	waitsAt(t, h, f, queued.ID, job.WaitHold{Reason: job.WaitFrozen, For: first.ID})
+
+	e := entry(f.unit, job.ActionNamespaceManageFreezes)
+	if err := h.Freezes.EndFreeze(t.Context(), first.ID, "bo", f.fence, e); err != nil {
+		t.Fatalf("EndFreeze = %v", err)
+	}
+
+	second := freeze(t, h, f)
+	waitsAt(t, h, f, queued.ID, job.WaitHold{Reason: job.WaitFrozen, For: second.ID})
+}
+
+// testReconcileFrozenAfterReplan checks that a job that waits in the same freeze after
+// a new plan phase has one more entry: the new plan phase ended the first wait.
+func testReconcileFrozenAfterReplan(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	waiting := planned(t, h, f, "1", time.Now())
+	hold := job.WaitHold{Reason: job.WaitFrozen, For: freeze(t, h, f).ID}
+
+	waitsAt(t, h, f, waiting.ID, hold)
+
+	cur := jobOf(t, h, waiting.ID)
+	cur = apply(t, h, f, change(&cur, job.EventReplan))
+	cur = apply(t, h, f, dispatch(&cur))
+	cur = claimed(t, h, f, &cur, "runner-1")
+
+	if cur = apply(t, h, f, change(&cur, job.EventPhaseDone)); cur.Current != 1 || cur.Wait != job.WaitNone {
+		t.Fatalf("job after the new plan phase is at phase %d and waits at %q; want phase 1 and no wait",
+			cur.Current, cur.Wait)
+	}
+
+	waitsAt(t, h, f, waiting.ID, hold)
+}
+
+// testReconcileNewHolder checks that a job shows the lock after the unit is free,
+// and that this change has its own entry.
+func testReconcileNewHolder(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	holder := runApplyPhase(t, h, f)
+	waiting := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+
+	waitsAt(t, h, f, waiting.ID, job.WaitHold{Reason: job.WaitUnitBusy, For: string(holder.ID)})
+	apply(t, h, f, change(&holder, job.EventCancel))
+	lockUnit(t, h, f)
+	waitsAt(t, h, f, waiting.ID, job.WaitHold{Reason: job.WaitLocked, For: "unit"})
+
+	held := jobOf(t, h, waiting.ID)
+	if got := apply(t, h, f, change(&held, job.EventCancel)); got.Wait != job.WaitNone || got.WaitsFor != "" {
+		t.Fatalf("canceled job waits at %q for %q, want none", got.Wait, got.WaitsFor)
+	}
+}
+
+// waitsAt runs the reconcile two times, and fails t unless the queued job id waits
+// and shows the wait want. The first run writes the wait with one entry, and the
+// second run writes nothing.
+func waitsAt(t *testing.T, h Harness, f fixture, id job.ID, want job.WaitHold) {
+	t.Helper()
+
+	before := reconcileEntries(t, h, f, id)
+	version := int64(0)
+
+	for run := range 2 {
+		if res := runReconcile(t, h, 0); res.Waiting != 1 || res.Dispatched != 0 || res.Failed != 0 {
+			t.Fatalf("reconcile %d of a job that waits = %+v; want one waiting job", run, res)
+		}
+
+		got, err := h.Jobs.Get(t.Context(), id)
+		if err != nil || got.State != job.StateQueued || got.Wait != want.Reason || got.WaitsFor != want.For {
+			t.Fatalf("job after reconcile %d = %s, waits at %q for %q, %v; want queued at %q for %q", run, got.State,
+				got.Wait, got.WaitsFor, err, want.Reason, want.For)
+		}
+
+		if run > 0 && got.Version != version {
+			t.Fatalf("version after a second run = %d, want %d: the wait did not change", got.Version, version)
+		}
+
+		version = got.Version
+
+		if n := reconcileEntries(t, h, f, id) - before; n != 1 {
+			t.Fatalf("reconcile %d: the wait wrote %d audit entries in all, want 1", run, n)
+		}
 	}
 }
 
@@ -269,11 +366,7 @@ func testReconcileUnitBusy(t *testing.T, h Harness) {
 	holder := runApplyPhase(t, h, f)
 	waiting := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
 
-	if res := runReconcile(t, h, 0); res.Waiting != 1 || res.Dispatched != 0 {
-		t.Fatalf("reconcile while %s holds the unit = %+v; want one waiting job", holder.ID, res)
-	}
-
-	assertState(t, h, waiting.ID, job.StateQueued)
+	waitsAt(t, h, f, waiting.ID, job.WaitHold{Reason: job.WaitUnitBusy, For: string(holder.ID)})
 
 	apply(t, h, f, change(&holder, job.EventCancel))
 

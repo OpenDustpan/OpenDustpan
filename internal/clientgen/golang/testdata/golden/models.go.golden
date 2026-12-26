@@ -187,12 +187,14 @@ const (
 	ErrorCodeGateLimitMembership                   ErrorCode = "gate.limit-membership"
 	ErrorCodeGateLimited                           ErrorCode = "gate.limited"
 	ErrorCodeGateNotFound                          ErrorCode = "gate.not-found"
+	ErrorCodeGateObjectExists                      ErrorCode = "gate.object-exists"
 	ErrorCodeGateRuleFailed                        ErrorCode = "gate.rule-failed"
 	ErrorCodeGateUnavailable                       ErrorCode = "gate.unavailable"
 	ErrorCodeGateVersionConflict                   ErrorCode = "gate.version-conflict"
 	ErrorCodeGitHostAppBudgetSpent                 ErrorCode = "git-host.app-budget-spent"
 	ErrorCodeGitHostAppNoRotation                  ErrorCode = "git-host.app-no-rotation"
 	ErrorCodeGitHostAppNotRegistered               ErrorCode = "git-host.app-not-registered"
+	ErrorCodeGitHostConnectionInUse                ErrorCode = "git-host.connection-in-use"
 	ErrorCodeGitHostInstallationNotAssigned        ErrorCode = "git-host.installation-not-assigned"
 	ErrorCodeGitHostLinkAccountInvalid             ErrorCode = "git-host.link-account-invalid"
 	ErrorCodeGitHostLinkBodyInvalid                ErrorCode = "git-host.link-body-invalid"
@@ -220,11 +222,14 @@ const (
 	ErrorCodeIssuerNotConfigured                   ErrorCode = "issuer.not-configured"
 	ErrorCodeJobAgentDenied                        ErrorCode = "job.agent-denied"
 	ErrorCodeJobAlreadyApproved                    ErrorCode = "job.already-approved"
+	ErrorCodeJobBaseCommitGone                     ErrorCode = "job.base-commit-gone"
 	ErrorCodeJobConflict                           ErrorCode = "job.conflict"
 	ErrorCodeJobDamaged                            ErrorCode = "job.damaged"
 	ErrorCodeJobFinished                           ErrorCode = "job.finished"
 	ErrorCodeJobFrozen                             ErrorCode = "job.frozen"
 	ErrorCodeJobGateEnforced                       ErrorCode = "job.gate-enforced"
+	ErrorCodeJobGitHostRefused                     ErrorCode = "job.git-host-refused"
+	ErrorCodeJobGitHostUnavailable                 ErrorCode = "job.git-host-unavailable"
 	ErrorCodeJobInvalid                            ErrorCode = "job.invalid"
 	ErrorCodeJobLimit                              ErrorCode = "job.limit"
 	ErrorCodeJobLogNotAvailable                    ErrorCode = "job.log-not-available"
@@ -240,6 +245,7 @@ const (
 	ErrorCodeJobPolicyDenied                       ErrorCode = "job.policy-denied"
 	ErrorCodeJobSelfApproval                       ErrorCode = "job.self-approval"
 	ErrorCodeJobSourceFilterUnavailable            ErrorCode = "job.source-filter-unavailable"
+	ErrorCodeJobTooManyEdits                       ErrorCode = "job.too-many-edits"
 	ErrorCodeJobUnsupported                        ErrorCode = "job.unsupported"
 	ErrorCodeJobWrongState                         ErrorCode = "job.wrong-state"
 	ErrorCodeJournalBatchInvalid                   ErrorCode = "journal.batch-invalid"
@@ -367,6 +373,7 @@ const (
 	ErrorCodeProfileConflict                       ErrorCode = "profile.conflict"
 	ErrorCodeProfileDeletionProtected              ErrorCode = "profile.deletion-protected"
 	ErrorCodeProfileFinal                          ErrorCode = "profile.final"
+	ErrorCodeProfileFlagChangeNeedsManage          ErrorCode = "profile.flag-change-needs-manage"
 	ErrorCodeProfileImportCycle                    ErrorCode = "profile.import-cycle"
 	ErrorCodeProfileInUse                          ErrorCode = "profile.in-use"
 	ErrorCodeProfileInvalid                        ErrorCode = "profile.invalid"
@@ -377,6 +384,7 @@ const (
 	ErrorCodeProfileReference                      ErrorCode = "profile.reference"
 	ErrorCodeProfileRoutingChangeNeedsOpen         ErrorCode = "profile.routing-change-needs-open"
 	ErrorCodeProfileSchemaVersion                  ErrorCode = "profile.schema-version"
+	ErrorCodeProfileUnfinished                     ErrorCode = "profile.unfinished"
 	ErrorCodeRegistryArchiveCorrupt                ErrorCode = "registry.archive-corrupt"
 	ErrorCodeRegistryArchiveSetRefused             ErrorCode = "registry.archive-set-refused"
 	ErrorCodeRegistryBadArchive                    ErrorCode = "registry.bad-archive"
@@ -407,6 +415,7 @@ const (
 	ErrorCodeRequestIdempotencyKeyUnavailable      ErrorCode = "request.idempotency-key-unavailable"
 	ErrorCodeRequestIdempotencyKeyUnsupported      ErrorCode = "request.idempotency-key-unsupported"
 	ErrorCodeRequestIfMatchInvalid                 ErrorCode = "request.if-match-invalid"
+	ErrorCodeRequestIfNoneMatchInvalid             ErrorCode = "request.if-none-match-invalid"
 	ErrorCodeRequestInvalidObject                  ErrorCode = "request.invalid-object"
 	ErrorCodeRequestInvalidPath                    ErrorCode = "request.invalid-path"
 	ErrorCodeRequestInvalidQuery                   ErrorCode = "request.invalid-query"
@@ -451,6 +460,7 @@ const (
 	ErrorCodeServerMethodNotAllowed                ErrorCode = "server.method-not-allowed"
 	ErrorCodeServerRouteNotFound                   ErrorCode = "server.route-not-found"
 	ErrorCodeSessionCsrf                           ErrorCode = "session.csrf"
+	ErrorCodeSessionEndedByTime                    ErrorCode = "session.ended-by-time"
 	ErrorCodeSessionOtherSite                      ErrorCode = "session.other-site"
 	ErrorCodeSessionReasonRequired                 ErrorCode = "session.reason-required"
 	ErrorCodeSettingsKeyUnknown                    ErrorCode = "settings.key-unknown"
@@ -509,6 +519,7 @@ const (
 	ErrorCodeStateVersionTooComplex                ErrorCode = "state-version.too-complex"
 	ErrorCodeStateVersionTooLarge                  ErrorCode = "state-version.too-large"
 	ErrorCodeStateVersionUploadDenied              ErrorCode = "state-version.upload-denied"
+	ErrorCodeStateVersionUploadLocked              ErrorCode = "state-version.upload-locked"
 	ErrorCodeStateVersionWholeUnitLocked           ErrorCode = "state-version.whole-unit-locked"
 	ErrorCodeStateBadPath                          ErrorCode = "state.bad-path"
 	ErrorCodeStateReadTimeout                      ErrorCode = "state.read-timeout"
@@ -581,6 +592,10 @@ const (
 	ErrorCodeUpdateNotFound                        ErrorCode = "update.not-found"
 	ErrorCodeUpdateTooLarge                        ErrorCode = "update.too-large"
 	ErrorCodeUpdateWrongState                      ErrorCode = "update.wrong-state"
+	ErrorCodeUploadForbidden                       ErrorCode = "upload.forbidden"
+	ErrorCodeUploadPlanRequired                    ErrorCode = "upload.plan-required"
+	ErrorCodeUploadUnavailable                     ErrorCode = "upload.unavailable"
+	ErrorCodeUploadUnavailableService              ErrorCode = "upload.unavailable-service"
 	ErrorCodeViewAlreadyExists                     ErrorCode = "view.already-exists"
 	ErrorCodeViewInvalid                           ErrorCode = "view.invalid"
 	ErrorCodeViewLimit                             ErrorCode = "view.limit"
@@ -765,19 +780,27 @@ func (v *Profile) UnmarshalJSON(data []byte) error {
 
 // ProfileEntry is a schema of the API description.
 type ProfileEntry struct {
-	Description *string `json:"description,omitempty"`
-	Final       *bool   `json:"final,omitempty"`
-	Kind        *string `json:"kind,omitempty"`
-	NeverStore  *bool   `json:"neverStore,omitempty"`
-	Path        string  `json:"path"`
-	Secret      bool    `json:"secret"`
+	// Who can get the secret: read, write or read+write (default). No job opens a profile yet, so today this is a record only and protects nothing.
+	Access *string `json:"access,omitempty"`
+	// The applies of a review unit get the secret. No job opens a profile yet, so today this is a record only and protects nothing.
+	AllowReviewUnitApplies bool `json:"allowReviewUnitApplies"`
+	// The plan of an untrusted ref gets the secret. No job opens a profile yet, so today this is a record only and protects nothing.
+	AllowUntrustedPreviews bool    `json:"allowUntrustedPreviews"`
+	Description            *string `json:"description,omitempty"`
+	Final                  *bool   `json:"final,omitempty"`
+	// The stable ID of the entry.
+	Id         *string `json:"id,omitempty"`
+	Kind       *string `json:"kind,omitempty"`
+	NeverStore *bool   `json:"neverStore,omitempty"`
+	Path       string  `json:"path"`
+	Secret     bool    `json:"secret"`
 	// Any JSON value.
 	Value json.RawMessage `json:"value,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.
 func (v *ProfileEntry) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, []string{"path", "secret"}, []string{"path", "secret"}); err != nil {
+	if err := requireFields(data, []string{"allowReviewUnitApplies", "allowUntrustedPreviews", "path", "secret"}, []string{"allowReviewUnitApplies", "allowUntrustedPreviews", "path", "secret"}); err != nil {
 		return fmt.Errorf("ProfileEntry: %w", err)
 	}
 
@@ -786,17 +809,38 @@ func (v *ProfileEntry) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(v))
 }
 
+// ProfileLoginBlock is a schema of the API description.
+type ProfileLoginBlock struct {
+	// The plan of an untrusted ref uses the login. No job opens a profile yet, so today this is a record only and protects nothing.
+	AllowUntrustedPreviews bool    `json:"allowUntrustedPreviews"`
+	Id                     *string `json:"id,omitempty"`
+	Name                   string  `json:"name"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *ProfileLoginBlock) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"allowUntrustedPreviews", "name"}, []string{"allowUntrustedPreviews", "name"}); err != nil {
+		return fmt.Errorf("ProfileLoginBlock: %w", err)
+	}
+
+	type plain ProfileLoginBlock
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
 // ProfileRevision is a schema of the API description.
 type ProfileRevision struct {
-	Author    string           `json:"author"`
-	CreatedAt string           `json:"createdAt"`
-	Document  *string          `json:"document,omitempty"`
-	Entries   []ProfileEntry   `json:"entries,omitempty"`
-	Profile   string           `json:"profile"`
-	Reason    *string          `json:"reason,omitempty"`
-	Retracted *RetractionEntry `json:"retracted,omitempty"`
-	Revision  int64            `json:"revision"`
-	Sha256    string           `json:"sha256"`
+	Author      string              `json:"author"`
+	CreatedAt   string              `json:"createdAt"`
+	Document    *string             `json:"document,omitempty"`
+	Entries     []ProfileEntry      `json:"entries,omitempty"`
+	LoginBlocks []ProfileLoginBlock `json:"loginBlocks,omitempty"`
+	Profile     string              `json:"profile"`
+	Reason      *string             `json:"reason,omitempty"`
+	Retracted   *RetractionEntry    `json:"retracted,omitempty"`
+	Revision    int64               `json:"revision"`
+	Sha256      string              `json:"sha256"`
+	Warnings    []WarningEntry      `json:"warnings,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -910,6 +954,23 @@ func (v *TerminalSchemes) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain TerminalSchemes
+
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// WarningEntry is a schema of the API description.
+type WarningEntry struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+}
+
+// UnmarshalJSON checks that the required members are there.
+func (v *WarningEntry) UnmarshalJSON(data []byte) error {
+	if err := requireFields(data, []string{"kind", "message"}, []string{"kind", "message"}); err != nil {
+		return fmt.Errorf("WarningEntry: %w", err)
+	}
+
+	type plain WarningEntry
 
 	return json.Unmarshal(data, (*plain)(v))
 }

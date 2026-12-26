@@ -1,10 +1,12 @@
 package job_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +44,8 @@ type svcStore struct {
 	jobs     map[job.ID]job.Job
 	// keys holds the job of each idempotency key, as the store contract says.
 	keys map[string]job.Job
+	// keyErr fails JobOfKey.
+	keyErr error
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -142,6 +146,7 @@ func newSvcStore() *svcStore {
 		applyErr:         nil,
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
+		keyErr:           nil,
 	}
 }
 
@@ -217,6 +222,15 @@ func (s *svcStore) Create(
 	}
 
 	return j, true, nil
+}
+
+func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	j, ok := s.keys[key]
+
+	return j, ok, s.keyErr
 }
 
 func (s *svcStore) Get(_ context.Context, id job.ID) (job.Job, error) {
@@ -382,8 +396,6 @@ func (e svcExecutor) Phases(_ context.Context, spec job.Spec) ([]job.PhaseKind, 
 
 	return job.PhasesFor(e.kind, spec.Operation, spec.Purpose)
 }
-
-func (svcExecutor) Abandon(context.Context, *job.Job) error { return nil }
 
 type svcDecider struct {
 	mu       sync.Mutex
@@ -794,7 +806,6 @@ func TestStartSource(t *testing.T) {
 		{"default is api", "", "", job.SourceAPI},
 		{"agent default", "dusty", "", job.SourceAgent},
 		{"schedule", "", job.SourceSchedule, job.SourceSchedule},
-		{"trigger", "", job.SourceTrigger, job.SourceTrigger},
 		{"forge", "", job.SourceForge, job.SourceForge},
 		{"self-service", "", job.SourceSelfService, job.SourceSelfService},
 	}
@@ -1529,6 +1540,7 @@ func TestStartKeyConflictForAnotherRequest(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t)
+			r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
 
 			first := r.plan("same-key")
 			tt.first(&first)
@@ -2045,6 +2057,10 @@ func TestStartGateGuard(t *testing.T) {
 			r.gates.enforced, r.gates.err = tt.enforced, tt.guardErr
 
 			j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if errors.Is(err, job.ErrCheckUnavailable) != (tt.guardErr != nil) {
+				t.Fatalf("Start = %v, want unavailable only for a failed read", err)
+			}
+
 			if tt.wantErr == nil {
 				if err != nil || j.ID == "" || len(r.store.creates) != 1 {
 					t.Fatalf("Start = %v, creates %d; want a job", err, len(r.store.creates))
@@ -2055,6 +2071,70 @@ func TestStartGateGuard(t *testing.T) {
 
 			checkGateRefusal(t, r, err, &tt)
 		})
+	}
+}
+
+// TestStartWithEditsAsksTheGateFirst proves that a gate refuses an edit before
+// the planner runs, because the planner calls the Git host.
+func TestStartWithEditsAsksTheGateFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	r.authz.allow[string(job.ActionUnitWriteBack)+" "+r.unit.String()] = true
+
+	req := r.plan("")
+	req.Operation, req.Executor, req.Pool = job.OperationApply, job.ExecutorWriteBack, ""
+	req.Location = emptyLocation()
+	req.Edits = []job.FileEdit{{Path: "a.tfvars.json", Keys: map[string][]byte{"b": []byte("1")}}}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrGateEnforced) || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want ErrGateEnforced and no plan", err, r.planner.calls)
+	}
+
+	refused, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refused.Action != job.ActionUnitWriteBack {
+		t.Fatalf("refusal = %+v, want the action %s", refused, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsNeedsTheWriteBackActionFirst sends edits with no executor. A
+// caller with a different start action learns no gate and starts no plan.
+func TestStartWithEditsNeedsTheWriteBackActionFirst(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+	delete(r.authz.allow, string(job.ActionUnitWriteBack)+" "+r.unit.String())
+	r.authz.allow[string(job.ActionUnitRunApply)+" "+r.unit.String()] = true
+
+	req := r.edit("", "3")
+	req.Executor = ""
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+
+	denied, ok := errors.AsType[*job.DeniedError](err)
+	if !ok || denied.Action != job.ActionUnitWriteBack || r.planner.calls != 0 {
+		t.Fatalf("Start = %v after %d plans, want a denial of %s", err, r.planner.calls, job.ActionUnitWriteBack)
+	}
+}
+
+// TestStartWithEditsAsksTheGateAgain saves a gate while the planner runs.
+func TestStartWithEditsAsksTheGateAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newEditRig(t)
+	plan := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		r.gates.enforced = []job.EnforcedGate{{Scope: "installation", ID: "no-edits", Point: "state.write"}}
+
+		return plan(u, req)
+	}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.edit("", "3"))
+	if !errors.Is(err, job.ErrGateEnforced) || len(r.store.creates) != 0 {
+		t.Fatalf("Start = %v with %d jobs, want ErrGateEnforced and no job", err, len(r.store.creates))
 	}
 }
 
@@ -2079,6 +2159,56 @@ func checkGateRefusal(t *testing.T, r *rig, err error, tt *gateCase) {
 
 	if tt.guardErr != nil && strings.Contains(err.Error(), "driver") {
 		t.Errorf("error %q holds the detail of the guard", err)
+	}
+}
+
+func TestStartOnceGateReadFailure(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+
+	r := newRig(t, func(c *job.ServiceConfig, _ *rig) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
+	r.gates.enforced = []job.EnforcedGate{{Scope: "namespace/foreign", ID: "hidden-gate", Point: "state.write"}}
+	r.gates.err = fmt.Errorf("driver-canary: %w: %w", identity.ErrDenied, errDriver)
+
+	j, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("client-key"))
+	checkGateReadError(t, r, err)
+
+	var empty job.Job
+
+	if created || !reflect.DeepEqual(j, empty) || len(r.store.creates) != 0 || len(r.store.applies) != 0 {
+		t.Fatal("a failed gate read returned or wrote a job")
+	}
+
+	if len(r.store.denials) != 0 || len(r.denials.entries) != 0 {
+		t.Fatal("the service recorded a denial that the caller must record")
+	}
+
+	// The client reads a fixed text, so the log is the only place of the cause.
+	line := logs.String()
+	if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") ||
+		!strings.Contains(line, "driver-canary") {
+		t.Fatalf("log = %q, want one error record with the cause", line)
+	}
+}
+
+func checkGateReadError(t *testing.T, r *rig, err error) {
+	t.Helper()
+
+	if !errors.Is(err, job.ErrCheckUnavailable) || !errors.Is(err, job.ErrGateEnforced) {
+		t.Fatalf("StartOnce = %v, want both a failed check and the gate refusal", err)
+	}
+
+	const want = "an enforced gate covers the unit: the gates of the unit cannot be read, so the start is refused"
+
+	_, hasGates := errors.AsType[*job.GateError](err)
+	if err.Error() != want || errors.Is(err, identity.ErrDenied) || errors.Is(err, errDriver) || hasGates {
+		t.Fatalf("StartOnce exposed the cause or the partial result: %v", err)
+	}
+
+	refusal, ok := errors.AsType[*job.StartRefusalError](err)
+	if !ok || refusal.Action != identity.ActionUnitRunPlan || refusal.Object != r.unit {
+		t.Fatalf("StartOnce = %v, want the plan action on the requested unit", err)
 	}
 }
 

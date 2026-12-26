@@ -193,6 +193,10 @@ func startOrFind(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt
 		return idempotency.Result{}, fmt.Errorf("select idempotency record: %w", err)
 	}
 
+	if len(fp) == 0 {
+		return codec.StreamConflict(codec.IdempotencyRow(row))
+	}
+
 	return codec.ClassifyIdempotency(codec.IdempotencyRow(row), fp)
 }
 
@@ -287,6 +291,19 @@ func (i *Idempotency) Sweep(ctx context.Context, now time.Time) (int, error) {
 	return int(n), nil
 }
 
+// BeginStream reserves and fingerprints a stream on the normal write path.
+func (i *Idempotency) BeginStream(
+	ctx context.Context,
+	r idempotency.Ref,
+	in codec.Stream,
+) (idempotency.Result, error) {
+	ops := codec.StreamOps[*db.Queries]{
+		Run: i.store.inTx, Keys: i.keys, KeyOps: sharedKeyOps, Exclusive: exclusiveKeyOps,
+		Reserve: startOrFind, Attach: attachFingerprint, Lookup: liveFingerprint, Abandon: i.Abandon,
+	}
+	return ops.BeginStream(ctx, r, in)
+}
+
 // attempt runs one transaction of Begin with the key operations that keyOps
 // makes, on the transaction path that run gives. It returns
 // codec.ErrIdempotencyResetNeeded when the key row needs a reset and the
@@ -332,4 +349,54 @@ func finishCompletion(ctx context.Context, q *db.Queries, result any) error {
 	return c.Finish(result, func(token string, a idempotency.Answer) error {
 		return completeIdempotencyRecord(ctx, q, c.Ref, token, a)
 	})
+}
+
+func attachFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) error {
+	r := at.Ref
+	_, lockErr := q.LockIdempotencyReservation(ctx, db.LockIdempotencyReservationParams{
+		Principal: r.Principal, Method: r.Method, Path: r.Path, IdemKey: string(r.Key),
+	})
+	if errors.Is(lockErr, pgx.ErrNoRows) {
+		return idempotency.ErrLost
+	}
+	if lockErr != nil {
+		return fmt.Errorf("lock idempotency reservation: %w", lockErr)
+	}
+
+	// Defense in depth: the lock above selected the scope and the random token
+	// names one reservation. The update does not rely on either of them.
+	n, err := q.AttachIdempotencyFingerprint(ctx, db.AttachIdempotencyFingerprintParams{
+		Principal:     r.Principal,
+		Method:        r.Method,
+		Path:          r.Path,
+		IdemKey:       string(r.Key),
+		Token:         at.Token,
+		Fingerprint:   at.Fingerprint,
+		NowOverrideMs: codec.IdempotencyOverrideMillis(at.Now),
+		TtlMs:         idempotency.PendingTTL.Milliseconds(),
+	})
+	if err != nil {
+		return fmt.Errorf("attach idempotency fingerprint: %w", err)
+	}
+	if n != 1 {
+		return idempotency.ErrLost
+	}
+	return nil
+}
+
+func liveFingerprint(ctx context.Context, q *db.Queries, at codec.IdempotencyAttempt) ([]byte, error) {
+	r := at.Ref
+	// Defense in depth: the random token names one record. The query checks the
+	// scope too and does not rely on the token alone.
+	fp, err := q.GetLiveIdempotencyFingerprint(ctx, db.GetLiveIdempotencyFingerprintParams{
+		Principal: r.Principal, Method: r.Method, Path: r.Path, IdemKey: string(r.Key), Token: at.Token,
+		NowOverrideMs: codec.IdempotencyOverrideMillis(at.Now), TtlMs: idempotency.RecordTTL.Milliseconds(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, idempotency.ErrLost
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read idempotency fingerprint: %w", err)
+	}
+	return fp, nil
 }
