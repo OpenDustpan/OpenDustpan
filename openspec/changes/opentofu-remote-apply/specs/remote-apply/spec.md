@@ -50,7 +50,7 @@ The server SHALL record `actions/apply` as a request to apply, and SHALL NOT cou
 
 #### Scenario: Request for a destroy
 - **WHEN** a principal with `unit:run-destroy` sends `actions/apply` for a destroy with a CLI token
-- **THEN** the server accepts the request with no fresh authentication, and an approval of the same destroy still needs one
+- **THEN** the server accepts the request with no fresh authentication, the audit entry names the principal and says that no fresh step was made, and an approval of the same destroy still needs one
 
 #### Scenario: Request for a destroy from the console
 - **WHEN** the setting `freshAuthEnabled` is on and a console session with no fresh authentication sends a request to apply a destroy

@@ -203,7 +203,12 @@ adds the second phase and the request to apply.
       the gate for the starter. A run that a session started keeps the check, so the
       gate stays open.
     So on a unit with no approval rule, a CLI token with `unit:run-destroy` can
-    destroy with no fresh step, also with the setting on. The user page says this.
+    destroy with no fresh step, also with the setting on. A service principal can do
+    this too (lead, 2026-12-26). The user page says both, and names the way to
+    prevent them: an approval rule for a destroy on the workspace. Each approver
+    then needs the fresh step.
+    The audit entry of the request names the principal, also a service principal,
+    and says that no fresh step was made.
     The service writes the new value `token` into the authentication of the record
     of such a request. The store checks this value before each other rule, when it
     makes a job and when it changes one. It accepts `token` only for the verdict
