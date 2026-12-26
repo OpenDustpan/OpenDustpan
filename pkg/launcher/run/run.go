@@ -170,7 +170,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil, resourcesLeft: nil,
-		renewSent:       time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
+		renewSent: time.Time{}, beganChange: false, taken: false, endWork: nil, events: make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
 		tmp:             "",
