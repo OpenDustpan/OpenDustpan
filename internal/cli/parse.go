@@ -102,7 +102,7 @@ func Parse(fs *flag.FlagSet, args []string) error {
 // all the text before the first =.
 func flagNameError(fs *flag.FlagSet, args []string) error {
 	stopped := len(args) - fs.NArg() - 1
-	if stopped < 0 {
+	if len(args) == 0 || stopped < 0 {
 		return ErrFlagUnknown
 	}
 

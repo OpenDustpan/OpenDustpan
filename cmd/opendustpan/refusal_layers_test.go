@@ -22,7 +22,7 @@ func TestCheckS3EndpointRefusesASecret(t *testing.T) {
 		usageCanary, "ftp://" + usageCanary, fakecred.URL("https", "app", usageCanary, "s3.example", ""),
 	} {
 		err := checkS3Endpoint(endpoint)
-		if !errors.Is(err, errS3Endpoint) || strings.Contains(err.Error(), usageCanary) {
+		if err == nil || !errors.Is(err, errS3Endpoint) || strings.Contains(err.Error(), usageCanary) {
 			t.Errorf("checkS3Endpoint(%q) = %v, want errS3Endpoint with no value", endpoint, err)
 		}
 	}
@@ -77,7 +77,7 @@ func TestLDAPSettingsWithNoURLAreRefused(t *testing.T) {
 	t.Parallel()
 
 	err := parseCheckFlags(t, "--ldap-bind-dn", usageCanary).check()
-	if !errors.Is(err, errNoLDAPURL) || strings.Contains(err.Error(), usageCanary) {
+	if err == nil || !errors.Is(err, errNoLDAPURL) || strings.Contains(err.Error(), usageCanary) {
 		t.Fatalf("check = %v, want errNoLDAPURL with no value", err)
 	}
 }
