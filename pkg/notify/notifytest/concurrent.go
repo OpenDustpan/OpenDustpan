@@ -59,10 +59,7 @@ func testConcurrentEntries(t *testing.T, h Harness) {
 
 	fence := setup(t, h)
 
-	before, err := h.Domain.AuditEntries(t.Context(), shop)
-	if err != nil {
-		t.Fatalf("AuditEntries: %v", err)
-	}
+	before := auditCount(t, h)
 
 	start := make(chan struct{})
 	errs := make([]error, workers)
@@ -83,17 +80,104 @@ func testConcurrentEntries(t *testing.T, h Harness) {
 	close(start)
 	wg.Wait()
 
-	if err = errors.Join(errs...); err != nil {
+	if err := errors.Join(errs...); err != nil {
 		t.Fatalf("concurrent PutSink: %v", err)
 	}
 
-	after, err := h.Domain.AuditEntries(t.Context(), shop)
+	if got := auditCount(t, h) - before; got != workers {
+		t.Fatalf("audit entries = %d more, want %d", got, workers)
+	}
+}
+
+// testConcurrentRefusals deletes a sink of another namespace, which the store
+// refuses, while other writes of the namespace succeed. Each write succeeds and
+// each refusal is ErrNotFound. When the store records a refusal, each one has its
+// entry: a refusal never takes the place of another entry.
+func testConcurrentRefusals(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+
+	otherFence, err := h.Domain.CreateNamespace(t.Context(), other)
+	if err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+
+	theirs := sink("snk-o", other)
+	err = h.Subscriptions.PutSink(t.Context(), theirs, fresh(t.Context(), theirs), otherFence, entry(other))
+	if err != nil {
+		t.Fatalf("PutSink in other: %v", err)
+	}
+
+	before := auditCount(t, h)
+	start := make(chan struct{})
+	puts, refusals := make([]error, workers), make([]error, workers)
+
+	var wg sync.WaitGroup
+
+	for i := range workers {
+		s := sink(fmt.Sprintf("snk-many-%d", i), shop)
+		sealed := fresh(t.Context(), s)
+
+		wg.Go(func() {
+			<-start
+
+			puts[i] = h.Subscriptions.PutSink(t.Context(), s, sealed, fence, manage())
+		})
+		wg.Go(func() {
+			<-start
+
+			refusals[i] = h.Subscriptions.DeleteSink(t.Context(), "snk-o", fence, manage())
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	if err = errors.Join(puts...); err != nil {
+		t.Fatalf("PutSink next to refused writes: %v", err)
+	}
+
+	for _, refusal := range refusals {
+		if !errors.Is(refusal, notify.ErrNotFound) {
+			t.Fatalf("DeleteSink of another namespace = %v, want ErrNotFound", refusal)
+		}
+	}
+
+	if got := auditCount(t, h) - before; got != workers && got != 2*workers {
+		t.Fatalf(
+			"audit entries = %d more, want one for each of %d writes, and for each refusal or for none",
+			got,
+			workers,
+		)
+	}
+}
+
+// auditCount returns the number of audit entries of shop.
+func auditCount(t *testing.T, h Harness) int {
+	t.Helper()
+
+	entries, err := h.Domain.AuditEntries(t.Context(), shop)
 	if err != nil {
 		t.Fatalf("AuditEntries: %v", err)
 	}
 
-	if len(after) != len(before)+workers {
-		t.Fatalf("audit entries = %d, want %d more than %d", len(after), workers, len(before))
+	return len(entries)
+}
+
+// testEntryOfMissingNamespace checks that a write with an audit entry and the
+// fence of a namespace that does not exist is namespace.ErrNotFound.
+func testEntryOfMissingNamespace(t *testing.T, h Harness) {
+	t.Helper()
+
+	const missing namespace.Name = "missing"
+
+	s := sink("snk-1", missing)
+	fence := namespace.Fence{Namespace: missing, FailoverVersion: 1}
+
+	err := h.Subscriptions.PutSink(t.Context(), s, fresh(t.Context(), s), fence, entry(missing))
+	if !errors.Is(err, namespace.ErrNotFound) {
+		t.Fatalf("PutSink in a missing namespace = %v, want namespace.ErrNotFound", err)
 	}
 }
 
