@@ -226,7 +226,7 @@ func TestRefusalHidesTheFaultOfItsNamespace(t *testing.T) {
 			logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 			down := &atomic.Bool{}
 			fx.svc = rebuildOpenService(t, fx, func(c *profile.Config) {
-				c.Namespaces = downNamespaces{memNamespaces: memNamespaces{m: fx.m}, down: down}
+				c.Namespaces = downNamespaces{m: fx.m, down: down}
 				c.Logger = slog.New(slog.NewTextHandler(logs, nil))
 			})
 
