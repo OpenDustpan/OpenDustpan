@@ -97,7 +97,7 @@ func TestReadProxyRecordsBeforeTheConversion(t *testing.T) {
 	t.Parallel()
 
 	body, err := json.Marshal(protocol.ProxyRecordsRequest{
-		Records: make([]protocol.ProxyRecord, protocol.MaxProxyRecords+1),
+		Records: make([]protocol.ProxyRecord, protocol.MaxProxyRecords+1), Last: nil,
 	})
 	if err != nil {
 		t.Fatal(err)

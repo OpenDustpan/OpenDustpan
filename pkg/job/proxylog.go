@@ -328,8 +328,10 @@ func CheckLateRecords(j *Job, k StepKey, newest time.Time) error {
 func newestRequest(b *proxyrecord.RecordBatch) time.Time {
 	var newest time.Time
 
-	for _, r := range b.Records() {
-		if r.Part != proxyrecord.PartEnd && r.Time.After(newest) {
+	records := b.Records()
+
+	for i := range records {
+		if r := &records[i]; r.Part != proxyrecord.PartEnd && r.Time.After(newest) {
 			newest = r.Time
 		}
 	}
@@ -437,9 +439,8 @@ func OpenProxyLogRecord(j *Job, pc *PhaseClaim, o ProxyLogOpen, now time.Time) (
 
 	// A log with an end mark counts too: one claim has one proxy log, and a second open
 	// must not start another one after the mark.
-	if l := markedProxyLog(p, StepKey{
-		Phase: pc.Phase, Token: pc.Claim.Token, Name: ProxyLogStep, LateAt: time.Time{},
-	}); l != nil {
+	key := StepKey{Phase: pc.Phase, Token: pc.Claim.Token, Name: ProxyLogStep, LateAt: time.Time{}}
+	if l := markedProxyLog(p, key); l != nil {
 		if l.Session == o.Session && l.RulesDigest == o.RulesDigest {
 			return false, nil
 		}

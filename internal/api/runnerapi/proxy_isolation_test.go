@@ -190,31 +190,38 @@ func TestProxyPathsOfAUnitWithNoRule(t *testing.T) {
 		t.Run(string(iso), func(t *testing.T) {
 			t.Parallel()
 
-			p := newProxyEnv(t)
-			p.setIsolation(iso)
-
-			proxy, resp := p.openProxy()
-			if len(resp.Assignment.Rules) != 0 {
-				t.Errorf("rules = %+v, want none", resp.Assignment.Rules)
-			}
-
-			// No job proxy starts, so a log would never get its end mark.
-			if got := p.jobs.proxyOpen; got.Session != "" {
-				t.Errorf("proxy log = %+v, want none", got)
-			}
-
-			status, body := proxy.do(proxy.post(protocol.PathProxyUpstreamCredential, nil))
-			if status != http.StatusNotFound || codeOf(t, body) != protocol.ErrorNoUpstream {
-				t.Errorf("upstream credential = %d, want 404 no-upstream", status)
-			}
-
-			if strings.Contains(string(body), proxyPassword) {
-				t.Error("the answer holds the credential of the upstream proxy")
-			}
-
-			if got := p.deniedProxy(); len(got) != 1 || got[0] != "no-proxy-rules" {
-				t.Errorf("denied entries = %v, want one with the reason no-proxy-rules", got)
-			}
+			checkNoRules(t, iso)
 		})
+	}
+}
+
+// checkNoRules checks the proxy session of a unit with no proxy rule on the isolation iso.
+func checkNoRules(t *testing.T, iso runner.Isolation) {
+	t.Helper()
+
+	p := newProxyEnv(t)
+	p.setIsolation(iso)
+
+	proxy, resp := p.openProxy()
+	if len(resp.Assignment.Rules) != 0 {
+		t.Errorf("rules = %+v, want none", resp.Assignment.Rules)
+	}
+
+	// No job proxy starts, so a log would never get its end mark.
+	if got := p.jobs.proxyOpen; got.Session != "" {
+		t.Errorf("proxy log = %+v, want none", got)
+	}
+
+	status, body := proxy.do(proxy.post(protocol.PathProxyUpstreamCredential, nil))
+	if status != http.StatusNotFound || codeOf(t, body) != protocol.ErrorNoUpstream {
+		t.Errorf("upstream credential = %d, want 404 no-upstream", status)
+	}
+
+	if strings.Contains(string(body), proxyPassword) {
+		t.Error("the answer holds the credential of the upstream proxy")
+	}
+
+	if got := p.deniedProxy(); len(got) != 1 || got[0] != "no-proxy-rules" {
+		t.Errorf("denied entries = %v, want one with the reason no-proxy-rules", got)
 	}
 }

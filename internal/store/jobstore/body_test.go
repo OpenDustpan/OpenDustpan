@@ -85,6 +85,7 @@ func fullJob(t *testing.T) job.Job {
 						ID: "jlv-9", ItemKey: "ik-9", Version: 1, Chunks: 2, SHA256: "", Size: 70, CreatedAt: at,
 						ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "", Matches: 0, Replaces: "",
 					},
+					Mark: nil,
 				},
 			},
 			StateVersion: "sv-1",

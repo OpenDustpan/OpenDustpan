@@ -98,7 +98,7 @@ func TestClaimedLogUsesTheClockOfTheDatabase(t *testing.T) {
 }
 
 func (*lateTx) Chunk(context.Context, namespace.Name, string, int) (job.ChunkRow, bool, error) {
-	return job.ChunkRow{}, false, nil
+	return job.ChunkRow{SHA256: "", Size: 0, Confirmed: false, BlobKey: ""}, false, nil
 }
 
 // TestConfirmChunkChecksTheTimes sends the confirm of a late batch directly: the phase can
