@@ -39,10 +39,12 @@ const lateReportOnce = 30 * 24 * time.Hour
 type lateSession struct {
 	id    string
 	claim durable.Claim
+	// job is the job of the claim, or empty when the claim can tell it.
+	job string
 }
 
 func lateSessionOf(s *runner.Session) lateSession {
-	return lateSession{id: s.ID, claim: claimOf(s)}
+	return lateSession{id: s.ID, claim: claimOf(s), job: ""}
 }
 
 // lateReport is what a runner reports about a job that a restore ended or
@@ -69,16 +71,25 @@ func lateResult(err error) bool {
 	return errors.Is(err, job.ErrRestored) || errors.Is(err, errJobGone)
 }
 
-// lostPhase returns the refusal of a session whose claim, claim, is not the
+// lateReason returns the code of the refusal err, which lateResult reports.
+func lateReason(err error) string {
+	if errors.Is(err, errJobGone) {
+		return lateJobGone
+	}
+
+	return lateRestored
+}
+
+// lostPhase returns the refusal of the session id, whose claim is not the
 // running claim of its operation. It wraps runner.ErrClaimLost, and it names the
 // restore when a restore ended or removed the job of the claim.
-func (h *Handler) lostPhase(ctx context.Context, claim durable.Claim) error {
-	rec, err := h.handoffs.LookupClaim(ctx, claim)
+func (h *Handler) lostPhase(ctx context.Context, id string) error {
+	ended, err := h.handoffs.EndedSession(ctx, id)
 	if err != nil {
 		return runner.ErrClaimLost
 	}
 
-	if err = h.afterRestore(ctx, rec.Job); errors.Is(err, runner.ErrClaimLost) {
+	if err = h.afterRestore(ctx, ended.Job); errors.Is(err, runner.ErrClaimLost) {
 		return err
 	}
 
@@ -140,7 +151,7 @@ func (h *Handler) lateReport(r *http.Request, rt Route, body []byte, proof runne
 		return nil
 	}
 
-	lost := h.lostPhase(r.Context(), ended.Claim)
+	lost := h.afterRestore(r.Context(), ended.Job)
 	if !lateResult(lost) {
 		return nil
 	}
@@ -150,7 +161,7 @@ func (h *Handler) lateReport(r *http.Request, rt Route, body []byte, proof runne
 		return nil
 	}
 
-	h.recordLate(r, lateSession{id: ended.ID, claim: ended.Claim}, rep, lost)
+	h.recordLate(r, lateSession{id: ended.ID, claim: ended.Claim, job: ended.Job}, rep, lost)
 
 	return lost
 }
@@ -223,17 +234,12 @@ func (h *Handler) recordLate(r *http.Request, s lateSession, rep lateReport, los
 		h.logger.WarnContext(ctx, "mark a late report failed", slog.String("error", err.Error()))
 	}
 
-	why := lateRestored
-	if errors.Is(lost, errJobGone) {
-		why = lateJobGone
-	}
-
 	ns, jobID := h.unphasedEndRefusalFacts(ctx, s)
 
 	// The restore ended each lease and each job token of the job, so the server
 	// stored no state of the job after the restore.
 	reason := fmt.Sprintf("late report refused: reason %s; claim %s token %d; job %s; ",
-		why, s.claim.Operation, s.claim.Token, jobID)
+		lateReason(lost), s.claim.Operation, s.claim.Token, jobID)
 	if rep.step != "" {
 		reason += "step " + rep.step + "; "
 	}

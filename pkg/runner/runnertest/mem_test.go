@@ -1209,6 +1209,7 @@ func (m *mem) EndedSession(ctx context.Context, id string) (runner.EndedSession,
 		Claim: durable.Claim{
 			Operation: durable.ID(s.Operation), Owner: s.Runner, Token: s.Token, ExpiresAt: time.Time{},
 		},
+		Job: m.ops[durable.ID(s.Operation)].job,
 	}, nil
 }
 

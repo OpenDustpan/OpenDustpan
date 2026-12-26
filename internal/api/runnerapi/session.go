@@ -468,7 +468,7 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 
 	op, err := h.operations.Get(ctx, durable.ID(sess.Operation))
 	if errors.Is(err, durable.ErrNotFound) {
-		return none, h.lostPhase(ctx, claimOf(sess))
+		return none, h.lostPhase(ctx, sess.ID)
 	}
 
 	if err != nil {
@@ -476,7 +476,7 @@ func (h *Handler) phaseOf(r *http.Request, sess *runner.Session) (sessionPhase, 
 	}
 
 	if op.State != durable.StateRunning || op.Claim.Owner != sess.Runner || op.Claim.Token != sess.Token {
-		return none, h.lostPhase(ctx, claimOf(sess))
+		return none, h.lostPhase(ctx, sess.ID)
 	}
 
 	rn, err := h.members.Runner(ctx, sess.Runner)
@@ -1349,6 +1349,10 @@ func (h *Handler) unphasedEndRefusalFacts(ctx context.Context, s lateSession) (n
 			slog.String("session", s.id), slog.String("error", err.Error()))
 	} else {
 		ns = rn.Namespace
+	}
+
+	if s.job != "" {
+		return ns, s.job
 	}
 
 	jobID := "(unknown)"

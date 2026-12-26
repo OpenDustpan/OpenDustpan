@@ -160,6 +160,9 @@ const RestoreLockHolder = "housekeeping:restore"
 // restore, or empty for a restore with no record. The lock has a new ID, so a
 // client that names the lock of before the restore does not hold it.
 //
+// The lock stores no job: only its reason names jobID, for a person. So no rule
+// about the job of a lock takes that job as the owner of this lock.
+//
 // Only a force-unlock ends the lock. No unlock and no state write passes under
 // it, also not one of the job itself (see SetByRestore).
 func NewRestoreLock(at time.Time, restore, jobID string) Lock {
@@ -170,7 +173,7 @@ func NewRestoreLock(at time.Time, restore, jobID string) Lock {
 	return Lock{
 		LockedAt: at, ID: ident.NewID("lock-"), Holder: RestoreLockHolder,
 		Reason:  fmt.Sprintf("a job from before the restore gave no result: restore %s, job %s", restore, jobID),
-		TokenID: "", JobID: jobID,
+		TokenID: "", JobID: "",
 	}
 }
 
@@ -179,7 +182,7 @@ func NewRestoreLock(at time.Time, restore, jobID string) Lock {
 //
 // Defense in depth: no caller has the subject RestoreLockHolder. The checks
 // that use SetByRestore stay so that a caller with that subject, or the job
-// that the lock names, still does not pass. They do not rely on the principal
+// that the restore ended, still does not pass. They do not rely on the principal
 // service or on the new ID of the lock.
 func (l Lock) SetByRestore() bool {
 	return l.Holder == RestoreLockHolder

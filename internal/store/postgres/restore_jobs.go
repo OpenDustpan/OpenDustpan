@@ -67,12 +67,12 @@ func (t restoreJobTx) CancelOperation(ctx context.Context, id durable.ID) error 
 // of another tool has no row here.
 func (t restoreJobTx) LockUnit(ctx context.Context, l jobstore.UnitLock) (bool, error) {
 	const query = `UPDATE workspaces
-SET lock_id = $1, lock_holder = $2, lock_reason = $3, lock_token_id = '', lock_job_id = $4, locked_at_ms = $5
-WHERE id = $6 AND lock_holder <> $2`
+SET lock_id = $1, lock_holder = $2, lock_reason = $3, lock_token_id = '', lock_job_id = '', locked_at_ms = $4
+WHERE id = $5 AND lock_holder <> $2`
 
 	lock := workspace.NewRestoreLock(l.At, l.Restore, string(l.Job))
 
-	res, err := statementOf(query).exec(ctx, t.tx, lock.ID, lock.Holder, lock.Reason, lock.JobID,
+	res, err := statementOf(query).exec(ctx, t.tx, lock.ID, lock.Holder, lock.Reason,
 		lock.LockedAt.UnixMilli(), l.UnitID)
 	if err != nil {
 		return false, fmt.Errorf("lock the workspace of job %s: %w", l.Job, err)
@@ -132,7 +132,7 @@ func endRestoredJobs(ctx context.Context, tx pgx.Tx, live string, restore backup
 func keepRestoreLocks(ctx context.Context, tx pgx.Tx, live, previous string) error {
 	query := "UPDATE " + pgIdent(live) + ".workspaces w " +
 		"SET lock_id = p.lock_id, lock_holder = p.lock_holder, lock_reason = p.lock_reason, " +
-		"lock_token_id = '', lock_job_id = p.lock_job_id, locked_at_ms = p.locked_at_ms " +
+		"lock_token_id = '', lock_job_id = '', locked_at_ms = p.locked_at_ms " +
 		"FROM " + pgIdent(previous) + ".workspaces p WHERE p.id = w.id AND p.lock_holder = $1"
 
 	if _, err := statementOf(query).exec(ctx, tx, workspace.RestoreLockHolder); err != nil {

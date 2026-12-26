@@ -179,11 +179,11 @@ type getRestoreResponse struct {
 // restoredJobsJSON counts what a restore did with the jobs of the backup that
 // had not ended. The audit log names each job and each workspace.
 type restoredJobsJSON struct {
-	// Canceled counts the jobs that the restore ended before their change
-	// began.
+	// Canceled counts the jobs that the restore ended as canceled: their change
+	// did not begin.
 	Canceled int64 `json:"canceled"`
-	// Failed counts the jobs that the restore ended after their change began.
-	// Nobody knows how far such a change came.
+	// Failed counts the jobs that the restore ended as failed: their change
+	// began, or a runner had them.
 	Failed int64 `json:"failed"`
 	// LockedWorkspaces counts the workspaces that stay locked until a person
 	// examines them. It includes the locks of earlier restores.

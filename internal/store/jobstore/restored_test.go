@@ -2,8 +2,10 @@ package jobstore_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,8 +226,14 @@ func TestBodyKeepsTheMarkOfARestore(t *testing.T) {
 			j.Restored = tc.mark
 
 			body, err := jobstore.EncodeJobBody(&j)
-			if err != nil {
-				t.Fatalf("encode: %v", err)
+			if tc.ok != (err == nil) {
+				t.Fatalf("encode = %v, want ok %v", err, tc.ok)
+			}
+
+			// The encoder refuses the mark, so the test writes it into the body of
+			// a valid one, as a restored backup can hold it.
+			if !tc.ok {
+				body = bodyWithMark(t, j, *tc.mark)
 			}
 
 			var got job.Job
@@ -246,4 +254,33 @@ func TestBodyKeepsTheMarkOfARestore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// bodyWithMark returns the body of j with the mark m, without the check of the
+// encoder.
+func bodyWithMark(t *testing.T, j job.Job, m job.RestoreMark) string {
+	t.Helper()
+
+	j.Restored = &job.RestoreMark{Restore: "rst-valid", At: m.At, State: job.StateRunning}
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	id, err := json.Marshal(m.Restore)
+	if err != nil {
+		t.Fatalf("encode the restore ID: %v", err)
+	}
+
+	const valid = `"restore":"rst-valid"`
+
+	mark := strings.Index(body, valid)
+	if mark < 0 {
+		t.Fatalf("body %s holds no mark", body)
+	}
+
+	tail := strings.Replace(body[mark:], valid, `"restore":`+string(id), 1)
+
+	return body[:mark] + strings.Replace(tail, `"state":"running"`, `"state":"`+string(m.State)+`"`, 1)
 }

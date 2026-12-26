@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -19,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // restoreEndAction is the action of the audit entry of each job that a restore
@@ -31,6 +33,9 @@ type jobEndStore interface {
 	workspace.Store
 	GetUnit(ctx context.Context, unitID string) (inventory.Entry, error)
 	DurableOperationsPort() durable.Store
+	ListClaims(ctx context.Context, ws workspace.ID) ([]workspace.Claim, error)
+	WithClaims(ctx context.Context, ws workspace.ID, fence namespace.Fence, fn func(tx workspace.ClaimTx) error) error
+	audit.Store
 }
 
 // restoredJobCase is one job of the backup and what a restore makes of it.
@@ -252,9 +257,9 @@ func checkRestoreLocks(t *testing.T, b JobBackup, jobs []seededJob) map[string]s
 			continue
 		}
 
-		if w.Lock.ID == "" || w.Lock.ID == oldLock().ID || w.Lock.JobID != string(c.id) || w.Lock.TokenID != "" ||
+		if w.Lock.ID == "" || w.Lock.ID == oldLock().ID || w.Lock.JobID != "" || w.Lock.TokenID != "" ||
 			!strings.Contains(w.Lock.Reason, string(c.id)) {
-			t.Errorf("%s: lock %+v; want a new ID and the job %s", c.name, w.Lock, c.id)
+			t.Errorf("%s: lock %+v; want a new ID, no job, and a reason with the job %s", c.name, w.Lock, c.id)
 		}
 
 		out[c.name] = w.Lock.ID
@@ -296,9 +301,13 @@ func seedRestoredJobs(t *testing.T, b JobBackup) []seededJob {
 			t.Fatalf("create unit: %v", err)
 		}
 
-		j, _, err := b.Jobs.Create(ctx, c.job(t, unit), nil, fence, []audit.Entry{restoreEntry(unit)})
+		j, _, err := b.Jobs.Create(ctx, c.job(t, unit), nil, fence, seedEntries(&c, unit))
 		if err != nil {
 			t.Fatalf("create %s: %v", c.name, err)
+		}
+
+		if c.ended {
+			seedApplyClaim(t, b, unit.UnitID(), j.ID, fence)
 		}
 
 		if err = b.Domain.SetJobStates(ctx, ns, c.state); err != nil {
@@ -315,6 +324,66 @@ func seedRestoredJobs(t *testing.T, b JobBackup) []seededJob {
 	}
 
 	return out
+}
+
+// restoreCanceler is the person who canceled the canceling jobs of the backup.
+const restoreCanceler = "carol"
+
+// seedEntries returns the audit entries of the job of c: its start, and its
+// cancel for a job that is canceling in the backup.
+func seedEntries(c *restoredJobCase, unit identity.Object) []audit.Entry {
+	out := []audit.Entry{restoreEntry(unit)}
+
+	if c.state == job.StateCanceling {
+		cancel := restoreEntry(unit)
+		cancel.Action, cancel.Subject = string(job.ActionJobCancel), restoreCanceler
+		out = append(out, cancel)
+	}
+
+	return out
+}
+
+// checkCancelerStays checks that the log of the namespace still names the
+// person who canceled the job of c before the backup.
+func checkCancelerStays(t *testing.T, store jobEndStore, c *seededJob) {
+	t.Helper()
+
+	listing, err := store.List(t.Context(), c.ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of %s: %v", c.name, err)
+	}
+
+	for i := range listing.Entries {
+		if e := &listing.Entries[i]; e.Action == string(job.ActionJobCancel) && e.Subject == restoreCanceler {
+			return
+		}
+	}
+
+	t.Errorf("%s: no entry of the cancel by %s; want it kept", c.name, restoreCanceler)
+}
+
+// seedApplyClaim stores an accepted apply claim of the job id on the workspace
+// ws, as the runner of the job makes it before the apply.
+func seedApplyClaim(t *testing.T, b JobBackup, ws string, id job.ID, fence namespace.Fence) {
+	t.Helper()
+
+	store, ok := b.Store.(jobEndStore)
+	if !ok {
+		t.Fatal("the store keeps no apply claims")
+	}
+
+	err := store.WithClaims(t.Context(), workspace.ID(ws), fence, func(tx workspace.ClaimTx) error {
+		return tx.Insert(t.Context(), workspace.Claim{
+			ID: ident.NewID(workspace.ClaimIDPrefix), WorkspaceID: workspace.ID(ws), Base: "sv-1",
+			Addresses: []string{"aws_instance.a"}, Principal: "al", JobID: string(id), Trigger: "",
+			State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
+			StartedAt: time.Now().UTC().Truncate(time.Millisecond), EndedAt: time.Time{}, LeaseEndsAt: time.Time{},
+			RenewedAt: time.Time{},
+		}, workspacetest.AcceptEntry(fence))
+	})
+	if err != nil {
+		t.Fatalf("store the apply claim of %s: %v", id, err)
+	}
 }
 
 // lockSeeded gives the workspace id the lock of a run in the backup.
@@ -334,7 +403,7 @@ func lockSeeded(t *testing.T, b JobBackup, id string, fence namespace.Fence) {
 	next := w
 	next.Lock, next.Revision = oldLock(), w.Revision+1
 
-	if err = store.UpdateWorkspace(t.Context(), next, w.Revision, fence); err != nil {
+	if err = store.SaveWorkspace(t.Context(), next, fence); err != nil {
 		t.Fatalf("lock the workspace: %v", err)
 	}
 }
@@ -408,6 +477,15 @@ func checkRestoredJobs(t *testing.T, b JobBackup, jobs []seededJob) {
 		got, err := b.Jobs.Get(t.Context(), c.id)
 		if err != nil {
 			t.Fatalf("read %s: %v", c.name, err)
+		}
+
+		if c.state == job.StateCanceling {
+			checkCancelerStays(t, store, c)
+		}
+
+		// The claim that the job had before the restore lets no apply start.
+		if claims, listErr := store.ListClaims(t.Context(), workspace.ID(c.unit)); listErr != nil || len(claims) != 0 {
+			t.Errorf("%s: claims %+v, %v; want none", c.name, claims, listErr)
 		}
 
 		if got.State != c.want || !strings.Contains(got.Reason, c.reason) {

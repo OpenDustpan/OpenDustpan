@@ -755,6 +755,10 @@ func testSessionAfterTakeover(t *testing.T, h Harness) {
 	l := handoffSetUp(t, h)
 	r, secret := l.r, l.secret
 
+	if err := h.Sessions.RecordClaim(t.Context(), l.c, "job-1", 2); err != nil {
+		t.Fatalf("RecordClaim: %v", err)
+	}
+
 	s, err := h.Sessions.OpenSession(
 		t.Context(),
 		hash(secret),
@@ -784,8 +788,9 @@ func testSessionAfterTakeover(t *testing.T, h Harness) {
 	}
 
 	if ended.ID != s.ID || ended.Kind != s.Kind || !slices.Equal(ended.Key.Public, s.Key.Public) ||
-		string(ended.Claim.Operation) != s.Operation || ended.Claim.Token != s.Token || ended.Claim.Owner != s.Runner {
-		t.Fatalf("EndedSession = %+v, want the facts of %+v", ended, s)
+		string(ended.Claim.Operation) != s.Operation || ended.Claim.Token != s.Token || ended.Claim.Owner != s.Runner ||
+		ended.Job != "job-1" {
+		t.Fatalf("EndedSession = %+v, want the facts of %+v and job-1", ended, s)
 	}
 }
 

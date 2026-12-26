@@ -749,7 +749,7 @@ func writeRestoredJobs(stdout io.Writer, jobs *RestoredJobs) error {
 		return nil
 	}
 
-	text := fmt.Sprintf("jobs that the restore ended: %d before their change began, %d after it began\n",
+	text := fmt.Sprintf("jobs that the restore ended: %d as canceled, %d as failed\n",
 		jobs.Canceled, jobs.Failed)
 
 	if jobs.LockedWorkspaces > 0 {

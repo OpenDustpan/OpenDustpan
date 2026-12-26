@@ -9,9 +9,9 @@ A second case: the backup was made while an apply ran. The state of the backup d
 ## User path
 
 1. The operator starts the restore with `opendustpan restore` or `POST /api/dustpan/v1/restores`.
-2. The answer of the restore shows `jobs`: how many jobs ended before their change, how many ended after it began, and how many workspaces stay locked. The command prints the same counts.
+2. The answer of the restore shows `jobs`: how many jobs ended `canceled`, how many ended `failed`, and how many workspaces stay locked. The command prints the same counts.
 3. A developer opens a job that ended. The reason says that a restore ended it and to start a new job. The field `restored` names the restore, its time and the state of the job in the backup.
-4. A developer who runs `tofu apply` on a locked workspace gets the lock with its reason, the restore and the job. The person examines the resources, then runs `tofu force-unlock <lock id>`.
+4. A developer who runs `tofu apply` on a locked workspace gets a refusal with the lock ID. The workspace names the holder and the reason of the lock: the restore and the job. The person examines the resources, then runs `tofu force-unlock <lock id>`.
 5. A runner that still works on such a job gets a refusal that names the restore. The audit log keeps the exit code or the outcome that it reported.
 
 The console needs no change to show the reason of the job and the lock.
@@ -41,6 +41,8 @@ Considered:
 - Can a restore keep a queued apply? No. Nobody can know from the backup if a person canceled it later.
 - Does the lock need a column? No. The holder `housekeeping:restore` is the mark, and no principal can have it. See the design.
 - A stack of the Pulumi CLI: this change ends its job and sets no lock, because the lock of a stack is a running update. The rule for that lock is a separate decision and not part of this change.
+- Which jobs exist today: the server starts plan jobs and drift checks, and no apply, destroy or write-back yet (`checkPlanRequest` in `pkg/dustpan/jobservice.go`). The rule covers all of them, so the change that starts applies needs no new rule for a restore.
+- A pipeline outside the server that applies with no person: a restore cannot stop it. The guide says to stop it before the restore.
 - An apply that runs during the restore and that the backup does not hold, or holds only as queued: not part of this change. The guide says what to examine.
 
 ## Capabilities

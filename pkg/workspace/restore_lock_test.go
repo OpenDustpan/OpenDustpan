@@ -15,8 +15,9 @@ import (
 const restoreLockJob = "job-1"
 
 // lockAsRestore gives the workspace of f the lock of a restore, and returns the
-// lock. The holder is the reserved subject and the job is stored, as after a
-// restore.
+// lock. The holder is the reserved subject. The lock stores the job too, which a
+// restore never does: so a test shows the check of the holder alone, as if the
+// rule about the stored job failed.
 func lockAsRestore(t *testing.T, f fixture) workspace.Lock {
 	t.Helper()
 
@@ -62,6 +63,16 @@ func TestNobodyHoldsTheLockOfARestore(t *testing.T) {
 		},
 		"unlock by ID": func(ctx context.Context, _ *testing.T, f fixture, l workspace.Lock) error {
 			_, err := f.svc.UnlockLock(ctx, f.ws.ID, l.ID, holder)
+
+			return err
+		},
+		"force-unlock by the old job": func(ctx context.Context, _ *testing.T, f fixture, l workspace.Lock) error {
+			_, _, err := f.svc.ForceUnlockLock(ctx, f.ws.ID, l, "alice", allow, func() error { return nil }, forceEntry())
+
+			return err
+		},
+		"unlock by the old job": func(ctx context.Context, _ *testing.T, f fixture, l workspace.Lock) error {
+			_, err := f.svc.UnlockLock(ctx, f.ws.ID, l.ID, "alice")
 
 			return err
 		},
@@ -120,6 +131,12 @@ func TestRestoreOfAVersionUnderTheLockOfARestore(t *testing.T) {
 		t.Fatalf("restore = %v, want ErrLockedByOther", err)
 	}
 
+	// The check of the binding of the lock refuses this call too, with its own
+	// error. The refusal must come from the check of the holder.
+	if errors.Is(err, workspace.ErrLockTokenMismatch) {
+		t.Fatalf("restore = %v, want the refusal of the holder and not of the binding", err)
+	}
+
 	requireRestoreLock(t, f, lock)
 }
 
@@ -168,6 +185,10 @@ func TestLockOfARestoreIsTakenByNobody(t *testing.T) {
 
 	a := workspace.NewRestoreLock(time.UnixMilli(1), "rst-1", restoreLockJob)
 	b := workspace.NewRestoreLock(time.UnixMilli(1), "", restoreLockJob)
+
+	if a.JobID != "" || a.TokenID != "" {
+		t.Errorf("lock = %+v, want no job and no token: only the reason names the job", a)
+	}
 
 	if a.ID == "" || a.ID == b.ID {
 		t.Fatalf("lock IDs = %q and %q, want two new IDs", a.ID, b.ID)

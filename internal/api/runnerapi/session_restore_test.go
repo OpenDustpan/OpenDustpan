@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // restoredJobs is a job reader that a restore can change: it ends the job, or
@@ -54,22 +55,6 @@ func (f *restoredJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 	j.Restored = &job.RestoreMark{Restore: "rst-1", At: time.UnixMilli(1), State: job.StateRunning}
 
 	return j, nil
-}
-
-// entriesOf returns the audit entries with the action.
-func (a *testAudit) entriesOf(action string) []audit.Entry {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	var out []audit.Entry
-
-	for i := range a.entries {
-		if string(a.entries[i].Action) == action {
-			out = append(out, a.entries[i])
-		}
-	}
-
-	return out
 }
 
 // lateCase is one late report after a restore.
@@ -289,6 +274,53 @@ func TestForgedLateReportKeepsNoResult(t *testing.T) {
 
 			if entries := log.entriesOf("runner.finish.refused"); len(entries) != 0 {
 				t.Fatalf("entries = %+v, want none", entries)
+			}
+		})
+	}
+}
+
+// TestRestoredJobGetsNoClaim proves the layer of the claims route alone: the job
+// token still passes and the job names a base that exists, and the server
+// stores no claim for a job that a restore ended or removed.
+func TestRestoredJobGetsNoClaim(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range lateCases() {
+		if tc.lapsed {
+			continue
+		}
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			jobs := &restoredJobs{JobReader: nil, mode: atomic.Pointer[string]{}}
+			log := newTestAudit()
+			w := newClaimWorldWith(t, allowAllAuthorizer{},
+				func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+				func(cfg *runnerapi.Config) {
+					jobs.JobReader = cfg.Jobs
+					cfg.Jobs = jobs
+					cfg.Audit = log
+				})
+
+			jobs.restore(tc.mode)
+
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-1"),
+				registerBody(w, "job-1", "aws_instance.a"))
+
+			if got := decodeClaimError(t, raw); status != http.StatusConflict || got.Message != tc.text {
+				t.Fatalf("claim = %d %s, want 409 with %q", status, raw, tc.text)
+			}
+
+			claims, err := w.store.ListClaims(t.Context(), workspace.ID(w.wsID))
+			if err != nil || len(claims) != 0 {
+				t.Fatalf("claims = %+v, %v; want none", claims, err)
+			}
+
+			entries := log.entriesOf(string(identity.ActionUnitClaimRegister))
+			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
+				!strings.Contains(entries[0].Reason, "reason "+tc.reason+"; job job-1") {
+				t.Fatalf("entries = %+v, want one denial with the reason %s", entries, tc.reason)
 			}
 		})
 	}

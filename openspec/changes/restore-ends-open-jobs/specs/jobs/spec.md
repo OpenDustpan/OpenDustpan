@@ -30,7 +30,7 @@ the same transaction as that write.
 
 ### Requirement: A restore ends each open job that can change resources
 
-A restore SHALL end each open apply, each open destroy and each open write-back that is not yet in git, in the transaction that makes the restored data live. The job SHALL end `canceled` when no runner had it, and `failed` in each other case, except that a job with a pending cancel whose change did not begin SHALL end `canceled`. When the change of the job began, its reason SHALL say that the result is not known. Each ended job SHALL have one audit entry that names it. A plan, a refresh and a drift check SHALL stay open.
+A restore SHALL end each open apply, each open destroy and each open write-back that is not yet in git, in the transaction that makes the restored data live. The job SHALL end `canceled` when no runner had it, and `failed` in each other case, except that a job with a pending cancel whose change did not begin SHALL end `canceled`. When the change of the job began, its reason SHALL say that the result is not known. The commit of a write-back is its change. Each ended job SHALL have one audit entry that names it. A plan, a refresh and a drift check SHALL stay open.
 
 #### Scenario: Canceled after the backup
 
@@ -69,3 +69,13 @@ The server SHALL refuse each request of a runner for a job that a restore ended 
 
 - **WHEN** a report of such a job has a proof that does not verify
 - **THEN** no audit entry holds its result
+
+### Requirement: A job of a backup gets no apply claim after a restore
+
+After a restore, the server SHALL refuse an apply claim of a job that the restore ended or removed, whatever base version the claim names. Each of these layers SHALL refuse it alone: the job token ends, the operation of the job ends, the claims of the backup are gone, and the claims route reads the job.
+
+#### Scenario: Claim on the restored version
+
+- **GIVEN** a job that a restore ended and a job token that still passes
+- **WHEN** the job registers a claim on exactly the restored version
+- **THEN** the server refuses the claim, stores none, and writes one audit entry with the outcome denied

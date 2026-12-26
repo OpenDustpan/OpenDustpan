@@ -1630,10 +1630,15 @@ func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSess
 			return runner.ErrNotFound
 		}
 
+		claimed, err := q.GetRunnerClaim(ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("select ended claim: %w", err)
+		}
+
 		out = runner.EndedSession{
 			ID: row.ID, Kind: runner.SessionKind(row.Kind),
 			Key:   runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
-			Claim: c,
+			Claim: c, Job: claimed.JobID,
 		}
 
 		return nil

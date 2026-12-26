@@ -18,11 +18,11 @@ func TestWriteRestoredJobs(t *testing.T) {
 		{"none", nil, ""},
 		{
 			"no lock", &RestoredJobs{Canceled: 2, Failed: 0, LockedWorkspaces: 0},
-			"jobs that the restore ended: 2 before their change began, 0 after it began\n",
+			"jobs that the restore ended: 2 as canceled, 0 as failed\n",
 		},
 		{
 			"a lock", &RestoredJobs{Canceled: 0, Failed: 1, LockedWorkspaces: 1},
-			"jobs that the restore ended: 0 before their change began, 1 after it began\n" +
+			"jobs that the restore ended: 0 as canceled, 1 as failed\n" +
 				"workspaces locked by a restore: 1. Examine the resources of each one, then force-unlock it.\n",
 		},
 	} {

@@ -197,6 +197,19 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
+	// Defense in depth: a restore ends each job token and each operation of such
+	// a job, so its token does not pass. This check stays so that a job that a
+	// restore ended or removed gets no claim, whatever base it names, also with a
+	// token that passed before the restore. It does not rely on the token or on
+	// the operation. The fence above is older than this read, so a restore
+	// after it refuses the claim by the fence.
+	if lostErr := h.afterRestore(ctx, req.JobID); lostErr != nil {
+		h.recordRestoredClaim(r, &caller, &target, lostErr)
+		h.writeError(ctx, w, lostErr)
+
+		return
+	}
+
 	claim, err := h.claims.Register(ctx, &workspace.RegisterClaimRequest{
 		WorkspaceID: wsID,
 		Base:        workspace.StateVersionID(req.Base),
@@ -215,6 +228,21 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim))
+}
+
+// recordRestoredClaim writes the denied entry of the claim of a job that a
+// restore ended or removed. It writes none for an error of the job store.
+func (h *Handler) recordRestoredClaim(r *http.Request, caller *claimCaller, target *claimTarget, err error) {
+	if !lateResult(err) {
+		return
+	}
+
+	why := lateReason(err)
+
+	h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
+		Action: identity.ActionUnitClaimRegister, Object: target.unit,
+		Reason: "claim refused: reason " + why + "; job " + caller.principal.JobID, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: why, ByClient: false})
 }
 
 // Reasons of the denied entry of a register body that the handler refuses.

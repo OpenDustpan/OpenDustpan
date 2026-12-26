@@ -139,6 +139,9 @@ type EndedSession struct {
 	Kind  SessionKind
 	Key   Key
 	Claim durable.Claim
+	// Job is the ID of the job of the claim. It is empty for a claim of a sweep
+	// and for a claim with no record.
+	Job string
 }
 
 // SessionStore is the persistence port for handoff tokens and job sessions.

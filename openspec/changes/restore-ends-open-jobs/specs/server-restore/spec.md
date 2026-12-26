@@ -8,7 +8,7 @@ When a restore ends a job whose change of an OpenTofu workspace began, it SHALL 
 
 - **GIVEN** a backup that was made after the change of an apply began
 - **WHEN** an operator restores it and a second person runs `tofu apply`
-- **THEN** the command fails with the lock and its reason, and it passes after a force-unlock
+- **THEN** the command fails because the workspace is locked, and it passes after a force-unlock
 
 #### Scenario: Unlock without the right
 
@@ -17,7 +17,7 @@ When a restore ends a job whose change of an OpenTofu workspace began, it SHALL 
 
 ### Requirement: The restore answer counts the jobs and the locks
 
-The answer of a restore SHALL give the count of the jobs that it ended before their change, of the jobs that it ended after their change began, and of the workspaces that stay locked by a restore. It SHALL leave the counts out when all are 0. A restore that fails after its swap SHALL give them too.
+The answer of a restore SHALL give the count of the jobs that it ended `canceled`, of the jobs that it ended `failed`, and of the workspaces that stay locked by a restore. It SHALL leave the counts out when all are 0. A restore that fails after its swap SHALL give them too.
 
 #### Scenario: Restore during an apply
 

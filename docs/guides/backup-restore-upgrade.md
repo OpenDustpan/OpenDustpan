@@ -269,29 +269,39 @@ The restore increments the failover version of every namespace. Leases,
 update tokens, locks and upload capabilities from before the restore stop
 working, so no client can write data from before the restore into the
 restored data. The restore also releases every OpenTofu workspace lock that
-the backup holds, except a lock that an earlier restore set. A client that holds a lock from before the restore must take
-a new lock and read the restored state before it writes.
+the backup holds, except a lock that an earlier restore set. A client that holds
+a lock from before the restore must take a new lock and read the restored state
+before it writes.
 
 The restore ends each open job of the backup that can change resources or the
 code in git: an apply, a destroy and a write-back. The backup cannot show if a
 person canceled such a job later, so the server never starts it again. Start a
 new job to make a new plan. A plan, a refresh and a drift check stay open.
 
-- A job that ended before its change began changed nothing.
-- A job whose change began has the state `failed`, and its reason says that the
+- A job with the state `canceled` changed nothing.
+- A job that a runner had has the state `failed`. If its change did not start, it
+  changed nothing.
+- A job whose change started has the state `failed`, and its reason says that the
   result is not known. The state of the backup does not hold what that job did.
   When the job worked on an OpenTofu workspace, the restore locks the workspace.
   The reason of the lock names the restore and the job.
 
 To continue on a workspace that a restore locked, compare its resources with its
-state. Then run `tofu force-unlock <lock id>`. This needs the action
-`unit:write-forced`. No other unlock ends the lock, and a later restore keeps
-it. The same rules apply when you restore the backup into another installation.
+state. Then run `tofu force-unlock` with the lock ID that the refused command
+prints. This needs the action `unit:write-forced`. No other unlock ends the
+lock, and a later restore keeps it. The same rules apply when you restore the
+backup into another installation.
 
 The answer of `GET /api/dustpan/v1/restores/{id}` gives the counts in `jobs`,
 and the command prints them. The audit log has one entry for each job. A runner
 that still works on such a job gets a refusal. The audit log keeps the exit code
 or the outcome that it reports.
+
+A restore does not stop a pipeline outside the server that runs `pulumi up
+--yes` or `tofu apply -auto-approve`, and such a pipeline can then change real
+resources from the older state: stop these pipelines before you restore. After
+the restore, look at a plan of each stack and workspace before you start them
+again.
 
 A forced restore can cut an apply that the backup does not hold, or that it
 holds only as queued. The restore cannot lock the workspace of that apply. If an

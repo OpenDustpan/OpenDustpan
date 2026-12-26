@@ -10,10 +10,10 @@ A step after the swap cannot give this. A reconcile can dispatch between the swa
 
 ## The lock
 
-The restore sets the lock with the holder `housekeeping:restore`. The lock has a new ID and stores the job. These layers do not rely on each other:
+The restore sets the lock with the holder `housekeeping:restore`. The lock has a new ID. Its reason and the audit entry name the job, and no field of the lock holds it: so a rule that lets a job end a lock that names the job never matches the old job. These layers do not rely on each other:
 
 1. No principal and no token can have a subject with the prefix `housekeeping:`.
-2. The workspace service refuses the holder by its name for a lock, an unlock, a declare, a streamed write and a restore of a version. It also refuses the job that the lock names.
+2. The workspace service refuses the holder by its name for a lock, an unlock, a declare, a streamed write and a restore of a version. It also refuses each job that sends a force-unlock.
 3. Each adapter (the TFE-compatible API and the HTTP backend) refuses the holder by its name.
 4. The ID of the lock is new, so the ID of the lock from before the restore names no lock.
 

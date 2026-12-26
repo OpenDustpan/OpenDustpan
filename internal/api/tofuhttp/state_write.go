@@ -265,12 +265,18 @@ func holdsNamedLock(ws workspace.Workspace, lockID, holder string) bool {
 // to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
 	}
 
+	// Defense in depth: no credential has the subject of this lock, and the
+	// workspace service refuses it too. This check does not rely on them.
 	if l.SetByRestore() {
 		return true
+	}
+
+	if l.TokenID == "" && l.JobID == "" {
+		return false
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {

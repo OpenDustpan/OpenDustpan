@@ -1643,10 +1643,17 @@ func (r *Runners) EndedSession(ctx context.Context, id string) (runner.EndedSess
 		return runner.EndedSession{}, runner.ErrNotFound
 	}
 
+	claimed, err := r.store.queries.GetRunnerClaim(
+		ctx, db.GetRunnerClaimParams{OperationID: row.OperationID, Token: row.Token},
+	)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return runner.EndedSession{}, fmt.Errorf("select ended claim: %w", err)
+	}
+
 	return runner.EndedSession{
 		ID: row.ID, Kind: runner.SessionKind(row.Kind),
 		Key:   runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
-		Claim: c,
+		Claim: c, Job: claimed.JobID,
 	}, nil
 }
 

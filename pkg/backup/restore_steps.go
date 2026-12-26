@@ -1403,7 +1403,7 @@ func endedJobsAuditObject(in restoreInput, jobs JobChanges) string {
 
 	return "restore " + in.ID.String() + " ended " + strconv.FormatInt(jobs.Ended(), 10) + noun +
 		" of backup " + in.BackupID.String() + ", " + strconv.FormatInt(jobs.Failed, 10) +
-		" of them after their change began: a person starts a new job to make a new plan"
+		" of them as failed: a person starts a new job to make a new plan"
 }
 
 // expiredUpdateLeasesAuditObject names the update leases that restore in

@@ -3,11 +3,12 @@ package backup
 // JobChanges counts what the swap of a restore did with the jobs of the backup.
 // The restore row holds it, so an operator reads it after the restore.
 type JobChanges struct {
-	// Canceled is the count of the jobs that the swap ended before their change
-	// began.
+	// Canceled is the count of the jobs that the swap ended as canceled: their
+	// change did not begin.
 	Canceled int64 `json:"canceled"`
-	// Failed is the count of the jobs that the swap ended after their change
-	// began. Nobody knows how far such a change came.
+	// Failed is the count of the jobs that the swap ended as failed: their
+	// change began, or a runner had them. The reason of each job says if its
+	// result is not known.
 	Failed int64 `json:"failed"`
 	// LockedWorkspaces is the count of the workspaces that a restore keeps
 	// locked after the swap, until a person examines them. It includes the
