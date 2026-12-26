@@ -513,6 +513,18 @@ A refused state version with no lock starts with this sentence: "The server
 refused this state version, so resources may exist that no stored state
 records."
 
+When this occurs at the end of `tofu apply`, OpenTofu writes the new state to
+`errored.tfstate` in the working directory. Keep this file. Do not run `tofu
+apply` again first. When the cause of the refusal is gone, run:
+
+```sh
+tofu state push errored.tfstate
+```
+
+A write with no lock is also refused when the server does not get the whole
+state in 30 seconds. To upload a large state on a slow connection, use the lock.
+Do not set `-lock=false`.
+
 OpenTofu does not print the body of a 403 from the HTTP backend. It prints one
 of these texts:
 
@@ -767,8 +779,8 @@ still in the audit log. Retry the write after the server recovers.
 ## Limits of this version
 
 - The [gate configuration API](../reference/gate-config-api.md) stores gates and
-  access limits for a namespace, a collection and a unit. It has no route for
-  ownership rules or path sets yet.
+  access limits for a namespace, a collection and a unit. It stores path sets, and a gate at `state.write`
+  cannot read one. It stores ownership rules, and the server does not evaluate them yet.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.
