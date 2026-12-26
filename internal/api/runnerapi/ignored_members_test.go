@@ -67,6 +67,7 @@ func sendNewFields(t *testing.T, s *sessionEnv) {
 	}
 
 	l := s.launch()
+	s.jobs.endPlan()
 	l.expect(t, "finish", l.post(protocol.PathSessionFinish,
 		newMembers(t, protocol.Finish{Succeeded: true, Message: ""})), http.StatusNoContent, "")
 
