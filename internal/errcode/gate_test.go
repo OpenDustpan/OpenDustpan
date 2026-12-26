@@ -56,7 +56,8 @@ func gated() []errcodetest.Adapter {
 		// The runner protocol has its own codes and its own versions.
 		// claimRefused and classifyProtocolRest answer that protocol too:
 		// the apply claim routes report overlap, stale base and closure
-		// with runner codes, not catalog codes.
+		// with runner codes, not catalog codes. recordsRefusalOf and lateRefusalOf
+		// answer the proxy record route of that protocol.
 		api(
 			"runnerapi",
 			nil,
@@ -67,6 +68,8 @@ func gated() []errcodetest.Adapter {
 				"classifySource",
 				"claimRefused",
 				"classifyProtocolRest",
+				"recordsRefusalOf",
+				"lateRefusalOf",
 			},
 		),
 		api("runnerpools", nil, nil),

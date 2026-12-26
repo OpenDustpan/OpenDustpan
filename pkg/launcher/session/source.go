@@ -125,7 +125,7 @@ func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Sour
 		return none, fmt.Errorf("%w: the transport cannot stream a source", ErrInvalid)
 	}
 
-	req := &Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil}
+	req := &Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil, NewConn: false}
 
 	header, err := s.client.signedHeader(s.key, s.ID, req, nil)
 	if err != nil {

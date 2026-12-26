@@ -30,6 +30,7 @@ func damagedReadRoutes() []damagedRoute {
 	return []damagedRoute{
 		{"get", http.MethodGet, ""},
 		{"log", http.MethodGet, "/logs/plan"},
+		{"proxy records", http.MethodGet, "/proxy-records?phase=plan"},
 		{"approvals", http.MethodPost, "/approvals"},
 		{"confirmations", http.MethodPost, "/confirmations"},
 		{"log redactions", http.MethodPost, "/log-redactions"},
