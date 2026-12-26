@@ -310,6 +310,7 @@ func (e claimMergeEnv) body(name string) string {
 // token bearer, and returns the answer.
 func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.ResponseRecorder {
 	t.Helper()
+	e.lockFor(t, map[string]string{"token-job": "job-b", "token-job-a": "job-a"}[bearer])
 	req := createStateRequest(t, "/api/v2/workspaces/"+e.ws.String()+"/state-versions",
 		strings.Replace(sealedCreateBody(content), `"serial":4`, `"serial":5`, 1))
 	req.Header.Set("Authorization", "Bearer "+bearer)
@@ -319,11 +320,55 @@ func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.
 	return rec
 }
 
-// create creates a state version with content and the bearer token.
+// lockFor gives the lock of the workspace to the job jobID, or to the person for an
+// empty ID. A job writes only under the lock that it took.
+func (e claimMergeEnv) lockFor(t *testing.T, jobID string) {
+	t.Helper()
+
+	w, err := e.store.GetWorkspaceByID(t.Context(), e.ws)
+	if err != nil {
+		t.Fatalf("read the workspace: %v", err)
+	}
+
+	w.Revision++
+	w.Lock.JobID = jobID
+
+	if err = e.store.SaveWorkspace(t.Context(), w, e.fence); err != nil {
+		t.Fatalf("give the lock to the job %q: %v", jobID, err)
+	}
+}
+
+// create creates a state version with content and the job token bearer, under the
+// lock of its job. Then it gives the lock back to the person, so that a second job
+// can declare too and the merge is the only check of the upload.
 func (e claimMergeEnv) create(t *testing.T, bearer, content string) createTestResource {
 	t.Helper()
 
-	return decodeCreateDoc(t, e.createAs(t, bearer, content)).Data
+	job := map[string]string{"token-job-a": "job-a", "token-job": "job-b"}[bearer]
+
+	e.relock(t, "", job)
+	created := decodeCreateDoc(t, e.createAs(t, bearer, content)).Data
+	e.relock(t, job, "")
+
+	return created
+}
+
+// relock releases the lock of the job from, and takes it for the job to. An empty
+// job is the person tester.
+func (e claimMergeEnv) relock(t *testing.T, from, to string) {
+	t.Helper()
+
+	if _, err := e.svc.Unlock(workspace.WithJob(t.Context(), from), e.ws, "tester"); err != nil {
+		t.Fatalf("release the lock of %q: %v", from, err)
+	}
+
+	// An upload must run under the lock of its declare, so each lock has the same ID.
+	request := workspace.LockRequest{
+		Holder: "tester", Reason: "apply", LockID: "5a1f2c3d-0000-4000-8000-000000000001", JobID: to,
+	}
+	if _, err := e.svc.LockWithIDForJob(t.Context(), e.ws, request); err != nil {
+		t.Fatalf("lock for %q: %v", to, err)
+	}
 }
 
 // put sends content to the upload path target with no Authorization header,
