@@ -72,6 +72,8 @@ func sessionRoutes() []sessionRoute {
 		{
 			name: "finish", status: http.StatusNoContent, call: "",
 			build: func(l *launcher) lcall {
+				l.e.jobs.endPlan()
+
 				return l.post(
 					protocol.PathSessionFinish,
 					protocol.Finish{Succeeded: true, Message: "", LeaseLost: false},

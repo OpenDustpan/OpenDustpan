@@ -356,6 +356,7 @@ func testPlanFinishCancel(t *testing.T, h RecorderHarness) {
 	f := setUp(t, h.Harness)
 	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationApply, steps: nil})
 	a := claimOf(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+	endSteps(t, h.Harness, a)
 	cancelJob(t, h.Harness, f, j.ID)
 	putPlan(t, h, a)
 
@@ -677,6 +678,8 @@ func testPlanReadAfterReplan(t *testing.T, h RecorderHarness) {
 	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationApply, steps: nil})
 	a := claimOf(t, h.Harness, runnerOne, time.Minute, runnerKind(&j))
 	p := putPlan(t, h, a)
+
+	endSteps(t, h.Harness, a)
 
 	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
 		t.Fatalf("Finish = %v", err)

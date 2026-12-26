@@ -204,6 +204,9 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 	wantInvalid(t, "end a step that never began", func() (int, []byte) {
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), badEnd)
 	})
+	wantInvalid(t, "report a success with no step record", func() (int, []byte) {
+		return r.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+	})
 	wantInvalid(t, "store a chunk for a step that never began", func() (int, []byte) {
 		return r.launcher.PutLog(ctx, t, pathOf(protocol.PathSessionLog, step, 0), chunk)
 	})
@@ -249,10 +252,41 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 	})
 }
 
+// endsTheOtherSteps begins and ends each step of the assignment after the first
+// one, with no log. The server refuses the success of a phase that has a step
+// with no end record.
+func (r *launched) endsTheOtherSteps(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	r.endsTheSteps(ctx, t, r.launcher.Assignment.Steps[1:])
+}
+
+// endsTheSteps begins and ends each of the steps, with no log.
+func (r *launched) endsTheSteps(ctx context.Context, t *testing.T, steps []protocol.Step) {
+	t.Helper()
+
+	now := time.Now().UTC()
+
+	for _, step := range steps {
+		wantNoContent(t, "begin the step "+step.Name, func() (int, []byte) {
+			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepBegin, step.Name, 0), nil)
+		})
+		wantNoContent(t, "end the step "+step.Name, func() (int, []byte) {
+			return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step.Name, 0), protocol.StepEnd{
+				ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
+			})
+		})
+	}
+}
+
 // finishesTwice finishes the phase, and then finishes it again: the second
 // finish gets claim-lost.
 func (r *launched) finishesTwice(ctx context.Context, t *testing.T, reason string) {
 	t.Helper()
+
+	r.endsTheOtherSteps(ctx, t)
 
 	finish := protocol.Finish{Succeeded: true, Message: reason, LeaseLost: false}
 

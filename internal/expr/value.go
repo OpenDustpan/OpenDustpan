@@ -38,7 +38,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	}
 
 	if err := ctx.Err(); err != nil {
-		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, err)
+		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, err)
 	}
 
 	env := map[string]any{valueEnvKey: values}
@@ -56,7 +56,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	select {
 	case e.limiter.slots <- struct{}{}:
 	default:
-		return profile.Evaluation{}, fmt.Errorf("%w: no run is free", profile.ErrReference)
+		return profile.Evaluation{}, fmt.Errorf("%w: no run is free", profile.ErrUnfinished)
 	}
 
 	// The virtual machine of Expr has no way to stop a run from outside. The
@@ -77,7 +77,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 	select {
 	case r := <-done:
 		if err := ctx.Err(); err != nil {
-			return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, err)
+			return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, err)
 		}
 
 		if r.err != nil {
@@ -86,7 +86,7 @@ func (e *Evaluator) Eval(ctx context.Context, source string, values map[string]a
 
 		return profile.Evaluation{Value: r.out, Kind: profile.EvalKindOf(r.out)}, nil
 	case <-ctx.Done():
-		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrReference, ctx.Err())
+		return profile.Evaluation{}, fmt.Errorf("%w: %w", profile.ErrUnfinished, ctx.Err())
 	}
 }
 

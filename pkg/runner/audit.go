@@ -45,7 +45,7 @@ const (
 	// outcome is denied.
 	EventHandoffRefused Event = "handoff-refused"
 	// EventClaimRefused is a claim that a coordinator gave back because it
-	// refused the step user of the claim, or because the launcher ended with
+	// refused or could not start the work, or because the launcher ended with
 	// an exit code that asks for a release. The release comes first, and the
 	// entry holds the release result. Its outcome is denied.
 	EventClaimRefused Event = "claim-refused"

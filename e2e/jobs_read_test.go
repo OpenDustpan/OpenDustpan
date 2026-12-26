@@ -109,6 +109,7 @@ func (r *launched) streamsWhileTheStepRuns(ctx context.Context, t *testing.T, st
 			HelperDenials: nil,
 		})
 	})
+	run.endsTheOtherSteps(ctx, t)
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return run.launcher.Post(
 			ctx,
