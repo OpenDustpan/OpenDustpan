@@ -692,7 +692,7 @@ func TestCodeAtTheOutputPath(t *testing.T) {
 				wantFailed(
 					t,
 					c.fakeServer,
-					"source: the code has an entry at the path of an output of the plan: delete \""+tc.path+"\" from",
+					"source: the code has an entry at the path of an output of the plan: delete or rename \""+tc.path+"\" in the repository",
 				)
 
 				if len(c.planParts) != 0 || len(c.commits) != 0 {

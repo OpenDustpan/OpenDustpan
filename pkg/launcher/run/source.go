@@ -274,7 +274,7 @@ func (r *phaseRun) checkOutputsFree() error {
 				closeQuietly(f)
 			}
 
-			return fmt.Errorf("%w: delete %q from the repository", errOutputTaken, o.Path)
+			return fmt.Errorf("%w: delete or rename %q in the repository", errOutputTaken, o.Path)
 		}
 	}
 

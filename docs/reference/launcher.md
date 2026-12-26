@@ -141,7 +141,7 @@ exit code 68.
    checkout is allowed. The steps then run in the directory to which it points.
 6. In a plan phase, it refuses code that has a file, a directory or a link to one
    at the path of an output. Otherwise a file of the repository could become the
-   plan of the phase. Delete the entry from the repository.
+   plan of the phase. Delete or rename the entry in the repository.
 
 The launcher renews its claim during this work. A cancel, a lost claim or a stop
 of the launcher ends it. After any error, no step starts, and the reason of the
