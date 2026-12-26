@@ -2102,6 +2102,9 @@ const attemptClaimTrips = 23
 // the place of the walk of the job artifact sweep, which a restore leaves
 // empty.
 //
+// The fixed part takes agreementTableTrips off for the three tables of the
+// record of the signing keys and the admin tokens.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -2129,7 +2132,7 @@ func restoreModel() costModel {
 			redactionTablesTrips + stagedAgentRecordCheckTrips + stagedProbeUsageCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips + changeOrderTablesTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips +
-			restoredSignInPathTrips - jobSweepCursorTrips - breakGlassPassTableTrips - profileReferenceTrips -
+			restoredSignInPathTrips - jobSweepCursorTrips - agreementTableTrips - breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
 			endedSessionsTrips,
 		perTable:     7 + claimReadTrips,
@@ -2415,6 +2418,14 @@ const sessionKeyTableTrips = 1
 // A backup holds none of its rows, and the restore only reads it for its
 // column check, 1 round trip, where perOther gives 2.
 const jobSweepCursorTrips = 1
+
+// agreementTableTrips is the change in the fixed part for audit_signing_keys,
+// bootstrap_tokens and bootstrap_token_hashing, the record that each start
+// compares its signing key and its admin tokens with. They are control tables
+// in the control schema, which a swap does not replace. So a restore copies no
+// row of them and makes only the column check: 1 round trip for each table,
+// where perOther gives 2.
+const agreementTableTrips = 3
 
 // breakGlassPassTableTrips is the change in the fixed part for
 // gate_break_glass_passes, the emptied table of the break-glass passes of
