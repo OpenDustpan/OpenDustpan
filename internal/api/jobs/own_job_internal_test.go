@@ -41,6 +41,7 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 	j.Phases = []job.Phase{phase}
 
 	full := toJobResponse(&j, policy, false)
+	full.Phases[0].ProxyRecords = new(recordsCompleteness)
 
 	text := func(doc jobResponse) string {
 		raw, err := json.Marshal(doc)
@@ -57,6 +58,10 @@ func TestDocumentForTheOwnJobNamesNoPerson(t *testing.T) {
 		if name := "person-" + string(suffix); !strings.Contains(person, name) {
 			t.Errorf("the document for a person has no %s: %s", name, person)
 		}
+	}
+
+	if !strings.Contains(person, `"proxyRecords"`) || strings.Contains(own, `"proxyRecords"`) {
+		t.Errorf("proxyRecords must be in the first document only:\n%s\n%s", person, own)
 	}
 
 	if strings.Contains(own, "person-") {
