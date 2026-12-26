@@ -86,6 +86,7 @@ func newSettingsEnv(t *testing.T, authz identity.Authorizer) *settingsEnv {
 	logAudit := newTestAudit()
 
 	h, err := runnerpools.NewHandler(runnerpools.Config{
+		Idempotency: nil,
 		AddressGate: nil,
 		Namespaces:  namespaces, Pools: s.Runners(), Members: s.Runners(), Authenticator: adminAuthenticator{},
 		Authorizer: authz, Audit: logAudit, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
@@ -122,8 +123,8 @@ func settingsService(
 
 	svc, err := proxysessionsvc.New(proxysessionsvc.Config{
 		Settings: s.Runners(), Rules: s.ProxyRules(), Secrets: secrets, Namespaces: namespaces,
-		Operations: s.DurableOperations(), Claims: s.Runners(), Jobs: s.Jobs(), Units: s, Audit: log,
-		Logger: slog.New(slog.DiscardHandler), Now: nil,
+		Operations: s.DurableOperations(), Claims: s.Runners(), Jobs: s.Jobs(), Runners: s.Runners(),
+		Units: s, Audit: log, Logger: slog.New(slog.DiscardHandler), Now: nil,
 	})
 	if err != nil {
 		t.Fatalf("proxy session service: %v", err)

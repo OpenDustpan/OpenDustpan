@@ -226,7 +226,7 @@ func (r *DurableRecorder) repeatedPart(ctx context.Context, at *planAt, kind Out
 		return err
 	}
 
-	if m.plain.SHA256 != sum {
+	if m.repeatHash != sum {
 		return fmt.Errorf("%w: plan part %q was uploaded with other content", ErrConflict, kind)
 	}
 
@@ -250,11 +250,49 @@ func (r *DurableRecorder) planAtOf(ctx context.Context, j *Job, p *PlanRef) (*pl
 	return &planAt{ns: nsID, job: j.ID, plan: p.ID, item: ref}, nil
 }
 
-// measuredPart is what the recorder reads from a stored part: the size and the
-// SHA-256 of its plaintext, and the digest of the sealed bytes.
+// A repeat upload needs only the hash. Only a commit checks a declaration.
 type measuredPart struct {
-	plain  PlanCommitPart
-	stored blob.Digest
+	repeatHash string
+	checked    checkedPlanPart
+	stored     blob.Digest
+}
+
+func measurePlaintext(kind OutputKind, want *PlanPart, plain io.Reader) (measuredPart, error) {
+	var result measuredPart
+	if want == nil {
+		part, err := readPlanPlaintext(kind, plain)
+		if err != nil {
+			return measuredPart{}, err
+		}
+
+		result.repeatHash = part.SHA256
+
+		return result, nil
+	}
+
+	claim := PlanCommitPart{Kind: kind, Size: want.Size, SHA256: want.SHA256}
+	checked, err := checkUploadedPlan(claim, plain)
+	if err != nil {
+		return measuredPart{}, err
+	}
+
+	result.checked = checked
+
+	return result, nil
+}
+
+func (m measuredPart) commitPart() (PlanPart, error) {
+	// Defense in depth: refuse a repeat measurement even if the caller
+	// omitted the declaration. Even an empty checked part has a hash.
+	p := m.checked.plain
+	if p.SHA256 == "" {
+		return PlanPart{}, fmt.Errorf("%w: unchecked plan part", ErrInvalid)
+	}
+
+	return PlanPart{
+		Kind: p.Kind, Size: p.Size, SHA256: p.SHA256, Secret: p.Kind == OutputPlanApply,
+		StoredSize: m.stored.Size, StoredMD5: hex.EncodeToString(m.stored.MD5[:]),
+	}, nil
 }
 
 // measurePart opens the stored part kind, opens its seal, and reads it to its
@@ -284,13 +322,7 @@ func (r *DurableRecorder) measurePart(
 		return measuredPart{}, closeWith(rc, fmt.Errorf("open plan part %q: %w", kind, err))
 	}
 
-	var part PlanCommitPart
-
-	if want == nil {
-		part, err = readPlanPlaintext(kind, plain)
-	} else {
-		part, err = checkUploadedPlan(PlanCommitPart{Kind: kind, Size: want.Size, SHA256: want.SHA256}, plain)
-	}
+	result, err := measurePlaintext(kind, want, plain)
 
 	// Finish the sealed read and close before reporting a mismatch. A storage
 	// failure takes precedence over a difference in the plaintext.
@@ -314,7 +346,9 @@ func (r *DurableRecorder) measurePart(
 		return measuredPart{}, mismatch
 	}
 
-	return measuredPart{plain: part, stored: measured.Digest()}, nil
+	result.stored = measured.Digest()
+
+	return result, nil
 }
 
 // CommitPlan implements PlanRecorder.
@@ -380,10 +414,12 @@ func (r *DurableRecorder) commit(ctx context.Context, c PhaseClaim, want []PlanP
 			return PlanRef{}, measureErr
 		}
 
-		stored = append(stored, PlanPart{
-			Kind: w.Kind, Size: m.plain.Size, SHA256: m.plain.SHA256, Secret: w.Kind == OutputPlanApply,
-			StoredSize: m.stored.Size, StoredMD5: hex.EncodeToString(m.stored.MD5[:]),
-		})
+		part, partErr := m.commitPart()
+		if partErr != nil {
+			return PlanRef{}, partErr
+		}
+
+		stored = append(stored, part)
 	}
 
 	plan.Parts = stored

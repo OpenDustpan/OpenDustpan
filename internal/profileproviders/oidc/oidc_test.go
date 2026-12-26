@@ -253,6 +253,12 @@ func verify(t *testing.T, iss *issuer, r provider.Result, aud string) map[string
 	return claims
 }
 
+func noOrigin() provider.Origin {
+	var o provider.Origin
+
+	return o
+}
+
 func TestConformance(t *testing.T) {
 	t.Parallel()
 
@@ -265,10 +271,20 @@ func TestConformance(t *testing.T) {
 
 			iss := newIssuer(t, issuerHost)
 
-			return providertest.Env{Inputs: inputs(audience, ""), Tokens: iss.tokens(), Secrets: nil}
+			return providertest.Env{
+				Inputs:  inputs(audience, ""),
+				Tokens:  iss.tokens(),
+				Origin:  noOrigin(),
+				Secrets: nil,
+			}
 		},
 		Slow: func(*testing.T) providertest.Env {
-			return providertest.Env{Inputs: inputs(audience, ""), Tokens: slowTokens{}, Secrets: nil}
+			return providertest.Env{
+				Inputs:  inputs(audience, ""),
+				Tokens:  slowTokens{},
+				Origin:  noOrigin(),
+				Secrets: nil,
+			}
 		},
 		CheckResult: func(t *testing.T, env providertest.Env, r provider.Result) {
 			t.Helper()
@@ -284,7 +300,7 @@ func TestConformance(t *testing.T) {
 			}
 		},
 		Now:      clock,
-		Audience: audience,
+		Audience: audience, NeedsOrigin: false,
 		Refused: []provider.Value{
 			inputs("", ""),
 			inputs("aud\nx", ""),
@@ -301,7 +317,12 @@ func TestConformance(t *testing.T) {
 
 					iss := newIssuer(t, issuerHost)
 
-					return providertest.Env{Inputs: inputs(issuerHost+"/api", ""), Tokens: iss.tokens(), Secrets: nil}
+					return providertest.Env{
+						Inputs:  inputs(issuerHost+"/api", ""),
+						Tokens:  iss.tokens(),
+						Origin:  noOrigin(),
+						Secrets: nil,
+					}
 				},
 				Want: profile.ErrInvalid,
 			},
@@ -312,7 +333,12 @@ func TestConformance(t *testing.T) {
 
 					iss := newIssuer(t, "")
 
-					return providertest.Env{Inputs: inputs(audience, ""), Tokens: iss.tokens(), Secrets: nil}
+					return providertest.Env{
+						Inputs:  inputs(audience, ""),
+						Tokens:  iss.tokens(),
+						Origin:  noOrigin(),
+						Secrets: nil,
+					}
 				},
 				Want: provider.ErrUnavailable,
 			},
@@ -324,7 +350,12 @@ func TestConformance(t *testing.T) {
 					iss := newIssuer(t, issuerHost)
 
 					return providertest.Env{
-						Inputs: inputs(audience, ""), Tokens: issuerTokens{iss: iss, aud: "https://other.example.com"},
+						Inputs: inputs(
+							audience,
+							"",
+						),
+						Tokens:  issuerTokens{iss: iss, aud: "https://other.example.com"},
+						Origin:  noOrigin(),
 						Secrets: nil,
 					}
 				},
@@ -353,7 +384,14 @@ func TestTokenLifetime(t *testing.T) {
 			iss := newIssuer(t, issuerHost)
 
 			res, err := oidc.New(clock).Open(t.Context(), provider.Request{
-				Inputs: inputs(audience, tc.lifetime), Claims: nil, Tokens: iss.tokens(), Login: nil,
+				Inputs: inputs(
+					audience,
+					tc.lifetime,
+				),
+				Claims: nil,
+				Tokens: iss.tokens(),
+				Login:  nil,
+				Origin: noOrigin(),
 			})
 			if err != nil {
 				t.Fatalf("Open: %v", err)
@@ -427,7 +465,14 @@ func TestRunThroughTheRegistry(t *testing.T) {
 			iss := newIssuer(t, issuerHost)
 			rec := &providertest.Recorder{Next: tc.tokens(iss)}
 			blocks := []provider.Block{
-				{Name: "vault", Use: "login/oidc", Inputs: inputs(tc.aud, ""), Login: "", Timeout: 0},
+				{
+					Name:    "vault",
+					Use:     "login/oidc",
+					Inputs:  inputs(tc.aud, ""),
+					Login:   "",
+					Timeout: 0,
+					Origin:  noOrigin(),
+				},
 			}
 
 			got, err := reg.Run(t.Context(), blocks, provider.Call{
