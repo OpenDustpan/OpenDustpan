@@ -668,7 +668,7 @@ func TestForwardModeClosesAnEndedConnection(t *testing.T) {
 				}
 			})
 
-			f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+			f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -762,7 +762,7 @@ func TestForwardModeKeepsAnUpload(t *testing.T) {
 	got := make(chan struct{}, 2)
 	socket := serveSocket(t, func(c net.Conn) { endAnswers(t, c, got) })
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +819,7 @@ func TestForwardModeWaitsForAnEnd(t *testing.T) {
 		}
 	})
 
-	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard))
+	f, err := newForwarder("127.0.0.1:0", socket, newLogger(io.Discard, run.NewLogMask()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1244,7 +1244,7 @@ func TestTheForwardModeLogIsMasked(t *testing.T) {
 		"socket that does not answer": {func() { forward(missing).run(t.Context()) }, "does not answer"},
 		"refused connection": {func() {
 			step, peer := net.Pipe()
-			forward(missing).carry(t.Context(), step)
+			forward(missing).carry(t.Context(), newCarried(step, func() {}), newStalledConns())
 			closeForTest(t, peer)
 		}, "refuse a connection"},
 		"close": {func() {
