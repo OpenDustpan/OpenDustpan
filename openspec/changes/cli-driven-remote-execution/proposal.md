@@ -94,6 +94,13 @@ A read of main at `8375a57` on 22 December 2026 found these gaps. The first vers
 - Effect: The log URL of the plan has this form. This change keeps the refusal of each apply route until `opentofu-remote-apply` lands.
 - Conflict: none.
 
+**ADR 273: Output sharing rules and the read-outputs action** (the lines that apply are not owner-tagged).
+
+- Lines that apply: "The `tfe` provider needs the service `tfe.v2.2` in service discovery", and the same point in "Not decided here" (current).
+- Current rule: this ADR.
+- Effect: This change does not add the service. The slice that serves `tfe_outputs` decides it. `design.md` gives the answers that fit the provider.
+- Conflict: none.
+
 **ADR 199: File sets: snapshots of sources with no git commit** (owner-tagged: the owner accepted option A of RFC 74).
 
 - Decisions that apply: 1 to 5, 7, 8 and 9 (current).

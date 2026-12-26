@@ -114,7 +114,7 @@ When a person with `unit:manage` writes `agent-pool-id` of a workspace, the serv
 
 ### Requirement: Write the mode and the pool together
 
-When a request writes `execution-mode` or `agent-pool-id` of a workspace, the server SHALL apply all of the request or none of it. The server SHALL refuse a setting that it does not have with 422 and the name of the field.
+When a `PATCH` of a workspace writes `execution-mode` or `agent-pool-id`, the server SHALL apply all of the request or none of it. The server SHALL refuse a setting that it does not have with 422 and the name of the field. When a create asks for a mode other than `local` or names a pool, the server SHALL answer 422 and make no workspace.
 
 #### Scenario: One field refused
 - **WHEN** a person with `unit:manage` writes `execution-mode` `agent`, the ID of a pool for jobs and a setting that the server does not have
