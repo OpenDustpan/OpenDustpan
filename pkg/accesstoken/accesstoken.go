@@ -42,6 +42,9 @@ import (
 var (
 	// ErrNotFound reports a token that does not exist.
 	ErrNotFound = errors.New("access token not found")
+	// ErrOwnerDeleted reports a token whose principal was deleted. It wraps
+	// ErrNotFound, so a caller that does not know it refuses the token.
+	ErrOwnerDeleted = fmt.Errorf("%w: its principal was deleted", ErrNotFound)
 	// ErrAlreadyExists reports a token ID or a digest that exists.
 	ErrAlreadyExists = errors.New("access token already exists")
 	// ErrInvalid reports a token, a lifetime or a page that fails
@@ -162,18 +165,20 @@ const (
 // same subject is not the maker of the old token.
 type Token struct {
 	ipAllowlist ipallow.List
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
-	LastUsedAt  time.Time
-	RevokedAt   time.Time
-	DisabledAt  time.Time
-	ID          string
-	PrincipalID string
-	Name        string
-	Kind        Kind
-	ReplacedBy  string
-	CreatedBy   string
-	MakerID     string
+	// unreadableIPAllowlist is true when the stored list does not decode.
+	unreadableIPAllowlist bool
+	CreatedAt             time.Time
+	ExpiresAt             time.Time
+	LastUsedAt            time.Time
+	RevokedAt             time.Time
+	DisabledAt            time.Time
+	ID                    string
+	PrincipalID           string
+	Name                  string
+	Kind                  Kind
+	ReplacedBy            string
+	CreatedBy             string
+	MakerID               string
 }
 
 // StatusAt returns the status of t at the time now.

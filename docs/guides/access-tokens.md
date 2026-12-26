@@ -86,6 +86,10 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "https://dustpan.example.com/api/dustpan/v1/me/tokens?status=ended"
 ```
 
+`$TOKEN` is a token of yours that still works, because the server refuses an ended
+token. If you have none, open the access tokens page in the console. The `status` of each token in the
+answer says how it ended: `expired`, `revoked` or `disabled`.
+
 The list always shows the tokens of the person that sends the request. No query
 value shows the tokens of another person.
 
@@ -295,6 +299,9 @@ The answer does not name the reason, so an expired, revoked, disabled or
 replaced token look the same to the client, and the same as a value that no
 token has. The server writes the reason in the audit log: see
 [Refused access token entries](audit-log.md#refused-access-token-entries).
+Only a person with the action `server:read-audit` can read it. If you do not
+have this action, send the ID of the token and the time of the `401` to an
+administrator.
 
 ## Expiry warnings
 
@@ -325,7 +332,8 @@ for each token and expiry time. A new token with 2 days left gets only the
 second warning. After rotation, the checks skip the old token. They also
 skip disabled or deleted owners and revoked, disabled or expired tokens.
 A token that is revoked or rotated while a check runs can still get one
-warning in the outbox. That warning names only the owner of the token.
+warning in the outbox. That warning names only the owner of the token, and for
+a service token also its namespace.
 The check runs as the housekeeping principal `housekeeping:token-sweep`. Its
 grant gives it `server:manage-token-policy` on the installation. If that grant
 is revoked, the check reads no token, records no warning and writes one audit
@@ -335,7 +343,10 @@ outcome `denied`. The next check runs after an hour and writes its own entry.
 **This release sends no warning email.** Delivery needs a verified email
 address for the owner, personal routing, an email sender and SMTP relay
 settings. These are unavailable. The server creates no delivery record for
-the warning. Service and exchange tokens get no warning email.
+the warning. Service and exchange tokens get no warning email. A namespace can
+send the warnings about the tokens of its service principals to a webhook or a
+chat channel: see
+[Get told before a service token expires](notification-destinations.md#get-told-before-a-service-token-expires).
 
 If the access tokens page in the console
 cannot load the warning banner, use the same request to check your tokens.

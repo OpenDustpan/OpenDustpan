@@ -176,6 +176,7 @@ func storedRecord(ns namespace.Name, id string) gate.Record {
 			},
 			Digest: "3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9e3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9",
 			Gates:  nil,
+			Cause:  "",
 			Result: gate.ResultDeny,
 		}},
 		Requirements: nil,
@@ -222,10 +223,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 		FailoverVersion:     1,
 		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}, nil
-}
-
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }
 
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) {

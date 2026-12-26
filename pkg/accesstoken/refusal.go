@@ -26,8 +26,10 @@ const (
 	ReasonRevoked Reason = "revoked"
 	// ReasonDisabled is a token that the inactivity disable ended.
 	ReasonDisabled Reason = "disabled"
-	// ReasonPrincipalDisabled is a token whose principal is disabled or gone.
+	// ReasonPrincipalDisabled is a token whose principal is disabled.
 	ReasonPrincipalDisabled Reason = "principal disabled"
+	// ReasonPrincipalDeleted is a token whose principal was deleted.
+	ReasonPrincipalDeleted Reason = "principal deleted"
 	// ReasonNamespaceService is a token of the namespace service principal.
 	ReasonNamespaceService Reason = "namespace service principal"
 	// ReasonHousekeeping is a token of a housekeeping principal.
@@ -53,6 +55,7 @@ func Reasons() []Reason {
 		ReasonRevoked,
 		ReasonDisabled,
 		ReasonPrincipalDisabled,
+		ReasonPrincipalDeleted,
 		ReasonNamespaceService,
 		ReasonHousekeeping,
 		ReasonBreakGlass,

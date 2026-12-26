@@ -451,8 +451,14 @@ func testDeletedOwner(t *testing.T, s Store) {
 		t.Fatalf("delete principal: %v", err)
 	}
 
-	_, err := s.GetTokenByDigest(ctx, digest(1))
-	wantErr(t, "lookup of a token of a deleted principal", err, accesstoken.ErrNotFound)
+	// The match comes with the error, so that the refusal can name the token.
+	m, err := s.GetTokenByDigest(ctx, digest(1))
+	wantErr(t, "lookup of a token of a deleted principal", err, accesstoken.ErrOwnerDeleted)
+	wantErr(t, "lookup by a caller that knows no deleted owner", err, accesstoken.ErrNotFound)
+
+	if m.Token.ID != "tok-1" || m.Owner.ID != "prn-1" || !m.Digest.Equal(digest(1)) {
+		t.Fatalf("match of a token of a deleted principal = %+v, want tok-1 of prn-1", m)
+	}
 
 	// The record stays for the history.
 	mustGet(t, s, "tok-1")
