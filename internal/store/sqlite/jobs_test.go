@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -870,7 +871,12 @@ func TestJobRestoreEnds(t *testing.T) {
 
 		s, _ := openDrift(t)
 
-		return storetest.JobBackup{Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s}
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, t: t, mu: sync.Mutex{}, path: "", closed: false},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

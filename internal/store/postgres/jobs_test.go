@@ -928,7 +928,12 @@ func TestJobRestoreEnds(t *testing.T) {
 
 		s := open(t, base)
 
-		return storetest.JobBackup{Store: s, Jobs: s.Jobs(), Domain: &jobDomain{s: s}, Namespaces: s}
+		return storetest.JobBackup{
+			Store:      &backupStore{Store: s, url: "", t: t},
+			Jobs:       s.Jobs(),
+			Domain:     &jobDomain{s: s},
+			Namespaces: s,
+		}
 	})
 }
 

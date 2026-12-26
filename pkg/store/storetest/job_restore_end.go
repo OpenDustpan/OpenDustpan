@@ -240,10 +240,11 @@ func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
 
 	store, ok := b.Store.(interface {
 		RestoreStore
+		RunnerSeeder
 		DurableOperationsPort() durable.Store
 	})
 	if !ok {
-		t.Fatal("the store has no durable operations")
+		t.Fatal("the store has no runners or no durable operations")
 	}
 
 	ctx, c := t.Context(), newRunnerCase(t, store)
@@ -254,7 +255,14 @@ func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
 	mustDo(t, "create the unit", err)
 
 	apply := restoredJobCases()[0]
-	j, _, err := b.Jobs.Create(ctx, apply.job(t, unit), nil, fence, seedEntries(&apply, unit))
+	// The reconcile dispatches an apply only with a stored plan that is not old.
+	seeded := apply.job(t, unit)
+	seeded.Phases[0].Plan = &job.PlanRef{
+		ID: "pln-1", ItemKey: "ik-1", StateVersion: "", Parts: nil,
+		CreatedAt: time.Now().UTC().Truncate(time.Millisecond), ExpiresAt: time.Time{}, RedactedAt: time.Time{},
+	}
+
+	j, _, err := b.Jobs.Create(ctx, seeded, nil, fence, seedEntries(&apply, unit))
 	mustDo(t, "create the apply", err)
 	reconcileJobs(t, b)
 
@@ -282,7 +290,12 @@ func restoreJobOfEndedRunner(t *testing.T, b JobBackup, kind RestoreKind) {
 	c.checkWork(t, ended.ID, runner.ErrRetired)
 
 	if got, getErr := b.Jobs.Get(ctx, j.ID); getErr != nil || got.State != job.StateCanceled || got.Restored == nil {
-		t.Errorf("apply after the restore = %s, mark %v, %v; want canceled with the mark", got.State, got.Restored, getErr)
+		t.Errorf(
+			"apply after the restore = %s, mark %v, %v; want canceled with the mark",
+			got.State,
+			got.Restored,
+			getErr,
+		)
 	}
 
 	op, err := ops.Get(ctx, held.ID)

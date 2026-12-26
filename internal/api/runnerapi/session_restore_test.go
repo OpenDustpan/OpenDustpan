@@ -434,26 +434,33 @@ func TestLateStepEndWithNoExitCode(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, l, log := restoredSession(t, b, tc)
-
-				var body map[string]any
-				if err := json.Unmarshal(encodeBody(s.t, lateStepEnd()), &body); err != nil {
-					t.Fatalf("decode the step end: %v", err)
-				}
-
-				delete(body, "exitCode")
-
-				status, answer := l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), body))
-				if status < http.StatusBadRequest {
-					t.Fatalf("answer = %d %s, want a refusal", status, answer)
-				}
-
-				for _, e := range log.endRefusals() {
-					if strings.Contains(e.Reason, "exit code") {
-						t.Fatalf("entry = %q, want none with an exit code", e.Reason)
-					}
-				}
+				lateEndWithNoExitCode(t, b, tc)
 			})
+		}
+	}
+}
+
+// lateEndWithNoExitCode sends one step end with no exit code after a restore.
+func lateEndWithNoExitCode(t *testing.T, b backend, tc lateCase) {
+	t.Helper()
+
+	s, l, log := restoredSession(t, b, tc)
+
+	var body map[string]any
+	if err := json.Unmarshal(encodeBody(s.t, lateStepEnd()), &body); err != nil {
+		t.Fatalf("decode the step end: %v", err)
+	}
+
+	delete(body, "exitCode")
+
+	status, answer := l.do(l.post(stepPath(protocol.PathSessionStepEnd, "init"), body))
+	if status < http.StatusBadRequest {
+		t.Fatalf("answer = %d %s, want a refusal", status, answer)
+	}
+
+	for _, e := range log.endRefusals() {
+		if strings.Contains(e.Reason, "exit code") {
+			t.Fatalf("entry = %q, want none with an exit code", e.Reason)
 		}
 	}
 }

@@ -97,7 +97,16 @@ func (w *abandonWorld) background(t *testing.T, path, body string) string {
 		t.Fatalf("decode the start of %s: %v", path, err)
 	}
 
-	for end := time.Now().Add(abandonWait); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+
+	for end := time.Now().Add(abandonWait); time.Now().Before(end); {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("wait for %s: %v", path, t.Context().Err())
+		case <-tick.C:
+		}
+
 		answer = w.request(t, http.MethodGet, path+"/"+got.ID, "", http.StatusOK)
 		if err := json.Unmarshal(answer, &got); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
@@ -149,14 +158,8 @@ func TestRestoredCopyWithoutTheCleanupGrant(t *testing.T) {
 	c.second.revokeCleanup(t)
 	c.leave(t)
 
-	if got := c.second.cleaned(
-		t,
-		c.id,
-		job.CleanupKept,
-	); !strings.Contains(
-		got.Cleanup.Reason,
-		"may not job:clean-up",
-	) {
+	got := c.second.cleaned(t, c.id, job.CleanupKept)
+	if !strings.Contains(got.Cleanup.Reason, "may not job:clean-up") {
 		t.Fatalf("reason = %q", got.Cleanup.Reason)
 	}
 

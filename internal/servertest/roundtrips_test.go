@@ -1481,10 +1481,14 @@ func requestFlows() []requestFlow {
 		// and then issues the token and its audit entry in one transaction
 		// that rereads the job, the operation and the starter. The check that no
 		// restore ended the job adds restoredJobCheckTrips.
-		{"job session credentials", 43 + restoredJobCheckTrips + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
-			sess := h.jobSession()
-			h.measure(func() { h.credentials(sess) })
-		}},
+		{
+			"job session credentials",
+			43 + restoredJobCheckTrips + reachSettingReadTrips + 2*allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				sess := h.jobSession()
+				h.measure(func() { h.credentials(sess) })
+			},
+		},
 		{"unlock", 13 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.lock()
 			h.measure(h.unlock)

@@ -112,7 +112,7 @@ func TestRestoreFailedAfterItsSwapReportsTheJobs(t *testing.T) {
 		t.Fatalf("start restore: %v", err)
 	}
 
-	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+	waitCleanupTicks(t, setup, id)
 
 	if err := runRestoreTick(t.Context(), t, setup); err != nil {
 		t.Fatalf("last tick: %v, want the end of the restore", err)
