@@ -18,6 +18,9 @@ const (
 	HandoffWrongRunner HandoffReason = "wrong-runner"
 	// HandoffClaimLost is a handoff token for a claim that is no longer live.
 	HandoffClaimLost HandoffReason = "claim-lost"
+	// HandoffCanceled is a request for a proxy handoff token of a job that a
+	// cancel stops.
+	HandoffCanceled HandoffReason = "canceled"
 )
 
 // maxRunnerIDLen bounds the length of a runner ID in an audit entry.
