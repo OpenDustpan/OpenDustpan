@@ -98,6 +98,9 @@ const (
 	pgColSealed      = "sealed"
 	pgColPoolID      = "pool_id"
 	pgColEnabled     = "enabled"
+
+	pgColPublishedAtMs = "published_at_ms"
+	pgColVersionID     = "version_id"
 )
 
 // pgQuerier is the QueryRow of a pool or a transaction, for the hand-written
@@ -430,6 +433,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
+				"state_generation",
 				pgColCreatedAtMs,
 				pgColUpdatedAtMs,
 				"allow_forced_writes",
@@ -654,7 +658,18 @@ func pgEmptiedTables() []pgCopyTable {
 		pgEmptiedAgentTables(),
 		pgCopyClaimTables(),
 		pgMFAEmptiedTables(),
+		[]pgCopyTable{{
+			table: backup.TableFollowsDeliveries,
+			columns: []string{
+				pgColNamespaceID, "trigger_id", "source_unit_id", pgColVersionID, "target_unit_id", "run_as_id",
+				"outcome", pgColReason, "limit_name", "limit_value", pgColJobID, "started_by", "newer_version_id",
+				pgColPublishedAtMs, pgColEndedAtMs, "attempt_count", "next_attempt_ms", "claim_id",
+				"outage_since_ms", "notified_at_ms",
+			},
+			orderBy: []string{pgColNamespaceID, "trigger_id", pgColVersionID},
+		}},
 		pgBreakGlassPassTables(),
+		pgSourceSnapshotTables(),
 	)
 }
 

@@ -46,7 +46,7 @@ func indexExecutors(list []Executor) (map[ExecutorKind]Executor, error) {
 
 // checkRequest returns the source kind of the start and the error of a
 // request that is not valid. It changes nothing in req.
-func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
+func checkRequest(a Actor, req *StartRequest, f *followsAdmission) (SourceKind, error) {
 	if a.Principal.Subject == "" {
 		return "", fmt.Errorf("%w: a start needs a principal", ErrInvalid)
 	}
@@ -86,7 +86,7 @@ func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
 		return "", err
 	}
 
-	err = checkTrigger(a, source, req.Trigger)
+	err = checkTrigger(a, source, req.Trigger, f)
 	if err != nil {
 		return "", err
 	}
@@ -251,6 +251,28 @@ func checkUnitName(name string) error {
 	}
 
 	return nil
+}
+
+func (s *service) startUnit(
+	ctx context.Context,
+	a Actor,
+	source SourceKind,
+	req *StartRequest,
+	f *followsAdmission,
+) (identity.Object, error) {
+	if f != nil {
+		if err := s.admitFollows(ctx, a, req, f); err != nil {
+			return identity.Object{}, err
+		}
+	}
+	unit, err := s.unitOf(ctx, a, source, req)
+	if f != nil && err != nil {
+		return identity.Object{}, s.followsRefusal(ctx, f, err)
+	}
+	if f != nil && unit != f.Expected.Unit {
+		return identity.Object{}, identity.ErrDenied
+	}
+	return unit, err
 }
 
 // unitOf finds the unit. A unit that does not exist gives an error that wraps
@@ -456,6 +478,18 @@ func (s *service) authorizeAll(ctx context.Context, a Actor, reqs []Requirement)
 	return nil
 }
 
+// gateReadError keeps the public refusal and its cause for existing callers.
+// Callers that need to retry a failed read can also match ErrCheckUnavailable.
+type gateReadError struct{}
+
+func (gateReadError) Error() string {
+	return ErrGateEnforced.Error() + ": the gates of the unit cannot be read, so the start is refused"
+}
+
+func (gateReadError) Unwrap() error { return ErrGateEnforced }
+
+func (gateReadError) Is(target error) bool { return target == ErrCheckUnavailable }
+
 // checkGates returns an error that wraps ErrGateEnforced when an enforced
 // gate at change.propose or state.write covers unit. Defense in depth: the
 // gate service refuses the writes of state with these gates too. This check
@@ -469,7 +503,7 @@ func (s *service) checkGates(ctx context.Context, unit identity.Object) error {
 		s.log.ErrorContext(ctx, "read the gates of a unit", slog.String("unit", unit.String()),
 			slog.String("error", err.Error()))
 
-		return fmt.Errorf("%w: the gates of the unit cannot be read, so the start is refused", ErrGateEnforced)
+		return gateReadError{}
 	}
 
 	if len(enforced) > 0 {
@@ -697,8 +731,8 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		NamespaceID: "",
 		Spec:        c.spec,
 		State:       StateQueued,
-		Wait:        WaitNone,
-		Reason:      "",
+		WaitsFor:    "", Wait: WaitNone,
+		Reason: "",
 		Phases: make(
 			[]Phase,
 			len(c.kinds),
@@ -717,7 +751,7 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		Cleanup:        nil,
 		Verification:   VerificationNone,
 		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash:    requestHash(c.source, c.req),
+		RequestHash:    requestHash(c.source, c.req, c.starterID),
 		Version:        0,
 		CreatedAt:      time.Time{},
 		UpdatedAt:      time.Time{},
@@ -768,7 +802,7 @@ func scopedKey(subject, key string) string {
 // with ErrKeyConflict. The store compares the spec too. The spec alone is not
 // enough, because it holds neither the reason nor the pool name as the caller
 // gave it.
-func requestHash(source SourceKind, req *StartRequest) string {
+func requestHash(source SourceKind, req *StartRequest, starterID string) string {
 	if req.IdempotencyKey == "" {
 		return ""
 	}
@@ -785,6 +819,10 @@ func requestHash(source SourceKind, req *StartRequest) string {
 	}
 
 	put(string(source))
+	if source == SourceTrigger {
+		put(starterID)
+		put(req.Unit.UnitID())
+	}
 	put(req.Unit.String())
 	put(string(req.Operation))
 	put(string(req.Purpose))
@@ -953,7 +991,7 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 		)
 	}
 
-	return changes
+	return append(changes, editChanges(j)...)
 }
 
 // persist stores the new job. A job whose first phase has no open gate
