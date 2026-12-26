@@ -422,7 +422,16 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false, deletedUnit: ""}, nil
+	return target{
+		sessionOwner: nil,
+		signIn:       nil,
+		proof:        nil,
+		ns:           ns,
+		job:          j,
+		obj:          j.Spec.Unit,
+		damaged:      false,
+		deletedUnit:  "",
+	}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -481,7 +490,16 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true, deletedUnit: deleted}, nil
+	return target{
+		sessionOwner: nil,
+		signIn:       nil,
+		proof:        nil,
+		ns:           ns,
+		job:          stub,
+		obj:          unit,
+		damaged:      true,
+		deletedUnit:  deleted,
+	}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,

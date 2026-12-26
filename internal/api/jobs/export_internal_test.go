@@ -139,7 +139,16 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{sessionOwner: nil, signIn: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true, deletedUnit: ""}
+		t := target{
+			sessionOwner: nil,
+			signIn:       nil,
+			proof:        nil,
+			ns:           ns,
+			job:          stub,
+			obj:          unit,
+			damaged:      true,
+			deletedUnit:  "",
+		}
 
 		rt.Serve(w, r, p, &t)
 
