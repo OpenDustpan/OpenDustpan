@@ -85,6 +85,11 @@ func (c *OpenerClient) Open(ctx context.Context, operation string) (Opened, erro
 		return Opened{}, err
 	}
 
+	// A claim with no proxy rule has no job proxy, so nothing uses the credential.
+	if !Needed(&sess.assignment) {
+		return Opened{Assignment: sess.assignment, Upstream: nil}, nil
+	}
+
 	cred, found, err := c.upstreamCredential(ctx, sess)
 	if err != nil {
 		return Opened{}, err

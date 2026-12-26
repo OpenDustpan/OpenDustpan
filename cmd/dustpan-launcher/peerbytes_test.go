@@ -229,7 +229,7 @@ func TestTheBinaryWritesNoBytesOfThePeer(t *testing.T) {
 					return shortAnswer(http.StatusOK, []byte(`{"token":"`+unknown+`"}`))
 				case protocol.PathSessionRenew:
 					return jsonAnswer(t, &protocol.RenewResponse{
-						ExpiresAt: farExpiry(), Canceled: false, SessionOpen: false,
+						ExpiresAt: farExpiry(), Lease: protocol.FromStd(time.Minute), Canceled: false, SessionOpen: false,
 					})
 				default:
 					return "HTTP/1.1 204 No Content\r\n\r\n"
@@ -292,7 +292,10 @@ func TestTheBinaryQuotesNoBrokenAnswer(t *testing.T) {
 					return c.Answer(secret) + hangUp
 				case protocol.PathSessionRenew:
 					return jsonAnswer(t, &protocol.RenewResponse{
-						ExpiresAt: farExpiry(), Canceled: false, SessionOpen: false,
+						ExpiresAt:   farExpiry(),
+						Lease:       protocol.FromStd(time.Minute),
+						Canceled:    false,
+						SessionOpen: false,
 					})
 				default:
 					return "HTTP/1.1 204 No Content\r\n\r\n"
@@ -355,8 +358,8 @@ func teachMask(t *testing.T, mask *run.LogMask, log *slog.Logger, token string) 
 			Server: "https://dustpan.example.com", Transport: noServer{}, Release: "0.0.1", Now: nil, StepUser: nil,
 		},
 		Handoff: "", WorkDir: workDir, Path: "", Logger: log, LogMask: mask, Stop: nil, Grace: nil, RenewEvery: 0,
-		ChunkSize: 0, FlushEvery: 0, Retry: time.Millisecond, Sleep: nil, StepState: store, Audit: logAudit{log: log},
-		StepUser: nil, SecretsDir: memDir, Capabilities: run.ReadCapabilities,
+		ChunkSize: 0, FlushEvery: 0, Retry: time.Millisecond, Sleep: nil, Clock: nil, StepState: store,
+		Audit: logAudit{log: log}, StepUser: nil, SecretsDir: memDir, Capabilities: run.ReadCapabilities,
 	}
 	cfg.Handoff = token
 

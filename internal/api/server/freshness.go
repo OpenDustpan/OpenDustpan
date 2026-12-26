@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -40,24 +39,13 @@ func (e reauthenticateError) Error() string {
 			"in again with a passkey through POST %s before this change", e.window, signInWebauthnBeginPath)
 	}
 
-	if e.url == localSignInPath {
+	if e.url != "" && !strings.HasPrefix(e.url, sessionauth.SignInStartPrefix) {
 		return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again with the "+
-			"password through POST %s before this change", e.window, localSignInPath)
+			"password through POST %s before this change", e.window, e.url)
 	}
 
 	return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again at the identity "+
 		"provider before this change", e.window)
-}
-
-// reauthenticateURL returns the path of a new sign-in for the provider of a
-// session: the start path with ?fresh=1 for an identity provider, and the
-// password route for the password sign-in, which has no start route.
-func reauthenticateURL(provider string) string {
-	if provider == localuser.ProviderID {
-		return localSignInPath
-	}
-
-	return sessionauth.SignInStartPrefix + url.PathEscape(provider) + "?fresh=1"
 }
 
 // Unwrap returns errReauthenticate.
@@ -103,9 +91,7 @@ type freshGuardKey struct{}
 // fresh step guard of a service sees them.
 func (h *Handler) withFreshness(ctx context.Context) context.Context {
 	if caller, ok := ctx.Value(sessionKey{}).(sessionCaller); ok {
-		ctx = sessionauth.WithSignIn(sessionauth.WithSession(ctx), sessionauth.SignIn{
-			At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-		})
+		ctx = sessionauth.WithSession(ctx, caller.SignIn())
 	}
 
 	ctx = context.WithValue(ctx, freshnessKey{}, h.checkFreshAuth)
@@ -309,7 +295,7 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 
 	window := h.freshnessWindow(r.Context())
 	stale := reauthenticateError{
-		url:    reauthenticateURL(caller.Match.Session.Provider),
+		url:    "",
 		window: window.duration(),
 	}
 
@@ -319,13 +305,16 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 		return fmt.Errorf("check the fresh step: %w", err)
 	}
 
-	// Outside OIDC, SAML and CAS, a person with a passkey does the step with
-	// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
-	if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
-		stale.url = signInWebauthnBeginPath
-	}
-
 	verdict = window.limit(verdict)
+	if verdict == sessionauth.StepStale {
+		stale.url = caller.SignIn().FreshPath(r.Context())
+
+		// Outside OIDC, SAML and CAS, a person with a passkey does the step with
+		// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
+		if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
+			stale.url = signInWebauthnBeginPath
+		}
+	}
 
 	// A fact after now has a negative age and is refused like a stale one.
 	switch verdict {

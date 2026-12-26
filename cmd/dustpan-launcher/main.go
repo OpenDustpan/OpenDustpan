@@ -307,7 +307,7 @@ func runModeWith(
 func phaseConfig(args *launcher.Args, log *slog.Logger, mask *run.LogMask) *run.Config {
 	return &run.Config{
 		Client: nil, Handoff: "", WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, LogMask: mask,
-		Stop: nil, Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
+		Stop: nil, Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil, Clock: nil,
 		StepState: nil, Audit: logAudit{log: log},
 		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
 	}

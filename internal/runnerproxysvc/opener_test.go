@@ -197,6 +197,10 @@ func newOpenerEnv(t *testing.T) *openerEnv {
 	e.call(http.MethodPost, "/api/v2/organizations/acme/workspaces",
 		`{"data":{"type":"workspaces","attributes":{"name":"web"}}}`, http.StatusCreated)
 
+	// Only a claim of a unit with proxy rules gets the upstream credential.
+	e.call(http.MethodPut, "/api/dustpan/v1/namespaces/acme/proxy-rules",
+		`{"rules":[{"id":"status","operations":["plan"],"host":"status.example.com","mode":"tunnel"}]}`, http.StatusOK)
+
 	e.pool = e.createPool("builders")
 	e.noClaim = e.joinRunner(e.pool, "opener-z")
 
@@ -633,8 +637,8 @@ func openerClientWith(t *testing.T, tr session.Transport) *runnerproxysvc.Opener
 }
 
 // openerTokenBody is the body of a handoff answer of the script.
-func openerTokenBody(token string) string {
-	return `{"handoffToken":"` + token + `","expiresAt":"2026-01-01T00:00:00Z"}`
+func openerTokenBody() string {
+	return `{"handoffToken":"` + openerScriptedHandoff + `","expiresAt":"2026-01-01T00:00:00Z"}`
 }
 
 // openerErrorBody is the body of a refusal of the script.
@@ -642,10 +646,21 @@ func openerErrorBody(code, message string) string {
 	return `{"code":"` + code + `","message":"` + message + `"}`
 }
 
-// openerSessionBody is the body of a session answer of the script.
-func openerSessionBody() string {
+// openerRule is the proxy rule of the session answer of the script.
+func openerRule() protocol.ProxyRule {
+	var r protocol.ProxyRule
+
+	r.Scope, r.ID, r.Operations = "unit", "status", []string{"plan"}
+	r.Host, r.Port, r.Mode = "status.example.com", 443, "tunnel"
+
+	return r
+}
+
+// openerSessionBody is the body of a session answer of the script, with the proxy
+// rules rules.
+func openerSessionBody(rules ...protocol.ProxyRule) string {
 	assignment := protocol.ProxyAssignment{
-		Namespace: "acme", Unit: "opentofu:acme:web", Operation: "plan", Rules: nil, RulesDigest: "sha256:x",
+		Namespace: "acme", Unit: "opentofu:acme:web", Operation: "plan", Rules: rules, RulesDigest: "sha256:x",
 		ServerHost: "dustpan.test", AllowedRanges: nil, UpstreamURL: "",
 	}
 
@@ -769,7 +784,7 @@ func TestOpenerRefusalCodes(t *testing.T) {
 	}{
 		"rules-not-renderable": {
 			steps: []openerStep{
-				openerHandoffStep(http.StatusOK, openerTokenBody(handoff)),
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
 				openerSessionStep(http.StatusUnprocessableEntity,
 					openerErrorBody(protocol.ErrorRulesNotRenderable, "the rules do not render")),
 			},
@@ -784,7 +799,7 @@ func TestOpenerRefusalCodes(t *testing.T) {
 		},
 		"bad proof": {
 			steps: []openerStep{
-				openerHandoffStep(http.StatusOK, openerTokenBody(handoff)),
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
 				openerSessionStep(http.StatusUnauthorized,
 					openerErrorBody(protocol.ErrorBadProof, "the proof is not valid")),
 			},
@@ -816,10 +831,25 @@ func TestOpenerRefusalCodes(t *testing.T) {
 			},
 			assert: wantShapeError,
 		},
+		"no proxy rule": {
+			// The script has no step for the credential: the opener does not ask.
+			steps: []openerStep{
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
+				openerSessionStep(http.StatusOK, openerSessionBody()),
+			},
+			assert: wantNoUpstream,
+		},
+		"isolation refused": {
+			steps: []openerStep{
+				openerHandoffStep(http.StatusForbidden,
+					openerErrorBody(protocol.ErrorIsolationRefused, "the isolation cannot keep the rules")),
+			},
+			assert: wantOpenError(protocol.ErrorIsolationRefused),
+		},
 		"no upstream": {
 			steps: []openerStep{
-				openerHandoffStep(http.StatusOK, openerTokenBody(handoff)),
-				openerSessionStep(http.StatusOK, openerSessionBody()),
+				openerHandoffStep(http.StatusOK, openerTokenBody()),
+				openerSessionStep(http.StatusOK, openerSessionBody(openerRule())),
 				openerUpstreamStep(http.StatusNotFound,
 					openerErrorBody(protocol.ErrorNoUpstream, "the pool has no upstream proxy")),
 			},
@@ -938,8 +968,8 @@ func TestOpenErrorHoldsNoProxyToken(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			token, unknown := "dph_"+rand.Text(), "dph_"+rand.Text()
-			steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody(token))}
+			token, unknown := openerScriptedHandoff, "dph_"+rand.Text()
+			steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
 			c := openerClientWith(t, quoteTransport{
 				next: &openerScripted{t: t, steps: steps, i: 0}, path: path, secret: unknown,
 			})
@@ -979,8 +1009,8 @@ func (u unsafeTransport) Do(ctx context.Context, req *session.Request) (*session
 func TestOpenChecksTheSafeTextForTheToken(t *testing.T) {
 	t.Parallel()
 
-	token := "dph_" + rand.Text()
-	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody(token))}
+	token := openerScriptedHandoff
+	steps := []openerStep{openerHandoffStep(http.StatusOK, openerTokenBody())}
 	c := openerClientWith(t, unsafeTransport{quoteTransport{
 		next: &openerScripted{t: t, steps: steps, i: 0}, path: protocol.PathProxySession, secret: "",
 	}})

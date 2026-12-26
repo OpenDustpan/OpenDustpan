@@ -7,6 +7,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -42,13 +43,49 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			step.Name, step.Role, step.Args = "hook", string(job.RoleHook), []string{"true"}
 
 			r := &phaseRun{
-				cfg: &cfg, log: slog.New(slog.DiscardHandler), mask: nil, sess: nil, profile: "", claim: "",
-				store: nil, audit: nil, processIdent: nil, members: nil, kill: nil, now: guardClock, claimKey: nil,
-				sys: nil, sweep: processGroupSweeperValue(), sweepInitErr: nil, sweepFailure: "", helperBound: 0,
-				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
-				logStateStopped: false, signalErr: nil, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
-				identity: stepIdentity{user: nil, self: testOwner(t), exe: childExe}, stepRoot: "",
-				stepDirPath: "", helperDenials: nil, stepRootDir: nil, stepDirInfo: nil, procFS: nil, sandboxErr: nil,
+				clock:           stillClock,
+				leaseEnds:       time.Hour,
+				lease:           time.Hour,
+				cfg:             &cfg,
+				log:             slog.New(slog.DiscardHandler),
+				mask:            nil,
+				sess:            nil,
+				profile:         "",
+				claim:           "",
+				store:           nil,
+				audit:           nil,
+				processIdent:    nil,
+				members:         nil,
+				kill:            nil,
+				now:             guardClock,
+				claimKey:        nil,
+				sys:             nil,
+				sweep:           processGroupSweeperValue(),
+				sweepInitErr:    nil,
+				sweepFailure:    "",
+				helperBound:     0,
+				start:           nil,
+				startWait:       nil,
+				startLimitValue: 0,
+				mu:              sync.Mutex{},
+				lost:            false,
+				canceled:        false,
+				logStateStopped: false,
+				signalErr:       nil,
+				renewSent:       time.Time{},
+				endWork:         nil,
+				events:          make(chan struct{}, 1),
+				checkout:        "",
+				home:            "",
+				tmp:             "",
+				identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
+				stepRoot:        "",
+				stepDirPath:     "",
+				helperDenials:   nil,
+				stepRootDir:     nil,
+				stepDirInfo:     nil,
+				procFS:          nil,
+				sandboxErr:      nil,
 			}
 
 			if tt.lost {
@@ -180,6 +217,9 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 	var cfg Config
 
 	return &phaseRun{
+		clock:           stillClock,
+		leaseEnds:       time.Hour,
+		lease:           time.Hour,
 		cfg:             &cfg,
 		log:             slog.New(slog.DiscardHandler),
 		mask:            nil,
@@ -206,6 +246,8 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		canceled:        false,
 		logStateStopped: false,
 		signalErr:       nil,
+		renewSent:       time.Time{},
+		endWork:         nil,
 		events:          make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
