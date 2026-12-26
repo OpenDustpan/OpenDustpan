@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -175,9 +176,7 @@ func TestCallsHoldTheStoreLock(t *testing.T) {
 	t.Parallel()
 
 	calls := auditCalls()
-	for name, call := range otherCalls() {
-		calls[name] = call
-	}
+	maps.Copy(calls, otherCalls())
 
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
