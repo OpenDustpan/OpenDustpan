@@ -191,8 +191,8 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 
 	at := codec.Millis(e.At)
 
-	if err := markTempAdminEnded(ctx, q, principalID, at); err != nil {
-		return false, err
+	if endErr := markTempAdminEnded(ctx, q, principalID, at); endErr != nil {
+		return false, endErr
 	}
 
 	disable := db.DisablePrincipalForExpiryParams{DisabledAtMs: at, ID: principalID}
