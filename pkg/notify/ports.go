@@ -414,9 +414,11 @@ type Deliveries interface {
 	// delivery as Claim returned it, and now is the time of the read.
 	//
 	// The claim, the subscription, the sink and the items come from one
-	// snapshot. PutSink skips each pending delivery of a sink that sends to
-	// another place, in its transaction. So a snapshot with a live claim holds
-	// the place that the delivery was routed to, and never the new one.
+	// snapshot. A PutSink that changes the place skips each pending delivery to
+	// the sink in its transaction. So a delivery that was pending before the
+	// change has no live claim after it, and never gets the new place. A
+	// delivery that Enqueue or Redeliver makes pending after the change gets
+	// the new place, and only when the creator of its subscription approved it.
 	//
 	// It returns ErrInvalid for a claim with no owner or no time, ErrNotFound for
 	// an unknown delivery or a delivery of another scope, ErrConflict when the
@@ -464,7 +466,7 @@ type Deliveries interface {
 	// subscription exists, is active, sends to the sink of the delivery,
 	// and has the principal of the delivery as its CreatedBy. So a
 	// delivery from before a change of the sink or of the subscription
-	// never goes to the new place. It returns ErrRedeliverLimit when the
+	// never goes to a place that its creator did not approve. It returns ErrRedeliverLimit when the
 	// stored delivery has at least MaxAttempts manual redeliveries. The
 	// limit check comes before the too-soon check. It then appends no entry
 	// and changes no row. It returns ErrTooSoon, as a *TooSoonError with the

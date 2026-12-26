@@ -670,8 +670,9 @@ type sinkChange struct {
 // the reason notify.ReasonSinkChanged and increments its version, so a put
 // that read the subscription before the change gets notify.ErrConflict. It
 // appends one notice for each subscription that it suspends, and skips each
-// pending delivery of each subscription of the sink, so a delivery that was
-// routed to the old place is never sent to the new one.
+// pending delivery to the sink, also when its subscription sends to another sink
+// now, so a delivery that was routed to the old place is never sent to the new
+// one.
 func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e audit.Entry) error {
 	scope, id, version := c.scope, c.sink, c.version
 
@@ -718,16 +719,13 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 				return fmt.Errorf("suspend subscription: %w", susErr)
 			}
 		}
+	}
 
-		skipErr := q.SkipPendingNotificationDeliveriesOfSubscription(
-			ctx,
-			db.SkipPendingNotificationDeliveriesOfSubscriptionParams{
-				Scope: scope.ID().String(), SubscriptionID: subs[i].ID, DeliveredAtMs: e.AtMs(),
-			},
-		)
-		if skipErr != nil {
-			return fmt.Errorf("skip pending deliveries: %w", skipErr)
-		}
+	err = q.SkipPendingNotificationDeliveriesOfSink(ctx, db.SkipPendingNotificationDeliveriesOfSinkParams{
+		Scope: scope.ID().String(), SinkID: id, DeliveredAtMs: e.AtMs(),
+	})
+	if err != nil {
+		return fmt.Errorf("skip pending deliveries: %w", err)
 	}
 
 	return nil
@@ -1374,6 +1372,9 @@ func liveDeliveryClaim(
 		return none, fmt.Errorf("delivery %s: %w", d.ID, err)
 	}
 
+	// Defense in depth: each write that stops a delivery also clears its owner and
+	// raises its version. The check of the state stays, so that a stopped delivery
+	// is never sent when such a write forgets one of them.
 	if stored.State != notify.DeliveryPending || stored.Owner != d.Owner || stored.Version != d.Version ||
 		!stored.LeaseUntil.After(now) {
 		return none, fmt.Errorf("read claim of %s: %w: no live claim", d.ID, notify.ErrConflict)

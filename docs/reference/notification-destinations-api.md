@@ -450,7 +450,7 @@ dispatcher then sends it. The body is empty. A delivery can be sent again
 only while its subscription exists, is `active`, sends to the destination of
 the delivery, and has the `principal` of the delivery as `createdBy`. A
 delivery from before a change of the destination or of the subscription never
-goes to the new place. A delivery that is pending, or that fails these
+goes to a place that its creator did not approve. A delivery that is pending, or that fails these
 conditions, answers 409 `sink.delivery-not-redeliverable`. An unknown delivery,
 and a delivery of another namespace, answer 404 `sink.delivery-not-found`.
 

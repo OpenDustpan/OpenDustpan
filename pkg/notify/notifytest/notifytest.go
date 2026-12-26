@@ -88,6 +88,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"read claim refuses all but the live claim of the scope", testReadClaimRefuses},
 		{"a claim reads nothing when its subscription no longer sends it", testReadClaimStopped},
 		{"a claim whose sink is gone is ErrPermanent", testReadClaimNoSink},
+		{"the stored delivery names the sink of a claim", testReadClaimStoredSink},
+		{"a new URL skips a delivery whose subscription moved away and back", testSinkChangeSkipsMoved},
 		{"a recorded delivery has no claim to read", testReadClaimAfterRecord},
 		{"a claim from before a new URL reads nothing", testReadClaimAfterSinkChange},
 		{"a read of a claim during a rotation has one version", testReadClaimDuringRotation},

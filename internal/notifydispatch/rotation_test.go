@@ -193,6 +193,40 @@ func TestAFailedReadOfAClaimRetries(t *testing.T) {
 	}
 }
 
+// TestTheReadOfAClaimAndTheSuspend proves which errors of the read count as a
+// failure of the subscription. An attempt whose claim ended is no failure of the
+// receiver, so a subscription that failed for a day stays active after it. An
+// attempt that cannot read or use the sink counts as each failed attempt does.
+func TestTheReadOfAClaimAndTheSuspend(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		readErr error
+		want    notify.SubscriptionState
+	}{
+		"the claim ended":          {notify.ErrConflict, notify.SubscriptionStateActive},
+		"the delivery is gone":     {notify.ErrNotFound, notify.SubscriptionStateActive},
+		"the sink is gone":         {notify.ErrPermanent, notify.SubscriptionStateSuspended},
+		"a sink that nobody reads": {errClaimRead, notify.SubscriptionStateSuspended},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.seed()
+			r.senders = webhookSenders(fakeSender{err: notify.ErrTemporary, rec: nil})
+			r.runOnce()
+			r.now = r.now.Add(notify.SuspendAfter + time.Hour)
+
+			changeBeforeSend(r, func() error { return nil }, tc.readErr)
+
+			if got := r.stored("sub-1"); got.State != tc.want {
+				t.Fatalf("subscription = %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // goneStore holds no sink for a claim, as after the delete of a sink.
 type goneStore struct{ notifStore }
 

@@ -163,15 +163,14 @@ func testReadClaimStopped(t *testing.T, h Harness) {
 	checkNoClaim(t, h, "a deleted subscription", d, notify.ErrNotFound)
 }
 
-// testReadClaimNoSink checks that a claim whose sink is gone gives ErrPermanent.
+// testReadClaimNoSink checks that a claim whose sink is gone gives ErrPermanent,
+// also when another scope has a sink with that ID.
 func testReadClaimNoSink(t *testing.T, h Harness) {
 	t.Helper()
 
 	fence := setup(t, h)
 
-	d := delivery("dlv-1", "ntf-1", now())
-	d.Subscription, d.Contact, d.Sink = "", "alice@example.com", "snk-gone"
-	enqueue(t, h, fence, d)
+	enqueue(t, h, fence, contactDelivery("dlv-1", "snk-late"))
 
 	held := claim(t, h, fence, now(), 1)
 	if len(held) != 1 {
@@ -179,6 +178,23 @@ func testReadClaimNoSink(t *testing.T, h Harness) {
 	}
 
 	checkNoClaim(t, h, "no sink", held[0], notify.ErrPermanent)
+
+	// Another scope can make a sink with the ID later.
+	otherFence, err := h.Domain.CreateNamespace(t.Context(), other)
+	if err != nil {
+		t.Fatalf("CreateNamespace: %v", err)
+	}
+
+	// An email sink has no secret items, so only the check of the scope of the
+	// sink row stops it.
+	late := withRefs(sink("snk-late", other))
+	late.Kind, late.Target = notify.SinkEmail, "ops@example.com"
+
+	if err := h.Subscriptions.PutSink(t.Context(), late, nil, otherFence, entry(other)); err != nil {
+		t.Fatalf("PutSink of another scope: %v", err)
+	}
+
+	checkNoClaim(t, h, "a sink of another scope", held[0], notify.ErrPermanent)
 }
 
 // testReadClaimAfterRecord checks that a recorded delivery has no claim to read.
@@ -222,6 +238,70 @@ func testReadClaimAfterSinkChange(t *testing.T, h Harness) {
 	}
 
 	checkNoClaim(t, h, "a new URL that the creator approved", d, notify.ErrConflict)
+}
+
+// testSinkChangeSkipsMoved checks that a change of the place of a sink skips a
+// pending delivery to it whose subscription sends to another sink at that time,
+// and a delivery with no subscription. So the subscription can come back and the
+// old delivery does not go to the new place.
+func testSinkChangeSkipsMoved(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	d := claimOne(t, h, fence)
+	putSecond(t, h, fence)
+	enqueue(t, h, fence, contactDelivery("dlv-2", "snk-1"), contactDelivery("dlv-3", "snk-2"))
+
+	move := func(to string) {
+		s := subscriptionOf(t, h, "sub-1")
+		s.Sink = to
+
+		if err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manage()); err != nil {
+			t.Fatalf("PutSubscription to %s: %v", to, err)
+		}
+	}
+
+	move("snk-2")
+	changeTarget(t, h, fence, "alice")
+	move("snk-1")
+
+	checkNoClaim(t, h, "a subscription that moved away and back", d, notify.ErrConflict)
+
+	if got := claim(t, h, fence, now().Add(time.Hour), 10); ids(got) != "[dlv-3]" {
+		t.Fatalf("Claim after the sink change = %s, want only dlv-3 of the other sink", ids(got))
+	}
+}
+
+// contactDelivery returns the delivery id to a contact at the sink, with no
+// subscription.
+func contactDelivery(id, sink string) notify.Delivery {
+	d := delivery(id, "ntf-1", now())
+	d.Subscription, d.Contact, d.Sink = "", id+"@example.com", sink
+
+	return d
+}
+
+// testReadClaimStoredSink checks that the stored delivery names the sink of a
+// read, and not the delivery of the caller.
+func testReadClaimStoredSink(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	putSink(t, h, fence)
+	putSecond(t, h, fence)
+	enqueue(t, h, fence, contactDelivery("dlv-1", "snk-1"))
+
+	held := claim(t, h, fence, now(), 1)
+	if len(held) != 1 {
+		t.Fatalf("Claim = %s, want one", ids(held))
+	}
+
+	held[0].Sink = "snk-2"
+
+	got, _, err := h.Deliveries.ReadClaim(t.Context(), scopeFor(shop), held[0], now())
+	if err != nil || got.ID != "snk-1" {
+		t.Fatalf("ReadClaim = %s, %v; want the stored sink snk-1", got.ID, err)
+	}
 }
 
 // testReadClaimDuringRotation checks that each read during rotations of a

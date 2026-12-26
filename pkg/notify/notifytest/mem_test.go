@@ -926,8 +926,7 @@ func destinationChanged(old, s notify.Sink) bool {
 // suspendSubscriptionsOf suspends each active subscription of the sink id
 // and increments its version, so a put that read the subscription before
 // the change gets ErrConflict. It appends one notice of each suspend, and
-// skips each pending delivery of each subscription of the sink. The
-// caller holds the mutex of the domain.
+// skips each pending delivery to the sink. The caller holds the mutex of the domain.
 func (m *memStore) suspendSubscriptionsOf(id string, version int64, e audit.Entry) error {
 	var notices []notify.Notification
 
@@ -955,22 +954,22 @@ func (m *memStore) suspendSubscriptionsOf(id string, version int64, e audit.Entr
 			sub.Version++
 			m.subs[sid] = sub
 		}
-
-		m.skipPending(sub, e.At)
 	}
+
+	m.skipPending(id, e.At)
 
 	m.commitAppend(add)
 
 	return nil
 }
 
-// skipPending sets each pending delivery of the subscription sub to
+// skipPending sets each pending delivery to the sink id to
 // skipped at the time at, clears its claim, and increments its version. The
 // caller holds the mutex of the domain.
-func (m *memStore) skipPending(sub notify.Subscription, at time.Time) {
+func (m *memStore) skipPending(id string, at time.Time) {
 	for did := range m.deliveries {
 		d := m.deliveries[did]
-		if d.Subscription != sub.ID || !d.Scope.SameID(sub.Scope) || d.State != notify.DeliveryPending {
+		if d.Sink != id || !d.Scope.SameID(m.sinks[id].Scope) || d.State != notify.DeliveryPending {
 			continue
 		}
 

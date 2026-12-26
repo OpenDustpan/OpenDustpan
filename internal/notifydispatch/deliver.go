@@ -210,8 +210,8 @@ func (r *run) refused(ctx context.Context, err error) string {
 // send reads the claim of the delivery with its sink and sends n to that sink.
 //
 // The one read decides the place. A change of the URL after it does not change
-// this send, and a change before it ends the claim, so a delivery never goes to
-// a place that it was not routed to. A change of only the signing keys keeps the
+// this send, and a change before it ends the claim, so a pending delivery never
+// goes to the new URL. A change of only the signing keys keeps the
 // claim, and the send then signs with the new keys.
 func (r *run) send(ctx context.Context, n notify.Notification) string {
 	sink, sealed, err := r.d.cfg.Deliveries.ReadClaim(ctx, r.scope, r.dlv, r.d.cfg.Now().UTC())

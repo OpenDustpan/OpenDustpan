@@ -32025,21 +32025,23 @@ func (q *Queries) ShredItemKey(ctx context.Context, arg ShredItemKeyParams) (int
 	return result.RowsAffected(), nil
 }
 
-const skipPendingNotificationDeliveriesOfSubscription = `-- name: SkipPendingNotificationDeliveriesOfSubscription :exec
+const skipPendingNotificationDeliveriesOfSink = `-- name: SkipPendingNotificationDeliveriesOfSink :exec
 UPDATE notification_deliveries
 SET state = 'skipped', delivered_at_ms = $1, owner = '', lease_until_ms = 0,
     version = notification_deliveries.version + 1
-WHERE scope = $2 AND subscription_id = $3 AND state = 'pending'
+WHERE scope = $2 AND sink_id = $3 AND state = 'pending'
 `
 
-type SkipPendingNotificationDeliveriesOfSubscriptionParams struct {
-	DeliveredAtMs  int64
-	Scope          string
-	SubscriptionID string
+type SkipPendingNotificationDeliveriesOfSinkParams struct {
+	DeliveredAtMs int64
+	Scope         string
+	SinkID        string
 }
 
-func (q *Queries) SkipPendingNotificationDeliveriesOfSubscription(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSubscription, arg.DeliveredAtMs, arg.Scope, arg.SubscriptionID)
+// The sink of the delivery decides, not its subscription: the subscription can
+// send to another sink now and come back later.
+func (q *Queries) SkipPendingNotificationDeliveriesOfSink(ctx context.Context, arg SkipPendingNotificationDeliveriesOfSinkParams) error {
+	_, err := q.db.Exec(ctx, skipPendingNotificationDeliveriesOfSink, arg.DeliveredAtMs, arg.Scope, arg.SinkID)
 	return err
 }
 
