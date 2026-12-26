@@ -213,6 +213,7 @@ func TestRegistryRenewRefusesAJobToken(t *testing.T) {
 		Versions:   noVersions{},
 		Deleted:    nil,
 		Manual:     nil,
+		Plans:      claimplantest.Managed,
 		Now:        func() time.Time { return now },
 		Store:      foreignRenewStore{ClaimStore: nil, claim: foreignRenewals(now)["claim of the principal"]},
 		Lease:      0,

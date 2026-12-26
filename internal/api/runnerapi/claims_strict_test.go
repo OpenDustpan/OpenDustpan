@@ -112,25 +112,40 @@ func TestRegisterTriesAgain(t *testing.T) {
 }
 
 // TestRegisterCannotNameACase proves that a caller cannot set the case of its
-// claim: the server takes it from the stored plan alone.
+// claim: the server ignores the field, and takes the case from the stored plan alone.
 func TestRegisterCannotNameACase(t *testing.T) {
 	t.Parallel()
 
 	const holder = "job-1"
 
-	w := newClaimWorld(t, allowAllAuthorizer{})
-	w.plans.data[holder] = true
+	for name, tc := range map[string]struct {
+		data bool
+		sent string
+		want workspace.StrictCase
+	}{
+		"hide the case":   {data: true, sent: "", want: workspace.StrictDataSource},
+		"change the case": {data: true, sent: string(workspace.StrictDataSourceUnproven), want: workspace.StrictDataSource},
+		"invent a case":   {data: false, sent: string(workspace.StrictDataSource), want: workspace.StrictNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	body := registerBody(w, holder, "aws_instance.a")
-	body["strictCase"] = ""
+			w := newClaimWorld(t, allowAllAuthorizer{})
+			w.plans.data[holder] = tc.data
 
-	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(holder), body)
-	if status != http.StatusBadRequest {
-		t.Fatalf("body with a case = %d %s, want 400", status, raw)
-	}
+			body := registerBody(w, holder, "aws_instance.a")
+			body["strictCase"] = tc.sent
 
-	if got := w.registerClaim(t, holder, "aws_instance.a"); got.StrictCase != string(workspace.StrictDataSource) {
-		t.Fatalf("claim = %+v, want the case of the plan", got)
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(holder), body)
+			if status != http.StatusCreated {
+				t.Fatalf("body with a case = %d %s, want 201", status, raw)
+			}
+
+			claims := w.listClaims(t).Claims
+			if len(claims) != 1 || claims[0].StrictCase != string(tc.want) {
+				t.Fatalf("claims = %+v, want one with the case %q of the plan", claims, tc.want)
+			}
+		})
 	}
 }
 
