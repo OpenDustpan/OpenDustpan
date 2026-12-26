@@ -1787,11 +1787,6 @@ func TestTwoInstancesKeepForceEnter(t *testing.T) {
 	}
 }
 
-// SetOverrides is not used by this fake.
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 // ReleaseUnfenced is not used by this fake: it saves like SaveWorkspace.
 func (f *fakeWorkspaces) ReleaseUnfenced(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, _ audit.Entry,
@@ -1799,8 +1794,8 @@ func (f *fakeWorkspaces) ReleaseUnfenced(
 	return f.SaveWorkspace(ctx, w, fence)
 }
 
-// SaveReleased saves like SaveWorkspace and keeps the audit entry of the release.
-func (f *fakeWorkspaces) SaveReleased(
+// SaveWorkspaceRecording saves like SaveWorkspace and keeps the audit entry of the release.
+func (f *fakeWorkspaces) SaveWorkspaceRecording(
 	ctx context.Context, w workspace.Workspace, fence namespace.Fence, e audit.Entry,
 ) error {
 	f.released = append(f.released, e)

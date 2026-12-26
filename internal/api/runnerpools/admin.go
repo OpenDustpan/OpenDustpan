@@ -647,9 +647,14 @@ func (h *Handler) listRunners(w http.ResponseWriter, r *http.Request, c *call) {
 }
 
 // resolveRunner finds the runner of the path in the namespace of the call.
+//
+// Defense in depth: it checks the ID and the namespace of the runner that the
+// store returns. It does not rely on the lookup by ID, and the store checks the
+// namespace again in the transaction of a write.
 func (h *Handler) resolveRunner(r *http.Request, c *call) (runner.Runner, error) {
 	rn, err := h.members.Runner(r.Context(), r.PathValue("runner"))
-	if errors.Is(err, runner.ErrNotFound) || (err == nil && rn.Namespace != c.ns.Name) {
+	if errors.Is(err, runner.ErrNotFound) ||
+		(err == nil && (rn.Namespace != c.ns.Name || rn.ID != r.PathValue("runner"))) {
 		return runner.Runner{}, errNotFound
 	}
 

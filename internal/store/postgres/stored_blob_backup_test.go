@@ -150,3 +150,18 @@ func TestStoredBlobBackupRegistryFiles(t *testing.T) {
 
 	storetest.RunStoredBlobBackupRegistryFiles(t, newStoredBlobRig(base))
 }
+
+func TestRestoreLostFiles(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL restore suite", envURL)
+	}
+
+	storetest.RunRestoreLostFiles(t, func(t *testing.T) storetest.BlobDeleteStore {
+		t.Helper()
+
+		return openBackup(t, base)
+	}, newStoredBlobRig(base))
+}

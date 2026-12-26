@@ -65,19 +65,8 @@ that the first release notes must hold.
   character, or a longer reason, now answers 400 `invalid`, and the claim
   stays.
 - A release with another reason writes the audit entry `claim-released`.
+- The reasons `image-pull-failed`, `sandbox-start-failed` and `work-refused`
+  are now refusals, as `step-user-refused` is. The third refusal of a phase
+  fails the phase. With an `exitCode`, they answer 400 `invalid`.
 - What to do: send a short reason with no control characters. The runner and
-  the launcher of this build send only the two refusal reasons.
-
-### A backup after the redaction of a job log
-
-- Earlier builds recorded a wrong size and MD5 for the log version that a
-  redaction makes. Each later backup ends `failed`, and no restore can run.
-  The error names the blob of the log and ends with "the SQL data names" and
-  a number of bytes. The log itself is not damaged.
-- This build records the right values for a new redaction. It does not change
-  the records of an earlier build.
-- What to do: redact the current version of each such log one more time, as
-  the jobs guide shows. Send `[redacted]` as the match. The text of the log
-  does not change. The new version has a right record, and the next backup
-  succeeds. For a dev data directory you can run
-  `opendustpan dev reset` instead, which starts with an empty database.
+  the launcher of this build send only `step-user-refused` and `launcher-exit`.

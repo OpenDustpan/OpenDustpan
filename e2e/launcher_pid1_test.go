@@ -375,8 +375,8 @@ func checkSucceededPID1(doc *pid1Job, body string) error {
 	names := make([]string, 0, len(doc.Phases[0].Steps))
 
 	for _, s := range doc.Phases[0].Steps {
-		if s.ExitCode != 0 || s.Log == nil || !s.Log.Closed || s.CleanupMode != "pid1" {
-			return fmt.Errorf("%w: step %s: exit %d, log %+v, cleanup mode %q", errPID1Run, s.Name, s.ExitCode, s.Log,
+		if !s.endedWith(0) || s.Log == nil || !s.Log.Closed || s.CleanupMode != "pid1" {
+			return fmt.Errorf("%w: step %s: %s, log %+v, cleanup mode %q", errPID1Run, s.Name, s.result(), s.Log,
 				s.CleanupMode)
 		}
 

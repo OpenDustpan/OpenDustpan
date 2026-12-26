@@ -828,10 +828,10 @@ func checkPlanRequest(req *job.StartRequest) error {
 
 // startsOnRunner reports whether this server starts a job of op on a runner,
 // apart from a drift check. An apply and a destroy are not started yet: the
-// runner protocol does not store the plan of the plan phase or give it to the
-// apply phase, so such a job would plan again with no end. The steps of both
-// operations (applySteps, destroySteps) stay for the change that lifts this
-// refusal.
+// claim sweep can end the apply claim of a job between its phases, and no caller
+// can register one for the apply phase, so its session would not open.
+// The steps of both operations (applySteps, destroySteps) stay for the change
+// that lifts this refusal.
 func startsOnRunner(op job.Operation) bool {
 	return op == job.OperationPlan
 }

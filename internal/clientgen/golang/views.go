@@ -46,6 +46,7 @@ func operationOf(op *model.Operation) (operationView, error) {
 	var ov operationView
 
 	ov.ID, ov.Method, ov.HTTPMethod, ov.Doc = op.ID, exported(op.ID), methodConst(op.Method), docOf(op)
+	ov.CreateOnly = op.CreateOnly
 	ov.Public, ov.Idempotent, ov.IfMatch, ov.ETag = op.Public, op.IdempotencyKey, ifMatchConst(
 		op.IfMatch,
 	), op.Result.ETag

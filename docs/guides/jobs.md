@@ -337,12 +337,16 @@ curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={
 
 ### What stays
 
-- The server shreds the key of the old log version at once. The sealed blobs of
-  that version cannot be read from then on.
-- A separate shred operation removes the sealed blobs later. Until it runs,
-  each shred target stays `pending`.
+- The server refuses to show the old log version. It does not delete the
+  encrypted bytes yet. The old log version and its encrypted key stay in the
+  blob store, and in each backup that holds them.
+- A person who can read the blob store or a backup, and who has the
+  key-encryption key, can still open the old log version.
+- A restore of a backup from before the redaction brings the old text back, and
+  the server shows it again. Redact the log again after such a restore.
 - The text can stay in a place that the server does not control, for example
-  in a copy that a runner or a person made. Rotate a secret that was in the log.
+  in a copy that a runner or a person made.
+- Rotate each secret that was in the log.
 
 A log that an earlier build redacted can stop each backup with the error
 `backup data is corrupt: blob "…/log/jlv-…" holds N bytes, the SQL data names M`.
