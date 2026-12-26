@@ -69,10 +69,20 @@ func JobTokenApplyActions() []Action {
 // limit of a job token next to the actions.
 const StartupReadEntitlements = "entitlement-set"
 
+// StartupReadUser names the read of the user that the Pulumi CLI makes at its
+// first sign-in. The answer to a job token has only the name of the job and of
+// its organization.
+const StartupReadUser = "user"
+
+// StartupReadDefaultOrganization names the read of the default organization that
+// the Pulumi CLI makes in each command. The answer to a job token is the
+// organization of its job.
+const StartupReadDefaultOrganization = "default-organization"
+
 // JobTokenStartupReads returns the start-up reads that a job token may make in
 // each phase, for the organization of its job only.
 func JobTokenStartupReads() []string {
-	return []string{StartupReadEntitlements}
+	return []string{StartupReadEntitlements, StartupReadUser, StartupReadDefaultOrganization}
 }
 
 // HeaderJobLimitItem is the response header that names the item of the limit of
