@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
@@ -35,18 +36,39 @@ const (
 // forgeError maps an error of the Forge port to the errors of the port
 // source.Fetcher. A connection or a repository that is not there, a
 // credential that the forge refuses and a forge with no token for the git
-// protocol fail the fetch for good. A forge that does not answer can pass.
+// protocol fail the fetch for good. A forge that does not answer can pass, also when
+// the error is a forge.ErrAuth too: then the credential was not refused.
 func forgeError(op string, err error) error {
+	cause := fmt.Errorf("%s: %w", op, err)
+
+	// A refused address stays refused, whatever else the error says.
+	if errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrAddressRefused) {
+		return cause
+	}
+
 	for _, final := range []error{
 		forge.ErrConnectionNotFound, forge.ErrNotFound, forge.ErrAuth, forge.ErrUnsupported, forge.ErrInvalid,
 		forge.ErrRefused,
 	} {
-		if errors.Is(err, final) {
-			return fmt.Errorf("%w: %s: %w", source.ErrFetchFailed, op, err)
+		if !errors.Is(err, final) {
+			continue
 		}
+
+		texts := []string{op, final.Error()}
+
+		// The text of err itself can hold an address or an error of the database.
+		for _, detail := range []error{
+			forge.ErrNoRegistration, forge.ErrInstallationNotAssigned, forge.ErrKeyNotOpened, forge.ErrAddressRefused,
+		} {
+			if errors.Is(err, detail) {
+				texts = append(texts, detail.Error())
+			}
+		}
+
+		return source.Failed(strings.Join(texts, ": "), cause)
 	}
 
-	return fmt.Errorf("%s: %w", op, err)
+	return cause
 }
 
 // fail maps the error of a fetch of the target t to the errors of the port,
@@ -74,7 +96,7 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 	case errors.Is(err, gitwire.ErrTooLarge):
 		return fmt.Errorf("%w: %w", source.ErrTooLarge, err)
 	case errors.Is(err, gitwire.ErrRemote), errors.Is(err, gitwire.ErrUnsupported), errors.Is(err, gitwire.ErrInvalid):
-		return failed(err)
+		return source.Failed(wireText(err), err)
 	case errors.As(err, &status):
 		return statusError(status)
 	case isTransport(err) && !errors.Is(err, gitwire.ErrStalled) && ctx.Err() == nil:
@@ -87,6 +109,9 @@ func (f *Fetcher) fail(ctx context.Context, r *source.Request, t target, err err
 		return fmt.Errorf("fetch the source: %w", err)
 	}
 }
+
+// errAddress is the reason of a refused address of a repository.
+var errAddress = errors.New("the address of the repository is not allowed")
 
 // redactedClasses are the classes of an error of the git client that redact
 // keeps, in the order that it checks them.
@@ -119,10 +144,27 @@ func (t target) redact(err error) error {
 // the token.
 var errRedacted = errors.New("the fetch failed, and the text of its error held the token and is removed")
 
-// failed returns the error of a fetch that failed for good. fail removed
-// the token from the text of err before.
+// wireText returns the text for the job of an error of the git client: its class, and
+// the message of a Git host that refused the fetch. The rest of the text of err can
+// hold the address of the request, which can be an internal one, so it stays out. fail
+// removed the token from err before.
+func wireText(err error) string {
+	for _, class := range []error{gitwire.ErrUnsupported, gitwire.ErrInvalid} {
+		if errors.Is(err, class) {
+			return class.Error()
+		}
+	}
+
+	class := gitwire.ErrRemote.Error()
+	_, message, _ := strings.Cut(err.Error(), class)
+
+	return class + message
+}
+
+// failed returns the error of a fetch that failed for good, with the text of err for
+// the job. The caller gives an error whose whole text is fixed.
 func failed(err error) error {
-	return fmt.Errorf("%w: %w", source.ErrFetchFailed, err)
+	return source.Failed(err.Error(), err)
 }
 
 // refuse writes the audit entry of a fetch that the redirect rule or the
@@ -132,7 +174,7 @@ func (f *Fetcher) refuse(ctx context.Context, r *source.Request, t target, err e
 	case errors.Is(err, gitwire.ErrRedirect):
 		f.refused(ctx, r, ReasonRedirect, t.url)
 
-		return fmt.Errorf("%w: %w", source.ErrFetchFailed, gitwire.ErrRedirect)
+		return failed(gitwire.ErrRedirect)
 	case errors.Is(err, egresshttp.ErrDialRefused):
 		f.refused(ctx, r, ReasonAddressRefused, t.url)
 		f.logCause(ctx, r, t, err)
@@ -143,7 +185,7 @@ func (f *Fetcher) refuse(ctx context.Context, r *source.Request, t target, err e
 		// lookup. The reason can say so: it tells nothing about a network.
 		f.refused(ctx, r, ReasonAddressRefused, r.Repository)
 
-		return fmt.Errorf("%w: the address of the repository is not allowed", source.ErrFetchFailed)
+		return failed(errAddress)
 	}
 }
 
@@ -184,7 +226,7 @@ func hostOf(address string) string {
 func statusError(status *gitwire.StatusError) error {
 	switch status.Code {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		return fmt.Errorf("%w: %w", source.ErrFetchFailed, status)
+		return failed(status)
 	default:
 		return fmt.Errorf("fetch the source: %w", status)
 	}
