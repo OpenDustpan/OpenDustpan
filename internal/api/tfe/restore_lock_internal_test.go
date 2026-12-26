@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +106,11 @@ func TestJobDoesNotWriteUnderTheLockOfARestore(t *testing.T) {
 
 	if !h.refuseLockOfOtherToken(w, r, p, obj, ws) || w.Code != http.StatusConflict {
 		t.Errorf("answer = %d %s, want 409", w.Code, w.Body)
+	}
+
+	// The job may not see the name of a person, but a restore is no person.
+	if body := w.Body.String(); !strings.Contains(body, "then use force-unlock") {
+		t.Errorf("answer = %s, want the restore and what ends the lock", body)
 	}
 
 	if len(store.entries) != 1 || store.entries[0].Action != string(identity.ActionUnitWrite) {

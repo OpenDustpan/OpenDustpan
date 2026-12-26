@@ -75,7 +75,7 @@ func lockConflictDetail(id workspace.ID, holder string) string {
 // store, reads the workspace again.
 func (h *Handler) refusingHolder(ctx context.Context, id workspace.ID, err error) string {
 	if lock, ok := workspace.RefusingLock(err); ok {
-		return holdername.Name(ctx, lock.Holder, lock.JobID)
+		return lockHolderName(ctx, lock)
 	}
 
 	_, name, err := h.lockHolder(ctx, id)
@@ -108,7 +108,17 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 		return ws, "", nil
 	}
 
-	return ws, holdername.Name(ctx, ws.Lock.Holder, ws.Lock.JobID), nil
+	return ws, lockHolderName(ctx, ws.Lock), nil
+}
+
+// lockHolderName returns the holder of l as the caller of ctx may see it. The lock of
+// a restore names no person, so each caller sees that a restore set it.
+func lockHolderName(ctx context.Context, l workspace.Lock) string {
+	if l.SetByRestore() {
+		return l.Holder
+	}
+
+	return holdername.Name(ctx, l.Holder, l.JobID)
 }
 
 // requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
