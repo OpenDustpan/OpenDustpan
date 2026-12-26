@@ -37,7 +37,7 @@ func operationLabels() map[string]apidesc.Label {
 				apidesc.Typed[breakGlassRequest]("IssueBreakGlassPassRequest"),
 				apidesc.Typed[breakGlassPass]("BreakGlassPass", apidesc.DeclareString[gate.RecordID]()),
 			).
-			WithStatus(http.StatusCreated),
+			WithStatus(http.StatusCreated).WithKey(),
 	}
 }
 

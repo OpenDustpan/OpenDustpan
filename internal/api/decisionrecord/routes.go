@@ -74,7 +74,7 @@ func (h *Handler) buildRoutes() []Route {
 			Method: http.MethodPost, Path: breakGlassPath,
 			Scope:   route.ScopeAuthorized,
 			Actions: []identity.Action{identity.ActionNamespaceBreakGateError},
-			Resolve: h.resolveNamespace, Serve: h.issueBreakGlass,
+			Resolve: h.resolveNamespace, Serve: h.issueBreakGlassKeyed,
 			Reads: nil,
 		},
 	}
