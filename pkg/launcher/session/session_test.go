@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,29 @@ const (
 )
 
 var errReset = errors.New("connection reset")
+
+// leftOutText is the text of a call whose transport gives no safe text.
+const leftOutText = "the call failed, and the text of the error is left out, " +
+	"because it can hold bytes of the answer"
+
+// safeResetError is an error of a transport with a safe text.
+type safeResetError struct{ error }
+
+func (safeResetError) SafeText() string { return "the call timed out" }
+
+func (e safeResetError) Unwrap() error { return e.error }
+
+// unsafeTextError is an error of a transport that breaks the rule of
+// session.SafeError.
+type unsafeTextError struct {
+	error
+
+	text string
+}
+
+func (e unsafeTextError) SafeText() string { return e.text }
+
+func (e unsafeTextError) Unwrap() error { return e.error }
 
 // answerFunc answers one request.
 type answerFunc func(req *session.Request) (*session.Response, error)
@@ -374,6 +398,125 @@ func TestErrorsMapToSentinels(t *testing.T) {
 				t.Fatalf("Open = %v, want %v with no token", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestOpenErrorHoldsNoTextOfTheRequest checks the error of the exchange against
+// answers that quote the request, which holds the handoff token.
+func TestOpenErrorHoldsNoTextOfTheRequest(t *testing.T) {
+	t.Parallel()
+
+	refused := func(body *protocol.Error) answerFunc {
+		return func(*session.Request) (*session.Response, error) { return jsonAnswer(t, 400, body), nil }
+	}
+	raw := func(status int, format string) answerFunc {
+		return func(req *session.Request) (*session.Response, error) {
+			return &session.Response{Status: status, Body: fmt.Appendf(nil, format, req.Body), RetryAfter: 0}, nil
+		}
+	}
+	quoted := func(req *session.Request) string { return "cannot read " + string(req.Body) }
+
+	cases := map[string]struct {
+		answer answerFunc
+		want   error
+		text   string
+	}{
+		"message": {
+			func(req *session.Request) (*session.Response, error) {
+				return jsonAnswer(t, 400, &protocol.Error{Code: "invalid", Message: quoted(req), Supported: ""}), nil
+			}, session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"message with JSON escapes": {
+			raw(400, `{"code":"invalid","message":"\u0064ph_0123456789abcdef"}%.0s`),
+			session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"message in base64": {
+			refused(&protocol.Error{
+				Code: "invalid", Message: base64.StdEncoding.EncodeToString([]byte(handoff)), Supported: "",
+			}), session.ErrRefused, "open the job session: the server answered 400 invalid",
+		},
+		"code": {
+			refused(&protocol.Error{Code: handoff, Message: "", Supported: ""}),
+			session.ErrRefused, "open the job session: the server answered 400 unknown",
+		},
+		"supported": {
+			refused(&protocol.Error{Code: "version-unsupported", Message: "", Supported: handoff}),
+			session.ErrVersionUnsupported, "open the job session: the server answered 400 version-unsupported",
+		},
+		"no protocol body": {
+			raw(404, "cannot read %s"), session.ErrRefused, "open the job session: the server answered 404",
+		},
+		"success with no session": {
+			raw(200, "cannot read %s"), session.ErrRefused,
+			"the server refused the call: the answer to the session exchange is not a session",
+		},
+		"transport error": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%w: malformed answer %q", errReset, handoff)
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: " + leftOutText,
+		},
+		"transport error with a part of the token": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%w: missing colon: %q", errReset, handoff[:len(handoff)-4])
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: " + leftOutText,
+		},
+		"transport error with a safe text": {
+			func(*session.Request) (*session.Response, error) {
+				return nil, fmt.Errorf("%s: %w", handoff, safeResetError{errReset})
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: the call timed out",
+		},
+		"transport error whose safe text quotes the request": {
+			func(req *session.Request) (*session.Response, error) {
+				return nil, unsafeTextError{errReset, "cannot send " + handoff + " in " + req.Path}
+			}, errReset,
+			"the server is not available: POST /runner/v1/session: cannot send [masked] in /runner/v1/session",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := session.Open(t.Context(), client(newFake(t, tc.answer)), handoff)
+			if err == nil || !errors.Is(err, tc.want) || err.Error() != tc.text {
+				t.Fatalf("Open = %v, want %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// quotedError is a struct and no pointer: a verb that writes the fields of the
+// error around it writes its fields too.
+type quotedError struct{ Text string }
+
+func (e quotedError) Error() string { return "malformed answer " + e.Text }
+
+// TestNoVerbWritesTheCause formats the failure of a call with each verb, alone and
+// below the error that names the call.
+func TestNoVerbWritesTheCause(t *testing.T) {
+	t.Parallel()
+
+	cause := quotedError{handoff}
+	quoted := func(*session.Request) (*session.Response, error) { return nil, cause }
+
+	_, err := session.Open(t.Context(), client(newFake(t, quoted)), handoff)
+	if !errors.Is(err, cause) {
+		t.Fatalf("Open = %v, want an error with its cause", err)
+	}
+
+	many, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("Open = %T, want the sentinel and the failure of the call", err)
+	}
+
+	for _, e := range append(many.Unwrap(), err) {
+		got := fmt.Sprintf("%v %+v %#v %q %d %x %v", e, e, e, e, e, e, struct{ Err error }{e})
+		if strings.Contains(got, handoff) {
+			t.Errorf("a verb writes the cause: %s", got)
+		}
 	}
 }
 

@@ -48,13 +48,9 @@ func callTLSLauncher(t *testing.T, srv *httptest.Server, keys []string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The two clients of the transport have the same policy.
+	// The two transports have the same policy.
 	errs := make([]error, 0, 2)
-	for i, client := range []*http.Client{tr.client, tr.once} {
-		transport, ok := client.Transport.(*http.Transport)
-		if !ok {
-			t.Fatal("expected HTTP transport")
-		}
+	for i, transport := range []*http.Transport{tr.tr, tr.onceTr} {
 		transport.TLSClientConfig.RootCAs = x509.NewCertPool()
 		transport.TLSClientConfig.RootCAs.AddCert(srv.Certificate())
 		_, err = tr.Do(
@@ -85,8 +81,7 @@ func TestTransportDefaultPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, ok := tr.client.Transport.(*http.Transport)
-	if !ok || transport.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+	if tr.tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
 		t.Error("expected a match for the default HTTPS port")
 	}
 }
@@ -144,12 +139,7 @@ func TestServerKeyDoesNotLowerTheProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		for i, client := range []*http.Client{tr.client, tr.once} {
-			transport, ok := client.Transport.(*http.Transport)
-			if !ok {
-				t.Fatal("expected HTTP transport")
-			}
-
+		for i, transport := range []*http.Transport{tr.tr, tr.onceTr} {
 			transport.Proxy = http.ProxyURL(proxyURL)
 			transport.TLSClientConfig.RootCAs = x509.NewCertPool()
 			transport.TLSClientConfig.RootCAs.AddCert(proxy.Certificate())
