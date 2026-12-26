@@ -464,7 +464,7 @@ type phaseRun struct {
 	// launcher.ExitSandbox after the phase report.
 	sandboxErr error
 	// resourcesLeft is the count of the resources that a destroy left in the state,
-	// or nil when the launcher did not count them. Only the step loop uses it.
+	// or nil when the launcher did not count them. Only the goroutine of the phase uses it.
 	resourcesLeft *protocol.ResourcesLeft
 }
 
