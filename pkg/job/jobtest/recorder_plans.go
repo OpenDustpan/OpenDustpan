@@ -39,6 +39,10 @@ func statePlanCases() []recorderCase {
 		{"plans: PutPlan stores the plan with the hashes, the state version and the retention", testPlanPut},
 		{"plans: a state write after the claim fails the phase with ErrPlanStale", testPutPlanStale},
 		{"plans: a takeover records the state version again, and the plan reads it", testPlanTakeover},
+		{
+			"plans: a takeover drops the plan of the lost claim, and the new claim stores its own",
+			testPlanTakeoverStored,
+		},
 		{"plans: PutPlan and a state write in parallel agree", testPlanAndStateWrite},
 	}
 }
@@ -328,6 +332,44 @@ func testPlanTakeover(t *testing.T, h RecorderHarness) {
 	if p.StateVersion != current {
 		t.Fatalf("plan state version = %q, want %q: the takeover read it again", p.StateVersion, current)
 	}
+}
+
+// testPlanTakeoverStored takes over a plan phase that stored its plan before its
+// lease ended. The plan of the lost claim never counts as the plan of the new one.
+func testPlanTakeoverStored(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	f := setUp(t, h.Harness)
+	writeState(t, h.Harness, f, false)
+
+	j := dispatched(t, h.Harness, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
+	first := claimOf(t, h.Harness, runnerOne, longRenew, runnerKind(&j))
+	old := putPlan(t, h, first)
+
+	lapse(t, h.Harness, first)
+
+	second, err := claimAgainOf(t, h.Harness, runnerTwo, runnerKind(&j))
+	if err != nil {
+		t.Fatalf("takeover = %v", err)
+	}
+
+	if got := jobOf(t, h.Harness, j.ID).Phases[0].Plan; second.Job.Phases[0].Plan != nil || got != nil {
+		t.Fatalf("plan after the takeover = %+v, stored %+v, want none", second.Job.Phases[0].Plan, got)
+	}
+
+	p, err := h.Recorder.PutPlan(t.Context(), second.Claim, planParts("new display", "new apply"))
+	if err != nil {
+		t.Fatalf("PutPlan by the new claim = %v", err)
+	}
+
+	got := jobOf(t, h.Harness, j.ID).Phases[0].Plan
+	if p.ID == old.ID || got == nil || got.ID != p.ID {
+		t.Fatalf("plan of the phase = %+v, want the new plan %s and not %s", got, p.ID, old.ID)
+	}
+
+	// The parts of the lost plan stay until their retention ends.
+	assertPart(t, h, old.ID, job.OutputPlanApply, applyBinary)
+	assertPart(t, h, p.ID, job.OutputPlanApply, "new apply")
 }
 
 func testPlanCancel(t *testing.T, h RecorderHarness) {
