@@ -62,16 +62,16 @@ func bodyRequest(t *testing.T, body io.Reader) *http.Request {
 }
 
 // valuesRoute is a route that reads a batch and gives it to use.
-func valuesRoute(use func([][]byte)) bodyRoute[[][]byte] {
+func valuesRoute(use func(http.ResponseWriter, [][]byte)) bodyRoute[[][]byte] {
 	return bodyRoute[[][]byte]{
-		limit: batchBodyLimit, tooLarge: secret.ErrTooLarge, decode: decodeBatch("values"), use: use,
+		owner: "a", limit: batchBodyLimit, tooLarge: secret.ErrTooLarge, decode: decodeBatch("values"), use: use,
 	}
 }
 
-func noValues(t *testing.T) func([][]byte) {
+func noValues(t *testing.T) func(http.ResponseWriter, [][]byte) {
 	t.Helper()
 
-	return func([][]byte) { t.Error("the route got the values of a refused body") }
+	return func(http.ResponseWriter, [][]byte) { t.Error("the route got the values of a refused body") }
 }
 
 func gzipped(t *testing.T, text string) []byte {
@@ -221,7 +221,7 @@ func (b *batchBody) check(t *testing.T) {
 
 	got := -1
 
-	serveBody(h, w, r, valuesRoute(func(values [][]byte) {
+	serveBody(h, w, r, valuesRoute(func(_ http.ResponseWriter, values [][]byte) {
 		got = len(values)
 
 		// The work on the values is under the reservation too.
@@ -310,7 +310,7 @@ func TestServeBodyThatPanics(t *testing.T) {
 		}()
 
 		serveBody(h, httptest.NewRecorder(), bodyRequest(t, strings.NewReader(`{"values":[]}`)),
-			valuesRoute(func([][]byte) { panic("route") }))
+			valuesRoute(func(_ http.ResponseWriter, _ [][]byte) { panic("route") }))
 	}()
 
 	if held := h.gate.InFlight(); held != 0 {
@@ -326,7 +326,7 @@ func TestDecodeBatchOrNull(t *testing.T) {
 	for body, want := range map[string]int{`{"values":null}`: http.StatusOK, `{}`: http.StatusBadRequest} {
 		h, w := listHandler(t, 0), httptest.NewRecorder()
 
-		route := valuesRoute(func(values [][]byte) {
+		route := valuesRoute(func(_ http.ResponseWriter, values [][]byte) {
 			if values == nil || len(values) != 0 {
 				t.Errorf("%s: values = %v, want an empty list", body, values)
 			}
@@ -340,16 +340,33 @@ func TestDecodeBatchOrNull(t *testing.T) {
 	}
 }
 
+// reserve gives another person n bytes of g.
+func reserve(t *testing.T, g *bodygate.Gate, n int64) *bodygate.Lease {
+	t.Helper()
+
+	lease, err := g.Open(httptest.NewRecorder(), bodyRequest(t, strings.NewReader("")), "another person", n)
+	if err != nil {
+		t.Fatalf("reserve %d bytes: %v", n, err)
+	}
+
+	if err := lease.Charge(n); err != nil {
+		t.Fatalf("reserve %d bytes: %v", n, err)
+	}
+
+	return lease
+}
+
 func testDecoder(t *testing.T, body io.Reader) *bodyDecoder {
 	t.Helper()
 
-	lease, ok := bodygate.NewLease(bodygate.New(64<<20), 1)
-	if !ok {
-		t.Fatal("the gate is not free")
-	}
+	lease := reserve(t, bodygate.New(64<<20), 1)
 
 	return &bodyDecoder{
-		json: json.NewDecoder(body), budget: &bodyBudget{lease: lease, spent: 0, tooLarge: secret.ErrTooLarge},
+		json: json.NewDecoder(
+			body,
+		),
+		raw:    body,
+		budget: &bodyBudget{lease: lease, spent: 0, tooLarge: secret.ErrTooLarge},
 	}
 }
 
@@ -452,7 +469,7 @@ func TestRefusedBodyKeepsNoValue(t *testing.T) {
 
 	serveBody(h, w, bodyRequest(t, io.MultiReader(strings.NewReader(`{"values":[]}{}`), rest)),
 		bodyRoute[*[1 << 20]byte]{
-			limit: batchBodyLimit, tooLarge: secret.ErrTooLarge,
+			owner: "a", limit: batchBodyLimit, tooLarge: secret.ErrTooLarge,
 			decode: func(d *bodyDecoder) (*[1 << 20]byte, error) {
 				value := new([1 << 20]byte)
 				kept = weak.Make(value)
@@ -461,7 +478,7 @@ func TestRefusedBodyKeepsNoValue(t *testing.T) {
 
 				return value, err
 			},
-			use: func(*[1 << 20]byte) { t.Error("the route got the value of a refused body") },
+			use: func(http.ResponseWriter, *[1 << 20]byte) { t.Error("the route got the value of a refused body") },
 		})
 
 	if w.Code != http.StatusBadRequest || held != 0 || alive {
@@ -469,7 +486,7 @@ func TestRefusedBodyKeepsNoValue(t *testing.T) {
 	}
 }
 
-// deadlineWriter records the deadline of the read.
+// deadlineWriter records the first deadline of the read.
 type deadlineWriter struct {
 	*httptest.ResponseRecorder
 
@@ -478,7 +495,9 @@ type deadlineWriter struct {
 }
 
 func (d *deadlineWriter) SetReadDeadline(at time.Time) error {
-	d.deadline = at
+	if d.deadline.IsZero() {
+		d.deadline = at
+	}
 
 	return d.err
 }
@@ -503,10 +522,17 @@ func TestRefusedBodyHasLimits(t *testing.T) {
 		var read byteCount
 
 		body := io.TeeReader(strings.NewReader(strings.Repeat("x", 3*limit)), &read)
-		listHandler(t, 0).refuseBody(w, bodyRequest(t, body), limit, errInvalidBody)
+		h, r := listHandler(t, 0), bodyRequest(t, body)
 
-		if left := time.Until(w.deadline); left <= 0 || left > refusedBodyTime {
-			t.Errorf("%s: the read ends in %s, want at most %s", name, left, refusedBodyTime)
+		lease, err := h.gate.Open(w, r, "a", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h.refuseBody(w, r, lease, limit, errInvalidBody)
+
+		if left := time.Until(w.deadline); left <= 0 || left > bodygate.StallTime {
+			t.Errorf("%s: the read ends in %s, want at most %s", name, left, bodygate.StallTime)
 		}
 
 		if read != row.most || w.Code != http.StatusBadRequest {
@@ -524,7 +550,14 @@ func TestTooLongBodyIsNotRead(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	body := io.TeeReader(strings.NewReader("rest"), &read)
-	listHandler(t, 0).refuseBody(w, bodyRequest(t, body), batchBodyLimit, errBodyTooLong)
+	h, r := listHandler(t, 0), bodyRequest(t, body)
+
+	lease, err := h.gate.Open(w, r, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.refuseBody(w, r, lease, batchBodyLimit, errBodyTooLong)
 
 	if read != 0 || w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("read %d bytes, status %d, want 0 and 413", read, w.Code)
@@ -543,9 +576,7 @@ func TestServeBodyBusy(t *testing.T) {
 			const gate = 64 << 20
 
 			h, w := listHandler(t, gate), httptest.NewRecorder()
-			if !h.gate.Acquire(gate - free) {
-				t.Fatal("the gate is not free")
-			}
+			reserve(t, h.gate, gate-free)
 
 			serveBody(h, w, bodyRequest(t, strings.NewReader(emptyValues(20_000))), valuesRoute(noValues(t)))
 
