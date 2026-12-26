@@ -48,6 +48,7 @@ func stringSetting(flag, env, def, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -71,6 +72,7 @@ func boolSetting(flag, env, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -93,6 +95,7 @@ func intSetting(flag, env, def, help, reference string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -116,6 +119,7 @@ func envSetting(env, doc string) *Setting {
 
 		NoPasswordInFile: false,
 		ReducesSecurity:  false,
+		NamesSecretFile:  false,
 	}
 }
 
@@ -444,7 +448,7 @@ var Settings = []*Setting{
 			"An operator who loses the key file "+
 			"loses every secret that the key encrypts, and nobody can recover them",
 		"(none: `serve` stops without a key). Make a file with `opendustpan key generate --out <path>`",
-	).WithFile("key-encryption-key-file").
+	).WithFile("key-encryption-key-file").WithNamesSecretFile().
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
 		"password-hash-memory-budget-kib", "DUSTPAN_PASSWORD_HASH_MEMORY_BUDGET_KIB", "81920",
@@ -555,7 +559,8 @@ var Settings = []*Setting{
 		"file holding the base64 32-byte Ed25519 seed that signs audit checkpoints "+
 			"(DUSTPAN_AUDIT_SIGNING_KEY_FILE)",
 		referenceNone,
-	).WithFile("audit-signing-key-file").WithDoc("A file that holds the base64 32-byte Ed25519 seed. Only its owner can read it."),
+	).WithFile("audit-signing-key-file").WithNamesSecretFile().
+		WithDoc("A file that holds the base64 32-byte Ed25519 seed. Only its owner can read it."),
 	stringSetting(
 		"log-sink", "DUSTPAN_LOG_SINK", "",
 		"a target of the application log instead of stderr; repeat the flag for more targets. Each is "+
@@ -852,7 +857,7 @@ var Settings = []*Setting{
 		"DUSTPAN_ADMIN_TOKEN_FILE",
 		"A file that holds the tokens, one per line or comma-separated. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_ADMIN_TOKEN` wins.",
-	).WithFile("admin-token-file"),
+	).WithFile("admin-token-file").WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_OIDC_CLIENT_SECRET",
 		"The client secret of the server at the OpenID Connect provider. Required when you set "+
@@ -874,14 +879,14 @@ var Settings = []*Setting{
 			"read it. A space at the start or at the end is part of the password. The server ignores one final "+
 			"line ending (LF or CR LF) of the file. It refuses a password with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_LDAP_BIND_PASSWORD` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_OIDC_CLIENT_SECRET_FILE",
 		"A file that holds the OpenID Connect client secret. Only its owner can read it. "+
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_OIDC_CLIENT_SECRET` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_AUDIT_WEBHOOK_SECRET",
 		"The key of the HMAC-SHA256 signature of each request of a `webhook:` audit sink. "+
@@ -895,7 +900,7 @@ var Settings = []*Setting{
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_AUDIT_WEBHOOK_SECRET` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_LOG_WEBHOOK_SECRET",
 		"The key of the HMAC-SHA256 signature of each request of a `webhook:` log sink. "+
@@ -909,7 +914,7 @@ var Settings = []*Setting{
 			"A space at the start or at the end is part of the secret. The server ignores one final line "+
 			"ending (LF or CR LF) of the file. It refuses a secret with a control character or a hidden character such as a byte order mark in it. "+
 			"When you set both, `DUSTPAN_LOG_WEBHOOK_SECRET` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_AUDIT_OTLP_HEADERS",
 		"Extra headers of each request of an `otlp:` audit sink, as `Name=Value` items separated by "+
@@ -919,7 +924,7 @@ var Settings = []*Setting{
 		"DUSTPAN_AUDIT_OTLP_HEADERS_FILE",
 		"A file that holds those headers. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_AUDIT_OTLP_HEADERS` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_LOG_OTLP_HEADERS",
 		"Extra headers of each request of an `otlp:` log sink, in the same form. Optional.",
@@ -928,7 +933,7 @@ var Settings = []*Setting{
 		"DUSTPAN_LOG_OTLP_HEADERS_FILE",
 		"A file that holds those headers. Only its owner can read it. "+
 			"When you set both, `DUSTPAN_LOG_OTLP_HEADERS` wins.",
-	),
+	).WithNamesSecretFile(),
 	envSetting(
 		"DUSTPAN_KEY_ENCRYPTION_KEY",
 		"Required when you set no key file. The base64 text of 32 random bytes. `serve` stops before it opens the database when it has no key.",

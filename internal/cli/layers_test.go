@@ -132,7 +132,7 @@ func TestResolvePrecedence(t *testing.T) {
 			"empty variable of a file key is not set", "admin-token-file", nil,
 			map[string]string{"DUSTPAN_ADMIN_TOKEN_FILE": ""},
 			cli.ConfigFile{"admin-token-file": "/t"},
-			"/t", cli.SourceFile, 1,
+			"set", cli.SourceFile, 1,
 		},
 		{
 			"bool file", "disable-pulumi-journaling", nil, nil,
@@ -163,7 +163,7 @@ func TestResolvePrecedence(t *testing.T) {
 		{
 			"variable from the file", "admin-token-file", nil, nil,
 			cli.ConfigFile{"admin-token-file": "/t"},
-			"/t", cli.SourceFile, 1,
+			"set", cli.SourceFile, 1,
 		},
 	}
 
