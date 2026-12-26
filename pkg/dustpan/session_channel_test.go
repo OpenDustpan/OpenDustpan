@@ -154,32 +154,46 @@ func (r *entryReader) next(t *testing.T) []*audit.Entry {
 	var out []*audit.Entry
 
 	for scope, last := range r.last {
-		page := audit.Page{Size: entryPage, Before: 0}
-
-		for {
-			listing, err := r.server.store.List(t.Context(), scope, page)
-			if err != nil {
-				t.Fatalf("list the audit log of %s: %v", scope, err)
-			}
-
-			for i := range listing.Entries {
-				e := &listing.Entries[i]
-				if e.Sequence > last {
-					out = append(out, e)
-					r.last[scope] = max(r.last[scope], e.Sequence)
-				}
-			}
-
-			oldest := len(listing.Entries) - 1
-			if oldest+1 < entryPage || listing.Entries[oldest].Sequence <= last+1 {
-				break
-			}
-
-			page.Before = listing.Entries[oldest].Sequence
+		added := r.server.entriesAfter(t, scope, last)
+		if len(added) > 0 {
+			r.last[scope] = added[0].Sequence
 		}
+
+		out = append(out, added...)
 	}
 
 	return out
+}
+
+// entriesAfter returns the entries of scope with a sequence above last, newest
+// first. It reads as many pages as they fill.
+func (s staleServer) entriesAfter(t *testing.T, scope namespace.Name, last int64) []*audit.Entry {
+	t.Helper()
+
+	var out []*audit.Entry
+
+	page := audit.Page{Size: entryPage, Before: 0}
+
+	for {
+		listing, err := s.store.List(t.Context(), scope, page)
+		if err != nil {
+			t.Fatalf("list the audit log of %s: %v", scope, err)
+		}
+
+		for i := range listing.Entries {
+			e := &listing.Entries[i]
+			if e.Sequence <= last {
+				return out
+			}
+
+			out = append(out, e)
+			page.Before = e.Sequence
+		}
+
+		if len(listing.Entries) < entryPage {
+			return out
+		}
+	}
 }
 
 // TestSessionChangeNamesTheConsole proves that an audit export, and the start
