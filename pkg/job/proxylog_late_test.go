@@ -119,24 +119,17 @@ func TestLateWritesTrustNoKey(t *testing.T) {
 			t.Errorf("%s: CheckLateRecords = %v, want ok %v", name, err, tt.ok)
 		}
 
-		if err := job.CountProxyRecords(
-			&j,
-			k,
-			proxyrecord.RecordCounts{Allowed: 1, Refused: 0},
-		); (err == nil) != tt.ok {
+		counts := proxyrecord.RecordCounts{Allowed: 1, Refused: 0}
+		if err := job.CountProxyRecords(&j, k, counts); (err == nil) != tt.ok {
 			t.Errorf("%s: CountProxyRecords = %v, want ok %v", name, err, tt.ok)
 		}
 
-		if e := job.LateProxyEntry(&j, k, proxyrecord.RecordCounts{Allowed: 1, Refused: 0}, nil); (e != nil) != tt.ok {
+		if e := job.LateProxyEntry(&j, k, counts, nil); (e != nil) != tt.ok {
 			t.Errorf("%s: LateProxyEntry = %v, want an entry %v", name, e, tt.ok)
 		}
 
-		if _, err := job.MarkProxyLogRecord(
-			&j,
-			k,
-			"rps-1",
-			job.ProxyLogMark{Batches: 0, Missing: 0},
-		); (err == nil) != tt.ok {
+		mark := job.ProxyLogMark{Batches: 0, Missing: 0}
+		if _, err := job.MarkProxyLogRecord(&j, k, "rps-1", mark); (err == nil) != tt.ok {
 			t.Errorf("%s: MarkProxyLogRecord = %v, want ok %v", name, err, tt.ok)
 		}
 	}

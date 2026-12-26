@@ -535,7 +535,7 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 		return true, nil
 	}
 
-	if err := blob.CheckAttempt(c.AttemptStartedAt, time.Now()); err != nil {
+	if err = blob.CheckAttempt(c.AttemptStartedAt, time.Now()); err != nil {
 		return false, fmt.Errorf("confirm log chunk: %w", err)
 	}
 
@@ -544,18 +544,29 @@ func (m *memDB) ConfirmLogChunk(ctx context.Context, pc job.PhaseClaim, c job.Ch
 	}
 
 	if changed {
-		err = m.countRecords(&next, key, c.Counts)
+		return m.confirmCounted(&next, key, &c, row)
 	}
 
-	if err != nil {
-		return false, err
-	}
+	return m.confirmRow(&c, row), nil
+}
 
+// confirmRow stores the confirm c of row. The caller holds m.mu.
+func (m *memDB) confirmRow(c *job.ChunkConfirm, row job.ChunkRow) bool {
 	row.Confirmed = true
 	row.BlobKey = c.BlobKey
 	m.records.chunks[c.Version][c.Seq] = row
 
-	return true, nil
+	return true
+}
+
+// confirmCounted counts the records of c in the proxy log of k, and then stores next and
+// the confirm c of row. The caller holds m.mu.
+func (m *memDB) confirmCounted(next *job.Job, k job.StepKey, c *job.ChunkConfirm, row job.ChunkRow) (bool, error) {
+	if err := m.countRecords(next, k, c.Counts); err != nil {
+		return false, err
+	}
+
+	return m.confirmRow(c, row), nil
 }
 
 // countRecords counts the records n of a chunk in the proxy log of k and stores next. The

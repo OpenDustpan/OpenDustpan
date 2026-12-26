@@ -109,6 +109,9 @@ func recordsAProxiedPhase(t *testing.T, env *e2e.Env) string {
 
 	ctx := t.Context()
 	c := claimAPhase(t, env)
+	// With no proxy rule the server opens no log for the records.
+	saveNamespaceProxyRule(t, env)
+
 	handoff := c.runner.ProxyHandoff(ctx, t, c.operation)
 	launcher := env.OpenSession(ctx, t, c.handoff)
 
