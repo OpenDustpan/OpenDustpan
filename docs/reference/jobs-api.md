@@ -605,9 +605,20 @@ runs each tick. The schedule does these steps in this order:
    change freeze is another holder. The dispatch of the job clears both fields.
 
 Each change that the schedule makes writes an audit entry. The subject of the
-entry is `@server`, the principal kind is `service`, and the entry holds the
+entry is `housekeeping:job-reconcile`, the principal kind is `service`, and the entry holds the
 job ID. The reason starts with `job.reconcile:` and says why the schedule made
-the change. A server with no durable store does not run the
+the change.
+
+The server does not wait for the schedule when an approval or a confirmation opens the
+last gate of a job. It then does the dispatch of step 3 for that job at once, with the same checks.
+An entry that it writes has a reason that ends with
+`an approval or confirmation opened the last gate`. Its changes name the last approval:
+`approvedBy`, `approvedAt` and `gate`. A change freeze and approval defaults that the
+server cannot read give a denied entry. So do a busy workspace or stack and a manual lock, when the reason or
+the holder of the wait changes. If the job cannot dispatch, the schedule tries again. The answer to the approval shows the job before this dispatch,
+so read the job again for its state.
+
+A server with no durable store does not run the
 schedule.
 
 ## The job document
@@ -622,7 +633,7 @@ schedule.
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |
 | `wait` | Why a queued job does not dispatch: `unit-busy`, `frozen`, `locked` or `approval-defaults`. `approval-defaults` means that the server cannot read the approval defaults of the unit before the dispatch of a phase that changes. The job stays queued, and the server reads the defaults again at its next check. The field is not there when nothing holds the job. |
 | `waitsFor` | What holds the queued job. For `unit-busy` it is the ID of the job that holds the stack or workspace. For `frozen` it is the ID of the change freeze. For `locked` it is `unit`, `collection` or `namespace`, the kind of the object with the manual lock. The field is not there when nothing holds the job, or when the server does not know the holder yet. |
-| `reason` | Why a job that ended did end, or why a job that plans again did so. The field is not there for a job that runs. |
+| `reason` | Why a job that ended did end, why a job that plans again did so, or that an approval default added a requirement. The field is not there for a job that the server dispatched or that runs. |
 | `location` | Where the program and the config of the stack or workspace are in git: `connection`, `repository`, `ref`, `directory` and `revision`. The field `source` says where the effective location came from: `request`, `unit` or `namespace`. `namespace` means that the default connection of the namespace gave the connection. A stored `repository` that the server does not accept is answered empty, so the answer never holds credentials. |
 | `pool` | The name of the runner pool of a runner job. A start request takes the same value. The field is not there when the pool no longer exists. It is not there when the pool belongs to another namespace. A `POST` that made the job cannot always read the pool. Then the answer is 201 with no `pool`. The server writes a warning with the job ID to its log. A `GET` that cannot read the pool answers 500. |
 | `poolID` | The ID of the runner pool of a runner job. The field stays when the pool no longer exists. |

@@ -1081,7 +1081,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Owners:       nil, GroupNames: nil,
 		MaxPlanAge: 0,
 		Artifacts:  arts,
-		FreshGuard: freshstep.Guard{},
+		FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	})
 	if err != nil {
 		t.Fatalf("new job service: %v", err)
