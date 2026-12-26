@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -91,7 +92,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 	})
@@ -113,7 +114,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
 		OAuth: session.OAuthChange{
-			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		},
 		Enabled: nil, Version: 1,
@@ -128,7 +129,7 @@ func TestStoredProvidersFollowTheStore(t *testing.T) {
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
 		OAuth: session.OAuthChange{
-			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		},
 		Enabled: &disabled, Version: 2,
@@ -172,7 +173,7 @@ func TestStoredProvidersPlainOAuth(t *testing.T) {
 		OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 			AuthorizationURL: "https://hub.example/login/oauth/authorize",
 			TokenURL:         "https://hub.example/login/oauth/access_token",
-			UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "",
+			UserinfoURL:      "https://api.hub.example/user", NameClaim: "",
 			UsernameClaim: "login", EmailClaim: "",
 		},
 	})
@@ -202,7 +203,7 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true,
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 	}
@@ -232,18 +233,39 @@ func TestStoredProvidersRecreatedID(t *testing.T) {
 	}
 }
 
-// TestStoredProviderRefusesDevID proves the layer of the lookup: the sign-in
-// routes find no provider with the reserved ID of the dev sign-in. The lookup
-// refuses before it asks the store, so a row with that ID, such as an older
-// version might have left, never signs a person in.
-func TestStoredProviderRefusesDevID(t *testing.T) {
+// stoppedProviderStore refuses each read of a provider.
+type stoppedProviderStore struct{ providerStores }
+
+var errProviderStoreStopped = errors.New("the provider store is stopped")
+
+// GetProviderConfig implements session.ProviderConfigStore.
+func (stoppedProviderStore) GetProviderConfig(context.Context, string) (session.ProviderConfig, error) {
+	var none session.ProviderConfig
+
+	return none, errProviderStoreStopped
+}
+
+// TestStoredProviderRefusesReservedIDs proves the layer of the lookup: the
+// sign-in routes find no provider with a reserved ID. The lookup refuses
+// before it asks the store, so a row with that ID, such as an older version
+// might have left, never signs a person in. The store of this test refuses
+// each read, so a lookup that asks it gets an error.
+func TestStoredProviderRefusesReservedIDs(t *testing.T) {
 	t.Parallel()
 
-	f := newStoredFixture(t)
+	f := newStoredFixtureWith(t, func(st providerStores) providerStores {
+		return stoppedProviderStore{providerStores: st}
+	})
 
-	got, found, err := f.lookup.Provider(t.Context(), session.DevProviderID)
-	if err != nil || found || got.ID != "" {
-		t.Fatalf("Provider(dev) = %+v, found %v, %v; want no provider", got, found, err)
+	if _, _, err := f.lookup.Provider(t.Context(), "beta"); !errors.Is(err, errProviderStoreStopped) {
+		t.Fatalf("Provider(beta) = %v, want the error of the store", err)
+	}
+
+	for _, id := range []string{session.DevProviderID, "housekeeping", "identity-provider", "token"} {
+		got, found, err := f.lookup.Provider(t.Context(), id)
+		if err != nil || found || got.ID != "" {
+			t.Errorf("Provider(%s) = %+v, found %v, %v; want no provider", id, got, found, err)
+		}
 	}
 }
 
@@ -263,7 +285,7 @@ func TestStoredProvidersRefuseAModeWithNoMethod(t *testing.T) {
 			CreatedAt: time.Now(), UpdatedAt: time.Now(), ID: "beta", Mode: mode, Issuer: "https://beta.example",
 			DisplayName: "Beta", ClientID: "dustpan", SealedSecret: nil, Scopes: nil, AutoCreate: true,
 			Enabled: true, Version: 1, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "",
 				UsernameClaim: "", EmailClaim: "",
 			},
 		}
@@ -287,7 +309,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 	_, err := f.admin.Create(ctx, adminEntry(), session.ProviderInput{
 		ID: "beta", Mode: session.ModeOIDC, Issuer: "https://beta.example", DisplayName: "Beta", ClientID: "dustpan",
 		ClientSecret: "secret", Scopes: nil, AutoCreate: true, Enabled: true, OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 	})
@@ -307,7 +329,7 @@ func TestStoredProviderSwitchFailsClosed(t *testing.T) {
 	f.update(t, session.ProviderChange{
 		Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil, AutoCreate: nil,
 		OAuth: session.OAuthChange{
-			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, SubjectClaim: nil, NameClaim: nil,
+			AuthorizationURL: nil, TokenURL: nil, UserinfoURL: nil, NameClaim: nil,
 			UsernameClaim: nil, EmailClaim: nil,
 		},
 		Enabled: &off, Version: 1,

@@ -44,6 +44,11 @@ type Emit func(masked []byte) error
 // the end of a call that could start a secret value, and sends it on a later
 // call or on Close. It is safe for concurrent use.
 //
+// It hides each byte that is in any place where a secret value occurs, also when
+// two values overlap, or when one value is the start or a part of another. Values
+// that overlap give one MaskText. The result does not depend on the size of the
+// calls.
+//
 // It sends the masked stream to a function and is not an io.Writer: the
 // masked log goes only where the launcher sends it.
 type StreamMasker struct {
@@ -52,6 +57,9 @@ type StreamMasker struct {
 	// hidden are the values to replace with MaskText, longest first.
 	hidden  [][]byte
 	pending []byte
+	// covered is the number of bytes at the start of pending that a value before
+	// them hides. MaskText for them is already in the stream.
+	covered int
 	closed  bool
 }
 
@@ -59,7 +67,7 @@ var _ Masker = (*StreamMasker)(nil)
 
 // NewMasker returns a masker that sends the masked stream to out.
 func NewMasker(out Emit) *StreamMasker {
-	return &StreamMasker{mu: sync.Mutex{}, out: out, hidden: nil, pending: nil, closed: false}
+	return &StreamMasker{mu: sync.Mutex{}, out: out, hidden: nil, pending: nil, covered: 0, closed: false}
 }
 
 // Add adds a secret value. A value shorter than MinMaskLen is not masked.
@@ -86,8 +94,8 @@ func (m *StreamMasker) Add(value []byte) error {
 	}
 
 	m.hidden = append(m.hidden, bytes.Clone(value))
-	// The longest value is tried first, so a value that holds a shorter
-	// value is hidden as one.
+	// The longest value is tried first, so matchAt returns the length of the
+	// longest match.
 	slices.SortFunc(m.hidden, func(a, b []byte) int { return len(b) - len(a) })
 
 	return nil
@@ -126,7 +134,7 @@ func (m *StreamMasker) Close() error {
 	}
 
 	m.closed = true
-	out := m.maskAll(m.pending)
+	out, _ := m.maskBuffer(m.pending, holdNothing)
 	m.pending = nil
 
 	if len(out) == 0 {
@@ -157,7 +165,7 @@ func (m *StreamMasker) maskPiece(piece []byte) error {
 	buf = append(buf, m.pending...)
 	buf = append(buf, piece...)
 
-	out, keep := m.maskHeld(buf)
+	out, keep := m.maskBuffer(buf, m.couldStart)
 	m.pending = bytes.Clone(buf[keep:])
 
 	if len(out) == 0 {
@@ -171,51 +179,43 @@ func (m *StreamMasker) maskPiece(piece []byte) error {
 	return nil
 }
 
-// maskHeld returns the masked text of buf and the index from which it held
-// back the end of buf that could start a secret value.
-func (m *StreamMasker) maskHeld(buf []byte) ([]byte, int) {
+// holdNothing is the hold of maskBuffer at the end of the stream: no later call can
+// complete a value.
+func holdNothing([]byte) bool { return false }
+
+// maskBuffer returns the masked text of buf and the index from which it held back
+// the end of buf. It holds back the first rest of buf for which hold is true. The
+// caller holds mu.
+func (m *StreamMasker) maskBuffer(buf []byte, hold func(rest []byte) bool) ([]byte, int) {
 	out := make([]byte, 0, len(buf))
 
-	for i := 0; i < len(buf); {
-		if n := m.matchAt(buf[i:]); n > 0 {
+	for i := range buf {
+		// This check comes before the match: a value that is complete here can be
+		// the start of a longer value. It also runs inside a value, because another
+		// value can start there and end after it.
+		if hold(buf[i:]) {
+			return out, i
+		}
+
+		n := m.matchAt(buf[i:])
+		if n > 0 && m.covered == 0 {
 			out = append(out, MaskText...)
-			i += n
+		}
+
+		m.covered = max(m.covered, n)
+		if m.covered > 0 {
+			m.covered--
 
 			continue
 		}
 
-		if m.couldStart(buf[i:]) {
-			return out, i
-		}
-
 		out = append(out, buf[i])
-		i++
 	}
 
 	return out, len(buf)
 }
 
-// maskAll returns the masked text of buf, and holds back nothing: no later
-// write can complete a value.
-func (m *StreamMasker) maskAll(buf []byte) []byte {
-	out := make([]byte, 0, len(buf))
-
-	for i := 0; i < len(buf); {
-		if n := m.matchAt(buf[i:]); n > 0 {
-			out = append(out, MaskText...)
-			i += n
-
-			continue
-		}
-
-		out = append(out, buf[i])
-		i++
-	}
-
-	return out
-}
-
-// matchAt returns the length of the secret value at the start of b, or 0.
+// matchAt returns the length of the longest secret value at the start of b, or 0.
 func (m *StreamMasker) matchAt(b []byte) int {
 	for _, h := range m.hidden {
 		if bytes.HasPrefix(b, h) {

@@ -235,6 +235,19 @@ func TestStartCheckErrors(t *testing.T) {
 			http.StatusBadRequest,
 			"job.invalid",
 		},
+		{
+			"failed read of the unit with driver text",
+			fmt.Errorf("read the unit: %w: %w: %w: %v in namespace beta",
+				job.ErrInvalid, job.ErrUnitOutsideFence, job.ErrCheckUnavailable, errDriver.Error()),
+			http.StatusServiceUnavailable,
+			"job.check-unavailable",
+		},
+		{
+			"failed read of the gates",
+			fmt.Errorf("%w: %w", job.ErrGateEnforced, job.ErrCheckUnavailable),
+			http.StatusForbidden,
+			"job.gate-enforced",
+		},
 		{"invalid drift value", fmt.Errorf("%w: unit", drift.ErrInvalid), http.StatusBadRequest, "job.invalid"},
 		{
 			"unsupported",
@@ -431,6 +444,27 @@ func TestStartWritesADenialForEachRefusal(t *testing.T) {
 				t.Errorf("reason %q holds the text of the error", e.Reason)
 			}
 		})
+	}
+}
+
+// TestStartDenialNamesTheRefusedAction proves that the entry names the action
+// and the object that the job service refused, as in the jobs API.
+func TestStartDenialNamesTheRefusedAction(t *testing.T) {
+	t.Parallel()
+
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	r := newRig(t, newAuthorizer(holdsAll()...), func(cfg *driftapi.Config) { cfg.Audit = entries })
+	r.checker.err = fmt.Errorf("start: %w", &job.DeniedError{
+		Action: job.ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject("acme"), Err: nil,
+	})
+
+	if rec := r.serve(t, startRequest("")); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST = %d, want 403", rec.Code)
+	}
+
+	if len(entries.entries) != 1 || entries.entries[0].Object != "acme" ||
+		entries.entries[0].Action != string(job.ActionNamespaceUseGitHostConnection) {
+		t.Fatalf("entries = %+v, want one of the action on the connection of acme", entries.entries)
 	}
 }
 

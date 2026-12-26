@@ -1,11 +1,14 @@
 package dustpan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -154,9 +157,12 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
 		notifyDispatcher:     nil,
+		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
+		sourceFetches:        nil,
 		lockWatch:            nil,
 		tokenWarnings:        nil,
+		lastAdminWarnings:    nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
@@ -171,6 +177,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		manualLocks:          nil,
 		reconciler:           nil,
 		artifactSweeper:      nil,
+		writeBackCleaner:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
@@ -190,6 +197,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		secrets:              nil,
 		secretKeys:           nil,
 		secretWrapper:        nil,
+		agentKeys:            nil,
 		workspaces:           nil,
 		backups:              nil,
 		restores:             nil,
@@ -429,6 +437,92 @@ func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 	wg.Wait()
 
 	checkTickKeysOnce(t, a, kindInactivity)
+}
+
+// firstSchedule returns the first job schedule of s.
+func firstSchedule(t *testing.T, s *Server) durable.ScheduleSpec {
+	t.Helper()
+
+	specs := s.jobSchedules()
+	if len(specs) == 0 {
+		t.Fatal("the server has no schedule")
+	}
+
+	return specs[0]
+}
+
+// TestStartRecordsAChangedInterval proves that no start changes the interval
+// of a schedule in silence, for a process with the worker component and for a
+// process with only the api component: each one logs the warning, and the
+// installation log holds one entry with the instance for each change.
+func TestStartRecordsAChangedInterval(t *testing.T) {
+	t.Parallel()
+
+	st := openTestStore(t)
+
+	const stored = 7 * time.Hour
+
+	worker, api := testServer(st.DurableOperations(), "ins-worker"), testServer(st.DurableOperations(), "ins-api")
+	worker.tokens, worker.inactivityEvery = new(accesstoken.Service), time.Second
+	worker.observed = metrics.NewServerMetrics("test", time.Now())
+	api.tokens, api.inactivityEvery = new(accesstoken.Service), stored
+	api.components = Components{api: true, worker: false}
+
+	spec := firstSchedule(t, worker)
+	spec.Interval = stored
+
+	if _, err := st.DurableOperations().EnsureSchedule(t.Context(), spec, "ins-old"); err != nil {
+		t.Fatalf("ensure the schedule of the old version: %v", err)
+	}
+
+	workerLog := &lockedLog{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	apiLog := &lockedLog{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	worker.logger = slog.New(slog.NewTextHandler(workerLog, nil))
+	api.logger = slog.New(slog.NewTextHandler(apiLog, nil))
+
+	ctx, cancel := context.WithTimeout(t.Context(), scheduleTestDeadline)
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	pair := newPair(t, worker)
+	wg.Go(func() { pair.Sched.Run(ctx) })
+
+	for !strings.Contains(workerLog.String(), "old_interval=7h0m0s new_interval=1s instance_id=ins-worker") {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("no warning from the worker:\n%s", workerLog)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	cancel()
+	wg.Wait()
+
+	if err := api.startBackground(t.Context(), &wg); err != nil {
+		t.Fatalf("start the api component: %v", err)
+	}
+
+	if !strings.Contains(apiLog.String(), "old_interval=1s new_interval=7h0m0s instance_id=ins-api") {
+		t.Errorf("no warning from the api component:\n%s", apiLog)
+	}
+
+	page, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries: %v", err)
+	}
+
+	var subjects []string
+
+	for _, e := range page.Entries {
+		if e.Action == audit.ActionChangeScheduleInterval && e.Object == spec.Name {
+			subjects = append(subjects, e.Subject)
+		}
+	}
+
+	if !slices.Equal(subjects, []string{"ins-api", "ins-worker"}) {
+		t.Errorf("subjects of the entries, newest first = %q, want ins-api and ins-worker", subjects)
+	}
 }
 
 // TestJobScheduleReconcileRuns proves that a server with a reconciler lists the
@@ -1085,6 +1179,18 @@ func TestTokenWarningSchedule(t *testing.T) {
 	}
 }
 
+// warningNamespaces returns the namespace service of the token warnings on st.
+func warningNamespaces(t *testing.T, st namespace.Store) *namespace.Service {
+	t.Helper()
+
+	svc, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "local"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	return svc
+}
+
 func TestTokenWarningStep(t *testing.T) {
 	t.Parallel()
 
@@ -1110,7 +1216,7 @@ func TestTokenWarningStep(t *testing.T) {
 	s := testServer(cfg.durableStore, "one")
 	s.tokens = tokens
 	var workers assembleWorkersOut
-	err = workers.configureTokenWarnings(cfg, tokens)
+	err = workers.configureTokenWarnings(cfg, tokens, warningNamespaces(t, st))
 	s.tokenWarnings = workers.warnings
 	if err != nil || s.tokenWarnings == nil {
 		t.Fatal("missing token warning service")
@@ -1150,7 +1256,7 @@ func TestTokenWarningNeedsAuthorizer(t *testing.T) {
 	cfg.namespaceStore, cfg.durableStore, cfg.sinks.store = st, st.DurableOperations(), st.NotificationSinks()
 	cfg.logger, cfg.authorizer = slog.New(slog.DiscardHandler), nil
 	var workers assembleWorkersOut
-	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service), nil)
 	if err != nil || workers.warnings != nil {
 		t.Fatal("warning worker configured without an authorizer")
 	}
@@ -1163,7 +1269,7 @@ func TestTokenWarningNeedsOwnerReader(t *testing.T) {
 	cfg.durableStore, cfg.sinks.store = st.DurableOperations(), st.NotificationSinks()
 	cfg.namespaceStore = nil
 	var workers assembleWorkersOut
-	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service), nil)
 	if !errors.Is(err, errWarningOwner) || workers.warnings != nil {
 		t.Fatal("warning worker configured without an owner reader")
 	}

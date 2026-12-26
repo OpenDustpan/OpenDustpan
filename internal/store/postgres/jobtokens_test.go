@@ -291,6 +291,7 @@ func (w *jobTokenWorld) makeJob(
 	var location job.Location
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{
@@ -308,8 +309,8 @@ func (w *jobTokenWorld) makeJob(
 			Defaulted:      nil,
 			RefProtected:   false,
 		},
-		State:          job.StateQueued,
-		Wait:           job.WaitNone,
+		State: job.StateQueued,
+		Wait:  job.WaitNone, WaitsFor: "",
 		Reason:         "",
 		Phases:         phases,
 		Current:        0,
@@ -404,10 +405,11 @@ func (w *jobTokenWorld) takeover(t *testing.T, id job.ID) time.Time {
 }
 
 // setJobState sets the state of the job id.
-func (w *jobTokenWorld) setJobState(t *testing.T, id job.ID, state job.State) {
+func (w *jobTokenWorld) setJobState(t *testing.T, id job.ID, state job.State, at time.Time) {
 	t.Helper()
 
-	w.exec(t, "UPDATE jobs SET state = $1 WHERE id = $2", string(state), string(id))
+	w.exec(t, "UPDATE jobs SET state = $1, state_changed_at_ms = $2 WHERE id = $3",
+		string(state), at.UnixMilli(), string(id))
 }
 
 // endClaim ends the claim of the job id as succeeded.

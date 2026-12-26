@@ -226,7 +226,14 @@ func newUserHandlerWithOptions(
 	}
 
 	stacks, err := stack.NewService(
-		stack.Config{Store: stStore, Namespaces: namespaces, Now: nil, State: nil, Retention: 0, ManualLocks: nil},
+		stack.Config{
+			Store:       stStore,
+			Namespaces:  namespaces,
+			Now:         nil,
+			State:       nil,
+			Retention:   0,
+			ManualLocks: nil,
+		},
 	)
 	if err != nil {
 		t.Fatalf("stack service: %v", err)
@@ -519,9 +526,4 @@ func TestMissingSubjectNamespaceNamesTheFix(t *testing.T) {
 	if body := rec.Body.String(); strings.Contains(body, "pulumi org set-default") {
 		t.Fatalf("create body = %s, want no set-default fix", body)
 	}
-}
-
-// SetOverrides is not used by this fake.
-func (*memNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
 }

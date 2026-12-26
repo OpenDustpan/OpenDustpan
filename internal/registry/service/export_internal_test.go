@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"io"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -14,6 +15,10 @@ import (
 func ReasonOfRefusal(err error) (string, bool) {
 	return refusalReason(err)
 }
+
+// SetPublishWait sets the bound of the wait of a publish for a delete of the
+// same content.
+func (s *Service) SetPublishWait(d time.Duration) { s.publishWait = d }
 
 // NamespaceOfRefusal returns the name of the namespace of a refusal, and whether c
 // holds a grant that applies to it, so that the external tests can send a

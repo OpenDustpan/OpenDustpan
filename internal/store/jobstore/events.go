@@ -212,7 +212,10 @@ func dispatch(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time
 }
 
 // claim records a claim or a takeover of the current phase. The claim of a
-// plan phase also records the current state version of the unit.
+// plan phase also records the current state version of the unit. It drops the plan of
+// an earlier claim of the phase: the new claim plans again, and a phase never shows a plan
+// that its last claim did not make. The row and the parts of that plan stay until their
+// retention ends, as after a replan.
 func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Time) error {
 	if next.Current >= len(next.Phases) {
 		return fmt.Errorf("%w: job %s has no phase to claim", job.ErrInvalid, next.ID)
@@ -227,6 +230,7 @@ func claim(ctx context.Context, tx Tx, next *job.Job, c *job.Change, now time.Ti
 		}
 
 		p.StateVersion = v
+		p.Plan = nil
 	}
 
 	p.Claims++
@@ -250,6 +254,9 @@ func replan(next *job.Job) error {
 	next.Phases[next.Current].Plan = nil
 	next.Phases[next.Current].StateVersion = ""
 	next.Phases[next.Current].Operation = ""
+	next.Phases[next.Current].Refusals = 0
+	next.Phases[next.Current].StartedAt = time.Time{}
+	next.Phases[next.Current].FinishedAt = time.Time{}
 
 	return nil
 }
@@ -299,15 +306,20 @@ func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) e
 	}
 
 	if k, ok := followUpOf(next, ev); ok {
-		return followUp(ctx, tx, next.ID, k)
+		return followUp(ctx, tx, next, k)
 	}
 
 	return nil
 }
 
-// followUp starts the follow-up operation of kind k of the job id.
-func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error {
-	req := durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil}
+// followUp starts the follow-up operation of kind k of the job j.
+func followUp(ctx context.Context, tx CloseTx, j *job.Job, k durable.Kind) error {
+	key := job.FollowUpKey(j.ID, k)
+	if k == job.KindAbandon {
+		key = job.AbandonKey(j.ID, j.StateChangedAt)
+	}
+
+	req := durable.StartRequest{Key: key, Kind: k, Version: 1, Input: nil}
 
 	if _, err := tx.StartOperation(ctx, &req); err != nil {
 		return fmt.Errorf("start %s: %w", k, err)
@@ -320,12 +332,10 @@ func followUp(ctx context.Context, tx CloseTx, id job.ID, k durable.Kind) error 
 // to next starts, and false when it starts none.
 func followUpOf(next *job.Job, ev job.Event) (durable.Kind, bool) {
 	switch {
-	case next.Delivery == nil:
-		return "", false
-	case ev == job.EventDelivered && next.Delivery.Delivery == job.DeliveryReviewRequest &&
-		next.State == job.StateAwaitingState:
+	case ev == job.EventDelivered && next.Delivery != nil &&
+		next.Delivery.Delivery == job.DeliveryReviewRequest && next.State == job.StateAwaitingState:
 		return job.KindReviewWatch, true
-	case ev == job.EventCancel || ev == job.EventRejected || ev == job.EventExpire:
+	case next.NeedsAbandon():
 		return job.KindAbandon, true
 	default:
 		return "", false
@@ -340,7 +350,7 @@ func closeJob(ctx context.Context, tx CloseTx, next *job.Job, v job.StateVersion
 		return err
 	}
 
-	if err := followUp(ctx, tx, next.ID, job.KindVerify); err != nil {
+	if err := followUp(ctx, tx, next, job.KindVerify); err != nil {
 		return err
 	}
 

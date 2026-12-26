@@ -506,7 +506,7 @@ func localMethod(k MethodKind) bool {
 func checkAssertionMethod(a Assertion, _ time.Time) error {
 	switch a.Method {
 	case MethodOIDC, MethodOAuth, MethodSAML, MethodCAS, MethodLDAP, MethodHeader:
-		if !ValidProviderID(a.ProviderID) || a.ProviderID == LocalProviderID || a.ProviderID == DevProviderID {
+		if !ValidProviderID(a.ProviderID) || ReservedProviderID(a.ProviderID) {
 			return invalidAssertion("the provider ID is not valid for the method")
 		}
 

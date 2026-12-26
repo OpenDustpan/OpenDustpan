@@ -32,11 +32,19 @@ type Store interface {
 	manuallock.Store
 	collection.Store
 	namespace.Store
-	workspace.Store
+	workspaceStore
 	stack.Store
 	stack.UpdateStore
 	inventory.Reader
 	audit.Store
+}
+
+// workspaceStore keeps the workspaces and the state versions of the suite, and
+// the override switches of its namespace.
+type workspaceStore interface {
+	audit.NamespaceRecorder
+	workspace.Store
+	workspace.StateStore
 }
 
 // testReason is a lock reason that a case does not care about.
@@ -108,6 +116,8 @@ func Run(t *testing.T, newStore Factory) {
 			test: testToolLockPhasePass,
 		},
 		{name: "a tool lock held before the manual lock keeps working", test: testToolLockHeldBeforeManualLock},
+		{name: "an unlocked state write under a manual lock is refused in the declare", test: testUnlockedDeclare},
+		{name: "a manual lock after an unlocked declare stops the finalize", test: testUnlockedFinalize},
 		{name: "an update start under a manual lock is refused in the start", test: testStartUnderManualLock},
 		{
 			name: "an update start under a manual lock passes for a phase that started before it",
@@ -940,11 +950,12 @@ func testInventoryFlag(t *testing.T, s Store) {
 
 	got := flags(t, s, f.ns.Name)
 	wantCollection := &inventory.ManualLock{
-		Since:  now(),
-		Kind:   string(manuallock.KindCollection),
-		Object: f.payments.Ref.String(),
-		Holder: alice,
-		Reason: "collection reason",
+		Since:    now(),
+		Kind:     string(manuallock.KindCollection),
+		Object:   f.payments.Ref.String(),
+		ObjectID: f.payments.ID,
+		Holder:   alice,
+		Reason:   "collection reason",
 	}
 
 	if got[f.web.Name] == nil || *got[f.web.Name] != *wantCollection {
@@ -958,7 +969,12 @@ func testInventoryFlag(t *testing.T, s Store) {
 	f.lock(t, manuallock.UnitTarget(f.web), bob, "unit reason")
 
 	wantUnit := &inventory.ManualLock{
-		Since: now(), Kind: string(manuallock.KindUnit), Object: f.web.String(), Holder: bob, Reason: "unit reason",
+		Since:    now(),
+		Kind:     string(manuallock.KindUnit),
+		Object:   f.web.String(),
+		ObjectID: unitID(t, s, f.web),
+		Holder:   bob,
+		Reason:   "unit reason",
 	}
 
 	if got := flags(t, s, f.ns.Name)[f.web.Name]; got == nil || *got != *wantUnit {
@@ -966,6 +982,26 @@ func testInventoryFlag(t *testing.T, s Store) {
 	}
 
 	checkGetUnitFlags(t, s, f.ns.Name)
+}
+
+// unitID returns the stable ID of the unit u.
+func unitID(t *testing.T, s Store, u collection.UnitRef) string {
+	t.Helper()
+
+	entries, err := s.ListUnits(t.Context(), u.Namespace)
+	if err != nil {
+		t.Fatalf("ListUnits: %v", err)
+	}
+
+	for i := range entries {
+		if entries[i].Tool == u.Tool && entries[i].Name == u.Name {
+			return entries[i].UnitID
+		}
+	}
+
+	t.Fatalf("no unit %s in the inventory", u)
+
+	return ""
 }
 
 // flags returns the manual lock flag of each unit of ns, by unit name.
@@ -1001,7 +1037,7 @@ func checkGetUnitFlags(t *testing.T, s Store, ns namespace.Name) {
 			t.Fatalf("GetUnit: %v", getErr)
 		}
 
-		if (one.ManualLock == nil) != (entries[i].ManualLock == nil) {
+		if !sameManualLock(one.ManualLock, entries[i].ManualLock) {
 			t.Errorf("GetUnit(%s) flag = %+v, ListUnits flag = %+v; want equal",
 				entries[i].Name, one.ManualLock, entries[i].ManualLock)
 		}
@@ -1257,11 +1293,12 @@ func testNamespaceInventoryFlag(t *testing.T, s Store) {
 	f.lock(t, manuallock.NamespaceTarget(f.ns.Name), alice, "namespace reason")
 
 	wantNamespace := &inventory.ManualLock{
-		Since:  now(),
-		Kind:   string(manuallock.KindNamespace),
-		Object: f.ns.Name.String(),
-		Holder: alice,
-		Reason: "namespace reason",
+		Since:    now(),
+		Kind:     string(manuallock.KindNamespace),
+		Object:   f.ns.Name.String(),
+		ObjectID: f.ns.ID.String(),
+		Holder:   alice,
+		Reason:   "namespace reason",
 	}
 
 	got := flags(t, s, f.ns.Name)

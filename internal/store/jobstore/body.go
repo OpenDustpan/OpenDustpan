@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -40,6 +41,8 @@ type locationBody struct {
 type outputBody struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
+	// Args is empty for an output with a path.
+	Args []string `json:"args,omitempty"`
 }
 
 type stepBody struct {
@@ -112,6 +115,28 @@ type stepRecordBody struct {
 	RunAs *runAsBody `json:"runAs,omitempty"`
 }
 
+// proxyLogBody is the stored form of job.ProxyLog.
+type proxyLogBody struct {
+	Token       int64     `json:"token"`
+	Owner       string    `json:"owner"`
+	Session     string    `json:"session"`
+	RulesDigest string    `json:"rulesDigest"`
+	OpenedAt    time.Time `json:"openedAt"`
+	EndedAt     time.Time `json:"endedAt"`
+	EndedPhase  bool      `json:"endedPhase,omitempty"`
+	Allowed     int64     `json:"allowed"`
+	Refused     int64     `json:"refused"`
+	Log         *logBody  `json:"log"`
+	// Mark is absent from a log with no end mark.
+	Mark *proxyMarkBody `json:"mark,omitempty"`
+}
+
+// proxyMarkBody is the stored form of job.ProxyLogMark.
+type proxyMarkBody struct {
+	Batches int   `json:"batches"`
+	Missing int64 `json:"missing"`
+}
+
 // runAsBody is the stored form of job.RunAs.
 type runAsBody struct {
 	UID uint32 `json:"uid"`
@@ -180,18 +205,20 @@ type approvalBody struct {
 }
 
 type phaseBody struct {
-	Kind         string           `json:"kind"`
-	Operation    string           `json:"operation"`
-	Claims       int              `json:"claims"`
-	Refusals     int              `json:"refusals"`
-	Executor     string           `json:"executor"`
-	Steps        []stepRecordBody `json:"steps"`
-	StateVersion string           `json:"stateVersion"`
-	Plan         *planBody        `json:"plan"`
-	Gates        []gateBody       `json:"gates"`
-	Approvals    []approvalBody   `json:"approvals"`
-	StartedAt    time.Time        `json:"startedAt"`
-	FinishedAt   time.Time        `json:"finishedAt"`
+	Kind      string           `json:"kind"`
+	Operation string           `json:"operation"`
+	Claims    int              `json:"claims"`
+	Refusals  int              `json:"refusals"`
+	Executor  string           `json:"executor"`
+	Steps     []stepRecordBody `json:"steps"`
+	// ProxyLogs is absent from the body of a phase with no job proxy.
+	ProxyLogs    []proxyLogBody `json:"proxyLogs,omitempty"`
+	StateVersion string         `json:"stateVersion"`
+	Plan         *planBody      `json:"plan"`
+	Gates        []gateBody     `json:"gates"`
+	Approvals    []approvalBody `json:"approvals"`
+	StartedAt    time.Time      `json:"startedAt"`
+	FinishedAt   time.Time      `json:"finishedAt"`
 }
 
 type deliveryBody struct {
@@ -201,6 +228,17 @@ type deliveryBody struct {
 	ReviewRequest string    `json:"reviewRequest"`
 	MergedAt      time.Time `json:"mergedAt"`
 	DeliveredAt   time.Time `json:"deliveredAt"`
+}
+
+type intentBody struct {
+	Branch  string `json:"branch"`
+	Changes string `json:"changes"`
+}
+
+type cleanupBody struct {
+	State  string    `json:"state"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 type stateVersionBody struct {
@@ -226,6 +264,7 @@ type triggerBody struct {
 type jobBody struct {
 	Spec         specBody          `json:"spec"`
 	Reason       string            `json:"reason"`
+	WaitsFor     string            `json:"waitsFor,omitempty"`
 	Phases       []phaseBody       `json:"phases"`
 	StartedBy    string            `json:"startedBy"`
 	StartedByID  string            `json:"startedByID,omitempty"`
@@ -234,7 +273,9 @@ type jobBody struct {
 	AgentMode    string            `json:"agentMode"`
 	BreakGlass   *breakGlassBody   `json:"breakGlass"`
 	Trigger      *triggerBody      `json:"trigger,omitempty"`
+	Intent       *intentBody       `json:"intent,omitempty"`
 	Delivery     *deliveryBody     `json:"delivery"`
+	Cleanup      *cleanupBody      `json:"cleanup,omitempty"`
 	Closed       *stateVersionBody `json:"closed"`
 	Verification string            `json:"verification"`
 	RequestHash  string            `json:"requestHash"`
@@ -284,7 +325,7 @@ func encodeSpec(s *job.Spec) specBody {
 		}
 
 		for _, o := range st.Outputs {
-			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path})
+			sb.Outputs = append(sb.Outputs, outputBody{Kind: string(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, sb)
@@ -332,7 +373,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		}
 
 		for _, o := range sb.Outputs {
-			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path})
+			st.Outputs = append(st.Outputs, job.Output{Kind: job.OutputKind(o.Kind), Path: o.Path, Args: o.Args})
 		}
 
 		out.Steps = append(out.Steps, st)
@@ -367,6 +408,61 @@ func decodeLog(b *logBody) *job.LogRef {
 		Size: b.Size, CreatedAt: b.CreatedAt, ClosedAt: b.ClosedAt, ExpiresAt: b.ExpiresAt,
 		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches, Replaces: b.Replaces,
 	}
+}
+
+func encodeProxyLogs(in []job.ProxyLog) []proxyLogBody {
+	// Keep a nil slice for a phase with no proxy log, so that the decoded job
+	// equals the original.
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]proxyLogBody, 0, len(in))
+
+	for i := range in {
+		l := &in[i]
+		out = append(out, proxyLogBody{
+			Token:       l.Token,
+			Owner:       l.Owner,
+			Session:     l.Session,
+			RulesDigest: l.RulesDigest,
+			OpenedAt:    l.OpenedAt,
+			EndedAt:     l.EndedAt,
+			EndedPhase:  l.EndedPhase,
+			Allowed:     l.Counts.Allowed,
+			Refused:     l.Counts.Refused,
+			Log:         encodeLog(l.Log),
+			Mark:        (*proxyMarkBody)(l.Mark),
+		})
+	}
+
+	return out
+}
+
+func decodeProxyLogs(in []proxyLogBody) []job.ProxyLog {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := make([]job.ProxyLog, 0, len(in))
+
+	for i := range in {
+		b := &in[i]
+		out = append(out, job.ProxyLog{
+			Token:       b.Token,
+			Owner:       b.Owner,
+			Session:     b.Session,
+			RulesDigest: b.RulesDigest,
+			OpenedAt:    b.OpenedAt,
+			EndedAt:     b.EndedAt,
+			EndedPhase:  b.EndedPhase,
+			Counts:      proxyrecord.RecordCounts{Allowed: b.Allowed, Refused: b.Refused},
+			Log:         decodeLog(b.Log),
+			Mark:        (*job.ProxyLogMark)(b.Mark),
+		})
+	}
+
+	return out
 }
 
 func encodePlan(p *job.PlanRef) *planBody {
@@ -449,6 +545,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		Refusals:     p.Refusals,
 		Executor:     p.Executor,
 		Steps:        nil,
+		ProxyLogs:    encodeProxyLogs(p.ProxyLogs),
 		StateVersion: p.StateVersion,
 		Plan:         encodePlan(p.Plan),
 		Gates:        nil,
@@ -525,9 +622,16 @@ func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
 func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
+		ProxyLogs:    decodeProxyLogs(b.ProxyLogs),
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
 		Refusals:   b.Refusals,
+	}
+
+	// The error does not wrap job.ErrInvalid, because the request is not at
+	// fault.
+	if err := job.CheckStoredProxyLogs(&out); err != nil {
+		return job.Phase{}, fmt.Errorf("%w: %w: proxy log", errBodyValue, ErrDamaged)
 	}
 
 	for i := range b.Steps {
@@ -605,11 +709,40 @@ func decodeStateVersion(b *stateVersionBody) (*job.StateVersion, error) {
 	}, nil
 }
 
+// encodePhases returns the stored form of the phases of j, and job.ErrInvalid
+// for a phase that decodePhase would refuse.
+func encodePhases(j *job.Job) ([]phaseBody, error) {
+	var out []phaseBody
+
+	for i := range j.Phases {
+		// Defense in depth: the open and the append check the values, and
+		// decodePhase checks them again. Never write a proxy log that does not
+		// decode.
+		if err := job.CheckStoredProxyLogs(&j.Phases[i]); err != nil {
+			return nil, fmt.Errorf("encode job %s: %w", j.ID, err)
+		}
+
+		phase := encodePhase(&j.Phases[i])
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		for k := range phase.Gates {
+			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
+			if !ok || scope != j.Phases[i].Gates[k].Scope {
+				return nil, fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
+			}
+		}
+		out = append(out, phase)
+	}
+
+	return out, nil
+}
+
 // encodeBody returns the JSON body of j.
 func encodeBody(j *job.Job) (string, error) {
 	b := jobBody{
 		Spec:         encodeSpec(&j.Spec),
 		Reason:       j.Reason,
+		WaitsFor:     j.WaitsFor,
 		Phases:       nil,
 		StartedBy:    j.StartedBy,
 		StartedByID:  j.StartedByID,
@@ -618,23 +751,17 @@ func encodeBody(j *job.Job) (string, error) {
 		AgentMode:    string(j.AgentMode),
 		BreakGlass:   nil,
 		Trigger:      nil,
+		Intent:       nil,
 		Delivery:     nil,
+		Cleanup:      nil,
 		Closed:       encodeStateVersion(j.Closed),
 		Verification: string(j.Verification),
 		RequestHash:  j.RequestHash,
 	}
 
-	for i := range j.Phases {
-		phase := encodePhase(&j.Phases[i])
-		// Defense in depth: a restore can bypass the writer, so decodePhase
-		// checks again. Never write a gate whose scope would change on reload.
-		for k := range phase.Gates {
-			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
-			if !ok || scope != j.Phases[i].Gates[k].Scope {
-				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
-			}
-		}
-		b.Phases = append(b.Phases, phase)
+	var err error
+	if b.Phases, err = encodePhases(j); err != nil {
+		return "", err
 	}
 
 	if j.BreakGlass != nil {
@@ -653,10 +780,19 @@ func encodeBody(j *job.Job) (string, error) {
 		}
 	}
 
+	if j.Intent != nil {
+		in := intentBody(*j.Intent)
+		b.Intent = &in
+	}
+
+	if c := j.Cleanup; c != nil {
+		b.Cleanup = &cleanupBody{State: string(c.State), Reason: c.Reason, At: c.At}
+	}
+
 	// Defense in depth: the decode checks each stored body again. This check
 	// stays so that a write of an unknown value fails at the write and never
 	// stores a row that cannot decode.
-	if err := checkEnums(&b, job.ErrInvalid); err != nil {
+	if err = checkEnums(&b, job.ErrInvalid); err != nil {
 		return "", fmt.Errorf("encode job %s: %w", j.ID, err)
 	}
 
@@ -698,6 +834,12 @@ func checkEnums(b *jobBody, sentinel error) error {
 		return fmt.Errorf("starter ID: %w", sentinel)
 	}
 
+	// Defense in depth: Hold checks the holder too. This check stays so that a
+	// restore, or another writer, cannot put text into the answer.
+	if !job.ValidWaitsFor(b.WaitsFor) {
+		return fmt.Errorf("waitsFor: %w", sentinel)
+	}
+
 	return nil
 }
 
@@ -717,6 +859,9 @@ var (
 	// errBodyTrigger reports a body that holds a trigger reference that is
 	// not valid.
 	errBodyTrigger = errors.New("the body holds a trigger reference that is not valid")
+	// errBodyCleanup reports a body that holds an intent or a cleanup that is
+	// not valid.
+	errBodyCleanup = errors.New("the body holds a delivery intent or a cleanup that is not valid")
 	// errRowUnit reports a body that names another namespace or another unit
 	// than its row.
 	errRowUnit = errors.New("the body names another namespace or unit than its row")
@@ -734,6 +879,8 @@ func DamageReason(err error) string {
 		return errBodyUnit.Error()
 	case errors.Is(err, errBodyTrigger):
 		return errBodyTrigger.Error()
+	case errors.Is(err, errBodyCleanup):
+		return errBodyCleanup.Error()
 	case errors.Is(err, errRowUnit):
 		return errRowUnit.Error()
 	default:
@@ -767,6 +914,12 @@ func decodeBody(body string, j *job.Job) error {
 	j.Spec, j.Reason, j.StartedBy, j.Agent, j.AgentMode = spec, b.Reason, b.StartedBy, b.Agent, job.AgentMode(
 		b.AgentMode,
 	)
+	// The cancel of a job that this version cannot read changes the row and not the
+	// body, so a job with no wait never shows the holder that its body kept.
+	if j.Wait != job.WaitNone {
+		j.WaitsFor = b.WaitsFor
+	}
+
 	j.StartedByID = b.StartedByID
 	j.Source = job.SourceKind(b.Source)
 	j.Closed, j.Verification = closed, job.Verification(b.Verification)
@@ -802,6 +955,31 @@ func decodeBody(body string, j *job.Job) error {
 			Delivery: job.Delivery(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
 			MergedAt: d.MergedAt, DeliveredAt: d.DeliveredAt,
 		}
+	}
+
+	return decodeCleanup(&b, j)
+}
+
+// decodeCleanup sets the intent and the cleanup of j. A stored row is
+// untrusted: a restore or another version may have written it, and the cleanup
+// deletes the branch that the intent names.
+func decodeCleanup(b *jobBody, j *job.Job) error {
+	if b.Intent != nil {
+		in := job.DeliveryIntent(*b.Intent)
+		if err := in.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: intent", j.ID, errBodyCleanup)
+		}
+
+		j.Intent = &in
+	}
+
+	if b.Cleanup != nil {
+		c := job.Cleanup{State: job.CleanupState(b.Cleanup.State), Reason: b.Cleanup.Reason, At: b.Cleanup.At}
+		if err := c.Validate(); err != nil {
+			return fmt.Errorf("decode job %s: %w: cleanup", j.ID, errBodyCleanup)
+		}
+
+		j.Cleanup = &c
 	}
 
 	return nil

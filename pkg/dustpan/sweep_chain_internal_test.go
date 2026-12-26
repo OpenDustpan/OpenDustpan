@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -27,9 +28,12 @@ func sweepChainServer(
 
 	return &Server{
 		notifyDispatcher:     nil,
+		writeBackExecutor:    nil,
 		profilePurger:        noProfilePurger(),
+		sourceFetches:        nil,
 		lockWatch:            nil,
 		tokenWarnings:        nil,
+		lastAdminWarnings:    nil,
 		sessionKeys:          nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
@@ -44,6 +48,7 @@ func sweepChainServer(
 		manualLocks:          nil,
 		reconciler:           nil,
 		artifactSweeper:      nil,
+		writeBackCleaner:     nil,
 		supersededSweeper:    nil,
 		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
@@ -63,6 +68,7 @@ func sweepChainServer(
 		secrets:              nil,
 		secretKeys:           nil,
 		secretWrapper:        nil,
+		agentKeys:            nil,
 		workspaces:           nil,
 		backups:              nil,
 		restores:             nil,
@@ -112,7 +118,7 @@ func clearChainWait(t *testing.T, chain *auditChain) {
 
 	rec.Pending = false
 
-	if err := chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err := audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 }

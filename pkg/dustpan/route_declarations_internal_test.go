@@ -63,6 +63,10 @@ type RouteDeclaration struct {
 	// EnforcedFields names the fields of the row that hold at least one
 	// action and that the wrapper of the adapter enforces.
 	EnforcedFields []string
+	// Actions holds each action that the row names, in the enforced fields and
+	// in the fields that the service or the handler checks. An ActionsFor
+	// function picks from the Actions field, so it adds none.
+	Actions []identity.Action
 }
 
 // RouteDeclarations returns the rows of the route table of each mounted
@@ -187,13 +191,18 @@ func knownScopes() map[reflect.Type]scopeValues {
 			public: nil, signedIn: ints(int64(runnerpools.ScopeAuthorized)), credential: nil,
 		},
 		reflect.TypeFor[pulumi.Scope](): {
-			public: ints(int64(pulumi.ScopePublic)), signedIn: ints(int64(pulumi.ScopeAuthorized)),
+			public: ints(
+				int64(pulumi.ScopePublic),
+			),
+			signedIn:   ints(int64(pulumi.ScopeAuthorized), int64(pulumi.ScopeStartupRead)),
 			credential: ints(int64(pulumi.ScopeUpdateLease)),
 		},
 		reflect.TypeFor[tfe.Scope](): {
 			public: ints(int64(tfe.ScopePublic)),
 			signedIn: ints(
-				int64(tfe.ScopeAuthorized), int64(tfe.ScopeDiscovery), int64(tfe.ScopeRunnerPool),
+				int64(tfe.ScopeAuthorized), int64(tfe.ScopeDiscovery), int64(tfe.ScopeStartupRead),
+				int64(tfe.ScopeRunnerPool),
+				int64(tfe.ScopeLastWrite),
 			),
 			credential: ints(
 				int64(tfe.ScopeUpload), int64(tfe.ScopeRegistry), int64(tfe.ScopeSigned), int64(tfe.ScopeConsole),
@@ -252,7 +261,34 @@ func declarationOf(adapter string, row reflect.Value) (RouteDeclaration, error) 
 		return RouteDeclaration{}, err
 	}
 
-	return RouteDeclaration{Adapter: adapter, Pattern: pattern, Scope: scope, EnforcedFields: fields}, nil
+	return RouteDeclaration{
+		Adapter: adapter, Pattern: pattern, Scope: scope, EnforcedFields: fields, Actions: actionsOf(row),
+	}, nil
+}
+
+// actionsOf returns the actions of every action list of a row, sorted, with
+// each action once. The caller read the fields with enforcedFieldsOf first, so
+// a list in an unknown field stopped the hook before.
+func actionsOf(row reflect.Value) []identity.Action {
+	var out []identity.Action
+
+	for info, field := range row.Fields() {
+		switch {
+		case field.Type() == reflect.TypeFor[[]identity.Action]():
+			// An unexported field allows no Interface call, so this reads each
+			// action as a string.
+			for i := range field.Len() {
+				out = append(out, identity.Action(field.Index(i).String()))
+			}
+		case info.Anonymous && field.Kind() == reflect.Struct:
+			out = append(out, actionsOf(field)...)
+		default:
+		}
+	}
+
+	slices.Sort(out)
+
+	return slices.Compact(out)
 }
 
 // scopeOf reads the scope of a row.
