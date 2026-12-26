@@ -102,8 +102,10 @@ var (
 	// change.propose or state.write covers. The server cannot evaluate such
 	// a gate for a job yet, so it refuses the start and never skips the gate.
 	ErrGateEnforced = errors.New("an enforced gate covers the unit")
-	// ErrCheckUnavailable reports that a start check could not run. Check
-	// it before ErrGateEnforced. A failed gate read matches both errors.
+	// ErrCheckUnavailable reports that a start check could not run. Check it
+	// before each refusal, because the error also matches the refusal: a failed
+	// gate read matches ErrGateEnforced, and a failed read of the unit matches
+	// ErrInvalid and ErrUnitOutsideFence.
 	ErrCheckUnavailable = errors.New("a start check is unavailable")
 	// ErrFinished reports a cancel or an approval of a job that already
 	// ended.
@@ -561,6 +563,9 @@ type Phase struct {
 	// the phase runs again from its first step, and the records of the
 	// earlier claims stay.
 	Steps []StepRecord
+	// ProxyLogs are the logs of the job proxies of the phase, one for each
+	// claim that opened a proxy session, in order.
+	ProxyLogs []ProxyLog
 	// StateVersion is the current state version of the unit at the last
 	// claim of a plan phase. The store sets it in the transaction of the
 	// claim. PutPlan copies it to the stored plan, and fails the phase when

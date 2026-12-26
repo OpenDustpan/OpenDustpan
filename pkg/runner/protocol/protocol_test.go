@@ -183,7 +183,7 @@ func TestOutputNeeded(t *testing.T) {
 func roundTripOutput(t *testing.T, needed bool) (bool, protocol.Output) {
 	t.Helper()
 
-	in := protocol.Output{Kind: "plan-apply", Path: "tfplan", Needed: needed}
+	in := protocol.Output{Kind: "plan-apply", Path: "tfplan", Args: nil, Needed: needed}
 
 	b, err := json.Marshal(in)
 	if err != nil {
