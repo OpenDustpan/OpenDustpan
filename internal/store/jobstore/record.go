@@ -84,6 +84,28 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 	})
 }
 
+// BeginCommit implements job.RecordStore.
+func (s *Store) BeginCommit(ctx context.Context, pc job.PhaseClaim, in job.DeliveryIntent) error {
+	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+		j, err := claimed(ctx, tx, pc)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		changed, err := job.BeginCommitRecord(&j, stepKey(&pc, job.WriteBackStepCommit), in, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		return save(ctx, tx, &j)
+	})
+}
+
 // EndStep implements job.RecordStore.
 func (s *Store) EndStep(
 	ctx context.Context, pc job.PhaseClaim, name string, end job.StepEndRecord,
@@ -100,6 +122,28 @@ func (s *Store) EndStep(
 		}
 
 		changed, err := job.EndStepRecord(&j, stepKey(&pc, name), end, now)
+		if err != nil || !changed {
+			return err
+		}
+
+		return save(ctx, tx, &j)
+	})
+}
+
+// OpenProxyLog implements job.RecordStore.
+func (s *Store) OpenProxyLog(ctx context.Context, pc job.PhaseClaim, o job.ProxyLogOpen) error {
+	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+		j, err := claimed(ctx, tx, pc)
+		if err != nil {
+			return err
+		}
+
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		changed, err := job.OpenProxyLogRecord(&j, &pc, o, now)
 		if err != nil || !changed {
 			return err
 		}
@@ -219,7 +263,9 @@ func createLog(ctx context.Context, tx Tx, j *job.Job, lc *logCreate) error {
 
 	log.ItemKey = key
 
-	job.CreateLogRecord(j, stepKey(lc.pc, lc.step), &log)
+	if createErr := job.CreateLogRecord(j, stepKey(lc.pc, lc.step), &log); createErr != nil {
+		return createErr
+	}
 
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -330,6 +376,10 @@ func confirmChunk(ctx context.Context, tx Tx, pc *job.PhaseClaim, c *job.ChunkCo
 	}
 
 	if changed {
+		if countErr := job.CountProxyRecords(&j, stepKey(pc, c.Step), c.Counts); countErr != nil {
+			return chunkOutcome{won: false, repeat: false}, countErr
+		}
+
 		if saveErr := save(ctx, tx, &j); saveErr != nil {
 			return chunkOutcome{won: false, repeat: false}, saveErr
 		}
@@ -755,6 +805,10 @@ func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 		return nil
 	}
 
+	if row.Step == job.ProxyLogStep {
+		return proxyLogOfRow(&j.Phases[row.Phase], row)
+	}
+
 	for i := range j.Phases[row.Phase].Steps {
 		r := &j.Phases[row.Phase].Steps[i]
 		if r.Name != row.Step || r.Token != row.Token {
@@ -771,6 +825,18 @@ func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 			if r.Earlier[e].ID == row.ID {
 				return &r.Earlier[e]
 			}
+		}
+	}
+
+	return nil
+}
+
+// proxyLogOfRow returns the log version of row in the proxy logs of p, or nil.
+func proxyLogOfRow(p *job.Phase, row *LogRow) *job.LogRef {
+	for i := range p.ProxyLogs {
+		l := &p.ProxyLogs[i]
+		if l.Token == row.Token && l.Log != nil && l.Log.ID == row.ID {
+			return l.Log
 		}
 	}
 

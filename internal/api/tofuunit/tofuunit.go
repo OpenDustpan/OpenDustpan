@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -92,13 +94,35 @@ func OverrideAction(override workspace.Override) identity.Action {
 	return identity.ActionUnitWriteForced
 }
 
+// ReasonManualLock is the reason of the audit entry of a state write that a
+// manual lock stopped. It holds no text of the person who made the lock.
+const ReasonManualLock = "a manual lock stopped a state write without the tool lock"
+
 // RecordOverrideRefusal writes the refusal record of a write that the
 // workspace refused because an override is off or not granted. The switch
 // check in the domain and the permits check of Allowance write none, and the
-// 403 alone leaves no trace. It does nothing for any other error.
+// 403 alone leaves no trace. It does the same for an unlocked write that a
+// manual lock stopped: the entry of the override can be in the log before the
+// store refuses, so the log must also say that the write did not happen. It
+// does nothing for any other error.
 func (u Rules) RecordOverrideRefusal(
 	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
 ) {
+	if errors.Is(err, manuallock.ErrLocked) {
+		// A manual lock stops only a write that holds no tool lock.
+		// The code keeps this refusal apart from a refusal of the switch in the
+		// same window: one of them must not hide the other.
+		u.Guard.RecordKeyed(ctx, r, p, refusal.Denial{
+			Action:       identity.ActionUnitWriteUnlocked,
+			Object:       obj,
+			Reason:       ReasonManualLock,
+			ReasonWithin: nil,
+			Window:       0,
+		}, refusal.KeyHint{Code: errcode.LockLocked, ByClient: false})
+
+		return
+	}
+
 	if !errors.Is(err, workspace.ErrOverrideRefused) {
 		return
 	}
@@ -112,6 +136,23 @@ func (u Rules) RecordOverrideRefusal(
 
 	u.Guard.Record(ctx, r, p, refusal.Denial{
 		Action: action, Object: obj, Reason: "override refused", ReasonWithin: nil, Window: 0,
+	})
+}
+
+// RecordJobUnlockRefusal writes the denied entry of a force-unlock that the
+// workspace service refused because of the job of the caller. The rule of job
+// tokens and the guard refuse such a call first, so this entry records a refusal
+// of the service alone. It does nothing for any other error.
+func (u Rules) RecordJobUnlockRefusal(
+	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, err error,
+) {
+	if !errors.Is(err, workspace.ErrJobWrite) {
+		return
+	}
+
+	u.Guard.Record(ctx, r, p, refusal.Denial{
+		Action: identity.ActionUnitWriteForced, Object: obj, Reason: "the job may not force-unlock the workspace",
+		ReasonWithin: nil, Window: 0,
 	})
 }
 

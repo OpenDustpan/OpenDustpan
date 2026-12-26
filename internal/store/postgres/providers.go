@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -98,6 +99,34 @@ func installationKeyOf(row db.InstallationSecretKey) secret.WrappedKey {
 	}
 }
 
+// txBinder is the session.ProviderStore of one transaction, so a provider and
+// the binding of its ID commit together.
+type txBinder struct{ q *db.Queries }
+
+// BindProvider implements session.ProviderStore.
+func (b txBinder) BindProvider(ctx context.Context, id, issuer string, at time.Time) (string, error) {
+	err := b.q.InsertOIDCProvider(ctx, db.InsertOIDCProviderParams{
+		ProviderID: id, Issuer: issuer, CreatedAtMs: codec.Millis(at),
+	})
+	if err != nil {
+		return "", fmt.Errorf("insert sign-in provider: %w", err)
+	}
+
+	recorded, err := b.q.GetOIDCProviderIssuer(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("select sign-in provider: %w", err)
+	}
+
+	return recorded, nil
+}
+
+// bindProvider binds the ID of p to what identifies its people, in the
+// transaction of q. It returns session.ErrIssuerChanged when the ID has another
+// binding.
+func bindProvider(ctx context.Context, q *db.Queries, p *session.ProviderConfig) error {
+	return session.BindProviders(ctx, txBinder{q: q}, []session.Provider{p.Binding()}, p.UpdatedAt)
+}
+
 // CreateProviderConfig implements session.ProviderConfigStore.
 func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
 	row, err := providerRowOf(p)
@@ -107,6 +136,10 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 
 	return s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
 		if err := validServerEntry(e); err != nil {
+			return err
+		}
+
+		if err := bindProvider(ctx, tx.q, &p); err != nil {
 			return err
 		}
 
@@ -126,7 +159,6 @@ func (s *Store) CreateProviderConfig(ctx context.Context, p session.ProviderConf
 			AuthorizationUrl: row.OAuth.AuthorizationURL,
 			TokenUrl:         row.OAuth.TokenURL,
 			UserinfoUrl:      row.OAuth.UserinfoURL,
-			SubjectClaim:     row.OAuth.SubjectClaim,
 			NameClaim:        row.OAuth.NameClaim,
 			UsernameClaim:    row.OAuth.UsernameClaim,
 			EmailClaim:       row.OAuth.EmailClaim,
@@ -206,7 +238,6 @@ func (s *Store) UpdateProviderConfig(
 			AuthorizationUrl: row.OAuth.AuthorizationURL,
 			TokenUrl:         row.OAuth.TokenURL,
 			UserinfoUrl:      row.OAuth.UserinfoURL,
-			SubjectClaim:     row.OAuth.SubjectClaim,
 			NameClaim:        row.OAuth.NameClaim,
 			UsernameClaim:    row.OAuth.UsernameClaim,
 			EmailClaim:       row.OAuth.EmailClaim,
@@ -219,23 +250,38 @@ func (s *Store) UpdateProviderConfig(
 			return missingOrChanged(ctx, tx.q, p.ID)
 		}
 
+		if bindErr := bindProvider(ctx, tx.q, &p); bindErr != nil {
+			return bindErr
+		}
+
 		if !p.Enabled {
-			ended, endErr := tx.q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
-				AtMs: codec.Millis(e.At), EndReason: string(session.ReasonEnded), Prefix: session.SubjectPrefix(p.ID),
-			})
-			if endErr != nil {
-				return fmt.Errorf("end sessions of sign-in provider: %w", endErr)
-			}
-
-			e = session.WithSessionsEnded(e, ended)
-
-			if pathErr := signinpath.CheckWrite(ctx, guard, signInPathReader(tx)); pathErr != nil {
-				return fmt.Errorf("disable sign-in provider %s: %w", p.ID, pathErr)
+			if err := endDisabledProvider(ctx, tx, p.ID, guard, &e); err != nil {
+				return err
 			}
 		}
 
 		return appendProviderEntry(ctx, tx, e)
 	})
+}
+
+// endDisabledProvider ends the sessions of the provider id, which an update
+// disabled in the transaction of tx, records their count in e, and checks with
+// guard that a sign-in path remains.
+func endDisabledProvider(ctx context.Context, tx serverAuditTx, id string, guard setting.Guard, e *audit.Entry) error {
+	ended, err := tx.q.EndSessionsWithSubjectPrefix(ctx, db.EndSessionsWithSubjectPrefixParams{
+		AtMs: codec.Millis(e.At), EndReason: string(session.ReasonEnded), Prefix: session.SubjectPrefix(id),
+	})
+	if err != nil {
+		return fmt.Errorf("end sessions of sign-in provider: %w", err)
+	}
+
+	*e = session.WithSessionsEnded(*e, ended)
+
+	if err := signinpath.CheckWrite(ctx, guard, signInPathReader(tx)); err != nil {
+		return fmt.Errorf("disable sign-in provider %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // DisableProviderConfig implements session.ProviderConfigStore. It runs on the
@@ -372,7 +418,7 @@ func providerOf(row *db.SignInProvider) (session.ProviderConfig, error) {
 		UpdatedAtMs: row.UpdatedAtMs, Version: row.Version, AutoCreate: row.AutoCreate, Enabled: row.Enabled,
 		Mode: row.Mode, OAuth: session.OAuthSettings{
 			AuthorizationURL: row.AuthorizationUrl, TokenURL: row.TokenUrl, UserinfoURL: row.UserinfoUrl,
-			SubjectClaim: row.SubjectClaim, NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
+			NameClaim: row.NameClaim, UsernameClaim: row.UsernameClaim,
 			EmailClaim: row.EmailClaim,
 		},
 	})

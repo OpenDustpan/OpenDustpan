@@ -33,6 +33,8 @@ type RecorderHarness struct {
 
 	// Recorder is the job.Recorder under test.
 	Recorder job.CheckedRecorder
+	// Proxy is the job.ProxyRecorder under test.
+	Proxy job.ProxyRecorder
 	// Reader is the job.ArtifactReader under test.
 	Reader job.ArtifactReader
 	// Records is the job.RecordStore under the recorder. The cases call its
@@ -196,7 +198,7 @@ func NewRecorderHarnessWithRetention(
 	}
 
 	return RecorderHarness{
-		Harness: parts.Harness, Recorder: rec, Reader: reader, Records: parts.Records, Blobs: parts.Blobs,
+		Harness: parts.Harness, Recorder: rec, Proxy: rec, Reader: reader, Records: parts.Records, Blobs: parts.Blobs,
 		ItemKeys:  parts.ItemKeys,
 		Retention: retention, Sealer: sealer,
 	}
@@ -224,8 +226,22 @@ type recorderCase struct {
 func RunRecorder(t *testing.T, newHarness RecorderFactory) {
 	t.Helper()
 
-	cases := slices.Concat(stepCases(), claimRuleCases(), logCases(), logReadCases(), planCases(), planPartCases(),
-		planReadCases(), reserveBindingCases(), deliveryCases(), keyTxCases(), chunkKeyCases(), logCapCases())
+	cases := slices.Concat(
+		stepCases(),
+		claimRuleCases(),
+		cleanupCases(),
+		logCases(),
+		logReadCases(),
+		planCases(),
+		planPartCases(),
+		planReadCases(),
+		reserveBindingCases(),
+		deliveryCases(),
+		keyTxCases(),
+		chunkKeyCases(),
+		logCapCases(),
+		proxyLogCases(),
+	)
 
 	runRecorderCases(t, newHarness, cases)
 
@@ -713,10 +729,17 @@ func testStepDeliver(t *testing.T, h RecorderHarness) {
 	deliverJob(t, h.Harness, f, "unit-0")
 	a := claimOf(t, h.Harness, "instance-a", time.Minute, job.KindWriteBack)
 
-	for _, name := range []string{job.WriteBackStepCommit, job.WriteBackStepReview} {
-		mustBegin(t, h, a, name)
-		mustEnd(t, h, a, name, 0)
+	if err := h.Recorder.BeginStep(t.Context(), a.Claim, job.WriteBackStepCommit); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("BeginStep of the commit with no intent = %v, want ErrInvalid", err)
 	}
+
+	if err := h.Recorder.BeginCommit(t.Context(), a.Claim, intentOf(a)); err != nil {
+		t.Fatalf("BeginCommit = %v", err)
+	}
+
+	mustEnd(t, h, a, job.WriteBackStepCommit, 0)
+	mustBegin(t, h, a, job.WriteBackStepReview)
+	mustEnd(t, h, a, job.WriteBackStepReview, 0)
 
 	if err := h.Recorder.BeginStep(t.Context(), a.Claim, "plan"); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("BeginStep of a runner step in a deliver phase = %v, want ErrInvalid", err)
@@ -775,6 +798,11 @@ func writes() []write {
 			t.Helper()
 
 			return h.Recorder.Delivered(t.Context(), a.Claim, delivered("abc123", job.DeliveryDirectPush))
+		}},
+		{"OpenProxyLog", func(t *testing.T, h RecorderHarness, a *job.Assignment) error {
+			t.Helper()
+
+			return h.Proxy.OpenProxyLog(t.Context(), a.Claim, proxyOpen(sessionOne))
 		}},
 	}
 }

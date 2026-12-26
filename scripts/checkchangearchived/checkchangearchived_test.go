@@ -143,6 +143,13 @@ func TestCheckChangeArchived(t *testing.T) {
 		{"open star task keeps the change open", "* [x] a\n* [ ] b\n", 0, ""},
 	}
 
+	// The first run installs the OpenSpec CLI in the npm cache. Parallel
+	// installs in one empty cache break each other, so this run ends before the
+	// parallel cases start.
+	if code, stderr := run(t, newRepo(t, "- [ ] a\n"), os.Getenv("PATH"), "base"); code != 0 {
+		t.Fatalf("first run: exit = %d, want 0; stderr: %s", code, stderr)
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -199,5 +206,45 @@ func TestCheckChangeArchivedFailsClosedWithoutCLI(t *testing.T) {
 	code, stderr := run(t, dir, bin, "base")
 	if code != 2 || !strings.Contains(stderr, "list --json\" failed") {
 		t.Fatalf("exit = %d, stderr = %q, want exit 2 and the CLI failure", code, stderr)
+	}
+}
+
+// TestCheckChangeArchivedShowsCLIError uses a fake npx that fails in the way of
+// the OpenSpec CLI: the error is on standard output, and standard error is empty.
+func TestCheckChangeArchivedShowsCLIError(t *testing.T) {
+	t.Parallel()
+
+	dir := newRepo(t, "- [x] a\n")
+	bin := t.TempDir()
+
+	root, err := os.OpenRoot(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	fake := "#!/usr/bin/env bash\nprintf 'Cannot find module\\n::error::\\033[31mfake\\r\\n##[error]x\\n'\nprintf 'z%.0s' {1..5000}\nexit 7\n"
+	if err = root.WriteFile("npx", []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stderr := run(t, dir, bin+string(os.PathListSeparator)+os.Getenv("PATH"), "base")
+	if code != 2 {
+		t.Errorf("exit = %d, want 2", code)
+	}
+
+	for _, want := range []string{"failed with exit code 7", "npx output: Cannot find module\n", "npx output: ::error::[31mfake\n", "npx output: ## [error]x\n"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+
+	if n := strings.Count(stderr, "z"); n == 0 || n > 4000 {
+		t.Errorf("the output has %d characters of the long line, want 1 to 4000", n)
 	}
 }

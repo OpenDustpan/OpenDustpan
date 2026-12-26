@@ -27,15 +27,18 @@ import (
 // errGuardDown is the error of a guard that cannot decide.
 var errGuardDown = errors.New("store down")
 
-// fakeGuard answers each check with err, and keeps the checks it saw.
+// fakeGuard answers each check of the gates with err and each check of the job
+// model with jobErr, and keeps the checks it saw.
 type fakeGuard struct {
-	mu   sync.Mutex
-	err  error
-	seen []gate.StateWrite
+	mu      sync.Mutex
+	err     error
+	seen    []gate.StateWrite
+	jobErr  error
+	jobSeen []gate.StateWrite
 }
 
 func newFakeGuard(err error) *fakeGuard {
-	return &fakeGuard{mu: sync.Mutex{}, err: err, seen: nil}
+	return &fakeGuard{mu: sync.Mutex{}, err: err, seen: nil, jobErr: nil, jobSeen: nil}
 }
 
 func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.Decision, error) {
@@ -49,16 +52,28 @@ func (g *fakeGuard) GuardStateWrite(_ context.Context, w gate.StateWrite) (gate.
 	}, g.err
 }
 
+// GuardJobWrite implements stategate.Guard.
+func (g *fakeGuard) GuardJobWrite(_ context.Context, w gate.StateWrite) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.jobSeen = append(g.jobSeen, w)
+
+	return g.jobErr
+}
+
 // writeCounter counts the writes that reach the workspace port.
 type writeCounter struct {
 	stubWorkspaces
 
 	mu     sync.Mutex
 	writes int
+	// onForce, when set, runs at each force-unlock, and its error is the answer.
+	onForce func(ctx context.Context) error
 }
 
 func newWriteCounter() *writeCounter {
-	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0}
+	return &writeCounter{stubWorkspaces: stubWorkspaces{}, mu: sync.Mutex{}, writes: 0, onForce: nil}
 }
 
 func (c *writeCounter) LockForJobInCollection(
@@ -75,6 +90,12 @@ func (c *writeCounter) ForceUnlockLock(
 	record func() error, e audit.Entry,
 ) (workspace.Workspace, bool, error) {
 	c.bump()
+
+	if c.onForce != nil {
+		if err := c.onForce(ctx); err != nil {
+			return workspace.Workspace{}, false, err
+		}
+	}
 
 	return c.stubWorkspaces.ForceUnlockLock(ctx, id, expect, by, allow, record, e)
 }
@@ -270,6 +291,13 @@ func (g resultGuard) GuardStateWrite(context.Context, gate.StateWrite) (gate.Dec
 	return gate.Decision{
 		Record: "gdr-eeeeeeeeeeeeeeeeeeee", Result: g.result, Requirements: nil, Warnings: nil, AutoApply: false,
 	}, nil
+}
+
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g resultGuard) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
 }
 
 // TestUnknownResultRefusesAndRecords sends a result that is not allow or
@@ -771,6 +799,13 @@ func (g *passThenRefuse) GuardStateWrite(_ context.Context, _ gate.StateWrite) (
 	}
 
 	return gate.Decision{Record: "", Result: gate.ResultAllow, Requirements: nil, Warnings: nil, AutoApply: false}, nil
+}
+
+// GuardJobWrite implements stategate.Guard with the answer of GuardStateWrite.
+func (g *passThenRefuse) GuardJobWrite(ctx context.Context, w gate.StateWrite) error {
+	_, err := g.GuardStateWrite(ctx, w)
+
+	return err
 }
 
 // A gate that refuses at the retry stops the second take of the lock.

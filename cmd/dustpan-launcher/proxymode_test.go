@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -90,14 +91,14 @@ func TestProxyMode(t *testing.T) {
 	}
 
 	errBuf := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
-	log := newLogger(errBuf)
+	log := newLogger(errBuf, run.NewLogMask())
 
 	stop := make(chan struct{})
 
 	code := make(chan launcher.ExitCode, 1)
 
 	go func() {
-		code <- proxyModeWith(proxyOptions{listen: "127.0.0.1:0", policy: tlspolicy.Policy{}}, strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
+		code <- proxyModeWith(proxyOptions{listen: "127.0.0.1:0", socket: "", policy: tlspolicy.Policy{}}, strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
 	}()
 
 	addr := waitForProxyLine(t, errBuf, "127.0.0.1:")

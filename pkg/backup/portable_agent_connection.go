@@ -22,6 +22,14 @@ func portableAgentConnectionTables() []PortableTable {
 	return []PortableTable{
 		portableProbeUsage(),
 		{
+			Table:   TableAgentHMACKey,
+			OrderBy: []string{portColRef},
+			Columns: []Column{
+				{Name: portColRef, Kind: KindText},
+				{Name: portColCiphertext, Kind: KindBytes},
+			},
+		},
+		{
 			Table:   "agent_secret_items",
 			OrderBy: []string{portColRef},
 			Columns: []Column{
@@ -48,10 +56,10 @@ func portableAgentConnectionTables() []PortableTable {
 		},
 		{
 			Table:   "agent_secret_refs",
-			OrderBy: []string{portColRef, "secret"},
+			OrderBy: []string{portColRef, portColSecret},
 			Columns: []Column{
 				{Name: portColRef, Kind: KindText},
-				{Name: "secret", Kind: KindText},
+				{Name: portColSecret, Kind: KindText},
 			},
 		},
 		{

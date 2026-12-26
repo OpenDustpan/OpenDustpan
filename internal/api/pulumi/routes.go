@@ -814,10 +814,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		}
 
 		if caller != nil {
-			ctx = sessionauth.WithSession(ctx)
-			ctx = sessionauth.WithSignIn(ctx, sessionauth.SignIn{
-				At: caller.Match.Session.AuthTime, Provider: caller.Match.Session.Provider,
-			})
+			ctx = sessionauth.WithSession(ctx, caller.SignIn())
 		}
 
 		// The services write the audit entries of work that a request does not
@@ -851,6 +848,8 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			}
 		}
 
-		route.Serve(w, r, p, obj)
+		// Every service call of the request names the job of a job token, so the
+		// stack service can check the job of a write that this route starts.
+		route.Serve(w, r.WithContext(stack.WithJob(ctx, p.JobMark())), p, obj)
 	}
 }

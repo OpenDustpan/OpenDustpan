@@ -196,7 +196,7 @@ func checkPostRoute(t *testing.T, h testHandler) {
 			identity.ActionUnitRunPlan,
 			identity.ActionUnitRunApply,
 			identity.ActionUnitRunDestroy,
-			identity.ActionNamespaceBreakFreeze,
+			identity.ActionUnitWriteBack, identity.ActionNamespaceBreakFreeze,
 		}) && len(found.Reads) == 0
 	serves := found.Resolve != nil && found.Serve != nil
 
@@ -222,13 +222,14 @@ func checkStartOperation(t *testing.T, ops []apidesc.Operation) {
 			"unit:run-plan",
 			"unit:run-apply",
 			"unit:run-destroy",
+			"unit:write-back",
 			"namespace:break-freeze",
 		}
 		wantObjects := map[string]string{
-			"namespace:read":         apidesc.KindNamespace,
-			"unit:run-plan":          apidesc.KindUnit,
-			"unit:run-apply":         apidesc.KindUnit,
-			"unit:run-destroy":       apidesc.KindUnit,
+			"namespace:read":  apidesc.KindNamespace,
+			"unit:run-plan":   apidesc.KindUnit,
+			"unit:run-apply":  apidesc.KindUnit,
+			"unit:write-back": apidesc.KindUnit, "unit:run-destroy": apidesc.KindUnit,
 			"namespace:break-freeze": apidesc.KindNamespace,
 		}
 
@@ -792,6 +793,45 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 				t.Fatalf("reason %q holds the text of the error", e.Reason)
 			}
 		})
+	}
+}
+
+// failedGateReadError gives the handler both matches and the fixed public text.
+type failedGateReadError struct{}
+
+func (failedGateReadError) Error() string {
+	return "an enforced gate covers the unit: the gates of the unit cannot be read, so the start is refused"
+}
+
+func (failedGateReadError) Unwrap() []error {
+	return []error{job.ErrGateEnforced, job.ErrCheckUnavailable}
+}
+
+func TestStartGateReadFailure(t *testing.T) {
+	t.Parallel()
+
+	starter := newFakeStarter(t)
+	starter.err = failedGateReadError{}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, entries)
+
+	rec := post(t, h, testToken, goodBody)
+	want := `{"message":"` + starter.err.Error() + `",` +
+		`"code":403,"errorCode":"job.gate-enforced"}` + "\n"
+
+	if rec.Code != http.StatusForbidden || rec.Header().Get("Location") != "" || rec.Body.String() != want {
+		t.Fatalf("response = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if len(entries.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(entries.entries))
+	}
+
+	e := entries.entries[0]
+	if e.Subject != "ada" || e.Namespace != "acme" || e.Action != string(identity.ActionUnitRunPlan) ||
+		e.Object != "opentofu:acme/net" || e.Outcome != audit.OutcomeDenied ||
+		e.Reason != "an enforced gate covers the unit on POST "+jobsURLPattern {
+		t.Fatalf("unexpected refusal: %+v", e)
 	}
 }
 

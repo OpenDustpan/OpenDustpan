@@ -72,10 +72,6 @@ func (fakeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 	}, nil
 }
 
-func (fakeNamespaces) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
-	return nil
-}
-
 func (fakeNamespaces) ListNamespaces(context.Context) ([]namespace.Namespace, error) { return nil, nil }
 
 func (fakeNamespaces) Ping(context.Context) error { return nil }
@@ -149,8 +145,8 @@ func (f fakeInventory) allEntries() []coreinventory.Entry {
 	return all
 }
 
-// unitsPort is the trigger.Units over fakeInventory.
-type unitsPort struct{ inv fakeInventory }
+// unitsPort resolves trigger units through the inventory.
+type unitsPort struct{ inv coreinventory.Reader }
 
 func (u unitsPort) Object(ctx context.Context, unit graph.Unit) (identity.Object, error) {
 	e, err := u.inv.GetUnit(ctx, unit.ID)
@@ -466,6 +462,8 @@ type rig struct {
 	// the manager, so that a test can turn off one layer.
 	limits        *fakeLimits
 	managerLimits *fakeLimits
+	// settings are the unit settings that the handler reads.
+	settings *fakeSettings
 	// parts are the other parts of the handler, so that a test can build
 	// the handler again with one part changed.
 	parts *rigParts
@@ -519,6 +517,7 @@ func newRigGuarded(
 		inv:           fakeInventory{probe: nil, gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
 		limits:        newLimits(),
 		managerLimits: newLimits(),
+		settings:      &fakeSettings{mu: sync.Mutex{}, record: nil, err: nil, reads: 0},
 		parts:         nil,
 	}
 
@@ -577,6 +576,7 @@ func rigConfig(r *rig, p *rigParts) triggers.Config {
 		Store:          r.store,
 		Manager:        p.manager,
 		Limits:         r.limits,
+		Settings:       r.settings,
 		Workers:        p.workers,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     p.authz,

@@ -55,7 +55,7 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 	// The job of a job token is the origin of the version this write
 	// publishes. Any other token passes no job. The stored token of the caller
 	// lets the domain check the binding of a lock that the TFE API took.
-	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobTokenID()), c.principal.TokenID)
+	ctx = workspace.WithLockToken(workspace.WithJob(ctx, c.principal.JobMark()), c.principal.TokenID)
 
 	sum, err := contentMD5(r)
 	if err != nil {
@@ -121,7 +121,9 @@ func (h *Handler) postState(w http.ResponseWriter, r *http.Request, c call) {
 // lock that the caller holds met the gates at that lock, a forced write too,
 // so its body streams and it expects no version. Each other write met no gate
 // at a lock, so the gates run here, before the transaction. The read of the
-// body for the gates charges lease, as the stream of the write does.
+// body for the gates charges lease, as the stream of the write does. A write
+// of a job under its lock still meets the job model: a plan phase may hold the
+// lock and may not write state.
 func (h *Handler) writeBody(
 	ctx context.Context, w http.ResponseWriter, c call, target *writeTarget, lease *bodygate.Lease,
 ) (io.Reader, *workspace.StateVersionID, bool) {
@@ -135,7 +137,7 @@ func (h *Handler) writeBody(
 	}
 
 	if holdsNamedLock(ws, r.URL.Query().Get("ID"), c.principal.Subject) {
-		return r.Body, nil, true
+		return r.Body, nil, h.guardJobWrite(ctx, w, c, obj)
 	}
 
 	unlocked := stateCheck{
@@ -197,25 +199,9 @@ const StateReadTimeout = 30 * time.Second
 func (h *Handler) readWriteState(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, id workspace.ID, lease *bodygate.Lease,
 ) ([]byte, *gate.StateChange, error) {
-	limit := h.ws.MaxStateBytes()
-
-	// A server that cannot set the deadline of the read keeps its own read
-	// timeout; the size bound below holds either way. Any other error of the
-	// deadline refuses the write: fail closed.
-	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(StateReadTimeout))
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return nil, nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
-	}
-
-	var plain []byte
-
-	plain, err = readCharged(io.LimitReader(r.Body, limit+1), lease)
+	plain, err := readInTime(w, r, stateRead{limit: h.ws.MaxStateBytes(), timeout: StateReadTimeout, lease: lease})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the state of the write: %w", err)
-	}
-
-	if int64(len(plain)) > limit {
-		return nil, nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, limit)
+		return nil, nil, err
 	}
 
 	rc, err := h.ws.ReadWriteChange(ctx, id, plain)
@@ -240,6 +226,46 @@ func (h *Handler) readWriteState(
 	return plain, &gate.StateChange{
 		Current: string(rc.Current), Resources: rc.Resources, Removed: rc.Removed, Unavailable: "",
 	}, nil
+}
+
+// stateRead bounds the read of one body: its size, its time and the memory
+// budget that it charges.
+type stateRead struct {
+	lease   *bodygate.Lease
+	limit   int64
+	timeout time.Duration
+}
+
+// readInTime reads the body of a write that meets the gates, at most the size
+// limit and for at most the timeout of b.
+//
+// The server has no other timeout for a body, so a writer that cannot set the
+// deadline refuses the write: fail closed. After a whole read the function
+// removes the deadline, so that it covers only the read and never the store
+// write. The HTTP/1 server of the standard library removes it too when the body
+// ends; this step does not rely on that. After a failed read the deadline
+// stays, so that the server waits for the rest of the body no longer than that.
+func readInTime(w http.ResponseWriter, r *http.Request, b stateRead) ([]byte, error) {
+	ctl := http.NewResponseController(w)
+
+	if err := ctl.SetReadDeadline(time.Now().Add(b.timeout)); err != nil {
+		return nil, fmt.Errorf("set the deadline of the read of the state: %w", err)
+	}
+
+	plain, err := readCharged(io.LimitReader(r.Body, b.limit+1), b.lease)
+	if err != nil {
+		return nil, fmt.Errorf("read the state of the write: %w", err)
+	}
+
+	if int64(len(plain)) > b.limit {
+		return nil, fmt.Errorf("%w: the state of the write is above %d bytes", gate.ErrLimit, b.limit)
+	}
+
+	if err = ctl.SetReadDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("remove the deadline of the read of the state: %w", err)
+	}
+
+	return plain, nil
 }
 
 // holdsNamedLock reports whether lockID names the current lock of ws and
@@ -300,11 +326,19 @@ func (h *Handler) refuseLockOfOtherToken(
 }
 
 // recordLockBindingRefusal writes the denied unit:write entry of a write that
-// the workspace service refused because another token or job took the lock.
-// Each other error writes nothing here.
+// the workspace service refused because another token or job took the lock, or
+// because the job of the write may not write state. Each other error writes
+// nothing here.
 func (h *Handler) recordLockBindingRefusal(r *http.Request, c call, obj identity.Object, err error) {
 	if errors.Is(err, workspace.ErrLockTokenMismatch) {
 		h.recordLockBindingDenied(r.Context(), r, c, obj)
+	}
+
+	if errors.Is(err, workspace.ErrJobWrite) {
+		h.guard.Record(r.Context(), r, c.principal, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "the job may not write the state of the workspace",
+			ReasonWithin: nil, Window: 0,
+		})
 	}
 }
 
@@ -378,12 +412,9 @@ func (h *Handler) forceUnlockWorkspace(
 		return
 	}
 
-	if !h.rules().Permits(ctx, c.principal, identity.ActionUnitWriteForced, obj) {
-		h.writeError(
-			ctx,
-			w,
-			fmt.Errorf("%w: force-unlock needs %s", identity.ErrDenied, identity.ActionUnitWriteForced),
-		)
+	// The guard writes the denied entry of a caller that may not force-unlock.
+	if err = h.guard.Authorize(ctx, r, c.principal, identity.ActionUnitWriteForced, obj); err != nil {
+		h.writeError(ctx, w, fmt.Errorf("force-unlock needs %s: %w", identity.ActionUnitWriteForced, err))
 
 		return
 	}
@@ -412,7 +443,7 @@ func (h *Handler) forceUnlockWorkspace(
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
 	_, _, err = h.ws.ForceUnlockLock(
-		workspace.WithJob(ctx, c.principal.JobTokenID()),
+		workspace.WithJob(ctx, c.principal.JobMark()),
 		ws.ID,
 		expect,
 		c.principal.Subject,
@@ -429,6 +460,7 @@ func (h *Handler) forceUnlockWorkspace(
 
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, c.principal, obj, err)
+		h.rules().RecordJobUnlockRefusal(ctx, r, c.principal, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
