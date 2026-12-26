@@ -2,8 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,5 +155,288 @@ func transportHandler(w http.ResponseWriter, r *http.Request) {
 
 		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+// streamHandler answers the paths of TestTransportStreams.
+func streamHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/upload":
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.ContentLength != int64(len(body)) {
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Retry-After", strconv.Itoa(len(body)))
+		w.WriteHeader(http.StatusNoContent)
+	case "/refused":
+		w.WriteHeader(http.StatusConflict)
+
+		if _, err := w.Write([]byte("refused")); err != nil {
+			return
+		}
+	case "/short":
+		// The answer ends before its length: the connection closes.
+		w.Header().Set("Content-Length", "10")
+
+		if _, err := w.Write([]byte("plan")); err != nil {
+			return
+		}
+	case "/redirect":
+		http.Redirect(w, r, "https://elsewhere.example.com/", http.StatusFound)
+	default:
+		if _, err := w.Write([]byte("plan")); err != nil {
+			return
+		}
+	}
+}
+
+// streamTransport returns a transport to a server with streamHandler.
+func streamTransport(t *testing.T) *httpTransport {
+	t.Helper()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(streamHandler))
+	t.Cleanup(srv.Close)
+
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
+	if err != nil {
+		t.Fatalf("newTransport: %v", err)
+	}
+
+	tr.stream.Transport = srv.Client().Transport
+
+	return tr
+}
+
+// TestTransportUploads checks that an upload has its exact length.
+func TestTransportUploads(t *testing.T) {
+	t.Parallel()
+
+	tr := streamTransport(t)
+
+	for _, content := range []string{"", "a plan"} {
+		resp, serr := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodPut, Path: "/upload", Body: nil, Header: nil},
+			Body:    strings.NewReader(content), Size: int64(len(content)), Sink: nil, SinkMax: 0,
+		})
+		if serr != nil || resp.Status != http.StatusNoContent ||
+			resp.RetryAfter != time.Duration(len(content))*time.Second {
+			t.Errorf("upload of %q = %+v, %v, want 204 and the length", content, resp, serr)
+		}
+	}
+}
+
+// TestTransportDownloads checks that a download writes at most its limit and
+// fails for a longer or a shorter answer, and that a refusal writes nothing.
+func TestTransportDownloads(t *testing.T) {
+	t.Parallel()
+
+	tr := streamTransport(t)
+
+	cases := []struct {
+		path  string
+		limit int64
+		ok    bool
+		sink  string
+	}{
+		{"/plan", 4, true, "plan"},
+		{"/plan", 9, true, "plan"},
+		{"/plan", 3, false, "pla"},
+		{"/short", 10, false, "plan"},
+		{"/redirect", 4, false, ""},
+		{"//elsewhere.example.com/x", 4, false, ""},
+	}
+
+	for _, tc := range cases {
+		var sink bytes.Buffer
+
+		resp, serr := tr.Stream(t.Context(), &session.StreamRequest{
+			Request: session.Request{Method: http.MethodGet, Path: tc.path, Body: nil, Header: nil},
+			Body:    nil, Size: 0, Sink: &sink, SinkMax: tc.limit,
+		})
+		if (serr == nil) != tc.ok || sink.String() != tc.sink {
+			t.Errorf(
+				"download of %s = %+v, %v, sink %q; want ok %t, %q",
+				tc.path,
+				resp,
+				serr,
+				sink.String(),
+				tc.ok,
+				tc.sink,
+			)
+		}
+	}
+
+	var sink bytes.Buffer
+
+	resp, err := tr.Stream(t.Context(), &session.StreamRequest{
+		Request: session.Request{Method: http.MethodGet, Path: "/refused", Body: nil, Header: nil},
+		Body:    nil, Size: 0, Sink: &sink, SinkMax: 100,
+	})
+	if err != nil || resp.Status != http.StatusConflict || string(resp.Body) != "refused" || sink.Len() != 0 {
+		t.Fatalf("refused download = %+v, %v, sink %q; want the body in the answer", resp, err, sink.String())
+	}
+}
+
+// silentProxy forwards connections to a server until cut. After it, the existing
+// connections carry no data in either direction, and new ones work.
+type silentProxy struct {
+	listener net.Listener
+	target   string
+	mu       sync.Mutex
+	conns    []net.Conn
+	cuts     []*atomic.Bool
+}
+
+// serve accepts connections until the listener closes.
+func (p *silentProxy) serve(ctx context.Context) {
+	for {
+		in, err := p.listener.Accept()
+		if err != nil {
+			return
+		}
+
+		var dialer net.Dialer
+
+		out, err := dialer.DialContext(ctx, "tcp", p.target)
+		if err != nil {
+			closeConn(in)
+
+			return
+		}
+
+		cut := new(atomic.Bool)
+
+		p.mu.Lock()
+		p.conns = append(p.conns, in, out)
+		p.cuts = append(p.cuts, cut)
+		p.mu.Unlock()
+
+		go forward(out, in, cut)
+		go forward(in, out, cut)
+	}
+}
+
+// forward copies src to dst, and drops the data after the cut.
+func forward(dst, src net.Conn, cut *atomic.Bool) {
+	buf := make([]byte, 32<<10)
+
+	for {
+		n, err := src.Read(buf)
+		if err != nil {
+			closeConn(dst)
+
+			return
+		}
+
+		if !cut.Load() {
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// closeConn closes c. The other side can close it first, so an error says nothing.
+func closeConn(c io.Closer) {
+	if err := c.Close(); err != nil {
+		return
+	}
+}
+
+// cut drops the data of each connection that exists now.
+func (p *silentProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, c := range p.cuts {
+		c.Store(true)
+	}
+}
+
+// close ends the proxy and its connections.
+func (p *silentProxy) close() {
+	closeConn(p.listener)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, c := range p.conns {
+		closeConn(c)
+	}
+}
+
+// TestADeadConnectionIsReplaced checks that the transport leaves an HTTP/2
+// connection that gives no answer, so that a later renewal reaches the server.
+func TestADeadConnectionIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("protocol = %s, want HTTP/2", r.Proto)
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	var lc net.ListenConfig
+
+	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	proxy := &silentProxy{
+		listener: listener, target: srv.Listener.Addr().String(), mu: sync.Mutex{}, conns: nil, cuts: nil,
+	}
+	t.Cleanup(proxy.close)
+
+	go proxy.serve(t.Context())
+
+	tr, err := newTransport("https://"+listener.Addr().String(), tlspolicy.Policy{})
+	if err != nil {
+		t.Fatalf("newTransport: %v", err)
+	}
+
+	ht, ok := tr.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport = %T, want *http.Transport", tr.client.Transport)
+	}
+
+	t.Cleanup(ht.CloseIdleConnections)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	ht.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: "example.com"}
+	ht.Proxy = nil
+
+	call := func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), pingAfter+pingTimeout+time.Second)
+		defer cancel()
+
+		_, err := tr.Do(ctx, &session.Request{
+			Method: http.MethodPost, Path: "/runner/v1/session/renew", Body: nil, Header: nil,
+		})
+
+		return err
+	}
+
+	if err := call(); err != nil {
+		t.Fatalf("the call before the cut: %v", err)
+	}
+
+	proxy.cut()
+
+	if err := call(); err == nil {
+		t.Fatal("the call on the dead connection succeeded")
+	}
+
+	if err := call(); err != nil {
+		t.Fatalf("the next call = %v, want a new connection", err)
 	}
 }

@@ -47,6 +47,10 @@ type PortableStager interface {
 	) (Summary, error)
 }
 
+// errTableShape reports a table file whose columns are not the ones of this
+// server, as the file of a backup of another schema version has.
+var errTableShape = errors.New("another set of columns")
+
 // ReadPortableTable reads the rows of one table file and calls emit for each
 // row, with one value for each column of table in order: nil for null, int64,
 // bool, string (text and JSON text) or []byte. It checks the descriptor: the
@@ -57,7 +61,13 @@ func ReadPortableTable(
 	ctx context.Context, open PortableOpener, file PortableFile, table PortableTable, emit func(values []any) error,
 ) error {
 	if file.Table != table.Table || !slices.Equal(file.Columns, portableNames(table)) {
-		return fmt.Errorf("table file %q does not match table %q: %w", file.Path, table.Table, ErrCorrupt)
+		return fmt.Errorf(
+			"table file %q does not match table %q: %w: %w",
+			file.Path,
+			table.Table,
+			errTableShape,
+			ErrCorrupt,
+		)
 	}
 
 	src, err := open(file.Path)

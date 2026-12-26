@@ -485,7 +485,8 @@ func openStagedFirstPass(path string) (*sql.DB, error) {
 }
 
 // openStaged opens the staged file at path with one pooled connection whose
-// transactions begin in the mode txlock.
+// transactions begin in the mode txlock. The driver translates its errors, as
+// for the connection of the store.
 func openStaged(path, txlock string) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -503,7 +504,7 @@ func openStaged(path, txlock string) (*sql.DB, error) {
 
 	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
 
-	conn, err := sql.Open("sqlite3", dsn)
+	conn, err := openGuarded(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("fence staged namespaces: %w", err)
 	}

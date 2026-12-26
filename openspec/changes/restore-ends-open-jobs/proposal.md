@@ -41,7 +41,7 @@ Considered:
 - Can a restore keep a queued apply? No. Nobody can know from the backup if a person canceled it later.
 - Does the lock need a column? No. The holder `housekeeping:restore` is the mark, and no principal can have it. See the design.
 - A stack of the Pulumi CLI: this change ends its job and sets no lock, because the lock of a stack is a running update. The rule for that lock is a separate decision and not part of this change.
-- Which jobs exist today: the server starts plan jobs and drift checks, and no apply, destroy or write-back yet (`checkPlanRequest` in `pkg/dustpan/jobservice.go`). The rule covers all of them, so the change that starts applies needs no new rule for a restore.
+- Which jobs exist today: the server starts plan jobs, drift checks and write-backs, and no apply and no destroy yet (`checkPlanRequest` and `editPlanner` in `pkg/dustpan`). The rule covers all of them, so the change that starts applies needs no new rule for a restore.
 - A pipeline outside the server that applies with no person: a restore cannot stop it. The guide says to stop it before the restore.
 - An apply that runs during the restore and that the backup does not hold, or holds only as queued: not part of this change. The guide says what to examine.
 

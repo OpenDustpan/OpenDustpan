@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -134,6 +135,36 @@ func lateCommitOnTheContext(t *testing.T) {
 
 	if _, getErr := s.GetItemKey(t.Context(), late.Ref); !errors.Is(getErr, secret.ErrKeyNotFound) {
 		t.Errorf("a late commit left a record: err = %v", getErr)
+	}
+}
+
+// TestTheDeadlineInterruptsAStatement runs a statement that does not end until
+// the deadline of the attempt passes. The transaction wrote no record, and the
+// error of the driver maps to ErrItemKeyAttemptExpired.
+// Real time: it proves that a real context deadline interrupts a statement.
+func TestTheDeadlineInterruptsAStatement(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	ref := seedItemKey(t, s)
+	fence := namespace.Fence{Namespace: ref.Scope.Namespace, FailoverVersion: 1}
+
+	s.attemptDeadline = func(_ context.Context, start time.Time) time.Time {
+		return start.Add(300 * time.Millisecond)
+	}
+
+	attempt, txCtx, cancel := s.newAttempt(t.Context())
+	defer cancel()
+
+	err := s.inFencedTxHandle(txCtx, fence, func(tx *sql.Tx, _ *db.Queries) error {
+		var n int64
+
+		return tx.QueryRowContext(txCtx,
+			"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c").Scan(&n)
+	})
+
+	if got := attempt.attemptError(t.Context(), err); !errors.Is(got, secret.ErrItemKeyAttemptExpired) {
+		t.Fatalf("an interrupted statement = %v, want ErrItemKeyAttemptExpired (from %v)", got, err)
 	}
 }
 

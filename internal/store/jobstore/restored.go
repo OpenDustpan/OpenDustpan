@@ -145,7 +145,7 @@ func settleRestored(ctx context.Context, tx RestoreTx, r *Row, restore string, n
 	}
 
 	next.State, next.Reason = j.AfterRestore()
-	next.Wait, next.StateChangedAt = job.WaitNone, now
+	next.Wait, next.WaitsFor, next.StateChangedAt = job.WaitNone, "", now
 
 	if next.Current < len(next.Phases) && !next.Phases[next.Current].StartedAt.IsZero() {
 		next.Phases[next.Current].FinishedAt = now

@@ -20,9 +20,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
-// actionFinishRefused is the action of the audit entry of a refused finish.
-const actionFinishRefused identity.Action = "runner.finish.refused"
-
 // The reasons of the audit entry of a late report: a restore ended the job, or
 // the restored data does not hold it.
 const (
