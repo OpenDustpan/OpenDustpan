@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/trigger"
@@ -266,7 +267,7 @@ func (s *outputFixture) exerciseOutputs(t *testing.T, p *followsPlan) {
 			j := planFixture(
 				credentialsJob{pool: p.pool, unit: p.units[p.row.Unit], starterID: p.row.RunAsID, timeout: 0},
 			)
-			j.StartedBy, j.Source = "ci-plan", kind
+			j.StartedBy, j.Source = principal.NamespaceSubjectPrefix+"prn-ci", kind
 			if kind == job.SourceTrigger {
 				j.Trigger = &job.TriggerRef{ID: string(p.row.ID), Saver: p.row.LastSaver}
 			}
@@ -338,7 +339,7 @@ func (s *outputFixture) checkOutputDenial(t *testing.T, j *job.Job, route output
 		scope = j.Spec.Unit.UnitID()
 	}
 	reason := "read of outputs denied by the check grant for " + scope + ": the job has no valid trigger start"
-	if a.PrincipalKind != string(identity.KindService) || a.Subject != "ci-plan" || a.Namespace != "acme" ||
+	if a.PrincipalKind != string(identity.KindService) || a.Subject != principal.NamespaceSubjectPrefix+"prn-ci" || a.Namespace != "acme" ||
 		a.Action != string(identity.ActionUnitReadOutputs) ||
 		a.JobID != string(j.ID) ||
 		a.Object != object ||

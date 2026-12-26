@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
 var errFollowsRead = errors.New("canary")
@@ -40,9 +41,9 @@ func newFollows(t *testing.T, opts ...rigOption) *followsFixture {
 		Key:     "trigger:trg-build:upstream:version-1",
 		Reason:  "trigger trg-build (follows): unit unt-source applied",
 	}
-	x.service = principal.Principal{
+	x.service = principaltest.AsNamespaceService(principal.Principal{
 		ID:          x.ids.id,
-		Subject:     "svc:build",
+		Subject:     "build",
 		DisplayName: "Build",
 		Kind:        principal.KindService,
 		Source:      principal.SourceLocal,
@@ -52,7 +53,7 @@ func newFollows(t *testing.T, opts ...rigOption) *followsFixture {
 		DisabledAt:  time.Time{},
 		GroupCount:  0,
 		BreakGlass:  false,
-	}
+	})
 	x.admission = job.FollowsAdmission{
 		WithoutRequestCache: access.WithoutRequestCache,
 		Expected:            x.row,
@@ -120,6 +121,8 @@ func TestFollowsReplay(t *testing.T) {
 		t.Fatalf("replay = %v, created %v", replayErr, fresh)
 	}
 	x.service.ID = "prn-new"
+	x.service.Subject = principal.NamespaceSubjectPrefix + x.service.ID
+	x.admission.Subject = x.service.Subject
 	x.ids.id = x.service.ID
 	x.row.RunAsID = x.service.ID
 	x.admission.Expected = x.row
@@ -169,21 +172,27 @@ func TestFollowsEvidence(t *testing.T) {
 			x.service.Subject = identity.NamespaceServicePrefix + "other"
 			x.admission.Subject = x.service.Subject
 		},
-		"no cache bypass":   func(x *followsFixture) { x.admission.WithoutRequestCache = nil },
-		"no reader":         func(x *followsFixture) { x.admission.Read = nil },
-		"disabled":          func(x *followsFixture) { x.row.Enabled = false; x.admission.Expected = x.row },
-		"manual":            func(x *followsFixture) { x.row.Kind = "manual"; x.admission.Expected = x.row },
-		"invalid trigger":   func(x *followsFixture) { x.row.Trigger.ID = "Bad ID"; x.admission.Expected = x.row },
-		"trigger":           func(x *followsFixture) { x.row.Trigger.ID = "trg-other" },
-		"saver":             func(x *followsFixture) { x.row.Trigger.Saver = "user:other" },
-		"event":             func(x *followsFixture) { x.row.Key = "other" },
-		"missing key":       func(x *followsFixture) { x.row.Key = ""; x.admission.Expected = x.row },
-		"unit":              func(x *followsFixture) { x.row.Unit = x.unit.WithUnitID("unt-other") },
-		"namespace":         func(x *followsFixture) { x.row.Unit = mustUnit("other", "web").WithUnitID(x.unit.UnitID()) },
-		"resolved unit":     func(x *followsFixture) { x.row.Unit = x.unit.WithUnitID("unt-replaced"); x.admission.Expected = x.row },
-		"selection":         func(x *followsFixture) { x.row.RunAsID = "prn-other" },
-		"service ID":        func(x *followsFixture) { x.service.ID = "prn-other" },
-		"subject":           func(x *followsFixture) { x.service.Subject = "svc:other" },
+		"no cache bypass": func(x *followsFixture) { x.admission.WithoutRequestCache = nil },
+		"no reader":       func(x *followsFixture) { x.admission.Read = nil },
+		"disabled":        func(x *followsFixture) { x.row.Enabled = false; x.admission.Expected = x.row },
+		"manual":          func(x *followsFixture) { x.row.Kind = "manual"; x.admission.Expected = x.row },
+		"invalid trigger": func(x *followsFixture) { x.row.Trigger.ID = "Bad ID"; x.admission.Expected = x.row },
+		"trigger":         func(x *followsFixture) { x.row.Trigger.ID = "trg-other" },
+		"saver":           func(x *followsFixture) { x.row.Trigger.Saver = "user:other" },
+		"event":           func(x *followsFixture) { x.row.Key = "other" },
+		"missing key":     func(x *followsFixture) { x.row.Key = ""; x.admission.Expected = x.row },
+		"unit":            func(x *followsFixture) { x.row.Unit = x.unit.WithUnitID("unt-other") },
+		"namespace":       func(x *followsFixture) { x.row.Unit = mustUnit("other", "web").WithUnitID(x.unit.UnitID()) },
+		"resolved unit":   func(x *followsFixture) { x.row.Unit = x.unit.WithUnitID("unt-replaced"); x.admission.Expected = x.row },
+		"selection":       func(x *followsFixture) { x.row.RunAsID = "prn-other" },
+		"service ID": func(x *followsFixture) {
+			x.service.ID = "prn-other"
+			x.service.Subject = principal.NamespaceSubjectPrefix + x.service.ID
+			x.admission.Subject = x.service.Subject
+		},
+		"subject": func(x *followsFixture) {
+			x.admission.Subject = principal.NamespaceSubjectPrefix + "prn-other"
+		},
 		"service namespace": func(x *followsFixture) { x.service.Namespace = "other" },
 		"person":            func(x *followsFixture) { x.service.Kind = principal.KindPerson },
 		"builtin":           func(x *followsFixture) { x.service.Source = principal.SourceBuiltin },
