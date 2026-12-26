@@ -69,6 +69,9 @@ type Problem struct {
 	// Reauthenticate is the path that starts a new sign-in, for the refusal
 	// of an old sign-in, or "".
 	Reauthenticate string
+	// NoSignIn says that no new sign-in helps, for the refusal of a missing
+	// fresh step. The writer then adds no path to Reauthenticate.
+	NoSignIn bool
 	// Units are the units that the answer names, in order, or nil. A refusal
 	// that lists the units of a loop sets them.
 	Units []Unit
@@ -255,6 +258,15 @@ func (wr Writer) WriteProblem(ctx context.Context, w http.ResponseWriter, p Prob
 		made    errcode.Answer
 		codeErr error
 	)
+
+	// Each refusal of a missing fresh step names the sign-in of the session
+	// here, so a route cannot forget it. A request with an access token has no
+	// sign-in, and a new sign-in does not help it.
+	if p.Code == errcode.MFAFreshStepRequired && p.Reauthenticate == "" && !p.NoSignIn {
+		if in, ok := sessionauth.SignInFrom(ctx); ok {
+			p.Reauthenticate = in.FreshPath(ctx)
+		}
+	}
 
 	made, codeErr = p.made()
 	if codeErr != nil {
@@ -476,7 +488,7 @@ func credential(err error) (Problem, bool) {
 		return answer(http.StatusTooManyRequests, errcode.AuthRateLimited,
 			"too many failed sign-ins from this address: try again later"), true
 	case errors.Is(err, identity.ErrUnauthenticated):
-		return answer(http.StatusUnauthorized, errcode.AuthUnauthenticated, "unauthenticated"), true
+		return answer(http.StatusUnauthorized, errcode.Unauthenticated(err), "unauthenticated"), true
 	// The answer is the text of the sentinel that matched. The wrap text names
 	// the operation, and the log holds it.
 	case errors.Is(err, sessionauth.ErrCSRF):
@@ -563,7 +575,7 @@ func Built(status int, message, code string, a errcode.Answer, err error) Proble
 func answer(status int, code, message string) Problem {
 	return Problem{
 		Status: status, Code: code, Values: nil, denialArgs: nil, Message: message, RetryAfter: 0,
-		Reauthenticate: "", Units: nil, HeldLocks: nil, Positions: nil, answer: errcode.Answer{}, cause: "",
+		Reauthenticate: "", NoSignIn: false, Units: nil, HeldLocks: nil, Positions: nil, answer: errcode.Answer{}, cause: "",
 	}
 }
 

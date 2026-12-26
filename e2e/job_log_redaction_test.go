@@ -123,6 +123,7 @@ func logRedactionScenario(t *testing.T, env *e2e.Env) {
 func endsThePhase(ctx context.Context, t *testing.T, run *launched) {
 	t.Helper()
 
+	run.endsTheOtherSteps(ctx, t)
 	wantNoContent(t, "finish the phase", func() (int, []byte) {
 		return run.launcher.Post(ctx, t, protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
 	})
