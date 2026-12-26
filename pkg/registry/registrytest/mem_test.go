@@ -8,8 +8,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/registry/memholds"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/registrytest"
@@ -23,6 +27,8 @@ type key struct {
 // mem is the reference adapter of Store. It runs the suite before any SQL
 // adapter exists.
 type mem struct {
+	*memholds.Holds
+
 	flagged  map[key][]string
 	trust    *memKeys
 	fences   map[namespace.Name]int64
@@ -31,7 +37,9 @@ type mem struct {
 	mu       sync.Mutex
 }
 
-func (m *mem) Publish(_ context.Context, r registry.Release, fence namespace.Fence, e audit.Entry) error {
+func (m *mem) Publish(
+	_ context.Context, r registry.Release, hold registry.BlobHold, fence namespace.Fence, e audit.Entry,
+) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
@@ -50,10 +58,16 @@ func (m *mem) Publish(_ context.Context, r registry.Release, fence namespace.Fen
 	k := key{r.Address, r.Version}
 	if old, ok := m.releases[k]; ok {
 		if old.SameContent(r) {
+			m.End(fence.Namespace, hold)
+
 			return nil
 		}
 
 		return registry.ErrVersionExists
+	}
+
+	if err := m.Commit(fence.Namespace, hold, r.FileHashes()); err != nil {
+		return err
 	}
 
 	r.Archives = slices.Clone(r.Archives)
@@ -173,51 +187,98 @@ func (m *mem) Addresses(
 	return out, next, nil
 }
 
+// newMem returns an empty store and its harness of the hold cases.
+func newMem() registrytest.Harness {
+	trust := &memKeys{
+		fences:  map[namespace.Name]int64{},
+		keys:    map[namespace.Name]map[string]registry.KeyRecord{},
+		entries: map[namespace.Name][]audit.Entry{},
+		mu:      sync.Mutex{},
+	}
+	m := &mem{
+		Holds:    nil,
+		flagged:  map[key][]string{},
+		trust:    trust,
+		fences:   map[namespace.Name]int64{},
+		releases: map[key]registry.Release{},
+		entries:  map[namespace.Name][]audit.Entry{},
+		mu:       sync.Mutex{},
+	}
+	clock := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	ops := durabletest.NewMemAt(func() time.Time { return clock }).Store()
+
+	m.Holds = &memholds.Holds{
+		Lock: &m.mu,
+		Fence: func(f namespace.Fence) error {
+			if m.fences[f.Namespace] != f.FailoverVersion {
+				return namespace.ErrFenced
+			}
+
+			return nil
+		},
+		ID:    memID,
+		Named: m.named,
+		Live: func(c durable.Claim) bool {
+			op, err := ops.Get(context.Background(), c.Operation)
+
+			return err == nil && op.State == durable.StateRunning && op.Claim.Token == c.Token &&
+				op.Claim.Owner == c.Owner && clock.Before(op.Claim.ExpiresAt)
+		},
+		Append: func(e audit.Entry) { m.entries[e.Namespace] = append(m.entries[e.Namespace], e) },
+	}
+
+	return registrytest.Harness{
+		Store: m,
+		Keys:  trust,
+		Namespace: func(_ *testing.T, name namespace.Name) namespace.Fence {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+
+			m.fences[name] = 1
+
+			trust.mu.Lock()
+			trust.fences[name] = 1
+			trust.mu.Unlock()
+
+			return namespace.Fence{Namespace: name, FailoverVersion: 1}
+		},
+		Entries: func(_ *testing.T, name namespace.Name) []audit.Entry {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+
+			trust.mu.Lock()
+			defer trust.mu.Unlock()
+
+			return append(slices.Clone(trust.entries[name]), m.entries[name]...)
+		},
+		ID:             func(_ *testing.T, name namespace.Name) namespace.ID { return memID(name) },
+		Operations:     ops,
+		ExpireHolds:    func(*testing.T) { m.Expire() },
+		ExpireClaims:   func(*testing.T) { clock = clock.Add(time.Hour) },
+		DamageReleases: nil,
+		Maintenance:    nil,
+		HoldRows: func(_ *testing.T, name namespace.Name) []memholds.Row {
+			return m.Rows(name)
+		},
+		KeepStoredFiles: nil,
+		RefuseEntries:   nil,
+		WhileLocked:     nil,
+	}
+}
+
+// memID returns the ID of the namespace name in the store in memory.
+func memID(name namespace.Name) namespace.ID { return namespace.ID("ns-" + name.String()) }
+
 func TestMemStore(t *testing.T) {
 	t.Parallel()
 
-	registrytest.RunStore(t, func(*testing.T) registrytest.Harness {
-		trust := &memKeys{
-			fences:  map[namespace.Name]int64{},
-			keys:    map[namespace.Name]map[string]registry.KeyRecord{},
-			entries: map[namespace.Name][]audit.Entry{},
-			mu:      sync.Mutex{},
-		}
-		m := &mem{
-			flagged:  map[key][]string{},
-			trust:    trust,
-			fences:   map[namespace.Name]int64{},
-			releases: map[key]registry.Release{},
-			entries:  map[namespace.Name][]audit.Entry{},
-			mu:       sync.Mutex{},
-		}
+	registrytest.RunStore(t, func(*testing.T) registrytest.Harness { return newMem() })
+}
 
-		return registrytest.Harness{
-			Store: m,
-			Keys:  trust,
-			Namespace: func(_ *testing.T, name namespace.Name) namespace.Fence {
-				m.mu.Lock()
-				defer m.mu.Unlock()
+func TestMemBlobHolds(t *testing.T) {
+	t.Parallel()
 
-				m.fences[name] = 1
-
-				trust.mu.Lock()
-				trust.fences[name] = 1
-				trust.mu.Unlock()
-
-				return namespace.Fence{Namespace: name, FailoverVersion: 1}
-			},
-			Entries: func(_ *testing.T, name namespace.Name) []audit.Entry {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-
-				trust.mu.Lock()
-				defer trust.mu.Unlock()
-
-				return append(slices.Clone(trust.entries[name]), m.entries[name]...)
-			},
-		}
-	})
+	registrytest.RunBlobHolds(t, func(*testing.T) registrytest.Harness { return newMem() })
 }
 
 func TestVerifierSkeletonSkips(t *testing.T) {
@@ -467,4 +528,15 @@ func (m *mem) ListUnflagged(ctx context.Context, addr registry.Address) ([]regis
 		version := rel.Version
 		return len(m.flagged[key{addr, version}]) > 0
 	}), nil
+}
+
+// named reports whether a release of the namespace id names the hash.
+func (m *mem) named(id namespace.ID, hash string) bool {
+	for k := range m.releases {
+		if memID(k.addr.Namespace) == id && slices.Contains(m.releases[k].FileHashes(), hash) {
+			return true
+		}
+	}
+
+	return false
 }

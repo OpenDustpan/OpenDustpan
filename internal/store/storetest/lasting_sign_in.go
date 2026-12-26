@@ -104,6 +104,27 @@ func RunLastingAdministratorSignIn(t *testing.T, newHarness func(t *testing.T) L
 		})
 	}
 
+	t.Run("a refused create binds no issuer to the ID", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t)
+		signInWrites()[0].seed(t, h)
+
+		if err := createCorp(t, h, true); !errors.Is(err, access.ErrLastSiteAdministrator) {
+			t.Fatalf("create an enabled provider = %v, want access.ErrLastSiteAdministrator", err)
+		}
+
+		other := corpProvider(false)
+		other.Issuer = "https://other.idp.example"
+
+		err := h.Providers.CreateProviderConfig(
+			t.Context(), other, storetest.ServerChange(caseTime(), "sign-in-provider:corp"),
+		)
+		if err != nil {
+			t.Fatalf("create with another issuer after the refusal: %v", err)
+		}
+	})
+
 	t.Run("a disabled provider takes no password", func(t *testing.T) {
 		t.Parallel()
 

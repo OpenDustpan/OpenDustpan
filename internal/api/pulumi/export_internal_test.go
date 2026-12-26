@@ -34,6 +34,14 @@ func CheckGitHead(raw string) string {
 	return acceptedGitHead(raw)
 }
 
+// ServeStackTags calls the handler of the tags without its route, so that a
+// black-box test can give it a context and a principal that do not agree.
+func (h *Handler) ServeStackTags(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
+) {
+	h.updateStackTags(w, r, p, obj)
+}
+
 // ServeCreateUpdate runs the create handler of kind with the principal of a job
 // token, for the stack that the path values of r name. It goes past the route
 // table, so that a black-box test sends a kind that no route has.

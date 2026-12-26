@@ -766,7 +766,7 @@ func corpProvider(enabled bool) session.ProviderConfig {
 		SealedSecret: []byte("sealed"),
 		Scopes:       []string{"profile"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 		Version:    1,

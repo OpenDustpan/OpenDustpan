@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -1047,6 +1048,12 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 
 	e := s.entry(base, tg.action, tg.object, kind, outcome)
 	e.Changes = []audit.Change{{Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: ""}}
+
+	if errors.Is(err, access.ErrLastSiteAdministrator) {
+		// The provider and the settings routes write the same reason, so one
+		// search finds each refusal of the rule.
+		e.Reason = errcode.AccessLastSiteAdministrator
+	}
 
 	if _, appendErr := s.audit.AppendServer(ctx, e); appendErr != nil {
 		s.log.ErrorContext(ctx, "append the audit entry of a passkey refusal", slog.String("action", tg.action),

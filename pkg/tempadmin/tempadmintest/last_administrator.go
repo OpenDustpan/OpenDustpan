@@ -144,7 +144,7 @@ func mustProvider(t *testing.T, s Store) {
 		CreatedAt: at(0), UpdatedAt: at(0), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://corp.idp.example",
 		DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed"), Scopes: []string{"profile"},
 		OAuth: session.OAuthSettings{
-			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 			EmailClaim: "",
 		},
 		Version: 1, AutoCreate: true, Enabled: true,

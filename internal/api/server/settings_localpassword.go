@@ -133,11 +133,14 @@ var errProviderNoSignInPath = &codedError{
 
 // errLastAdministratorSignIn refuses a change of the ways to sign in that would
 // leave the installation with no site administrator that can sign in. The text
-// names the two steps that make the change possible.
+// names the steps that make the change possible. The last one needs no passkey,
+// because an installation can have no passkey routes.
 var errLastAdministratorSignIn = &codedError{
 	status: http.StatusConflict, code: errcode.AccessLastSiteAdministrator, args: nil,
-	message: "after the change, no site administrator could sign in: first add a passkey to a site administrator " +
-		"that is a local user, or add a break-glass account with a passkey and give it the site-administrator role",
+	message: "after the change, no site administrator whose role has no end could sign in: first add a passkey to a " +
+		"site administrator that is a local user, or add a break-glass account with a passkey and give it the " +
+		"site-administrator role. For a new provider, you can also create it disabled, give the role to a person of " +
+		"the provider, and then enable it",
 }
 
 // checkProviderRemovalLockout refuses a change that disables or deletes the

@@ -72,12 +72,19 @@ var (
 // identity.ErrDenied.
 type RoutingError struct {
 	Changes []string
+	// MissingIDs names the stored secrets of Changes that arrived with no $id.
+	MissingIDs []string
 }
 
 // Error implements error.
 func (e *RoutingError) Error() string {
-	return "this change moves where secrets go (" + strings.Join(e.Changes, ", ") +
-		") and needs profile:open"
+	text := "this change moves where secrets go (" + strings.Join(e.Changes, ", ") + ") and needs profile:open"
+	if len(e.MissingIDs) == 0 {
+		return text
+	}
+
+	return text + ". These $sealed values have no $id: " + strings.Join(e.MissingIDs, ", ") +
+		". Read the profile again and keep the $id line of each entry"
 }
 
 // Unwrap returns identity.ErrDenied.
@@ -92,6 +99,10 @@ const (
 	MaxLeaves = 4096
 	// MaxDepth is the deepest nesting of values.
 	MaxDepth = 32
+	// MaxPathBytes is the longest path of a value: its keys, joined with dots. Each
+	// value under a key repeats the key in its path, so one long key makes a compare
+	// of two documents slow.
+	MaxPathBytes = 512
 	// MaxProviderBlocks is the largest number of provider blocks.
 	MaxProviderBlocks = 64
 	// MaxRotatorBlocks is the largest number of rotator blocks.
