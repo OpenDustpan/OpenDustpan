@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/textproto"
 	"strings"
 	"sync"
@@ -169,6 +168,21 @@ func (l *sessionListener) Accept() (net.Conn, error) {
 	return sc, nil
 }
 
+// closeIdle closes c. Its owner can close it at the same time, and a second close
+// has no effect, so an error has no use.
+func closeIdle(c net.Conn) {
+	if err := c.Close(); err != nil {
+		return
+	}
+}
+
+// Close closes the listener, and ends an Accept that waits for the limit.
+func (l *sessionListener) Close() error {
+	l.once.Do(func() { close(l.closing) })
+
+	return keepErr(l.Listener.Close())
+}
+
 // slot takes a slot, and closes a connection with no request when none is free. It
 // returns false when the listener is closed.
 func (l *sessionListener) slot() bool {
@@ -203,21 +217,6 @@ func (l *sessionListener) slot() bool {
 			return false
 		}
 	}
-}
-
-// closeIdle closes c. Its owner can close it at the same time, and a second close
-// has no effect, so an error has no use.
-func closeIdle(c net.Conn) {
-	if err := c.Close(); err != nil {
-		return
-	}
-}
-
-// Close closes the listener, and ends an Accept that waits for the limit.
-func (l *sessionListener) Close() error {
-	l.once.Do(func() { close(l.closing) })
-
-	return keepErr(l.Listener.Close())
 }
 
 // keepErr returns err unchanged. The server of the job proxy tries again after
@@ -256,17 +255,11 @@ type sessionConn struct {
 
 var _ proxy.StateConn = (*sessionConn)(nil)
 
-// ServerState implements proxy.StateConn.
-func (c *sessionConn) ServerState(s http.ConnState) {
-	switch s {
-	case http.StateIdle:
-		c.quiet.add(c)
-	case http.StateActive, http.StateHijacked, http.StateClosed:
-		c.quiet.remove(c)
-	case http.StateNew:
-		// Accept added it.
-	}
-}
+// RequestBegan implements proxy.StateConn.
+func (c *sessionConn) RequestBegan() { c.quiet.remove(c) }
+
+// RequestAnswered implements proxy.StateConn.
+func (c *sessionConn) RequestAnswered() { c.quiet.add(c) }
 
 // Close closes the connection and gives its slot back.
 func (c *sessionConn) Close() error {

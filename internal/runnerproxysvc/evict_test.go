@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -54,10 +55,8 @@ func TestSilentConnectionsDoNotHoldTheProxy(t *testing.T) {
 		}
 
 		// The step opened the first connection, so it is the one that ends.
-		if _, err = (<-inner.clients).Read(
-			make([]byte, 1),
-		); !errors.Is(err, io.EOF) &&
-			!errors.Is(err, io.ErrClosedPipe) {
+		_, err = (<-inner.clients).Read(make([]byte, 1))
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
 			t.Errorf("read of the oldest connection = %v, want its end", err)
 		}
 
@@ -67,8 +66,11 @@ func TestSilentConnectionsDoNotHoldTheProxy(t *testing.T) {
 	})
 }
 
-// stateConn returns the next connection of l, whose state a test sets.
-func stateConn(t *testing.T, l net.Listener) proxy.StateConn {
+// heldConn is a connection of the listener, whose state a test sets.
+type heldConn struct{ proxy.StateConn }
+
+// nextConn returns the next connection of l.
+func nextConn(t *testing.T, l net.Listener) heldConn {
 	t.Helper()
 
 	c, err := l.Accept()
@@ -81,15 +83,46 @@ func stateConn(t *testing.T, l net.Listener) proxy.StateConn {
 		t.Fatalf("the connection %T does not take its state", c)
 	}
 
-	return sc
+	return heldConn{sc}
+}
+
+// acceptLater accepts the next connection of l, which can wait.
+func acceptLater(t *testing.T, l net.Listener) <-chan net.Conn {
+	t.Helper()
+
+	next := make(chan net.Conn, 1)
+
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			t.Errorf("Accept = %v", err)
+		}
+
+		next <- c
+	}()
+
+	synctest.Wait()
+
+	return next
+}
+
+// endBusy closes the connections in busy, and fails for one that is closed already.
+func endBusy(t *testing.T, busy []heldConn) {
+	t.Helper()
+
+	for i, c := range busy {
+		if err := c.SetDeadline(time.Time{}); err != nil {
+			t.Errorf("the busy connection %d closed: %v", i, err)
+		}
+
+		closeQuiet(c)
+	}
 }
 
 // TestABusyConnectionStaysOpen checks which connection the job proxy closes at the limit:
-// never one with a request or a tunnel, and first the one that has no request for the
-// longest time.
+// never one with a request, and first the one that has no request for the longest time.
 //
-// Guards under test: the remove for a request and for a tunnel, and the add for the end
-// of a request, in ServerState.
+// Guards under test: the remove in RequestBegan and the add in RequestAnswered.
 func TestABusyConnectionStaysOpen(t *testing.T) {
 	t.Parallel()
 
@@ -100,57 +133,36 @@ func TestABusyConnectionStaysOpen(t *testing.T) {
 		inner.clients = make(chan net.Conn, limit+1)
 		l := runnerproxysvc.NewSessionListenerForTest(inner, limit)
 
-		request, tunnel, done := stateConn(t, l), stateConn(t, l), stateConn(t, l)
-		request.ServerState(http.StateActive)
-		// The state hijacked alone is enough for a tunnel.
-		tunnel.ServerState(http.StateHijacked)
-		done.ServerState(http.StateActive)
+		busy := []heldConn{nextConn(t, l), nextConn(t, l)}
+		done := nextConn(t, l)
 
-		next := make(chan net.Conn, 1)
+		for _, c := range append(busy, done) {
+			c.RequestBegan()
+		}
 
-		go func() {
-			c, err := l.Accept()
-			if err != nil {
-				t.Errorf("Accept = %v", err)
-			}
-
-			next <- c
-		}()
-
-		synctest.Wait()
-
+		next := acceptLater(t, l)
 		if len(next) != 0 || inner.open.Load() != limit+1 {
 			t.Fatalf("%d open connections, want %d busy ones and one that waits", inner.open.Load(), limit)
 		}
 
-		// The request ends, so its connection has the state idle and is the one to close.
-		done.ServerState(http.StateIdle)
+		// The request ends, so its connection is the one to close.
+		done.RequestAnswered()
 		synctest.Wait()
 
-		if len(next) != 1 || inner.open.Load() != limit {
-			t.Fatalf(
-				"%d open connections after the end of a request, want %d with the new one",
-				inner.open.Load(),
-				limit,
-			)
+		if got := inner.open.Load(); len(next) != 1 || got != limit {
+			t.Fatalf("%d open connections after the end of a request, want %d with the new one", got, limit)
 		}
 
-		// A state that comes after the close does not add the connection again.
-		done.ServerState(http.StateIdle)
+		// An answer that comes after the close does not add the connection again.
+		done.RequestAnswered()
 
 		if runnerproxysvc.QuietForTest(l) != 1 {
 			t.Error("the closed connection is there again, want only the new one")
 		}
 
-		for name, c := range map[string]net.Conn{"request": request, "tunnel": tunnel} {
-			if err := c.SetDeadline(time.Time{}); err != nil {
-				t.Errorf("the connection with a %s closed: %v", name, err)
-			}
-		}
+		endBusy(t, busy)
 
-		closeQuiet(done)
-
-		for _, c := range []io.Closer{request, tunnel, <-next, l} {
+		for _, c := range []io.Closer{done, <-next, l} {
 			closeQuiet(c)
 		}
 
@@ -200,21 +212,24 @@ func (l chanListener) request(t *testing.T, head string) (net.Conn, int) {
 		return client, 0
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(client), nil)
+	line, err := bufio.NewReader(client).ReadString('\n')
 	if err != nil {
 		return client, 0
 	}
 
-	closeQuiet(resp.Body)
+	var status int
+	if _, err = fmt.Sscanf(line, "HTTP/1.1 %d", &status); err != nil {
+		t.Errorf("the answer begins with %q: %v", line, err)
+	}
 
-	return client, resp.StatusCode
+	return client, status
 }
 
 // TestRefusedBodiesDoNotHoldTheProxy checks that a step that sends many requests that get a
 // refusal, and never sends their bodies, does not stop the next connection. The server waits
 // for each of these bodies.
 //
-// Guards under test: tellRequest and serverState in the core of the job proxy, and the order
+// Guards under test: tellConn in the core of the job proxy, and the order
 // in Accept: with the close before the connection, the job proxy closes the newest connection.
 func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 	t.Parallel()
@@ -232,6 +247,27 @@ func TestRefusedBodiesDoNotHoldTheProxy(t *testing.T) {
 			holdsRefusedBodies(t, tt.header, tt.want)
 		})
 	}
+}
+
+// sendRefused sends n requests, each one on its own connection, that get the status want. It
+// returns the connections, which stay open on the side of the step.
+func sendRefused(t *testing.T, l chanListener, n int, request string, want int) []net.Conn {
+	t.Helper()
+
+	held := make([]net.Conn, 0, n)
+
+	for i := range n {
+		c, status := l.request(t, request)
+		held = append(held, c)
+
+		if status != want {
+			t.Errorf("connection %d = %d, want %d", i, status, want)
+
+			break
+		}
+	}
+
+	return held
 }
 
 // holdsRefusedBodies fills the job proxy with requests that have header and that get the
@@ -261,14 +297,12 @@ func holdsRefusedBodies(t *testing.T, header string, want int) {
 		body := "POST http://denied.example/x HTTP/1.1\r\nHost: denied.example\r\n" + basicOf(testCredential) +
 			header + "Content-Length: 200000\r\n\r\n"
 
-		for i := range runnerproxysvc.MaxSessionConnsForTest + 2 {
-			c, status := l.request(t, body)
-			defer closeQuiet(c)
-
-			if status != want {
-				t.Fatalf("connection %d = %d, want %d", i, status, want)
+		held := sendRefused(t, l, runnerproxysvc.MaxSessionConnsForTest+2, body, want)
+		defer func() {
+			for _, c := range held {
+				closeQuiet(c)
 			}
-		}
+		}()
 
 		if got := int(l.open.Load()); got != runnerproxysvc.MaxSessionConnsForTest {
 			t.Errorf("the step holds %d connections, want each of the %d", got, runnerproxysvc.MaxSessionConnsForTest)
