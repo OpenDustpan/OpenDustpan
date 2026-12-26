@@ -1,6 +1,7 @@
 package triggers_test
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -98,7 +99,9 @@ func checkDetail(t *testing.T, tc detailCase) {
 	auth := newAuthorizer(append(holdsAll(), "unit:read opentofu:other/x")...)
 	delete(auth.holds, tc.deny)
 	var records recordingAudit
-	r := newRigGuarded(t, sourceChecks{recordingAuthorizer: auth, fail: tc.fail}, slog.New(slog.DiscardHandler), nil,
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	r := newRigGuarded(t, sourceChecks{recordingAuthorizer: auth, fail: tc.fail}, logger, nil,
 		guardOptions{records: &records, limiter: writingLimiter()})
 	seedFollows(r, "")
 	row := r.store.triggers["trg-follows"]
@@ -132,6 +135,21 @@ func checkDetail(t *testing.T, tc detailCase) {
 		t.Error("GET wrote or fired a trigger")
 	}
 	checkReadAudit(t, records.denied(), tc.deny)
+	checkSourceLog(t, logs.String(), tc)
+}
+
+// checkSourceLog wants one line for a failed check of the source, without the
+// text of the cause, and no line for a refusal or a source that is gone.
+func checkSourceLog(t *testing.T, logs string, tc detailCase) {
+	t.Helper()
+	want := 0
+	if tc.fail {
+		want = 1
+	}
+	if strings.Count(logs, "cannot check the read of the source of a trigger") != want ||
+		strings.Contains(logs, errDatabaseDown.Error()) {
+		t.Errorf("log = %q, want %d lines of a failed check", logs, want)
+	}
 }
 
 func checkSourceReads(t *testing.T, tc detailCase, seen []string, resolutions, names int) {
@@ -217,4 +235,43 @@ func TestDeliveryFieldsOmitted(t *testing.T) {
 	const doc = `{"kind":"follows","source":{"id":"ws-2"}}`
 	check(http.MethodPost, basePath, doc, http.StatusCreated)
 	check(http.MethodPut, basePath+"/trg-1", doc, http.StatusOK)
+}
+
+// TestSaveOmitsHiddenDelivery takes the read of the source away after the write.
+// The answer of a save then has no name of the source and no delivery field.
+func TestSaveOmitsHiddenDelivery(t *testing.T) {
+	t.Parallel()
+	const doc = `{"kind":"follows","source":{"id":"ws-2"}}`
+	for method, path := range map[string]string{http.MethodPost: basePath, http.MethodPut: detailPath} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			auth := newAuthorizer(holdsAll()...)
+			r := newRig(t, auth)
+			if method == http.MethodPut {
+				seedFollows(r, "")
+			}
+			r.store.onPut = func() { delete(auth.holds, sourceRead) }
+			code, body, _ := do(t, r, method, path, doc)
+			if code/100 != 2 || !strings.Contains(body, unnamedSource) || strings.Contains(body, "delivery") {
+				t.Errorf("%s = %d %s, want an unnamed source and no delivery field", method, code, body)
+			}
+		})
+	}
+}
+
+// TestSaveWithAFailedSourceCheck wants a server error for a check that failed,
+// and no denied entry, because nothing refused the caller.
+func TestSaveWithAFailedSourceCheck(t *testing.T) {
+	t.Parallel()
+	var records recordingAudit
+	auth := newAuthorizer(holdsAll()...)
+	r := newRigGuarded(t, sourceChecks{recordingAuthorizer: auth, fail: true}, slog.New(slog.DiscardHandler), nil,
+		guardOptions{records: &records, limiter: writingLimiter()})
+	code, body, _ := do(t, r, http.MethodPost, basePath, `{"kind":"follows","source":{"id":"ws-2"}}`)
+	if code != http.StatusInternalServerError || strings.Contains(body, errDatabaseDown.Error()) {
+		t.Errorf("POST = %d %s, want 500 with no cause", code, body)
+	}
+	if len(records.denied()) != 0 || r.store.written() != 0 {
+		t.Error("a failed check wrote a denied entry or a trigger")
+	}
 }

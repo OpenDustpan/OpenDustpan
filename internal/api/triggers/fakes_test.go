@@ -178,10 +178,12 @@ type fakeStore struct {
 	writes   int
 	// putErr, when set, is the error of each Put, as a store refusal.
 	putErr error
+	// onPut, when set, runs after each stored trigger.
+	onPut func()
 }
 
 func newStore() *fakeStore {
-	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil}
+	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil, onPut: nil}
 }
 
 func (*fakeStore) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.Entry, trigger.Binding) error {
@@ -206,6 +208,9 @@ func (s *fakeStore) Put(_ context.Context, t trigger.Trigger, _ namespace.Fence,
 
 	s.triggers[t.ID] = t
 	s.writes++
+	if s.onPut != nil {
+		s.onPut()
+	}
 
 	return nil
 }

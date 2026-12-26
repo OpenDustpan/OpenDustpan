@@ -278,7 +278,7 @@ Indexes: (`namespace_id`, `next_attempt_ms`) for the pending rows, (`namespace_i
   "expiresAt": "2026-12-23T08:00:00Z"}}
 ```
 
-With the reason `job.limit`, `limit` holds the full limit, for example `{"name": "namespace", "maxOpenJobs": 1000}`. An ended delivery has `endedAt` in place of `nextAttemptAt` and `expiresAt`. `started` adds `job.id`, and `superseded` adds `newerVersion`. A trigger with no delivery has no field `delivery`. A caller that cannot read the source gets `"deliveryHidden": true` and no other field, and the server reads no delivery. The list route does not return deliveries.
+With the reason `job.limit`, `limit` holds the full limit, for example `{"name": "namespace", "maxOpenJobs": 1000}`. An ended delivery has `endedAt` in place of `nextAttemptAt` and `expiresAt`. `started` adds `job.id`, and `superseded` adds `newerVersion`. A trigger with no delivery has no field `delivery`. A caller that cannot read the source gets `"deliveryHidden": true` and no other field, and the server reads no delivery. A source that is gone and a failed check of the access give the same answer, so the answer does not tell which one it is. The server logs the class of a failed check. The list route does not return deliveries.
 
 **`PUT .../triggers/{trigger_id}`** answers with `canceledDeliveries`, a number, 0 or 1.
 

@@ -75,9 +75,12 @@ Expect 200. Check that `id` matches the saved ID, `kind` is `follows`,
 `true`, `lastSaver` is your sign-in subject and `needsNewSave` is `false`.
 The save request omits `runAsPrincipal`, so the trigger has no automatic identity.
 
-If you do not have `unit:read` on the source, this GET returns
-`"deliveryHidden": true`. You still get the ID and tool of the source.
-Its name is an empty string. The flag does not tell you if a delivery exists.
+If the server finds no proof that you can read the source, this GET returns
+`"deliveryHidden": true`. Then you do not have `unit:read` on the source, the
+source no longer exists, or the server could not do the check. The answer does
+not tell which one. For a check that failed, the server log has the message
+`cannot check the read of the source of a trigger`. You still get the ID and
+tool of the source. Its name is an empty string. The flag does not tell you if a delivery exists.
 The server does not yet read deliveries, even if you can read the source.
 In that case, it omits the flag. List and save responses also omit the flag.
 

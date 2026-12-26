@@ -772,11 +772,19 @@ func (h *Handler) readBeforeSave(ctx context.Context, in *trigger.SaveInput, t *
 
 // sourceResponse describes the source unit of a follows trigger. A source that
 // the inventory no longer knows, and a source that p cannot read, have their ID
-// and tool only. The boolean tells whether the caller lacks read access.
+// and tool only. The boolean is true when the server could not confirm that p can
+// read the source: p has no access, the source is gone, or the check failed. The
+// answer is the same for each cause. The log has the class of a failed check.
 func (h *Handler) sourceResponse(r *http.Request, p identity.Principal, source graph.Unit) (*unitResponse, bool) {
 	out := &unitResponse{ID: source.ID, Tool: toolLabel(source.Tool), Name: ""}
 
-	if !h.manager.CanRead(r.Context(), p, source) {
+	ok, err := h.manager.CanRead(r.Context(), p, source)
+	if err != nil {
+		faultlog.LogFault(r.Context(), h.logger, "cannot check the read of the source of a trigger",
+			faultlog.Cause(err), "trigger.source-read")
+	}
+
+	if !ok {
 		return out, true
 	}
 
