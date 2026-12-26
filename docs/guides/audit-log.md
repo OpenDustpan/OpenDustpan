@@ -112,9 +112,9 @@ An entry holds these fields:
   string. The other `Where` field is
   `channel`. An entry that records an action or a refusal of a console
   session has the channel `console`, also when the client declares another
-  one. Two kinds of entries can have the channel `api` for such a request:
-  the use of a break-glass pass, and an entry that the server writes for its
-  own follow-up work. A request with an access token can declare its
+  one. Three kinds of entries can have the channel `api` for such a request:
+  the use of a break-glass pass, an entry that the server writes for its
+  own follow-up work, and an entry with the count of [repeated denials](#the-limit-on-repeated-denials). A request with an access token can declare its
   channel in the `Dustpan-Channel` header (`api` or `console`). Unknown
   values are `api`. The approval, the cancel and the log redaction of a job,
   the connect of the built-in agent and a request for a blueprint do not read
@@ -420,7 +420,9 @@ All APIs of the server share one limit.
 For each principal, action, API, kind of object and namespace, the server writes the first denial in a window of 1 minute.
 It counts each other denial of that key in the window and writes nothing for it.
 The count goes out in the `reason` of the first entry of the next window (`N further refusals since the last entry`).
-When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one`).
+When the principal stops, the first denial of any principal after the window writes one entry with the action and the count (`N further refusals in the last window were not recorded one by one; they can come from any channel`).
+The `channel` of an entry with such a count is always `api`. It does not say where the refusals came from, because one count can stand for refusals of a console session and of an access token.
+In the same way, `N further refusals since the last entry` can count refusals of another channel than the one of its entry.
 The kind of a stack or a workspace includes its tool (`unit:pulumi`, `unit:opentofu`).
 A refusal on a workspace does not hide a refusal on a stack in the same namespace.
 The API is part of the key too.

@@ -84,7 +84,7 @@ type staleServer struct {
 	patterns []string
 }
 
-func newStaleServer(t *testing.T) staleServer {
+func newStaleServer(t *testing.T, extra ...dustpan.Option) staleServer {
 	t.Helper()
 
 	p := newPorts(t)
@@ -105,6 +105,7 @@ func newStaleServer(t *testing.T) staleServer {
 		dustpan.WithSettings(p.st.SettingStore(), access.SettingDeclarations(),
 			settingtest.StaticMap{setting.SettingFreshAuthEnabled: settingtest.File("true")}),
 	)
+	opts = append(opts, extra...)
 
 	srv, err := dustpan.NewServer(opts...)
 	if err != nil {

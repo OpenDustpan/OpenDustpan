@@ -766,6 +766,11 @@ func routeOf(req *http.Request) string {
 	return Clean(req.Method+" "+req.URL.Path, maxRouteBytes)
 }
 
+// anyChannel says that the channel of an entry with a count is not the source of the
+// refusals: the limiter keeps no channel, and one key can count refusals of a
+// console session and of an access token.
+const anyChannel = "they can come from any channel"
+
 // flushEntry returns the entry that carries the count of refusals of one key
 // that the limiter held back in a window that ended. The count of a namespace
 // that does not exist, and the count of the aggregate key of a principal, go in
@@ -782,13 +787,14 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
-	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", pending.Suppressed)
+	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one; %s",
+		pending.Suppressed, anyChannel)
 
 	if pending.Network != "" {
 		network, first := Clean(pending.Network, maxSubjectBytes), Clean(pending.First, maxSubjectBytes)
 		e.Reason = fmt.Sprintf(
-			"%d further refusals of clients of network %s were not recorded one by one; first client %s",
-			pending.Suppressed, network, first,
+			"%d further refusals of clients of network %s were not recorded one by one; first client %s; %s",
+			pending.Suppressed, network, first, anyChannel,
 		)
 	}
 
@@ -800,7 +806,8 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 func overflowEntry(suppressed int) audit.Entry {
 	e := baseEntry(audit.ServerScope, suppressedSubject, "denials:suppressed")
 	e.Object = "denials of untracked principals"
-	e.Reason = fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed)
+	e.Reason = fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window; %s",
+		suppressed, anyChannel)
 
 	return e
 }
