@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -86,7 +87,7 @@ func keptChain(t *testing.T) (*auditChain, keptState, audit.ChainRecord) {
 		EnteredMaintenance: true, MigratingAt: time.Time{}, LogReplaced: false,
 	}
 
-	if err = chain.store.SaveChainRecord(t.Context(), rec); err != nil {
+	if err = audittest.StoreRecord(t.Context(), chain.store, rec); err != nil {
 		t.Fatalf("save chain record: %v", err)
 	}
 

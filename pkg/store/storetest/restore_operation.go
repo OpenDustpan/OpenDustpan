@@ -484,7 +484,7 @@ func testRestoreOpFencedWrites(t *testing.T, newStore RestoreFactory) {
 func devReport(n int64) backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
 		Classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: n},
 	}
 }
@@ -992,6 +992,16 @@ func testRestoreOpHeldLeave(t *testing.T, newStore RestoreFactory) {
 		t.Errorf("leave with another claim: %v, want ErrClaimLost", err)
 	}
 
+	endWhileAChangeWaits(t, s, held, id)
+}
+
+// endWhileAChangeWaits ends the restore id of held failed, while a change of the
+// audit chain waits. The restore must end, and maintenance mode must stay.
+func endWhileAChangeWaits(t *testing.T, s RestoreStore, held durable.Operation, id backup.RestoreID) {
+	t.Helper()
+
+	ops := restorePortsOf(t, s).ops
+
 	_, err := ops.FinishRestore(t.Context(), held.Claim.Step(backup.RestoreStepFinish), backup.RestoreEnd{
 		ID: id, State: backup.RestoreFailed, Error: "failed", EndedAt: now(), DevReport: nil,
 		LeaveMaintenance: true,
@@ -1005,6 +1015,23 @@ func testRestoreOpHeldLeave(t *testing.T, newStore RestoreFactory) {
 	}
 
 	mustState(t, s, maintenance.StateMaintenance)
+}
+
+// EndRestoreWhileAChangeWaits ends a restore that entered maintenance mode on s
+// while a change of the audit chain waits, and returns the ID of the restore. The
+// mode stays, so the test of an adapter checks that the log of s says why.
+func EndRestoreWhileAChangeWaits(t *testing.T, s RestoreStore) backup.RestoreID {
+	t.Helper()
+
+	ops := restorePortsOf(t, s).ops
+	id := mustStartRestoreOp(t, ops)
+	held := mustClaimRestoreOp(t, s.DurableOperationsPort(), "instance-a")
+
+	enterByRestore(t, ops, held, id)
+	changeChainRecord(t, s, func(rec *audit.ChainRecord) { rec.Pending = true })
+	endWhileAChangeWaits(t, s, held, id)
+
+	return id
 }
 
 func testRestoreOpEnterOperator(t *testing.T, newStore RestoreFactory) {

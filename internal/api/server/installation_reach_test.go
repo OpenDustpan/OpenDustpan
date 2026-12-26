@@ -29,6 +29,8 @@ var errReachSettingRead = errors.New("reach setting read failed")
 // read and fails on each later read. It exercises the handler guard that runs
 // after an earlier reach-setting read in the same request.
 type reachSettingFirstOKThenFail struct {
+	// err is the error of each later read.
+	err   error
 	reads int
 }
 
@@ -39,7 +41,7 @@ func (r *reachSettingFirstOKThenFail) Effective(_ context.Context, _ setting.Sco
 
 	r.reads++
 	if r.reads > 1 {
-		return setting.Item{}, errReachSettingRead
+		return setting.Item{}, r.err
 	}
 
 	decl := reachSettingDeclaration()
@@ -470,7 +472,7 @@ func TestInstallationReachPrincipalListAdministrator(t *testing.T) {
 // TestInstallationReachFailedReadWritesOneAuditEntry checks the fail-closed
 // rule of the setting at the route: when the read of the setting fails, the
 // namespace route refuses the caller and the namespace holds one denied entry
-// with the reason of a failed decision.
+// with the reason of the failure.
 func TestInstallationReachFailedReadWritesOneAuditEntry(t *testing.T) {
 	t.Parallel()
 
@@ -478,16 +480,19 @@ func TestInstallationReachFailedReadWritesOneAuditEntry(t *testing.T) {
 		name   string
 		reader reachSettingFixed
 		want   int
+		reason string
 	}{
 		{
 			name:   "a failed read",
 			reader: reachSettingFixed{value: "true", fail: true, unavailable: false},
 			want:   http.StatusInternalServerError,
+			reason: refusalapi.ReasonFailed,
 		},
 		{
 			name:   "a store-unavailable read",
 			reader: reachSettingFixed{value: "true", fail: false, unavailable: true},
 			want:   http.StatusServiceUnavailable,
+			reason: refusalapi.ReasonStoreLost,
 		},
 	}
 
@@ -508,17 +513,15 @@ func TestInstallationReachFailedReadWritesOneAuditEntry(t *testing.T) {
 				t.Fatalf("namespace access review = %d %s, want %d", status, body, tc.want)
 			}
 
-			if count := countFailedDenials(t, f); count != 1 {
-				t.Fatalf("denied entries of nia with reason %q = %d, want 1",
-					refusalapi.ReasonFailed, count)
+			if count := countDenials(t, f, tc.reason); count != 1 {
+				t.Fatalf("denied entries of nia with reason %q = %d, want 1", tc.reason, count)
 			}
 		})
 	}
 }
 
-// countFailedDenials counts the denied entries of nia in acme with the reason
-// of a failed decision.
-func countFailedDenials(t *testing.T, f accessFixture) int {
+// countDenials counts the denied entries of nia in acme with reason.
+func countDenials(t *testing.T, f accessFixture, reason string) int {
 	t.Helper()
 
 	listing, err := f.store.List(t.Context(), "acme", audit.Page{Size: audit.DefaultPageSize, Before: 0})
@@ -531,7 +534,7 @@ func countFailedDenials(t *testing.T, f accessFixture) int {
 	for i := range listing.Entries {
 		e := listing.Entries[i]
 		if e.Outcome == audit.OutcomeDenied && e.Subject == "nia" &&
-			strings.HasPrefix(e.Reason, refusalapi.ReasonFailed) {
+			strings.HasPrefix(e.Reason, reason) {
 			count++
 		}
 	}
@@ -582,18 +585,30 @@ func TestInstallationReachPrincipalReadFailsAfterFirstRead(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		path string
+		name   string
+		path   string
+		err    error
+		reason string
 	}{
-		{name: "get principal", path: "/api/server/principals/prn-ns-bot"},
-		{name: "list groups of principal", path: "/api/server/principals/prn-ns-bot/groups"},
+		{
+			name: "get principal", path: "/api/server/principals/prn-ns-bot",
+			err: errReachSettingRead, reason: refusalapi.ReasonFailed,
+		},
+		{
+			name: "list groups of principal", path: "/api/server/principals/prn-ns-bot/groups",
+			err: errReachSettingRead, reason: refusalapi.ReasonFailed,
+		},
+		{
+			name: "get principal with a lost store", path: "/api/server/principals/prn-ns-bot",
+			err: namespace.ErrUnavailable, reason: refusalapi.ReasonStoreLost,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			reader := &reachSettingFirstOKThenFail{reads: 0}
+			reader := &reachSettingFirstOKThenFail{err: tc.err, reads: 0}
 			f := newAccessFixturePorts(t, accessPorts{
 				collections:   nil,
 				settings:      nil,
@@ -610,12 +625,14 @@ func TestInstallationReachPrincipalReadFailsAfterFirstRead(t *testing.T) {
 				t.Fatalf("body holds principal data: %s", body)
 			}
 
-			checkReachReadFailureAudit(t, f, reader)
+			checkReachReadFailureAudit(t, f, reader, tc.reason)
 		})
 	}
 }
 
-func checkReachReadFailureAudit(t *testing.T, f accessFixture, reader *reachSettingFirstOKThenFail) {
+func checkReachReadFailureAudit(
+	t *testing.T, f accessFixture, reader *reachSettingFirstOKThenFail, reason string,
+) {
 	t.Helper()
 
 	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -630,8 +647,8 @@ func checkReachReadFailureAudit(t *testing.T, f accessFixture, reader *reachSett
 			continue
 		}
 		denied++
-		if e.Reason != refusalapi.ReasonFailed {
-			t.Fatalf("denied reason = %q, want %q", e.Reason, refusalapi.ReasonFailed)
+		if e.Reason != reason {
+			t.Fatalf("denied reason = %q, want %q", e.Reason, reason)
 		}
 	}
 	if denied != 1 {
@@ -688,7 +705,7 @@ func TestInstallationReachSettingPatchNeedsFreshStep(t *testing.T) {
 
 func TestGrantSettingsFailureAudit(t *testing.T) {
 	t.Parallel()
-	reader := &reachSettingFirstOKThenFail{reads: 0}
+	reader := &reachSettingFirstOKThenFail{err: errReachSettingRead, reads: 0}
 	f := newAccessFixturePorts(
 		t,
 		accessPorts{collections: nil, settings: nil, authzSettings: reader},
