@@ -221,10 +221,19 @@ func (s *queuedStore) RequireDefaults(context.Context, *job.Job, []job.Gate, nam
 	return s.denyErr
 }
 
-// HoldDefaults records the entry of the approval default wait.
-func (s *queuedStore) HoldDefaults(_ context.Context, _ *job.Job, _ namespace.Fence, e audit.Entry) error {
+// Hold records the entry of a wait. The entry of a freeze is a denial of the
+// dispatch too, so it goes to the denials.
+func (s *queuedStore) Hold(
+	ctx context.Context, _ *job.Job, h job.WaitHold, f namespace.Fence, e audit.Entry,
+) error {
 	if s.holdErr != nil {
 		return s.holdErr
+	}
+
+	s.holds = append(s.holds, h)
+
+	if h.Reason == job.WaitFrozen {
+		return s.DenyStart(ctx, f, e)
 	}
 
 	s.held = append(s.held, e)

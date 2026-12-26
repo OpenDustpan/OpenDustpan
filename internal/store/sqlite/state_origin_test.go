@@ -149,10 +149,32 @@ func awaitingWriteBackJob(
 	}
 
 	j := job.Job{
-		ID: job.ID(ident.NewID(job.IDPrefix)), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 0,
-		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
-		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		WaitsFor:       "",
+		Reason:         "",
+		Current:        0,
+		StartedBy:      "al",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		NamespaceID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationApply, Purpose: job.PurposeNone, Executor: job.ExecutorWriteBack,
 			Location: job.Location{
@@ -253,8 +275,12 @@ func unlockedForWrites(
 
 	ov := namespace.Overrides{Forced: false, Unlocked: true}
 
-	if err := s.SetOverrides(t.Context(), fence.Namespace, ov, fence); err != nil {
-		t.Fatalf("SetOverrides = %v", err)
+	entry := stateWriteEntry(unit)
+	entry.Action = "namespace:set-overrides"
+	entry.Object = fence.Namespace.String()
+
+	if err := s.SetOverridesRecording(t.Context(), fence.Namespace, ov, fence, entry); err != nil {
+		t.Fatalf("SetOverridesRecording = %v", err)
 	}
 
 	w, err := s.GetWorkspaceByID(t.Context(), workspace.ID(unit.UnitID()))
@@ -284,10 +310,32 @@ func stateWriteJob(t *testing.T, s *sqlite.Store, fence namespace.Fence, unit id
 	}
 
 	j := job.Job{
-		ID: job.ID(ident.NewID(job.IDPrefix)), State: job.StateQueued, Wait: job.WaitNone, Reason: "", Current: 0,
-		StartedBy: "al", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil,
-		Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "",
-		Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{}, NamespaceID: "",
+		ID: job.ID(
+			ident.NewID(job.IDPrefix),
+		),
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		WaitsFor:       "",
+		Reason:         "",
+		Current:        0,
+		StartedBy:      "al",
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
+		NamespaceID:    "",
+		Intent:         nil,
+		Cleanup:        nil,
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
 			Location: job.Location{

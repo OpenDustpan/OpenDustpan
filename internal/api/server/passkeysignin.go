@@ -62,7 +62,7 @@ import (
 
 // Paths and names of the passkey sign-in.
 const (
-	signInWebauthnBeginPath  = "/api/dustpan/v1/sign-in/passkey/begin"
+	signInWebauthnBeginPath  = sessionauth.FactorSignInPath
 	signInWebauthnFinishPath = "/api/dustpan/v1/sign-in/passkey/finish"
 	signInWebauthnAuditActor = "sign-in:passkey"
 	// The reasons of the refusals that spend no unit of a budget. Each one has

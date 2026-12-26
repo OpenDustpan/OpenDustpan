@@ -148,10 +148,17 @@ func (q Query) Undeclared() []string {
 		return nil
 	}
 
+	return q.Except(q.declared...)
+}
+
+// Except returns the names of the query that are not in known, sorted. A route
+// that the description does not hold has no declared names, so its handler
+// names the ones that it reads.
+func (q Query) Except(known ...string) []string {
 	var out []string
 
 	for name := range q.values {
-		if !slices.Contains(q.declared, name) {
+		if !slices.Contains(known, name) {
 			out = append(out, name)
 		}
 	}
@@ -274,6 +281,7 @@ var requestHeaders = map[string]string{
 	"Content-Type":    "the media type of the request body",
 	"Idempotency-Key": "the shared parameter IdempotencyKey",
 	"If-Match":        "the shared parameters IfMatch and IfMatchRequired",
+	"If-None-Match":   "the shared parameter IfNoneMatch",
 	CSRFHeader:        "the security scheme csrfHeader",
 	// The headers below change no answer of a route, or only name where the
 	// request comes from. The description has no place for them.

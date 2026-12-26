@@ -2,6 +2,7 @@ package outputsharesvc_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
@@ -16,7 +17,7 @@ func TestCheckerAuditStoreOutage(t *testing.T) {
 		f.rules.missing = missing
 		dec, err := f.checker.CheckRead(t.Context(), f.request)
 		if !errors.Is(err, outputsharesvc.ErrJobReadAudit) ||
-			dec != (outputshare.Decision{Kind: "", Rule: "", Secrets: false}) {
+			!reflect.DeepEqual(dec, outputshare.Decision{Kind: "", Rules: nil, Secrets: false}) {
 			t.Fatalf("read with missing rule %t and failed audit = %+v, %v", missing, dec, err)
 		}
 	}
