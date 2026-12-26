@@ -175,11 +175,11 @@ func decode(text []byte) (*yaml.Node, error) {
 	return doc.Content[0], nil
 }
 
-// scalarTags are the types of a value that a block can hold. A null is not one of them:
-// a key with no value could look like a setting that has an effect.
-//
-//nolint:gochecknoglobals // A fixed list, read only.
-var scalarTags = []string{"!!str", "!!int", "!!float", "!!bool", "!!timestamp"}
+// isScalarTag reports whether a block can hold a value with this tag. A null is not one of
+// them: a key with no value could look like a setting that has an effect.
+func isScalarTag(tag string) bool {
+	return slices.Contains([]string{"!!str", "!!int", "!!float", "!!bool", "!!timestamp"}, tag)
+}
 
 // checkNode refuses, at any depth, an anchor, an alias, a merge key, a tag of another
 // type, a null and an expression.
@@ -220,7 +220,7 @@ func checkTag(n *yaml.Node) error {
 		return invalidAt(n, "tags are not allowed")
 	case n.Kind == yaml.ScalarNode && tag == "!!merge":
 		return invalidAt(n, "merge keys are not allowed")
-	case n.Kind == yaml.ScalarNode && !slices.Contains(scalarTags, tag):
+	case n.Kind == yaml.ScalarNode && !isScalarTag(tag):
 		return invalidAt(n, "a value must be a text, a number or a boolean: leave out a key that has no value")
 	default:
 		return nil
@@ -238,7 +238,7 @@ func eachField(n *yaml.Node, what string, set func(key string, value *yaml.Node)
 		return invalidAt(n, what+" must be a map")
 	}
 
-	seen := make(map[string]bool, len(n.Content)/2) //nolint:mnd // A map node holds a key and a value for each entry.
+	seen := map[string]bool{}
 
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		key, value := n.Content[i], n.Content[i+1]

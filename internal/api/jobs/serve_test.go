@@ -150,7 +150,7 @@ func TestJobAnswerShowsTheExecution(t *testing.T) {
 		"profile": {
 			job.ExecutorRunner, fromProfile,
 			`"execution":{"stepsOrigin":{"source":"default"},"timeouts":{"plan":"1h30m0s"},` +
-				`"timeoutsOrigin":{"source":"profile","profileId":"prf-1","revision":4,"digest":"` + digest + `"}}`,
+				`"timeoutsOrigin":{"source":"profile","profile":"prf-1","revision":4,"digest":"` + digest + `"}}`,
 		},
 		"write-back": {job.ExecutorWriteBack, none, ""},
 	} {

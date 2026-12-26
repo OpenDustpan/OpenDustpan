@@ -7639,7 +7639,7 @@
           "digest": {
             "type": "string"
           },
-          "profileId": {
+          "profile": {
             "type": "string"
           },
           "revision": {
