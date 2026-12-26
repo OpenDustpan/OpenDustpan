@@ -62,6 +62,11 @@ func noWork() answer {
 	return answer{status: http.StatusNoContent, body: nil, retryAfter: 0, raw: nil}
 }
 
+// retired is the answer to a poll that ends the loop.
+func retired() answer {
+	return refusal(http.StatusForbidden, protocol.ErrorRetired, 0)
+}
+
 // refusal is an error answer with the protocol code.
 func refusal(status int, code string, retryAfter time.Duration) answer {
 	return answer{
@@ -245,8 +250,20 @@ func testConfig(t *testing.T, srv *fakeServer, ticks *fakeTicks) client.Config {
 	}
 
 	return client.Config{
-		Server: testServer, Transport: srv, RunnerID: testRunner, Key: priv, NextKey: nil, Keys: nil, Release: "0.0.1",
-		Lease: runner.DefaultLease, Wait: time.Second, Ticker: ticks.ticker, Now: testNow, Random: nil, Logger: nil,
+		Server:      testServer,
+		Transport:   srv,
+		RunnerID:    testRunner,
+		Key:         priv,
+		NextKey:     nil,
+		Keys:        nil,
+		Release:     "0.0.1",
+		Concurrency: 0,
+		Lease:       runner.DefaultLease,
+		Wait:        time.Second,
+		Ticker:      ticks.ticker,
+		Now:         testNow,
+		Random:      nil,
+		Logger:      nil,
 	}
 }
 

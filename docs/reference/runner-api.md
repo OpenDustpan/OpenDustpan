@@ -282,6 +282,12 @@ After a restart in the middle of a rotation, the program gives both keys to the
 loop. The loop continues with the key that the server holds. Without a key
 store, the loop writes a warning, and the runner must join again after 30 days.
 
+A runner runs up to `concurrency` phases at a time, with one open poll. The
+runner loop polls only while it has room for one more phase. When one claim is
+lost or canceled, or its work fails, the other claims go on. A drain, from the
+server or from the program, stops the polls: the loop ends after the open
+poll and the running claims end. To stop them too, the program ends the context of the loop.
+
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
 runner reads, and the server never claims a phase or sweep above that version.
