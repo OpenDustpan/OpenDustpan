@@ -97,7 +97,7 @@ func readFailStart(
 		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	})
 	if err != nil {
 		t.Fatalf("NewService = %v", err)

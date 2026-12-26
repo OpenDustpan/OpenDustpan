@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/schema"
@@ -228,9 +229,12 @@ type Recorder func(ctx context.Context, reason string)
 
 // Outcome is the answer of Admit. Allowed is true when the write may go on.
 // Otherwise exactly one of Unavailable and Refusal is set:
-//   - Unavailable is the error of a store that cannot take the decision
-//     record. It is not a decision of a gate: the adapter answers the 503 of
-//     every other write path for it, and the client may retry.
+//   - Unavailable is the error of a store that is lost or that cannot take the
+//     decision record. It is not a decision of a gate: the adapter answers the
+//     503 of every other write path for it, and the client may retry. The
+//     audit entry of a lost store has the reason StoreLostReason. When a gate
+//     refused the write and only its decision record is lost, the entry names
+//     the refusal and ends with UnrecordedText.
 //   - Refusal is the refusal that the client must keep. Code is its code of
 //     the catalog, and Detail is its text on one line.
 //
@@ -258,6 +262,12 @@ const (
 	UnknownResultText = "The gates gave a result that this server does not know, so the write is refused."
 	// NoGuardText is the message when the adapter has no guard.
 	NoGuardText = "The server has no state.write guard, so the write is refused."
+	// StoreLostReason is the reason in the audit entry of a write that the
+	// server could not decide, because the store was lost.
+	StoreLostReason = refusal.ReasonStoreLost
+	// UnrecordedText ends the reason in the audit entry of a write that the
+	// gates refused, when the store did not take the decision record.
+	UnrecordedText = "; the decision record was not stored"
 	// NoRecorderText is the message when the adapter cannot write the audit
 	// entry of a refusal.
 	NoRecorderText = "The server cannot record a refusal of this write, so the write is refused."
@@ -406,6 +416,12 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	// write is refused and no gate sees an empty fact. The refusal and the
 	// audit entry name the cause.
 	if w.StateErr != nil {
+		// A lost store is an outage and not a refusal: the client sends the
+		// write again. The write still does not go on.
+		if errors.Is(w.StateErr, namespace.ErrUnavailable) {
+			return storeLost(ctx, log, w, record, w.StateErr), true
+		}
+
 		faultlog.LogFault(
 			ctx,
 			log,
@@ -418,6 +434,18 @@ func (a *Admitter) precheck(ctx context.Context, log *slog.Logger, w Write, reco
 	}
 
 	return Outcome{Allowed: false, Unavailable: nil, Refusal: nil, Code: "", Detail: "", Record: ""}, false
+}
+
+// storeLost returns the Outcome of a write while the store is lost. The write
+// does not go on, so it writes an audit entry when the audit log can still take
+// one. The reason names the outage, because the server knows of no gate and no
+// rule that refused the write. See unrecordedRefusal for the other case.
+func storeLost(ctx context.Context, log *slog.Logger, w Write, record Recorder, err error) Outcome {
+	log.WarnContext(ctx, "state write not decided: the store is not available",
+		slog.String("object", w.Unit.String()), slog.Any("error", err))
+	record(ctx, StoreLostReason)
+
+	return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
 }
 
 // stateUnreadable returns the refusal of a write whose state the adapter could
@@ -462,7 +490,30 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	// another instance or run later. The check reads the chain of the error,
 	// so it also finds the cause inside a refusal that says the decision
 	// record could not be written.
-	if errors.Is(err, schema.ErrBinaryBelowMinimum) || errors.Is(err, namespace.ErrUnavailable) {
+	lost, belowMinimum := errors.Is(err, namespace.ErrUnavailable), errors.Is(err, schema.ErrBinaryBelowMinimum)
+
+	// The gates did refuse this write, and only the record of it is lost. The
+	// client may still send the write again, so the answer is the same. The
+	// audit entry names the refusal.
+	if code, ok := unrecordedRefusal(err); ok {
+		log.WarnContext(ctx, "state write refused, but the store did not take the decision record",
+			slog.String("object", w.Unit.String()), slog.String("code", code), slog.Any("error", err))
+		record(ctx, refusedReason(code)+UnrecordedText)
+
+		if lost || belowMinimum {
+			return Outcome{Allowed: false, Unavailable: err, Refusal: nil, Code: "", Detail: "", Record: ""}
+		}
+
+		// Any other error of the store is no reason to send the write again.
+		// The entry is written, so refuse gets no recorder.
+		return refuse(ctx, log, w, nil, notDecided(ctx, log, err))
+	}
+
+	if lost {
+		return storeLost(ctx, log, w, record, err)
+	}
+
+	if belowMinimum {
 		log.WarnContext(ctx, "state write not decided: the store cannot take the decision record",
 			slog.String("object", w.Unit.String()), slog.Any("error", err))
 		record(ctx, "the store cannot take the decision record")
@@ -482,6 +533,25 @@ func guardError(ctx context.Context, log *slog.Logger, w Write, record Recorder,
 	}
 
 	return refuse(ctx, log, w, record, refused)
+}
+
+// unrecordedRefusal returns the code of the refusal of the gates whose decision
+// record is lost, and true. It returns false when the gates did not refuse the
+// write, and when they could not decide because the store was lost.
+func unrecordedRefusal(err error) (string, bool) {
+	unrecorded, ok := errors.AsType[*gate.UnrecordedRefusalError](err)
+	if !ok || unrecorded == nil || unrecorded.Refusal == nil ||
+		errors.Is(unrecorded.Refusal, namespace.ErrUnavailable) {
+		return "", false
+	}
+
+	return gate.Code(unrecorded.Refusal)
+}
+
+// refusedReason returns the reason in the audit entry of a write that is
+// refused with code.
+func refusedReason(code string) string {
+	return "state.write refused with " + code
 }
 
 // jobModelDenial reports whether refused is a refusal of the job model: it
@@ -567,7 +637,7 @@ func refuse(ctx context.Context, log *slog.Logger, w Write, record Recorder, ref
 		slog.Any("messages", logMessages(refused.Messages)))
 
 	if record != nil {
-		record(ctx, "state.write refused with "+code)
+		record(ctx, refusedReason(code))
 	}
 
 	return Outcome{
