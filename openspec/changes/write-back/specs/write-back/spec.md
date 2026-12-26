@@ -132,6 +132,10 @@ The server SHALL delete the branch of a job that ended without success only when
 - **WHEN** a person pushes a commit to the branch of a job, and then the job is canceled
 - **THEN** the review request is closed, the branch stays, and the job says that it stays because it has a different commit
 
+#### Scenario: A person opened a review request from the branch
+- **WHEN** a different account than the one of the connection opened the open review request of the branch, or the open one has a different target
+- **THEN** the review request and the branch stay, and the job says why
+
 #### Scenario: A person pushes during the cleanup
 - **WHEN** a person pushes a commit after the server read the head of the branch and before the delete
 - **THEN** the Git host refuses the delete, and the branch stays with the commit of the person
@@ -154,7 +158,7 @@ The server SHALL delete the branch of a job that ended without success only when
 
 ### Requirement: A canceled direct push is not hidden
 
-When a person cancels a job with a direct push and its deliver phase had a claim and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
+When a person cancels a job with a direct push and its deliver phase began the commit and ends with no record of a delivery, the server SHALL end the job as `canceled` with a reason that says that the commit can be on the branch and that names the trailer of the commit.
 
 #### Scenario: Cancel after a crash of a direct push
 - **WHEN** the server stops after the direct push and before the record of the delivery, and a person cancels the job
@@ -163,6 +167,10 @@ When a person cancels a job with a direct push and its deliver phase had a claim
 #### Scenario: Cancel while the result of the push is not known
 - **WHEN** the push gets a timeout, the lookup of the commit fails, and a person cancels the job
 - **THEN** the job is `canceled` with the same reason
+
+#### Scenario: Unknown result with no cancel
+- **WHEN** the push gets a timeout and the lookup of the commit fails
+- **THEN** the job is `failed`, and the reason says that the commit can be on the branch and names the trailer
 
 ### Requirement: Commit trailer text
 

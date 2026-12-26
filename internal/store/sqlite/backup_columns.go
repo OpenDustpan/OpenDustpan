@@ -146,6 +146,9 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"token_id",
 				"journal_records_changed",
 				backupColJobID,
+				"job_operation",
+				"job_claim",
+				"job_fence",
 				"git_head",
 				"cli_version",
 			},
@@ -590,8 +593,12 @@ func sqliteOutputSharingBackupTables() []sqliteBackupTable {
 			table: backup.TableOutputSharingRules,
 			columns: []string{
 				backupColNamespace, "id", "producer_kind", "producer_id", "consumer_kind", "consumer_namespace",
-				"consumer_id", "created_by", backupColCreatedAtMs,
+				"consumer_id", "created_by", backupColCreatedAtMs, "shares_each_plain", backupColVersion,
 			},
+		},
+		{
+			table:   backup.TableOutputSharingRuleOutputs,
+			columns: []string{backupColNamespace, "rule_id", backupColName, "secret"},
 		},
 	}
 }

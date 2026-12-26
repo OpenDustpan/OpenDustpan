@@ -37,6 +37,15 @@
         "schema": {
           "type": "string"
         }
+      },
+      "IfNoneMatch": {
+        "description": "The value * makes the object only when it does not exist. When it exists, the answer is 412 and nothing changes. A request with If-Match and If-None-Match answers 400.",
+        "in": "header",
+        "name": "If-None-Match",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "schemas": {
@@ -2910,6 +2919,9 @@
       },
       "DecisionRecordUnit": {
         "properties": {
+          "cause": {
+            "type": "string"
+          },
           "digest": {
             "type": "string"
           },
@@ -2930,8 +2942,8 @@
           }
         },
         "required": [
+          "cause",
           "digest",
-          "facts",
           "gates",
           "result",
           "unit"
@@ -3537,6 +3549,7 @@
           "gate.limit-membership",
           "gate.limited",
           "gate.not-found",
+          "gate.object-exists",
           "gate.rule-failed",
           "gate.unavailable",
           "gate.version-conflict",
@@ -3575,6 +3588,8 @@
           "job.finished",
           "job.frozen",
           "job.gate-enforced",
+          "job.git-host-refused",
+          "job.git-host-unavailable",
           "job.invalid",
           "job.limit",
           "job.log-not-available",
@@ -3590,6 +3605,7 @@
           "job.policy-denied",
           "job.self-approval",
           "job.source-filter-unavailable",
+          "job.too-many-edits",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -3757,6 +3773,7 @@
           "request.idempotency-key-unavailable",
           "request.idempotency-key-unsupported",
           "request.if-match-invalid",
+          "request.if-none-match-invalid",
           "request.invalid-object",
           "request.invalid-path",
           "request.invalid-query",
@@ -4833,6 +4850,9 @@
           "breakGlass": {
             "$ref": "#/components/schemas/JobBreakGlass"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/JobCleanup"
+          },
           "closed": {
             "$ref": "#/components/schemas/JobClosed"
           },
@@ -4872,6 +4892,9 @@
             "type": "object"
           },
           "namespace": {
+            "type": "string"
+          },
+          "notice": {
             "type": "string"
           },
           "operation": {
@@ -4944,6 +4967,9 @@
           },
           "wait": {
             "type": "string"
+          },
+          "writeBack": {
+            "$ref": "#/components/schemas/JobWriteBack"
           }
         },
         "required": [
@@ -5016,6 +5042,29 @@
         ],
         "type": "object"
       },
+      "JobCleanup": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "branch",
+          "state"
+        ],
+        "type": "object"
+      },
       "JobClosed": {
         "properties": {
           "at": {
@@ -5060,6 +5109,45 @@
         },
         "required": [
           "delivery"
+        ],
+        "type": "object"
+      },
+      "JobEdit": {
+        "properties": {
+          "keys": {
+            "additionalProperties": {
+              "description": "Any JSON value."
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
+        ],
+        "type": "object"
+      },
+      "JobEditFile": {
+        "properties": {
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "path"
         ],
         "type": "object"
       },
@@ -5703,6 +5791,28 @@
         "required": [
           "name",
           "tool"
+        ],
+        "type": "object"
+      },
+      "JobWriteBack": {
+        "properties": {
+          "chosenBy": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/JobEditFile"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "chosenBy",
+          "delivery",
+          "files"
         ],
         "type": "object"
       },
@@ -9328,6 +9438,17 @@
         ],
         "type": "object"
       },
+      "RevealJobPlanRequest": {
+        "properties": {
+          "plan": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
       "RollbackProfileRequest": {
         "properties": {
           "reason": {
@@ -9495,6 +9616,9 @@
           "name": {
             "type": "string"
           },
+          "network": {
+            "type": "string"
+          },
           "pool": {
             "type": "string"
           },
@@ -9522,6 +9646,7 @@
           "labels",
           "lastSeenAt",
           "name",
+          "network",
           "pool",
           "release",
           "status"
@@ -11227,6 +11352,12 @@
         "properties": {
           "breakFreezeReason": {
             "type": "string"
+          },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/JobEdit"
+            },
+            "type": "array"
           },
           "location": {
             "oneOf": [
@@ -13902,6 +14033,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -14186,6 +14320,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -14899,6 +15036,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -16804,6 +16944,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -17060,6 +17203,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -17283,6 +17429,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18049,6 +18198,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18337,6 +18489,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -18592,6 +18747,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -19046,6 +19204,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -20355,6 +20516,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -21229,6 +21393,10 @@
             "object": "unit"
           },
           {
+            "action": "unit:write-back",
+            "object": "unit"
+          },
+          {
             "action": "namespace:break-freeze",
             "object": "namespace"
           }
@@ -21688,6 +21856,101 @@
           },
           {
             "action": "job:read-logs",
+            "object": "unit"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/plan/reveal": {
+      "post": {
+        "operationId": "revealJobPlan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The largest number of changes on the page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The nextPageToken of the page before, for the same plan.",
+            "in": "query",
+            "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevealJobPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPlanSummary"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "jobs"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "namespace:read",
+            "object": "namespace"
+          },
+          {
+            "action": "job:read",
+            "object": "unit"
+          },
+          {
+            "action": "job:read-plans",
+            "object": "unit"
+          },
+          {
+            "action": "unit:read-secrets",
             "object": "unit"
           }
         ]
@@ -28604,6 +28867,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -28805,6 +29071,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -29092,6 +29361,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -29388,6 +29660,9 @@
           },
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {

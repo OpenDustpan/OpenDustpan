@@ -83,7 +83,8 @@ one line ending at the end of the file.
 
 The issuer must use HTTPS. It must have no user information, no query and
 no fragment. The server refuses the start with such an issuer, and it does not
-change the issuer. The IDs `dev` and `local` are reserved: the server refuses
+change the issuer. The IDs `dev`, `housekeeping`,
+`identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token` are reserved: the server refuses
 them for `--oidc-provider` and `--ldap-provider` at start. The server reads the
 discovery document of the
 provider at the first sign-in, not at start. So the server starts while the
@@ -138,7 +139,9 @@ The rules:
 - A change applies at the next sign-in, with no restart.
 - The issuer must be an `https` URL, with no user name or password, no query
   and no fragment. The server accepts an `http` URL only on a loopback host,
-  for tests. The IDs `dev` and `local` are reserved: the server refuses them.
+  for tests. The IDs `dev`, `housekeeping`,
+  `identity-provider`, `local`, `scim-token`, `sign-in`, `system` and `token`
+  are reserved: the server refuses them.
 - The server does not read the discovery document of a new provider. The
   first sign-in through a provider with a bad issuer answers 502.
 - At a sign-in, the server reads the discovery document from the issuer.
@@ -322,7 +325,7 @@ server also refuses a request with the cookie from another site. An
 
 A console on another origin sends a preflight request. For an origin in
 `--allowed-origins`, the server allows the headers `Authorization`,
-`Content-Type`, `Dustpan-Channel`, `Idempotency-Key`, `If-Match` and
+`Content-Type`, `Dustpan-Channel`, `Idempotency-Key`, `If-Match`, `If-None-Match` and
 `X-Dustpan-CSRF`, and the methods GET, POST, PUT, PATCH and DELETE, with
 credentials. It caches the answer for 600 seconds. On an answer to a request,
 the server sets `Access-Control-Expose-Headers: Retry-After, ETag, Idempotent-Replayed`,

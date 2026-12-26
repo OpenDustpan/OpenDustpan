@@ -89,6 +89,11 @@ DELETE FROM output_sharing_rules
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
     AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id);
 
+-- name: DeleteOutputSharingRuleOutputs :exec
+-- Removes each output that the rule names, before a new selection.
+DELETE FROM output_sharing_rule_outputs
+WHERE namespace = sqlc.arg(namespace) AND rule_id = sqlc.arg(rule_id);
+
 -- name: DeleteOutputSharingRulesOfCollection :many
 -- Remove rules of this namespace that name the collection by stable ID.
 DELETE FROM output_sharing_rules
@@ -116,8 +121,15 @@ SELECT EXISTS (SELECT 1 FROM inventory WHERE namespace = sqlc.arg(namespace) AND
 -- name: GetOutputSharingRule :one
 -- One rule by ID, when its producer is the producer of the call. The producer
 -- names are the names that its stable ID has now.
+-- Each output of the rule is p (plain) or s (secret) and the bytes of its name
+-- in hexadecimal, with a comma between two outputs.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -134,17 +146,27 @@ WHERE r.namespace = sqlc.arg(namespace) AND r.id = sqlc.arg(id)
 -- transaction. A rule with the same producer and consumer is not written.
 INSERT INTO output_sharing_rules (
     namespace, id, producer_kind, producer_id, consumer_kind, consumer_namespace, consumer_id,
-    created_by, created_at_ms
+    created_by, created_at_ms, shares_each_plain, version
 ) VALUES (
     sqlc.arg(namespace), sqlc.arg(id), sqlc.arg(producer_kind), sqlc.arg(producer_id), sqlc.arg(consumer_kind),
-    sqlc.arg(consumer_namespace), sqlc.arg(consumer_id), sqlc.arg(created_by), sqlc.arg(created_at_ms)
+    sqlc.arg(consumer_namespace), sqlc.arg(consumer_id), sqlc.arg(created_by), sqlc.arg(created_at_ms),
+    CAST(sqlc.arg(shares_each_plain) AS BIGINT) = 1, 1
 )
 ON CONFLICT DO NOTHING;
+
+-- name: InsertOutputSharingRuleOutput :exec
+INSERT INTO output_sharing_rule_outputs (namespace, rule_id, name, secret)
+VALUES (sqlc.arg(namespace), sqlc.arg(rule_id), sqlc.arg(name), sqlc.arg(secret));
 
 -- name: ListOutputSharingRulesOfProducer :many
 -- The rules whose producer is exactly the producer of the call, ordered by ID.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -162,7 +184,12 @@ ORDER BY r.id;
 -- collection of the unit or the namespace, and name the consumer. A consumer
 -- matches by stable ID in the producer namespace. A name never matches.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
-    r.created_by, r.created_at_ms,
+    r.created_by, r.created_at_ms, CAST(CAST(r.shares_each_plain AS INTEGER) AS BIGINT) AS shares_each_plain, r.version,
+    CAST(COALESCE((
+        SELECT string_agg(CASE WHEN o.secret THEN 's' ELSE 'p' END || encode(convert_to(o.name, 'UTF8'), 'hex'), ',')
+        FROM output_sharing_rule_outputs AS o
+        WHERE o.namespace = r.namespace AND o.rule_id = r.id
+    ), '') AS TEXT) AS outputs,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
     COALESCE(pu.name, ''::text)::text AS producer_unit_name,
     COALESCE(pc.name, ''::text)::text AS producer_collection_name
@@ -183,6 +210,18 @@ WHERE r.namespace = sqlc.arg(namespace)
         OR (r.consumer_kind = 'collection' AND sqlc.arg(consumer_collection_id)::text <> ''
             AND r.consumer_id = sqlc.arg(consumer_collection_id)))
 ORDER BY r.id;
+
+-- name: UpdateOutputSharingRuleSelection :execrows
+-- Changes the rule only at the version that the caller read, and only when its
+-- producer is the producer of the call.
+-- Defense in depth: the store reads the rule of this producer first. The producer
+-- stays in the condition so that a new caller cannot change a rule of another
+-- producer.
+UPDATE output_sharing_rules
+SET shares_each_plain = CAST(sqlc.arg(shares_each_plain) AS BIGINT) = 1, version = version + 1
+WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
+    AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id)
+    AND version = sqlc.arg(version);
 
 -- name: GetNamespaceSourceFilter :one
 SELECT source_filter
@@ -351,15 +390,15 @@ FOR NO KEY UPDATE;
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head, cli_version
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);
+    created_by, restored_from, token_id, job_id, job_operation, job_claim, job_fence, git_head, cli_version
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21);
 
 -- name: GetUpdate :one
 -- One statement finds the stack by its reference and reads the update, so the
 -- read needs no transaction. No stack and no update both return no row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -374,6 +413,7 @@ SET status = @status, version = @version, revision = @revision,
     lease_digest = @lease_digest, lease_expires_at_ms = @lease_expires_at_ms,
     started_at_ms = @started_at_ms, ended_at_ms = @ended_at_ms,
     journal_version = @journal_version, token_id = @token_id, job_id = @job_id,
+    job_operation = @job_operation, job_claim = @job_claim, job_fence = @job_fence,
     cli_version = @cli_version
 WHERE stack_id = @stack_id AND id = @id
   AND revision = @expected_revision;
@@ -410,7 +450,7 @@ WHERE namespace = $3 AND project = $4 AND name = $5 AND deleted_at_ms IS NULL;
 -- read needs no transaction. No stack and no running update both return no row.
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -424,7 +464,7 @@ WHERE st.namespace = @namespace AND st.project = @project AND st.name = @name AN
 SELECT st.project, st.name AS stack_name,
        u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -436,7 +476,7 @@ ORDER BY st.project, st.name, u.id;
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.job_operation, u.job_claim, u.job_fence, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -450,9 +490,17 @@ SELECT EXISTS (
     SELECT 1 FROM updates WHERE stack_id = $1 AND id = $2
 );
 
+-- name: GetUpdateJob :one
+-- The job of an update and the claim that it had at the start. Only the start
+-- of the update writes these columns, and the caller holds the row of the
+-- stack that each start locks, so the read takes no lock on the update.
+SELECT job_id, job_operation, job_claim, job_fence
+FROM updates
+WHERE stack_id = $1 AND id = $2;
+
 -- name: GetUpdateLeaseForShare :one
 -- Locks the update so a concurrent cancel waits until this write commits.
-SELECT status, lease_digest
+SELECT status, lease_digest, job_id, job_operation, job_claim, job_fence
 FROM updates
 WHERE stack_id = $1 AND id = $2
 FOR SHARE;
@@ -2564,10 +2612,20 @@ SELECT pg_advisory_unlock(sqlc.arg(class)::int, hashtext(current_schema()))::boo
 -- each other.
 SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':passkey sign-in challenges', 0));
 
--- name: LockServerAuditScope :exec
+-- name: LockServerAuditScope :execrows
 -- Orders the appends of the audit scope @server, which has no namespace row
--- to lock. The key is fixed: 0x6175646974 is "audit" in ASCII.
-SELECT pg_advisory_xact_lock(418581342580);
+-- to lock. The key holds the search path, which each connection of the store
+-- gets from its configuration and which names the live schema. So installations
+-- that share a database in several schemas do not wait for each other. The key
+-- does not use current_schema(): during the rename of a restore swap that
+-- function can return the old name, or NULL. A NULL key takes no lock, so an
+-- empty path gives no row, and the caller refuses the write (see
+-- takeServerAuditLock).
+SELECT pg_advisory_xact_lock(k.key)
+FROM (
+    SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':server audit scope', 0) AS key
+) AS k
+WHERE k.key IS NOT NULL;
 
 -- name: PutGroupMapping :execrows
 INSERT INTO group_mappings (source, source_id, claim_value, group_id, created_by, created_at_ms)
@@ -3004,13 +3062,11 @@ FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessTokenByDigest :one
 -- The token, its owner and the token policy of the installation in one read,
--- so a policy change applies to the next lookup on every instance.
--- The live check is num_nulls(p.deleted_at_ms) = 1, not IS NULL, so no
--- partial index of the live rows can serve this lookup by ID.
--- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+-- so a policy change applies to the next lookup on every instance. The row of a
+-- deleted owner comes back too: the adapter refuses it and names the token.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
   t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
-  p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
+  p.disabled_at_ms AS principal_disabled_at_ms, p.deleted_at_ms AS principal_deleted_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
   ), 0), COALESCE((
@@ -3023,7 +3079,7 @@ SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expire
 FROM access_tokens t
 JOIN principals p ON p.id = t.principal_id
 CROSS JOIN access_token_policy ap
-WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1;
+WHERE t.digest = $1 AND ap.id = 1;
 
 -- name: ListAccessTokens :many
 SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
@@ -4237,6 +4293,10 @@ UPDATE durable_operations
 SET claim_expires_at_ms = sqlc.arg('expires_at_ms')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
 
+-- name: DeleteDurableSteps :exec
+-- Removes the steps of an operation that runs again.
+DELETE FROM durable_steps WHERE operation_id = $1;
+
 -- name: DurableStepExists :one
 SELECT EXISTS (SELECT 1 FROM durable_steps WHERE operation_id = $1 AND name = $2) AS done;
 
@@ -4261,6 +4321,15 @@ SET state = sqlc.arg('state')::text, last_error = sqlc.arg('last_error')::text,
   not_before_ms = sqlc.arg('not_before_ms')::bigint, claim_owner = NULL, claim_expires_at_ms = NULL,
   updated_at_ms = sqlc.arg('now_ms')::bigint
 WHERE id = sqlc.arg('id')::text;
+
+-- name: RestartDurableOperation :exec
+-- Makes a succeeded operation pending again. The attempt and the claim token
+-- stay, so the next claim gets a larger token.
+UPDATE durable_operations
+SET state = 'pending', expiries = 0, deadline_releases = 0, failures = 0, last_error = '',
+  claim_owner = NULL, claim_expires_at_ms = NULL, cancel_requested = FALSE, cancel_requested_at_ms = 0,
+  not_before_ms = sqlc.arg('now_ms')::bigint, updated_at_ms = sqlc.arg('now_ms')::bigint
+WHERE id = sqlc.arg('id')::text AND state = 'succeeded';
 
 -- name: CancelDurableOperation :exec
 UPDATE durable_operations
@@ -5028,6 +5097,27 @@ FROM workspace_claims AS c JOIN workspaces AS w ON w.id = c.workspace_id
 WHERE c.state = 'accepted' AND c.job_id <> '' AND c.job_id > sqlc.arg(after_job) AND w.namespace = sqlc.arg(namespace)
 ORDER BY c.job_id
 LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: GetJobClaim :one
+-- The claim that one job has now on the operation of its current phase, for
+-- the check of an update that a job started, with the failover version of the
+-- namespace. A job of another unit and a job with no operation give no row.
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id) AND j.unit_id = sqlc.arg(unit_id);
+
+-- name: GetJobClaimForShare :one
+-- GetJobClaim with the row of the job and then the row of the operation held
+-- until the transaction ends, so that a cancel, a takeover or a move to
+-- another phase cannot commit between the check and the write.
+SELECT j.state AS job_state, o.id AS operation_id, o.state AS operation_state,
+       o.claim_owner, o.claim_token, o.claim_expires_at_ms, n.failover_version
+FROM jobs AS j JOIN durable_operations AS o ON o.id = j.current_operation
+JOIN namespaces AS n ON n.id = j.namespace_id
+WHERE j.id = sqlc.arg(id) AND j.unit_id = sqlc.arg(unit_id)
+FOR SHARE OF j, o;
 
 -- name: LockJobForClaimEnd :one
 -- The run of one job, for the check before its claims end: the namespace,
@@ -6982,11 +7072,14 @@ JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.unit_tool = sqlc.arg(unit_tool) AND t.unit_id = sqlc.arg(unit_id);
 
 -- name: CountDeclaredFollowers :one
--- Count distinct dependents for a delete, without the graph page limit.
+-- Count distinct dependents for a delete, without the graph page limit. The
+-- subquery lets the planner search the triggers of one namespace instead of a
+-- scan of all of them.
 SELECT count(*) FROM (
     SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
     JOIN namespaces AS n ON n.id = t.namespace_id
-    WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.source_namespace = n.name
+    WHERE t.namespace_id = (SELECT owner.id FROM namespaces AS owner WHERE owner.name = sqlc.arg(namespace))
+      AND t.kind = 'follows' AND t.source_namespace = n.name
       AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
       AND (EXISTS (SELECT 1 FROM inventory AS i
                    WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)

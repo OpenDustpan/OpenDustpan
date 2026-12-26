@@ -225,7 +225,7 @@ func permanentRestoreError(err error) bool {
 		ErrCorrupt, ErrSchemaMismatch, ErrSchemaBeforeBaseline, ErrNotFound, ErrInvalidID, ErrFailed,
 		ErrCleanupDeferralLimit, ErrSwapRollbackLimit,
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
-		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, maintenance.ErrActiveWork,
+		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, ErrPreBackupNotRun, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,
 		secret.ErrWrapperMismatch, secret.ErrDecrypt,
 	} {
@@ -412,6 +412,11 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 	}
 }
 
+// refusalAccessMismatch is the reason of the end entry of a restore that
+// ErrRestoreAccessMismatch stopped.
+const refusalAccessMismatch = "the backup was refused: it does not agree with the current access tables, " +
+	"which this restore keeps; read the restore for the namespaces"
+
 // refusalReason returns the reason of the end entry of a restore that cause
 // stopped: the text of the rule when a rule refused the backup, and empty for
 // any other cause. The text is a server constant, so it holds nothing from
@@ -419,6 +424,11 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 func refusalReason(cause error) string {
 	if errors.Is(cause, localuser.ErrNoSignInPath) {
 		return "the backup was refused: " + localuser.ErrNoSignInPath.Error()
+	}
+
+	// The names of the namespaces are in the restore row only.
+	if errors.Is(cause, ErrRestoreAccessMismatch) {
+		return refusalAccessMismatch
 	}
 
 	return ""
@@ -505,6 +515,10 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 		return nil, err
 	}
 
+	if claimErr := s.checkStageClaim(ctx, sc.Fence, in.ID); claimErr != nil {
+		return nil, claimErr
+	}
+
 	staged, report, err := s.live.StageRestore(ctx, area, stage)
 	if err != nil {
 		return nil, fmt.Errorf("stage backup %s for restore %s: %w", in.BackupID, in.ID, err)
@@ -539,6 +553,30 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.NotHeld = dev.notHeld
 
 	return encodeStageResult(in, area, pinned, dev)
+}
+
+// checkStageClaim checks the claim of f just before the stage of restore id
+// copies the backup into its area. A holder that lost its claim before the
+// stage copies nothing, and leaves no area that only a later restore drops. A
+// restore whose row ended needs no stage, and no retry changes that, so the
+// error is permanent.
+//
+// Defense in depth: the area carries the claim token, and the record of the
+// step is fenced, so the swap never uses the area of a stale holder. This
+// check stays so that a stale holder does not copy at all. It does not rely
+// on the name of the area or on the record.
+func (s *RestoreService) checkStageClaim(ctx context.Context, f durable.StepFence, id RestoreID) error {
+	err := s.live.CheckRestoreFence(ctx, f, id)
+	if err == nil {
+		return nil
+	}
+
+	wrapped := fmt.Errorf("check the claim before the stage of restore %s: %w", id, err)
+	if errors.Is(err, ErrRestoreNotRunning) {
+		return durable.Permanent(wrapped)
+	}
+
+	return wrapped
 }
 
 // encodeStageResult encodes the result of the stage step of restore in.
@@ -685,6 +723,10 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 		return nil, fmt.Errorf("check the binary of restore %s: %w", in.ID, err)
 	}
 
+	if err := s.checkKeptAccess(ctx, sc, in); err != nil {
+		return nil, err
+	}
+
 	check := backupKeyCheck{target: s.target, peeker: s.live, id: in.BackupID, manifest: manifest, key: s.key}
 	if err := check.run(ctx); err != nil {
 		return nil, err
@@ -705,6 +747,43 @@ func (s *RestoreService) stepCheck(ctx context.Context, sc durable.StepContext, 
 	}
 
 	return nil, nil
+}
+
+// checkKeptAccess refuses a restore that keeps the access tables when a
+// current access row names an entity that is not the same one in the backup.
+// It runs before maintenance mode and before the backup of the live data, and
+// also for a check-only restore, so the preview gives the refusal of the run.
+//
+// Defense in depth: the swap makes the same check under its own lock. This
+// check stays so that the refusal comes before any change; the swap does not
+// rely on it, because the live data can change between the two.
+func (s *RestoreService) checkKeptAccess(ctx context.Context, sc durable.StepContext, in restoreInput) error {
+	// A request that replaces the access tables never keeps them, so it needs
+	// no read of the setting that decides about the others.
+	if !in.KeepAccessTables || !s.decideSwap(ctx, in).KeepAccessTables {
+		return nil
+	}
+
+	_, area, err := stageResultOf(sc.Operation)
+	if err != nil {
+		return err
+	}
+
+	if err := s.live.CheckKeptAccess(ctx, area); err != nil {
+		return fmt.Errorf("check the kept access tables of restore %s: %w", in.ID, err)
+	}
+
+	return nil
+}
+
+// decideSwap makes the swap decision of in, with the decision of a test when
+// one is set.
+func (s *RestoreService) decideSwap(ctx context.Context, in restoreInput) SwapDecision {
+	if s.decide != nil {
+		return s.decide(ctx, in)
+	}
+
+	return s.swapDecision(ctx, in)
 }
 
 // stepEnter enters maintenance mode under the claim, and confirms it. A
@@ -1101,12 +1180,7 @@ func (s *RestoreService) stepSwap(ctx context.Context, sc durable.StepContext, i
 	// restore that would keep the access tables can widen, so the setting
 	// never gives a caller a right that the route did not check
 	// (server:restore).
-	decide := s.swapDecision
-	if s.decide != nil {
-		decide = s.decide
-	}
-
-	d := decide(ctx, in)
+	d := s.decideSwap(ctx, in)
 
 	// Defense in depth: the store and the decoder of the swap record check the
 	// decision too; this check stays so that a decision that keeps or widens
@@ -1421,6 +1495,18 @@ func (s *RestoreService) leave(
 // stepCleanup deletes the temporary blob keys of this restore and of each
 // restore that ended, then drops the old live data and the staging areas.
 func (s *RestoreService) stepCleanup(ctx context.Context, sc durable.StepContext, in restoreInput) ([]byte, error) {
+	// The deletes change a store that the fence does not guard, so the claim is
+	// checked just before them. A holder that lost its claim deletes nothing.
+	// The check reads the fence before the row, so ErrRestoreNotRunning comes
+	// from a live holder: the cleanup of a row that ended goes on.
+	//
+	// Defense in depth: the drop of the areas below checks the fence in its own
+	// transaction. This check stays because that transaction does not cover the
+	// blob store.
+	if err := s.live.CheckRestoreFence(ctx, sc.Fence, in.ID); err != nil && !errors.Is(err, ErrRestoreNotRunning) {
+		return nil, fmt.Errorf("check the claim before the cleanup of restore %s: %w", in.ID, err)
+	}
+
 	if err := s.deleteTempKeys(ctx, in.ID); err != nil {
 		return nil, err
 	}

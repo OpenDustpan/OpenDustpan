@@ -84,9 +84,10 @@ func TestRootLauncherRunsTheRealTools(t *testing.T) {
 			env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
 			c := claimAPhase(t, env)
 
-			code, stderr := startLauncher(t, env, &launcherCall{
+			cmd, stderr := startLauncher(t, env, &launcherCall{
 				bin: bin, handoff: c.handoff, shim: shim, workDir: run.work, attr: attr,
 			})
+			code := waitLauncher(t, cmd)
 			out := readFileIn(t, run.out)
 			t.Logf("the launcher ended with %d:\n%s\nthe tool wrote:\n%s", code, stderr, out)
 
@@ -250,7 +251,8 @@ resource "random_pet" "greeting" {}
 // pulumiRootTool writes a Pulumi program, and returns its path and the script
 // that starts the Pulumi CLI with PULUMI_HOME, which holds the plugin cache. The
 // step init installs a plugin and makes a stack, and the step plan runs a
-// preview. The state is in a directory, so the script needs no token.
+// preview. The state is in a directory, so the script needs no token. The job is
+// an OpenTofu job, so the script also writes the plan file of the step plan.
 func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2e.Install) toolSource {
 	t.Helper()
 
@@ -278,7 +280,7 @@ func pulumiRootTool(t *testing.T, fetcher *e2e.Fetcher, run *rootToolRun, cli e2
 		"  pulumi plugin install resource terraform " + e2e.TerraformPluginVersion + " --exact --file '" + plugin + "'\n" +
 		"  exec pulumi stack init dev --non-interactive\n" +
 		"fi\n" +
-		"exec pulumi preview --stack dev --non-interactive\n"}
+		"pulumi preview --stack dev --non-interactive\n" + writePlan}
 }
 
 // firstStepFailed checks that the job failed at its first step, with the exit
