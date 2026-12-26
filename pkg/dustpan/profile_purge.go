@@ -58,7 +58,8 @@ func newProfilePurger(svc services, cfg *settings) (profilePurger, error) {
 	}
 
 	profiles, err := newProfileService(profileInputs{
-		store: cfg.profiles.store, openSessions: cfg.profiles.sessions, entries: cfg.namespaceStore,
+		store: cfg.profiles.store, openSessions: cfg.profiles.sessions,
+		attachments: cfg.profiles.attachments, entries: cfg.namespaceStore,
 		namespaces: svc.namespaces, sealer: svc.secrets, authenticator: cfg.authenticator,
 		authorizer: cfg.authorizer, sessions: nil, policies: nil, idempotency: nil, denialLimiter: nil,
 		onFailure: nil, logger: cfg.logger, now: cfg.now, retention: cfg.softDeleteRetention,

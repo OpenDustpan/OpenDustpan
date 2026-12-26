@@ -2115,6 +2115,25 @@ func (q *Queries) CountPrincipalsWithSubjectPrefix(ctx context.Context, prefix i
 	return count, err
 }
 
+const countProfileAttachmentsOfProfile = `-- name: CountProfileAttachmentsOfProfile :one
+SELECT COUNT(*)
+FROM profile_attachments
+WHERE namespace_id = ?1 AND profile_id = ?2
+`
+
+type CountProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// The number of attachments of one profile.
+func (q *Queries) CountProfileAttachmentsOfProfile(ctx context.Context, arg CountProfileAttachmentsOfProfileParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countProfileTags = `-- name: CountProfileTags :one
 SELECT COUNT(*)
 FROM profile_tags
@@ -5269,6 +5288,98 @@ func (q *Queries) DeletePrincipal(ctx context.Context, arg DeletePrincipalParams
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteProfileAttachment = `-- name: DeleteProfileAttachment :execrows
+DELETE FROM profile_attachments
+WHERE namespace_id = ?1 AND id = ?2 AND version = ?3
+`
+
+type DeleteProfileAttachmentParams struct {
+	NamespaceID string
+	ID          string
+	Version     int64
+}
+
+func (q *Queries) DeleteProfileAttachment(ctx context.Context, arg DeleteProfileAttachmentParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteProfileAttachment, arg.NamespaceID, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteProfileAttachmentsOfObject = `-- name: DeleteProfileAttachmentsOfObject :many
+DELETE FROM profile_attachments
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+    AND object_kind = ?2 AND object_id = ?3
+RETURNING id
+`
+
+type DeleteProfileAttachmentsOfObjectParams struct {
+	Namespace  string
+	ObjectKind string
+	ObjectID   string
+}
+
+// Removes the attachments that a unit or a collection of the namespace holds,
+// when the object goes for good.
+func (q *Queries) DeleteProfileAttachmentsOfObject(ctx context.Context, arg DeleteProfileAttachmentsOfObjectParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, deleteProfileAttachmentsOfObject, arg.Namespace, arg.ObjectKind, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteProfileAttachmentsOfProfile = `-- name: DeleteProfileAttachmentsOfProfile :many
+DELETE FROM profile_attachments
+WHERE namespace_id = ?1 AND profile_id = ?2
+RETURNING id
+`
+
+type DeleteProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+}
+
+// Removes the attachments of a deleted profile before its purge.
+func (q *Queries) DeleteProfileAttachmentsOfProfile(ctx context.Context, arg DeleteProfileAttachmentsOfProfileParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, deleteProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteProfileLabels = `-- name: DeleteProfileLabels :exec
@@ -11156,6 +11267,101 @@ func (q *Queries) GetPrincipalState(ctx context.Context, id string) (GetPrincipa
 	return i, err
 }
 
+const getProfileAttachment = `-- name: GetProfileAttachment :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
+    CAST(COALESCE(u.name, d.name, '') AS TEXT) AS unit_name,
+    CAST(COALESCE(c.name, '') AS TEXT) AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = ?1 AND a.id = ?2
+`
+
+type GetProfileAttachmentParams struct {
+	NamespaceID string
+	ID          string
+}
+
+type GetProfileAttachmentRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// One attachment. The names are the names that the stable ID of its object has
+// now. A deleted unit keeps its name until its purge.
+// Two units with one ID give two rows, and the caller refuses them.
+func (q *Queries) GetProfileAttachment(ctx context.Context, arg GetProfileAttachmentParams) ([]GetProfileAttachmentRow, error) {
+	rows, err := q.db.QueryContext(ctx, getProfileAttachment, arg.NamespaceID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetProfileAttachmentRow
+	for rows.Next() {
+		var i GetProfileAttachmentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getProfileAttachmentVersion = `-- name: GetProfileAttachmentVersion :one
+SELECT version
+FROM profile_attachments
+WHERE namespace_id = ?1 AND id = ?2
+`
+
+type GetProfileAttachmentVersionParams struct {
+	NamespaceID string
+	ID          string
+}
+
+// The version of one attachment, with no other column: a detach reads it from a
+// row that does not decode.
+func (q *Queries) GetProfileAttachmentVersion(ctx context.Context, arg GetProfileAttachmentVersionParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getProfileAttachmentVersion, arg.NamespaceID, arg.ID)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
+}
+
 const getProfileOpenSession = `-- name: GetProfileOpenSession :one
 SELECT namespace_id, id, root_profile_id, owner_kind, owner_id, consumer, paths, sealed,
        created_at_ms, expires_at_ms
@@ -16256,6 +16462,48 @@ func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) er
 		arg.CreatedBy,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
+	)
+	return err
+}
+
+const insertProfileAttachment = `-- name: InsertProfileAttachment :exec
+INSERT INTO profile_attachments (
+    namespace_id, id, profile_id, object_kind, object_id, tag, position, authority_id, created_by, created_at_ms,
+    version
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5,
+    ?6, ?7, ?8, ?9, ?10,
+    ?11
+)
+`
+
+type InsertProfileAttachmentParams struct {
+	NamespaceID string
+	ID          string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	Tag         string
+	Position    int64
+	AuthorityID string
+	CreatedBy   string
+	CreatedAtMs int64
+	Version     int64
+}
+
+func (q *Queries) InsertProfileAttachment(ctx context.Context, arg InsertProfileAttachmentParams) error {
+	_, err := q.db.ExecContext(ctx, insertProfileAttachment,
+		arg.NamespaceID,
+		arg.ID,
+		arg.ProfileID,
+		arg.ObjectKind,
+		arg.ObjectID,
+		arg.Tag,
+		arg.Position,
+		arg.AuthorityID,
+		arg.CreatedBy,
+		arg.CreatedAtMs,
+		arg.Version,
 	)
 	return err
 }
@@ -23670,6 +23918,301 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 			&i.Namespace,
 			&i.BreakGlass,
 			&i.GroupCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachmentSlots = `-- name: ListProfileAttachmentSlots :many
+SELECT profile_id, position
+FROM profile_attachments
+WHERE namespace_id = ?1 AND object_kind = ?2
+    AND object_id = ?3
+ORDER BY position
+`
+
+type ListProfileAttachmentSlotsParams struct {
+	NamespaceID string
+	ObjectKind  string
+	ObjectID    string
+}
+
+type ListProfileAttachmentSlotsRow struct {
+	ProfileID string
+	Position  int64
+}
+
+// The profile and the position of each attachment that one object holds.
+func (q *Queries) ListProfileAttachmentSlots(ctx context.Context, arg ListProfileAttachmentSlotsParams) ([]ListProfileAttachmentSlotsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileAttachmentSlots, arg.NamespaceID, arg.ObjectKind, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentSlotsRow
+	for rows.Next() {
+		var i ListProfileAttachmentSlotsRow
+		if err := rows.Scan(&i.ProfileID, &i.Position); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachments = `-- name: ListProfileAttachments :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
+    CAST(COALESCE(u.name, d.name, '') AS TEXT) AS unit_name,
+    CAST(COALESCE(c.name, '') AS TEXT) AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = ?1 AND a.id > ?2
+    AND (CAST(?3 AS TEXT) = '' OR a.profile_id = ?3)
+    AND (CAST(?4 AS TEXT) = ''
+        OR (a.object_kind = ?4 AND a.object_id = ?5))
+ORDER BY a.id
+LIMIT ?6
+`
+
+type ListProfileAttachmentsParams struct {
+	NamespaceID string
+	AfterID     string
+	ProfileID   string
+	ObjectKind  string
+	ObjectID    string
+	PageLimit   int64
+}
+
+type ListProfileAttachmentsRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// One page of the attachments of a namespace, ordered by ID. An empty
+// profile_id means each profile, and an empty object_kind means each object.
+func (q *Queries) ListProfileAttachments(ctx context.Context, arg ListProfileAttachmentsParams) ([]ListProfileAttachmentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileAttachments,
+		arg.NamespaceID,
+		arg.AfterID,
+		arg.ProfileID,
+		arg.ObjectKind,
+		arg.ObjectID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentsRow
+	for rows.Next() {
+		var i ListProfileAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachmentsForUnit = `-- name: ListProfileAttachmentsForUnit :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
+    CAST(COALESCE(u.name, d.name, '') AS TEXT) AS unit_name,
+    CAST(COALESCE(c.name, '') AS TEXT) AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = ?1
+    AND (a.object_kind = 'namespace'
+        OR (a.object_kind = 'unit' AND a.object_id = ?2)
+        OR (a.object_kind = 'collection' AND a.object_id = (
+            SELECT mc.id
+            FROM collection_members AS m
+            JOIN collections AS mc ON mc.namespace = m.namespace AND mc.name_key = m.collection_key
+            WHERE m.unit_id = ?2 AND m.namespace = n.name
+        )))
+ORDER BY CASE a.object_kind WHEN 'namespace' THEN 1 WHEN 'collection' THEN 2 ELSE 3 END, a.position
+`
+
+type ListProfileAttachmentsForUnitParams struct {
+	NamespaceID string
+	UnitID      string
+}
+
+type ListProfileAttachmentsForUnitRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// The attachments that cover a unit, in merge order: the namespace, the
+// collection that holds the unit now, the unit, each by position.
+// Defense in depth: the ID of a collection is unique in the database, so the
+// join on c.id finds one row. The namespace in that join stays so that a schema
+// without the constraint gives no name of another namespace.
+func (q *Queries) ListProfileAttachmentsForUnit(ctx context.Context, arg ListProfileAttachmentsForUnitParams) ([]ListProfileAttachmentsForUnitRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsForUnit, arg.NamespaceID, arg.UnitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentsForUnitRow
+	for rows.Next() {
+		var i ListProfileAttachmentsForUnitRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProfileAttachmentsOfProfile = `-- name: ListProfileAttachmentsOfProfile :many
+SELECT a.id, a.profile_id, a.object_kind, a.object_id, a.tag, a.position, a.authority_id, a.created_by,
+    a.created_at_ms, a.version,
+    CAST(COALESCE(u.tool, d.tool, '') AS TEXT) AS unit_tool,
+    CAST(COALESCE(u.name, d.name, '') AS TEXT) AS unit_name,
+    CAST(COALESCE(c.name, '') AS TEXT) AS collection_name
+FROM profile_attachments AS a
+JOIN namespaces AS n ON n.id = a.namespace_id
+LEFT JOIN inventory AS u ON a.object_kind = 'unit' AND u.namespace = n.name AND u.unit_id = a.object_id
+LEFT JOIN inventory_deleted AS d ON a.object_kind = 'unit' AND d.namespace = n.name AND d.unit_id = a.object_id
+LEFT JOIN collections AS c ON a.object_kind = 'collection' AND c.namespace = n.name AND c.id = a.object_id
+WHERE a.namespace_id = ?1 AND a.profile_id = ?2
+ORDER BY a.id
+LIMIT ?3
+`
+
+type ListProfileAttachmentsOfProfileParams struct {
+	NamespaceID string
+	ProfileID   string
+	PageLimit   int64
+}
+
+type ListProfileAttachmentsOfProfileRow struct {
+	ID             string
+	ProfileID      string
+	ObjectKind     string
+	ObjectID       string
+	Tag            string
+	Position       int64
+	AuthorityID    string
+	CreatedBy      string
+	CreatedAtMs    int64
+	Version        int64
+	UnitTool       string
+	UnitName       string
+	CollectionName string
+}
+
+// The first attachments of one profile, ordered by ID.
+func (q *Queries) ListProfileAttachmentsOfProfile(ctx context.Context, arg ListProfileAttachmentsOfProfileParams) ([]ListProfileAttachmentsOfProfileRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProfileAttachmentsOfProfile, arg.NamespaceID, arg.ProfileID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfileAttachmentsOfProfileRow
+	for rows.Next() {
+		var i ListProfileAttachmentsOfProfileRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProfileID,
+			&i.ObjectKind,
+			&i.ObjectID,
+			&i.Tag,
+			&i.Position,
+			&i.AuthorityID,
+			&i.CreatedBy,
+			&i.CreatedAtMs,
+			&i.Version,
+			&i.UnitTool,
+			&i.UnitName,
+			&i.CollectionName,
 		); err != nil {
 			return nil, err
 		}
@@ -31121,6 +31664,32 @@ type SetPlacementRulePositionParams struct {
 func (q *Queries) SetPlacementRulePosition(ctx context.Context, arg SetPlacementRulePositionParams) error {
 	_, err := q.db.ExecContext(ctx, setPlacementRulePosition, arg.Position, arg.Namespace, arg.ID)
 	return err
+}
+
+const setProfileAttachmentAuthority = `-- name: SetProfileAttachmentAuthority :execrows
+UPDATE profile_attachments
+SET authority_id = ?1, version = version + 1
+WHERE namespace_id = ?2 AND id = ?3 AND version = ?4
+`
+
+type SetProfileAttachmentAuthorityParams struct {
+	AuthorityID string
+	NamespaceID string
+	ID          string
+	Version     int64
+}
+
+func (q *Queries) SetProfileAttachmentAuthority(ctx context.Context, arg SetProfileAttachmentAuthorityParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setProfileAttachmentAuthority,
+		arg.AuthorityID,
+		arg.NamespaceID,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setProfileSettings = `-- name: SetProfileSettings :execrows

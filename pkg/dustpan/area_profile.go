@@ -30,12 +30,15 @@ type profileSettings struct {
 	// sessions keeps the open sessions. It is set with the store: without
 	// it the server serves no profile route.
 	sessions profile.Sessions
+	// attachments keeps the profile attachments. It is set with the store:
+	// without it the server does not start.
+	attachments profile.Attachments
 }
 
 // defaultProfileSettings returns the profile settings before any option
 // runs: no store.
 func defaultProfileSettings() profileSettings {
-	return profileSettings{store: nil, sessions: nil}
+	return profileSettings{store: nil, sessions: nil, attachments: nil}
 }
 
 // WithProfileStore sets the store of profiles. It is optional: without it the
@@ -50,6 +53,12 @@ func WithProfileSessions(st profile.Sessions) Option {
 	return func(o *settings) { o.profiles.sessions = st }
 }
 
+// WithProfileAttachments sets the store of profile attachments. A server with
+// a profile store needs it: without it New returns ErrMissingOption.
+func WithProfileAttachments(st profile.Attachments) Option {
+	return func(o *settings) { o.profiles.attachments = st }
+}
+
 // profileInputs holds the values that newProfileHandler reads. The
 // assembly fills each field; the profile area reads no other value.
 type profileInputs struct {
@@ -59,6 +68,8 @@ type profileInputs struct {
 	// openSessions keeps the open sessions, or is nil: then the server
 	// serves no profile route.
 	openSessions profile.Sessions
+	// attachments keeps the profile attachments.
+	attachments profile.Attachments
 	// entries is the namespace store. It must keep audit entries too.
 	entries    namespace.Store
 	namespaces *namespace.Service
@@ -100,6 +111,10 @@ func newProfileHandler(in profileInputs) (http.Handler, error) {
 
 	if in.openSessions == nil {
 		return nil, fmt.Errorf("%w: profile sessions", ErrMissingOption)
+	}
+
+	if in.attachments == nil {
+		return nil, fmt.Errorf("%w: profile attachments", ErrMissingOption)
 	}
 
 	profiles, err := newProfileService(in)

@@ -1354,6 +1354,26 @@ CREATE TABLE principals (
     break_glass boolean DEFAULT false NOT NULL
 );
 
+CREATE TABLE profile_attachments (
+    namespace_id text NOT NULL,
+    id text NOT NULL,
+    profile_id text NOT NULL,
+    object_kind text NOT NULL,
+    object_id text NOT NULL,
+    tag text NOT NULL,
+    "position" bigint NOT NULL,
+    authority_id text NOT NULL,
+    created_by text NOT NULL,
+    created_at_ms bigint NOT NULL,
+    version bigint NOT NULL,
+    CONSTRAINT profile_attachments_authority_check CHECK (((authority_id <> ''::text) AND (created_by <> ''::text))),
+    CONSTRAINT profile_attachments_id_check CHECK ((id ~ '^pat-[a-z0-9-]{1,63}$'::text)),
+    CONSTRAINT profile_attachments_object_check CHECK ((((object_kind = 'namespace'::text) AND (object_id = ''::text)) OR ((object_kind = ANY (ARRAY['collection'::text, 'unit'::text])) AND (object_id <> ''::text)))),
+    CONSTRAINT profile_attachments_position_check CHECK ((("position" >= 1) AND ("position" <= 100))),
+    CONSTRAINT profile_attachments_tag_check CHECK (((length(tag) >= 1) AND (length(tag) <= 63))),
+    CONSTRAINT profile_attachments_version_check CHECK ((version >= 1))
+);
+
 CREATE TABLE profile_open_sessions (
     namespace_id text NOT NULL,
     id text NOT NULL,
@@ -2580,6 +2600,15 @@ ALTER TABLE ONLY principal_session_generations
 ALTER TABLE ONLY principals
     ADD CONSTRAINT principals_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_pkey PRIMARY KEY (namespace_id, id);
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_position_key UNIQUE (namespace_id, object_kind, object_id, "position");
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_profile_key UNIQUE (namespace_id, object_kind, object_id, profile_id);
+
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_pkey PRIMARY KEY (namespace_id, id);
 
@@ -2980,6 +3009,8 @@ CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subje
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
+CREATE INDEX profile_attachments_profile ON profile_attachments USING btree (namespace_id, profile_id);
+
 CREATE INDEX profile_labels_key ON profile_labels USING btree (namespace_id, label_key, label_value);
 
 CREATE INDEX profile_open_sessions_expiry ON profile_open_sessions USING btree (expires_at_ms);
@@ -3228,6 +3259,9 @@ ALTER TABLE ONLY principal_session_generations
 
 ALTER TABLE ONLY principals
     ADD CONSTRAINT principals_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY profile_attachments
+    ADD CONSTRAINT profile_attachments_namespace_id_profile_id_fkey FOREIGN KEY (namespace_id, profile_id) REFERENCES profiles(namespace_id, id);
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

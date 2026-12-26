@@ -71,8 +71,8 @@ func portableProfileTables() []PortableTable {
 }
 
 // portableProfileMetaTables is the portable description of the tables that
-// describe profiles and their revisions (profile_labels and
-// profile_retractions), in the order of Tables.
+// describe profiles and their revisions and attach them (profile_labels,
+// profile_retractions and profile_attachments), in the order of Tables.
 func portableProfileMetaTables() []PortableTable {
 	return []PortableTable{
 		{
@@ -96,6 +96,23 @@ func portableProfileMetaTables() []PortableTable {
 				{Name: portColReason, Kind: KindText},
 				{Name: "retracted_by", Kind: KindText},
 				{Name: "retracted_at_ms", Kind: KindTime},
+			},
+		},
+		{
+			Table:   "profile_attachments",
+			OrderBy: []string{portColNamespaceID, "id"},
+			Columns: []Column{
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: "id", Kind: KindText},
+				{Name: portColProfileID, Kind: KindText},
+				{Name: "object_kind", Kind: KindText},
+				{Name: portColObjectIDOfLock, Kind: KindText},
+				{Name: "tag", Kind: KindText},
+				{Name: "position", Kind: KindInteger},
+				{Name: "authority_id", Kind: KindText},
+				{Name: portColCreatedBy, Kind: KindText},
+				{Name: portColCreatedAtMs, Kind: KindTime},
+				{Name: portColVersion, Kind: KindInteger},
 			},
 		},
 	}

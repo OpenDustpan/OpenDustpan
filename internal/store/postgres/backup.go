@@ -466,7 +466,7 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 				pgColObject, pgColVersion, "value_path", pgColAtMs, "source_ip", "user_agent",
 				"channel", "agent_run", "agent_session", "args_digest", "break_glass", "delegation_id",
 				"secret_stage", "tool", pgColKind, "outcome", "request_id", "prev_hash", "hash", "value_count",
-				"changes", "object_id", "fence_version", "principal_kind", pgColJobID, pgColReason,
+				"changes", pgColObjectID, "fence_version", "principal_kind", pgColJobID, pgColReason,
 			},
 			orderBy: []string{pgColNamespace, pgColSequence},
 		},

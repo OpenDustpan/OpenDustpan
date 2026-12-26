@@ -262,6 +262,7 @@ var Tables = []string{
 	"profile_tags",
 	"profile_labels",
 	"profile_retractions",
+	"profile_attachments",
 	"issuer_keys",
 	"issuer_settings",
 	"manual_locks",

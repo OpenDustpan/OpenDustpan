@@ -107,6 +107,7 @@ func moduleOptions(t *testing.T, st *sqlite.Store) []dustpan.Option {
 		dustpan.WithSavedViewStore(st.SavedViews()),
 		dustpan.WithProfileStore(st.Profiles()),
 		dustpan.WithProfileSessions(st.ProfileSessions()),
+		dustpan.WithProfileAttachments(st.ProfileAttachments()),
 		dustpan.WithIssuerStore(st.Issuer()),
 		dustpan.WithGitHostStore(st.GitHost()),
 		dustpan.WithRegistry(st.Registry(), st.RegistryKeys()),
