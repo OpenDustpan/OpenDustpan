@@ -6,14 +6,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // errWork is an error of the work on a source.
@@ -112,6 +115,31 @@ func TestCodePath(t *testing.T) {
 	} {
 		if got := r.codePath(path); got != want {
 			t.Errorf("codePath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// TestPlanPaths proves that the checkout gets each valid path of an output one time, and
+// only in a plan phase: an apply phase writes no plan that the server stores.
+func TestPlanPaths(t *testing.T) {
+	t.Parallel()
+
+	var first, second protocol.Step
+
+	first.Outputs = []protocol.Output{{Kind: "plan-apply", Path: "tfplan"}, {Kind: "plan-display", Path: "../x"}}
+	second.Outputs = []protocol.Output{
+		{Kind: "plan-display", Path: "out/plan.json"},
+		{Kind: "plan-apply", Path: "tfplan"},
+	}
+
+	for phase, want := range map[job.PhaseKind][]string{
+		job.PhasePlan: {"tfplan", "out/plan.json"}, job.PhaseApply: nil,
+	} {
+		a := new(protocol.Assignment)
+		a.Phase, a.Steps = string(phase), []protocol.Step{first, second}
+
+		if got := planPaths(a); !slices.Equal(got, want) {
+			t.Errorf("planPaths(%s) = %q, want %q", phase, got, want)
 		}
 	}
 }
