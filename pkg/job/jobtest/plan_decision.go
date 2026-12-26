@@ -549,10 +549,9 @@ func testReconcileHeldDecision(t *testing.T, h Harness) {
 				result, asked, got.Wait, got.Phases[1].Decision, err)
 		}
 
-		// One entry for the decision and one for the wait.
-		const entries = 2
-
-		checkHoldDenials(t, h, f, q.ID, entries)
+		// The entry of the decision is the entry of the wait too.
+		checkHoldDenials(t, h, f, q.ID, 1)
+		checkAskedAgain(t, h, f, q.ID, result)
 
 		later := reconcilePlansAhead(t, h, gatesWith(gate.ResultAllow), planRetry)
 		if want := result == gate.ResultError; (later.Dispatched == 1) != want {
@@ -562,6 +561,31 @@ func testReconcileHeldDecision(t *testing.T, h Harness) {
 		if result != gate.ResultError {
 			apply(t, h, f, change(&got, job.EventCancel))
 		}
+	}
+}
+
+// checkAskedAgain runs the reconcile at a time before and after the next
+// evaluation. Only an error is asked again, and each answer adds one entry.
+func checkAskedAgain(t *testing.T, h Harness, f fixture, id job.ID, result gate.Result) {
+	t.Helper()
+
+	gates := gatesWith(result)
+
+	want := 1
+
+	for _, at := range []struct {
+		ahead time.Duration
+		asks  bool
+	}{{planRetry - 2*time.Minute, false}, {planRetry, true}, {planRetry, true}, {-time.Hour, true}} {
+		if at.asks && result == gate.ResultError {
+			want++
+		}
+
+		if res := reconcilePlansAhead(t, h, gates, at.ahead); res.Waiting != 1 {
+			t.Fatalf("%s, %s ahead: reconcile = %+v, want one waiting job", result, at.ahead, res)
+		}
+
+		checkHoldDenials(t, h, f, id, want)
 	}
 }
 

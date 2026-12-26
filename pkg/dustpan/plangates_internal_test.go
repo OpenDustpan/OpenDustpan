@@ -195,6 +195,7 @@ func TestPlanGatesRefuseHostileJobs(t *testing.T) {
 		"same subject, other ID":   func(j *job.Job) { j.StartedByID = "" },
 		"unknown source":           func(j *job.Job) { j.Source = "root" },
 		"trigger":                  func(j *job.Job) { j.Source = job.SourceTrigger },
+		"apply with no plan phase": func(j *job.Job) { j.Phases[0].Kind = job.PhaseApply },
 		"operation with no apply":  func(j *job.Job) { j.Spec.Operation = job.OperationPlan },
 		"unknown operation":        func(j *job.Job) { j.Spec.Operation = "wipe" },
 		"no stored plan":           func(j *job.Job) { j.Phases[0].Plan = nil },
@@ -312,5 +313,78 @@ func TestPlanGatesDisabledStarter(t *testing.T) {
 
 	if _, err := g.decide(t.Context(), &j, planTestFence()); !errors.Is(err, principal.ErrNotFound) {
 		t.Fatalf("decide with a deleted starter = %v, want ErrNotFound", err)
+	}
+}
+
+// TestPlanGatesFactsOfTheJob proves that each source and each operation of a job
+// reaches the gates as its own value. A wrong value lets a gate on it pass.
+func TestPlanGatesFactsOfTheJob(t *testing.T) {
+	t.Parallel()
+
+	for source, want := range map[job.SourceKind]gate.SourceKind{
+		job.SourceAPI: "api", job.SourceAgent: "agent", job.SourceForge: "forge",
+		job.SourceSelfService: "self-service", job.SourceSchedule: "schedule",
+	} {
+		j := plannedJob(t)
+		j.Source = source
+
+		c, err := planGatesOf(nil).change(t.Context(), &j, planTestFence())
+		if err != nil || c.Source.Kind != want {
+			t.Errorf("source %s = %q, %v, want %q", source, c.Source.Kind, err, want)
+		}
+	}
+
+	for operation, want := range map[job.Operation]gate.OperationKind{
+		job.OperationApply: "apply", job.OperationDestroy: "destroy", job.OperationRefresh: "refresh",
+	} {
+		j := plannedJob(t)
+		j.Spec.Operation = operation
+
+		c, err := planGatesOf(nil).change(t.Context(), &j, planTestFence())
+		if err != nil || c.Operation != want {
+			t.Errorf("operation %s = %q, %v, want %q", operation, c.Operation, err, want)
+		}
+	}
+}
+
+// TestPlanGatesRenamedStarter proves that the gates get the current name of the
+// starter as the subject and as the author.
+func TestPlanGatesRenamedStarter(t *testing.T) {
+	t.Parallel()
+
+	j := plannedJob(t)
+	j.StartedBy = "ada-before"
+
+	c, err := planGatesOf(nil).change(t.Context(), &j, planTestFence())
+	if err != nil || c.Subject.ID != "ada" || c.Author != "ada" {
+		t.Fatalf("subject %q, author %q, %v, want ada", c.Subject.ID, c.Author, err)
+	}
+}
+
+// TestPlanGatesNameTheCause proves that a job that the gates can never get names
+// its cause, and that a fault of the store does not.
+func TestPlanGatesNameTheCause(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		edit func(*job.Job)
+		want error
+	}{
+		"deleted":              {func(j *job.Job) { j.StartedByID = "prn-gone" }, job.ErrPlanStarter},
+		"replaced":             {func(j *job.Job) { j.StartedByID = "" }, job.ErrPlanStarter},
+		"no credential":        {func(j *job.Job) { j.StartedWith = "" }, job.ErrPlanCredential},
+		"credential of server": {func(j *job.Job) { j.StartedWith = identity.CredentialServer }, job.ErrPlanCredential},
+	} {
+		j := plannedJob(t)
+		tc.edit(&j)
+
+		if _, err := planGatesOf(nil).change(t.Context(), &j, planTestFence()); !errors.Is(err, tc.want) {
+			t.Errorf("%s: change = %v, want %v", name, err, tc.want)
+		}
+	}
+
+	j := plannedJob(t)
+	if err := starterError(&j, errJobStoreDown); errors.Is(err, job.ErrPlanStarter) {
+		t.Errorf("a store fault = %v, want no cause of the starter", err)
 	}
 }

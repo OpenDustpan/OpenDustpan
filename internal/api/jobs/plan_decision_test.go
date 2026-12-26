@@ -23,15 +23,34 @@ func TestGetJobShowsThePlanDecision(t *testing.T) {
 		t.Fatalf("answer = %d %s, want no decision", rec.Code, rec.Body.String())
 	}
 
-	var d job.PlanDecision
+	const record = "gdr-abcdefghijklmnopqrst"
 
-	d.Record, d.Result, d.At = "gdr-1", gate.ResultWarn, time.Unix(1, 0).UTC()
-	stored.Phases[0].Decision = &d
-	handler = newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(stored))
+	for _, tc := range []struct {
+		record gate.RecordID
+		result gate.Result
+		want   string
+	}{
+		{record, gate.ResultWarn, `"decision":{"record":"` + record + `","result":"warn","at":"1970-01-01T00:00:01Z"}`},
+		{
+			record, gate.ResultError,
+			`"at":"1970-01-01T00:00:01Z","nextEvaluationAt":"1970-01-01T00:10:01Z"}`,
+		},
+		// A restored row can hold any text. The answer never shows it.
+		{"<script>", gate.ResultWarn, ""},
+		{record, "<script>", ""},
+	} {
+		var d job.PlanDecision
 
-	const want = `"decision":{"record":"gdr-1","result":"warn","at":"1970-01-01T00:00:01Z"}`
+		d.Record, d.Result, d.At, d.Plan.Plan = tc.record, tc.result, time.Unix(1, 0).UTC(), "pln-1"
+		stored.Phases[0].Decision = &d
+		handler = newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(stored))
 
-	if rec := serve(t, handler, get); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
-		t.Fatalf("answer = %d %s, want %s", rec.Code, rec.Body.String(), want)
+		rec := serve(t, handler, get)
+		body := rec.Body.String()
+
+		if rec.Code != http.StatusOK || !strings.Contains(body, tc.want) ||
+			strings.Contains(body, `"decision"`) != (tc.want != "") {
+			t.Fatalf("%s %s: answer = %d %s, want %q", tc.record, tc.result, rec.Code, body, tc.want)
+		}
 	}
 }

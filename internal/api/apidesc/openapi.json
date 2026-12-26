@@ -2966,6 +2966,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "nextEvaluationAt": {
+            "format": "date-time",
+            "type": "string"
+          },
           "record": {
             "type": "string"
           },

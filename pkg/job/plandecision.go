@@ -63,6 +63,42 @@ func (d *PlanDecision) Validate() error {
 	return nil
 }
 
+// planRetryAfter is the time after an evaluation that ended in an error, until
+// the reconcile asks the gates again. Each evaluation writes a decision record,
+// so an evaluation at each run would fill the store.
+const planRetryAfter = 10 * time.Minute
+
+// Wait returns the wait of a queued job with the decision d. An allow holds
+// nothing, and a deny ends the job.
+func (d *PlanDecision) Wait() WaitReason {
+	if d.Result == gate.ResultAllow || d.Result == gate.ResultDeny {
+		return WaitNone
+	}
+
+	return WaitPlanGates
+}
+
+// NextEvaluation returns the first time at which the reconcile asks the gates
+// again. It returns false for a decision that stays: only an error is asked again.
+func (d *PlanDecision) NextEvaluation() (time.Time, bool) {
+	if d.Result != gate.ResultError {
+		return time.Time{}, false
+	}
+
+	return d.At.Add(planRetryAfter), true
+}
+
+// The reasons why the server cannot ask the gates about a plan. A new evaluation
+// never helps until a person changes the principal or starts a new job.
+var (
+	// ErrPlanStarter means that the principal that started the job is deleted,
+	// disabled, replaced or an agent.
+	ErrPlanStarter = errors.New("the principal that started the job is deleted, disabled, replaced or an agent")
+	// ErrPlanCredential means that the job has no credential kind that the gates
+	// know.
+	ErrPlanCredential = errors.New("the job does not name a credential of its start that the gates know")
+)
+
 // NeedsPlanDecision reports whether the current phase of j is an apply phase
 // after a plan phase. Such a phase starts only with a decision for the plan.
 func NeedsPlanDecision(j *Job) bool {
