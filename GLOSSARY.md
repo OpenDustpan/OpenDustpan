@@ -493,6 +493,14 @@ _Copy says_: "principal", explained once where it first shows: "a person, a serv
 What a principal is: `person`, `service`, `workload` or `agent` (ADR 52, ADR 354). Each request carries the kind of its principal, from the record that the authenticator reads (ADR 240). The kind is the kind of the principal record. The request also carries its credential: `session`, `access-token`, `job-token` or `trust-token`. A console session and a personal token give `person`. A service token gives `service`. A token from a trust rule (ADR 54) gives `workload` (ADR 240 decision 3, ADR 354 decision 7). A trust rule names a service principal of its namespace, as a cloud maps a workload identity to a service account. A principal of the kind `agent` is an agent principal. An unknown kind is refused (ADR 354). A job token gives the kind of the principal that started the job. The bootstrap admin token gives no kind, and the server counts it as a person (ADR 240). The audit entry records it as `principalKind`.
 _Avoid_: Principal type, account type, token kind (a token kind is `personal` or `service`)
 
+**External principal**:
+A principal that belongs to an account of an identity system outside the installation, for example a GitLab user or an LDAP entry. Its subject finds it, which holds the ID of the provider and the stable ID of the account. A name never finds it (ADR 369 decision 3).
+_Avoid_: Synced user, shadow account
+
+**Service classification rule**:
+A stored rule that makes each matching external principal a principal of the kind `service` when its account signs in. It matches the external username with a glob. It never gives a grant (ADR 369 decision 4).
+_Avoid_: Bot rule, mapping rule, auto-assignment
+
 **Principal of a namespace**:
 A principal whose home is one namespace. It can only hold grants on its namespace or on an object inside it. It can be a member of a group of its namespace only. A service principal of a namespace is made by a holder of `namespace:manage-principals` (ADR 67). With `identity.principalHome: namespace`, a person who signs in through the identity provider of a namespace is a principal of that namespace (ADR 215). A holder of `namespace:manage-principal-tokens` on the namespace makes the tokens of its service principals.
 _Avoid_: Namespace service account, local principal
