@@ -58,8 +58,9 @@ type Tx interface {
 	// CommitFileSet writes the tar file of r, only when the row has none. It
 	// returns the number of rows that changed.
 	CommitFileSet(ctx context.Context, r *Row) (int64, error)
-	// MarkFileSet writes the time of the redaction of r.
-	MarkFileSet(ctx context.Context, r *Row) error
+	// MarkFileSet writes the time of the redaction of r, only when the row has
+	// none. It returns the number of rows that changed.
+	MarkFileSet(ctx context.Context, r *Row) (int64, error)
 }
 
 // Runner opens the transactions of an adapter.
@@ -87,6 +88,10 @@ func (s *Store) Reserve(ctx context.Context, r filesets.Reserve, fence namespace
 	}
 
 	return s.write(ctx, r.Ref, fence, func(tx Tx, row *Row, found bool) (filesets.Record, error) {
+		if err := checkUnit(ctx, tx, r.Ref.Unit); err != nil {
+			return filesets.Record{}, err
+		}
+
 		if found {
 			return stored(row)
 		}
@@ -95,16 +100,21 @@ func (s *Store) Reserve(ctx context.Context, r filesets.Reserve, fence namespace
 	})
 }
 
-func reserve(ctx context.Context, tx Tx, r *filesets.Reserve, fence namespace.Fence) (filesets.Record, error) {
-	live, err := tx.LiveUnit(ctx, r.Ref.Unit)
+// checkUnit returns filesets.ErrUnitNotFound for a unit that is not live.
+func checkUnit(ctx context.Context, tx Tx, u history.Unit) error {
+	live, err := tx.LiveUnit(ctx, u)
 	if err != nil {
-		return filesets.Record{}, err
+		return err
 	}
 
 	if !live {
-		return filesets.Record{}, filesets.ErrUnitNotFound
+		return filesets.ErrUnitNotFound
 	}
 
+	return nil
+}
+
+func reserve(ctx context.Context, tx Tx, r *filesets.Reserve, fence namespace.Fence) (filesets.Record, error) {
 	ref, err := r.Ref.Item().KeyRef()
 	if err != nil {
 		return filesets.Record{}, fmt.Errorf("item key of file set: %w", err)
@@ -142,6 +152,10 @@ func (s *Store) Commit(
 			return filesets.Record{}, filesets.ErrNotFound
 		}
 
+		if err := checkUnit(ctx, tx, ref.Unit); err != nil {
+			return filesets.Record{}, err
+		}
+
 		rec, err := stored(row)
 		if err != nil || rec.Committed() {
 			return rec, err
@@ -177,6 +191,11 @@ func stored(row *Row) (filesets.Record, error) {
 	}
 
 	return rec, nil
+}
+
+// CheckUnit implements filesets.Store.
+func (s *Store) CheckUnit(ctx context.Context, u history.Unit) error {
+	return s.run.Read(ctx, func(tx Tx) error { return checkUnit(ctx, tx, u) })
 }
 
 // Get implements filesets.Store.
@@ -301,11 +320,22 @@ func targetOf(ctx context.Context, tx Tx, in *jobstore.RedactInput) (jobstore.Re
 
 	return jobstore.RedactTarget{
 		What: "file set", ItemKey: rec.ItemKey,
-		Rule: func() error { return filesets.CheckRedaction(&rec) },
+		Rule: func() error { return filesets.CheckRedaction(&rec, in.Redaction.Blobs) },
 		Mark: func() error {
 			row.RedactedAtMs = in.Redaction.At.UnixMilli()
 
-			return tx.MarkFileSet(ctx, &row)
+			n, markErr := tx.MarkFileSet(ctx, &row)
+			if markErr != nil {
+				return markErr
+			}
+
+			// Defense in depth: the transaction read a row with no mark. This
+			// check stays so that no redaction is stored without its mark.
+			if n != 1 {
+				return fmt.Errorf("%w: another write changed the file set", ErrCorrupt)
+			}
+
+			return nil
 		},
 	}, nil
 }

@@ -111,15 +111,15 @@ func (t *jobTx) CommitFileSet(ctx context.Context, r *filesetstore.Row) (int64, 
 }
 
 // MarkFileSet implements filesetstore.Tx.
-func (t *jobTx) MarkFileSet(ctx context.Context, r *filesetstore.Row) error {
-	_, err := t.q.MarkFileSetRedacted(ctx, db.MarkFileSetRedactedParams{
+func (t *jobTx) MarkFileSet(ctx context.Context, r *filesetstore.Row) (int64, error) {
+	n, err := t.q.MarkFileSetRedacted(ctx, db.MarkFileSetRedactedParams{
 		RedactedAtMs: r.RedactedAtMs, Namespace: r.Namespace, Tool: r.Tool, UnitID: r.UnitID, Item: r.Item,
 	})
 	if err != nil {
-		return fmt.Errorf("mark file set redacted: %w", err)
+		return 0, fmt.Errorf("mark file set redacted: %w", err)
 	}
 
-	return nil
+	return n, nil
 }
 
 // deleteFileSets deletes the file sets of a unit, for its purge. The purge of

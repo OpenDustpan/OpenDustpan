@@ -247,11 +247,25 @@ func BlobKey(r Ref, attempt string) (blob.Key, error) {
 	return key, nil
 }
 
-// CheckRedaction is the rule for the redaction of a file set. It returns
-// history.ErrInProgress for a file set whose tar file is not stored yet.
-func CheckRedaction(r *Record) error {
-	if !r.Committed() {
-		return fmt.Errorf("%w: the upload of the file set did not end", history.ErrInProgress)
+// CheckRedaction is the rule for the redaction of a file set, in the transaction
+// that marks the record r. The redaction must name the blob of the tar file,
+// because the delete after a redaction reads its keys from there. It returns
+// history.ErrInProgress for a file set whose tar file is not stored yet, or whose
+// upload ended after the caller read the record: the caller tries again. It
+// returns ErrInvalid for the key of another blob.
+func CheckRedaction(r *Record, blobs []blob.Key) error {
+	if !r.Committed() || len(blobs) == 0 {
+		return fmt.Errorf("%w: the upload of the file set did not end before the redaction", history.ErrInProgress)
+	}
+
+	rel, err := BlobKey(r.Ref, r.Stored.Attempt)
+	if err != nil {
+		return err
+	}
+
+	ns, ok := strings.CutSuffix(blobs[0].String(), "/"+rel.String())
+	if !ok || len(blobs) != 1 || strings.Count(ns, "/") != 1 {
+		return fmt.Errorf("%w: the redaction names another blob than the tar file", ErrInvalid)
 	}
 
 	return nil
@@ -267,14 +281,19 @@ type Store interface {
 	// it: the first manifest stays. It returns ErrInvalid for a request that
 	// Reserve.Validate refuses, ErrUnitNotFound for a unit that is not live in
 	// the namespace, and history.ErrRedacted with the record when the file set
-	// is redacted.
+	// is redacted. A unit that is not live takes no upload, also when the record
+	// exists.
 	Reserve(ctx context.Context, r Reserve, fence namespace.Fence) (Record, error)
 	// Commit names the tar file of a reserved record. The first commit wins:
 	// a later one changes nothing and returns the record with the first tar
 	// file, so the caller deletes its own. It returns ErrInvalid for a name or
 	// a size that Stored.Validate refuses, ErrNotFound for a file set with no
-	// record, and history.ErrRedacted.
+	// record, ErrUnitNotFound for a unit that is not live, and
+	// history.ErrRedacted.
 	Commit(ctx context.Context, ref Ref, s Stored, fence namespace.Fence) (Record, error)
+	// CheckUnit returns ErrUnitNotFound for a unit that is not live in its
+	// namespace.
+	CheckUnit(ctx context.Context, u history.Unit) error
 	// Get returns the record of ref, also a redacted one. It returns
 	// ErrNotFound for a file set with no record, for one whose tar file is not
 	// stored yet, and for a unit of another namespace.
@@ -282,7 +301,7 @@ type Store interface {
 	// RedactItem redacts the file set of r.Item in one transaction, with the
 	// rules and the errors of history.Redactor: it marks the record, shreds the
 	// item key, stores the redaction and writes the audit entry e. The rule of
-	// the item is CheckRedaction.
+	// the item is CheckRedaction, with the record that the transaction read.
 	RedactItem(
 		ctx context.Context, r history.Redaction, targets []string, e audit.Entry, fence namespace.Fence,
 	) (history.Redaction, error)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -27,32 +28,49 @@ func RunVault(t *testing.T, newFixture Factory) {
 	t.Helper()
 
 	run(t, newFixture, map[string]func(*testing.T, *world){
-		"round trip":                     vaultRoundTrip,
-		"no plain text is stored":        vaultSealed,
-		"second put":                     vaultSecondPut,
-		"put after a crash":              vaultCrash,
-		"TestTarSwap":                    vaultTarSwap,
-		"changed tar file":               vaultChangedTar,
-		"tar file that does not match":   vaultWrongTar,
-		"changed record":                 vaultChangedRecord,
-		"manifest of another digest":     vaultWrongManifest,
-		"commit with an unknown outcome": vaultUnknownCommit,
-		"refused commit":                 vaultRefusedCommit,
-		"fences":                         vaultFences,
-		"redacted file set":              vaultRedacted,
-		"purge of a unit":                vaultPurge,
-		"purge while a backup runs":      vaultPurgeWaits,
-		"hostile purges":                 vaultPurgeHostile,
+		"round trip":                      vaultRoundTrip,
+		"no plain text is stored":         vaultSealed,
+		"second put":                      vaultSecondPut,
+		"put after a crash":               vaultCrash,
+		"TestTarSwap":                     vaultTarSwap,
+		"changed tar file":                vaultChangedTar,
+		"tar file that does not match":    vaultWrongTar,
+		"tar file with no end":            vaultEndlessTar,
+		"changed record":                  vaultChangedRecord,
+		"manifest of another digest":      vaultWrongManifest,
+		"commit with an unknown outcome":  vaultUnknownCommit,
+		"refused commit":                  vaultRefusedCommit,
+		"fences":                          vaultFences,
+		"redacted file set":               vaultRedacted,
+		"redaction during an upload":      vaultRedactRace,
+		"put for a unit that is not live": vaultNoUnit,
+		"canceled put":                    vaultCanceled,
+		"blob store that refuses":         vaultOutOfScope,
+		"purge of a unit":                 vaultPurge,
+		"purge while a backup runs":       vaultPurgeWaits,
+		"hostile purges":                  vaultPurgeHostile,
 	})
 }
 
 func redactedAt() time.Time { return now().Add(time.Hour) }
 
-func redaction(rec filesets.Record) history.Redaction {
+// redaction returns the redaction of rec, with the blob of its tar file.
+func (w *world) redaction(t *testing.T, rec filesets.Record) history.Redaction {
+	t.Helper()
+
+	var blobs []blob.Key
+	if rec.Committed() {
+		blobs = []blob.Key{w.key(t, rec)}
+	}
+
+	return redactionOf(rec, blobs)
+}
+
+func redactionOf(rec filesets.Record, blobs []blob.Key) history.Redaction {
 	return history.Redaction{
 		At: redactedAt(), Item: rec.Ref.Item(), ID: history.NewRedactionID(),
 		By: history.Actor{Subject: uploader, TokenID: "tok-1", JobID: ""}, Reason: "a password in a file",
-		Cause: history.CauseRequest, ItemKey: rec.ItemKey, AuditHash: "", Blobs: nil, Targets: nil,
+		Cause: history.CauseRequest, ItemKey: rec.ItemKey, AuditHash: "", Blobs: blobs, Targets: nil,
 	}
 }
 
@@ -186,7 +204,8 @@ func vaultRefusedCommit(t *testing.T, w *world) {
 	t.Helper()
 
 	for _, refusal := range []error{
-		namespace.ErrFenced, filesets.ErrNotFound, filesets.ErrInvalid, history.ErrRedacted,
+		namespace.ErrFenced, filesets.ErrNotFound, filesets.ErrInvalid, filesets.ErrUnitNotFound,
+		history.ErrRedacted,
 	} {
 		w.putWithCommit(t, convert(t, planSecret), refusal)
 
@@ -327,6 +346,155 @@ func vaultWrongTar(t *testing.T, w *world) {
 	}
 }
 
+// endless gives bytes without an end, and counts them.
+type endless struct{ n int64 }
+
+func (e *endless) Read(p []byte) (int, error) {
+	clear(p)
+	e.n += int64(len(p))
+
+	return len(p), nil
+}
+
+// vaultEndlessTar puts a tar file with no end. The vault stops the read near the
+// size of the record, so the blob store does not fill.
+func vaultEndlessTar(t *testing.T, w *world) {
+	t.Helper()
+
+	const slack = 1 << 20
+
+	u := convert(t, planSecret)
+	// The reader fails far above the bound, so that a missing bound ends the test.
+	src := &endless{n: 0}
+	p := u.put(w.unit(unitOne))
+	p.Tar = io.LimitReader(src, u.set.TarSize()+16*slack)
+
+	_, err := w.vault.Put(t.Context(), p, w.acme.Fence())
+	wantErr(t, "put", err, filesets.ErrCorrupt)
+
+	if src.n > u.set.TarSize()+slack {
+		t.Errorf("the vault read %d bytes for a tar file of %d", src.n, u.set.TarSize())
+	}
+}
+
+// vaultRedactRace redacts a file set whose upload ends after the vault read the
+// record. The redaction would not name the tar file, so it is refused.
+func vaultRedactRace(t *testing.T, w *world) {
+	t.Helper()
+
+	u := convert(t, planSecret)
+	rec := w.mustPut(t, w.unit(unitOne), u)
+	v := w.vaultOver(t, w.blobs, notYetStore{Store: w.Store})
+
+	noBlobs := w.redaction(t, rec)
+	noBlobs.Blobs = nil
+
+	_, err := v.Redact(t.Context(), noBlobs, nil, redactEntry(rec), w.acme.Fence())
+	wantErr(t, "redaction during an upload", err, history.ErrInProgress)
+
+	if raw, readErr := w.read(t.Context(), rec.Ref); readErr != nil || !bytes.Equal(raw, u.tar) {
+		t.Errorf("read after the refused redaction: %v", readErr)
+	}
+}
+
+// notYetStore answers each read as if the upload did not end.
+type notYetStore struct{ filesets.Store }
+
+func (notYetStore) Get(context.Context, filesets.Ref) (filesets.Record, error) {
+	return filesets.Record{}, filesets.ErrNotFound
+}
+
+// sealSpy counts the manifests that it gets.
+type sealSpy struct {
+	filesets.ManifestSealer
+
+	n int
+}
+
+func (s *sealSpy) SealStream(context.Context, secret.Scope, []byte, io.Reader) (io.Reader, error) {
+	s.n++
+
+	return nil, errInjected
+}
+
+// vaultNoUnit puts a file set in a unit that is not live. The seal of a manifest
+// makes the data key of the unit, so no manifest is sealed.
+func vaultNoUnit(t *testing.T, w *world) {
+	t.Helper()
+
+	spy := &sealSpy{ManifestSealer: nil, n: 0}
+	w.sealer = spy
+
+	_, err := w.vaultOver(t, w.blobs, w.Store).
+		Put(t.Context(), convert(t, planSecret).put(w.unit("ws-none")), w.acme.Fence())
+	wantErr(t, "put", err, filesets.ErrUnitNotFound)
+
+	if spy.n != 0 {
+		t.Errorf("the vault sealed %d manifests, want none", spy.n)
+	}
+}
+
+// canceledStore deletes a blob only while the context is live.
+type canceledStore struct{ blob.Store }
+
+func (s canceledStore) Delete(ctx context.Context, key blob.Key) error {
+	if err := ctx.Err(); err != nil {
+		return err //nolint:wrapcheck // The fake answers as a store does.
+	}
+
+	return s.Store.Delete(ctx, key)
+}
+
+// vaultCanceled ends the request during the commit. The vault still deletes the
+// tar file that no record names.
+func vaultCanceled(t *testing.T, w *world) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	v := w.vaultOver(t, canceledStore{Store: w.blobs}, commitStore{
+		Store: w.Store, commit: func(filesets.Stored) (filesets.Record, error) {
+			cancel()
+
+			return filesets.Record{}, namespace.ErrFenced
+		},
+	})
+
+	_, err := v.Put(ctx, convert(t, planSecret).put(w.unit(unitOne)), w.acme.Fence())
+	wantErr(t, "put", err, namespace.ErrFenced)
+
+	if keys := w.tarKeys(t); len(keys) != 0 {
+		t.Errorf("tar files after the canceled put = %q, want none", keys)
+	}
+}
+
+// refusingStore refuses each read as out of scope, with the key in the text.
+type refusingStore struct{ blob.Store }
+
+func (refusingStore) Get(_ context.Context, key blob.Key) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("read %s: %w", key, blob.ErrOutOfScope)
+}
+
+// vaultOutOfScope records the refusal of the blob store, and hides the key.
+func vaultOutOfScope(t *testing.T, w *world) {
+	t.Helper()
+
+	rec := w.mustPut(t, w.unit(unitOne), convert(t, planSecret))
+
+	_, _, err := w.vaultOver(t, refusingStore{Store: w.blobs}, w.Store).
+		Open(t.Context(), rec.Ref, fileset.DefaultLimits())
+	wantErr(t, "open", err, blob.ErrOutOfScope)
+
+	if w.refused.n != 1 {
+		t.Errorf("recorded refusals = %d, want 1", w.refused.n)
+	}
+
+	if err != nil && strings.Contains(err.Error(), w.key(t, rec).String()) {
+		t.Errorf("the error holds the blob key: %v", err)
+	}
+}
+
 // vaultChangedRecord opens records that a writer of the database changed.
 func vaultChangedRecord(t *testing.T, w *world) {
 	t.Helper()
@@ -346,7 +514,8 @@ func vaultChangedRecord(t *testing.T, w *world) {
 		"name of the tar file": {func(r *filesets.Record) {
 			r.Stored.Attempt = "../" + other.Stored.Attempt
 		}, filesets.ErrInvalid},
-		"redacted": {func(r *filesets.Record) { r.RedactedAt = now() }, history.ErrRedacted},
+		"manifest of another tool": {func(r *filesets.Record) { r.Ref.Unit.Tool = "pulumi" }, secret.ErrDecrypt},
+		"redacted":                 {func(r *filesets.Record) { r.RedactedAt = now() }, history.ErrRedacted},
 	} {
 		changed := rec
 		test.change(&changed)
@@ -453,7 +622,7 @@ func vaultRedacted(t *testing.T, w *world) {
 	rec := w.mustPut(t, w.unit(unitOne), u)
 	twin := w.mustPut(t, w.unit(unitTwo), u)
 
-	stored, err := w.vault.Redact(t.Context(), redaction(rec), nil, redactEntry(rec), w.acme.Fence())
+	stored, err := w.vault.Redact(t.Context(), w.redaction(t, rec), nil, redactEntry(rec), w.acme.Fence())
 	if err != nil {
 		t.Fatalf("redact: %v", err)
 	}

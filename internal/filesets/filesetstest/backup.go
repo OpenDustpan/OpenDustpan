@@ -69,7 +69,7 @@ func backupRestore(t *testing.T, w *world, b BackupBackend, apply func(context.C
 	redacted := w.mustPut(t, w.unit(unitTwo), convert(t, planSecret))
 	w.mustReserve(t)
 
-	_, err := w.vault.Redact(t.Context(), redaction(redacted), nil, redactEntry(redacted), w.acme.Fence())
+	_, err := w.vault.Redact(t.Context(), w.redaction(t, redacted), nil, redactEntry(redacted), w.acme.Fence())
 	if err != nil {
 		t.Fatalf("redact: %v", err)
 	}
@@ -139,6 +139,8 @@ func wantTarRefs(t *testing.T, what string, sum backup.Summary, want backup.Blob
 func backupPurge(t *testing.T, w *world, b BackupBackend) {
 	t.Helper()
 
+	w.mustReserve(t)
+
 	gone := w.mustPut(t, w.unit(unitOne), convert(t, planSecret))
 	kept := w.mustPut(t, w.unit(unitTwo), convert(t, planSecret))
 	ref := workspace.Ref{Namespace: w.acme.Name, Name: unitOne}
@@ -154,8 +156,19 @@ func backupPurge(t *testing.T, w *world, b BackupBackend) {
 		t.Errorf("file set of a deleted workspace: %v", err)
 	}
 
-	_, err := w.Reserve(t.Context(), w.reserve(), w.acme.Fence())
-	wantErr(t, "reserve in a deleted workspace", err, filesets.ErrUnitNotFound)
+	// The reserve of before the delete does not open it again.
+	for what, r := range map[string]filesets.Ref{
+		"new file set": w.ref(unitOne, hashB), "reserved file set": w.ref(unitOne, hashA),
+	} {
+		again := w.reserve()
+		again.Ref = r
+
+		_, err := w.Reserve(t.Context(), again, w.acme.Fence())
+		wantErr(t, "reserve in a deleted workspace, "+what, err, filesets.ErrUnitNotFound)
+	}
+
+	_, err := w.Commit(t.Context(), w.ref(unitOne, hashA), storedAs("tar-a"), w.acme.Fence())
+	wantErr(t, "commit in a deleted workspace", err, filesets.ErrUnitNotFound)
 
 	if err = b.PurgeWorkspace(t.Context(), unitOne, w.acme.Fence(), time.Time{}, deletion.Entry); err != nil {
 		t.Fatalf("purge workspace: %v", err)

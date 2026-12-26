@@ -101,6 +101,38 @@ func TestStagedFileSetWithNoNamespaceIsRefused(t *testing.T) {
 	}
 }
 
+// loseUpdates makes each update of a file set change no row.
+func loseUpdates(t *testing.T, s *Store) {
+	t.Helper()
+
+	for _, statement := range []string{
+		`CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
+		`CREATE TRIGGER lose_commit BEFORE UPDATE ON file_sets FOR EACH ROW EXECUTE FUNCTION lose_commit()`,
+	} {
+		if _, err := s.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("make the trigger: %v", err)
+		}
+	}
+}
+
+// Layer: the count of the changed rows in a redaction. Without its mark, a
+// redaction must not be stored.
+func TestFileSetRedactionThatChangesNoRowFails(t *testing.T) {
+	t.Parallel()
+
+	s, rec := seedFileSet(t)
+	r, e := filesetstest.SeedRedaction(t, rec)
+
+	loseUpdates(t, s)
+
+	fence := namespace.Fence{Namespace: rec.Ref.Unit.Namespace, FailoverVersion: 1}
+
+	_, err := s.FileSets().RedactItem(t.Context(), r, nil, e, fence)
+	if !errors.Is(err, filesetstore.ErrCorrupt) {
+		t.Errorf("redaction that changes no row = %v, want ErrCorrupt", err)
+	}
+}
+
 // Layer: the count of the changed rows in a commit. The trigger makes the
 // update change no row, as a lost lock would. The commit must not answer that
 // the record names the tar file.
@@ -114,14 +146,7 @@ func TestFileSetCommitThatChangesNoRowFails(t *testing.T) {
 		t.Fatalf("remove the tar file: %v", err)
 	}
 
-	for _, statement := range []string{
-		`CREATE FUNCTION lose_commit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`,
-		`CREATE TRIGGER lose_commit BEFORE UPDATE ON file_sets FOR EACH ROW EXECUTE FUNCTION lose_commit()`,
-	} {
-		if _, err := s.pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("make the trigger: %v", err)
-		}
-	}
+	loseUpdates(t, s)
 
 	fence := namespace.Fence{Namespace: rec.Ref.Unit.Namespace, FailoverVersion: 1}
 

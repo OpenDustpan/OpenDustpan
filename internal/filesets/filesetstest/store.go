@@ -299,6 +299,7 @@ func storeNoUnit(t *testing.T, w *world) {
 
 		_, err := w.Reserve(t.Context(), r, w.acme.Fence())
 		wantErr(t, name, err, filesets.ErrUnitNotFound)
+		wantErr(t, name+", check", w.CheckUnit(t.Context(), r.Ref.Unit), filesets.ErrUnitNotFound)
 	}
 }
 
@@ -331,7 +332,7 @@ func storeOtherFence(t *testing.T, w *world) {
 	_, err = w.Commit(t.Context(), rec.Ref, storedAs("tar-a"), w.other.Fence())
 	wantErr(t, "commit", err, namespace.ErrFenced)
 
-	_, err = w.RedactItem(t.Context(), redaction(rec), nil, redactEntry(rec), w.other.Fence())
+	_, err = w.RedactItem(t.Context(), w.redaction(t, rec), nil, redactEntry(rec), w.other.Fence())
 	wantErr(t, "redact", err, namespace.ErrFenced)
 }
 
@@ -380,8 +381,16 @@ func storeHostileRedact(t *testing.T, w *world) {
 		"another tool":    {func(r *history.Redaction) { r.Item.Unit.Tool = "pulumi" }, history.ErrItemNotFound},
 		"no reason":       {func(r *history.Redaction) { r.Reason = "" }, history.ErrInvalidReason},
 		"no redaction ID": {func(r *history.Redaction) { r.ID = "" }, history.ErrInvalidRedaction},
+		"no blob":         {func(r *history.Redaction) { r.Blobs = nil }, history.ErrInProgress},
+		"two blobs": {func(r *history.Redaction) {
+			r.Blobs = append(r.Blobs, r.Blobs[0])
+		}, filesets.ErrInvalid},
+		"blob of another write": {func(r *history.Redaction) { r.Blobs[0] += "b" }, filesets.ErrInvalid},
+		"blob below another directory": {func(r *history.Redaction) {
+			r.Blobs[0] = "namespaces/ns-x/x/" + r.Blobs[0][strings.Index(r.Blobs[0].String(), "file-sets/"):]
+		}, filesets.ErrInvalid},
 	} {
-		r := redaction(rec)
+		r := w.redaction(t, rec)
 		test.change(&r)
 
 		_, err := w.RedactItem(t.Context(), r, nil, redactEntry(rec), w.acme.Fence())
@@ -399,7 +408,7 @@ func storeRedacted(t *testing.T, w *world) {
 
 	rec := w.mustCommit(t, "tar-a")
 
-	if _, err := w.RedactItem(t.Context(), redaction(rec), nil, redactEntry(rec), w.acme.Fence()); err != nil {
+	if _, err := w.RedactItem(t.Context(), w.redaction(t, rec), nil, redactEntry(rec), w.acme.Fence()); err != nil {
 		t.Fatalf("redact: %v", err)
 	}
 

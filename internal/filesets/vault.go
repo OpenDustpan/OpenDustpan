@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/scopeaudit"
@@ -104,6 +105,12 @@ func (v *Vault) Put(ctx context.Context, p Put, fence namespace.Fence) (Record, 
 		return Record{}, err
 	}
 
+	// The seal of the manifest makes the data key of the unit at its first use.
+	// The check comes first, so that a unit that is not live gets no key.
+	if err = v.cfg.Store.CheckUnit(ctx, ref.Unit); err != nil {
+		return Record{}, fmt.Errorf("unit of file set: %w", err)
+	}
+
 	manifest, err := v.sealManifest(ctx, ref, p.Set.Manifest())
 	if err != nil {
 		return Record{}, err
@@ -185,7 +192,8 @@ func (v *Vault) Redact(
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		// The store tells a missing record from one with no tar file.
+		// The store tells a missing record from one with no tar file. It also
+		// refuses the redaction when the upload ended since this read.
 	case err != nil:
 		return history.Redaction{}, fmt.Errorf("redact file set: %w", err)
 	default:
@@ -252,8 +260,10 @@ func (v *Vault) at(ns namespace.ID, ref Ref, attempt string) (tarAt, error) {
 	return tarAt{view: view, key: key}, nil
 }
 
-// refuse records an out-of-scope refusal of the view, and returns err.
+// refuse records an out-of-scope refusal of the view, and returns err without
+// the blob key in its text.
 func (v *Vault) refuse(ctx context.Context, ns namespace.ID, op string, at tarAt, err error) error {
+	err = hideKey(err, at.key)
 	if !errors.Is(err, blob.ErrOutOfScope) {
 		return err
 	}
@@ -261,6 +271,25 @@ func (v *Vault) refuse(ctx context.Context, ns namespace.ID, op string, at tarAt
 	recordErr := v.cfg.Refusals.RecordOutOfScope(ctx, ns, op, scopeaudit.PlaceOf(at.view, at.key))
 
 	return errors.Join(err, recordErr)
+}
+
+// keyless is an error whose text does not hold a blob key.
+type keyless struct {
+	err  error
+	text string
+}
+
+func (e *keyless) Error() string { return e.text }
+
+func (e *keyless) Unwrap() error { return e.err }
+
+// hideKey replaces key in the text of err. A blob store can put the key there.
+func hideKey(err error, key blob.Key) error {
+	if err == nil || !strings.Contains(err.Error(), key.String()) {
+		return err
+	}
+
+	return &keyless{err: err, text: strings.ReplaceAll(err.Error(), key.String(), "<key>")}
 }
 
 // writeTar seals and stores the tar file of the reserved record rec, and
@@ -306,7 +335,7 @@ func (v *Vault) writeTar(
 // refused reports whether the store refused a commit and so stored nothing.
 func refused(err error) bool {
 	return errors.Is(err, namespace.ErrFenced) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) ||
-		errors.Is(err, history.ErrRedacted)
+		errors.Is(err, ErrUnitNotFound) || errors.Is(err, history.ErrRedacted)
 }
 
 // sealTar writes the sealed tar file and returns its size and its MD5. It

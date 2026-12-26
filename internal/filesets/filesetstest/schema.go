@@ -4,6 +4,9 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/filesets"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/history"
 )
 
 // Seed stores one file set with a tar file, for a test that changes its row.
@@ -14,6 +17,18 @@ func Seed(t *testing.T, f Fixture) filesets.Record {
 	w.mustReserve(t)
 
 	return w.mustCommit(t, "tar-a")
+}
+
+// SeedRedaction returns the redaction of the record of Seed and its audit entry.
+func SeedRedaction(t *testing.T, rec filesets.Record) (history.Redaction, audit.Entry) {
+	t.Helper()
+
+	key, err := filesets.BlobKey(rec.Ref, rec.Stored.Attempt)
+	if err != nil {
+		t.Fatalf("blob key: %v", err)
+	}
+
+	return redactionOf(rec, []blob.Key{"namespaces/ns-one/" + key}), redactEntry(rec)
 }
 
 // SchemaViolations returns, by the name of the check, the statements that the
