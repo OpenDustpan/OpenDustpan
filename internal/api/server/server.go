@@ -802,7 +802,7 @@ func classifyIdentity(err error) (failure, bool) {
 // part of the contract: the first function that maps the error decides.
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
-		classifyDisable, classifyStoreCheck, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
+		classifyDisable, classifyStoreCheck, classifyChainChanged, classifyMaintenance, classifyBodyTooLarge, classifyNamespace, classifyBackup, classifyPrincipal, classifyReview, classifyIdentity, classifyPrincipalState, classifyWorker,
 		classifyGateConfig, classifyProxyRules, classifySessionPolicy, classifySignIn, classifyProviders,
 		classifyGitHost, classifyInstance, classifyAgent, classifyRequest,
 	} {
@@ -957,7 +957,7 @@ func classifyMaintenance(err error) (failure, bool) {
 	case errors.Is(err, maintenance.ErrHeld):
 		return failCoded(http.StatusConflict, maintenance.ErrHeld.Error(), errcode.MaintenanceHeld), true
 	case errors.Is(err, audit.ErrNoChainChange), errors.Is(err, audit.ErrChainMigrating),
-		errors.Is(err, audit.ErrChainChangeWaits), errors.Is(err, audit.ErrChainRecordChanged):
+		errors.Is(err, audit.ErrChainChangeWaits):
 		return fail(http.StatusConflict, err.Error()), true
 	case errors.Is(err, audit.ErrChainMigrationsStopped):
 		return fail(http.StatusServiceUnavailable, audit.ErrChainMigrationsStopped.Error()), true
@@ -977,6 +977,18 @@ func classifyMaintenance(err error) (failure, bool) {
 	default:
 		return fail(0, ""), false
 	}
+}
+
+// classifyChainChanged returns the failure of a change of the audit chain that
+// another change came before. It comes before classifyMaintenance: the error can
+// also hold the failure to leave maintenance mode, and the late change decides
+// the answer.
+func classifyChainChanged(err error) (failure, bool) {
+	if errors.Is(err, audit.ErrChainRecordChanged) {
+		return failCoded(http.StatusConflict, err.Error(), errcode.AuditChainChanged), true
+	}
+
+	return fail(0, ""), false
 }
 
 // belowMinimumText returns the text of the answer to a write that this binary
