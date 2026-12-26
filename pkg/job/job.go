@@ -90,6 +90,7 @@ var (
 	// ErrUnitGone reports a dispatch of a job whose unit is not in the
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The reconcile ends such a job with ReasonUnitGone.
+	// UnitResolver.UnitByID returns it with ErrNotFound for a deleted unit.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
 	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
 	// the namespace of the fence, or whose unit the store could not read.

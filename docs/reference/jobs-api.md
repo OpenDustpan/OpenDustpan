@@ -405,7 +405,9 @@ The answer is `{"jobs": [...], "damaged": N, "damagedJobs": {"rows": [...]}, "ne
 The list `damagedJobs.rows` holds the stored rows that the page read and that the server
 cannot read, for the units that the caller may list. Each entry has `id`, `reason`,
 `state` and `unit`. The field `damaged` is the number of these entries. See
-[damaged jobs](../guides/jobs.md#damaged-jobs). The field `nextPageToken`
+[damaged jobs](../guides/jobs.md#damaged-jobs). For a damaged job whose stack or
+workspace is deleted, `unit` has `"deleted": true`, and `tool` and `name` are
+empty. The answer of a cancel has the same `unit`. The field `nextPageToken`
 is not in the answer of the last page. The token is opaque: the server seals its cursor, so a token never names a job. A token works for the query that made it. A
 token that was changed, or that another query made, gets 400 with the code
 `request.page-token-invalid`. A value that is not valid gets 400 with the code
@@ -616,7 +618,7 @@ schedule.
 | --- | --- |
 | `id` | The job ID, which starts with `job-` |
 | `namespace` | The name of the namespace |
-| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start) |
+| `unit` | `id` (the stable ID of the stack or workspace), `tool` (`Pulumi` or `OpenTofu`) and `name` (the name in its tool at the start). `deleted` is `true` only for a damaged job whose stack or workspace is deleted |
 | `operation` | `plan`, `apply`, `destroy` or `refresh` |
 | `executor` | `runner` or `write-back` |
 | `state` | `queued`, `awaiting-approval`, `dispatched`, `running`, `canceling`, `awaiting-state`, `succeeded`, `failed`, `canceled`, `rejected`, `blocked` or `expired` |

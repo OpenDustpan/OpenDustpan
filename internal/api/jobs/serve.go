@@ -76,6 +76,19 @@ type unitResponse struct {
 	ID   string `json:"id"`
 	Tool string `json:"tool"`
 	Name string `json:"name"`
+	// Deleted is true when the stack or the workspace of a damaged job is
+	// deleted. Tool and Name are then empty.
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// toUnitResponse maps the object of a job to its wire shape. deleted is the ID
+// of the unit when it is deleted, else empty.
+func toUnitResponse(obj identity.Object, deleted string) unitResponse {
+	if deleted != "" {
+		return unitResponse{ID: deleted, Tool: "", Name: "", Deleted: true}
+	}
+
+	return unitOf(obj)
 }
 
 type locationResponse struct {
@@ -409,7 +422,7 @@ func locationSourceOf(s *job.Spec) string {
 
 // unitOf maps a unit to its wire shape.
 func unitOf(u identity.Object) unitResponse {
-	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName()}
+	return unitResponse{ID: u.UnitID(), Tool: toolLabel(u.Tool()), Name: u.UnitName(), Deleted: false}
 }
 
 // toJobResponse maps a job to its wire shape.

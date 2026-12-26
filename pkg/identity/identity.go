@@ -529,7 +529,8 @@ const (
 	// the values that the tool marks as sensitive masked. The unmasked plan
 	// also needs ActionUnitReadSecrets. Its object is a unit.
 	ActionJobReadPlans Action = "job:read-plans"
-	// ActionJobCancel allows canceling a job. Its object is a unit.
+	// ActionJobCancel allows canceling a job. Its object is a unit, or the
+	// namespace for a damaged job whose unit is deleted.
 	ActionJobCancel Action = "job:cancel"
 	// ActionJobApprove allows approving or rejecting a job that waits for
 	// approval. Its object is a unit. The gate can also limit the approvers

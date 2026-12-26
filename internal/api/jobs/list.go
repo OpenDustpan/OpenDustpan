@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -395,14 +396,14 @@ func (h *Handler) listDamaged(
 	var out []damagedJobResponse
 
 	for i := range rows {
-		unit, ok := h.mayListDamaged(ctx, p, ns, &rows[i])
+		unit, deleted, ok := h.mayListDamaged(ctx, p, ns, &rows[i])
 		if !ok {
 			continue
 		}
 
 		out = append(out, damagedJobResponse{
 			ID: string(rows[i].ID), Reason: rows[i].Reason, State: string(rows[i].State),
-			Unit: unitResponse{ID: unit.UnitID(), Tool: toolLabel(unit.Tool()), Name: unit.UnitName()},
+			Unit: toUnitResponse(unit, deleted),
 		})
 	}
 
@@ -410,18 +411,36 @@ func (h *Handler) listDamaged(
 }
 
 // mayListDamaged returns the unit of the damaged row and true when p may
-// list that unit. The purpose and the trigger filters of the query cannot
-// apply to a damaged row: its body did not decode. Any error, of the unit
-// lookup or of the authorizer, leaves the row out of the list.
+// list that unit. For a deleted unit it returns the namespace and the ID of
+// the unit, and true when p may list the jobs of the whole namespace. The
+// purpose and the trigger filters of the query cannot apply to a damaged row:
+// its body did not decode. Any error, of the unit lookup or of the authorizer,
+// leaves the row out of the list.
 func (h *Handler) mayListDamaged(
 	ctx context.Context, p identity.Principal, ns namespace.Name, row *job.DamagedRow,
-) (identity.Object, bool) {
-	unit, err := h.unitRef(ctx, ns, row.UnitID)
+) (identity.Object, string, bool) {
+	obj, deleted, err := h.damagedObject(ctx, ns, row.UnitID)
 	if err != nil {
-		return identity.Object{}, false
+		return identity.Object{}, "", false
 	}
 
-	return unit, h.mayListUnit(ctx, p, unit)
+	return obj, deleted, h.mayListUnit(ctx, p, obj)
+}
+
+// damagedObject returns the object that authorizes a request for a damaged row
+// of the namespace ns that names the unit unitID. For a live unit it is the
+// unit, and the second value is empty. When no live unit has the ID, the unit
+// is deleted: the object is the namespace, so that a grant on the unit alone
+// never counts, and the second value is the ID.
+func (h *Handler) damagedObject(
+	ctx context.Context, ns namespace.Name, unitID string,
+) (identity.Object, string, error) {
+	unit, err := h.unitRef(ctx, ns, unitID)
+	if errors.Is(err, inventory.ErrUnitNotFound) {
+		return identity.NamespaceObject(ns), unitID, nil
+	}
+
+	return unit, "", err
 }
 
 // mayListUnit reports whether p passes every filter action of the list on the
