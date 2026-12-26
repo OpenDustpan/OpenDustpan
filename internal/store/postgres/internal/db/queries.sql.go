@@ -22547,8 +22547,9 @@ type ListLastSiteAdministratorExpiriesParams struct {
 
 // The records of temporary administrators that end after now and at or before
 // until, whose person is a site administrator now, and after whose expiry no
-// other person is one. CountSiteAdministrators has the same rule for who is a
-// site administrator. A person does not count after the expiry of the record
+// other person is one. The holders of CountSiteAdministrators have the same
+// rule for who is a site administrator. It does not ask whether the person can
+// sign in. A person does not count after the expiry of the record
 // when the own temporary record of the person ended or ends by then, or when
 // the grant of the person ends by then.
 func (q *Queries) ListLastSiteAdministratorExpiries(ctx context.Context, arg ListLastSiteAdministratorExpiriesParams) ([]TempAdmin, error) {
