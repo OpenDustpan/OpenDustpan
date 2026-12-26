@@ -263,12 +263,31 @@ func safePathWith(path string, canon func(string) (string, bool)) string {
 // proxy and of the coordinator, and each code of openReasons.
 func knownReasons() []proxy.Reason {
 	fixed := []proxy.Reason{
-		proxy.ReasonBadTarget, proxy.ReasonBadRequest, proxy.ReasonNoRuleHost, proxy.ReasonNoRuleMatched,
-		proxy.ReasonPathNotCanonical, proxy.ReasonAuthOverHTTP, proxy.ReasonHostMismatch,
-		proxy.ReasonModeNotAllowed, proxy.ReasonGuardRefused, proxy.ReasonResolveFailed,
-		proxy.ReasonDialFailed, proxy.ReasonTLSVersion, proxy.ReasonUpstreamFailed, proxy.ReasonAuthUnavailable,
-		proxy.ReasonAuthInResponse, proxy.ReasonEncodedResponse, proxy.ReasonBodyTooLarge,
-		proxy.ReasonTooBusy, proxy.ReasonTimeout, proxy.ReasonRecordsUnavailable, ReasonSessionRefused, ReasonStartFailed, ReasonProxyLost, ReasonUnavailable, }
+		proxy.ReasonBadTarget,
+		proxy.ReasonBadRequest,
+		proxy.ReasonNoRuleHost,
+		proxy.ReasonNoRuleMatched,
+		proxy.ReasonPathNotCanonical,
+		proxy.ReasonAuthOverHTTP,
+		proxy.ReasonHostMismatch,
+		proxy.ReasonModeNotAllowed,
+		proxy.ReasonGuardRefused,
+		proxy.ReasonResolveFailed,
+		proxy.ReasonDialFailed,
+		proxy.ReasonTLSVersion,
+		proxy.ReasonUpstreamFailed,
+		proxy.ReasonAuthUnavailable,
+		proxy.ReasonAuthInResponse,
+		proxy.ReasonEncodedResponse,
+		proxy.ReasonBodyTooLarge,
+		proxy.ReasonTooBusy,
+		proxy.ReasonTimeout,
+		proxy.ReasonRecordsUnavailable,
+		ReasonSessionRefused,
+		ReasonStartFailed,
+		ReasonProxyLost,
+		ReasonUnavailable,
+	}
 
 	codes := openReasons()
 	known := append(make([]proxy.Reason, 0, len(fixed)+len(codes)), fixed...)
