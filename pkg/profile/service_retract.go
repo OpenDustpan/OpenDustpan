@@ -76,13 +76,13 @@ func (s *Service) hideReads(ctx context.Context, a *Actor, p Profile, number int
 		return err
 	}
 
-	// Fail closed: a check that cannot answer hides the refusal too.
-	if s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileRead) == nil {
+	readErr := s.requireProfile(ctx, a, p.Namespace, p.ID, identity.ActionProfileRead)
+	if readErr == nil {
 		return err
 	}
 
-	return fmt.Errorf("%w: the reads of revision %d do not pass the checks of a save: you need %s to see the cause",
-		identity.ErrDenied, number, identity.ActionProfileRead)
+	// A denial and a check that cannot answer both hide err.
+	return fmt.Errorf("the reads of revision %d do not pass the checks of a save: %w", number, readErr)
 }
 
 // Retract marks revision number of a profile as retracted: nobody opens it,

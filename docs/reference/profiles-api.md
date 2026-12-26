@@ -484,7 +484,8 @@ audit entry holds the change `rollback to` with the revision.
 
 A caller with no `profile:read` on the profile gets 403 `access.denied` for each
 import or read of the document that the save checks refuse. The answer is the
-same for each cause. So it does not show which profiles exist.
+same for each cause. So it does not show if a profile exists that the caller
+cannot open.
 
 | Answer | When |
 | --- | --- |

@@ -1,6 +1,7 @@
 package profiletest_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -23,8 +24,7 @@ func TestRollbackHidesTheReads(t *testing.T) {
 		plain  = "schemaVersion: 1\n"
 		back   = "schemaVersion: 1\nimports: [app]\n"
 		hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
-		answer = "permission denied: the reads of revision 1 do not pass the checks of a save: " +
-			"you need profile:read to see the cause"
+		answer = "the reads of revision 1 do not pass the checks of a save: authorize profile:read: permission denied"
 	)
 
 	for name, tc := range map[string]struct {
@@ -73,8 +73,8 @@ func TestRollbackHidesTheReads(t *testing.T) {
 					t.Errorf("rollback by %s = %v, want %q", subject, err, want)
 				}
 
-				if subject == "writeonly" && err != nil && err.Error() != answer {
-					t.Errorf("rollback by %s = %v, want only %q", subject, err, answer)
+				if subject == "writeonly" && err != nil && strings.Contains(err.Error(), "hidden-base") {
+					t.Errorf("rollback by %s = %v, want no name of the document", subject, err)
 				}
 
 				entries := f.m.entries[f.ns]
@@ -137,4 +137,153 @@ func TestRollbackHidesADeepImport(t *testing.T) {
 	if !errors.Is(err, identity.ErrDenied) || errors.Is(err, profile.ErrLimit) || strings.Contains(err.Error(), "level-") {
 		t.Errorf("rollback with no profile:read = %v, want a denial with no name of the chain", err)
 	}
+}
+
+// TestRollbackFaults rolls back to a revision that imports a profile that is
+// gone, while a part of the server has a fault. The fault stays a fault: it is
+// no refusal, and it does not carry the refusal as an error.
+func TestRollbackFaults(t *testing.T) {
+	t.Parallel()
+
+	const (
+		plain  = "schemaVersion: 1\n"
+		hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
+	)
+
+	for name, tc := range map[string]struct {
+		breakIt func(f fixture, checks *faultyChecks)
+		want    error
+		entries int
+	}{
+		"the audit log": {func(f fixture, _ *faultyChecks) { f.m.failAppend = true }, errAppend, 0},
+		"the check of profile:read": {
+			func(_ fixture, checks *faultyChecks) { checks.fail = read }, errCheck, 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, checks := newFaultyFixture(t)
+
+			p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("app", plain, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			target := f.target(profile.RefByID(p.ID))
+
+			change := profile.Change{Base: 1, Document: []byte(plain + "description: new\n"), Reason: ""}
+			if _, _, err = f.svc.Save(t.Context(), actor("admin"), target, change); err != nil {
+				t.Fatal(err)
+			}
+
+			f.m.profiles[p.ID].revisions[0].Document = []byte(hidden)
+			before := len(f.m.entries[f.ns])
+			tc.breakIt(f, checks)
+
+			_, _, err = f.svc.Rollback(t.Context(), actor("writeonly"), target, 2, 1)
+			if !errors.Is(err, tc.want) || errors.Is(err, profile.ErrInvalid) || errors.Is(err, identity.ErrDenied) {
+				t.Errorf("rollback = %v, want only the fault %v", err, tc.want)
+			}
+
+			if got := len(f.m.entries[f.ns]) - before; got != tc.entries {
+				t.Errorf("%d new audit entries, want %d", got, tc.entries)
+			}
+		})
+	}
+}
+
+// TestSaveRefusalNeedsItsEntry proves that a create and a save with a read that
+// the checks refuse answer the fault when the audit entry cannot be written.
+func TestSaveRefusalNeedsItsEntry(t *testing.T) {
+	t.Parallel()
+
+	const hidden = "schemaVersion: 1\nimports: [hidden-base]\n"
+
+	f := newFixture(t)
+	p := f.create(t)
+	f.m.failAppend = true
+
+	_, _, createErr := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput("app", hidden, ""))
+	_, _, saveErr := f.svc.Save(t.Context(), actor("admin"), f.target(profile.RefByID(p.ID)),
+		profile.Change{Base: 1, Document: []byte(hidden), Reason: ""})
+
+	for call, err := range map[string]error{"create": createErr, "save": saveErr} {
+		if !errors.Is(err, errAppend) || errors.Is(err, profile.ErrInvalid) {
+			t.Errorf("%s = %v, want only the fault of the audit log", call, err)
+		}
+	}
+}
+
+// TestSaveReadsAPurgedProfile saves an import of a profile whose own import
+// lost its revisions, as a purge between two reads of the walk does. The walk
+// goes on, as for a deleted profile.
+func TestSaveReadsAPurgedProfile(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	var deep profile.ID
+
+	for _, in := range [][2]string{
+		{"hidden-deep", "schemaVersion: 1\n"}, {"base", "schemaVersion: 1\nimports: [hidden-deep]\n"},
+	} {
+		p, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns, newProfileInput(in[0], in[1], ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if deep == "" {
+			deep = p.ID
+		}
+	}
+
+	f.m.profiles[deep].revisions = nil
+
+	_, _, err := f.svc.Create(t.Context(), actor("admin"), f.ns,
+		newProfileInput("app", "schemaVersion: 1\nimports: [base]\n", ""))
+	if err != nil {
+		t.Errorf("create = %v, want no error", err)
+	}
+}
+
+// errCheck is the fault of faultyChecks.
+var errCheck = errors.New("the check cannot answer")
+
+// faultyChecks is an authorizer whose check of the action fail has a fault.
+type faultyChecks struct {
+	grants
+
+	fail identity.Action
+}
+
+func (c *faultyChecks) Authorize(
+	ctx context.Context, p identity.Principal, a identity.Action, o identity.Object,
+) error {
+	if a == c.fail {
+		return errCheck
+	}
+
+	return c.grants.Authorize(ctx, p, a, o)
+}
+
+// newFaultyFixture is newFixture with an authorizer that a test can break.
+func newFaultyFixture(t *testing.T) (fixture, *faultyChecks) {
+	t.Helper()
+
+	f := newFixture(t)
+	checks := &faultyChecks{grants: grants{"admin": {read, write, open, manage}, "writeonly": {write}}, fail: ""}
+
+	svc, err := profile.NewService(profile.Config{
+		Store: f.m, Namespaces: memNamespaces{m: f.m}, Sealer: scopedSealer{}, Audit: memAudit{m: f.m},
+		Authorizer: checks, Sessions: memSessions{m: f.m}, Evaluator: stubEvaluator{}, Notifier: nil, Now: nil,
+		Retention: 0, Logger: nil,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	f.svc = svc
+
+	return f, checks
 }
