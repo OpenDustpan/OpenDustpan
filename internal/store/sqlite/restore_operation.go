@@ -959,6 +959,12 @@ func (s *Store) StageRestore(
 ) (backup.Summary, backup.DevStripReport, error) {
 	var none backup.DevStripReport
 
+	ctx, done, err := s.files.begin(ctx)
+	if err != nil {
+		return backup.Summary{}, none, err
+	}
+	defer done()
+
 	path, err := s.areaPath(a)
 	if err != nil {
 		return backup.Summary{}, none, err
@@ -1032,10 +1038,23 @@ func (s *Store) ApplyRestoreArea(
 	// Defense in depth: the service and the decoder of the swap record check
 	// the decision too; this check stays so that no caller of the store
 	// replaces the access tables without the live row of each kept setting.
-	if err := backup.ValidateSwapDecision(d); err != nil {
-		return backup.KeepAccessResult{}, err
+	if decisionErr := backup.ValidateSwapDecision(d); decisionErr != nil {
+		return backup.KeepAccessResult{}, decisionErr
 	}
 
+	ctx, done, err := s.files.begin(ctx)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
+	}
+	defer done()
+
+	return s.applyArea(ctx, f, a, d)
+}
+
+// applyArea is ApplyRestoreArea after the check of d.
+func (s *Store) applyArea(
+	ctx context.Context, f durable.StepFence, a backup.StagingArea, d backup.SwapDecision,
+) (backup.KeepAccessResult, error) {
 	path, err := s.areaPath(a)
 	if err != nil {
 		return backup.KeepAccessResult{}, err

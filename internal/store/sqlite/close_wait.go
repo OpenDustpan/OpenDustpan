@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -103,4 +104,66 @@ func (c *poolCloser) open() int {
 	})
 
 	return total
+}
+
+// errStoreClosed refuses a call that starts after Close started.
+var errStoreClosed = errors.New("the store is closed")
+
+// fileWork counts the calls that write files beside the database and do not
+// hold the lock of the store for all of that time: an export, the stage of a
+// backup and the swap of a restore. They must not hold it, because the source
+// or the target of their data can read the store. The zero value is ready to
+// use.
+type fileWork struct {
+	mu      sync.Mutex
+	running sync.WaitGroup
+	cancels map[int]context.CancelFunc
+	next    int
+	stopped bool
+}
+
+// begin starts one call. The returned context ends when the store closes. The
+// caller calls the returned function after it removed its files.
+func (w *fileWork) begin(ctx context.Context) (context.Context, func(), error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.stopped {
+		return nil, nil, errStoreClosed
+	}
+
+	work, cancel := context.WithCancel(ctx)
+	id := w.next
+	w.next++
+
+	if w.cancels == nil {
+		w.cancels = make(map[int]context.CancelFunc)
+	}
+
+	w.cancels[id] = cancel
+	w.running.Add(1)
+
+	return work, func() {
+		cancel()
+
+		w.mu.Lock()
+		delete(w.cancels, id)
+		w.mu.Unlock()
+
+		w.running.Done()
+	}, nil
+}
+
+// stop refuses each new call, ends the context of the running calls and waits
+// until they returned.
+func (w *fileWork) stop() {
+	w.mu.Lock()
+	w.stopped = true
+
+	for _, cancel := range w.cancels {
+		cancel()
+	}
+
+	w.mu.Unlock()
+	w.running.Wait()
 }

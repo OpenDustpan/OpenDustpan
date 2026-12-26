@@ -17,8 +17,14 @@ import (
 func (s *Store) ExportPortable(
 	ctx context.Context, sink backup.PortableSink,
 ) (backup.Summary, []backup.PortableFile, error) {
-	if err := s.CheckCoverage(ctx); err != nil {
+	ctx, done, err := s.files.begin(ctx)
+	if err != nil {
 		return backup.Summary{}, nil, err
+	}
+	defer done()
+
+	if coverErr := s.CheckCoverage(ctx); coverErr != nil {
+		return backup.Summary{}, nil, coverErr
 	}
 
 	snap, err := s.captureUnlocked(ctx)

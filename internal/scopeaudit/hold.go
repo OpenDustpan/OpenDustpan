@@ -85,7 +85,10 @@ func (h *held) write(ctx context.Context) error {
 	for i := range entries {
 		e := &entries[i]
 		if _, err := e.store.AppendServer(ctx, e.entry); err != nil {
-			errs = append(errs, fmt.Errorf("append audit entry: %w", err))
+			errs = append(
+				errs,
+				fmt.Errorf("append audit entry %s of namespace %s: %w", e.entry.Action, e.entry.Object, err),
+			)
 		}
 	}
 

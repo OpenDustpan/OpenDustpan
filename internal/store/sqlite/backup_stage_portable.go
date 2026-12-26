@@ -27,6 +27,12 @@ func (s *Store) StagePortable(
 	files []backup.PortableFile,
 	opts backup.StageOptions,
 ) (backup.Summary, error) {
+	ctx, done, err := s.files.begin(ctx)
+	if err != nil {
+		return backup.Summary{}, err
+	}
+	defer done()
+
 	index, err := s.portableStage(ctx, want, files, opts)
 	if err != nil {
 		return backup.Summary{}, err

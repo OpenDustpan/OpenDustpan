@@ -12,7 +12,9 @@
   restore does not replace the database file until that connection closed.
 - When a restore ended in the middle of the swap, for example because the
   server lost its claim, SQLite kept a closed database until a restart. The
-  store now always opens the database again.
+  store now opens the database again after such an end.
 - When the copy of the staged file of a restore fails, the log names the cause,
   for example a full disk.
+- A stop now ends each running export, stage and swap of a backup, and waits
+  for it, so that none leaves or writes a file later.
 - What to do: nothing.

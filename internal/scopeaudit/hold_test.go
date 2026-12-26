@@ -103,6 +103,19 @@ func checkHold(t *testing.T, end func(cancel context.CancelFunc) error, want err
 	}
 }
 
+// lostEntryWords counts the words of the lost entry and its error in log.
+func lostEntryWords(log string) int {
+	n := 0
+
+	for _, want := range []string{errAppendFailed.Error(), scopeaudit.ActionOutOfScope, nsA.String()} {
+		if strings.Contains(log, want) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // TestHoldDuringReportsAFailedAppend proves that a lost entry is not silent:
 // it is in the error of a write that failed, and in the log of a write that
 // passed, whose change is stored.
@@ -112,8 +125,8 @@ func TestHoldDuringReportsAFailedAppend(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		writeErr error
-		logged   bool
-	}{{"the write failed", errWriteFailed, false}, {"the write passed", nil, true}} {
+		words    int
+	}{{"the write failed", errWriteFailed, 0}, {"the write passed", nil, 3}} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -133,12 +146,12 @@ func TestHoldDuringReportsAFailedAppend(t *testing.T) {
 					return tt.writeErr
 				})
 
-			if !errors.Is(err, tt.writeErr) || errors.Is(err, errAppendFailed) == tt.logged {
+			if !errors.Is(err, tt.writeErr) || errors.Is(err, errAppendFailed) != (tt.writeErr != nil) {
 				t.Errorf("HoldDuring = %v, want %v and the append error only when the write failed", err, tt.writeErr)
 			}
 
-			if got := strings.Contains(log.String(), errAppendFailed.Error()); got != tt.logged {
-				t.Errorf("log names the append error = %t, want %t", got, tt.logged)
+			if got := lostEntryWords(log.String()); got != tt.words {
+				t.Errorf("log %q names %d words of the lost entry, want %d", log.String(), got, tt.words)
 			}
 		})
 	}

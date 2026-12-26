@@ -159,6 +159,9 @@ func otherCalls() map[string]storeCall {
 
 			return s.checkSwapStart(ctx, f, area, "")
 		},
+		"CreateAgentHMACKey": func(ctx context.Context, s *Store) error {
+			return s.CreateAgentHMACKey(ctx, []byte("sealed"), time.UnixMilli(1))
+		},
 		"DiscardStateVersion": func(ctx context.Context, s *Store) error {
 			return s.DiscardStateVersion(ctx, "sv-1", fence)
 		},

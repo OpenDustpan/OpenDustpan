@@ -162,6 +162,9 @@ type Store struct {
 	mu sync.RWMutex
 	// closer closes conn and each other pool that has the live database open.
 	closer poolCloser
+	// files counts the calls that write files beside the database without the
+	// lock mu. Close stops them and waits for them.
+	files fileWork
 	// sweepMu is the sweep lock. One server process uses a SQLite file
 	// (processGuard), so a lock in this store is a lock for every sweep.
 	sweepMu sync.Mutex
@@ -458,13 +461,20 @@ func openDatabaseForStore(ctx context.Context, resolved string, probe *Store) (*
 // newStore returns the store on conn, before the options and the migration.
 func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 	s := &Store{
-		starts:                   startsignal.Hub{},
-		conn:                     conn,
-		queries:                  db.New(conn),
-		path:                     path,
-		allowWideFileMode:        false,
-		mu:                       sync.RWMutex{},
-		closer:                   poolCloser{mu: sync.Mutex{}, limit: 0, closing: nil},
+		starts:            startsignal.Hub{},
+		conn:              conn,
+		queries:           db.New(conn),
+		path:              path,
+		allowWideFileMode: false,
+		mu:                sync.RWMutex{},
+		closer:            poolCloser{mu: sync.Mutex{}, limit: 0, closing: nil},
+		files: fileWork{
+			mu:      sync.Mutex{},
+			running: sync.WaitGroup{},
+			cancels: nil,
+			next:    0,
+			stopped: false,
+		},
 		sweepMu:                  sync.Mutex{},
 		enterGate:                newWriteGate(),
 		enterWait:                maxEnterWait,
@@ -651,7 +661,8 @@ func openDatabase(
 }
 
 // Close closes the database. It stops the write-ahead log guard and waits
-// for it first, so no checkpoint runs on a closed handle. It removes a
+// for it first, so no checkpoint runs on a closed handle. It then stops each
+// export, stage and swap and waits for it, so none writes a file later. It removes a
 // staged restore file first, so no scratch file survives the handle. It
 // releases the lock on the database file last, so another store can open
 // the file only after this one closed it. When a connection stays open for
@@ -664,6 +675,9 @@ func (s *Store) Close() error {
 	if s.guardDone != nil {
 		<-s.guardDone
 	}
+
+	// The calls take the locks below, so the wait comes first.
+	s.files.stop()
 
 	s.stagingMu.Lock()
 	defer s.stagingMu.Unlock()
