@@ -46,6 +46,9 @@ type svcStore struct {
 	keys map[string]job.Job
 	// keyErr fails JobOfKey.
 	keyErr error
+	// hideKeys makes JobOfKey find nothing, as it does for the second of two
+	// starts at the same time. Create still finds the job of the key.
+	hideKeys bool
 	// damaged holds the rows that Get reports as damaged: the row and the
 	// namespace of the row.
 	damaged map[job.ID]damagedRow
@@ -147,6 +150,7 @@ func newSvcStore() *svcStore {
 		jobs:             map[job.ID]job.Job{},
 		keys:             map[string]job.Job{},
 		keyErr:           nil,
+		hideKeys:         false,
 	}
 }
 
@@ -227,6 +231,10 @@ func (s *svcStore) Create(
 func (s *svcStore) JobOfKey(_ context.Context, _ namespace.Name, key string) (job.Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.hideKeys {
+		return job.Job{}, false, s.keyErr
+	}
 
 	j, ok := s.keys[key]
 

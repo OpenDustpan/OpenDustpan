@@ -124,15 +124,17 @@ type plannedStart struct {
 }
 
 // refuseExecution answers err, the error of resolveExecution, and writes the denied entry of
-// a refusal. A retry never gets here: replay answers it before the server reads a source.
+// a refusal. An error that is no refusal can hold the text of a driver, so an automatic
+// start f gets the fixed error of checkRefusal. A retry never gets here: replay answers it
+// before the server reads a source.
 func (s *service) refuseExecution(
-	ctx context.Context, start plannedStart, err error,
+	ctx context.Context, f *followsAdmission, start plannedStart, err error,
 ) (Job, bool, error) {
 	req, spec := start.req, start.spec
 
 	refused, ok := errors.AsType[*ExecutionRefusedError](err)
 	if !ok {
-		return Job{}, false, err
+		return Job{}, false, s.checkRefusal(ctx, f, err)
 	}
 
 	err = startRefusal(spec, err)

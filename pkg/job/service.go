@@ -601,7 +601,7 @@ func (s *service) startPlanned(ctx context.Context, origin startOrigin, start pl
 	// The settings come after the actions and the gates, so a caller without the
 	// start action learns nothing about the source of the unit.
 	if err := s.resolveExecution(ctx, start.spec); err != nil {
-		return s.refuseExecution(ctx, start, err)
+		return s.refuseExecution(ctx, origin.follows, start, err)
 	}
 
 	j, created, err := s.create(ctx, start.actor, origin, start.req, *start.spec)

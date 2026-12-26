@@ -52,7 +52,8 @@ func (s *service) replay(
 
 	first, found, err := s.store.JobOfKey(ctx, unit.Namespace(), scopedKey(a.Principal.Subject, req.IdempotencyKey))
 	if err != nil {
-		return none, false, fmt.Errorf("find the job of the idempotency key: %w", err)
+		return none, false, s.checkRefusal(ctx, origin.follows,
+			fmt.Errorf("find the job of the idempotency key: %w", err))
 	}
 
 	if !found {

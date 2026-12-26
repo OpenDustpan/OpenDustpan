@@ -151,6 +151,77 @@ func TestFollowsReplayOutageEachCheck(t *testing.T) {
 	}
 }
 
+// TestFollowsStoreOutage fails the lookup of the key, and then the read of the execution
+// settings. The caller gets the fixed error, and the log has the cause.
+func TestFollowsStoreOutage(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]rigOption{
+		"key":      func(_ *job.ServiceConfig, r *rig) { r.store.keyErr = errFollowsRead },
+		"settings": func(c *job.ServiceConfig, _ *rig) { c.Execution = failedExecution(errFollowsRead) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs bytes.Buffer
+
+			x := newFollows(t, change, func(c *job.ServiceConfig, _ *rig) {
+				c.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			})
+
+			_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+			if !errors.Is(err, job.ErrFollowsUnavailable) || err.Error() != job.ErrFollowsUnavailable.Error() ||
+				created {
+				t.Errorf("start = %v, created %v", err, created)
+			}
+
+			if !strings.Contains(logs.String(), errFollowsRead.Error()) {
+				t.Errorf("no cause in the log: %q", logs.String())
+			}
+		})
+	}
+}
+
+// TestFollowsRefusedSettings refuses the execution settings of an automatic start. The
+// audit log gets one denied entry.
+func TestFollowsRefusedSettings(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t, func(c *job.ServiceConfig, _ *rig) { c.Execution = failedExecution(refusedExecution()) })
+
+	_, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if _, ok := errors.AsType[*job.ExecutionRefusedError](err); !ok || created {
+		t.Fatalf("start = %v, created %v, want a refusal of the settings", err, created)
+	}
+
+	if len(x.store.denials) != 1 || x.store.denials[0].Subject != x.service.Subject ||
+		x.store.denials[0].Object != x.unit.String() || len(x.store.creates) != 0 {
+		t.Errorf("denied entries = %+v, creates = %d", x.store.denials, len(x.store.creates))
+	}
+}
+
+// TestFollowsRestoredAtTheCreate is the second of two starts at the same time: the
+// lookup finds nothing, and the create gives a stored job that is not of this trigger.
+func TestFollowsRestoredAtTheCreate(t *testing.T) {
+	t.Parallel()
+
+	x := newFollows(t)
+
+	j, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	j.StartedByID = "prn-other"
+	x.store.keys[j.IdempotencyKey] = j
+	x.store.hideKeys = true
+
+	got, created, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, job.ErrKeyConflict) || created || got.ID != "" {
+		t.Errorf("start = %v, created %v, job %q, want a conflict", err, created, got.ID)
+	}
+}
+
 // TestFollowsRefusalKinds holds the two other classes of a failed read.
 func TestFollowsRefusalKinds(t *testing.T) {
 	t.Parallel()
