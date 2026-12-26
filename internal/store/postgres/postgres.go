@@ -1492,21 +1492,21 @@ func (s *Store) runTxHandle(
 func readWritable(
 	ctx context.Context, tx pgx.Tx, readSQL string, fenceName *string, binaryVersion string,
 ) (*int64, error) {
-	return readWritableThen(ctx, tx, writableRead{sql: readSQL, then: "", fenceName: fenceName}, binaryVersion)
+	return readWritableOrdered(ctx, tx, writableRead{sql: readSQL, order: "", fenceName: fenceName}, binaryVersion)
 }
 
-// writableRead is what readWritableThen runs after it takes the write lock: the read
-// sql and then the statement then, which can be empty. Each one takes fenceName, when
-// it is set, as its only argument.
+// writableRead is what readWritableOrdered runs after it takes the write lock: the
+// statement order, which can be empty and which takes a lock, and then the read sql.
+// Each one takes fenceName, when it is set, as its only argument.
 type writableRead struct {
 	fenceName *string
 	sql       string
-	then      string
+	order     string
 }
 
-// readWritableThen is readWritable that runs the statement read.then after the read,
-// in the same round trip. A failure of that statement fails the write.
-func readWritableThen(ctx context.Context, tx pgx.Tx, read writableRead, binaryVersion string) (*int64, error) {
+// readWritableOrdered is readWritable that takes the lock of read.order before the read,
+// in the same round trip. The write fails when that statement fails or takes no lock.
+func readWritableOrdered(ctx context.Context, tx pgx.Tx, read writableRead, binaryVersion string) (*int64, error) {
 	row, err := read.send(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read installation state postgres database: %w", readStateCause(ctx, err))
@@ -1544,11 +1544,36 @@ func readStateCause(ctx context.Context, err error) error {
 		return fmt.Errorf("wait for the read: %w", ctxErr)
 	}
 
+	// A statement that did not run, or that took no lock, says nothing about the
+	// state either.
+	if errors.Is(err, errPlaceholders) || errors.Is(err, errNoOrderLock) {
+		return err
+	}
+
 	if unavailable := translate(err); storeerr.Is(unavailable) {
 		return unavailable
 	}
 
 	return maintenance.ErrUnavailable
+}
+
+// errNoOrderLock reports a connection with no search path. The lock that orders the
+// appends of a namespace has no key there.
+var errNoOrderLock = errors.New("the connection has no search path, so the append has no lock")
+
+// takeOrderLock reads the answer of the statement writableRead.order. It fails when the
+// statement took no lock, so no write continues without it.
+func takeOrderLock(results pgx.BatchResults) error {
+	tag, err := results.Exec()
+	if err != nil {
+		return fmt.Errorf("lock the audit scope of the namespace: %w", err)
+	}
+
+	if tag.RowsAffected() != 1 {
+		return errNoOrderLock
+	}
+
+	return nil
 }
 
 // writableRow is the answer of the read of a writableRead.
@@ -1570,13 +1595,12 @@ func (r writableRead) send(ctx context.Context, tx pgx.Tx) (writableRow, error) 
 		args = append(args, *r.fenceName)
 	}
 
-	err := errors.Join(
-		statementOf(writeLockSQL).queue(&batch, writeLockClass), statementOf(r.sql).queue(&batch, args...),
-	)
-	if r.then != "" {
-		err = errors.Join(err, statementOf(r.then).queue(&batch, args...))
+	err := statementOf(writeLockSQL).queue(&batch, writeLockClass)
+	if r.order != "" {
+		err = errors.Join(err, statementOf(r.order).queue(&batch, args...))
 	}
 
+	err = errors.Join(err, statementOf(r.sql).queue(&batch, args...))
 	if err != nil {
 		return out, err
 	}
@@ -1584,6 +1608,9 @@ func (r writableRead) send(ctx context.Context, tx pgx.Tx) (writableRow, error) 
 	results := sendBatch(ctx, tx, &batch)
 
 	_, lockErr := results.Exec()
+	if lockErr == nil && r.order != "" {
+		lockErr = takeOrderLock(results)
+	}
 
 	var scanErr error
 
@@ -1596,7 +1623,6 @@ func (r writableRead) send(ctx context.Context, tx pgx.Tx) (writableRow, error) 
 		scanErr = results.QueryRow().Scan(dest...)
 	}
 
-	// The close reads the answer of the statement then, too.
 	return out, errors.Join(lockErr, scanErr, results.Close())
 }
 
@@ -1731,8 +1757,8 @@ func (s *Store) inFencedTx(ctx context.Context, fence namespace.Fence, fn func(q
 }
 
 // inSharedAppendTx is inFencedTx for a write that appends audit entries, or can
-// append them. It holds the namespace row FOR SHARE and orders its appends with the
-// advisory lock of the audit scope of the namespace. So it waits for other appends,
+// append them. It takes the advisory lock that orders the appends of the namespace, and
+// then the namespace row FOR SHARE. So it waits for other appends,
 // and not for the writes that append nothing. fn must not lock the namespace row FOR
 // UPDATE.
 func (s *Store) inSharedAppendTx(
@@ -1747,9 +1773,9 @@ func (s *Store) inSharedAppendTx(
 			func(ctx context.Context, tx pgx.Tx, ns namespace.Name, order string) (*int64, error) {
 				name := ns.String()
 
-				read := writableRead{sql: readStateAndFenceSQL, then: order, fenceName: &name}
+				read := writableRead{sql: readStateAndFenceSQL, order: order, fenceName: &name}
 
-				return readWritableThen(ctx, tx, read, s.binaryVersion)
+				return readWritableOrdered(ctx, tx, read, s.binaryVersion)
 			},
 		)
 

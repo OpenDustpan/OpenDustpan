@@ -22,8 +22,8 @@ import (
 var ErrNotLocked = errors.New("the transaction does not hold the audit lock of the namespace")
 
 // Tx is a transaction that orders its appends to one namespace. It holds the row of
-// the namespace FOR UPDATE, or FOR SHARE together with the advisory lock of
-// orderSQL. Two of them cannot be open for one namespace at the same time: the two
+// the namespace FOR UPDATE, or the advisory lock of orderSQL and the row FOR SHARE. Two of them cannot be open for one
+// namespace at the same time: the two
 // row locks exclude each other, and so do two advisory locks. The zero value holds
 // no lock, and Check refuses it.
 type Tx struct {
@@ -73,15 +73,24 @@ func Fence(ctx context.Context, q *db.Queries, fence namespace.Fence) (Tx, error
 // can hold up an exclusive writer without end. The advisory lock has a queue, and a
 // write that appends nothing does not take it.
 //
-// The lock comes after the row of the namespace and before any other row. A holder
-// must not lock the row of the namespace FOR UPDATE later: a transaction that waits
-// for the advisory lock holds the row FOR SHARE, and the two would deadlock.
-const orderSQL = `SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':namespace audit scope:' || $1, 0))`
+// The lock comes before the row of the namespace. So only the append at the head of
+// the queue holds the row. In the other order, each append in the queue holds the row
+// FOR SHARE, and a steady queue holds up each exclusive writer and a promotion. An
+// exclusive writer never takes this lock, so the two cannot deadlock.
+//
+// The key holds the search path, as the key of the scope @server does. An empty path
+// gives no key and no row, and the caller refuses the write.
+const orderSQL = `SELECT pg_advisory_xact_lock(k.key)
+FROM (
+    SELECT hashtextextended(NULLIF(current_setting('search_path'), '') || ':namespace audit scope:' || $1::text, 0) AS key
+) AS k
+WHERE k.key IS NOT NULL`
 
-// Shared returns the Tx of a transaction that holds the row of the namespace of
-// fence FOR SHARE and the lock of orderSQL. The function lock takes both for ns, in
-// this order and with order as the statement of the second one. It returns the
-// failover version of the row, or nil for a missing namespace.
+// Shared returns the Tx of a transaction that holds the lock of orderSQL and the row
+// of the namespace of fence FOR SHARE. The function lock takes both for ns, in this
+// order, with order as the statement of the first one. It fails when that statement
+// gives no row. It returns the failover version of the row, or nil for a missing
+// namespace.
 func Shared(
 	ctx context.Context, tx pgx.Tx, fence namespace.Fence,
 	lock func(ctx context.Context, tx pgx.Tx, ns namespace.Name, order string) (*int64, error),

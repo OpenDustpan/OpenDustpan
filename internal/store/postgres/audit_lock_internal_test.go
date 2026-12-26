@@ -12,8 +12,10 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/auditlock"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/changeorder"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -525,15 +527,51 @@ func TestSharedAppendOfAnotherNamespace(t *testing.T) {
 	}
 }
 
-// TestFailedOrderStatementFailsTheWrite runs a statement that fails in the place of
-// the one that orders the appends. The write does not go on without its lock.
-func TestFailedOrderStatementFailsTheWrite(t *testing.T) {
+// TestOrderStatementWithoutALock runs a statement that fails, and one that takes no
+// lock, in the place of the one that orders the appends. The write does not go on.
+func TestOrderStatementWithoutALock(t *testing.T) {
 	t.Parallel()
 
 	fx := newChangeOrderFixture(openChangeOrderStore(t))
 	fx.MakeNamespace(t, "acme")
 
 	name := "acme"
+
+	cases := []struct {
+		want  error
+		name  string
+		order string
+	}{
+		{name: "fails", order: "SELECT 1 / (length($1::text) - 4)", want: maintenance.ErrUnavailable},
+		{name: "takes no lock", order: "SELECT 1 WHERE $1::text = 'other'", want: errNoOrderLock},
+		{name: "has two arguments", order: "SELECT $1::text, $2::text", want: errPlaceholders},
+	}
+	for _, tc := range cases {
+		tx, err := fx.pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+
+		// The error comes from the read. The commit of a failed transaction fails too,
+		// and it must not be the only stop.
+		read := writableRead{sql: readStateAndFenceSQL, order: tc.order, fenceName: &name}
+
+		_, err = readWritableOrdered(t.Context(), tx, read, fx.binaryVersion)
+		rollbackTestTx(t, tx)
+
+		if !errors.Is(err, tc.want) {
+			t.Errorf("a write whose order statement %s = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// TestAppendWithoutASearchPath empties the search path of the transaction. The lock has
+// no key there, so the append is refused.
+func TestAppendWithoutASearchPath(t *testing.T) {
+	t.Parallel()
+
+	fx := newChangeOrderFixture(openChangeOrderStore(t))
+	f := fx.MakeNamespace(t, "acme")
 
 	tx, err := fx.pool.Begin(t.Context())
 	if err != nil {
@@ -542,13 +580,68 @@ func TestFailedOrderStatementFailsTheWrite(t *testing.T) {
 
 	t.Cleanup(func() { rollbackTestTx(t, tx) })
 
-	const failed = "SELECT 1 / (length($1::text) - 4)"
+	if _, err = tx.Exec(t.Context(), "SELECT set_config('search_path', '', true)"); err != nil {
+		t.Fatalf("empty the search path: %v", err)
+	}
 
-	// The error comes from the read. The commit of a failed transaction fails too,
-	// and it must not be the only stop.
-	read := writableRead{sql: readStateAndFenceSQL, then: failed, fenceName: &name}
-	if _, err = readWritableThen(t.Context(), tx, read, fx.binaryVersion); err == nil {
-		t.Fatal("a write with a failed order statement = nil, want an error")
+	_, err = auditlock.Shared(t.Context(), tx, f,
+		func(ctx context.Context, tx pgx.Tx, ns namespace.Name, order string) (*int64, error) {
+			name := ns.String()
+			read := writableRead{
+				sql:       "SELECT 'normal'::text, 1::bigint, '{}'::text[] WHERE $1::text <> ''",
+				order:     order,
+				fenceName: &name,
+			}
+
+			return readWritableOrdered(ctx, tx, read, fx.binaryVersion)
+		},
+	)
+	if !errors.Is(err, errNoOrderLock) {
+		t.Fatalf("an append with no search path = %v, want errNoOrderLock", err)
+	}
+}
+
+// TestWaitingAppendHoldsNoNamespaceRow lets an append wait for another one. The first
+// one can still lock the row of the namespace with no wait for the second one: a queue
+// of appends does not hold up an exclusive writer.
+func TestWaitingAppendHoldsNoNamespaceRow(t *testing.T) {
+	t.Parallel()
+
+	fx := newChangeOrderFixture(openChangeOrderStore(t))
+	f := fx.MakeNamespace(t, "acme")
+	second := make(chan error, 1)
+
+	err := fx.runTxHandle(t.Context(), func(tx pgx.Tx, _ *db.Queries) error {
+		go func() {
+			second <- fx.inSharedAppendTx(t.Context(), f, func(next auditlock.Tx) error { return next.Check("acme") })
+		}()
+
+		waitForBlockedWrite(t, fx.Store, second)
+
+		_, err := tx.Exec(t.Context(), "SELECT 1 FROM namespaces WHERE name = 'acme' FOR UPDATE NOWAIT")
+		if err != nil {
+			return fmt.Errorf("lock the namespace row next to the waiting append: %w", err)
+		}
+
+		return nil
+	}, func(tx pgx.Tx) error {
+		_, err := auditlock.Shared(t.Context(), tx, f,
+			func(ctx context.Context, tx pgx.Tx, ns namespace.Name, order string) (*int64, error) {
+				name := ns.String()
+				read := writableRead{sql: readStateAndFenceSQL, order: order, fenceName: &name}
+
+				return readWritableOrdered(ctx, tx, read, fx.binaryVersion)
+			},
+		)
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = <-second; err != nil {
+		t.Fatalf("the waiting append = %v", err)
 	}
 }
 
