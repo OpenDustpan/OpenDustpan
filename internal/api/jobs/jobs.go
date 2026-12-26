@@ -360,6 +360,9 @@ func classifyStart(err error) (problem.Problem, bool) {
 	case errors.Is(err, errRefProtectedField):
 		return problem.RefusedText("Unknown field refProtected. The server sets this fact.",
 			http.StatusBadRequest, errcode.JobInvalid), true
+	case errors.Is(err, errDeliveryField):
+		return problem.RefusedText("Unknown field delivery. The settings of the unit give the delivery "+
+			"(writeBack.delivery).", http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, errBody):
 		return problem.Refused(err, http.StatusBadRequest, errcode.RequestBodyInvalid), true
 	case errors.Is(err, idempotency.ErrInvalidKey):
@@ -388,7 +391,7 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, runner.ErrPoolRequired):
 		return problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
-			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "job-start")), true
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", poolFeature(err))), true
 	case errors.Is(err, job.ErrUnsupported):
 		return problem.RefusedText(problem.Detail(err, job.ErrUnsupported),
 			http.StatusUnprocessableEntity, errcode.JobUnsupported), true
@@ -417,7 +420,7 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	return classifyJobHold(err)
 }
 
-// classifyJobHold maps a freeze and a limit that hold a job back. An error
+// classifyJobHold maps a freeze, a limit and a Git host that hold a job back. An error
 // that no case knows goes on to classifyApproval.
 func classifyJobHold(err error) (problem.Problem, bool) {
 	switch {
@@ -425,6 +428,10 @@ func classifyJobHold(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
 	case errors.Is(err, job.ErrLimit):
 		return problem.Refused(err, http.StatusTooManyRequests, errcode.JobLimit), true
+	}
+
+	if p, ok := classifyGitHost(err); ok {
+		return p, true
 	}
 
 	return classifyApproval(err)

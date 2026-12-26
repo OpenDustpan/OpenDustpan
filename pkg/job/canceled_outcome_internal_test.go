@@ -69,6 +69,49 @@ func TestChangeBegan(t *testing.T) {
 	}
 }
 
+// TestReviewRequestStepsWriteTheBranchOfTheJob checks that a given-back review request
+// ends canceled, and that no other delivery and no other step gets this rule.
+func TestReviewRequestStepsWriteTheBranchOfTheJob(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		delivery Delivery
+		step     string
+		want     Event
+	}{
+		{"commit of a review request", DeliveryReviewRequest, WriteBackStepCommit, EventRelease},
+		{"open of a review request", DeliveryReviewRequest, WriteBackStepReview, EventRelease},
+		{"unknown step of a review request", DeliveryReviewRequest, "other", EventPhaseFailed},
+		{"commit of a direct push", DeliveryDirectPush, WriteBackStepCommit, EventPhaseFailed},
+		{"commit of an unknown delivery", "later", WriteBackStepCommit, EventPhaseFailed},
+		{"commit with no delivery", "", WriteBackStepCommit, EventPhaseFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				j  Job
+				ph Phase
+				r  StepRecord
+			)
+
+			r.Name = tc.step
+			ph.Kind, ph.Steps = PhaseDeliver, []StepRecord{r}
+			j.State, j.Phases, j.Spec.Delivery = StateCanceling, []Phase{ph}, tc.delivery
+
+			if ev, _ := j.afterRelease(EventRelease, ""); ev != tc.want {
+				t.Fatalf("event = %s, want %s", ev, tc.want)
+			}
+
+			// The executor said that the phase failed, so nobody knows what it did.
+			if !j.ChangeBegan() {
+				t.Fatal("ChangeBegan() = false for a deliver phase, want true")
+			}
+		})
+	}
+}
+
 // TestADeliveryIsAChange checks that a recorded delivery counts with no step record.
 func TestADeliveryIsAChange(t *testing.T) {
 	t.Parallel()

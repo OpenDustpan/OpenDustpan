@@ -335,6 +335,7 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 
 	f := setUp(t, h.Harness)
 	a := openPlan(t, h, f, "")
+	mustBegin(t, h, a, stepPlan)
 	cancelJob(t, h.Harness, f, a.Claim.Job)
 
 	p := putPlan(t, h, a)
@@ -343,6 +344,18 @@ func testPlanCancel(t *testing.T, h RecorderHarness) {
 		got.Phases[0].Plan.ID != p.ID {
 		t.Fatalf("job after a plan during a cancel = %s, plan %+v; want canceling with the plan", got.State,
 			got.Phases[0].Plan)
+	}
+
+	mustEnd(t, h, a, stepPlan, 0)
+
+	if err := h.Claimer.Finish(t.Context(), a.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		t.Fatalf("Finish during a cancel = %v", err)
+	}
+
+	got := jobOf(t, h.Harness, a.Claim.Job)
+	if got.State != job.StateCanceled || got.Phases[0].Plan == nil || got.Phases[0].Plan.ID != p.ID {
+		t.Fatalf("plan job that succeeded during a cancel = %s, plan %+v; want canceled with the plan",
+			got.State, got.Phases[0].Plan)
 	}
 }
 
