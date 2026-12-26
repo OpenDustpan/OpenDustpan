@@ -80,9 +80,53 @@ When a newer final version is published, the server SHALL end each older pending
 - **WHEN** a newer version is published after the checks of a try and before its commit
 - **THEN** the server stores no job for the older version.
 
+### Requirement: Original lease for an automatic start
+
+For each automatic try the store SHALL issue an opaque receipt in the delivery reference only after the claim commits. It SHALL retain the original store claim time and full claimed row. The server SHALL reject invalid proof before protected lookups. It SHALL record each missing or foreign receipt as a denial through the shared denial limiter. At job creation it SHALL check the current fence, identity and grants and check the original claim against the locked row and fresh store time before any write or replay success. No caller can supply, derive or renew the claim time.
+
+#### Scenario: Lost claim
+- **WHEN** the receipt is valid, but a row field differs, the row is gone, or the clock is before the claim or at least 60 seconds after it
+- **THEN** the worker gets only a lost claim, even with no successor or with a matching job key. It gets no job information and causes no write, dispatch or audit entry.
+
+#### Scenario: No valid receipt
+- **WHEN** the receipt is missing, has another type or claim time, or comes from another store
+- **THEN** the server refuses the call and records the denial with the reason `trigger.delivery-proof`. Later identical refusals raise the count of the limiter. The entry names the namespace of the fence and nothing from the try. No delivery or job changes.
+
+#### Scenario: Publication expires during the lease
+- **WHEN** the publication reaches 24 hours with the original claim still live
+- **THEN** only an expiry with its audit entry can commit. If the lease has also ended, claim loss takes precedence and the next due selection records expiry without a new try.
+
+#### Scenario: Fire by hand
+- **WHEN** an authorized person fires a version by hand
+- **THEN** the server uses the person and version checks without a claim. A worker cannot select this path by omitting the receipt.
+
+### Requirement: Refuse a corrupt delivery at selection
+
+Within the claim transaction the store SHALL validate the locked due pending row of the fenced namespace before any lookup of its trigger, principal, units or jobs. For malformed stored data it SHALL refuse only that row and append one denied audit entry atomically.
+
+#### Scenario: Bad row before a valid follower
+- **WHEN** the oldest due row has a malformed ID or schedule
+- **THEN** the store records one refusal and one denial with `trigger.delivery-corrupt`, and the fence namespace. The entry names the trigger ID and the version ID when each one is valid. It lists the parts that the store could not read, without their bytes. When the trigger ID names a valid follows trigger of the namespace that matches the row, the entry names its last saver as the configurer, and its run-as principal as the actor when that is an enabled service principal. Else the actor is `system`. The store returns no try, does no lookup other than of this trigger and principal, and creates no job or dispatch. The next round can take the next row.
+
+#### Scenario: Backup after a refusal
+- **WHEN** a namespace holds a damaged delivery with any outcome and a backup runs
+- **THEN** the backup leaves out that delivery, records the count in its manifest, and restores without an error.
+
+#### Scenario: Fire after a refusal of a damaged row
+- **WHEN** a person fires the version of a delivery that was refused as damaged
+- **THEN** the server writes each column of the row again, except its key, and a later backup restores it.
+
+#### Scenario: Due time far in the future
+- **WHEN** a pending delivery has a next try more than 61 minutes after the clock of the store
+- **THEN** the delivery is due at once. The store claims it when the row is valid and refuses it when the row is damaged.
+
+#### Scenario: Failed selection or refusal
+- **WHEN** the fence is stale, the row is outside the selection, a read fails or the update or audit append fails
+- **THEN** no refusal or audit entry commits and the store issues no receipt. A retry after a lost commit response skips a row already refused.
+
 ### Requirement: One outcome with one record
 
-The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except when the trigger is gone or corrupt and in the entry of a restore. A superseded delivery has no audit entry: its row names the newer version.
+The server SHALL store the outcome of a delivery, its audit entry and, for a start, its job in one transaction. The entry SHALL name the last saver of the trigger as the configurer by its stable ID, except for a missing or corrupt trigger, a corrupt delivery that matches no valid trigger, or a restore. A superseded delivery has no audit entry: its row names the newer version.
 
 #### Scenario: Two workers
 - **WHEN** two workers try the same delivery, or a worker continues after another one took its claim
@@ -117,8 +161,16 @@ When a rule refuses the plan of one follower, the server SHALL end that delivery
 - **THEN** the delivery is refused with `trigger.run-as-denied` and one denied audit entry.
 
 #### Scenario: Corrupt delivery
-- **WHEN** a delivery row names another namespace, target or malformed ID
-- **THEN** the server starts no job, ends the row as refused with one entry that holds no value of the row, and tries the next delivery.
+- **WHEN** a due delivery row of the namespace holds a malformed ID, schedule or history
+- **THEN** the server starts no job, ends the row as refused with one entry that says which parts it could not read, and tries the next delivery.
+
+#### Scenario: Delivery with another target
+- **WHEN** a delivery row names a valid target, source or run-as principal that is not the one of the trigger
+- **THEN** the server starts no job and ends the row as canceled with `trigger-changed` and one audit entry.
+
+#### Scenario: Delivery of another namespace
+- **WHEN** a delivery row names another namespace than the fence
+- **THEN** the server does not select the row, does not change it and starts no job for it.
 
 ### Requirement: An outage and a full job limit wait
 
