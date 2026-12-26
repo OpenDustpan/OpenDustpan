@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -136,7 +137,7 @@ func (s *Store) ReserveLogChunk(
 ) (job.ChunkPlan, error) {
 	var plan job.ChunkPlan
 
-	err := s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+	err := s.writeItemKey(ctx, pc.Fence, func(ctx context.Context, tx Tx) error {
 		j, err := claimed(ctx, tx, pc)
 		if err != nil {
 			return err
@@ -197,6 +198,23 @@ type newItem struct {
 	id   string
 }
 
+// errNoHold reports a new item key outside writeItemKey: the audit entry of a
+// refused blob would wait for the lock that the transaction holds.
+var errNoHold = errors.New("a new item key needs the transaction of writeItemKey")
+
+// writeItemKey runs fn in one write transaction that can make an item key. It
+// writes the audit entry of a refused item key blob after the transaction
+// ended and the store released its lock. The context of fn holds the entry
+// back, so fn gives it to newItemKey.
+func (s *Store) writeItemKey(
+	ctx context.Context, fence namespace.Fence, fn func(ctx context.Context, tx Tx) error,
+) error {
+	writeCtx, held := scopeaudit.Hold(ctx)
+	err := s.run.Write(writeCtx, fence, func(tx Tx) error { return fn(writeCtx, tx) })
+
+	return errors.Join(err, held.Write(ctx))
+}
+
 // newItemKey creates the item key of the new item of kind and ID item, in the
 // transaction tx, and returns the ID of its record.
 //
@@ -205,6 +223,8 @@ type newItem struct {
 // a record never lands for another item than the row that commits with it.
 func newItemKey(ctx context.Context, tx Tx, fence namespace.Fence, n *newItem) (secret.ItemKeyID, error) {
 	switch {
+	case !scopeaudit.Holding(ctx):
+		return "", errNoHold
 	case n.mk == nil:
 		return "", fmt.Errorf("%w: no item key function", job.ErrInvalid)
 	case n.ref.Kind != n.kind || n.ref.Item != n.id || n.ref.Scope.Namespace != fence.Namespace:
@@ -410,7 +430,7 @@ func (s *Store) ReservePlan(ctx context.Context, pc job.PhaseClaim, np *job.NewP
 		stale error
 	)
 
-	err := s.run.Write(ctx, pc.Fence, func(tx Tx) error {
+	err := s.writeItemKey(ctx, pc.Fence, func(ctx context.Context, tx Tx) error {
 		g, err := gatePlan(ctx, tx, &pc)
 		if err != nil {
 			return err

@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // ProtectedGroups reports for each group ID of ids whether the group is
@@ -40,6 +41,31 @@ func ProtectedGroups(ctx context.Context, cfg ReachConfig, ids []string) (map[st
 	}
 
 	return out, nil
+}
+
+// ProtectedGroupsIn is ProtectedGroups inside the transaction of a write: it
+// reads through r only, the reads of that transaction. The ports of the
+// Service must not be used there: a store can hold a lock or its only
+// connection for the write, and such a read then waits for its own caller.
+// Reads that do not implement ReachReads make the call fail.
+func (s *Service) ProtectedGroupsIn(
+	ctx context.Context, r principal.GroupReads, ids []string,
+) (map[string]bool, error) {
+	reads, ok := r.(ReachReads)
+	if !ok {
+		return nil, fmt.Errorf("%w: protected groups", errNoReachReadInWrite)
+	}
+
+	server := identity.ServerObject()
+	w, ctx := s.within(ctx, reads, server, []identity.Object{server})
+
+	// Defense in depth: the protected flag needs no setting. The settings
+	// port reads outside the transaction, so a walk that asks for one fails.
+	var none setting.Item
+
+	w.reach.Settings = reachSnapshot{item: none, err: fmt.Errorf("%w: settings", errNoReachReadInWrite)}
+
+	return ProtectedGroups(ctx, w.reach, ids)
 }
 
 // GroupReaches returns the reach of each group of ids, as GroupReachOf

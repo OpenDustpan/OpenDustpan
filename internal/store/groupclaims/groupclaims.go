@@ -30,7 +30,27 @@ type GroupInfo struct {
 
 // ProtectedGroups reports for each group ID in ids whether the group is
 // protected. An error counts as protected for the groups that were asked for.
-type ProtectedGroups func(ctx context.Context, ids []string) (map[string]bool, error)
+// The applier calls it in its transaction. It must read through r only, the
+// reads of that transaction (access.Service.ProtectedGroupsIn).
+type ProtectedGroups func(ctx context.Context, r principal.GroupReads, ids []string) (map[string]bool, error)
+
+// protectedIn runs the check with the reads of the transaction tx.
+func protectedIn(ctx context.Context, tx Tx, check ProtectedGroups, ids []string) (map[string]bool, error) {
+	var answer map[string]bool
+
+	err := tx.RunMemberCheck(ctx, func(ctx context.Context, r principal.GroupReads) error {
+		var err error
+
+		answer, err = check(ctx, r, ids)
+
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("protected groups: %w", err)
+	}
+
+	return answer, nil
+}
 
 // Target is the part of a principal record that decides whether an identity
 // provider may manage its groups. Subject is the subject of the principal: the
@@ -228,7 +248,7 @@ var errCoverUnavailable = errors.New("cover check unavailable")
 // check of each add. A nil cover refuses each add.
 func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups, cover CoverCheck) *Applier {
 	if protected == nil {
-		protected = func(context.Context, []string) (map[string]bool, error) {
+		protected = func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
 			return nil, errProtectedUnavailable
 		}
 	}
@@ -291,7 +311,7 @@ func (a *Applier) ApplyGroupClaims(
 	}
 
 	err = a.runner.InTx(ctx, e, func(tx Tx) error {
-		protected, protectErr := a.protected(ctx, plan.groups)
+		protected, protectErr := protectedIn(ctx, tx, a.protected, plan.groups)
 		r := &run{
 			tx: tx, e: e, c: c, protected: protected, protectErr: protectErr, check: a.protected, member: member,
 			checks: checks,
@@ -608,7 +628,7 @@ func (r *run) removalProtection(ctx context.Context, gone []*Membership) map[str
 	)
 
 	if r.check != nil {
-		answer, err = r.check(ctx, ids)
+		answer, err = protectedIn(ctx, r.tx, r.check, ids)
 	}
 
 	for _, id := range ids {

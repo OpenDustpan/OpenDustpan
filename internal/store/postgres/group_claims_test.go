@@ -184,7 +184,7 @@ func TestGroupClaimsConformance(t *testing.T) {
 
 		s, schemaURL := openClaimsStoreAt(t, conformanceInstallTime())
 
-		notProtected := func(_ context.Context, ids []string) (map[string]bool, error) {
+		notProtected := func(_ context.Context, _ principal.GroupReads, ids []string) (map[string]bool, error) {
 			out := make(map[string]bool, len(ids))
 			for _, id := range ids {
 				out[id] = false
@@ -200,7 +200,15 @@ func TestGroupClaimsConformance(t *testing.T) {
 				return s.GroupClaimApplier(m, notProtected, allowCover)
 			},
 			WithProtected: func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) principal.GroupClaimApplier {
-				return s.GroupClaimApplier(nil, fn, allowCover)
+				if fn == nil {
+					return s.GroupClaimApplier(nil, nil, allowCover)
+				}
+
+				return s.GroupClaimApplier(nil, func(
+					ctx context.Context, _ principal.GroupReads, ids []string,
+				) (map[string]bool, error) {
+					return fn(ctx, ids)
+				}, allowCover)
 			},
 			WithCover: func(
 				cover func(ctx context.Context, caller identity.Principal, groupID string) principal.MemberCheck,

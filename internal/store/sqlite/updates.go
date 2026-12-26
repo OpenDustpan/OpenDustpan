@@ -13,6 +13,7 @@ import (
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
+	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -30,8 +31,19 @@ var (
 	_ stack.EventStore      = (*Store)(nil)
 )
 
-// CreateUpdate implements stack.UpdateStore.
+// CreateUpdate implements stack.UpdateStore. It writes the audit entry of a
+// refused item key blob after the lock of the store is free.
 func (s *Store) CreateUpdate(
+	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
+) error {
+	writeCtx, held := scopeaudit.Hold(ctx)
+	err := s.insertUpdate(writeCtx, u, key, fence)
+
+	return errors.Join(err, held.Write(ctx))
+}
+
+// insertUpdate stores the update u and the record of its item key.
+func (s *Store) insertUpdate(
 	ctx context.Context, u stack.Update, key stack.UpdateKey, fence namespace.Fence,
 ) error {
 	s.mu.RLock()

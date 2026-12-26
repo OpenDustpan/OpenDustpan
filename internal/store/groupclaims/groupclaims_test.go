@@ -239,13 +239,14 @@ func TestApplierRefusesAGroupThatTheMapperReturns(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{"v": {"g-unknown", "g-directory", "g-local"}}, err: nil}
 
-	res, err := groupclaims.NewApplier(f, mapper, func(_ context.Context, ids []string) (map[string]bool, error) {
+	res, err := groupclaims.NewApplier(f, mapper, func(_ context.Context, _ principal.GroupReads, ids []string) (map[string]bool, error) {
 		out := make(map[string]bool, len(ids))
 		for _, id := range ids {
 			out[id] = false
 		}
 		return out, nil
-	}, allowCover).ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
+	}, allowCover).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
 	}
@@ -288,10 +289,13 @@ func TestApplierProtectedCheckFailsClosed(t *testing.T) {
 		check groupclaims.ProtectedGroups
 	}{
 		{"no check", nil},
-		{"error with a not-protected answer", func(context.Context, []string) (map[string]bool, error) {
-			return map[string]bool{"g-local": false}, errCheckFailed
-		}},
-		{"empty answer", func(context.Context, []string) (map[string]bool, error) {
+		{
+			"error with a not-protected answer",
+			func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
+				return map[string]bool{"g-local": false}, errCheckFailed
+			},
+		},
+		{"empty answer", func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
 			return map[string]bool{}, nil
 		}},
 	}
@@ -464,7 +468,7 @@ func TestApplierReturnsAnAuditFailure(t *testing.T) {
 }
 
 // notProtected answers false for each group of ids: no group is protected.
-func notProtected(_ context.Context, ids []string) (map[string]bool, error) {
+func notProtected(_ context.Context, _ principal.GroupReads, ids []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		out[id] = false
@@ -493,21 +497,33 @@ func TestApplierSuspendsARemovalFromAProtectedGroup(t *testing.T) {
 		protected groupclaims.ProtectedGroups
 		reason    string
 	}{
-		{"a protected group", func(context.Context, []string) (map[string]bool, error) {
+		{"a protected group", func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
 			return map[string]bool{"g-own": true}, nil
 		}, isProtected},
-		{"a check that fails", func(context.Context, []string) (map[string]bool, error) {
+		{"a check that fails", func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
 			return nil, errCheckDown
 		}, checkFailed},
-		{"a check that fails with an answer", func(context.Context, []string) (map[string]bool, error) {
-			return map[string]bool{"g-own": true}, errCheckDown
-		}, checkFailed},
-		{"a check that fails with an answer of false", func(context.Context, []string) (map[string]bool, error) {
-			return map[string]bool{"g-own": false}, errCheckDown
-		}, checkFailed},
-		{"a check with no answer for the group", func(context.Context, []string) (map[string]bool, error) {
-			return map[string]bool{"g-other": false}, nil
-		}, checkFailed},
+		{
+			"a check that fails with an answer",
+			func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
+				return map[string]bool{"g-own": true}, errCheckDown
+			},
+			checkFailed,
+		},
+		{
+			"a check that fails with an answer of false",
+			func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
+				return map[string]bool{"g-own": false}, errCheckDown
+			},
+			checkFailed,
+		},
+		{
+			"a check with no answer for the group",
+			func(context.Context, principal.GroupReads, []string) (map[string]bool, error) {
+				return map[string]bool{"g-other": false}, nil
+			},
+			checkFailed,
+		},
 		{"no check", nil, checkFailed},
 		{"a group that is not protected", notProtected, ""},
 	}

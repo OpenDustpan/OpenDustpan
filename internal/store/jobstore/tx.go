@@ -440,7 +440,7 @@ func (s *Store) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) 
 
 	var out job.LogRef
 
-	err := s.run.Write(ctx, p.Fence, func(tx Tx) error {
+	err := s.writeItemKey(ctx, p.Fence, func(ctx context.Context, tx Tx) error {
 		var reserveErr error
 
 		out, reserveErr = reserveLogVersion(ctx, tx, &p)

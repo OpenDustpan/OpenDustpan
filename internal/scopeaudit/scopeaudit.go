@@ -262,6 +262,10 @@ func (a *Audit) append(ctx context.Context, ns namespace.ID, action, reason stri
 		Origin:        nil,
 	}
 
+	if keep(ctx, a.entries, entry) {
+		return nil
+	}
+
 	if _, err := a.entries.AppendServer(ctx, entry); err != nil {
 		return fmt.Errorf("append audit entry: %w", err)
 	}

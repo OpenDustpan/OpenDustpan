@@ -89,12 +89,9 @@ func openMarkFixture(t *testing.T) *markFixture {
 	return &markFixture{now: now, store: store, ref: ref, fence: ns.Fence(), nsID: ns.ID, stackID: stackID}
 }
 
-// startUpdate creates and starts an update of the fixture stack.
-func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
-	t.Helper()
-
-	ctx := t.Context()
-	u := stack.Update{
+// update returns a new update of the fixture stack.
+func (f *markFixture) update(id string) stack.Update {
+	return stack.Update{
 		JobClaim:        stack.JobClaim{Operation: "", Token: 0, Fence: 0},
 		TokenID:         "",
 		JournalVersion:  0,
@@ -116,6 +113,14 @@ func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
 		JobID:           "",
 		GitHead:         "",
 	}
+}
+
+// startUpdate creates and starts an update of the fixture stack.
+func (f *markFixture) startUpdate(t *testing.T, id string) stack.Update {
+	t.Helper()
+
+	ctx := t.Context()
+	u := f.update(id)
 	if err := f.store.CreateUpdate(ctx, u, storetest.UnrecordedKey(), f.fence); err != nil {
 		t.Fatalf("create update %s: %v", id, err)
 	}
