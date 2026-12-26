@@ -133,6 +133,9 @@ func methodReason(kind session.MethodKind, err error) string {
 // provider and the input of the method.
 func answerReason(kind session.MethodKind, err error) string {
 	switch {
+	case errors.Is(err, oauth.ErrSubjectMissing):
+		// It is also an ErrMethodAnswer, so the more specific class comes first.
+		return ReasonSubjectMissing
 	case errors.Is(err, session.ErrMethodAnswer):
 		// The ID token exists in OpenID Connect only. A plain OAuth 2.0
 		// provider has none, so its refusal never says that an ID token was

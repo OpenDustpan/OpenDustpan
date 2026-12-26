@@ -1278,7 +1278,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			CreatedAt: now(), UpdatedAt: now(), ID: "corp", Mode: session.ModeOIDC, Issuer: "https://idp.example",
 			DisplayName: "Corp", ClientID: "dustpan", SealedSecret: []byte("sealed secret"),
 			Scopes: []string{"profile"}, OAuth: session.OAuthSettings{
-				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+				AuthorizationURL: "", TokenURL: "", UserinfoURL: "", NameClaim: "", UsernameClaim: "",
 				EmailClaim: "",
 			}, Version: 1, AutoCreate: true, Enabled: false,
 		}
@@ -1292,7 +1292,7 @@ func seedBackupProviders(t *testing.T, s BackupStore) {
 			OAuth: session.OAuthSettings{ //nolint:gosec // Test fixture: the URLs of a provider, no credential.
 				AuthorizationURL: "https://hub.example/login/oauth/authorize",
 				TokenURL:         "https://hub.example/login/oauth/access_token",
-				UserinfoURL:      "https://api.hub.example/user", SubjectClaim: "id", NameClaim: "name",
+				UserinfoURL:      "https://api.hub.example/user", NameClaim: "name",
 				UsernameClaim: "login", EmailClaim: "email",
 			}, Version: 1, AutoCreate: false, Enabled: true,
 		}
@@ -2077,7 +2077,7 @@ func sameBlobRef(a, b backup.BlobRef) bool {
 }
 
 // testBackupTablesCoverSchema checks that the data tables of the migrated
-// schema are exactly the tables of backup.Tables and backup.ControlTables.
+// schema are exactly the tables of the four lists of pkg/backup.
 // It reads the schema tables through the Inspector, never through the lists
 // themselves, so a migration that adds a table fails here until its author
 // adds the table to one of the lists.
@@ -2093,13 +2093,14 @@ func testBackupTablesCoverSchema(t *testing.T, newStore BackupFactory) {
 
 	want := append(backup.TablesCopy(), backup.ControlTables...)
 	want = append(want, backup.EmptiedTables...)
+	want = append(want, backup.DerivedTables()...)
 	slices.Sort(want)
 
 	got := slices.Clone(schema)
 	slices.Sort(got)
 
 	if !slices.Equal(got, want) {
-		t.Fatalf("schema tables = %q, want backup.Tables, backup.ControlTables and backup.EmptiedTables %q", got, want)
+		t.Fatalf("schema tables = %q, want each table in one list of pkg/backup: %q", got, want)
 	}
 }
 

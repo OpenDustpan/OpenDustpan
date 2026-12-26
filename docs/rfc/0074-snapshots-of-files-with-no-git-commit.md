@@ -331,7 +331,8 @@ no empty directory. The launcher makes each parent directory with mode
 - A target is relative. An absolute target is an error.
 - A target is in normal form: no empty part, no `.` part, and `..` only
   at the start.
-- A target is at most 4,096 bytes. It follows the rules of a path for the
+- A target is at most 4,095 bytes, because Linux makes no link with a longer
+  target. It follows the rules of a path for the
   characters and UTF-8: no control character, no `\`, and valid UTF-8.
   The writer does not normalize it.
 - The target, resolved from the directory of the link, is a regular file
@@ -507,8 +508,8 @@ against the entry limit. A path has at most 64 parts.
 
 The limit of the tar file comes from the other limits. One entry adds at
 most 10,240 bytes to its content: a PAX extended header of 512 bytes, its
-records of at most 8,704 bytes (a path and a link target of 4,096 bytes
-each, with the record overhead, in blocks of 512 bytes), a USTAR header
+records of at most 8,704 bytes (a path of 4,096 bytes and a link target of 4,095
+bytes, with the record overhead, in blocks of 512 bytes), a USTAR header
 of 512 bytes, and at most 511 bytes of padding. The two zero blocks at the
 end are 1,024 bytes. The manifest holds the size of the tar file, and the
 launcher refuses a size above the limit.

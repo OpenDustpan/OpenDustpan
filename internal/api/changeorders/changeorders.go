@@ -174,6 +174,13 @@ func (d Denials) Deny(
 	})
 }
 
+// Undecided implements changeordersvc.Denials.
+func (d Denials) Undecided(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, err error,
+) {
+	d.Deny(ctx, p, action, obj, refusal.FailureReason(err))
+}
+
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)

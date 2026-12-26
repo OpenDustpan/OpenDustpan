@@ -42,11 +42,17 @@ type approvalRuleBody struct {
 type ownershipRuleBody struct {
 	Mode      string         `json:"mode"`
 	Paths     []string       `json:"paths"`
-	When      string         `json:"when"`
+	When      []whenBody     `json:"when"`
 	Approvers gate.Approvers `json:"approvers"`
 	Count     int            `json:"count"`
 	FreshAuth gate.FreshAuth `json:"freshAuthSeconds"`
 	Reads     []string       `json:"reads"`
+}
+
+// whenBody is one entry of the when of an ownership rule.
+type whenBody struct {
+	If     string `json:"if"`
+	Result string `json:"result"`
 }
 
 type pathSetBody struct {
@@ -73,6 +79,8 @@ type codec[T gate.Object] struct {
 	encode func(obj T) (string, []Ref, error)
 	// decode returns the object that a row holds in scope.
 	decode func(scope gate.Scope, row Row) (T, error)
+	// at returns obj with the version v.
+	at func(obj T, v int64) T
 }
 
 // codecOf returns the codec of the kind T.
@@ -85,25 +93,50 @@ func codecOf[T gate.Object]() codec[T] {
 	case gate.Gate:
 		c = codec[gate.Gate]{
 			kind: KindGate, limit: gate.MaxGatesPerScope, encode: encodeGate, decode: decodeGate,
+			at: func(obj gate.Gate, v int64) gate.Gate {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.AccessLimit:
 		c = codec[gate.AccessLimit]{
 			kind: KindAccessLimit, limit: gate.MaxAccessLimitsPerScope, encode: encodeAccessLimit,
 			decode: decodeAccessLimit,
+			at: func(obj gate.AccessLimit, v int64) gate.AccessLimit {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.ApprovalRule:
 		c = codec[gate.ApprovalRule]{
 			kind: KindApprovalRule, limit: gate.MaxApprovalRulesPerScope, encode: encodeApprovalRule,
 			decode: decodeApprovalRule,
+			at: func(obj gate.ApprovalRule, v int64) gate.ApprovalRule {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.OwnershipRule:
 		c = codec[gate.OwnershipRule]{
 			kind: KindOwnershipRule, limit: gate.MaxOwnershipRulesPerScope, encode: encodeOwnershipRule,
 			decode: decodeOwnershipRule,
+			at: func(obj gate.OwnershipRule, v int64) gate.OwnershipRule {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	case gate.PathSet:
 		c = codec[gate.PathSet]{
 			kind: KindPathSet, limit: gate.MaxPathSetsPerScope, encode: encodePathSet, decode: decodePathSet,
+			at: func(obj gate.PathSet, v int64) gate.PathSet {
+				obj.Version = v
+
+				return obj
+			},
 		}
 	default:
 	}
@@ -258,9 +291,33 @@ func decodeApprovalRule(scope gate.Scope, row Row) (gate.ApprovalRule, error) {
 	}, nil
 }
 
+func whenBodies(entries []gate.OwnershipEntry) []whenBody {
+	out := make([]whenBody, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, whenBody{If: e.If, Result: string(e.Result)})
+	}
+
+	return out
+}
+
+// whenEntries returns the stored entries, or nil for none. It keeps a result
+// that is not known, so that the evaluation reads the entry as a fault.
+func whenEntries(bodies []whenBody) []gate.OwnershipEntry {
+	if len(bodies) == 0 {
+		return nil
+	}
+
+	out := make([]gate.OwnershipEntry, 0, len(bodies))
+	for _, b := range bodies {
+		out = append(out, gate.OwnershipEntry{If: b.If, Result: gate.OwnershipResult(b.Result)})
+	}
+
+	return out
+}
+
 func encodeOwnershipRule(r gate.OwnershipRule) (string, []Ref, error) {
 	body, err := marshal(ownershipRuleBody{
-		Mode: string(r.Mode), Paths: r.Paths, When: r.When, Approvers: r.Approvers, Count: r.Count,
+		Mode: string(r.Mode), Paths: r.Paths, When: whenBodies(r.When), Approvers: r.Approvers, Count: r.Count,
 		FreshAuth: r.FreshAuth, Reads: idStrings(r.Reads),
 	})
 	if err != nil {
@@ -278,7 +335,7 @@ func decodeOwnershipRule(scope gate.Scope, row Row) (gate.OwnershipRule, error) 
 
 	return gate.OwnershipRule{
 		Scope: scope, ID: gate.ID(row.ID), Version: row.Version, Mode: gate.Mode(b.Mode), Paths: b.Paths,
-		When: b.When, Approvers: gate.RuleApprovers(b.Approvers), Count: b.Count, FreshAuth: b.FreshAuth,
+		When: whenEntries(b.When), Approvers: gate.RuleApprovers(b.Approvers), Count: b.Count, FreshAuth: b.FreshAuth,
 		Reads: idsOf(b.Reads),
 	}, nil
 }
