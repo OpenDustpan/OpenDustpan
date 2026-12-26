@@ -72,7 +72,7 @@ The `Location` header names the job.
 | 409 | `drift.start-conflict` | The same caller started a drift check of this workspace in the same minute with another pool, location or reason. Wait one minute, or send the same request again. |
 | 422 | `job.unsupported` | The start selects no pool from multiple pools for jobs, the request has no code location, or the tool has no refresh-only plan. |
 | 429 | `job.limit` | The namespace has too many open jobs. |
-| 503 | `job.check-unavailable` | The server cannot read the workspace, for example because the database does not answer. The server made no job. Send the request again. |
+| 503 | `job.check-unavailable` | The server cannot read the workspace. The server made no job, and its log has the cause. Another failed read can give another code. Send the request again. |
 
 A start writes one audit entry in the same transaction as the job. Each refusal of
 a start by a caller who may read the workspace writes an entry of the refusal.

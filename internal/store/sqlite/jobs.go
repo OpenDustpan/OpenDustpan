@@ -292,8 +292,7 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 	if err != nil {
 		// The error has a fixed text, because it can reach the caller and the
 		// audit log. So the log of the server is the only place of the cause.
-		t.logger.ErrorContext(ctx, "read the namespace of the unit of a job",
-			slog.String("unit_id", unitID), slog.String("error", err.Error()))
+		jobstore.LogUnitRead(ctx, t.logger, unitID, err)
 
 		return "", false, fmt.Errorf("select namespace of unit: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
