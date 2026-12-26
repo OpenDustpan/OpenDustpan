@@ -1386,18 +1386,27 @@ func requestFlows() []requestFlow {
 		// The write commits the trigger row and its audit entry, and the answer
 		// reads the unit and the saver again.
 		// The jobs pool check adds triggerPoolCheckTrips before the write.
-		{"trigger save", 86 + 2*reachSettingReadTrips + triggerPoolCheckTrips, func(h *rtHarness) {
-			h.ensureJobsPool()
-			h.token = h.storedTokensWithRole("admin")[0]
-			path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
-			var saved struct {
-				ID string `json:"id"`
-			}
-			h.measure(func() {
-				h.decode(h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated), &saved)
-			})
-			h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
-		}},
+		// The answer to a push trigger shows its paths, so the save also reads
+		// the settings record of the unit.
+		{
+			"trigger save",
+			86 + 2*reachSettingReadTrips + triggerPoolCheckTrips + unitSettingsReadTrips,
+			func(h *rtHarness) {
+				h.ensureJobsPool()
+				h.token = h.storedTokensWithRole("admin")[0]
+				path := "/api/dustpan/v1/namespaces/acme/units/" + h.unitID("web") + "/triggers"
+				var saved struct {
+					ID string `json:"id"`
+				}
+				h.measure(func() {
+					h.decode(
+						h.call(http.MethodPost, path, `{"kind":"review-request-push"}`, http.StatusCreated),
+						&saved,
+					)
+				})
+				h.call(http.MethodDelete, path+"/"+saved.ID, "", http.StatusNoContent)
+			},
+		},
 		// On warm PostgreSQL each GET read two settings (4 trips) and
 		// spent its last 33 trips loading the saver, checking access and
 		// resolving the follows source. The list took 30 more trips up to
@@ -2043,7 +2052,7 @@ func currentSchemaCounts(t *testing.T, units int) schemaCounts {
 
 	return schemaCounts{
 		tables:      len(backup.Tables),
-		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables),
+		otherTables: len(backup.ControlTables) + len(backup.EmptiedTables) + len(backup.DerivedTables()),
 		migrations:  len(names),
 		units:       units,
 	}
@@ -2149,6 +2158,11 @@ const allowlistSwitchReadTrips = 1
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then
 // GetSettingsState (Get, :54), two statements.
 const settingReadTrips = 2
+
+// unitSettingsReadTrips is the number of round trips of one read of the
+// settings record of a unit: the lookup of the unit ID and then
+// GetUnitSettings.
+const unitSettingsReadTrips = 2
 
 // triggerPoolCheckTrips counts ListRunnerPools, the lookup of the saver
 // and the four trips of the unit lookup. After the pool read, both the

@@ -33,8 +33,8 @@ var ErrCoverage = errors.New("backup column list and schema differ")
 // ticket that a server used after the backup work again. The reservations
 // of TOTP attempts stay too. A restore that replaces access deletes only
 // the reservations of a person who has no factor in the restored data.
-// The schema holds every table of Tables and of ControlTables, and no other
-// table (schema_migrations and audit_chain_state aside, which
+// The schema holds every table of Tables, ControlTables, EmptiedTables and
+// DerivedTables, and no other table (schema_migrations and audit_chain_state aside, which
 // the adapters keep as bookkeeping). Treat the list as a constant and never mutate it.
 //
 //nolint:gochecknoglobals // A shared frozen table list, as Tables is.
@@ -69,7 +69,7 @@ var ControlTables = []string{
 // the pending sign-ins and the recovery codes of a second factor,
 // the job tokens, the place of the walk of the job artifact sweep, the event
 // receipts of the Git host and their counter, the open sessions of
-// profiles, the apply claims with their touches, and the state version of each unit. A reset code that a restore
+// profiles, and the apply claims. A reset code that a restore
 // brought back would set a password that an administrator gave out before
 // the time of the restore. A ceremony lives 300 seconds, and a restore that
 // brought one back would let an old challenge work again. A
@@ -79,9 +79,7 @@ var ControlTables = []string{
 // would answer for state that the restore removed. A restored job token would
 // let a runner of an old job authenticate again. The place of the walk of the
 // job artifact sweep is a hint: with no row, the next walk starts at the newest
-// job. A state version names the
-// state that an installation holds now, so a restore derives it from the
-// restored rows and brings no stored value back. The code of the first
+// job. The code of the first
 // administrator is a secret that lives 10 minutes: a restore never brings
 // it back, and its marker table travels. A break-glass pass of a gate in
 // error lives 15 minutes and is used once: a restore never brings one back. An open session holds a result that
@@ -97,8 +95,8 @@ var ControlTables = []string{
 // job fetches its commit again. A backup
 // holds no session key version, and a restore makes a new ring, so a copy of
 // a backup opens no cookie and verifies no signed URL. The
-// schema holds these tables and the tables of Tables and ControlTables, and
-// no other table.
+// schema holds these tables and the tables of Tables, ControlTables and
+// DerivedTables, and no other table.
 // Treat the list as a constant and never mutate it.
 //
 //nolint:gochecknoglobals // A shared frozen table list, as Tables is.
@@ -123,9 +121,22 @@ var EmptiedTables = []string{
 	TableSessionKeys,
 	TableSourceSnapshotJobs,
 	TableSourceSnapshots,
-	TableUnitState,
-	TableWorkspaceClaimTouches,
 	TableWorkspaceClaims,
+}
+
+// DerivedTables returns the tables of the schema that a backup leaves out and
+// that each kind of restore fills from the restored rows: the state version of
+// each unit, and the touches of the apply claims. A state version names the
+// state that an installation holds now, so a restore brings no stored value
+// back. A restore records one touch of every address for each workspace with a
+// state version, so a claim with a base from before the restore is refused.
+//
+// The schema holds the tables of Tables, ControlTables, EmptiedTables and
+// DerivedTables, and no other table. The store suite restores a backup as each
+// kind and fails when a table of this list has no row after it. Each call
+// returns a new list.
+func DerivedTables() []string {
+	return []string{TableUnitState, TableWorkspaceClaimTouches}
 }
 
 // ErrSchemaRead reports that the store could not read its live schema to

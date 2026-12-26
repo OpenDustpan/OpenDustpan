@@ -1727,6 +1727,7 @@ type Trigger struct {
 	SourceNamespace  string
 	SourceTool       string
 	SourceUnitID     string
+	Paths            string
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string

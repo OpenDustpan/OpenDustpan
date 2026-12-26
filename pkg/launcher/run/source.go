@@ -58,12 +58,27 @@ func (r *phaseRun) runWork(ctx context.Context) (protocol.Finish, launcher.ExitC
 			r.log.WarnContext(ctx, "get the source", slog.Any("error", err))
 
 			return protocol.Finish{
-				Succeeded: false, Message: "source: " + stepchild.OneReason(err.Error()),
+				Succeeded: false, Message: "source: " + stepchild.OneReason(r.sourceReason(err)),
 			}, launcher.ExitSource
 		}
 	}
 
 	return r.runSteps(ctx), launcher.ExitOK
+}
+
+// sourceReason returns the text of err for the report of the phase. For code that never
+// comes, it is the reason of the server: the person who reads the job needs it, for
+// example for a repository that does not exist. The log gets the text of err only.
+//
+// Defense in depth: the server makes the reason with no token; the mask stays so that a
+// server that quotes the request puts no token into the job.
+func (r *phaseRun) sourceReason(err error) string {
+	failed, ok := errors.AsType[*session.SourceFailedError](err)
+	if !ok {
+		return err.Error()
+	}
+
+	return r.mask.text(failed.Reason())
 }
 
 // getSource downloads the pack of src and writes the files of its commit to the

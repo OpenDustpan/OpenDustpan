@@ -45,6 +45,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			r := &phaseRun{
 				cfg:             &cfg,
 				log:             slog.New(slog.DiscardHandler),
+				mask:            nil,
 				sess:            nil,
 				profile:         "",
 				claim:           "",
@@ -223,6 +224,7 @@ func idcRun(audit StepAudit, id stepIdentity) *phaseRun {
 		lease:           time.Hour,
 		cfg:             &cfg,
 		log:             slog.New(slog.DiscardHandler),
+		mask:            nil,
 		sess:            nil,
 		profile:         "",
 		claim:           "claim-1",

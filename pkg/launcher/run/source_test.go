@@ -523,8 +523,10 @@ func sourceRefusals(tb testing.TB) []sourceRefusal {
 		},
 		{
 			"the server has no code", func(c *codeServer) {
-				c.answers = []any{refusal(409, protocol.ErrorSourceFailed)}
-			}, protocol.ErrorSourceFailed,
+				c.answers = []any{
+					answer(409, &protocol.Error{Code: protocol.ErrorSourceFailed, Message: "", Supported: ""}),
+				}
+			}, "the server answered 409 " + protocol.ErrorSourceFailed,
 		},
 		{
 			"a hidden character in the reason", func(c *codeServer) {
@@ -1010,3 +1012,56 @@ func TestSourceRenewal(t *testing.T) {
 
 // stepUserSets are the capability sets of a launcher with a step user.
 func stepUserSets() (runner.CapabilitySets, error) { return runner.StepUserCapabilities(), nil }
+
+// TestReasonOfAFailedSource proves that the report of the phase has the reason of the
+// server for code that never comes, with no token, and that no log has the reason.
+func TestReasonOfAFailedSource(t *testing.T) {
+	t.Parallel()
+
+	const reason = "the repository acme/infra does not exist"
+
+	c := newCodeServer(t)
+	c.answers = []any{answer(409, &protocol.Error{
+		Code: protocol.ErrorSourceFailed, Message: reason + " " + handoff, Supported: "",
+	})}
+
+	rc := sourceRun(t, c, asLauncher)
+	wantExit(t, rc, launcher.ExitSource)
+
+	if c.finish == nil || c.finish.Message != "source: "+reason+" "+launcher.MaskText {
+		t.Errorf("finish = %+v, want the reason of the server with no token", c.finish)
+	}
+
+	if log := rc.messages.String(); strings.Contains(log, reason) ||
+		!strings.Contains(log, "the server answered 409 "+protocol.ErrorSourceFailed) {
+		t.Errorf("the log is %q, want the status and the code only", log)
+	}
+}
+
+// TestAProgramStartsWhereItsStepStarts proves that the program of an output has the
+// directory of its step in the code of the job, so that it finds the plan file there.
+func TestAProgramStartsWhereItsStepStarts(t *testing.T) {
+	t.Parallel()
+
+	for name, user := range eachUser() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c := newCodeServer(t)
+			c.assignment.Phase = "plan"
+			c.assignment.Source.Directory = "infra"
+			c.assignment.Steps = []protocol.Step{
+				planStep("plan", "printf %s '"+planText+"' > tfplan", output(planKind, planPath),
+					programOutput("cat tfplan; pwd")),
+			}
+
+			rc := sourceRun(t, c, user)
+			wantExit(t, rc, launcher.ExitOK)
+
+			want := planText + filepath.Join(rc.workDir, "checkout", "infra") + "\n"
+			if c.planParts[planKind] != planText || c.planParts[displayKind] != want {
+				t.Errorf("parts = %q, want the plan and %q", c.planParts, want)
+			}
+		})
+	}
+}
