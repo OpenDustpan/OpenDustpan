@@ -65,8 +65,9 @@ func (s *service) replay(
 
 	// Defense in depth: preAuthorize ran, and it accepts the start action of
 	// any executor. This check asks for the actions of the job itself, so a
-	// caller who lost them gets no answer with the job.
-	if err := s.authorize(ctx, a, &first.Spec, req); err != nil {
+	// caller who lost them gets no answer with the job. The fresh access makes
+	// it read the roles and the groups again, also when the request keeps old ones.
+	if err := s.authorize(s.freshAccess(ctx), a, &first.Spec, req); err != nil {
 		return none, false, err
 	}
 

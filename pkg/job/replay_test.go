@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -210,6 +211,59 @@ func TestStartRetryOfEditsComparesTheStarter(t *testing.T) {
 				t.Errorf("a new principal with the subject got the job %q, %v; want ErrKeyConflict", j.ID, err)
 			}
 		})
+	}
+}
+
+// freshKey marks a context of a check that reads the current roles.
+type freshKey struct{}
+
+// staleAuthz allows each action, as an old cache of the request can do, until a check
+// asks for the current roles.
+type staleAuthz struct{ current identity.Authorizer }
+
+func (a staleAuthz) Authorize(
+	ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if ctx.Value(freshKey{}) == nil {
+		return nil
+	}
+
+	return a.current.Authorize(ctx, p, action, obj)
+}
+
+func (a staleAuthz) ListObjects(
+	ctx context.Context, p identity.Principal, action identity.Action,
+) (identity.Scope, error) {
+	return a.current.ListObjects(ctx, p, action)
+}
+
+// TestStartRetryOfEditsReadsTheRoleAgain proves that a retry of a start with edits gives no
+// job to a caller who lost the write-back action, also when the request keeps the old role.
+//
+// Guard under test: freshAccess in replay.
+func TestStartRetryOfEditsReadsTheRoleAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, planEdits, func(c *job.ServiceConfig, _ *rig) {
+		c.Authorizer = staleAuthz{current: c.Authorizer}
+		c.FreshAccess = func(ctx context.Context) context.Context { return context.WithValue(ctx, freshKey{}, true) }
+	})
+
+	first, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.edit("key-1", "3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	again, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.edit("key-1", "3"))
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("the retry = %q, created %v, %v; want the job %q", again.ID, created, err, first.ID)
+	}
+
+	delete(r.authz.allow, string(job.ActionUnitWriteBack)+" "+r.unit.String())
+
+	j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.edit("key-1", "3"))
+	if !errors.Is(err, identity.ErrDenied) || j.ID != "" {
+		t.Errorf("the retry with no write-back action = %q, %v; want ErrDenied and no job", j.ID, err)
 	}
 }
 
