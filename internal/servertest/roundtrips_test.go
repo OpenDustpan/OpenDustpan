@@ -1452,8 +1452,10 @@ func requestFlows() []requestFlow {
 		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
-		{"trigger fire", 183 + 4 + 3 + 3 + 1, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 183 + 1, (*rtHarness).measureTriggerReplay},
+		// The last three reads of each are the groups of the saver and the setting
+		// of installation grants, which the saver check reads again.
+		{"trigger fire", 183 + 4 + 3 + 3 + 1 + 3, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 183 + 1 + 3, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -2404,7 +2406,7 @@ func restoreModel() costModel {
 			restoredSignInPathTrips - jobSweepCursorTrips - blobHoldTableTrips -
 			breakGlassPassTableTrips - profileReferenceTrips -
 			profileTagTrips - profileLabelTrips - profileRetractionTrips + endedBackupMinimumTrips +
-			endedSessionsTrips,
+			endedSessionsTrips + keptRunnerTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2418,6 +2420,14 @@ func restoreModel() costModel {
 // test holds no session, so the swap writes no audit entry. The count does not
 // grow with the sessions or the units.
 const endedSessionsTrips = 3
+
+// keptRunnerTrips is the change in the fixed part for the comparison of the
+// runners and the join tokens with the data before the swap: it locks the two
+// tables, reads the clock of the database, reads the runners, reads the join
+// tokens, and reads whether the installation was empty. The backup of this test
+// holds no runner, so the swap writes nothing. The three reads do not grow with
+// the runners.
+const keptRunnerTrips = 5
 
 // endedBackupMinimumTrips is the change in the fixed part for the write that
 // marks ended backups failed. It was one statement, and is now a transaction
