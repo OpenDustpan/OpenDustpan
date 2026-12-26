@@ -1794,7 +1794,7 @@ func TestQueuedMembershipRefusesWrongUnit(t *testing.T) {
 		{"namespace", func(e *inventory.Entry) { e.Namespace = "other" }},
 		{"tool", func(e *inventory.Entry) { e.Tool = "pulumi" }},
 		{"ID", func(e *inventory.Entry) { e.UnitID = "unt-other" }},
-		{"name", func(e *inventory.Entry) { e.Name = "other" }},
+		{"ID of a new unit with the same name", func(e *inventory.Entry) { e.UnitID, e.Name = "unt-new", "web" }},
 		{"collection", func(e *inventory.Entry) { e.Collection = "bad\nname" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

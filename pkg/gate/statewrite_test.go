@@ -24,6 +24,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
+// withTestID returns unit with a stable ID that is the same for each reference with
+// its name, or with the stable ID that it has. The real unit source and the unit of a
+// real job have a stable ID.
+func withTestID(unit identity.Object) identity.Object {
+	if unit.UnitID() != "" {
+		return unit
+	}
+
+	return unit.WithUnitID("unt-" + unit.String())
+}
+
 // swUnits gives the collection and the labels of the units of a test.
 type swUnits struct {
 	collections map[string]collection.Name
@@ -31,7 +42,11 @@ type swUnits struct {
 }
 
 func (u swUnits) Unit(_ context.Context, unit identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{ID: "", Collection: u.collections[unit.String()], Labels: u.labels[unit.String()]}, nil
+	return gate.UnitInfo{
+		Current:    withTestID(unit),
+		Collection: u.collections[unit.String()],
+		Labels:     u.labels[unit.String()],
+	}, nil
 }
 
 // swSubjects gives the Subject of a principal by its subject: "alice" is a
@@ -109,7 +124,7 @@ func swJobClaim(name string, passedApply bool) *gate.JobClaim {
 	}
 
 	return &gate.JobClaim{
-		Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{held},
+		Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{withTestID(held)},
 		Ref: "", RefProtected: false, EventSource: "",
 	}
 }
@@ -1372,7 +1387,7 @@ var errUnitsDown = errors.New("units down")
 type swFailingUnits struct{}
 
 func (swFailingUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, errUnitsDown
+	return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, errUnitsDown
 }
 
 // TestGuardFailsClosedWhenTheUnitFactsCannotBeRead checks that a unit source
@@ -1416,7 +1431,7 @@ type swUnknownUnits struct {
 }
 
 func (swUnknownUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
-	return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, gate.ErrNotFound
+	return gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}, gate.ErrNotFound
 }
 
 // A unit reference that resolves to nothing fails closed at state.write. The
@@ -1797,5 +1812,51 @@ func TestStateWriteMessageShowsUnavailableState(t *testing.T) {
 	const want = "unavailable resources, removes unavailable, available false"
 	if got := e.newestRecord(t).Units[0].Gates[0].Message; got != want {
 		t.Fatalf("message = %q, want %q", got, want)
+	}
+}
+
+// swOtherUnits is a hostile unit source: it gives its own answer for each unit.
+type swOtherUnits struct{ current identity.Object }
+
+func (u swOtherUnits) Unit(context.Context, identity.Object) (gate.UnitInfo, error) {
+	return gate.UnitInfo{Current: u.current, Collection: "", Labels: nil}, nil
+}
+
+// TestGuardRefusesAnotherUnitOfTheSource proves that a source that gives no current
+// reference, or the reference of another unit, refuses the write.
+//
+// Removal test: remove a comparison of answersFor.
+func TestGuardRefusesAnotherUnitOfTheSource(t *testing.T) {
+	t.Parallel()
+
+	object := func(tool, ns string) identity.Object {
+		obj, err := identity.UnitObject(tool, namespace.Name(ns), "web")
+		if err != nil {
+			t.Fatalf("unit object: %v", err)
+		}
+
+		return obj.WithUnitID("unt-a")
+	}
+
+	for name, current := range map[string]identity.Object{
+		"no reference":      {},
+		"no unit":           identity.NamespaceObject("acme"),
+		"another tool":      object("pulumi", "acme"),
+		"another namespace": object("opentofu", "other"),
+		"another ID":        object("opentofu", "acme").WithUnitID("unt-b"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swOtherUnits{current: current}, nil)
+			w := swWrite(t, "alice", "web", gate.OperationLock)
+			w.Unit = w.Unit.WithUnitID("unt-a")
+
+			_, err := e.svc.GuardStateWrite(t.Context(), w)
+			if !errors.Is(err, gate.ErrUnavailable) ||
+				!strings.Contains(err.Error(), "the unit source gave another unit") {
+				t.Fatalf("GuardStateWrite() = %v, want the refusal of another unit", err)
+			}
+		})
 	}
 }

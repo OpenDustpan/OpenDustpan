@@ -2308,7 +2308,7 @@ func restoreModel() costModel {
 	return costModel{
 		fixed: 329 + 1 + stateBatchReadTrips - maintenanceScanSavedTrips + attemptClaimTrips + swapAccessSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
-			stagedHousekeepingTrips + swapHousekeepingTrips +
+			stagedHousekeepingTrips + swapHousekeepingTrips - sourceSnapshotTableTrips +
 			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips + swapFirstPassTrips + swapTryCountTrips - swapLockSavepointTrips +
 			stageClaimCheckTrips + cleanupClaimCheckTrips +
@@ -2486,6 +2486,12 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// sourceSnapshotTableTrips is the change in the fixed part for
+// source_snapshots and source_snapshot_jobs, the tables of the code of the jobs.
+// A backup holds none of their rows, and the restore only reads each for its
+// column check, 1 round trip, where perOther gives 2.
+const sourceSnapshotTableTrips = 2
 
 // claimTouchRestoreTrips is the number of round trips of the statement that
 // records a touch of every address for the current state version of each

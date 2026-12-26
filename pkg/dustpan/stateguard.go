@@ -294,15 +294,24 @@ func (f inventoryFacts) Collection(ctx context.Context, unit identity.Object) (c
 	return collection.Name(e.Collection), nil
 }
 
-// Unit implements gate.UnitSource: the stable ID, the collection and the labels
-// of unit from one read of its inventory entry.
+// Unit implements gate.UnitSource: the current reference, the collection and the
+// labels of unit from one read of its inventory entry.
 func (f inventoryFacts) Unit(ctx context.Context, unit identity.Object) (gate.UnitInfo, error) {
+	none := gate.UnitInfo{Current: identity.Object{}, Collection: "", Labels: nil}
+
 	e, err := f.entry(ctx, unit)
 	if err != nil {
-		return gate.UnitInfo{ID: "", Collection: "", Labels: nil}, err
+		return none, err
 	}
 
-	return gate.UnitInfo{ID: e.UnitID, Collection: collection.Name(e.Collection), Labels: entryLabels(e)}, nil
+	current, err := identity.UnitObject(e.Tool, e.Namespace, e.Name)
+	if err != nil {
+		return none, fmt.Errorf("current reference of unit %s: %w", unit, err)
+	}
+
+	return gate.UnitInfo{
+		Current: current.WithUnitID(e.UnitID), Collection: collection.Name(e.Collection), Labels: entryLabels(e),
+	}, nil
 }
 
 // entryLabels returns the labels of e as sorted key=value strings.
