@@ -54,6 +54,8 @@
 //	PATCH  /repos/{owner}/{repo}/pulls/{number}        close a pull request
 //	DELETE /repos/{owner}/{repo}/git/refs/heads/{name} delete a branch
 //	POST   /graphql                                    the mutations createCommitOnBranch and updateRefs (delete)
+//	GET    /{owner}/{repo}.git/info/refs               the git protocol, for a repository of ServeGit
+//	POST   /{owner}/{repo}.git/git-upload-pack
 //
 // A call that the fake does not have answers 404. A test adds a call to the
 // fake before an adapter method needs it.
@@ -148,6 +150,7 @@ type Fake struct {
 	mu         sync.Mutex
 	repos      map[string]*repo
 	moved      map[string]string
+	git        map[string]http.Handler
 	tokens     map[string]*installationToken
 	requests   []Request
 	deliveries []Sent
@@ -176,6 +179,7 @@ func New(tb testing.TB, cfg Config) *Fake {
 	f.key, f.cfg = cfg.Key, cfg
 	f.repos, f.tokens = map[string]*repo{}, map[string]*installationToken{}
 	f.moved = map[string]string{}
+	f.git = map[string]http.Handler{}
 
 	f.srv = httptest.NewUnstartedServer(f.handler())
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // A client that closes its connection is no news.

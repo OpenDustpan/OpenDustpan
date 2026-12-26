@@ -593,7 +593,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	}
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		DeletedLimits: nil,
+		Store:         r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
@@ -606,7 +607,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	}
 
 	for _, o := range opts {
@@ -1241,7 +1242,8 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 	t.Helper()
 
 	cfg := job.ServiceConfig{
-		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		DeletedLimits: nil,
+		Store:         r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
 		RefProtected: r.refProtected,
 		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
 		Decider:      r.decider,
@@ -1254,7 +1256,7 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil,
-		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Owners: nil, GroupNames: nil, Artifacts: nil, FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 	}
 
 	change(&cfg)
@@ -1957,9 +1959,10 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 
 	full := func(r *rig) job.ServiceConfig {
 		return job.ServiceConfig{
-			Store:   r.store,
-			Units:   svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
-			Planner: r.planner,
+			DeletedLimits: nil,
+			Store:         r.store,
+			Units:         svcUnits{unit: r.unit, err: nil, other: nil, byID: nil},
+			Planner:       r.planner,
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
@@ -1980,7 +1983,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Principals:   nil,
 			Owners:       nil, GroupNames: nil,
 			Artifacts:  nil,
-			FreshGuard: freshstep.Guard{},
+			FreshGuard: freshstep.Guard{}, DispatchQueued: nil,
 		}
 	}
 
