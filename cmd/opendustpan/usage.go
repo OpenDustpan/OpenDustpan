@@ -22,21 +22,24 @@ func usagef(w io.Writer, format string, args ...any) {
 // secret. A flag does not set them, so the list of flags does not show them.
 func setServeUsage(fs *flag.FlagSet, w io.Writer) {
 	fs.Usage = func() {
-		usagef(w, "Usage of %s:\n", fs.Name())
-
-		fs.PrintDefaults()
+		cli.PrintUsage(fs, cli.ServeFlags())
 
 		usagef(w, "\nVariables that hold a secret (each has a _FILE form that names a file):\n  %s\n",
 			strings.Join(cli.SensitiveEnvs(), "\n  "))
 	}
 }
 
+// setHostUsage prints the flags of a host command.
+func setHostUsage(fs *flag.FlagSet) {
+	fs.Usage = func() {
+		cli.PrintUsage(fs, cli.Settings)
+	}
+}
+
 // setDevUsage prints the flags of dev and then the variables that dev reads.
 func setDevUsage(fs *flag.FlagSet, w io.Writer) {
 	fs.Usage = func() {
-		usagef(w, "Usage of %s:\n", fs.Name())
-
-		fs.PrintDefaults()
+		cli.PrintUsage(fs, cli.DevFlags())
 
 		usagef(w, "\ndev reads only these variables: %s, %s.\n"+
 			"The variable names in the flag text above apply to serve; dev ignores them.\n",
