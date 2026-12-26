@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // planEvaluator evaluates the gates of one decision point. The gate service
@@ -107,7 +108,7 @@ func (g planGates) change(ctx context.Context, j *job.Job, fence namespace.Fence
 	return gate.Change{
 		Point: gate.PointChangePlanned, Namespace: j.Spec.Unit.Namespace(),
 		Ref: gate.ChangeRef{Kind: gate.ChangeJob, ID: string(j.ID)}, Subject: subject, Source: source,
-		Author: j.StartedBy, Operation: operation, Units: []identity.Object{j.Spec.Unit}, Holders: nil,
+		Author: subject.ID, Operation: operation, Units: []identity.Object{j.Spec.Unit}, Holders: nil,
 		PlanLock: false, BreakGlass: "", Fence: fence, State: nil, PathSets: nil,
 	}, nil
 }
@@ -115,8 +116,10 @@ func (g planGates) change(ctx context.Context, j *job.Job, fence namespace.Fence
 // subject returns the subject of the change: the principal that started the job,
 // with its record and groups of now and the credential of the start.
 func (g planGates) subject(ctx context.Context, j *job.Job) (gate.Subject, error) {
-	if j.StartedWith == "" {
-		return gate.Subject{}, fmt.Errorf("%w: job %s names no credential of its start", errNoPlanFact, j.ID)
+	// An empty credential of a request is an access token. An empty credential of a
+	// job is not known.
+	if _, err := credentialKind(j.StartedWith); err != nil || j.StartedWith == "" {
+		return gate.Subject{}, fmt.Errorf("%w: job %s", job.ErrPlanCredential, j.ID)
 	}
 
 	var p identity.Principal
@@ -126,7 +129,7 @@ func (g planGates) subject(ctx context.Context, j *job.Job) (gate.Subject, error
 	if j.StartedByID != "" {
 		record, err := g.starters.GetPrincipal(ctx, j.StartedByID)
 		if err != nil {
-			return gate.Subject{}, fmt.Errorf("starter of job %s: %w", j.ID, err)
+			return gate.Subject{}, starterError(j, err)
 		}
 
 		p.Subject, p.Kind = record.Subject, identity.Kind(record.Kind)
@@ -134,17 +137,26 @@ func (g planGates) subject(ctx context.Context, j *job.Job) (gate.Subject, error
 
 	s, err := g.subjects.Subject(ctx, p)
 	if err != nil {
-		return gate.Subject{}, fmt.Errorf("subject of job %s: %w", j.ID, err)
+		return gate.Subject{}, starterError(j, err)
 	}
 
 	// A person can delete a principal and make a new one with the same subject.
 	// The new one never answers for the job of the old one.
 	if s.PrincipalID != j.StartedByID {
-		return gate.Subject{}, fmt.Errorf("%w: the starter of job %s is another principal now",
-			identity.ErrDenied, j.ID)
+		return gate.Subject{}, fmt.Errorf("%w: job %s", job.ErrPlanStarter, j.ID)
 	}
 
 	return s, nil
+}
+
+// starterError returns err with its cause for the audit entry, when the starter
+// of j is gone or disabled. A fault of the store gets no cause.
+func starterError(j *job.Job, err error) error {
+	if errors.Is(err, principal.ErrNotFound) || errors.Is(err, identity.ErrDenied) {
+		return fmt.Errorf("%w: job %s: %w", job.ErrPlanStarter, j.ID, err)
+	}
+
+	return fmt.Errorf("starter of job %s: %w", j.ID, err)
 }
 
 // planSource returns the source facts of j. A source kind that the gates do not
@@ -153,6 +165,7 @@ func planSource(j *job.Job) (gate.SourceFacts, error) {
 	kinds := map[job.SourceKind]gate.SourceKind{
 		job.SourceAPI: gate.SourceAPI, job.SourceAgent: gate.SourceAgent, job.SourceForge: gate.SourceForge,
 		job.SourceSelfService: gate.SourceSelfService, job.SourceSchedule: gate.SourceSchedule,
+		job.SourceTrigger: gate.SourceTrigger,
 	}
 
 	kind, ok := kinds[j.Source]

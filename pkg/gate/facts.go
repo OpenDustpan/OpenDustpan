@@ -204,6 +204,9 @@ const (
 	SourceSelfService SourceKind = "self-service"
 	SourceAgent       SourceKind = "agent"
 	SourceSchedule    SourceKind = "schedule"
+	// SourceTrigger is a job that starts because another unit changed. A
+	// schedule and a push that start a job keep SourceSchedule and SourceForge.
+	SourceTrigger SourceKind = "trigger"
 )
 
 // OperationKind is the operation of a change. The kinds after

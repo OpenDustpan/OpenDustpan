@@ -790,6 +790,7 @@ const pkg/gate.SourceCLI pkg/gate.SourceKind = "cli"
 const pkg/gate.SourceForge pkg/gate.SourceKind = "forge"
 const pkg/gate.SourceSchedule pkg/gate.SourceKind = "schedule"
 const pkg/gate.SourceSelfService pkg/gate.SourceKind = "self-service"
+const pkg/gate.SourceTrigger pkg/gate.SourceKind = "trigger"
 const pkg/gate.StateInvalid pkg/gate.State = "invalid"
 const pkg/gate.StateValid pkg/gate.State = "valid"
 const pkg/gate/gatetest.KindAccessLimit pkg/gate/gatetest.Kind = "access-limit"
@@ -3004,7 +3005,9 @@ func (*pkg/job.LogCapError).Error() string
 func (*pkg/job.LogCapError).Is(target error) bool
 func (*pkg/job.LogCaps).PlanChunk(j *pkg/job.Job, k pkg/job.StepKey, c pkg/job.ChunkReserve, newLog *pkg/job.LogRef, lookup func(version string, seq int) (pkg/job.ChunkRow, bool, error)) (pkg/job.ChunkPlan, error)
 func (*pkg/job.OperationEnd).Validate() error
+func (*pkg/job.PlanDecision).NextEvaluation() (time.Time, bool)
 func (*pkg/job.PlanDecision).Validate() error
+func (*pkg/job.PlanDecision).Wait() pkg/job.WaitReason
 func (*pkg/job.PlanRef).Binding() pkg/job.PlanBinding
 func (*pkg/job.PlanRef).Part(k pkg/job.OutputKind) *pkg/job.PlanPart
 func (*pkg/job.Reconciler).Reconcile(ctx context.Context) (pkg/job.ReconcileResult, error)
@@ -8678,9 +8681,11 @@ var pkg/job.ErrNoRequirement error
 var pkg/job.ErrNotFound error
 var pkg/job.ErrNotRequester error
 var pkg/job.ErrPlanChanged error
+var pkg/job.ErrPlanCredential error
 var pkg/job.ErrPlanDenied error
 var pkg/job.ErrPlanHeld error
 var pkg/job.ErrPlanStale error
+var pkg/job.ErrPlanStarter error
 var pkg/job.ErrPlanUndecided error
 var pkg/job.ErrPolicyDenied error
 var pkg/job.ErrSelfApproval error

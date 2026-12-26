@@ -118,7 +118,7 @@ func checkPlannedValues(c Change) error {
 	}, c.Operation):
 		return fmt.Errorf("%w: the operation %q has no plan", ErrInvalid, c.Operation)
 	case !slices.Contains([]SourceKind{
-		SourceAPI, SourceCLI, SourceForge, SourceSelfService, SourceAgent, SourceSchedule,
+		SourceAPI, SourceCLI, SourceForge, SourceSelfService, SourceAgent, SourceSchedule, SourceTrigger,
 	}, c.Source.Kind):
 		return fmt.Errorf("%w: unknown source kind %q", ErrInvalid, c.Source.Kind)
 	case !slices.Contains([]PrincipalKind{PrincipalPerson, PrincipalService, PrincipalAgent}, c.Subject.Kind):

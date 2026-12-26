@@ -1094,7 +1094,7 @@ func (m *memDB) DecidePlan(
 
 		d.At = time.Now().UTC()
 		cur.Phases[cur.Current].Decision = &d
-		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+		cur.Wait, cur.WaitsFor = d.Wait(), ""
 
 		return true, nil
 	}, want)

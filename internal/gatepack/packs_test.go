@@ -174,3 +174,30 @@ func TestRunTestFileMissingInputs(t *testing.T) {
 		t.Fatal("accepted a missing case source")
 	}
 }
+
+// TestStarterPacksHoldForEachSource proves that no gate of a starter pack lets a
+// job through because of where the job comes from: each case keeps its match for
+// each source kind, also for the start of a run trigger.
+func TestStarterPacksHoldForEachSource(t *testing.T) {
+	t.Parallel()
+
+	packs, err := gatepack.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range packs {
+		for _, kind := range []gate.SourceKind{
+			gate.SourceAPI, gate.SourceCLI, gate.SourceForge, gate.SourceSelfService, gate.SourceAgent,
+			gate.SourceSchedule, gate.SourceTrigger,
+		} {
+			for i := range p.File.Cases {
+				p.File.Cases[i].Facts.Source.Kind = kind
+			}
+
+			if err := gate.RunTestFile(t.Context(), cedargo.New(), p.File.Gate, p.File.All); err != nil {
+				t.Errorf("pack %s, source %s: %v", p.ID, kind, err)
+			}
+		}
+	}
+}
