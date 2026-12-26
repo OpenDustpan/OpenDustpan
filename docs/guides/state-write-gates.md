@@ -157,8 +157,30 @@ decision can create, start and complete a preview. The server refuses the
 create and the start of an update, a refresh or a destroy. So such a phase gets
 no lease that writes a checkpoint.
 
-A job token never changes the tags of a stack or a manual lock, in any phase.
-The server answers `403` with the code `access.denied`.
+An apply job cannot restore an older version. It can import a deployment, and the
+content of this import can be old. The gates check the import as each other write.
+
+A job token never changes the tags of a stack or a manual lock, in any phase. It
+also never changes a grant, even when the person who started the job is an
+administrator. The server answers `403` with the code `access.denied`, and the
+audit entry of the refusal has the ID of the job.
+
+A job acts only on what it started itself, in each phase:
+
+- It starts and cancels only a Pulumi update that it created itself. The update of
+  the person who started the job is not its own. The update of another job of that
+  person is not its own.
+- It writes state only under a lock that it took itself. Under a lock of that
+  person, the write gets the answer of a locked workspace.
+- It never restores an older state version. A person does this.
+
+For an update or a restore, the server answers `403` with the code `access.denied`
+and writes a denied `unit:write` entry to the audit log.
+
+The text of a `403` for a job token says that the job token is the reason. It
+names the action when an action is missing. The job token has a short list of
+actions, and not the rights of the person who started the job. Do such a step
+outside the job, with your own access token.
 
 A job token acts as the person who started the job. So the server compares the
 job too: an `UNLOCK` of the HTTP backend with a job token releases only the
@@ -491,6 +513,18 @@ A refused state version with no lock starts with this sentence: "The server
 refused this state version, so resources may exist that no stored state
 records."
 
+When this occurs at the end of `tofu apply`, OpenTofu writes the new state to
+`errored.tfstate` in the working directory. Keep this file. Do not run `tofu
+apply` again first. When the cause of the refusal is gone, run:
+
+```sh
+tofu state push errored.tfstate
+```
+
+A write with no lock is also refused when the server does not get the whole
+state in 30 seconds. To upload a large state on a slow connection, use the lock.
+Do not set `-lock=false`.
+
 OpenTofu does not print the body of a 403 from the HTTP backend. It prints one
 of these texts:
 
@@ -743,8 +777,8 @@ still in the audit log. Retry the write after the server recovers.
 ## Limits of this version
 
 - The [gate configuration API](../reference/gate-config-api.md) stores gates and
-  access limits for a namespace, a collection and a unit. It has no route for
-  ownership rules or path sets yet.
+  access limits for a namespace, a collection and a unit. It stores path sets, and a gate at `state.write`
+  cannot read one. It stores ownership rules, and the server does not evaluate them yet.
 - A route reads one decision record by its ID (see
   [Read a decision record](decision-records.md)). The answer is `404` with the
   code `gate.not-found` for an ID that you cannot read.

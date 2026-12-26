@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/jobproxy/proxyrecord"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -70,6 +71,9 @@ type ChunkReserve struct {
 	SHA256 string
 	Size   int64
 	Caps   *LogCaps
+	// Newest is the latest start of a request in a batch of a proxy log, or the zero
+	// time. The store compares it with the end of the phase for a late batch.
+	Newest time.Time
 }
 
 // ChunkRow is the stored record of one chunk of a log version. Confirmed is
@@ -99,6 +103,12 @@ type ChunkConfirm struct {
 	// its blob write, by the clock of the recorder. The store checks it with
 	// blob.CheckAttempt against its own clock. The store does not keep it.
 	AttemptStartedAt time.Time
+	// Counts are the requests of the chunk of a proxy log. They are zero for a
+	// chunk of a step log. The store adds them in the transaction that counts
+	// the chunk.
+	Counts proxyrecord.RecordCounts
+	// Newest is ChunkReserve.Newest of the chunk.
+	Newest time.Time
 }
 
 // ChunkPlan is what PlanChunk decides for a reserve of a chunk.
@@ -189,6 +199,19 @@ type RecordStore interface {
 	// confirm that the row holds with c.BlobKey returns true at any age, so the
 	// caller never deletes a blob that a row names.
 	ConfirmLogChunk(ctx context.Context, pc PhaseClaim, c ChunkConfirm) (bool, error)
+	// OpenProxyLog records the proxy log of the claim pc, with no chunk. The
+	// rules are in OpenProxyLogRecord. ReserveLogChunk and ConfirmLogChunk with
+	// the step ProxyLogStep then write its chunks.
+	OpenProxyLog(ctx context.Context, pc PhaseClaim, o ProxyLogOpen) error
+	// MarkProxyLog stores the end mark m of the proxy log of the claim pc. The rules
+	// are in MarkProxyLogRecord.
+	//
+	// MarkProxyLog, and ReserveLogChunk and ConfirmLogChunk with the step
+	// ProxyLogStep, also take the claim that ended the phase, with the rules of
+	// LateProxyKey and CheckLateRecords on the clock of the store. The confirm of a
+	// late chunk and a late mark append the entry of LateProxyEntry in their
+	// transaction.
+	MarkProxyLog(ctx context.Context, pc PhaseClaim, session string, m ProxyLogMark) error
 	// ReservePlan records the plan np before its parts exist, with its item key
 	// in the same transaction, and returns it. A reserved plan has no part and
 	// is not readable. It applies the checks of PutPlan: when the current state
@@ -226,6 +249,9 @@ type StepKey struct {
 	Phase int
 	Token int64
 	Name  string
+	// LateAt is the time of a write to a proxy log after the end of its phase, as
+	// LateProxyKey sets it. It is the zero time for each other write.
+	LateAt time.Time
 }
 
 // stepWriteAllowed reports whether the phase at index phase of j may record
@@ -496,19 +522,50 @@ func openLogOf(j *Job, k StepKey) (*LogRef, error) {
 		return nil, fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, k.Phase)
 	}
 
-	p := &j.Phases[k.Phase]
-
-	i := recordIndex(p, k.Token, k.Name)
-	if i < 0 || !p.Steps[i].FinishedAt.IsZero() {
+	slot := openLogSlot(&j.Phases[k.Phase], k)
+	if slot == nil {
 		return nil, fmt.Errorf("%w: step %q is not open under claim %d", ErrInvalid, k.Name, k.Token)
 	}
 
-	log := p.Steps[i].Log
-	if log != nil && !log.ClosedAt.IsZero() {
+	log := *slot
+	if log != nil && logClosed(log, k) {
 		return nil, fmt.Errorf("%w: the log of step %q is closed", ErrInvalid, k.Name)
 	}
 
 	return log, nil
+}
+
+// logClosed reports whether log takes no write with the key k. The end of the phase
+// closes a proxy log, and a late key is for such a log only.
+func logClosed(log *LogRef, k StepKey) bool {
+	return !log.ClosedAt.IsZero() && k.LateAt.IsZero()
+}
+
+// openWithNoLog reports whether the step k of j is open and has no log.
+func openWithNoLog(j *Job, k StepKey) bool {
+	log, err := openLogOf(j, k)
+
+	return err == nil && log == nil
+}
+
+// openLogSlot returns the field that holds the log of the open step k of p, or
+// nil when the step is not open under the claim. The name ProxyLogStep is the
+// proxy log of the claim.
+func openLogSlot(p *Phase, k StepKey) **LogRef {
+	if k.Name == ProxyLogStep {
+		if l := proxyLogFor(p, k); l != nil {
+			return &l.Log
+		}
+
+		return nil
+	}
+
+	i := recordIndex(p, k.Token, k.Name)
+	if i < 0 || !p.Steps[i].FinishedAt.IsZero() {
+		return nil
+	}
+
+	return &p.Steps[i].Log
 }
 
 // planFirstChunk decides the reserve of a chunk for a step with no log.
@@ -527,13 +584,28 @@ func planFirstChunk(step string, seq int, newLog *LogRef) (ChunkPlan, error) {
 }
 
 // CreateLogRecord sets the new log version newLog on the open record of the
-// step k of j.
-// PlanChunk checked the step before.
-func CreateLogRecord(j *Job, k StepKey, newLog *LogRef) {
-	p := &j.Phases[k.Phase]
+// step k of j. It returns ErrInvalid for a step that is not open.
+func CreateLogRecord(j *Job, k StepKey, newLog *LogRef) error {
+	// Defense in depth: PlanChunk checked the step before. This check stays so
+	// that a new caller cannot write a log into a record that ended.
+	if _, err := openLogOf(j, k); err != nil {
+		return err
+	}
+
+	slot := openLogSlot(&j.Phases[k.Phase], k)
+	if slot == nil {
+		return fmt.Errorf("%w: step %q is not open under claim %d", ErrInvalid, k.Name, k.Token)
+	}
 
 	log := *newLog
-	p.Steps[recordIndex(p, k.Token, k.Name)].Log = &log
+	*slot = &log
+
+	// The phase ended, so nothing closes this log later.
+	if !k.LateAt.IsZero() {
+		log.ClosedAt = k.LateAt
+	}
+
+	return nil
 }
 
 // ConfirmChunkRecord counts the chunk seq of the open log version of the step k
@@ -545,14 +617,12 @@ func ConfirmChunkRecord(j *Job, k StepKey, version string, seq int, row ChunkRow
 		return false, fmt.Errorf("%w: job %s has no phase %d", ErrInvalid, j.ID, k.Phase)
 	}
 
-	p := &j.Phases[k.Phase]
-
-	i := recordIndex(p, k.Token, k.Name)
-	if i < 0 || p.Steps[i].Log == nil || p.Steps[i].Log.ID != version || !p.Steps[i].Log.ClosedAt.IsZero() {
+	slot := openLogSlot(&j.Phases[k.Phase], k)
+	if slot == nil || *slot == nil || (*slot).ID != version || logClosed(*slot, k) {
 		return false, fmt.Errorf("%w: step %q has no open log %q under claim %d", ErrInvalid, k.Name, version, k.Token)
 	}
 
-	log := p.Steps[i].Log
+	log := *slot
 
 	switch {
 	case seq < log.Chunks:

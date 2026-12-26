@@ -131,6 +131,8 @@ type DurableClaimer struct {
 	applyGate  ApplyClaimGate
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
+	// remaining counts the resources that a destroy left.
+	remaining   remainingResources
 	giveBacks   *giveBackAudit
 	observer    ClaimObserver
 	pollSkipped func(int64)
@@ -215,6 +217,7 @@ func NewClaimer(
 		gates:       gates,
 		applyGate:   nil,
 		denialAudit: nil,
+		remaining:   nil,
 		giveBacks:   nil,
 		now:         time.Now,
 		observer:    NoopClaimObserver{},
@@ -433,11 +436,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
-		if err := c.checkOutcome(ctx, j, &pc, o); err != nil {
+		proven, err := c.provenOutcome(ctx, j, &pc, o)
+		if err != nil {
 			return phaseEnd{}, err
 		}
 
-		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
+		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, proven)
 
 		var delivery *DeliveryResult
 
@@ -451,14 +455,14 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			delivery = &d
 		}
 
-		if o.Succeeded {
+		if proven.Succeeded {
 			return phaseEnd{
 				event: j.succeededPhase(ev), reason: "", delivery: delivery, entries: nil,
 				operation: OperationEnd{Claim: pc.Claim, Kind: EndComplete, Refusal: false, Failure: noFailure()},
 			}, nil
 		}
 
-		reason := o.Message
+		reason := proven.Message
 		if reason == "" {
 			reason = "the executor reported that the phase failed"
 		}
@@ -1372,12 +1376,24 @@ func (c *DurableClaimer) checkFence(ctx context.Context, pc *PhaseClaim, j *Job)
 }
 
 // claimEntries returns the audit entries of the claim op of the current
-// phase of j: the entry of runner:claim for a phase that changes resources,
-// and none for a phase that changes nothing. A takeover is a claim too. The
-// entry commits with the event of the claim. The end of a phase, a release and
+// phase of j: the entry of runner:claim for a phase that changes resources and
+// for a claim that drops the plan of an earlier claim, and none for another phase
+// that changes nothing. A takeover is a claim too. The entry commits with the event of the claim. The end of a phase, a
+// release and
 // a renewal write none.
 func (c *DurableClaimer) claimEntries(op *durable.Operation, j *Job) []audit.Entry {
-	if j.Current >= len(j.Phases) || !j.Phases[j.Current].Kind.Changes() {
+	if j.Current >= len(j.Phases) {
+		return nil
+	}
+
+	p := &j.Phases[j.Current]
+	if p.Kind == PhasePlan && p.Plan != nil {
+		reason := "the job drops the plan " + p.Plan.ID + " of an earlier claim, because the phase plans again"
+
+		return []audit.Entry{c.claimEntry(op, j, audit.OutcomeSuccess, reason)}
+	}
+
+	if !p.Kind.Changes() {
 		return nil
 	}
 

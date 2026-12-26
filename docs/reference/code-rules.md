@@ -52,11 +52,10 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. It is also `true` when the group holds, on
-  the installation, one of the actions that give access in a namespace:
-  `namespace:manage-access`, `collection:manage-access`,
-  `unit:manage-access`, `namespace:manage-principals`,
-  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds a
+  data action there that the roles `viewer` and `auditor` do not hold: such a
+  grant can act on each namespace. A new data action protects a group until the
+  code lists it as read-only. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an
@@ -147,6 +146,21 @@ suffix" for each reason that gets this text.
 - A restore stops with the code `principal.no-working-break-glass` when it
   lowers the count of working break-glass accounts and leaves fewer than two
   ([Other paths](../guides/break-glass-accounts.md#other-paths)).
+
+## Runners after a restore
+
+- A restore gives no access back to a runner or a join token that ended after
+  the backup. The server compares the backup with the data before the restore,
+  by ID. A retired runner stays retired, a used or revoked join token stays
+  ended, a replaced runner key stays replaced, and a drained runner stays
+  drained. A runner or a join token
+  that the data before the restore does not hold comes back retired or revoked.
+  The server writes one audit entry for each, in the scope `@server`.
+- One restore is an exception: a restore into an installation that holds no
+  namespace and that no earlier restore filled. It keeps the runners and the
+  join tokens as the backup holds them, and it answers with the warning
+  `restored-runners-active` and one audit entry
+  ([Back up, restore and upgrade](../guides/backup-restore-upgrade.md)).
 
 ## Site administrators
 
@@ -380,7 +394,7 @@ records `unit:write` with outcome `denied` in the audit log.
   grant of the person who started the job adds an action. Before the phase
   passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
   `unit:read-secrets`, `unit:decrypt`, `unit:write`,
-  `unit:claim-register`, `job:read`, `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
+  `unit:claim-register` and `job:read`. The action `unit:write` is then for the
   lock of the plan, or for the lease of a Pulumi preview: the server refuses
   each state write of such a phase. The job registers the apply claim of its plan
   with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an
@@ -416,6 +430,13 @@ records `unit:write` with outcome `denied` in the audit log.
   no job did. This covers the routes of the Pulumi CLI, of OpenTofu and of the claims.
   The reason: a plan runs code of the unit before a person approves a change. A
   person who reads the same object sees the name, and the audit log keeps it.
+<!-- code-rule: stack.ErrJobNotOwn -->
+- A job starts and cancels only a Pulumi update that it created itself, and it
+  restores no older state. The update of the person who started the job, or of
+  another job of that person, is not its own. The reason: a job token has the
+  subject of that person, so the subject alone cannot tell them apart. The
+  server answers 403 with the code `access.denied` and writes an audit entry with
+  the outcome `denied`.
 <!-- code-rule: identity.ErrJobCanceling -->
 - After a user cancels a job, its job token can only write state under the lock
   that the job took itself, and release this lock. A plan phase can only release
@@ -513,6 +534,47 @@ records `unit:write` with outcome `denied` in the audit log.
   no grant cannot add entries to the log of a namespace. The entry with the count
   of repeated refusals follows the same rule. See Denial entries in
   `docs/guides/audit-log.md`.
+
+## Large request bodies
+
+- Large request bodies of the Pulumi CLI and of OpenTofu share one memory budget,
+  `--max-body-bytes-in-flight`. A body starts only when its declared size
+  fits into the free budget. Then it reserves the bytes that arrived, and more when
+  it grows above its declared size, for example after the decompression. A
+  compressed body reserves 8 times the bytes that arrived. A stream reserves at most
+  8 MiB. So a request that declares a large body and sends nothing takes nothing from
+  other people.
+- A body that needs more memory than the whole budget while it arrives gets 413,
+  because another try cannot succeed.
+- With the default settings, one account cannot fill the budget. It can hold about
+  68 MiB with one full batch of secrets, so an equally large batch of another person
+  can get 503 in that time. Two accounts together can fill the budget, for up to 5
+  minutes at a time. For this they must continue to send at least 64 KiB in each 3
+  seconds for each body. When you raise `--max-checkpoint-bytes`,
+  `--max-secret-batch-bytes` or `--max-state-bytes`, raise the budget too. Else one
+  account can hold all of it with one large body. [Find who fills the memory of large
+  requests](../guides/observe.md#find-who-fills-the-memory-of-large-requests) tells what
+  an administrator does then.
+- One person gets at most one half of the budget. A service account counts as a
+  person. A job counts for the person or the service account that started it, an
+  update for the one that started it, and an upload URL for the one that declared
+  the state version. The only running request of a person can use more than one
+  half, so that a large state still fits.
+- Many bodies can arrive at the same time. A body can then meet a full budget before
+  its end. The server ends that request and frees its memory, and the other bodies
+  continue.
+- A body must keep arriving. The server ends the request when it waited 3 seconds
+  for the next 64 KiB of the body, or 5 minutes for the body in all. Only the time
+  that the server waits for the client counts. After a refusal in the middle of a
+  body, the rest must arrive in 10 seconds. Else the server closes the connection.
+- The client of a large request to the Pulumi API must also read its answer. The
+  reservation stays until the end of the answer. The server ends the connection when
+  the client does not take 64 KiB in 3 seconds, or the whole answer in 5 minutes.
+- In each of these cases the server answers 503 with `Retry-After`. The message is
+  `server is busy`, `you have too many large requests at the same time` or
+  `the request body arrived too slowly`. The answer writes no audit entry. The
+  Pulumi CLI tries a 503 again for about 7 seconds.
+- Only the size of the budget is a setting. The other values are fixed.
 
 ## Background operations
 

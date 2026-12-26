@@ -111,6 +111,11 @@ func TestBlockedLineHasHostAndPath(t *testing.T) {
 			blockedPrefix + "GET " + testHost + ": unknown\n",
 		},
 		{
+			"records that the server does not take",
+			recordOf("GET", testHost, "", proxy.ReasonRecordsUnavailable),
+			blockedPrefix + "GET " + testHost + ": records-unavailable\n",
+		},
+		{
 			"no host",
 			recordOf("CONNECT", "", "", proxy.ReasonBadTarget),
 			blockedPrefix + "CONNECT -: bad-target\n",

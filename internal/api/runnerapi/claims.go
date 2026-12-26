@@ -99,8 +99,10 @@ var errClaimUnitMismatch = errors.New("the job token names another unit")
 // answer names the bound instead of reporting an empty set.
 var errClaimTooLarge = errors.New("the claim address set is too large")
 
-// claimRegisterRequest is the body of a register call. Unknown fields are
-// refused, so a misspelled base or address set never passes quietly.
+// claimRegisterRequest is the body of a register call. The server ignores a field
+// that it does not know. A misspelled base or address set leaves the real field
+// empty, and the registry refuses that. A misspelled replace reads as false, as a
+// missing one does.
 type claimRegisterRequest struct {
 	// Base is the state version ID that the plan used.
 	Base string `json:"base"`
@@ -162,7 +164,8 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 
 	var req claimRegisterRequest
 
-	if decodeErr := decodeRegisterBody(c.body, &req); decodeErr != nil {
+	ignored, decodeErr := decodeRegisterBody(c.body, &req)
+	if decodeErr != nil {
 		h.refuseRegisterBody(r, &caller, decodeErr)
 		h.writeError(ctx, w, decodeErr)
 
@@ -191,6 +194,8 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		return
 	}
 
+	h.noteIgnored(ctx, slog.String("workspace", string(wsID)), ignored)
+
 	// The job comes after the action: a caller without the action learns
 	// nothing about the workspace from a refusal of its job.
 	if jobErr := caller.bindJob(req.JobID); jobErr != nil {
@@ -208,7 +213,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		Principal:   caller.principal.Subject,
 		JobID:       req.JobID,
 		Trigger:     req.Trigger,
-		ViaJobToken: caller.viaJobToken,
+		ViaJobToken: caller.viaJobToken(),
 		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
 	}, fence)
 	if err != nil {
@@ -268,10 +273,11 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 		return
 	}
 
-	// Defense in depth: the registry also refuses a claim of a job, and the
-	// principal check of the store also refuses a job token. This check stays
-	// so that a job token never reaches the registry on this route.
-	if caller.viaJobToken {
+	// Defense in depth: the registry also refuses a claim of a job and a caller
+	// with a job token. This check stays so that a job token never reaches the
+	// registry on this route. The principal check of the store does not help
+	// here: a job token has the subject of the person who started the job.
+	if caller.viaJobToken() {
 		h.recordClaimDenial(r, &caller, identity.ActionUnitClaimRegister, &target)
 		h.writeError(ctx, w, fmt.Errorf("%w: a job token renews no claim", workspace.ErrClaimNotFound))
 
@@ -284,7 +290,7 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 		return
 	}
 
-	claim, err := h.claims.Renew(ctx, target.id, r.PathValue("claimID"), caller.principal.Subject, target.fence)
+	claim, err := h.claims.Renew(ctx, target.id, r.PathValue("claimID"), &caller.principal, target.fence)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -294,24 +300,25 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 	h.writeJSON(ctx, w, http.StatusOK, newClaimResponse(claim, caller.nameOf(ctx, &claim)))
 }
 
-// decodeRegisterBody decodes a register body and bounds it: an unknown
-// field, an oversize set and an oversize address are refused before they
-// reach the registry, so a forged request cannot grow memory with one
-// call.
+// decodeRegisterBody decodes a register body and bounds it: an oversize set
+// and an oversize address are refused before they reach the registry, so a
+// forged request cannot grow memory with one call. It returns the number of
+// fields that the server ignored.
 //
 // Defense in depth: the registry and the stores check the same bounds. These
 // checks stay so that the handler refuses a hostile body with its own
 // message before it builds a request, and they do not rely on the other
 // layers.
-func decodeRegisterBody(raw []byte, req *claimRegisterRequest) error {
+func decodeRegisterBody(raw []byte, req *claimRegisterRequest) (int, error) {
 	// decodeBody refuses a duplicate member and a case alias, so a second
 	// member can never clear the replacement flag.
-	if err := decodeBody(raw, req); err != nil {
-		return err
+	ignored, err := decodeBody(raw, req)
+	if err != nil {
+		return 0, err
 	}
 
 	if len(req.Addresses) > maxClaimAddresses {
-		return fmt.Errorf(
+		return 0, fmt.Errorf(
 			"%w: the claim holds %d addresses, at most %d",
 			errClaimTooLarge,
 			len(req.Addresses),
@@ -321,11 +328,11 @@ func decodeRegisterBody(raw []byte, req *claimRegisterRequest) error {
 
 	for _, a := range req.Addresses {
 		if err := checkAddressText(a); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
-	return nil
+	return ignored, nil
 }
 
 // maxClaimAddressChars bounds one address of a register call, in characters.
@@ -545,12 +552,15 @@ func (h *Handler) claimWorkspace(
 // claimCaller is a caller whose credential the handler authenticated.
 type claimCaller struct {
 	principal identity.Principal
-	// viaJobToken is true for a bearer job token, false for an access token.
-	viaJobToken bool
 	// tokenUnit is the unit that a job token names. It is zero for an
 	// access token.
 	tokenUnit identity.Object
 }
+
+// viaJobToken reports whether the caller has a job token. It reads the marks of
+// the principal and not the form of the header, so no other form of the header
+// makes a person of a job token.
+func (c claimCaller) viaJobToken() bool { return c.principal.ClaimsJob() }
 
 // authenticateClaimCaller authenticates the credential of a claims call and
 // nothing else: it reads no workspace. A bearer secret goes to the job token
@@ -577,7 +587,18 @@ func (h *Handler) authenticateClaimCaller(ctx context.Context, r *http.Request) 
 			return claimCaller{}, err
 		}
 
-		return claimCaller{principal: principal, viaJobToken: false, tokenUnit: identity.Object{}}, nil
+		// Defense in depth: viaJobToken binds each principal with a mark of a
+		// job token to its job and unit, and the registry refuses such a
+		// principal too. This check stays so that a job token has one form on
+		// the claims routes, and it does not rely on them.
+		if principal.ClaimsJob() {
+			err := fmt.Errorf("%w: %w", identity.ErrUnauthenticated, errJobTokenForm)
+			h.recordClaimTokenRefusal(ctx, r, err)
+
+			return claimCaller{}, err
+		}
+
+		return claimCaller{principal: principal, tokenUnit: identity.Object{}}, nil
 	}
 
 	return claimCaller{}, fmt.Errorf(
@@ -606,7 +627,16 @@ func (h *Handler) authenticateJobToken(
 		return claimCaller{}, err
 	}
 
-	return claimCaller{principal: principal, viaJobToken: true, tokenUnit: tokenUnit}, nil
+	// Defense in depth: the token service sets both marks of a job token. This
+	// check stays so that a principal with no mark never acts as a person here.
+	if !principal.ClaimsJob() {
+		err := fmt.Errorf("%w: the job token gives no job", identity.ErrUnauthenticated)
+		h.recordClaimTokenRefusal(ctx, r, err)
+
+		return claimCaller{}, err
+	}
+
+	return claimCaller{principal: principal, tokenUnit: tokenUnit}, nil
 }
 
 // bindList checks the caller of a list call against the workspace: a job
@@ -617,7 +647,7 @@ func (h *Handler) authenticateJobToken(
 // This check stays so that a new caller cannot use a token on another
 // workspace, and it does not rely on the other layers.
 func (c claimCaller) bindList(target claimTarget) error {
-	if c.viaJobToken && c.tokenUnit.UnitID() != string(target.id) {
+	if c.viaJobToken() && c.tokenUnit.UnitID() != string(target.id) {
 		return fmt.Errorf("%w: %w", workspace.ErrClaimNotFound, errClaimUnitMismatch)
 	}
 
@@ -634,7 +664,7 @@ func (c claimCaller) bindList(target claimTarget) error {
 // so that a new caller cannot use a token on another job, and they do not rely
 // on the other layers.
 func (c claimCaller) bindJob(jobID string) error {
-	if !c.viaJobToken {
+	if !c.viaJobToken() {
 		if jobID != "" {
 			return fmt.Errorf("%w: an access token registers no job claim", errClaimJobMismatch)
 		}
@@ -692,10 +722,10 @@ func (h *Handler) recordClaimDenial(
 // nameOf returns the principal of claim as the caller may see it. A caller with
 // a job token gets the job of the claim and never the name of a person.
 //
-// Defense in depth: the mark of the principal and the kind of the credential
-// each hide the name alone.
+// Defense in depth: WithCaller hides the name from each principal with a mark of a
+// job token too. This check does not rely on it.
 func (c claimCaller) nameOf(ctx context.Context, claim *workspace.Claim) string {
-	if !c.viaJobToken {
+	if !c.viaJobToken() {
 		ctx = holdername.WithCaller(ctx, c.principal)
 	}
 
@@ -825,7 +855,12 @@ const (
 	// claimTokenInvalid is a refusal that is not an ended token: a value that
 	// is not a job token, or a record that is not valid.
 	claimTokenInvalid = "job-token-invalid"
+	// claimTokenForm is a job token that the request sends as an access token.
+	claimTokenForm = "job-token-wrong-form"
 )
+
+// errJobTokenForm reports a job token in the form of an access token.
+var errJobTokenForm = errors.New("send a job token as a bearer token")
 
 // recordClaimTokenRefusal writes the entry of a job token that the claims
 // routes refused. The refusal comes from the token service, which gives no
@@ -846,9 +881,15 @@ func (h *Handler) recordClaimTokenRefusal(ctx context.Context, r *http.Request, 
 		return
 	}
 
-	code := claimTokenInvalid
-	if errors.Is(err, identity.ErrJobTokenEnded) {
+	var code string
+
+	switch {
+	case errors.Is(err, identity.ErrJobTokenEnded):
 		code = claimTokenEnded
+	case errors.Is(err, errJobTokenForm):
+		code = claimTokenForm
+	default:
+		code = claimTokenInvalid
 	}
 
 	h.refusals.RecordKeyed(ctx, r, identity.Principal{

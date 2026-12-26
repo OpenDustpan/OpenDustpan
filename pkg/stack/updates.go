@@ -542,9 +542,10 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		Revision:       1,
 		// Sizes come from the checkpoint rows on read.
 		CreatedBy: plan.CreatedBy,
-		// The job whose token starts the update and its claim come later, with
-		// the start.
-		JobID:    "",
+		// The job that makes the update is the only job that may start or cancel
+		// it. The start replaces the value with the job that starts it, and sets
+		// the claim of that job.
+		JobID:    JobFrom(ctx),
 		JobClaim: JobClaim{Operation: "", Token: 0, Fence: 0},
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
@@ -671,11 +672,11 @@ func (s *Updates) StartBy(
 	// This check stays so that the refusal does not rely on the store.
 	pass := time.Time{}
 
-	if u.Mutates() {
-		if jobErr := refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, cmp.Or(by.JobID, JobFrom(ctx))); jobErr != nil {
-			return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, jobErr)
-		}
+	if jobErr := s.refuseJobStart(ctx, ref, &u, cmp.Or(by.JobID, JobFrom(ctx))); jobErr != nil {
+		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, jobErr)
+	}
 
+	if u.Mutates() {
 		if pass, err = s.checkManualLock(ctx, ref, by.JobID); err != nil {
 			return Started{}, err
 		}
@@ -700,7 +701,7 @@ func (s *Updates) StartBy(
 
 	u.JournalVersion = journalVersion
 	u.TokenID = by.TokenID
-	u.JobID = by.JobID
+	u.JobID = cmp.Or(by.JobID, JobFrom(ctx))
 	u.CLIVersion = by.CLIVersion
 
 	// The pass always comes from this service: it replaces a pass that the
@@ -1074,6 +1075,12 @@ func (s *Updates) Import(ctx context.Context, ref Ref, subject string, in Checkp
 // audit.ErrInvalidEntry before any update exists. A restore that ends failed
 // writes no entry.
 func (s *Updates) Restore(ctx context.Context, ref Ref, version int64, subject string, e audit.Entry) (Update, error) {
+	// Defense in depth: the adapter refuses a job too. This check stays so that a
+	// new caller cannot let a job make an older state current.
+	if JobFrom(ctx) != "" {
+		return Update{}, fmt.Errorf("restore %s: %w", ref, ErrJobNotOwn)
+	}
+
 	in, stackID, err := s.restoreInput(ctx, ref, version)
 	if err != nil {
 		return Update{}, err
@@ -1257,23 +1264,24 @@ func (s *Updates) Get(ctx context.Context, ref Ref, id UpdateID) (Update, error)
 	return u, nil
 }
 
-// CheckLease reports whether tok is the lease token of the update. It reads
+// CheckLease returns the subject that started the update, when tok is the lease
+// token of the update. The subject is empty when the update has none. It reads
 // the update with Get and matches tok against the stored digest, as the
 // complete retry does. It ignores the expiry and the status: the digest stays
 // after the update ends, so the check only proves that the caller holds the
 // token of this update. It writes nothing. An unknown update returns the same
 // error that Get returns.
-func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) error {
+func (s *Updates) CheckLease(ctx context.Context, ref Ref, id UpdateID, tok token.Token) (string, error) {
 	u, err := s.Get(ctx, ref, id)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if !u.Lease.Digest.Matches(tok) {
-		return fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
+		return "", fmt.Errorf("update %s of %s: %w", id, ref, ErrLeaseInvalid)
 	}
 
-	return nil
+	return u.CreatedBy, nil
 }
 
 // Active returns the stack's running mutating update, or ErrUpdateNotFound.
@@ -2300,6 +2308,25 @@ func (s *Updates) completeAudited(
 	})
 }
 
+// refuseJobStart returns an error that matches ErrJobWrite when the job jobID may
+// not start the update u of the stack ref: another caller made the update, or the
+// update writes state and the job may not write the stack. It returns nil when
+// jobID is empty.
+//
+// Defense in depth: the adapter compares the job too. This check stays so that a
+// new caller cannot start the update of another job.
+func (s *Updates) refuseJobStart(ctx context.Context, ref Ref, u *Update, jobID string) error {
+	if err := refuseUpdateOfOther(u, jobID); err != nil {
+		return err
+	}
+
+	if !u.Mutates() {
+		return nil
+	}
+
+	return refuseJobWrite(ctx, s.jobWrites, s.stacks, ref, jobID)
+}
+
 // cancelJournaled ends the update without its lease, building the checkpoint
 // of a journaled update first. A missing update fails here, like the
 // transition would.
@@ -2313,11 +2340,23 @@ func (s *Updates) cancelJournaled(ctx context.Context, ref Ref, id UpdateID) (Up
 		return Update{}, err
 	}
 
+	// Defense in depth: the adapter compares the job too. This check stays so that
+	// a new caller cannot cancel the update of another job.
+	if err := refuseUpdateOfOther(&u, JobFrom(ctx)); err != nil {
+		return Update{}, fmt.Errorf("cancel update %s of %s: %w", id, ref, err)
+	}
+
 	if err := s.buildBeforeEnd(ctx, ref, id, u); err != nil {
 		return Update{}, err
 	}
 
 	return s.transition(ctx, ref, id, func(u Update, now time.Time) (Update, error) {
+		// A start between the read above and this one can give the update to
+		// another caller, so the check runs again on the row that ends.
+		if err := refuseUpdateOfOther(&u, JobFrom(ctx)); err != nil {
+			return Update{}, fmt.Errorf("cancel update %s of %s: %w", id, ref, err)
+		}
+
 		return u.cancel(now)
 	})
 }
