@@ -29,7 +29,7 @@ func (f *failures) add(sub, class string) {
 func (d *Dispatcher) deliverRound(ctx context.Context) error {
 	scopes, err := d.cfg.Deliveries.DueScopes(ctx, d.cfg.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("list due scopes: %w", err)
+		return unlessStopped(ctx, fmt.Errorf("list due scopes: %w", err))
 	}
 
 	return eachScope(ctx, scopes, d.deliverScope)

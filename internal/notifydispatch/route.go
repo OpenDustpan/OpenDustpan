@@ -15,7 +15,7 @@ import (
 func (d *Dispatcher) routeRound(ctx context.Context) error {
 	scopes, err := d.cfg.Outbox.Scopes(ctx, CursorName)
 	if err != nil {
-		return fmt.Errorf("list outbox scopes: %w", err)
+		return unlessStopped(ctx, fmt.Errorf("list outbox scopes: %w", err))
 	}
 
 	return eachScope(ctx, scopes, d.routeScope)

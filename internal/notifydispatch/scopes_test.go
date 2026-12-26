@@ -1,8 +1,12 @@
 package notifydispatch_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/notifydispatch"
@@ -110,8 +114,8 @@ func TestFailedScopeStopsNoOtherScope(t *testing.T) {
 			tt.fail(works, failed, p)
 
 			err := works.dispatcher().RunOnce(t.Context())
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("RunOnce = %v, want the error of the failed scope", err)
+			if !errors.Is(err, tt.wantErr) || !strings.Contains(err.Error(), "scope "+failed.scope.String()+":") {
+				t.Fatalf("RunOnce = %v, want the error and the name of the failed scope", err)
 			}
 
 			checkOnlyScope(t, failed, works, rec)
@@ -134,6 +138,47 @@ func checkOnlyScope(t *testing.T, failed, works *rig, rec *recorder) {
 
 	if got := rec.all(); len(got) != 1 || got[0].Notification.Scope != works.scope {
 		t.Errorf("%d messages, want one of the other scope", len(got))
+	}
+}
+
+// TestFailedScopeStopsNoOtherDelivery proves the same for the deliver round: in
+// each scope one delivery is due and no notification waits for the route round.
+//
+// Removal test: end the deliver round at the first error of a scope, and one of
+// the rows fails. Drop the error of the deliver round, and each row fails.
+func TestFailedScopeStopsNoOtherDelivery(t *testing.T) {
+	t.Parallel()
+
+	for _, failsShop := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the namespace fails: %t", failsShop), func(t *testing.T) {
+			t.Parallel()
+
+			p := twoScopes(t)
+			p.shop.moveCursorPast()
+			p.shop.enqueue(p.shop.delivery("dlv-1", "sub-1", "snk-1"))
+			p.server.moveCursorPast()
+
+			dlv := p.server.delivery("dlv-2", "sub-2", "snk-2")
+			dlv.Notification = "ntf-2"
+			p.server.enqueue(dlv)
+
+			failed, works := p.server, p.shop
+			if failsShop {
+				failed, works = p.shop, p.server
+			}
+
+			rec := newRecorder()
+			works.senders = webhookSenders(fakeSender{err: nil, rec: rec})
+			works.useBoth(p, failed.scope)
+
+			if err := works.dispatcher().RunOnce(t.Context()); !errors.Is(err, errDown) {
+				t.Fatalf("RunOnce = %v, want errDown", err)
+			}
+
+			if got := rec.all(); len(got) != 1 || got[0].Notification.Scope != works.scope {
+				t.Fatalf("%d messages, want one of the other scope", len(got))
+			}
+		})
 	}
 }
 
@@ -207,12 +252,103 @@ func TestCanceledRoundStartsNoScope(t *testing.T) {
 		return namespace.Fence{}, context.Canceled
 	})
 
-	if err := p.shop.dispatcher().RunOnce(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("RunOnce = %v, want context.Canceled", err)
+	if err := p.shop.dispatcher().RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce = %v, want no error for a normal stop", err)
 	}
 
 	if calls != 1 || p.shop.cursor() != 0 || p.server.cursor() != 0 {
 		t.Fatalf("%d scopes started, want 1 and no move of a cursor", calls)
+	}
+}
+
+// listedScopes is a store that lists the given scopes for the route round.
+type listedScopes struct {
+	notifStore
+
+	scopes []notify.Scope
+}
+
+func (l listedScopes) Scopes(context.Context, string) ([]notify.Scope, error) { return l.scopes, nil }
+
+// TestStopHidesNoErrorOfAnotherScope proves that Run logs the error of a scope
+// when the next scope ends with a cancel.
+//
+// Removal test: skip each round error that is a cancel in Run, or keep the
+// cancel error of a scope in eachScope, and this test fails.
+func TestStopHidesNoErrorOfAnotherScope(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.st = listedScopes{notifStore: r.st, scopes: []notify.Scope{notify.ServerScope(), r.scope}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	calls := 0
+	r.fencer = fencerFunc(func() (namespace.Fence, error) {
+		calls++
+
+		if calls == 1 {
+			return namespace.Fence{}, errDown
+		}
+
+		cancel()
+
+		return namespace.Fence{}, context.Canceled
+	})
+
+	var out bytes.Buffer
+
+	r.log = slog.New(slog.NewTextHandler(&out, nil))
+	r.dispatcher().Run(ctx)
+
+	got := out.String()
+	if !strings.Contains(got, errDown.Error()) || strings.Contains(got, context.Canceled.Error()) {
+		t.Fatalf("log = %q, want the error of the first scope and no cancel", got)
+	}
+}
+
+// TestCancelErrorOfALiveRoundIsAnError proves that a cancel error is not
+// dropped while the context of the round still runs.
+func TestCancelErrorOfALiveRoundIsAnError(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.seed()
+	r.fencer = fencerFunc(func() (namespace.Fence, error) { return namespace.Fence{}, context.Canceled })
+
+	if err := r.dispatcher().RunOnce(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunOnce = %v, want context.Canceled", err)
+	}
+}
+
+// TestRoundNamesTheFirstFailedScopes proves that the error of a round has a
+// limit: it names five scopes and counts the others.
+func TestRoundNamesTheFirstFailedScopes(t *testing.T) {
+	t.Parallel()
+
+	scopes := make([]notify.Scope, 0, 8)
+	for i := range 8 {
+		scopes = append(
+			scopes,
+			notify.NewNamespaceScope(
+				namespace.ID(fmt.Sprintf("ns-%d", i)), namespace.Name(fmt.Sprintf("team-%d", i)),
+			),
+		)
+	}
+
+	r := newRig(t)
+	r.st = listedScopes{notifStore: r.st, scopes: scopes}
+	r.fencer = fencerFunc(func() (namespace.Fence, error) { return namespace.Fence{}, errDown })
+
+	err := r.dispatcher().RunOnce(t.Context())
+	if err == nil {
+		t.Fatal("RunOnce = nil, want an error")
+	}
+
+	if got := strings.Count(err.Error(), "scope team-"); got != 5 ||
+		!strings.Contains(err.Error(), "more scopes failed: 3") {
+		t.Fatalf("RunOnce = %v, want 5 names and the number 3", err)
 	}
 }
 
