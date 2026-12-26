@@ -184,9 +184,10 @@ them out. It is thus a routing change of ADR 202 decision 2, and the save needs
 to put a block in place has the check: a save, a create (also a clone), a rollback, and a
 move of a tag, also the move that a retraction makes. A retraction cannot make an older
 block the newest one, because the newest revision is never retracted. An import never
-gives a block to the importing profile. A restore of a deleted profile has no such check:
-it needs `profile:manage`, and it brings back the block that was active at the deletion,
-so no secret gets a new route.
+gives a block to the importing profile. A restore of a deleted profile
+follows the rule of a rollback: when the newest revision has a block, it needs
+`profile:open` as well as `profile:manage`. The service reads that revision first, and the
+store compares its number in the transaction of the restore.
 
 On main, a refused save and a refused create write no denied entry. The pull request of
 the block adds this entry in the service, as a rollback and a move of a tag have it. A

@@ -322,6 +322,8 @@ func TestLongTextOfADocumentIsCut(t *testing.T) {
 		"line in a path":   withoutBlock + "providers: { a: { use: b, \"c\\nlevel=ERROR\": { $x: 1 } } }\n",
 		"line in an entry": withoutBlock + "providers: { a: { use: b, \"$c\\nlevel=ERROR\": 1 } }\n",
 		"line in a block":  withoutBlock + "providers: { \"a\\nlevel=ERROR\": 1 }\n",
+		"id of a block":    withoutBlock + "providers: { \"a\\nlevel=ERROR\": { use: aws, id: BAD } }\n",
+		"flag of a block":  withoutBlock + "providers: { \"a\\nlevel=ERROR\": { use: aws, allowUntrustedPreviews: 1 } }\n",
 		"path of a value":  "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $bad: x } }\n",
 		"path of a list":   "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": [{ $secret: x }] }\n",
 		"two forms":        "schemaVersion: 1\nvalues: { \"a\\nlevel=ERROR\": { $value: x, $secret: y } }\n",
@@ -464,4 +466,53 @@ func scriptOf(t *testing.T, text []byte) string {
 	}
 
 	return doc.Execution.Commands["plan"][0].Args[0]
+}
+
+// TestRestoreOfABlockNeedsOpen restores a deleted profile with a block, with
+// profile:manage and without profile:open.
+func TestRestoreOfABlockNeedsOpen(t *testing.T) {
+	t.Parallel()
+
+	f, id := deletedProfile(t, withPlan("curl"))
+	before := len(f.m.entries[f.ns])
+
+	_, err := f.svc.Restore(t.Context(), actor("manager"), f.ns, id, "")
+	checkExecutionRefused(t, f, "manager", before, err)
+
+	if _, err = f.svc.Restore(t.Context(), actor("admin"), f.ns, id, ""); err != nil {
+		t.Errorf("with profile:open: %v", err)
+	}
+}
+
+// TestRestoreWithNoNewestBlock restores a deleted profile that has a block in an older
+// revision only. It needs no profile:open.
+func TestRestoreWithNoNewestBlock(t *testing.T) {
+	t.Parallel()
+
+	f, id := deletedProfile(t, withoutBlock)
+
+	if _, err := f.svc.Restore(t.Context(), actor("manager"), f.ns, id, ""); err != nil {
+		t.Errorf("restore with no block: %v", err)
+	}
+}
+
+// deletedProfile makes the profile of executionProfile with newest as its last document,
+// and deletes it.
+func deletedProfile(t *testing.T, newest string) (fixture, profile.ID) {
+	t.Helper()
+
+	f := newFixture(t)
+	target := executionProfile(t, f, newest)
+
+	p, err := f.svc.Get(t.Context(), actor("admin"), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.svc.Delete(t.Context(), actor("manager"), target, profile.Removal{IfLatest: 0, Reason: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return f, p.ID
 }
