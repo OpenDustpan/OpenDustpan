@@ -53,7 +53,7 @@ func planDecisionCases() []suiteCase {
 // phase that j waits for.
 func decisionFor(j *job.Job, result gate.Result) job.PlanDecision {
 	return job.PlanDecision{
-		Record: gate.NewRecordID(), Result: result, Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{},
+		Record: gate.NewRecordID(), Result: result, Plan: j.Phases[j.Current-1].Plan.Binding(), At: time.Time{}, Start: nil,
 	}
 }
 

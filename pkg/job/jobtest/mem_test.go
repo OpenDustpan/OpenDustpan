@@ -1100,6 +1100,35 @@ func (m *memDB) DecidePlan(
 	}, want)
 }
 
+// StartPlan implements the plan decision store of the suite.
+func (m *memDB) StartPlan(
+	_ context.Context, q *job.Job, start job.PlanStart, f namespace.Fence, e audit.Entry,
+) error {
+	if start.Subject == "" || e.Outcome != audit.OutcomeSuccess {
+		return job.ErrInvalid
+	}
+
+	e.Outcome = audit.OutcomeDenied
+
+	return m.editQueued(q, f, e, func(cur *job.Job) (bool, error) {
+		if err := job.QueuedPlanStart(cur, start.Decision); err != nil {
+			return false, err
+		}
+
+		if err := m.checkStoredPlan(cur); err != nil {
+			return false, err
+		}
+
+		start.At = time.Now().UTC()
+		d := *cur.Phases[cur.Current].Decision
+		d.Start = &start
+		cur.Phases[cur.Current].Decision = &d
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+
+		return true, nil
+	}, audit.OutcomeSuccess)
+}
+
 // checkStoredPlan checks the unit and the plan of j before a write of the plan
 // decision or of its wait. The caller holds m.mu.
 func (m *memDB) checkStoredPlan(j *job.Job) error {

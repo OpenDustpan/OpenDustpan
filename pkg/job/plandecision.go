@@ -29,14 +29,16 @@ type PlanDecision struct {
 	Record gate.RecordID
 	// Result is the result of the decision record. Only gate.ResultAllow lets
 	// the apply start, and gate.ResultDeny ends the job. A warn needs a person
-	// who starts the apply, and open approvals need the approvals. The job cannot
-	// record either of them, so the job waits. An error waits too.
+	// who starts the apply (Start), and open approvals need the approvals. The job
+	// cannot record those, so it waits. An error waits too.
 	Result gate.Result
 	// Plan is the plan that the gates decided. A decision never holds for
 	// another plan.
 	Plan PlanBinding
 	// At is the time of the write of the decision. The store sets it.
 	At time.Time
+	// Start is the start of the apply by a person after a warn, or nil.
+	Start *PlanStart
 }
 
 // Validate returns an error that wraps ErrInvalid for a decision that a store
@@ -58,6 +60,10 @@ func (d *PlanDecision) Validate() error {
 		gate.ResultAllow, gate.ResultWarn, gate.ResultAwaitingApproval, gate.ResultDeny, gate.ResultError,
 	}, d.Result) {
 		return fmt.Errorf("%w: the plan decision %s has the result %q", ErrInvalid, d.Record, d.Result)
+	}
+
+	if d.Start != nil && !d.Start.answers(d) {
+		return fmt.Errorf("%w: the plan decision %s has a start that does not answer it", ErrInvalid, d.Record)
 	}
 
 	return nil
@@ -108,7 +114,7 @@ func NeedsPlanDecision(j *Job) bool {
 
 // CheckPlanDecision returns nil when the gates let the current phase of j
 // start: the phase needs no decision, or it holds a valid decision for the
-// stored plan that allows it. Else it returns ErrPlanUndecided, ErrPlanDenied or
+// stored plan that allows it, or a warn that a person answered. Else it returns ErrPlanUndecided, ErrPlanDenied or
 // ErrPlanHeld.
 func CheckPlanDecision(j *Job) error {
 	if !NeedsPlanDecision(j) {
@@ -128,7 +134,11 @@ func CheckPlanDecision(j *Job) error {
 		return fmt.Errorf("%w: job %s: %w", ErrPlanUndecided, j.ID, err)
 	}
 
-	// An allowlist: only an allow starts the apply.
+	// An allowlist: an allow starts the apply, and a warn that a person answered.
+	if d.Start.answers(d) {
+		return nil
+	}
+
 	switch d.Result {
 	case gate.ResultAllow:
 		return nil
@@ -149,6 +159,11 @@ func CheckPlanDecision(j *Job) error {
 func QueuedPlanDecision(j *Job, d *PlanDecision) error {
 	if err := d.Validate(); err != nil {
 		return err
+	}
+
+	// The gates never start an apply. Only StartPlan adds the start of a person.
+	if d.Start != nil {
+		return fmt.Errorf("%w: a new plan decision has no start", ErrInvalid)
 	}
 
 	if !NeedsPlanDecision(j) || j.State != StateQueued {

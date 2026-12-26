@@ -43,6 +43,37 @@ func (s *Store) DecidePlan(
 	})
 }
 
+// StartPlan stores the start of the apply by a person in the decision of the
+// queued job, clears the wait and appends e in one transaction. It returns
+// job.ErrUnitGone and job.ErrPlanStale as the dispatch does.
+func (s *Store) StartPlan(
+	ctx context.Context, expected *job.Job, start job.PlanStart, fence namespace.Fence, e audit.Entry,
+) error {
+	if start.Subject == "" || invalidEntryOf(expected, &e, audit.OutcomeSuccess) {
+		return job.ErrInvalid
+	}
+
+	return s.changeQueued(ctx, expected, fence, e, func(tx Tx, cur *job.Job, now time.Time) (bool, error) {
+		// Defense in depth: the service checks the same rule on the job that it
+		// read. This check on the locked row stays so that a start never answers
+		// another decision than the one that the person read, and never a deny. It
+		// does not rely on the service.
+		if err := job.QueuedPlanStart(cur, start.Decision); err != nil {
+			return false, err
+		}
+
+		if err := checkStoredPlan(ctx, tx, cur); err != nil {
+			return false, err
+		}
+
+		start.At = now
+		cur.Phases[cur.Current].Decision.Start = &start
+		cur.Wait, cur.WaitsFor = job.WaitNone, ""
+
+		return true, nil
+	})
+}
+
 // checkStoredPlan returns job.ErrUnitGone when the unit of j is not in the
 // inventory, and the error of job.CheckPlan for a plan that read another state
 // version than the current one or that was redacted. The dispatch checks the age
@@ -83,6 +114,12 @@ func invalidDecisionEntry(expected *job.Job, d *job.PlanDecision, e *audit.Entry
 		want = audit.OutcomeDenied
 	}
 
+	return invalidEntryOf(expected, e, want)
+}
+
+// invalidEntryOf reports whether e is not an entry with the outcome want for the
+// job expected.
+func invalidEntryOf(expected *job.Job, e *audit.Entry, want audit.Outcome) bool {
 	return expected == nil || e.JobID != string(expected.ID) || e.Object != expected.Spec.Unit.String() ||
 		e.ObjectID != expected.Spec.Unit.UnitID() || e.Outcome != want || e.Reason == ""
 }

@@ -172,6 +172,15 @@ type decisionBody struct {
 	Result string      `json:"result"`
 	Plan   bindingBody `json:"plan"`
 	At     time.Time   `json:"at"`
+	Start  *startBody  `json:"start,omitempty"`
+}
+
+// startBody is the stored form of job.PlanStart.
+type startBody struct {
+	Decision    string    `json:"decision"`
+	Subject     string    `json:"subject"`
+	PrincipalID string    `json:"principalID"`
+	At          time.Time `json:"at"`
 }
 
 type approvalBody struct {
@@ -468,7 +477,16 @@ func encodeDecision(d *job.PlanDecision) *decisionBody {
 		return nil
 	}
 
-	return &decisionBody{Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At}
+	out := &decisionBody{
+		Record: string(d.Record), Result: string(d.Result), Plan: bindingBody(d.Plan), At: d.At, Start: nil,
+	}
+	if s := d.Start; s != nil {
+		out.Start = &startBody{
+			Decision: string(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
 }
 
 func decodeDecision(b *decisionBody) *job.PlanDecision {
@@ -476,9 +494,17 @@ func decodeDecision(b *decisionBody) *job.PlanDecision {
 		return nil
 	}
 
-	return &job.PlanDecision{
+	out := &job.PlanDecision{
 		Record: gate.RecordID(b.Record), Result: gate.Result(b.Result), Plan: job.PlanBinding(b.Plan), At: b.At,
+		Start: nil,
 	}
+	if s := b.Start; s != nil {
+		out.Start = &job.PlanStart{
+			Decision: gate.RecordID(s.Decision), Subject: s.Subject, PrincipalID: s.PrincipalID, At: s.At,
+		}
+	}
+
+	return out
 }
 
 func encodePhase(p *job.Phase) phaseBody {
