@@ -161,6 +161,9 @@ var families = map[identity.Action]Family{
 	// operator registers the app and assigns each installation to a namespace.
 	identity.ActionServerReadGitHost:   FamilyOperator,
 	identity.ActionServerManageGitHost: FamilyOperator,
+	// The model connection of the installation and its secret items: an object
+	// of the installation, not of a namespace.
+	identity.ActionServerManageAgent: FamilyOperator,
 	// The marker of the first administrator and the open offer. The offer
 	// action has no family on purpose: only Admin passes the authorizer.
 	identity.ActionServerReadFirstAdministrator: FamilyOperator,
@@ -244,6 +247,9 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionCollectionSetContext:              FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
+	identity.ActionBlueprintRead:                     FamilyData,
+	identity.ActionBlueprintPublish:                  FamilyData,
+	identity.ActionBlueprintRetire:                   FamilyData,
 	identity.ActionJobRead:                           FamilyData,
 	identity.ActionChangeOrderRead:                   FamilyData,
 	identity.ActionChangeOrderAuthor:                 FamilyData,
@@ -350,6 +356,27 @@ func IsSensitive(action identity.Action) bool {
 func sensitiveFamily(family Family) bool {
 	return family == FamilyOperator || family == FamilyAdministration ||
 		family == FamilyDelegation
+}
+
+// accessGivingActions returns the data actions that create a principal, issue
+// a credential, grant a role or let a workload act as a principal. Inside one
+// namespace such an action is confined to it. On the installation it covers
+// every namespace, so it protects a group there as a sensitive action does.
+func accessGivingActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionNamespaceManageAccess,
+		identity.ActionCollectionManageAccess,
+		identity.ActionUnitManageAccess,
+		identity.ActionNamespaceManagePrincipals,
+		identity.ActionNamespaceManagePrincipalTokens,
+		identity.ActionNamespaceManageTrustRules,
+	}
+}
+
+// protectsInstallWide reports whether action makes a group protected when the
+// group holds it on an object that is not confined to one namespace.
+func protectsInstallWide(action identity.Action) bool {
+	return IsSensitive(action) || slices.Contains(accessGivingActions(), action)
 }
 
 // readOnlyServer reports whether action is a read-only server action: it

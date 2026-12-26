@@ -6,14 +6,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher/internal/checkout"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // errWork is an error of the work on a source.
@@ -27,6 +30,7 @@ func sourcePhase(t *testing.T) *phaseRun {
 	r.cfg = new(Config)
 	r.cfg.WorkDir = t.TempDir()
 	r.log = slog.New(slog.DiscardHandler)
+	r.clock, r.leaseEnds = stillClock, time.Hour
 	r.checkout = filepath.Join(r.cfg.WorkDir, "checkout")
 
 	if err := os.Mkdir(r.checkout, 0o700); err != nil {
@@ -47,7 +51,7 @@ func TestStopEndsTheSource(t *testing.T) {
 		stop := make(chan struct{})
 		r.cfg.Stop = stop
 
-		work, end := r.untilStopped(t.Context())
+		work, end := r.interruptible(t.Context())
 		defer end()
 
 		// The watcher waits now, so only the stop can wake it.
@@ -94,6 +98,52 @@ func TestEndSource(t *testing.T) {
 	err := r.endSource(t.Context(), errCheckoutStuck)
 	if !errors.Is(err, errSourceStopped) || !errors.Is(err, errCheckoutStuck) {
 		t.Errorf("a cancel of a stuck checkout = %v, want both errors", err)
+	}
+}
+
+// TestCodePath proves that the join with the directory of the code location makes no path
+// valid: a path that is not valid stays as it is.
+func TestCodePath(t *testing.T) {
+	t.Parallel()
+
+	r := sourcePhase(t)
+	r.codeDir = "infra"
+
+	for path, want := range map[string]string{
+		"tfplan": "infra/tfplan", "out/tfplan": "infra/out/tfplan",
+		"../infra/tfplan": "../infra/tfplan", "out/../tfplan": "out/../tfplan", "/tfplan": "/tfplan", "": "",
+	} {
+		if got := r.codePath(path); got != want {
+			t.Errorf("codePath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// TestPlanPaths proves that the checkout gets each valid path of an output one time, and
+// only in a plan phase: an apply phase writes no plan that the server stores.
+func TestPlanPaths(t *testing.T) {
+	t.Parallel()
+
+	var first, second protocol.Step
+
+	first.Outputs = []protocol.Output{
+		{Kind: "plan-apply", Path: "tfplan", Needed: false},
+		{Kind: "plan-display", Path: "../x", Needed: false},
+	}
+	second.Outputs = []protocol.Output{
+		{Kind: "plan-display", Path: "out/plan.json", Needed: false},
+		{Kind: "plan-apply", Path: "tfplan", Needed: false},
+	}
+
+	for phase, want := range map[job.PhaseKind][]string{
+		job.PhasePlan: {"tfplan", "out/plan.json"}, job.PhaseApply: nil,
+	} {
+		a := new(protocol.Assignment)
+		a.Phase, a.Steps = string(phase), []protocol.Step{first, second}
+
+		if got := planPaths(a); !slices.Equal(got, want) {
+			t.Errorf("planPaths(%s) = %q, want %q", phase, got, want)
+		}
 	}
 }
 

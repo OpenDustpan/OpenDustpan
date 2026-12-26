@@ -76,11 +76,14 @@ func (s *Session) GetSource(ctx context.Context, w io.Writer, limit int64) (Sour
 		return none, fmt.Errorf("%w: the transport cannot stream a source", ErrInvalid)
 	}
 
-	req, err := s.client.sign(s.key, s.ID,
-		&Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil}, nil)
+	req := &Request{Method: methodGet, Path: protocol.PathSessionSource, Body: nil, Header: nil}
+
+	header, err := s.client.signedHeader(s.key, s.ID, req, nil)
 	if err != nil {
 		return none, err
 	}
+
+	req.Header = header
 
 	sink := &sinkWriter{w: w, err: nil}
 

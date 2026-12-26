@@ -61,6 +61,10 @@ const (
 	// pools of a namespace, and registering and removing runners. Its
 	// object is a namespace.
 	ActionNamespaceManageRunners = identity.ActionNamespaceManageRunners
+	// ActionNamespaceUseGitHostConnection allows naming a connection to a Git
+	// host in the code location of a start. Its object is the namespace that
+	// holds the connection.
+	ActionNamespaceUseGitHostConnection = identity.ActionNamespaceUseGitHostConnection
 	// ActionRunnerClaim allows a runner to claim the phases of its pool and
 	// to report on them. Only a runner credential holds it. Its object is a
 	// runner pool.
@@ -106,7 +110,10 @@ func StartRequirements(spec Spec, bg *BreakGlass) ([]Requirement, error) {
 // pool needs ActionNamespaceManageRunners on the namespace of the unit, and a
 // request that names a code location needs ActionUnitDefineSteps on the unit:
 // choosing the hosts and choosing the code are choosing what runs where. A
-// request that names neither needs no extra action, and the server takes the
+// location that names a connection to a Git host also needs
+// ActionNamespaceUseGitHostConnection on the namespace of the unit, because the
+// connection gives the credentials that read the code. A request that names neither needs no extra action, and the
+// server takes the
 // default pool and the code location of the unit.
 func RequestRequirements(req *StartRequest, unit identity.Object) []Requirement {
 	var reqs []Requirement
@@ -119,6 +126,12 @@ func RequestRequirements(req *StartRequest, unit identity.Object) []Requirement 
 
 	if !req.Location.IsZero() {
 		reqs = append(reqs, Requirement{Action: ActionUnitDefineSteps, Object: unit})
+	}
+
+	if req.Location.Connection != "" {
+		reqs = append(reqs, Requirement{
+			Action: ActionNamespaceUseGitHostConnection, Object: identity.NamespaceObject(unit.Namespace()),
+		})
 	}
 
 	return reqs

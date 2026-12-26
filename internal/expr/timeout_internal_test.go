@@ -39,7 +39,12 @@ func TestTimeLayer(t *testing.T) {
 func TestNewTimeLimit(t *testing.T) {
 	t.Parallel()
 
-	if got, want := mustNew(t, NewLimiter()).timeout, selfservice.ExprTimeoutMillis*time.Millisecond; got != want {
+	e, err := New(NewLimiter())
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+
+	if got, want := e.timeout, selfservice.ExprTimeoutMillis*time.Millisecond; got != want {
 		t.Fatalf("timeout = %v, want %v", got, want)
 	}
 }
@@ -53,7 +58,6 @@ func TestWorkLayer(t *testing.T) {
 	t.Parallel()
 
 	e := mustNew(t, NewLimiter())
-	e.timeout = time.Minute
 
 	env := &selfservice.Env{
 		Value:   nil,
@@ -179,12 +183,15 @@ func TestClip(t *testing.T) {
 	}
 }
 
+// mustNew returns an Evaluator with a time limit of one minute, so that a slow
+// host cannot end a run of a test that is not about the time limit. A test of
+// the time limit sets its own.
 func mustNew(t *testing.T, l *Limiter) *Evaluator {
 	t.Helper()
 
-	e, err := New(l)
+	e, err := NewWithTimeout(l, time.Minute)
 	if err != nil {
-		t.Fatalf("New() = %v", err)
+		t.Fatalf("NewWithTimeout() = %v", err)
 	}
 
 	return e
@@ -256,7 +263,12 @@ func TestNewWithTimeoutSetsTheLimitAndNewKeepsTheProductionLimit(t *testing.T) {
 		t.Errorf("nil limiter: error = %v, want ErrNoLimiter", err)
 	}
 
-	if got, want := mustNew(t, NewLimiter()).timeout, selfservice.ExprTimeoutMillis*time.Millisecond; got != want {
+	production, err := New(NewLimiter())
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+
+	if got, want := production.timeout, selfservice.ExprTimeoutMillis*time.Millisecond; got != want {
 		t.Errorf("New limit = %v, want the production limit %v", got, want)
 	}
 }

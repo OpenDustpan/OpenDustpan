@@ -247,7 +247,7 @@ func hostileModel() *model.API {
 		Tags: nil, Summary: evil, Description: evil, Actions: []string{"unit:read"}, Public: false,
 		Parameters: []model.Parameter{param}, Body: nil,
 		Result:         model.Response{Statuses: []int{200}, Type: &result, ETag: false},
-		IdempotencyKey: false, IfMatch: model.IfMatchNone, Page: nil,
+		IdempotencyKey: false, IfMatch: model.IfMatchNone, CreateOnly: false, Page: nil,
 	}
 
 	name := model.Field{Name: "name", Type: typ(model.TypeString), Required: true, Description: evil}

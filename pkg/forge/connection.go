@@ -32,6 +32,10 @@ var (
 	// namespace has other connections. A person makes another connection the
 	// default first.
 	ErrDefaultConnection = errors.New("the connection is the default connection of the namespace")
+	// ErrConnectionInUse reports a delete of a connection that the code location
+	// of a unit names, or a job that has not ended.
+	ErrConnectionInUse = errors.New("a stack, a workspace or a job that has not ended names the connection: " +
+		"change the code location in the settings, or wait for the job")
 	// ErrNoRegistration reports that the operator has not registered the GitHub
 	// App of the installation.
 	ErrNoRegistration = errors.New("no GitHub App is registered for the installation")
@@ -374,8 +378,10 @@ type ConnectionStore interface {
 	ListConnections(ctx context.Context, ns namespace.Name) ([]ConnectionRecord, error)
 	// DeleteConnection removes the connection id of ns. It returns
 	// ErrConnectionNotFound, ErrDefaultConnection for the default connection
-	// while another connection exists, ErrVersionConflict and
-	// namespace.ErrFenced.
+	// while another connection exists, ErrConnectionInUse while the settings of
+	// a unit of ns or a job of ns that is not terminal name the connection,
+	// ErrVersionConflict and namespace.ErrFenced. The transaction of the delete
+	// reads the settings and the jobs.
 	DeleteConnection(
 		ctx context.Context, ns namespace.Name, id string, ifVersion int64, fence namespace.Fence, e audit.Entry,
 	) error
