@@ -39,7 +39,8 @@ func TestRunVariablesHoldTheSecretTexts(t *testing.T) {
 			`"$${a} %%{b} $$${c}"`, "${a} %{b} $${c}", `$${a} %%{b} $$${c}`,
 		}},
 		"template sign and quote": {`"abc<\"$${x"`, []string{
-			`"abc<\"$${x"`, `abc<\"$${x`, `abc<"${x`, `abc<\"${x`, `abc\u003c\"${x`, `abc\u003c\\\"${x`,
+			`"abc<\"$${x"`, `abc<\"$${x`, `abc<"${x`, `abc<\"${x`, `abc\u003c\"${x`, `abc<\\\"${x`,
+			`abc<\\\"$${x`,
 		}},
 		"JSON escapes": {`"abc<&>"`, []string{`"abc<&>"`, "abc<&>", `abc\u003c\u0026\u003e`}},
 		"lines": {`"key: |\n    line1\r\n  ab\n"`, []string{

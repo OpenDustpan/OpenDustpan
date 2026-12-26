@@ -57,9 +57,48 @@ func TestOpenTofuPrintsNoRunVariable(t *testing.T) {
 	}
 }
 
-// noRunVariable runs the commands of a plan with the variable v, masks their
-// output as the launcher does, and fails when a part of the value is left.
-func noRunVariable(t *testing.T, cli e2e.Install, value string) {
+// maskErrorCode is code whose error message has the value of the variable in quotes.
+const maskErrorCode = `variable "v" {}
+
+output "n" {
+  value = tonumber(var.v)
+}
+`
+
+// TestOpenTofuErrorPrintsNoRunVariable proves that the masks match a value in the
+// message of an error, in the JSON output. There the value has two layers of escapes.
+func TestOpenTofuErrorPrintsNoRunVariable(t *testing.T) {
+	t.Parallel()
+
+	const value = `"<a href=\"LEAK\">&LEAK $${x}\\</a>"`
+
+	for _, version := range e2e.OpenTofu().Versions() {
+		cli := installCLI(t, e2e.OpenTofu(), version)
+
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+
+			dir, vars := maskDir(t, maskErrorCode, value)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+
+			out, err := cleanCommand(ctx, dir, []string{"HOME=" + dir, "TF_IN_AUTOMATION=1"}, cli.Binary(),
+				"plan", "-input=false", "-json", "-var-file=run.tfvars")
+			if err == nil || !strings.Contains(out, `"@level":"error"`) || !strings.Contains(out, "LEAK") {
+				t.Fatalf("the error does not print the value, so it proves nothing:\n%s", out)
+			}
+
+			if got := maskedText(t, vars, out); strings.Contains(got, "LEAK") {
+				t.Errorf("the error shows a part of the value:\n%s", got)
+			}
+		})
+	}
+}
+
+// maskDir returns a directory with code and a file with the variable v, and the texts
+// to mask.
+func maskDir(t *testing.T, code, value string) (string, *launcher.RunVariables) {
 	t.Helper()
 
 	vars, err := launcher.NewRunVariables([]launcher.RunVariable{{Name: "v", Value: value}})
@@ -68,11 +107,21 @@ func noRunVariable(t *testing.T, cli e2e.Install, value string) {
 	}
 
 	dir := t.TempDir()
-	for name, content := range map[string][]byte{"main.tf": []byte(maskCode), "run.tfvars": vars.File()} {
+	for name, content := range map[string][]byte{"main.tf": []byte(code), "run.tfvars": vars.File()} {
 		if err = os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
+
+	return dir, vars
+}
+
+// noRunVariable runs the commands of a plan with the variable v, masks their
+// output as the launcher does, and fails when a part of the value is left.
+func noRunVariable(t *testing.T, cli e2e.Install, value string) {
+	t.Helper()
+
+	dir, vars := maskDir(t, maskCode, value)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()

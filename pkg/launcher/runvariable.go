@@ -307,7 +307,8 @@ func (r *valueReader) text() error {
 }
 
 // addText adds the forms of one string: written with its escapes, and plain
-// without them.
+// without them. An error message can show the line of the file, and in JSON the
+// escapes of written get escapes of their own.
 func (r *valueReader) addText(written, plain string) error {
 	// The OpenTofu CLI sends text in this form only. OpenTofu changes any other text
 	// to it before it prints it, and then no mask would match.
@@ -315,7 +316,7 @@ func (r *valueReader) addText(written, plain string) error {
 		return badValue("a string is not in the Unicode form NFC")
 	}
 
-	r.texts = append(append(r.texts, written), maskForms(plain)...)
+	r.texts = append(append(r.texts, written, quotedText(written)), maskForms(plain)...)
 
 	return nil
 }
@@ -323,15 +324,16 @@ func (r *valueReader) addText(written, plain string) error {
 // maskForms returns the forms in which a tool prints the string s:
 //
 //   - s itself, with the escapes of a quoted string, with those of JSON, and with
-//     both: a message with a quoted value can be in JSON.
+//     two layers: a message with a quoted value can be in JSON.
 //   - Each line without the space around it: OpenTofu prints a string of more than
 //     one line with its own indent.
 //   - The forms of each string in s, when s is a JSON object or list: OpenTofu
 //     prints it as jsonencode(...), one attribute at a time.
 func maskForms(s string) []string {
-	quoted := strconv.Quote(s)
-	quoted = quoted[1 : len(quoted)-1]
-	forms := []string{s, quoted, jsonText(s), jsonText(quoted)}
+	quoted := quotedText(s)
+	// OpenTofu writes <, > and & as they are in the JSON of a message, so the second
+	// layer is not the one of jsonText.
+	forms := []string{s, quoted, jsonText(s), quotedText(quoted)}
 
 	for line := range strings.Lines(s) {
 		forms = append(forms, strings.TrimSpace(line))
@@ -355,6 +357,13 @@ func maskForms(s string) []string {
 	}
 
 	return forms
+}
+
+// quotedText returns s with the escapes of a quoted string, without the quotes.
+func quotedText(s string) string {
+	quoted := strconv.Quote(s)
+
+	return quoted[1 : len(quoted)-1]
 }
 
 // jsonText returns s with the escapes of a JSON string, without the quotes.
