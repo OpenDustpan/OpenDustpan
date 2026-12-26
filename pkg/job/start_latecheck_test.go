@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // driverText is the start of the text of errDriver.
@@ -60,6 +61,74 @@ func TestStartChecksTheGrantAfterTheGitHost(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+// TestStartReadsTheRoleAgainAfterTheGitHost proves that the check after the Git host reads
+// the roles of the caller again, also when the request keeps the roles that it read.
+//
+// Guard under test: the uncached context of startRequest.
+func TestStartReadsTheRoleAgainAfterTheGitHost(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(req *job.StartRequest){
+		"a direct start": func(*job.StartRequest) {},
+		"a manual fire": func(req *job.StartRequest) {
+			req.Trigger = &job.TriggerRef{ID: "trg-1", Saver: "user:grace"}
+		},
+		"a drift check": func(req *job.StartRequest) {
+			req.Purpose, req.Operation = job.PurposeDriftCheck, job.OperationRefresh
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newHousekeepingWorld(t, nil, "acme")
+			x, p := newCodeFollows(t, func(c *job.ServiceConfig, _ *rig) { c.Authorizer = w.authz })
+			ctx, removePlan := warmFollowsRole(t, w, x)
+			p.resolve = func(context.Context) (commit, error) {
+				removePlan()
+
+				return branchHead(), nil
+			}
+
+			a, req := actorOf(x.service.Subject), x.plan("")
+			a.Principal.Kind, a.Principal.Credential = identity.KindService, identity.CredentialServer
+			change(&req)
+
+			_, created, err := x.svc.StartOnce(ctx, a, req)
+			if !errors.Is(err, identity.ErrDenied) || created || len(p.asked) != 1 || len(x.store.creates) != 0 {
+				t.Errorf(
+					"start = created %v, %v, with %d calls to the Git host and %d writes; want ErrDenied and no write",
+					created,
+					err,
+					len(p.asked),
+					len(x.store.creates),
+				)
+			}
+		})
+	}
+}
+
+// TestStartChecksTheRequestAfterTheGitHost proves that the late check covers the actions
+// that the location of the request needs, and not only the start action.
+//
+// Guard under test: RequestRequirements in checkStartWrite.
+func TestStartChecksTheRequestAfterTheGitHost(t *testing.T) {
+	t.Parallel()
+
+	r, p := codeRig(t, branchHead(), nil)
+	p.resolve = func(context.Context) (commit, error) {
+		delete(r.authz.allow, string(job.ActionNamespaceUseGitHostConnection)+" "+
+			identity.NamespaceObject(r.unit.Namespace()).String())
+
+		return branchHead(), nil
+	}
+
+	_, created, err := r.svc.StartOnce(t.Context(), actorOf("ada"), codeRequest(r, "main", ""))
+	if !errors.Is(err, identity.ErrDenied) || created || len(p.asked) != 1 || len(r.store.creates) != 0 {
+		t.Errorf("start = created %v, %v, with %d calls to the Git host and %d writes; want ErrDenied and no write",
+			created, err, len(p.asked), len(r.store.creates))
 	}
 }
 
@@ -175,5 +244,29 @@ func TestFollowsHidesTheTextOfAFailure(t *testing.T) {
 				t.Errorf("start = %v, want the wait of the Git host", err)
 			}
 		})
+	}
+}
+
+// TestFollowsKeepsTheLimitAndTheUnsupportedJob proves that an automatic start can tell a
+// limit with its wait and a job that the server can never run from an outage.
+func TestFollowsKeepsTheLimitAndTheUnsupportedJob(t *testing.T) {
+	t.Parallel()
+
+	x, _ := newCodeFollows(t, func(c *job.ServiceConfig, _ *rig) {
+		c.SourceLimit = func(string, namespace.Name, time.Time) (func(), error) {
+			return nil, &job.SourceLimitError{After: 9 * time.Second}
+		}
+	})
+
+	_, _, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if limit, ok := errors.AsType[*job.SourceLimitError](err); !ok || limit.After != 9*time.Second {
+		t.Errorf("a start over the limit = %v, want the limit with its wait", err)
+	}
+
+	x, _ = newCodeFollows(t, func(c *job.ServiceConfig, _ *rig) { c.SourceFilter = nil })
+
+	_, _, err = job.StartFollows(t.Context(), x.svc, x.admission)
+	if !errors.Is(err, job.ErrUnsupported) || errors.Is(err, job.ErrFollowsUnavailable) {
+		t.Errorf("a start on a server that fetches no code = %v, want ErrUnsupported", err)
 	}
 }

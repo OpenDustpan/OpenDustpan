@@ -206,11 +206,10 @@ var errPlannedCommit = errors.New("the planner changed the commit that the reque
 
 // replayOf returns the job that the idempotency key of the start c names, and false
 // when it names none. The ref can have another commit now, so a retry must find
-// its job before the server asks the Git host. The unit, the ID of
-// the starter and the hash of the whole request decide: another request with the
-// key, or a new principal with the subject of the starter, is ErrKeyConflict. The store looks the key up again in the
-// transaction of the job,
-// for two starts at once.
+// its job before the server asks the Git host. The unit, the ID of the starter and
+// the hash of the whole request decide: another request with the key, or a new
+// principal with the subject of the starter, is ErrKeyConflict. The store looks the
+// key up again in the transaction of the job, for two starts at once.
 func (s *service) replayOf(ctx context.Context, a Actor, c *codedStart) (Job, bool, error) {
 	var none Job
 

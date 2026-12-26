@@ -176,6 +176,43 @@ func TestStartRetryOfEditsIsAuthorized(t *testing.T) {
 	}
 }
 
+// TestStartRetryOfEditsComparesTheStarter proves that a new principal with the subject of
+// the starter does not get the job of the old principal.
+func TestStartRetryOfEditsComparesTheStarter(t *testing.T) {
+	t.Parallel()
+
+	for _, source := range []job.SourceKind{job.SourceAPI, job.SourceForge} {
+		t.Run(string(source), func(t *testing.T) {
+			t.Parallel()
+
+			var ids fakePrincipalIDs
+
+			ids.id = "prn-old"
+			r := newRig(t, planEdits, func(c *job.ServiceConfig, _ *rig) { c.Principals = &ids })
+
+			req := r.edit("key-1", "3")
+			req.Source = source
+
+			first, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			again, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+			if err != nil || again.ID != first.ID {
+				t.Fatalf("the retry of the starter = %q, %v; want the job %q", again.ID, err, first.ID)
+			}
+
+			ids.id = "prn-new"
+
+			j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), req)
+			if !errors.Is(err, job.ErrKeyConflict) || j.ID != "" {
+				t.Errorf("a new principal with the subject got the job %q, %v; want ErrKeyConflict", j.ID, err)
+			}
+		})
+	}
+}
+
 // TestStartEntryOfALongPath starts an edit of a file with the longest path that
 // the settings of a unit allow. The audit entry is valid and has the path and the
 // key, and not the value.

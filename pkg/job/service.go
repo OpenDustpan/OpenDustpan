@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -570,8 +571,12 @@ func (s *service) startRequest(ctx context.Context, a Actor, req StartRequest, f
 		return Job{}, false, err
 	}
 
+	// Keep every decision uncached through creation and its retry: the late check of
+	// checkStartWrite must read the roles and the groups of the caller again.
+	// Defense in depth: a route or a trigger can clear the cache too. This does not
+	// rely on it, so a new caller cannot skip it.
+	ctx = access.WithoutRequestCache(ctx)
 	if f != nil {
-		// Keep every decision uncached through creation and its retry.
 		ctx = f.WithoutRequestCache(ctx)
 	}
 	j, created, err := s.startPlan(ctx, a, &req, kind, f)

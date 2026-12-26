@@ -156,7 +156,8 @@ func (s *service) followsRefusal(ctx context.Context, f *followsAdmission, err e
 
 // codeRefusal returns err, the error of the commit of a start, for the caller. An
 // automatic start gets the refusals whose text the server makes, so that it can tell a
-// missing ref from an outage and knows the wait. Every other error goes through
+// missing ref from an outage and knows the wait. A job that this server cannot run gives
+// ErrUnsupported, and the log has the reason. Every other error goes through
 // followsRefusal, because it can hold text of a driver or of a Git host.
 func (s *service) codeRefusal(ctx context.Context, f *followsAdmission, err error) error {
 	if f == nil {
@@ -171,10 +172,16 @@ func (s *service) codeRefusal(ctx context.Context, f *followsAdmission, err erro
 	if e, ok := errors.AsType[*SourceLimitError](err); ok {
 		return e
 	}
+	unsupported := errors.Is(err, ErrUnsupported)
 	if errors.Is(err, ErrKeyConflict) {
 		return ErrKeyConflict
 	}
-	return s.followsRefusal(ctx, f, err)
+	err = s.followsRefusal(ctx, f, err)
+	if unsupported {
+		// A later start gets the same answer, so it is not an outage.
+		return ErrUnsupported
+	}
+	return err
 }
 
 // A restored row can keep the original request hash after its owner or
