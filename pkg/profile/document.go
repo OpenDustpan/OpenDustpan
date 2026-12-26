@@ -76,6 +76,8 @@ type Secret struct {
 
 // Document is a parsed and checked document.
 type Document struct {
+	// head is the node above root. It holds the first and the last comment.
+	head   *yaml.Node
 	root   *yaml.Node
 	text   []byte
 	leaves []leafNode
@@ -102,23 +104,23 @@ func ParseDocument(text []byte) (*Document, error) {
 		return nil, fmt.Errorf("%w: document is not valid UTF-8", ErrInvalid)
 	}
 
-	root, err := decodeRoot(text)
+	head, err := decodeHead(text)
 	if err != nil {
 		return nil, err
 	}
 
-	d := &Document{root: root, text: slices.Clone(text), leaves: nil, index: nodeIndex{}}
+	d := &Document{head: head, root: head.Content[0], text: slices.Clone(text), leaves: nil, index: nodeIndex{}}
 	if checkErr := d.check(); checkErr != nil {
 		return nil, checkErr
 	}
 
-	d.index.add(mapGet(root, topValues))
+	d.index.add(mapGet(d.root, topValues))
 
 	return d, nil
 }
 
-// decodeRoot reads the one YAML document of text and returns its map.
-func decodeRoot(text []byte) (*yaml.Node, error) {
+// decodeHead reads the one YAML document of text. Its content is one map.
+func decodeHead(text []byte) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(text))
 
 	var doc yaml.Node
@@ -140,7 +142,7 @@ func decodeRoot(text []byte) (*yaml.Node, error) {
 		return nil, fmt.Errorf("%w: document must be a map", ErrInvalid)
 	}
 
-	return doc.Content[0], nil
+	return &doc, nil
 }
 
 // Text returns the document text as parsed.
@@ -239,7 +241,9 @@ func (d *Document) Seal(seal func(plain [][]byte) ([][]byte, error)) ([]byte, er
 		for j := 0; j < len(n.Content); j += pairSize {
 			if n.Content[j].Value == keySecret {
 				n.Content[j].Value = keySealed
-				n.Content[j+1] = newNode(yaml.ScalarNode, tagStr, base64.StdEncoding.EncodeToString(sealed[i]))
+				old := n.Content[j+1]
+				old.Kind, old.Style, old.Tag = yaml.ScalarNode, 0, tagStr
+				old.Value = base64.StdEncoding.EncodeToString(sealed[i])
 			}
 		}
 	}
@@ -481,13 +485,18 @@ func noEntryKeysInMap(n *yaml.Node, path string) error {
 	return nil
 }
 
+// encode writes the document from its tree. It refuses a text that does not read
+// as the same document: a save never changes a value without a word.
 func (d *Document) encode() ([]byte, error) {
 	var buf bytes.Buffer
+
+	want := nodeDigests{}.of(d.root)
+	prepare(d.root)
 
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(pairSize)
 
-	if err := enc.Encode(d.root); err != nil {
+	if err := enc.Encode(d.head); err != nil {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
@@ -495,7 +504,49 @@ func (d *Document) encode() ([]byte, error) {
 		return nil, fmt.Errorf("%w: write document: %w", ErrInvalid, err)
 	}
 
+	// Defense in depth: prepare avoids each form that the encoder is known to
+	// change. This check finds a form that nobody knows yet.
+	if err := checkWritten(buf.Bytes(), want); err != nil {
+		return nil, err
+	}
+
 	return buf.Bytes(), nil
+}
+
+// checkWritten refuses a text whose digest is not want.
+func checkWritten(text []byte, want digest) error {
+	head, err := decodeHead(text)
+	if err != nil || (nodeDigests{}).of(head.Content[0]) != want {
+		return fmt.Errorf("%w: the server cannot write this document again with the same values: "+
+			"write each text of more than one line, and each empty key, in double quotes", ErrInvalid)
+	}
+
+	return nil
+}
+
+// prepare gives each scalar under n a form that the encoder writes with the same
+// value.
+func prepare(n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == tagNull && n.Value == "" {
+		// In a flow map, the encoder writes an empty null as an empty text.
+		n.Value = "null"
+	}
+
+	if n.Style&yaml.FoldedStyle != 0 {
+		// The encoder adds a line end before a deeper line of a folded text.
+		n.Style = yaml.LiteralStyle
+	}
+
+	// The encoder writes no indent for a literal text that starts with a gap, so
+	// the gap is lost or the text is not valid.
+	if first := strings.TrimLeft(n.Value, "\n"); n.Style&yaml.LiteralStyle != 0 &&
+		(strings.HasPrefix(first, " ") || strings.HasPrefix(first, "\t")) {
+		n.Style = yaml.DoubleQuotedStyle
+	}
+
+	for _, c := range n.Content {
+		prepare(c)
+	}
 }
 
 func (d *Document) orEmpty() *Document {
@@ -503,7 +554,7 @@ func (d *Document) orEmpty() *Document {
 		return d
 	}
 
-	return &Document{root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, index: nil}
+	return &Document{head: nil, root: newNode(yaml.MappingNode, tagMap, ""), text: nil, leaves: nil, index: nil}
 }
 
 type secretNode struct {

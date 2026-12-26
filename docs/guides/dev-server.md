@@ -32,7 +32,7 @@ Data:     /home/alex/.local/share/opendustpan/dev
 Server:   http://127.0.0.1:8080
 Sign in:  http://localhost:8080/sign-in#code=<code>   (first start on a terminal only, works one time, for 10 minutes)
 Token:    in the file /home/alex/.local/share/opendustpan/dev/dev.token
-Rule:     in the namespace dev, a rule for each tool puts each new Pulumi stack and each new OpenTofu workspace in the collection everything. List it with: curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules; delete it with: curl -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules/<id>
+Rule:     in the namespace dev, a rule for each tool puts each new Pulumi stack and each new OpenTofu workspace in the collection everything. List it with: printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules; delete it with: printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- -X DELETE http://127.0.0.1:8080/api/dustpan/v1/namespaces/<namespace>/placement-rules/<id>
 Settings: . /home/alex/.local/share/opendustpan/dev/dev.env
 The key-encryption key is in the data directory. A backup of this directory holds the key.
 For production, run: opendustpan serve --help
@@ -388,7 +388,7 @@ If the reset stops after it moved the data aside, the error names the copies it 
 
 To put back the data of the last reset, use the copies that the reset kept:
 
-1. Stop `dev`.
+1. Let each `tofu` and `pulumi` command that uses this server end, or stop it. Then stop `dev`.
 2. Move the current `dev.db` and the `blobs` directory to another directory. Keep them.
 3. Rename the copies back:
 
