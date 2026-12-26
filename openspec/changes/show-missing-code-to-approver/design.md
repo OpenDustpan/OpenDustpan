@@ -2,22 +2,117 @@
 
 The checkout of the launcher makes the list when it writes the files (`give-runner-jobs-their-code`). The step child gives it to the launcher in its result document. The launcher writes the lines of the job log from it, and sends it in `protocol.Finish`. So the log and the plan tell the same.
 
-The record needs numbers and paths, and the result document has lines of text today. The document gets the record in place of the lines, and the launcher makes the lines.
+The result document gets the record in place of its lines of text.
+
+## The form of a path
+
+The step child makes one form, and nobody after it changes the text:
+
+1. A path of more than 200 bytes keeps its first and its last 100 bytes.
+2. Each kept part goes through `strconv.QuoteToASCII`, without the outer quotes.
+3. The characters `\...` join the two parts. No escape of Go starts with `\.`, so a cut path cannot look like a whole one.
+
+So the text has printable ASCII only. It is always escaped, so a path with a backslash cannot look like the escape of another path. One byte gives at most 4 characters, so the text has at most 804 bytes. JSON writes a backslash as two characters, so 50 paths have at most 51,000 bytes, and the document stays below its limit of 64 KiB. The body of the finish has a limit of 4 MiB.
+
+A hostile commit can choose each path, and it cannot make the report invalid.
+
+## The end of a phase
+
+"A job with a commit" is a job whose `Spec.Location.Revision` is not empty.
+
+| Phase | Report | Result |
+| --- | --- | --- |
+| Plan, success, with a commit | absent | The server ends the phase as failed, with the reason of the proposal, and answers 400. |
+| Plan, success, with a commit | present | stored with its paths |
+| Plan, success, no commit | present | 400, nothing stored |
+| Each other end, with a commit | present or absent | the counts are stored, or no record |
+
+An invalid report gets 400 and stores nothing. The launcher ends with the exit code for an outcome that the server does not have, and the claim lapses, as for each other refused finish.
 
 ## Layers
 
 The launcher and its report are input from outside the process.
 
-1. **Boundary.** The runner API refuses a report with a negative count, a count above 500,000 (the limit of files of a checkout), more than 50 paths, more paths than the sum of the counts, an unknown kind, or a path that is empty, longer than 4,096 bytes, not UTF-8, or has a control, format or separator character. It answers 400 `invalid`, stores nothing and writes an audit entry, as for the other refused reports of a session.
-2. **Domain.** `job.Outcome` checks the same rules, so a second caller cannot skip them.
-3. **Launcher.** It quotes a path of the commit that has such a character before it sends it, so a commit cannot make the end of its phase fail.
-4. **Use.** The CLI writes a path through its text filter. JSON encodes it in the API.
-5. **Authorization.** The counts need the right to read the job. The paths need the right to read the plan, which the plan summary checks today.
+1. **Step child to launcher.** The child reads hostile content. The launcher checks the record of its answer with the rules of layer 3, and a bad one fails the phase before its first step.
+2. **Runner API.** After it knows the phase, the handler makes a `job.MissingCode` from the body. It refuses a bad one with 400 `invalid`, and records the refusal.
+3. **Domain.** `job.NewMissingCode` is the only constructor. It refuses a count below 0 or above 500,000 (the limit of files of a checkout), more than 50 entries, more entries of a kind than its count, an unknown kind, and a path that is empty, longer than 1,024 bytes or not printable ASCII.
+4. **Claimer.** `job.CheckCodeReport` refuses a success with no report. The handler calls it, and the claimer calls it again, so another caller of the claimer cannot skip it.
+5. **Store.** A read of the job goes through the constructor. A changed row gives the error for a damaged job, and never "complete".
+6. **Use.** The CLI writes a path with `nameText`. JSON encodes it in the API.
+7. **Authorization.** The counts need the right to read the job. The paths need the right to read the plan.
+
+The audit entry of a refusal has the action `runner.finish.refused`, the namespace as its object, the job, the claim, and one of the fixed reasons `missing-code-invalid` and `missing-code-absent`. It never has a path.
 
 ## Storage
 
-The record is part of the phase in the job row. It has no table and no column of its own. A job that ended before this change has no record, and the API gives `null`.
+The record is part of the phase in the job row. It has no table and no column of its own. A phase from before this change has no record.
 
-## The redaction of a plan
+The replan of a job removes the record with the plan. The redaction of a plan does not remove it: the plan summary and the reveal answer 410, so no answer shows the paths. The record ends with the job.
 
-The redaction removes the content of a plan. The plan summary then answers 410, so it gives no path. The counts stay. The paths in the phase are removed in the transaction of the redaction.
+## Contract
+
+Runner protocol, `POST /runner/v1/session/finish`:
+
+```json
+{"succeeded": true, "missingCode": {"submodules": 1, "largeFiles": 1,
+  "entries": [{"kind": "submodule", "path": "modules/net"}, {"kind": "large-file", "path": "data/zones.json"}]}}
+```
+
+204 as today. 400 `invalid` for a bad or an absent report.
+
+Package `job`:
+
+```go
+// MissingKind is "submodule" or "large-file".
+type MissingKind string
+
+type MissingEntry struct {
+	Kind MissingKind
+	Path string
+}
+
+// MissingCode has unexported fields. The zero value is not valid.
+type MissingCode struct{ /* unexported */ }
+
+// NewMissingCode returns ErrInvalid for a value that breaks a rule of layer 3.
+func NewMissingCode(submodules, largeFiles int, entries []MissingEntry) (MissingCode, error)
+func (m MissingCode) Submodules() int
+func (m MissingCode) LargeFiles() int
+func (m MissingCode) Entries() []MissingEntry
+
+// ErrNoCodeReport reports a success of a plan phase of a job with a commit, with no report.
+var ErrNoCodeReport error
+
+// CheckCodeReport returns ErrNoCodeReport, ErrInvalid for a report of a job with no commit, or nil.
+func CheckCodeReport(j *Job, phase int, o Outcome) error
+```
+
+`Outcome.MissingCode` and `Phase.MissingCode` are `*MissingCode`. `Claimer.Finish` can also return `ErrNoCodeReport`.
+
+Job answer, `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`, for each phase, always present:
+
+```json
+"missingCode": {"status": "reported", "submodules": 1, "largeFiles": 1}
+```
+
+`status` is `reported`, `not-reported` or `no-commit`. The counts are absent when the status is not `reported`.
+
+Plan summary, `GET .../jobs/{job_id}/plan/summary`, on each page, and the answer of `POST .../jobs/{job_id}/plan/reveal`:
+
+```json
+"missingCode": {"status": "reported", "submodules": 1, "largeFiles": 1,
+  "entries": [{"kind": "submodule", "path": "modules/net"}, {"kind": "large-file", "path": "data/zones.json"}]}
+```
+
+`entries` has at most 50 items, and the counts are for the whole commit. The status codes, the actions, the paging and the ETag of the three routes stay the same.
+
+`opendustpan job plan` prints these lines before the changes, and nothing for a report with two zero counts:
+
+```text
+The code of this plan was not complete: 1 submodule(s) and 1 Git LFS file(s) had no content.
+The plan can be wrong. It can propose to delete resources that the missing code describes.
+  submodule modules/net
+  large-file data/zones.json
+```
+
+With more than 50, the last line is `  and 10 more`.

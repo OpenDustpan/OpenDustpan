@@ -1,5 +1,5 @@
 ---
-version: 3
+version: 4
 ---
 
 Issue: #6273. It depends on the change `give-runner-jobs-their-code` (#5569).
@@ -20,8 +20,9 @@ The user path that this change must make work:
 | What the person can meet | What the answer says | What helps |
 | --- | --- | --- |
 | Content is missing. | The counts, and in the plan summary the paths. | `opendustpan job plan`, then a rejection of the plan |
-| The phase did not report. | `"missingCode": null`. The docs say that null is "not reported", and not "complete". | Read the log of the plan phase |
-| A launcher ends a plan phase with success and with no report. | 400 `invalid`: "the launcher did not report the missing code of this job. Update the launcher." The job fails. | Update the launcher of the pool |
+| The job has no code from Git. | `"status": "no-commit"`. The command prints "The job had no code from Git." | Read the location of the job |
+| No report: the phase did not end, it failed before its checkout, or it is from before this change. | `"status": "not-reported"`. The command prints "The launcher did not report if the code was complete." | Read the log of the plan phase |
+| A launcher ends a plan phase with success and with no report. | The job fails with the reason "the launcher did not report the missing code of this job: update the launcher of the pool". | Update the launcher |
 
 Evidence on main:
 
@@ -30,11 +31,12 @@ Evidence on main:
 
 ## What changes
 
-- `protocol.Finish` gets the field `missingCode`: `{"submodules": n, "largeFiles": n, "paths": [{"kind": "submodule", "path": "..."}]}`, with at most 50 paths. A complete checkout sends zero counts and no path.
-- `job.Outcome` and `job.Phase` get the same record. The store writes it in the transaction that ends the phase. A later report does not change it.
-- The server refuses the success of a plan phase whose job has a commit when the field is absent. So a report cannot be lost with no word.
-- The job answer gives the two counts for each phase. The plan summary gives the counts and the paths, because a reader of it holds the right to read the plan.
-- `opendustpan job plan` prints them before the changes.
+- `protocol.Finish` gets the field `missingCode`, with two counts and at most 50 paths. A complete checkout sends two zero counts and no path.
+- `job.Outcome` and `job.Phase` get the same record. The store writes it in the transaction that ends the phase. A second finish under an ended claim changes nothing. A new plan of the job clears the record of the old one.
+- Only a plan phase that succeeded keeps the paths. Each other end keeps the counts only, because no answer shows its paths.
+- When a plan phase of a job with a commit reports success with no report, the server ends the phase as failed. So a report cannot be lost with no word, and an old launcher cannot repeat the phase.
+- The job answer gives the status and the two counts for each phase. The plan summary and the reveal of a plan give the status, the counts and the paths.
+- `opendustpan job plan` prints one line for each status, and the paths, before the changes.
 
 Out of scope:
 
@@ -45,9 +47,10 @@ Out of scope:
 
 ## ADR check
 
-- **ADR 135, The source pipeline.** Decision 6 is owner-tagged. Changed by ADR 213 (extends decision 6), ADR 222 and ADR 226 (the name "source filter"). Quote: "Without it, the checkout holds the empty directory of the gitlink or the pointer file as it is." The change keeps this and shows it. Decision 2 is owner-tagged. Quote: "reads the submodules and the Git LFS pointers of the commit from the pack, gets the allowed ones (decision 6)". That is the work of the fetch, and #1994 keeps it open. No decision says who tells the person about content that is not there. Conflict: none.
-- **ADR 102, Job plans and logs.** Decision 2 defines the two parts of a plan. The change adds no part and does not change the hash of the plan. Conflict: none.
-- **ADR 256, 101 and 134** define the claim and the end of a phase. The field travels with the end, under the same claim. Conflict: none.
+- **ADR 135, The source pipeline.** Decisions 2 and 6 are owner-tagged. Changed by ADR 199 (extends decision 1), ADR 213 (extends decision 6), ADR 220 (decision 9), ADR 222 and ADR 226 (decision 6: the name "source filter") and ADR 441 (decision 2: the start key). Quote, decision 6: "Without it, the checkout holds the empty directory of the gitlink or the pointer file as it is." The change keeps this and shows it. Quote, decision 2: "reads the submodules and the Git LFS pointers of the commit from the pack, gets the allowed ones (decision 6)". That is the work of the fetch, and #1994 keeps it open. No decision says who tells the person about content that is not there. Conflict: none.
+- **ADR 131, The runner protocol.** Not owner-tagged as a whole. Changed by ADR 139 (extends decision 6) and ADR 439 (decision 9). Quote: "two releases of skew between the server and a runner". A new required report would break a launcher of an earlier release. No release exists yet, and ADR 73 lets the protocol change until 1.0, so no launcher in this window lacks the report. Conflict: none.
+- **ADR 102, Job plans and logs.** Changed by ADR 190, 194, 210, 220, 299, 307, 353, 378 and 452. None of them changes decision 11. The change adds no part to a plan and does not change its hash. Quote, decision 11: "One fenced transaction marks the item redacted, shreds its item key, appends the record to the `history.RedactionLog` and writes the audit entry." The path of a submodule is not content of the plan. It comes from the commit, as the directory in the location of the job does, and it stays in the job row as that directory stays. Conflict: none.
+- **ADR 151, Redaction.** Quote, decision 11: "A redaction destroys the content of one old". The record is not in the content of a history item, so the rule for backups does not cover it. The proposal says this plainly, and the docs say it too. Conflict: none.
 
 ## Open questions
 
@@ -58,3 +61,5 @@ Questions considered:
 - **Does the launcher or the server find the missing content?** The launcher. It writes the files, so it knows what it did not write. The server streams the pack to the blob store and keeps no copy that it can read at any offset, so a scan there needs new disk space for each fetch: up to 2 GiB for the pack, and more for the results of its deltas. The lead decided this on 2026-12-26. A runner that lies about the field can also lie about the plan, so the report gives it no new power. When the fetch gets submodules later, the launcher still reports what is not on the disk.
 - **Do the paths go into the job answer?** No. More people can read a job than its plan. The job answer has the counts only.
 - **Does an old launcher keep working?** Not for a plan phase of a job with a commit. No tag shipped a launcher that gets code (ADR 73).
+- **Does the redaction of a plan remove the paths?** No, and no answer shows them after it. See ADR 102 above.
+- **Why a status and not `null`?** `null` has three causes, and one of them, a job with no code, is the case with the most missing code.
