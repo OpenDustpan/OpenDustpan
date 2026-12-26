@@ -322,7 +322,7 @@ SELECT 'jlv-1', n.id, 'job-1', 0, 'plan', 1, 1, 0 FROM namespaces AS n`
 				t.Fatalf("check of the namespaces = %v, want ErrCorrupt", err)
 			}
 
-			if !strings.Contains(err.Error(), "-1") {
+			if !strings.Contains(fmt.Sprint(err), "-1") {
 				t.Fatalf("check of the namespaces = %v, want the ID of the row", err)
 			}
 
@@ -479,7 +479,7 @@ VALUES ('pln-1', 'ns-gone', 'job-1', '` + planBodyJSON("pln-1", `[]`) + `', 1, 0
 	}
 
 	err := checkStagedPlans(t.Context(), s.pool, currentSchema(t, s))
-	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "namespace") {
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(fmt.Sprint(err), "namespace") {
 		t.Fatalf("check = %v, want ErrCorrupt for the namespace", err)
 	}
 }
