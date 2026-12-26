@@ -1,6 +1,7 @@
 package runnerapi_test
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,31 +12,37 @@ import (
 )
 
 // assignmentFields lists the JSON fields of protocol.Assignment of each
-// assignment version. A change that adds a field to the assignment raises
-// runner.AssignmentVersion and adds a row. The proxy session has its own
-// message, protocol.ProxyAssignment, so it adds no field here.
+// assignment version. A field that an older launcher must honor adds a row for
+// a new version. runner.AssignmentVersion rises to that version when the
+// launcher honors its fields. The proxy session has its own message,
+// protocol.ProxyAssignment, so it adds no field here.
 func assignmentFields() map[int][]string {
 	return map[int][]string{
 		1: {
 			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "steps", "plan",
 			"gitCredentials", "gitHelper", "profile",
 		},
+		runner.FileSetAssignmentVersion: {
+			"namespace", "unit", "tool", "job", "phase", "sweep", "serverURL", "source", "fileSet", "variables",
+			"steps", "plan", "gitCredentials", "gitHelper", "profile",
+		},
 	}
 }
 
 // TestAssignmentVersionFields checks that the fields of protocol.Assignment
-// are the fields of the row of runner.AssignmentVersion.
+// are the fields of the row of the highest version, and that this release does
+// not claim an assignment with a file set or variables, which its launcher
+// refuses.
 func TestAssignmentVersionFields(t *testing.T) {
 	t.Parallel()
 
-	want, ok := assignmentFields()[runner.AssignmentVersion]
-	if !ok {
-		t.Fatalf("assignment version %d has no row", runner.AssignmentVersion)
-	}
+	rows := assignmentFields()
+	highest := slices.Max(slices.Collect(maps.Keys(rows)))
+	want := rows[highest]
 
 	if runner.AssignmentVersion != 1 {
-		t.Errorf("runner.AssignmentVersion = %d, want 1: the proxy session adds no field to the assignment",
-			runner.AssignmentVersion)
+		t.Errorf("runner.AssignmentVersion = %d, want 1: the launcher refuses the fields of version %d",
+			runner.AssignmentVersion, runner.FileSetAssignmentVersion)
 	}
 
 	fields := reflect.VisibleFields(reflect.TypeFor[protocol.Assignment]())
@@ -47,6 +54,6 @@ func TestAssignmentVersionFields(t *testing.T) {
 	}
 
 	if !slices.Equal(got, want) {
-		t.Errorf("fields of protocol.Assignment = %v, want %v of version %d", got, want, runner.AssignmentVersion)
+		t.Errorf("fields of protocol.Assignment = %v, want %v of version %d", got, want, highest)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -674,6 +675,18 @@ func unsupported(v int, a *protocol.Assignment) (string, launcher.ExitCode) {
 	case v > runner.AssignmentVersion:
 		return fmt.Sprintf("the assignment has the version %d, and this launcher release reads up to %d",
 			v, runner.AssignmentVersion), launcher.ExitOK
+	case a.Source != nil && a.FileSet != nil:
+		return "the assignment has a source snapshot and a file set", launcher.ExitSource
+	case a.Variables && a.Phase != string(job.PhasePlan):
+		return "the assignment has run variables outside a plan phase", launcher.ExitOK
+	// Defense in depth: the claim does not give this release an assignment of
+	// the version that has these fields, and the case above refuses that
+	// version. These checks stay so that no step runs without its files or its
+	// variables when the server sends the wrong version.
+	case a.FileSet != nil:
+		return "this launcher release cannot download a file set", launcher.ExitSource
+	case a.Variables:
+		return "this launcher release cannot use run variables", launcher.ExitOK
 	case a.Source != nil:
 		return "this launcher release cannot download a source snapshot", launcher.ExitSource
 	case len(a.Steps) == 0:

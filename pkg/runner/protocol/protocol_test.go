@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func TestPathsAreUnderThePrefix(t *testing.T) {
 	for _, p := range []string{
 		protocol.PathJoin, protocol.PathRotate, protocol.PathHeartbeat, protocol.PathPoll, protocol.PathClaimHandoff,
 		protocol.PathClaimRenew, protocol.PathClaimRelease, protocol.PathSession, protocol.PathSessionRenew,
+		protocol.PathSessionFilesManifest, protocol.PathSessionFilesTar, protocol.PathSessionVariables,
 		protocol.PathSessionSource, protocol.PathSessionSourceObject, protocol.PathSessionPlanPart,
 		protocol.PathSessionCredentials, protocol.PathSessionStepBegin, protocol.PathSessionStepEnd,
 		protocol.PathSessionLog, protocol.PathSessionPlanUpload, protocol.PathSessionPlanCommit,
@@ -123,8 +125,21 @@ func roundTripProfile(t *testing.T, profile string) (bool, string) {
 	t.Helper()
 
 	in := protocol.Assignment{
-		Namespace: "acme", Unit: "", Tool: "", Job: "", Phase: "", Sweep: "", ServerURL: "",
-		Source: nil, Steps: nil, Plan: nil, GitCredentials: "", GitHelper: "", Profile: profile,
+		Namespace:      "acme",
+		Unit:           "",
+		Tool:           "",
+		Job:            "",
+		Phase:          "",
+		Sweep:          "",
+		ServerURL:      "",
+		Source:         nil,
+		FileSet:        nil,
+		Variables:      false,
+		Steps:          nil,
+		Plan:           nil,
+		GitCredentials: "",
+		GitHelper:      "",
+		Profile:        profile,
 	}
 
 	b, err := json.Marshal(in)
@@ -145,6 +160,49 @@ func roundTripProfile(t *testing.T, profile string) (bool, string) {
 	_, member := members["profile"]
 
 	return member, out.Profile
+}
+
+// TestAssignmentInputs checks the wire shape of the uploaded files and of the
+// run variables: a launcher of another release reads these names.
+func TestAssignmentInputs(t *testing.T) {
+	t.Parallel()
+
+	var a protocol.Assignment
+
+	plain, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	for _, member := range []string{"fileSet", "variables"} {
+		if strings.Contains(string(plain), member) {
+			t.Errorf("an assignment without inputs has the member %s: %s", member, plain)
+		}
+	}
+
+	a.Variables = true
+	a.FileSet = &protocol.FileSet{
+		Digest: "sha256:aa", ManifestSize: 1, TarSize: 2,
+		Limits: protocol.FileSetLimits{Manifest: 3, Tar: 7, Content: 4, File: 5, Entries: 6},
+	}
+
+	full, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	const want = `"fileSet":{"digest":"sha256:aa","manifestSize":1,"tarSize":2,` +
+		`"limits":{"manifest":3,"tar":7,"content":4,"file":5,"entries":6}},"variables":true`
+	if !strings.Contains(string(full), want) {
+		t.Errorf("assignment = %s, want it to hold %s", full, want)
+	}
+
+	vars, err := json.Marshal(protocol.RunVariables{
+		Variables: []protocol.RunVariable{{Name: "region", Value: `"eu"`}},
+	})
+	if err != nil || string(vars) != `{"variables":[{"name":"region","value":"\"eu\""}]}` {
+		t.Errorf("run variables = %s, %v", vars, err)
+	}
 }
 
 // TestOutputNeeded checks the wire shape of the needed flag of a declared

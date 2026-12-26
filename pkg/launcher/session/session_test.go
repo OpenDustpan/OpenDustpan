@@ -148,8 +148,21 @@ func opened(t *testing.T, rest answerFunc) answerFunc {
 		return jsonAnswer(t, 200, &protocol.SessionResponse{
 			Session: "ses-1", ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute), AssignmentVersion: 1,
 			Assignment: protocol.Assignment{
-				Namespace: "acme", Unit: "", Tool: "", Job: "job-1", Phase: "plan", Sweep: "", ServerURL: server,
-				Source: nil, Steps: nil, Plan: nil, GitCredentials: "none", GitHelper: "", Profile: "",
+				Namespace:      "acme",
+				Unit:           "",
+				Tool:           "",
+				Job:            "job-1",
+				Phase:          "plan",
+				Sweep:          "",
+				ServerURL:      server,
+				Source:         nil,
+				FileSet:        nil,
+				Variables:      false,
+				Steps:          nil,
+				Plan:           nil,
+				GitCredentials: "none",
+				GitHelper:      "",
+				Profile:        "",
 			},
 		}), nil
 	}
@@ -273,8 +286,21 @@ func TestClaimKey(t *testing.T) {
 			sess := &session.Session{
 				ID: "", ExpiresAt: time.Time{}, Lease: 0, AssignmentVersion: 0,
 				Assignment: protocol.Assignment{
-					Namespace: "acme", Unit: "", Tool: "", Job: tt.job, Phase: tt.ph, Sweep: "", ServerURL: server,
-					Source: nil, Steps: nil, Plan: nil, GitCredentials: "", GitHelper: "", Profile: "",
+					Namespace:      "acme",
+					Unit:           "",
+					Tool:           "",
+					Job:            tt.job,
+					Phase:          tt.ph,
+					Sweep:          "",
+					ServerURL:      server,
+					Source:         nil,
+					FileSet:        nil,
+					Variables:      false,
+					Steps:          nil,
+					Plan:           nil,
+					GitCredentials: "",
+					GitHelper:      "",
+					Profile:        "",
 				},
 			}
 

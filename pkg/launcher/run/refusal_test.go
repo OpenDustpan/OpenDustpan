@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -434,6 +435,13 @@ func TestAHostileStepNameIsNeverSent(t *testing.T) {
 	}
 }
 
+func fileSet() *protocol.FileSet {
+	return &protocol.FileSet{
+		Digest: "sha256:" + strings.Repeat("ab", 32), ManifestSize: 1, TarSize: 1,
+		Limits: protocol.FileSetLimits{Manifest: 1, Tar: 1, Content: 1, File: 1, Entries: 1},
+	}
+}
+
 func TestUnsupportedAssignments(t *testing.T) {
 	t.Parallel()
 
@@ -447,7 +455,30 @@ func TestUnsupportedAssignments(t *testing.T) {
 			"source", func(f *fakeServer) { f.assignment.Source = source() }, launcher.ExitSource,
 			"cannot download a source snapshot",
 		},
-		{"newer assignment", func(f *fakeServer) { f.version = 2 }, launcher.ExitOK, "the version 2"},
+		{
+			"file set", func(f *fakeServer) { f.assignment.FileSet = fileSet() }, launcher.ExitSource,
+			"cannot download a file set",
+		},
+		{
+			"source and file set", func(f *fakeServer) {
+				f.assignment.Source, f.assignment.FileSet = source(), fileSet()
+			}, launcher.ExitSource, "a source snapshot and a file set",
+		},
+		{
+			"variables", func(f *fakeServer) { f.assignment.Variables = true }, launcher.ExitOK,
+			"cannot use run variables",
+		},
+		{
+			"variables in an apply phase", func(f *fakeServer) {
+				f.assignment.Phase, f.assignment.Variables = "apply", true
+			}, launcher.ExitOK, "outside a plan phase",
+		},
+		{
+			"newer assignment",
+			func(f *fakeServer) { f.version = runner.AssignmentVersion + 1 },
+			launcher.ExitOK,
+			"the version ",
+		},
 		{"no step", func(f *fakeServer) { f.assignment.Steps = nil }, launcher.ExitOK, "no step"},
 	}
 
