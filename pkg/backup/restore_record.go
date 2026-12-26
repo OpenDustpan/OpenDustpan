@@ -132,6 +132,9 @@ type KeepAccessResult struct {
 	// the order of the ID. It has at most MaxHeldUnits entries and one more: the
 	// extra entry says that more units have a hold.
 	HeldUnits []string
+	// Runners is what the swap changed in the runners and the join tokens of
+	// the backup.
+	Runners RunnerChanges
 }
 
 // MaxHeldUnits bounds the held units that the result of a restore names.

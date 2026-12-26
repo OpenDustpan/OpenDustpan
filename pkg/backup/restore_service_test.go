@@ -166,6 +166,8 @@ type devLiveState struct {
 	// heldUnits is the held units that a swap reports.
 	heldUnits     []string
 	expiredLeases int64
+	// runners is what each swap reports for the runners.
+	runners backup.RunnerChanges
 	// order, when set, logs "strip-detect", "strip-remove", "record" and
 	// "apply" in the order the service calls them.
 	order *orderLog
@@ -268,10 +270,10 @@ func (l *restoreServiceLive) ApplyStagingKeepingAccess(ctx context.Context) (bac
 	}
 
 	l.mu.Lock()
-	expired := l.dev.expiredLeases
+	expired, runners := l.dev.expiredLeases, l.dev.runners
 	l.mu.Unlock()
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, HeldUnits: nil}, l.ApplyStaging(ctx)
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, HeldUnits: nil, Runners: runners}, l.ApplyStaging(ctx)
 }
 
 func (l *restoreServiceLive) BumpFailoverVersions(_ context.Context) (int64, error) {
@@ -2238,11 +2240,18 @@ func (k fixedKind) ReadKind(_ context.Context) (installation.Kind, error) {
 	return installation.Kind(k), nil
 }
 
+// noRunnerChanges returns the result of a swap that changed no runner.
+func noRunnerChanges() backup.RunnerChanges {
+	var none backup.RunnerChanges
+
+	return none
+}
+
 // emptyReport returns a strip report that names no removal.
 func emptyReport() backup.DevStripReport {
 	return backup.DevStripReport{
 		Principals: nil, OtherPrincipals: 0, OtherCounts: nil, Classes: nil, Approvers: nil, Warnings: nil,
-		PreBackupFound: nil, NotHeld: nil, ErrorCode: "",
+		PreBackupFound: nil, NotHeld: nil, Runners: nil, ErrorCode: "",
 	}
 }
 
@@ -2274,7 +2283,8 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		decisions:     nil,
 		dev: devLiveState{
 			kind: installation.KindProduction, kindErr: nil, detect: emptyReport(), remove: emptyReport(),
-			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, heldUnits: nil, order: nil, appendErr: nil,
+			stripErr: map[backup.DevStripMode]error{}, expiredLeases: 0, heldUnits: nil, runners: noRunnerChanges(),
+			order: nil, appendErr: nil,
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),

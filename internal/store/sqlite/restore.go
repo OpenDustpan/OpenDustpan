@@ -438,12 +438,10 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 // of the live database into it, in one transaction. The caller holds the
 // store write lock, so the copy has the last committed control rows. It
 // opens the file in rollback-journal mode, so no write-ahead-log sidecar
-// survives the fence to leak beside the renamed database. It returns the
-// update leases that the fence expired and the held units.
+// survives the fence to leak beside the renamed database. It returns what the
+// fence changed.
 func (s *Store) fenceStagedFile(
-	ctx context.Context,
-	path, live string,
-	keep bookkeeping,
+	ctx context.Context, path, live string, keep bookkeeping,
 	after func(context.Context, *sql.Tx, backup.KeepAccessResult) error,
 ) (backup.KeepAccessResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -594,8 +592,9 @@ func settleStagedRows(
 		return backup.KeepAccessResult{}, stepErr
 	}
 
-	if stepErr := settleStagedAccess(ctx, tx, keep.restore); stepErr != nil {
-		return backup.KeepAccessResult{}, stepErr
+	changes, err := settleStagedAccess(ctx, tx, keep.restore)
+	if err != nil {
+		return backup.KeepAccessResult{}, err
 	}
 
 	if stepErr := deriveRestoredRows(ctx, tx, logger); stepErr != nil {
@@ -607,21 +606,29 @@ func settleStagedRows(
 		return backup.KeepAccessResult{}, err
 	}
 
-	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, HeldUnits: held}, nil
+	return backup.KeepAccessResult{ExpiredUpdateLeases: expired, HeldUnits: held, Runners: changes}, nil
 }
 
 // settleStagedAccess takes away the access that the staged access tables must
-// not give after the swap, in tx.
-func settleStagedAccess(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
+// not give after the swap, in tx. It returns what it did with the runners and
+// the join tokens.
+func settleStagedAccess(
+	ctx context.Context, tx *sql.Tx, restore backup.RestoreID,
+) (backup.RunnerChanges, error) {
 	// The staged access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended. The swap must
 	// not lower the working break-glass count below the floor.
 	if err := replayStagedRevocations(ctx, tx, restore); err != nil {
-		return err
+		return backup.RunnerChanges{}, err
 	}
 
-	return endStagedSessions(ctx, tx, restore)
+	changes, err := carryRunnerChanges(ctx, tx, restore)
+	if err != nil {
+		return backup.RunnerChanges{}, err
+	}
+
+	return changes, endStagedSessions(ctx, tx, restore)
 }
 
 // endStagedSessions ends every console session of the staged file, in tx, and

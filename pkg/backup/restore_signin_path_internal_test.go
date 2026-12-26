@@ -60,7 +60,7 @@ func TestSwapDecisionCarriesTheSignInPath(t *testing.T) {
 	}
 
 	got, err := DecodeRestoreSwapDecision(
-		EncodeRestoreSwap(KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: nil}, d),
+		EncodeRestoreSwap(noChanges(), d),
 	)
 	if err != nil {
 		t.Fatalf("decode: %v", err)

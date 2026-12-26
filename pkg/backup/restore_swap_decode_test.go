@@ -38,7 +38,7 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 				t.Fatalf("decode %s: error = %v, want ErrCorrupt", tc.result, err)
 			}
 
-			if got.ExpiredUpdateLeases != 0 || got.HeldUnits != nil {
+			if got.ExpiredUpdateLeases != 0 || got.HeldUnits != nil || got.Runners != noRunnerChanges() {
 				t.Errorf("decode %s: result = %+v, want the zero result", tc.result, got)
 			}
 		})
@@ -50,7 +50,11 @@ func TestDecodeRestoreSwapRefusesHostileResults(t *testing.T) {
 func TestRestoreSwapResultRoundTrips(t *testing.T) {
 	t.Parallel()
 
-	want := backup.KeepAccessResult{ExpiredUpdateLeases: 2, HeldUnits: []string{"stk-1", "ws-2"}}
+	want := backup.KeepAccessResult{
+		ExpiredUpdateLeases: 2,
+		HeldUnits:           []string{"stk-1", "ws-2"},
+		Runners:             noRunnerChanges(),
+	}
 
 	got, err := backup.DecodeRestoreSwap(backup.EncodeRestoreSwap(want, backup.PlainSwap(false)))
 	if err != nil {
@@ -65,7 +69,7 @@ func TestRestoreSwapResultRoundTrips(t *testing.T) {
 // heldResult returns a step result that is right in each field other than the
 // held units.
 func heldResult(units string) string {
-	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: []string{}}
+	kept := backup.KeepAccessResult{ExpiredUpdateLeases: 0, HeldUnits: []string{}, Runners: noRunnerChanges()}
 	result := string(backup.EncodeRestoreSwap(kept, backup.PlainSwap(false)))
 
 	return strings.Replace(result, `"heldUnits":[]`, `"heldUnits":[`+units+`]`, 1)
