@@ -163,6 +163,8 @@ func AfterOperationEnded(o *Orphan) (Event, string, error) {
 	switch {
 	case ev == EventPhaseFailed:
 		return ev, why, nil
+	case j.State == StateCanceling && j.pushUnknown():
+		return EventRelease, reasonPushUnknown(j.ID), nil
 	case j.State == StateCanceling:
 		return EventRelease, reason, nil
 	default:

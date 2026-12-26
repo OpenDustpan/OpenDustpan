@@ -52,7 +52,11 @@ suffix" for each reason that gets this text.
   Code that must fail closed on an unknown action reads the family itself,
   and a person sees the effect in the `protected` flag of a group. The flag
   is `true` when the group holds a sensitive action on the installation or on
-  a principal of the installation. A read that meets an unknown action
+  a principal of the installation. It is also `true` when the group holds, on
+  the installation, one of the actions that give access in a namespace:
+  `namespace:manage-access`, `collection:manage-access`,
+  `unit:manage-access`, `namespace:manage-principals`,
+  `namespace:manage-principal-tokens` and `namespace:manage-trust-rules`. A read that meets an unknown action
   (`access.ErrUnknownAction`) answers 500 with the code `server.internal`,
   never `protected: false`. A read that meets an invalid input answers 400
   with no code. Invalid inputs are an object with no kind, an object with an
@@ -370,7 +374,7 @@ records `unit:write` with outcome `denied` in the audit log.
   grant of the person who started the job adds an action. Before the phase
   passed the apply decision, the list is `unit:read`, `unit:read-outputs`,
   `unit:read-secrets`, `unit:decrypt`, `unit:write`,
-  `unit:claim-register`, `job:read`, `job:read-logs` and `job:read-plans`. The action `unit:write` is then for the
+  `unit:claim-register` and `job:read`. The action `unit:write` is then for the
   lock of the plan, or for the lease of a Pulumi preview: the server refuses
   each state write of such a phase. The job registers the apply claim of its plan
   with `unit:claim-register`, because the apply phase of an OpenTofu job opens only with an
@@ -382,6 +386,47 @@ records `unit:write` with outcome `denied` in the audit log.
   no job can approve itself, start a job, give access or change the settings of
   its unit. The server answers 403 with the code
   `access.denied` and writes an audit entry with the outcome `denied`.
+- A job token can also read the entitlement set of the organization of its job,
+  because OpenTofu with a `cloud` block reads it at its start. The person who
+  started the job must still have a grant that opens the namespace. The answer
+  names that grant in the header `X-Dustpan-Grant-Id`, and the item of the token
+  limit, `entitlement-set`, in the header `X-Dustpan-Token-Limit-Item`. The field
+  `tokenLimit` of a job lists each action and each start-up read of its token. For another organization,
+  the server answers the 404 of an unknown organization and writes an audit entry
+  with the outcome `denied`.
+- A job token can also read `GET /api/user`, because the Pulumi CLI reads it at its
+  first sign-in. The answer has only the name of the job and the organization of the
+  job. It has no name, no email address and no other organization of the person who
+  started the job. That person must still have a grant that opens the namespace. The
+  item of the token limit is `user`. The Pulumi CLI also reads
+  `GET /api/user/organizations/default`. A job token gets the organization of its job there, under
+  the same conditions. The item is `default-organization`. Only the method
+  `GET` works, and `HEAD` does not. The server answers 403 to a refused read and
+  writes an audit entry with the outcome `denied`. The entry is in the audit log of the
+  server, not of the organization. The server can join equal refusals of one minute
+  into one entry.
+- An answer to a job token does not name a person who holds a lock, made a state
+  or registered a claim. It names the job that did it, or `another-principal` when
+  no job did. This covers the routes of the Pulumi CLI, of OpenTofu and of the claims.
+  The reason: a plan runs code of the unit before a person approves a change. A
+  person who reads the same object sees the name, and the audit log keeps it.
+<!-- code-rule: stack.ErrJobNotOwn -->
+- A job starts and cancels only a Pulumi update that it created itself, and it
+  restores no older state. The update of the person who started the job, or of
+  another job of that person, is not its own. The reason: a job token has the
+  subject of that person, so the subject alone cannot tell them apart. The
+  server answers 403 with the code `access.denied` and writes an audit entry with
+  the outcome `denied`.
+<!-- code-rule: identity.ErrJobCanceling -->
+- After a user cancels a job, its job token can only write state under the lock
+  that the job took itself, and release this lock. A plan phase can only release
+  it. No grant of the person who started the job adds an action. The reads that a
+  tool makes at its start are refused too. The token ends
+  when the job ends, at the latest 12 minutes after the cancel. The reason: a
+  tool that stops must save what it already changed, and a canceled job must
+  start nothing new. The server answers 403 with the code `access.denied`, or
+  `gate.denied` for a state write of a plan phase, and writes an audit entry with
+  the outcome `denied`. A write under the lock of another caller gets 409 or 423.
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

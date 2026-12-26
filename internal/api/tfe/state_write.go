@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
@@ -18,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -380,7 +382,7 @@ func (h *Handler) refuseLockOfOtherToken(
 	}
 
 	h.recordLockBindingDenied(r, p, obj)
-	h.writeClassError(r.Context(), w, lockConflict(ws.ID, ws.Lock.Holder))
+	h.writeClassError(r.Context(), w, lockConflict(ws.ID, holdername.Name(r.Context(), ws.Lock.Holder, ws.Lock.JobID)))
 
 	return true
 }
@@ -407,11 +409,17 @@ func (h *Handler) recordLockBindingRefusal(r *http.Request, p identity.Principal
 // token nor that job. A state write of p under such a lock is refused. A
 // caller with no token ID and no job ID matches no stored ID, so it is
 // refused too. A free workspace, a lock of another subject and a lock that
-// stores no token and no job give false: the subject rule applies to them.
+// stores no token and no job, for a caller with no job, give false: the subject rule applies to them.
 func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
 	l := ws.Lock
-	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+	if !l.Locked() || l.Holder != p.Subject {
 		return false
+	}
+
+	// A lock that is not bound is the lock of a person. A job writes only under the
+	// lock that it took.
+	if !l.Bound() {
+		return p.ClaimsJob()
 	}
 
 	if l.TokenID != "" && p.TokenID == l.TokenID {
@@ -566,6 +574,7 @@ func (h *Handler) writeCapabilityDenial(w http.ResponseWriter, r *http.Request, 
 func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id workspace.StateVersionID, cause error) {
 	ctx := r.Context()
 	code, reason := errcode.StateVersionUploadDenied, cause.Error()
+	action := identity.ActionUnitWrite
 	switch c, ok := classifyMerge(cause); {
 	case ok:
 		code, reason = c.code, c.code
@@ -573,13 +582,18 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
-	case errors.Is(cause, workspace.ErrUploadDenied):
-		// A verified capability refusal: code and reason keep their values.
+	case errors.Is(cause, manuallock.ErrLocked):
+		// A manual lock that came after an unlocked declare stops its upload.
+		code, reason = errcode.LockLocked, tofuunit.ReasonManualLock
+		action = identity.ActionUnitWriteUnlocked
+	case errors.Is(cause, workspace.ErrUploadDenied), errors.Is(cause, workspace.ErrJobWrite):
+		// A verified capability refusal, or a job that ended or was canceled after
+		// it declared the version: code and reason keep their values.
 	default:
 		h.writeError(ctx, w, cause)
 		return
 	}
-	if err := h.appendUploadDenial(r, id, reason, code); err != nil {
+	if err := h.appendUploadDenial(r, id, uploadDenial{action: action, reason: reason, code: code}); err != nil {
 		if !errors.Is(err, errUploadAudit) {
 			h.failAudit(ctx)
 		}
@@ -589,9 +603,16 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 	h.writeError(ctx, w, cause)
 }
 
+// uploadDenial is what the audit entry of a refused upload says.
+type uploadDenial struct {
+	action identity.Action
+	reason string
+	code   string
+}
+
 // appendUploadDenial attributes a verified capability to its stored holder.
 // The version can still be pending when the merge fails.
-func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, reason, code string) error {
+func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, d uploadDenial) error {
 	ctx := r.Context()
 
 	actor, err := h.workspaces.UploadActor(ctx, id)
@@ -622,8 +643,8 @@ func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionI
 		ctx,
 		r,
 		holder,
-		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
-		refusal.VersionKey{Hint: refusal.KeyHint{Code: code, ByClient: false}, Version: id.String()},
+		refusal.Denial{Action: d.action, Object: obj, Reason: d.reason, ReasonWithin: nil, Window: 0},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: d.code, ByClient: false}, Version: id.String()},
 	) {
 		return errUploadAudit
 	}

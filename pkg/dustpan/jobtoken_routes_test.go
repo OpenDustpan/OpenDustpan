@@ -22,20 +22,22 @@ func jobTokenWriteRoutes() map[string]string {
 		stack  = "/api/stacks/{namespace}/{project}/{stack}"
 		update = stack + "/update/{update}"
 		guard  = "the state.write guard and the service refuse the job"
+		own    = "the handler and the service refuse a job that did not create the update, and the guard refuses the phase"
+		never  = "the handler and the service refuse each job"
 		lease  = "the start of each update that writes state is guarded, and a preview stores no checkpoint"
 		list   = "the action is not on the list of a plan"
 		none   = "it changes no unit"
 	)
 
 	return map[string]string{
-		"PATCH " + stack + "/tags":                                       "the handler and the service refuse each job",
+		"PATCH " + stack + "/tags":                                       never,
 		"POST " + stack + "/update":                                      guard,
 		"POST " + stack + "/refresh":                                     guard,
 		"POST " + stack + "/destroy":                                     guard,
 		"POST " + stack + "/import":                                      guard,
-		"POST " + stack + "/restore/{version}":                           guard,
-		"POST " + update:                                                 guard,
-		"POST " + update + "/cancel":                                     guard,
+		"POST " + stack + "/restore/{version}":                           never,
+		"POST " + update:                                                 own,
+		"POST " + update + "/cancel":                                     own,
 		"POST " + stack + "/preview":                                     none,
 		"PATCH " + update + "/checkpoint":                                lease,
 		"PATCH " + update + "/checkpointdelta":                           lease,
@@ -54,7 +56,7 @@ func jobTokenWriteRoutes() map[string]string {
 		"POST /runner/v1/workspaces/{id}/claims":                         "a claim changes no state: the token reaches only its own job and unit, the body has limits and a job token cannot renew",
 		"POST /runner/v1/workspaces/{id}/claims/{claimID}/renew":         "a claim changes no state: the token reaches only its own job and unit, the body has limits and a job token cannot renew",
 		"POST /api/v2/workspaces/{id}/state-versions":                    guard,
-		"POST /api/v2/state-versions/{state_version_id}/actions/restore": guard,
+		"POST /api/v2/state-versions/{state_version_id}/actions/restore": never,
 		"PUT /api/v2/state-uploads/{id}/{token}":                         "only a declared version has an upload URL, and the declare is guarded",
 		"PUT /api/v2/json-state-uploads/{id}/{token}":                    "only a declared version has an upload URL, and the declare is guarded",
 		"POST /api/v2/state-versions/{state_version_id}/actions/reveal":  none,

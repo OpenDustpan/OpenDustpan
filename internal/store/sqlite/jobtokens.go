@@ -106,6 +106,7 @@ func (t *JobTokens) GetByDigest(ctx context.Context, d jobtoken.Digest) (jobtoke
 		LeaseEndsAt:         leaseEnd(row.OperationClaimExpiresAtMs),
 		JobID:               job.ID(row.JobRecordID),
 		JobState:            job.State(row.JobState),
+		JobStateChangedAt:   codec.FromMillis(row.JobStateChangedAtMs),
 		JobOperation:        durable.ID(row.JobOperation),
 		JobUnitID:           row.JobUnitID,
 		JobStarterID:        row.JobStarterID,
@@ -303,7 +304,7 @@ func checkIssueLive(tok jobtoken.Token, w *issueWorld, at time.Time) error {
 	// Defense in depth: Service.Issue checks the claim against the current
 	// operation of the job too; this check stays so that a caller that skips
 	// the service cannot issue a token for an operation that the job left.
-	if !claimLive(tok, &w.claim, at) || !jobtoken.JobStateLive(job.State(w.job.State)) ||
+	if !claimLive(tok, &w.claim, at) || !jobtoken.JobStateIssues(job.State(w.job.State)) ||
 		w.job.CurrentOperation != string(tok.ClaimOperation) || w.job.UnitID != tok.Unit.UnitID() {
 		return jobtoken.ErrNotLive
 	}

@@ -35,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/api/holdername"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -523,6 +524,14 @@ func (h *Handler) includeNamespace(
 	}
 
 	ok, via, holdsErr := h.holdsGrantInNamespace(ctx, p, ns)
+
+	// The Authorizer refuses a holder of only a collection or unit grant before
+	// it checks the address, so the lookup of the grant refuses the address. The
+	// namespace is skipped for the same reason as above.
+	if errors.Is(holdsErr, ipallow.ErrAddressNotAllowed) {
+		return false, "", nil
+	}
+
 	if holdsErr != nil {
 		// Fail closed: the read of the grants failed, so the request is
 		// refused and the refusal gets an audit entry.
@@ -1322,6 +1331,12 @@ func (h *Handler) writeAnswer(
 }
 
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	if manual, ok := errors.AsType[*manuallock.LockedError](err); ok {
+		// The text and the arguments name the holder only to a caller that may
+		// see it.
+		err = holdername.Manual(ctx, manual)
+	}
+
 	f := classify(err)
 
 	if f.status == http.StatusInternalServerError {
@@ -1348,6 +1363,10 @@ func (h *Handler) logRefusal(ctx context.Context, err error) {
 		h.logger.WarnContext(ctx, "decrypt failed", slog.String("error", err.Error()))
 	case errors.Is(err, namespace.ErrFenced):
 		h.logger.WarnContext(ctx, "write fenced", slog.String("error", err.Error()))
+	case errors.Is(err, stack.ErrJobClaimEnded):
+		// writeLeaseError also writes the audit entry. The log names the
+		// update for the operator, also when the store refuses the entry.
+		h.logger.WarnContext(ctx, "lease refused: job of update ended", slog.String("error", err.Error()))
 	case errors.Is(err, collection.ErrNoCollection):
 		// A write with a lease token has no principal to record. The log
 		// names the refusal for the operator.
@@ -1372,8 +1391,8 @@ func classifyAuth(err error) (failure, bool) {
 		return coded(http.StatusForbidden, err.Error(), errcode.UpdateConsoleSession), true
 	case errors.Is(err, errSessionSecrets):
 		return coded(http.StatusForbidden, err.Error(), errcode.SecretConsoleSession), true
-	case errors.Is(err, identity.ErrJobTokenPhase):
-		return coded(http.StatusForbidden, identity.JobTokenPhaseText, errcode.Forbidden(err)), true
+	case identity.JobTokenRefusalText(err) != "":
+		return coded(http.StatusForbidden, identity.JobTokenRefusalText(err), errcode.Forbidden(err)), true
 	case errors.Is(err, identity.ErrDenied):
 		return coded(http.StatusForbidden, "forbidden", errcode.Forbidden(err)), true
 	}

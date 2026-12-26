@@ -55,7 +55,7 @@ func checkRequest(a Actor, req *StartRequest) (SourceKind, error) {
 	// would let any step widen what it runs, and loop. Defense in depth: the
 	// grants of a job token hold no start action. This check stays so that a
 	// role with too many actions never lets a job token start a job.
-	if a.Principal.Credential == identity.CredentialJobToken {
+	if a.Principal.ClaimsJob() {
 		// The refusal is not a missing permission, so it is a policy refusal
 		// of the job and not a denial.
 		return "", fmt.Errorf("%w: a job token cannot start a job", ErrPolicyDenied)
@@ -713,6 +713,8 @@ func (s *service) newJob(a Actor, c *decided) Job {
 		Trigger:        copyTrigger(c.req.Trigger),
 		Delivery:       nil,
 		Closed:         nil,
+		Intent:         nil,
+		Cleanup:        nil,
 		Verification:   VerificationNone,
 		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
 		RequestHash:    requestHash(c.source, c.req),
@@ -951,7 +953,7 @@ func startChanges(j *Job, policyVersion string) []audit.Change {
 		)
 	}
 
-	return changes
+	return append(changes, editChanges(j)...)
 }
 
 // persist stores the new job. A job whose first phase has no open gate

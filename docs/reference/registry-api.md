@@ -245,7 +245,8 @@ OpenTofu reads these routes. The service discovery document at
 `/.well-known/terraform.json` names them as `providers.v1`, and only when the
 server has a public URL and a registry. A provider address is
 `<host>/<namespace>/<name>`, where the host is the host of the public URL and
-the namespace is the OpenDustpan namespace.
+the namespace is the name or the ID of the OpenDustpan namespace. A value of
+`ns-` and 20 lowercase letters and digits is always an ID.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |
@@ -278,12 +279,19 @@ A request for a host other than the host of the public URL, a name outside the
 rule, a missing namespace, provider or version, and a release whose key the
 namespace removed all answer 404. The answer does not tell the causes apart.
 
+A caller without `registry:read` on the namespace gets 403 with the code
+`access.denied`. A name or an ID that no namespace has gives the same answer,
+unless the caller has `registry:read` on the installation. So the answer does
+not show which namespaces exist.
+
 ## Module registry protocol
 
 OpenTofu reads these routes. The service discovery document names them as
 `modules.v1`, and only when the server has a public URL and a registry. A
 module address is `<host>/<namespace>/<name>/<system>`, where the host is the
-host of the public URL and the namespace is the OpenDustpan namespace.
+host of the public URL and the namespace is the name or the ID of the
+OpenDustpan namespace. A value of `ns-` and 20 lowercase letters and digits is
+always an ID.
 
 | Method and path | Action | Answer |
 | --- | --- | --- |

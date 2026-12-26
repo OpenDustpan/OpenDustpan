@@ -69,12 +69,16 @@ func freshCallSites() []freshSite {
 		// and always checks it for requester confirmations.
 		{"internal/api/jobs/verdict_proof.go", "Handler.verdictActor", "Fresh"},
 
+		// The reveal of a plan asks its guard whether the setting requires the
+		// step, and then checks the session of the caller.
+		{"internal/api/jobs/plan_reveal.go", "Handler.checkRevealFresh", "Fresh"},
+
 		// A gated check (see gatedFreshChecks) that calls the age check after
 		// the guard.
 		{"internal/api/server/freshness.go", "Handler.checkFreshAuth", "checkSignInFreshness"},
 
 		// The callers of a gated check.
-		{"pkg/accesstoken/service.go", "Service.Create", "requireFresh"},
+		{"pkg/accesstoken/service.go", "Service.requireFreshPerson", "requireFresh"},
 		{"pkg/accesstoken/service.go", "Service.Rotate", "requireFresh"},
 		{"pkg/profile/service.go", "Service.authorizeReveal", "requireFresh"},
 		{"internal/trustrulesvc/service_bundle.go", "Service.requireWriter", "requireFresh"},

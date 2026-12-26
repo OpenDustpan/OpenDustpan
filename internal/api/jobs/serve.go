@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -46,22 +47,63 @@ type jobResponse struct {
 	// queued or dispatched job reports. The read of one job fills it.
 	MissingLabels map[string]string `json:"missingLabels,omitempty"`
 	// LabelWait tells why the job waits when MissingLabels is not empty.
-	LabelWait    *labelWaitResponse `json:"labelWait,omitempty"`
-	Steps        []stepResponse     `json:"steps"`
-	Phases       []phaseResponse    `json:"phases"`
-	Current      int                `json:"current"`
-	StartedBy    string             `json:"startedBy,omitempty"`
-	Source       string             `json:"source,omitempty"`
-	Agent        string             `json:"agent,omitempty"`
-	AgentMode    string             `json:"agentMode,omitempty"`
-	BreakGlass   *breakGlassBody    `json:"breakGlass,omitempty"`
-	Trigger      *triggerResponse   `json:"trigger,omitempty"`
-	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
-	Closed       *closedResponse    `json:"closed,omitempty"`
-	Verification string             `json:"verification,omitempty"`
-	Version      int64              `json:"version"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
+	LabelWait  *labelWaitResponse `json:"labelWait,omitempty"`
+	Steps      []stepResponse     `json:"steps"`
+	Phases     []phaseResponse    `json:"phases"`
+	Current    int                `json:"current"`
+	StartedBy  string             `json:"startedBy,omitempty"`
+	Source     string             `json:"source,omitempty"`
+	Agent      string             `json:"agent,omitempty"`
+	AgentMode  string             `json:"agentMode,omitempty"`
+	BreakGlass *breakGlassBody    `json:"breakGlass,omitempty"`
+	Trigger    *triggerResponse   `json:"trigger,omitempty"`
+	// WriteBack is present for a write-back job. Notice is in the answer to its
+	// start only.
+	WriteBack *writeBackResponse `json:"writeBack,omitempty"`
+	Notice    string             `json:"notice,omitempty"`
+	Delivery  *deliveryResponse  `json:"delivery,omitempty"`
+	Cleanup   *cleanupResponse   `json:"cleanup,omitempty"`
+	Closed    *closedResponse    `json:"closed,omitempty"`
+	// TokenLimit is what the job token can do in the current phase. A job that
+	// can have no live job token has none.
+	TokenLimit   *tokenLimitResponse `json:"tokenLimit,omitempty"`
+	Verification string              `json:"verification,omitempty"`
+	Version      int64               `json:"version"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+}
+
+// tokenLimitResponse is the limit of the job token of a job. Actions are the
+// actions on the unit of the job, and StartupReads are the reads that the tool
+// makes at its start for the organization of the job.
+type tokenLimitResponse struct {
+	Actions      []string `json:"actions"`
+	StartupReads []string `json:"startupReads"`
+}
+
+// tokenLimitOf returns the limit that the server applies to the job token of j
+// in its current phase. It returns nil when no job token of j can be live, for
+// example while the job waits for an approval: the phase that waits has no token
+// yet, and the answer must not show rights that nothing has.
+func tokenLimitOf(j *job.Job) *tokenLimitResponse {
+	if j.Spec.Executor != job.ExecutorRunner || !jobtoken.JobStateLive(j.State) {
+		return nil
+	}
+
+	allowed := identity.JobTokenPlanActions()
+	if j.PassedApply() {
+		allowed = identity.JobTokenApplyActions()
+	}
+
+	out := &tokenLimitResponse{
+		Actions: make([]string, 0, len(allowed)), StartupReads: identity.JobTokenStartupReads(),
+	}
+
+	for _, action := range allowed {
+		out.Actions = append(out.Actions, string(action))
+	}
+
+	return out
 }
 
 type unitResponse struct {
@@ -200,6 +242,15 @@ type deliveryResponse struct {
 	DeliveredAt   *time.Time `json:"deliveredAt,omitempty"`
 }
 
+// cleanupResponse is what the server did with the branch of a write-back job
+// that ended without success. Reason tells why a branch stays.
+type cleanupResponse struct {
+	State  string    `json:"state"`
+	Branch string    `json:"branch"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
 type closedResponse struct {
 	VersionID string    `json:"versionID"`
 	Commit    string    `json:"commit,omitempty"`
@@ -252,11 +303,28 @@ func (h *Handler) answerStartedJob(ctx context.Context, w http.ResponseWriter, s
 	h.writeStartedJob(ctx, w, status, j, h.freshGuard.Required(ctx))
 }
 
+// answerStart is answerStartedJob for the start itself, with the notice of a
+// write-back.
+func (h *Handler) answerStart(ctx context.Context, w http.ResponseWriter, j *job.Job) {
+	out := h.startedJob(ctx, j, h.freshGuard.Required(ctx))
+	if out.WriteBack != nil {
+		out.Notice = plainTextNotice
+	}
+
+	h.writeJSON(ctx, w, http.StatusCreated, out)
+}
+
 // writeStartedJob is answerStartedJob with the answer of the setting that the
 // caller already read.
 func (h *Handler) writeStartedJob(
 	ctx context.Context, w http.ResponseWriter, status int, j *job.Job, freshRequired bool,
 ) {
+	h.writeJSON(ctx, w, status, h.startedJob(ctx, j, freshRequired))
+}
+
+// startedJob returns the answer of a job that a request changed. A part that the
+// server cannot read stays out, because the change is done.
+func (h *Handler) startedJob(ctx context.Context, j *job.Job, freshRequired bool) jobResponse {
 	out := toJobResponse(j, h.approvers, freshRequired)
 
 	name, err := h.poolName(ctx, j)
@@ -272,7 +340,7 @@ func (h *Handler) writeStartedJob(
 			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
 	}
 
-	h.writeJSON(ctx, w, status, out)
+	return out
 }
 
 // poolName returns the name of the runner pool of j, or an empty name when the
@@ -371,6 +439,20 @@ func locationSourceOf(s *job.Spec) string {
 	}
 }
 
+// toStepResponses maps the steps of a job to their wire shape.
+func toStepResponses(steps []job.Step) []stepResponse {
+	out := make([]stepResponse, 0, len(steps))
+
+	for i := range steps {
+		s := &steps[i]
+		out = append(out, stepResponse{
+			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
+		})
+	}
+
+	return out
+}
+
 // toJobResponse maps a job to its wire shape.
 func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) jobResponse {
 	out := jobResponse{
@@ -394,7 +476,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		RequiredLabels: requiredLabelsOf(&j.Spec),
 		MissingLabels:  nil,
 		LabelWait:      nil,
-		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),
+		Steps:          toStepResponses(j.Spec.Steps),
 		Phases:         make([]phaseResponse, 0, len(j.Phases)),
 		Current:        j.Current,
 		StartedBy:      j.StartedBy,
@@ -403,19 +485,16 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		AgentMode:      string(j.AgentMode),
 		BreakGlass:     nil,
 		Trigger:        nil,
-		Delivery:       nil,
+		WriteBack:      writeBackOf(j),
+		Notice:         "",
+		Delivery:       deliveryOf(j.Delivery),
+		Cleanup:        cleanupOf(j),
 		Closed:         nil,
+		TokenLimit:     tokenLimitOf(j),
 		Verification:   string(j.Verification),
 		Version:        j.Version,
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
-	}
-
-	for i := range j.Spec.Steps {
-		s := &j.Spec.Steps[i]
-		out.Steps = append(out.Steps, stepResponse{
-			Name: s.Name, Role: string(s.Role), Phase: string(s.Phase), ChangesResources: s.ChangesResources,
-		})
 	}
 
 	for i := range j.Phases {
@@ -431,18 +510,31 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		out.Trigger = &triggerResponse{ID: j.Trigger.ID, Saver: j.Trigger.Saver}
 	}
 
-	if d := j.Delivery; d != nil {
-		out.Delivery = &deliveryResponse{
-			Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
-			MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
-		}
-	}
-
 	if c := j.Closed; c != nil {
 		out.Closed = &closedResponse{VersionID: c.VersionID, Commit: c.Commit, At: c.At}
 	}
 
 	return out
+}
+
+func deliveryOf(d *job.DeliveryResult) *deliveryResponse {
+	if d == nil {
+		return nil
+	}
+
+	return &deliveryResponse{
+		Delivery: string(d.Delivery), Commit: d.Commit, Branch: d.Branch, ReviewRequest: d.ReviewRequest,
+		MergedAt: timeOrNil(d.MergedAt), DeliveredAt: timeOrNil(d.DeliveredAt),
+	}
+}
+
+func cleanupOf(j *job.Job) *cleanupResponse {
+	c := j.Cleanup
+	if c == nil || j.Intent == nil {
+		return nil
+	}
+
+	return &cleanupResponse{State: string(c.State), Branch: j.Intent.Branch, Reason: c.Reason, At: c.At}
 }
 
 func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy, freshRequired bool) phaseResponse {

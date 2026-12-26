@@ -78,10 +78,21 @@ revoked.
 ### Runners
 
 An entry of the runner list has the fields `id`, `pool`, `name`, `kind`,
-`isolation`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
+`isolation`, `network`, `labels`, `release`, `status`, `draining`, `keyIdentifier`, `keyExpires`,
 `lastSeenAt` and `joinedAt`. The status is `online`, `offline`, `draining` or
 `must-rejoin`. A runner with the status `must-rejoin` also has
 `rejoinCommand`, with the URL, the pool and the name filled in.
+
+The field `network` names the network that a step uses. The server gets it
+from the isolation. The runner names its isolation at the join, and the server
+cannot prove it. The values are:
+
+- `host`: the network of the machine, for the isolation `process`. A step can
+  reach the services on localhost, the local network, and the metadata service
+  of a cloud machine.
+- `separate`: a network of the sandbox or the pod, for `kubernetes`,
+  `firecracker` and `gvisor`. This is not an egress limit. A step can also reach
+  the local network and the metadata service, unless a firewall stops it.
 
 A draining runner claims no new work. A retired runner authenticates nothing.
 The retire ends its claims in the same transaction, and the next claim of each
@@ -257,6 +268,20 @@ the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets
 `key-expired`, and the runner must join again with a new join token.
 
+A runner replaces its key before that. After 25 days the heartbeat answer has
+`rotateKey`, and the runner sends a new key to `/rotate`. The runner loop in
+`pkg/runner/client` does this when the program gives it a key store:
+
+1. It stores the new key beside the old one, and only then sends it. If the
+   store fails, it sends nothing and tries again after a later heartbeat.
+2. It repeats the rotation with the same new key when it gets no answer. The
+   server takes the repeat from the old key for 5 minutes.
+3. It gives up the old key only after a heartbeat with the new key succeeds.
+
+After a restart in the middle of a rotation, the program gives both keys to the
+loop. The loop continues with the key that the server holds. Without a key
+store, the loop writes a warning, and the runner must join again after 30 days.
+
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
 runner reads, and the server never claims a phase or sweep above that version.
@@ -385,7 +410,12 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 and the git credential mode of the pool. It holds no secret. It has no source
 yet. The assignment of an apply phase right after a plan phase has `plan`: the
 ID of the plan that this plan phase stored, and the `kind`, `size` and `sha256`
-of each part. The plan comes from the job of the claim, never from the request.
+of each part. It also has `applyPath`, the path in the checkout where the steps of
+the apply phase read `plan-apply`. This is the path that the plan phase declared
+for its output `plan-apply`. The plan has no `applyPath` when the plan phase
+declared no such output, more than one, or a path outside the checkout. The
+launcher then starts no step.
+The plan comes from the job of the claim, never from the request.
 The assignment of a plan phase, and of an apply phase with no plan phase right
 before it, has no `plan`.
 
@@ -426,13 +456,20 @@ launcher ended. A runner that an administrator retired gets `retired`.
 A renewal moves the expiry of the claim to the lease of the pool from now. It
 also works during a cancel, and then it answers `canceled: true`. The launcher
 stops its step with the grace period of the step, and still sends its last log
-chunks and its finish. During a cancel, the request for a new step gets `canceled`.
+chunks and its finish. During a cancel, each of these requests gets 409 with the
+code `canceled`: a new step, the credentials of a step, a proxy handoff token, a
+proxy session and the credential of the upstream proxy. The launcher session can
+still open, so that the launcher reports the end of the phase.
 
 A renewal works during a cancel for 12 minutes after the server records the cancel:
 the longest grace period of a step (10 minutes) and the time for the last log chunks
 and the finish (2 minutes). After that, a renewal gets `claim-lost` and does not
 move the expiry. The claim then expires, and the job ends as canceled. A launcher
 that ignores a cancel cannot keep its claim longer than this.
+
+After a cancel of the job, the server refuses a new step with 409 `canceled`. It
+writes one denied entry with the action `runner.step.refused`, which names the
+claim, the job and the step. The step that runs can still end.
 
 A log chunk has a number from 0. If the launcher sends a chunk again with the same
 number and the same body, the server stores it once. A known number with another body
@@ -594,7 +631,9 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. The answer and the audit entry give the expiry at the time of issue.
+ends, and at the latest 12 minutes after a cancel. During a cancel, the token
+only writes state under the lock that the job already holds and releases this
+lock. A phase that did not pass the apply decision only releases the lock. The answer and the audit entry give the expiry at the time of issue.
 The audit entry also gives the step deadline (`stepDeadline`): the start of
 the step plus its timeout plus the grace period.
 Renewing the same claim before the lease ends keeps the token valid up to the
@@ -604,7 +643,7 @@ gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
-valid. The entry shows a fixed placeholder in place of that name. A failure of
+valid and for a canceled job (the reason `canceled`). The entry shows a fixed placeholder in place of that name. A failure of
 the server, for example a store that does not answer, writes an audit entry
 with the outcome `failure` and the reason `server-error`, and the answer is 5xx.
 When that entry cannot be written, the server writes a log record and still
@@ -738,7 +777,8 @@ for the settings that the assignment carries.
 The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
-second path, and each read writes an audit entry.
+second path, and each read writes an audit entry. Each refusal of a canceled job
+on these paths writes a denied entry with the reason `canceled`.
 
 A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
 valid one. It gets 400 with the code `invalid`, opens no session and writes one

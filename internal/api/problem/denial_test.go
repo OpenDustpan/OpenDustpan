@@ -376,7 +376,7 @@ func TestDeniedErrorAnswersTheActionAndTheObjectKind(t *testing.T) {
 				Action:  identity.ActionUnitManageAccess,
 				Object:  unit,
 			}),
-			message: "forbidden: " + identity.JobTokenPhaseText,
+			message: "forbidden: job token may not do the action unit:manage-access " + identity.JobTokenPhaseText,
 			args:    map[string]any{"action": "unit:manage-access", "objectKind": "unit"},
 		},
 		{

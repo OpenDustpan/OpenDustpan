@@ -135,7 +135,7 @@ func (c *Checker) CheckRead(ctx context.Context, req outputshare.ReadRequest) (o
 
 	return outputshare.Decision{
 		Kind:    outputshare.ReadByPrincipal,
-		Rule:    "",
+		Rules:   nil,
 		Secrets: p.secretsErr == nil,
 	}, nil
 }

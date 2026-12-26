@@ -127,6 +127,24 @@ func RetryAfter(err error) (time.Duration, bool) {
 	return 0, false
 }
 
+// UntrustedCommitError is an ErrUntrustedCommit that names the commit and the
+// check that failed. An adapter puts no text of the forge in it.
+type UntrustedCommitError struct {
+	// Commit is the ID of the commit. It passes ValidateCommitID.
+	Commit string
+	// Check tells which check failed, in the words of the adapter.
+	Check string
+}
+
+func (e *UntrustedCommitError) Error() string {
+	return ErrUntrustedCommit.Error() + ": the commit " + e.Commit + " " + e.Check
+}
+
+// Unwrap returns ErrUntrustedCommit, so that errors.Is finds it.
+func (e *UntrustedCommitError) Unwrap() error {
+	return ErrUntrustedCommit
+}
+
 // Kind names the adapter of a forge connection.
 type Kind string
 

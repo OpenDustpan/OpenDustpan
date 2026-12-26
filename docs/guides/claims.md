@@ -61,6 +61,10 @@ The answer holds the claim with state accepted, start time and principal:
 }
 ```
 
+The example shows the answer to a person. An answer to a job token never names a
+person: `principal` is the ID of the job of the claim, or `another-principal` for a
+claim with no job.
+
 A claim of the local wrapper has no `jobID`. It has `leaseEndsAt` instead,
 the time at which the claim ends if nobody renews it (see "Renew a claim").
 

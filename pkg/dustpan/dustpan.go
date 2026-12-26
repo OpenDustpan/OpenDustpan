@@ -69,6 +69,8 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/issuersvc"
+	"opendustpan.org/opendustpan/internal/jobcancel"
+	"opendustpan.org/opendustpan/internal/jobclaim"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/lockwatchsvc"
 	"opendustpan.org/opendustpan/internal/metrics"
@@ -81,6 +83,7 @@ import (
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/internal/writebacksvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -755,6 +758,13 @@ type Server struct {
 	// the schedule job.artifact-sweep. It is nil without the ports that it
 	// needs.
 	artifactSweeper *job.ArtifactSweeper
+	// writeBackCleaner takes back what a failed write-back job left on the Git
+	// host: the operation job.abandon. It is nil without the ports that it
+	// needs.
+	writeBackCleaner *writebacksvc.Cleaner
+	// writeBackExecutor runs the deliver phases of write-back jobs. It is nil on
+	// a server that lacks one of its parts.
+	writeBackExecutor *writebacksvc.Service
 	// profilePurger purges the deleted profiles whose recovery window ended.
 	// Its zero value runs nothing: the server keeps no profiles.
 	profilePurger profilePurger
@@ -1120,8 +1130,8 @@ type authPorts struct {
 //
 // The authorizer chain, from the inside out, is the configured authorizer,
 // the self actions, the namespace service rule, the IP allowlist gate and,
-// when the server issues job tokens, the rule of job tokens. Each step is one
-// statement here, in this order.
+// when the server issues job tokens, the rule of job tokens and then the rule of
+// canceling jobs. The statements here have this order.
 func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error) {
 	var none authPorts
 
@@ -1161,7 +1171,12 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			return none, fmt.Errorf("%w: %T", errJobTokensNeedUnitIDs, cfg.namespaceStore)
 		}
 
-		authz = identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}
+		// A cancel ends each right of a job token but the last state write and
+		// the unlock. The rule is the outermost one, so no other rule can give a
+		// right back.
+		authz = jobcancel.Rule{
+			Next: identity.JobTokenRule{Next: authz, Units: units, UnitIDs: unitIDs}, Jobs: units,
+		}
 	}
 
 	marks, marked, err := tempAdminDecorator(authn, authz, cfg.namespaceStore, cfg.now, cfg.logger)
@@ -1304,9 +1319,6 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	reconciler := workers.reconciler
-	artifactSweeper := workers.sweeper
-
 	started := newStartState()
 
 	srv := &Server{
@@ -1341,7 +1353,9 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		kind:             newKindState(cfg), instances: newInstanceState(cfg),
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg), profilePurger: workers.purger,
-		reconciler: reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
+		reconciler: workers.reconciler, artifactSweeper: workers.sweeper, writeBackCleaner: workers.cleaner,
+		writeBackExecutor: workers.executor,
+		supersededSweeper: svc.updates, issuer: svc.issuer,
 		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery, signInPath: newSignInPathStart(cfg),
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
@@ -1357,12 +1371,14 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher, the job reconciler with its artifact sweeper, the token warning
-// service and the notification dispatcher.
+// flusher, the job reconciler with its artifact sweeper, the cleanup of
+// write-back jobs, the token warning service and the notification dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
+	cleaner    *writebacksvc.Cleaner
+	executor   *writebacksvc.Service
 	notifier   notifyRunner
 	// purger purges the deleted profiles whose recovery window ended.
 	purger   profilePurger
@@ -1389,7 +1405,19 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
+	cleaner, _, err := newWriteBackCleaner(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
+	executor, _, err := newWriteBackExecutor(svc, cfg)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
 	out := assembleWorkersOut{
+		cleaner:    cleaner,
+		executor:   executor,
 		purger:     purger,
 		warnings:   nil,
 		flush:      flushDenials,
@@ -1397,7 +1425,7 @@ func assembleWorkers(
 		sweeper:    artifactSweeper,
 		notifier:   nil,
 	}
-	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens, svc.namespaces); warnErr != nil {
 		return assembleWorkersOut{}, warnErr
 	}
 
@@ -2275,7 +2303,7 @@ func newWorkspaceService(
 		MaxPendingVersions: 0,
 		Retention:          cfg.softDeleteRetention,
 		ManualLocks:        locks,
-		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStateWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 	}
@@ -2378,7 +2406,7 @@ func newUpdateService(
 		Journal:            journal,
 		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
-		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil)},
+		JobWrites:          jobStackWrites{claims: newJobClaimSubjects(cfg.jobStore, nil).withClock(cfg.now)},
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
 		Sealer:             sealer,
@@ -4388,6 +4416,9 @@ func withRequestLog(
 
 		ctx = requestid.WithContext(ctx, id)
 		ctx = authgate.WithRequest(ctx, gateSource(resolved))
+		// The gate answers the adapter from memory, so the check of the durable
+		// claim must have its place before this first authentication.
+		ctx = jobclaim.WithRequest(ctx)
 		// The request log and the adapter resolve the token separately. The
 		// scope keeps one sign-in entry of a temporary administrator for
 		// the request.

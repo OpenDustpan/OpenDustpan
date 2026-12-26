@@ -102,6 +102,7 @@ func dispatchOperation(t *testing.T, e *env, id job.ID, spec dispatchSpec) job.J
 	t.Helper()
 
 	j := job.Job{
+		Intent: nil, Cleanup: nil,
 		ID:          id,
 		NamespaceID: "",
 		Spec: job.Spec{
