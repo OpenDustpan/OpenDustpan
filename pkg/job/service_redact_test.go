@@ -24,7 +24,9 @@ import (
 // svcArtifacts is a job.ArtifactStore over one log text. It records the calls
 // in order.
 type svcArtifacts struct {
-	text      string
+	text string
+	// split is the position in text where the first read of the log ends.
+	split     int
 	openErr   error
 	replace   error
 	redactErr error
@@ -48,7 +50,7 @@ type svcArtifacts struct {
 
 func newSvcArtifacts(text string) *svcArtifacts {
 	return &svcArtifacts{
-		text: text, openErr: nil, replace: nil, redactErr: nil, conflictOnRetry: false, made: nil,
+		text: text, split: 0, openErr: nil, replace: nil, redactErr: nil, conflictOnRetry: false, made: nil,
 		replaceCalls: 0, openHook: nil, calls: nil, replaced: nil, redacted: nil, entries: nil, by: "",
 	}
 }
@@ -68,7 +70,10 @@ func (a *svcArtifacts) OpenLog(_ context.Context, _ namespace.Name, version stri
 		return nil, a.openErr
 	}
 
-	return io.NopCloser(strings.NewReader(a.text)), nil
+	first := strings.NewReader(a.text[:a.split])
+	rest := strings.NewReader(a.text[a.split:])
+
+	return io.NopCloser(io.MultiReader(first, rest)), nil
 }
 
 func (a *svcArtifacts) ReplaceLog(_ context.Context, r job.LogReplacement) (job.LogRef, error) {
@@ -376,6 +381,32 @@ func TestServiceActionsRedactCountsAMatchInsideALongerOne(t *testing.T) {
 	got, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "hunter2", "nter"))
 	if err != nil || got.Matches != 1 {
 		t.Errorf("RedactLog = %+v, %v, want one match", got, err)
+	}
+}
+
+// TestServiceActionsRedactOverlapAtEachSplit checks that no part of matches that
+// overlap stays, at each position where one read of the log can end.
+func TestServiceActionsRedactOverlapAtEachSplit(t *testing.T) {
+	t.Parallel()
+
+	const text = "k=abcdefgh;"
+
+	for split := range len(text) + 1 {
+		arts := newSvcArtifacts(text)
+		arts.split = split
+		r := redactRig(t, arts)
+		r.seedLog(nil)
+
+		got, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, redactReq("why", "abc", "cdef", "fgh"))
+		if err != nil || got.Matches != 1 || string(arts.replaced) != "k=[redacted];" {
+			t.Errorf(
+				"split at %d: RedactLog = %+v, %v with the text %q, want one marker",
+				split,
+				got,
+				err,
+				arts.replaced,
+			)
+		}
 	}
 }
 

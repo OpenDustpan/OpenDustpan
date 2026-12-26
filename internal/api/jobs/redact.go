@@ -74,7 +74,7 @@ type substitutionBody struct {
 }
 
 // redactResponse is the answer to a redaction: the new log version and the
-// number of matches that the server replaced.
+// number of places that the server replaced.
 type redactResponse struct {
 	Log             logRef `json:"log"`
 	RedactedVersion string `json:"redactedVersion"`

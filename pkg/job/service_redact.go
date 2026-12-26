@@ -42,10 +42,11 @@ const (
 // request again finishes it.
 //
 // A success means that each match was in the old text and that the next version
-// has the marker in its place: the service refuses a request with a match that is
-// not in the old text, and a retry whose text differs from the text of the
-// version that exists. The next version can hold a match that is part of the
-// marker. A redaction of the marker itself keeps the text and writes a new
+// has a marker in its place, one for matches that overlap: the service refuses a
+// request with a match that is not in the old text, and a retry whose text
+// differs from the text of the version that exists. The next version can hold a
+// match that is part of the marker, or that a marker makes with the text next to
+// it. A redaction of the marker itself keeps the text and writes a new
 // version, so the service does not refuse it.
 func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactRequest) (LogRef, error) {
 	err := ctx.Err()
@@ -156,9 +157,12 @@ func (s *service) readLog(ctx context.Context, j *Job, old *LogRef) ([]byte, err
 	return text, nil
 }
 
-// substitute replaces each match of subs in text with RedactMarker, in one
-// pass: at each position the longest match wins, so that no tail of a longer
-// secret stays in the text. It returns the new text and the number of matches.
+// substitute replaces each match of subs in text with RedactMarker. It looks for
+// a match at each position, also inside another match, and writes one marker for
+// matches that overlap, so that no part of a match stays in the text. Matches
+// that only touch get one marker each: a redaction of the marker itself must
+// keep the text, also where two markers touch. It returns the new text and the
+// number of markers that it wrote.
 // It refuses a match that is not in text: the caller must not believe that a
 // secret with a wrong spelling is gone. The UnmatchedError holds the positions
 // of these matches, never their text.
@@ -168,8 +172,10 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 	out := make([]byte, 0, len(text))
 	matches := 0
 	found := make([]bool, len(subs))
+	// end is the position after the matches that the last marker replaces.
+	end := 0
 
-	for i := 0; i < len(text); {
+	for i := range text {
 		// Check the context at a fixed interval, not at each byte.
 		if i&0xffff == 0 {
 			err := ctx.Err()
@@ -179,13 +185,18 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 		}
 
 		n := longestMatchAt(text[i:], subs, found)
-		if n == 0 {
-			out = append(out, text[i])
-			i++
-		} else {
+
+		switch {
+		case i < end:
+			// The marker replaces this byte already. A match that starts here
+			// makes the replaced part longer.
+			end = max(end, i+n)
+		case n > 0:
 			out = append(out, RedactMarker...)
-			i += n
+			end = i + n
 			matches++
+		default:
+			out = append(out, text[i])
 		}
 
 		if len(out) > MaxRedactLogBytes {
@@ -193,23 +204,23 @@ func substitute(ctx context.Context, text []byte, subs []Substitution) ([]byte, 
 		}
 	}
 
-	if err := checkFound(text, subs, found); err != nil {
+	if err := checkFound(found); err != nil {
 		return nil, 0, err
 	}
 
 	return out, matches, nil
 }
 
-// checkFound returns an UnmatchedError when a match of subs is not in text.
-// found holds true for each match that the pass over text saw.
-func checkFound(text []byte, subs []Substitution, found []bool) error {
+// checkFound returns an UnmatchedError when a match is not in the text. found has
+// one entry for each substitution of the request, true when substitute saw its
+// match at a position of the text.
+func checkFound(found []bool) error {
 	missing := 0
 
 	var positions []int
 
-	for k := range subs {
-		// A match can be inside a longer one, which the pass skips.
-		if found[k] || bytes.Contains(text, subs[k].Match) {
+	for k := range found {
+		if found[k] {
 			continue
 		}
 
@@ -221,7 +232,7 @@ func checkFound(text []byte, subs []Substitution, found []bool) error {
 	}
 
 	if missing > 0 {
-		return &UnmatchedError{Positions: positions, Unmatched: missing, Sent: len(subs)}
+		return &UnmatchedError{Positions: positions, Unmatched: missing, Sent: len(found)}
 	}
 
 	return nil

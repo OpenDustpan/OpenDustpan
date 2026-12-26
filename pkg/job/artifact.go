@@ -194,9 +194,9 @@ type LogRef struct {
 	// or the zero time.
 	RedactedAt time.Time
 	// ReplacedBy is the subject that wrote this version by a redaction, or
-	// empty for the first version. Matches is the number of matches that
-	// the redaction replaced. The server never keeps the text that it
-	// replaced.
+	// empty for the first version. Matches is the number of places that
+	// the redaction replaced; matches that overlap are one place. The server
+	// never keeps the text that it replaced.
 	ReplacedBy string
 	Matches    int
 	// Replaces is the ID of the version that this version replaced, or

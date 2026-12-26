@@ -8,4 +8,7 @@
   finishes it. A request with other matches answers 409 with the code
   `job.log-other-redaction`. Before, it answered 200 and did not replace the
   new matches.
+- Matches that overlap in the log get one `[redacted]` together. Before, a part
+  of a match could stay: `abc` and `cdef` made `[redacted]def` from `abcdef`.
+  The field `matches` counts such a place as one.
 - What to do: read the log again and send only text that it holds.

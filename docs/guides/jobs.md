@@ -275,6 +275,9 @@ The `log-redactions` route needs `unit:redact` on the unit. The built-in
 | `reason` | Required. The reason, 1 to 1000 characters of plain text. |
 
 The route replaces each match with the text `[redacted]` in a new log version.
+Matches that overlap in the log get one `[redacted]` together, and no part of
+them stays. For example, the matches `abc` and `cdef` make `k=[redacted];` from
+`k=abcdef;`. Matches that only touch get one `[redacted]` each.
 The server never keeps the text of a match.
 
 A match is UTF-8 text. JSON cannot hold a byte that is not valid UTF-8, so a
@@ -313,16 +316,17 @@ The answer has these fields:
 | --- | --- |
 | `log` | The new log version, with its `id` and `version`. |
 | `redactedVersion` | The ID of the log version that you redacted. |
-| `matches` | The number of matches that the server replaced. |
+| `matches` | The number of places that the server replaced. Matches that overlap count as one place. |
 
 With this answer, the server replaced each text that you sent, in every place.
 The new version can still hold a text that is part of the marker `[redacted]`,
-for example when you send `red` or `[redacted]` as the match.
+for example when you send `red` or `[redacted]` as the match. It can also hold
+a text that a marker makes together with the text next to it, for example `]x`.
 
 ### Read the log
 
 Read the log of the phase, `plan`, `apply` or `deliver`. The new version
-shows `[redacted]` where each match was:
+shows `[redacted]` in each place that the server replaced:
 
 ```
 curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
@@ -377,7 +381,8 @@ The server answers in this order:
    `redacted` as `false`. Send the same request again to finish the redaction.
 8. If you send other matches for the old version after such an error, the server
    redacts the old version and answers 409 with the code
-   `job.log-other-redaction`. It does not replace your matches in the new version. Read the log again, choose
-   the text from what it shows now, and send a new redaction for the version in
+   `job.log-other-redaction`. It does not replace your matches in the new
+   version. Read the log again, choose the text from what it shows now, and send
+   a new redaction for the version in
    `log`. For example, when the first request replaced `abc` and you want to
    replace `abcdef`, the log shows `[redacted]def`. Send that text.
