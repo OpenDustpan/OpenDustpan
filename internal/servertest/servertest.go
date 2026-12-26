@@ -821,7 +821,7 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithJobTokenStore(store.JobTokens()),
 		dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
 			return job.NewClaimer(store.Jobs(), store.DurableOperationsPort(), store, g,
-				job.WithClaimerLogger(logger), job.WithRevisionCheck(revisionCheck(store)))
+				job.WithClaimerLogger(logger), revisionCheck(store))
 		}),
 		dustpan.WithTriggerStore(store.Triggers(), store.TriggerLimits()),
 		dustpan.WithSavedViewStore(store.SavedViews()),
@@ -846,16 +846,14 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 	}
 }
 
-// revisionCheck returns the check of the profile revision of a job, as the built-in store
-// gives it.
-//
-//nolint:ireturn // The port is what the claimer takes.
-func revisionCheck(store *postgres.Store) job.RevisionCheck {
+// revisionCheck gives the claimer the check of the profile revision of a job, as the
+// built-in store gives it.
+func revisionCheck(store *postgres.Store) job.ClaimerOption {
 	execution, err := unitsettingssvc.NewExecution(store.UnitSettings(), store.Profiles())
 	if err != nil {
 		// Without the check the claimer refuses each job that fixed a revision.
-		return nil
+		return job.WithRevisionCheck(nil)
 	}
 
-	return execution
+	return job.WithRevisionCheck(execution)
 }

@@ -78,14 +78,14 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 
 	service, err := unitsettingssvc.New(unitsettingssvc.Config{
 		Store: cfg.unitSettingsStore, Fences: jobFences{namespaces: svc.namespaces},
-		Connections: cfg.gitHost.store, Pools: cfg.runners, Profiles: profileRevisions(cfg),
+		Connections: cfg.gitHost.store, Pools: cfg.runners, Profiles: cfg.profiles.store,
 		Authorizer: cfg.authorizer, Now: cfg.now,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("unit settings service: %w", err)
 	}
 
-	execution, err := newExecutionSettings(cfg)
+	execution, _, err := newExecutionSettings(cfg)
 	if err != nil {
 		return nil, false, err
 	}
@@ -119,29 +119,18 @@ func newUnitSettingsHandler(svc services, cfg *settings, onFailure func()) (http
 	return handler, true, nil
 }
 
-// profileRevisions returns the reader of the revisions of the profiles, or nil when the
-// server keeps none. A nil store must stay a nil interface.
-//
-//nolint:ireturn // The port is the contract of the result.
-func profileRevisions(cfg *settings) unitsettingssvc.Revisions {
-	if cfg.profiles.store == nil {
-		return nil
-	}
-
-	return cfg.profiles.store
-}
-
-// newExecutionSettings returns the reader of the execution settings of the units, or nil
-// when the server keeps no unit settings: each job then has the default steps of its tool.
-func newExecutionSettings(cfg *settings) (*unitsettingssvc.Execution, error) {
+// newExecutionSettings returns the reader of the execution settings of the units. The bool
+// is false when the server keeps no unit settings: each job then has the default steps of
+// its tool. The reader refuses the source profile when the server keeps no profiles.
+func newExecutionSettings(cfg *settings) (*unitsettingssvc.Execution, bool, error) {
 	if cfg.unitSettingsStore == nil {
-		return nil, nil //nolint:nilnil // No settings: no unit selects a source.
+		return nil, false, nil
 	}
 
-	out, err := unitsettingssvc.NewExecution(cfg.unitSettingsStore, profileRevisions(cfg))
+	out, err := unitsettingssvc.NewExecution(cfg.unitSettingsStore, cfg.profiles.store)
 	if err != nil {
-		return nil, fmt.Errorf("execution settings: %w", err)
+		return nil, false, fmt.Errorf("execution settings: %w", err)
 	}
 
-	return out, nil
+	return out, true, nil
 }

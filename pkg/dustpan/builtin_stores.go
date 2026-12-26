@@ -432,7 +432,7 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	}
 
 	// Without the reader, the claimer fails a job that fixed a profile revision.
-	if execution, err := newExecutionSettings(cfg); err == nil && execution != nil {
+	if execution, ok, err := newExecutionSettings(cfg); err == nil && ok {
 		opts = append(opts, job.WithRevisionCheck(execution))
 	}
 

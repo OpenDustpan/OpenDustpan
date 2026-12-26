@@ -1410,8 +1410,12 @@ func requestFlows() []requestFlow {
 		// On warm PostgreSQL both POSTs took 183 trips through GetJobByKey.
 		// A new job took 4 more checks, 3 operation and job writes,
 		// 3 audit trips and a commit. A replay only had to commit.
-		{"trigger fire", 183 + 4 + 3 + 3 + 1, (*rtHarness).measureTriggerFire},
-		{"trigger fire replay", 183 + 1, (*rtHarness).measureTriggerReplay},
+		// The start now looks up the key before it reads a source, with a
+		// begin, GetJobByKey and a commit, and it reads the settings of the
+		// unit for the execution settings, UnitWorkspaceID and
+		// GetUnitSettings. A replay ends at that lookup.
+		{"trigger fire", 183 + 4 + 3 + 3 + 1 + 3 + 2, (*rtHarness).measureTriggerFire},
+		{"trigger fire replay", 158, (*rtHarness).measureTriggerReplay},
 		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()

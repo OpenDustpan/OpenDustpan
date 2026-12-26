@@ -128,12 +128,12 @@ func setJobSources(c *job.ServiceConfig, svc services, cfg *settings) error {
 // setJobExecution gives the service the source of the execution settings of the units. A
 // nil reader must stay a nil interface.
 func setJobExecution(c *job.ServiceConfig, cfg *settings) error {
-	execution, err := newExecutionSettings(cfg)
+	execution, ok, err := newExecutionSettings(cfg)
 	if err != nil {
 		return err
 	}
 
-	if execution != nil {
+	if ok {
 		c.Execution = execution
 	}
 
