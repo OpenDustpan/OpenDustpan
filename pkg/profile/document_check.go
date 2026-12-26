@@ -290,15 +290,12 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 			return fmt.Errorf("%w: line %d: a key of values is empty", ErrInvalid, n.Content[i].Line)
 		}
 
-		// The check comes before the text of the path: each leaf holds its whole
-		// path, so one long key would be copied once for each leaf under it.
-		if len(path)+len(n.Content[i].Value) > MaxPathBytes {
-			return pathTooLong(path)
-		}
-
 		child := joinPath(path, n.Content[i].Value)
+		// The check comes before the walk of the children: each leaf holds its whole
+		// path, so one long key would else be copied once for each leaf under it.
 		if len(child) > MaxPathBytes {
-			return pathTooLong(path)
+			return fmt.Errorf("%w: line %d: the path of a value that starts with %.40q is longer than %d bytes",
+				ErrLimit, n.Content[i].Line, child, MaxPathBytes)
 		}
 
 		err := walkValues(n.Content[i+1], child, depth+1, count, visit)
@@ -308,12 +305,6 @@ func walkChildren(n *yaml.Node, path string, depth int, count *int, visit func(E
 	}
 
 	return nil
-}
-
-// pathTooLong refuses a path under parent. The message holds no part of the long
-// path, only its parent, which is within the limit.
-func pathTooLong(parent string) error {
-	return fmt.Errorf("%w: a path under %q has more than %d bytes", ErrLimit, joinPath(topValues, parent), MaxPathBytes)
 }
 
 func leaf(e Entry, n *yaml.Node, count *int, visit func(Entry, *yaml.Node)) error {
@@ -357,6 +348,15 @@ func readEntry(n *yaml.Node, path string) (Entry, error) {
 	if e.NeverStore && !e.Secret {
 		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because a %s is stored in the document",
 			ErrInvalid, path, keyNeverStore, keySecret, keyValue)
+	}
+
+	if e.Access != "" && !e.Secret {
+		return Entry{}, fmt.Errorf("%w: %s: %s needs %s, because each job gets a %s",
+			ErrInvalid, path, keyEntryAccess, keySecret, keyValue)
+	}
+
+	if err := e.checkFlags(); err != nil {
+		return Entry{}, err
 	}
 
 	return e, nil
@@ -408,6 +408,12 @@ func (e *Entry) setField(key string, val *yaml.Node) (bool, error) {
 			return false, fmt.Errorf("%w: %s must be text", ErrInvalid, key)
 		}
 
+		if key == keySealed {
+			if _, err := decodeSealed(val); err != nil {
+				return false, err
+			}
+		}
+
 		return true, nil
 	default:
 		return false, e.setMeta(key, val)
@@ -421,6 +427,20 @@ func (e *Entry) setMeta(key string, val *yaml.Node) error {
 		return setFlag(&e.Final, key, val)
 	case keyNeverStore:
 		return setFlag(&e.NeverStore, key, val)
+	case keyID:
+		id, err := parseEntryID(val)
+		e.ID = id
+
+		return err
+	case keyEntryAccess:
+		access, err := parseAccess(val)
+		e.Access = access
+
+		return err
+	case keyPreviews:
+		return setTrue(&e.AllowUntrustedPreviews, key, val)
+	case keyApplies:
+		return setTrue(&e.AllowReviewUnitApplies, key, val)
 	case keyDescription:
 		if val.Kind != yaml.ScalarNode {
 			return fmt.Errorf("%w: %s must be text", ErrInvalid, key)

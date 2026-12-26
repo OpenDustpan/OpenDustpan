@@ -13,7 +13,8 @@ import (
 )
 
 // TestParseDocumentLimitsThePathOfAValue parses values whose joined path is at,
-// and one byte above, the limit. The error must not hold the long key.
+// and one byte above, the limit. The error holds at most the first 40 bytes of the
+// path.
 func TestParseDocumentLimitsThePathOfAValue(t *testing.T) {
 	t.Parallel()
 
@@ -42,8 +43,8 @@ func TestParseDocumentLimitsThePathOfAValue(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, tc.want)
 			}
 
-			if err != nil && strings.Contains(err.Error(), "kkkk") {
-				t.Errorf("error = %v, want no part of the long key", err)
+			if err != nil && strings.Contains(err.Error(), key(41)) {
+				t.Errorf("error = %v, want at most the start of the long key", err)
 			}
 		})
 	}

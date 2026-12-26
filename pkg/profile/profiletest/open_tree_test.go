@@ -222,14 +222,14 @@ func TestOpenLimitsTheStoredPaths(t *testing.T) {
 	}
 }
 
-// TestOpenLimitsTheTextOfThePaths opens ten imports whose leaves share one long
+// TestOpenLimitsTheTextOfThePaths opens many imports whose leaves share one long
 // key. Each path is within the limit of a document, but together they take more
 // memory than an open can have.
 func TestOpenLimitsTheTextOfThePaths(t *testing.T) {
 	t.Parallel()
 
 	const (
-		imports = 10
+		imports = 20
 		leaves  = 4000
 	)
 
@@ -239,7 +239,7 @@ func TestOpenLimitsTheTextOfThePaths(t *testing.T) {
 	for i := range imports {
 		var doc strings.Builder
 
-		doc.WriteString("schemaVersion: 1\nvalues:\n  " + strings.Repeat("k", 1000) + ":\n")
+		doc.WriteString("schemaVersion: 1\nvalues:\n  " + strings.Repeat("k", 500) + ":\n")
 
 		for n := range leaves {
 			fmt.Fprintf(&doc, "    a%d: 1\n", n)
