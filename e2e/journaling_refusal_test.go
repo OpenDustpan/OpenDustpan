@@ -94,6 +94,19 @@ func runPulumiJournalRefusalCancel(t *testing.T, fetcher *e2e.Fetcher, pulumiLab
 	otherQualified := fmt.Sprintf("%s/%s/other", e2e.Namespace, e2e.Project)
 	env.Step(ctx, t, step("stack select other", nil, "stack", "select", otherQualified))
 
+	// A CLI outside the verified range sends no batch that the server can refuse.
+	// Its update ends with checkpoints.
+	if !inVerifiedJournalRange(t, pulumiCLI.Version) {
+		env.Step(ctx, t, step("up", nil, "up", "--yes", "--non-interactive"))
+		checkSavedThroughCheckpoints(ctx, t, env, pulumiCLI.Version)
+
+		if got := refuser.Corrupted(); got != 0 {
+			t.Fatalf("CLI %s sent %d batches to the refuser, want none", pulumiCLI.Version, got)
+		}
+
+		return
+	}
+
 	// The server refuses the last batch, which holds only the outputs entry.
 	// The CLI ignores that refusal and sends complete with succeeded, which
 	// the server refuses with 409.

@@ -110,10 +110,10 @@ func (r Reach) Gives(ctx context.Context, action identity.Action, obj identity.O
 	return r.actionOn(ctx, action, obj)
 }
 
-// ProtectedBy reports whether r holds a sensitive action on an object that is
+// ProtectedBy reports whether r holds a protecting action on an object that is
 // not confined to one namespace, as Protected computes it for a group. When r
 // is protected, it calls cause one time with one grant that makes r protected:
-// the grant ID, the sensitive action that the grant gives on its object, and
+// the grant ID, the protecting action that the grant gives on its object, and
 // the act-as path. The path holds the IDs of the service principals that r acts
 // as to reach the holder of the grant, in order. It is empty when r holds the
 // grant itself. Of several grants, it names the one with the shortest path,
