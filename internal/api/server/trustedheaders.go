@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/faultlog"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/headerauth"
@@ -291,8 +292,8 @@ func (h *Handler) readHeaderRules(r *http.Request, last *headerRules) *headerRul
 		// the retry time at its start, and each request that waits would read again.
 		c.failedAt = h.signIn.sessions.Now()
 
-		h.logger.ErrorContext(ctx, "the first read of the header providers failed; the server refuses requests",
-			slog.String("error", err.Error()))
+		faultlog.LogFault(ctx, h.logger, "the first read of the header providers failed; the server refuses requests",
+			faultlog.Cause(err), "sign-in.read-providers")
 
 		return nil
 	default:
@@ -355,8 +356,9 @@ func (h *Handler) reportDamaged(r *http.Request, text string) {
 	// stop it.
 	ctx := context.WithoutCancel(r.Context())
 
-	h.logger.ErrorContext(ctx, "a stored sign-in provider is damaged; it signs nobody in",
-		slog.String("providers", text))
+	// The line holds no stored text. The audit entry names the provider.
+	faultlog.LogFault(ctx, h.logger, "a stored sign-in provider is damaged; the audit log names it",
+		faultlog.CauseUnclassified, "sign-in.damaged-provider")
 
 	var p identity.Principal
 
