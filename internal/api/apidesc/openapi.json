@@ -4042,21 +4042,6 @@
         ],
         "type": "object"
       },
-      "FileRelease": {
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "version"
-        ],
-        "type": "object"
-      },
       "ExecutionResponse": {
         "properties": {
           "stepsOrigin": {
@@ -4079,6 +4064,21 @@
           "stepsOrigin",
           "timeouts",
           "timeoutsOrigin"
+        ],
+        "type": "object"
+      },
+      "FileRelease": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
         ],
         "type": "object"
       },
