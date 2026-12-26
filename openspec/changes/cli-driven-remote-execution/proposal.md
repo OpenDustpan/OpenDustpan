@@ -94,10 +94,12 @@ A read of main at `8375a57` on 22 December 2026 found these gaps. The first vers
 - Effect: The log URL of the plan has this form. This change keeps the refusal of each apply route until `opentofu-remote-apply` lands.
 - Conflict: none.
 
-**ADR 273: Output sharing rules and the read-outputs action** (the lines that apply are not owner-tagged).
+**ADR 273: Output sharing: the read-outputs action and sharing rules on the producer** (the lines that apply are not owner-tagged).
 
-- Lines that apply: "The `tfe` provider needs the service `tfe.v2.2` in service discovery", and the same point in "Not decided here" (current).
-- Current rule: this ADR.
+- Lines that apply: the text on service discovery in "Context" and the first point of "Not decided here" (current). No numbered decision applies.
+- Changed by: ADR 286 changes; ADR 391 changes decision 3; ADR 393 changes decision 5; ADR 393 supersedes decision 3; ADR 451 changes decision 5. Chain to the end: ADR 286, ADR 391, ADR 393, ADR 424, ADR 451. No later ADR has the service `tfe.v2.2`.
+- Current rule: this ADR, with ADR 286, 391, 393, 451.
+- Quote: "The `tfe` provider needs the service `tfe.v2.2` in service discovery."
 - Effect: This change does not add the service. The slice that serves `tfe_outputs` decides it. `design.md` gives the answers that fit the provider.
 - Conflict: none.
 
