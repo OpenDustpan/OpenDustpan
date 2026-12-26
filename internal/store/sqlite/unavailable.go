@@ -17,9 +17,10 @@ import (
 
 // translate returns a storeerr.Error for a busy or locked database, and err
 // for any other error. The busy timeout of the connection is the busy bound,
-// so an error of this class comes after the whole bound. It is the one place
-// where this adapter makes that call: the database/sql driver below calls it
-// for every error that the driver returns.
+// so an error of this class comes after the whole bound, or earlier when the
+// context of the caller ends the wait. It is the one place where this adapter
+// makes that call: the database/sql driver below calls it for every error that
+// the driver returns.
 func translate(err error) error {
 	if err == nil || storeerr.Is(err) {
 		return err
@@ -83,13 +84,22 @@ func openGuardedFile(
 		return nil, fmt.Errorf("open sqlite probe: %w", err)
 	}
 
-	inner := probe.Driver()
+	drv, ok := probe.Driver().(driver.DriverContext)
 
-	if err := probe.Close(); err != nil {
-		return nil, fmt.Errorf("close sqlite probe: %w", err)
+	if closeErr := probe.Close(); closeErr != nil {
+		return nil, fmt.Errorf("close sqlite probe: %w", closeErr)
 	}
 
-	var connector driver.Connector = guardedConnector{inner: inner, dsn: dsn}
+	if !ok {
+		return nil, errDriverShape
+	}
+
+	inner, err := drv.OpenConnector(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite connector: %w", err)
+	}
+
+	var connector driver.Connector = guardedConnector{inner: inner}
 
 	if dbPath != "" {
 		connector = privateConnector{
@@ -100,15 +110,18 @@ func openGuardedFile(
 	return sql.OpenDB(connector), nil
 }
 
+// guardedConnector wraps the connector of the SQLite driver.
 type guardedConnector struct {
-	inner driver.Driver
-	dsn   string
+	inner driver.Connector
 }
 
-func (c guardedConnector) Connect(context.Context) (driver.Conn, error) {
-	conn, err := c.inner.Open(c.dsn)
+// Connect connects under ctx. The connect runs the pragmas of the DSN, and
+// journal_mode can wait for a lock of the database, so the end of ctx must end
+// that wait before the busy timeout does.
+func (c guardedConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.inner.Connect(ctx)
 	if err != nil {
-		return nil, translate(err)
+		return nil, translateIn(ctx.Err, err)
 	}
 
 	inner, ok := conn.(innerConn)
@@ -119,7 +132,7 @@ func (c guardedConnector) Connect(context.Context) (driver.Conn, error) {
 	return &guardedConn{inner: inner, mu: sync.Mutex{}, stmts: map[string]*cachedStmt{}}, nil
 }
 
-func (c guardedConnector) Driver() driver.Driver { return c.inner }
+func (c guardedConnector) Driver() driver.Driver { return c.inner.Driver() }
 
 // innerConn is what the SQLite driver connection implements. The wrapper
 // forwards each method, so it needs all of them.

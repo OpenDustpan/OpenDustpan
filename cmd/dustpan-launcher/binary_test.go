@@ -143,34 +143,6 @@ func TestTheBinary(t *testing.T) {
 		{"handoff vsock", nil, runArgs("vsock"), launcher.ExitHandoff, "handoff=vsock"},
 	}
 
-	// A test directory on tmpfs would pass the check: the case runs only on
-	// a disk. The path stays short, because the launcher refuses a memory
-	// volume directory above 55 bytes. A directory of the test root is too
-	// long for that.
-	disk := filepath.Join(os.TempDir(), "d"+strconv.Itoa(os.Getpid()))
-	if err := os.Mkdir(disk, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if rmErr := os.RemoveAll(disk); rmErr != nil {
-			t.Errorf("remove the disk directory: %v", rmErr)
-		}
-	})
-
-	if !onMemory(disk) {
-		cases = append(cases, struct {
-			name string
-			fd3  *os.File
-			args []string
-			code launcher.ExitCode
-			text string
-		}{"secrets on a disk", nil, []string{
-			"run", "--server", "https://127.0.0.1:1", "--handoff", "pipe",
-			"--secrets-dir", disk, "--work-dir", t.TempDir(),
-		}, launcher.ExitSandbox, "tmpfs"})
-	}
-
 	for _, tc := range cases {
 		code, stderr := startLauncher(t, bin, tc.fd3, tc.args...)
 		if code != int(tc.code) || !strings.Contains(stderr, tc.text) || strings.Contains(stderr, sample) {

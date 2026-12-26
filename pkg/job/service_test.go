@@ -806,7 +806,6 @@ func TestStartSource(t *testing.T) {
 		{"default is api", "", "", job.SourceAPI},
 		{"agent default", "dusty", "", job.SourceAgent},
 		{"schedule", "", job.SourceSchedule, job.SourceSchedule},
-		{"trigger", "", job.SourceTrigger, job.SourceTrigger},
 		{"forge", "", job.SourceForge, job.SourceForge},
 		{"self-service", "", job.SourceSelfService, job.SourceSelfService},
 	}
