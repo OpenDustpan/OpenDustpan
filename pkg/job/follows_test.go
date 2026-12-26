@@ -120,15 +120,18 @@ func TestFollowsReplay(t *testing.T) {
 	if replayErr != nil || fresh || replay.ID != j.ID {
 		t.Fatalf("replay = %v, created %v", replayErr, fresh)
 	}
+	// A service that is removed and made again is another principal with another
+	// subject. A key belongs to its subject, so the new service never gets the
+	// job of the old one.
 	x.service.ID = "prn-new"
 	x.service.Subject = principal.NamespaceSubjectPrefix + x.service.ID
 	x.admission.Subject = x.service.Subject
 	x.ids.id = x.service.ID
 	x.row.RunAsID = x.service.ID
 	x.admission.Expected = x.row
-	_, fresh, err = job.StartFollows(t.Context(), x.svc, x.admission)
-	if !errors.Is(err, job.ErrKeyConflict) || fresh {
-		t.Fatalf("replacement = %v, created %v", err, fresh)
+	second, fresh, err := job.StartFollows(t.Context(), x.svc, x.admission)
+	if err != nil || !fresh || second.ID == j.ID || second.StartedByID != x.row.RunAsID {
+		t.Fatalf("replacement = %v, created %v, job %q started by %q", err, fresh, second.ID, second.StartedByID)
 	}
 }
 
