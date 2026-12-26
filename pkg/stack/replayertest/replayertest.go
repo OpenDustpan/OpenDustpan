@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -176,14 +177,22 @@ func readFile(t *testing.T, corpus fs.FS, name string) []byte {
 	return raw
 }
 
-// Normalize returns the canonical form of a checkpoint or a stack export:
-// without the manifest, the metadata, the secrets state and the resource
-// times, with one fixed marker for each provider-assigned ID, and with the
-// resources sorted by URN. The checkpoint lists the resources in the order
-// the engine completed them, and a replay lists them in journal order.
+// Normalize returns the canonical form of a checkpoint or a stack export. It
+// leaves out what differs between two runs of the same update, or between the
+// two ways to save one state:
+//
+//   - the manifest, the secrets state and the times of a resource;
+//   - the version, because the CLI lowers it for a server that does not name
+//     the newest version, and a replay does not. A replayer checks its version
+//     in its own tests;
+//   - an empty list of resources, empty metadata, and a property that depends
+//     on no resource. The CLI reads each of them like a member that is absent.
+//
+// It writes one fixed marker for each provider-assigned ID, and it sorts the
+// resources by URN: the checkpoint lists the resources in the order the engine
+// completed them, and a replay lists them in journal order.
 func Normalize(raw []byte) (string, error) {
 	var doc struct {
-		Version    int            `json:"version"`
 		Deployment map[string]any `json:"deployment"`
 	}
 
@@ -192,23 +201,26 @@ func Normalize(raw []byte) (string, error) {
 	}
 
 	delete(doc.Deployment, "manifest")
-	delete(doc.Deployment, "metadata")
+
+	if metadata, ok := doc.Deployment["metadata"].(map[string]any); ok && len(metadata) == 0 {
+		delete(doc.Deployment, "metadata")
+	}
 
 	if providers, ok := doc.Deployment["secrets_providers"].(map[string]any); ok {
 		delete(providers, "state")
 	}
 
 	if resources, ok := doc.Deployment["resources"].([]any); ok {
-		for _, res := range resources {
-			if r, ok := res.(map[string]any); ok {
-				delete(r, "created")
-				delete(r, "modified")
-			}
+		texts, err := normalizeResources(resources)
+		if err != nil {
+			return "", err
 		}
 
-		slices.SortFunc(resources, func(a, b any) int {
-			return strings.Compare(resourceURN(a), resourceURN(b))
-		})
+		doc.Deployment["resources"] = texts
+
+		if len(texts) == 0 {
+			delete(doc.Deployment, "resources")
+		}
 	}
 
 	canonical, err := json.Marshal(doc, json.Deterministic(true))
@@ -217,6 +229,53 @@ func Normalize(raw []byte) (string, error) {
 	}
 
 	return providerIDPattern.ReplaceAllString(string(canonical), "provider-id"), nil
+}
+
+// normalizeResources returns the text of each resource without the members that
+// Normalize leaves out, sorted by URN. Two resources can have one URN, for
+// example after a replacement that failed, so the rest of the text decides
+// between them.
+func normalizeResources(resources []any) ([]string, error) {
+	out := make([]string, 0, len(resources))
+
+	for i, res := range resources {
+		if r, ok := res.(map[string]any); ok {
+			delete(r, "created")
+			delete(r, "modified")
+			dropEmptyDependencies(r)
+		}
+
+		text, err := json.Marshal(res, json.Deterministic(true))
+		if err != nil {
+			return nil, fmt.Errorf("encode resource %d: %w", i, err)
+		}
+
+		out = append(out, resourceURN(res)+" "+providerIDPattern.ReplaceAllString(string(text), "provider-id"))
+	}
+
+	slices.Sort(out)
+
+	return out, nil
+}
+
+// dropEmptyDependencies removes each property of r that depends on no resource.
+func dropEmptyDependencies(r map[string]any) {
+	const member = "propertyDependencies"
+
+	properties, ok := r[member].(map[string]any)
+	if !ok {
+		return
+	}
+
+	maps.DeleteFunc(properties, func(_ string, urns any) bool {
+		list, ok := urns.([]any)
+
+		return ok && len(list) == 0
+	})
+
+	if len(properties) == 0 {
+		delete(r, member)
+	}
 }
 
 // Equal fails the test when the normalized forms of got and want differ.
@@ -375,9 +434,9 @@ func testNoBatches(t *testing.T, r stack.JournalReplayer, c Case) {
 		t.Fatalf("normalize the replay of no batches: %v", err)
 	}
 
-	// The base is a bare deployment, and the replay writes a checkpoint of
-	// version 3 that holds it.
-	checkpoint := slices.Concat([]byte(`{"version":3,"deployment":`), c.Base, []byte(`}`))
+	// The base is a bare deployment, and the replay writes a checkpoint that
+	// holds it.
+	checkpoint := slices.Concat([]byte(`{"deployment":`), c.Base, []byte(`}`))
 
 	baseForm, err := Normalize(checkpoint)
 	if err != nil {
