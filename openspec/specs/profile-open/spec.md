@@ -87,7 +87,7 @@ If the open reaches a provider block, a rule in checks, a retracted revision, a 
 
 #### Scenario: Other expression name
 - **WHEN** an expression reads providers, imports, profiles or context
-- **THEN** the open fails with profile.ErrReference that names the profile and the path
+- **THEN** the open fails with profile.ErrReference that names the profile
 
 ### Requirement: Limit an open
 

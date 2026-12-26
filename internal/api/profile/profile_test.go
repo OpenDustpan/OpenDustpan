@@ -2,6 +2,7 @@ package profile_test
 
 import (
 	"context"
+	"errors"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -124,19 +125,30 @@ type fixture struct {
 	clock  *testClock
 	// sessionReads counts the reads of the open session store.
 	sessionReads *atomic.Int64
+	// sessionsBroken makes each read of the open session store fail.
+	sessionsBroken *atomic.Bool
 }
 
-// countingSessions counts the reads of an open session store.
+// errSessionStore is the fault of countingSessions.
+var errSessionStore = errors.New("session store fault with hunter2")
+
+// countingSessions counts the reads of an open session store, and fails each read
+// while broken is true.
 type countingSessions struct {
 	profile.Sessions
 
-	reads *atomic.Int64
+	reads  *atomic.Int64
+	broken *atomic.Bool
 }
 
 func (c countingSessions) Get(
 	ctx context.Context, ns namespace.Name, id string, owner profile.SessionOwner, now time.Time,
 ) (profile.Session, error) {
 	c.reads.Add(1)
+
+	if c.broken.Load() {
+		return profile.Session{}, errSessionStore
+	}
 
 	return c.Sessions.Get(ctx, ns, id, owner, now)
 }
@@ -295,11 +307,11 @@ func buildFixtureOn(
 
 	store, namespaces, secrets, authz, denied := parts.store, parts.namespaces, parts.secrets, parts.authz, parts.denied
 
-	reads := &atomic.Int64{}
+	reads, broken := &atomic.Int64{}, &atomic.Bool{}
 
 	svc, err := profile.NewService(profile.Config{
 		Store: store.Profiles(), Namespaces: store, Sealer: secrets, Audit: store, Authorizer: authz,
-		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads},
+		Sessions:  countingSessions{Sessions: store.ProfileSessions(), reads: reads, broken: broken},
 		Evaluator: testEvaluator(t), Notifier: nil, Now: nil, Retention: 0, Logger: nil,
 	})
 	if err != nil {
@@ -348,7 +360,7 @@ func buildFixtureOn(
 		denied:  denied,
 		clock:   clock,
 
-		sessionReads: reads,
+		sessionReads: reads, sessionsBroken: broken,
 	}
 }
 
